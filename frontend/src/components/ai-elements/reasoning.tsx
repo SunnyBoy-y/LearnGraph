@@ -193,7 +193,7 @@ export const ReasoningTrigger = memo(
             {getThinkingMessage(isStreaming, duration)}
             <ChevronDownIcon
               className={cn(
-                "size-4 transition-transform",
+                "size-4 transition-transform duration-[var(--motion-fast)] ease-[var(--ease-standard)]",
                 isOpen ? "rotate-0" : "rotate-[-90deg]"
               )}
             />
@@ -239,7 +239,7 @@ export const ReasoningContent = memo(
       <CollapsibleContent
         className={cn(
           "mt-4 text-sm",
-          "data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-2 data-[state=open]:slide-in-from-top-2 text-muted-foreground outline-none data-[state=closed]:animate-out data-[state=open]:animate-in",
+          "duration-[var(--motion-card)] data-[state=open]:ease-[var(--ease-enter)] data-[state=closed]:ease-[var(--ease-exit)] data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-1 data-[state=open]:slide-in-from-top-1 text-muted-foreground outline-none data-[state=closed]:animate-out data-[state=open]:animate-in",
           isStreaming && "reasoning-content--streaming",
           className
         )}

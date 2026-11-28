@@ -42,6 +42,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useContextMenu } from "@/components/shared/context-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -71,6 +72,7 @@ import { NodeExploreChip } from "./node-explore";
 import {
   graphLevelLabel,
   resolveLearningStatus,
+  NODE_PRIMARY_ACTIONS,
   resolveNodeTypeProfile,
 } from "./node-presentation";
 import {
@@ -230,6 +232,7 @@ const KnowledgeNodeView = memo(function KnowledgeNodeView({
   selected,
   id,
 }: NodeProps<KnowledgeNode>) {
+  const contextMenu = useContextMenu();
   if (data.initial)
     return (
       <div aria-label={`${data.label} 根节点`} className="knowledge-seed">
@@ -285,8 +288,16 @@ const KnowledgeNodeView = memo(function KnowledgeNodeView({
     data.onStudy?.(id);
   };
 
+  const nodeActions = [
+    ...(data.onInspect ? [{ id: "open", label: "查看节点", run: () => (data.onInspect as () => void)() }] : []),
+    ...(data.onStudy ? [{ id: "study", label: NODE_PRIMARY_ACTIONS[typeProfile.id], run: () => data.onStudy?.(id) }] : []),
+    ...(data.onOpenExplore ? [{ id: "explore", label: "深挖", run: () => data.onOpenExplore?.(id) }] : []),
+    ...(hasChildren && data.onToggleCollapse ? [{ id: "collapse", label: collapsed ? "展开子节点" : "折叠子节点", run: () => data.onToggleCollapse?.(id) }] : []),
+  ];
   return (
     <div
+      {...contextMenu.bind(nodeActions.length ? { kind: "node", id, title: data.label, actions: () => nodeActions } : undefined)}
+      tabIndex={nodeActions.length && contextMenu.open ? 0 : undefined}
       className={cn(
         "knowledge-node",
         selected && "is-selected",
@@ -652,7 +663,7 @@ export function KnowledgeGraph({
       if (userInteracted.current) return;
       void flowInstance.fitView({
         padding: compact ? 0.26 : 0.18,
-        duration: motionDuration(260),
+        duration: motionDuration(240),
       });
     }, 40);
     return () => window.clearTimeout(timer);
@@ -847,7 +858,7 @@ export function KnowledgeGraph({
         // Tree layout positions are node centers, not top-left coordinates.
         void flowInstance.setCenter(pos.x, pos.y, {
           zoom: flowInstance.getZoom(),
-          duration: motionDuration(420),
+          duration: motionDuration(320),
         });
         window.setTimeout(() => {
           suppressAutoFit.current = false;
@@ -987,6 +998,7 @@ export function KnowledgeGraph({
             matched: matchIds ? matchIds.includes(node.id) : false,
             highlight: highlightStateOf(node.id),
             onToggleCollapse: toggleCollapse,
+            onInspect: onSelect ? () => onSelect({ ...node.data, id: node.id }) : undefined,
             onOpenExplore: onOpenExplore || node.data.onOpenExplore ? (nodeId: string) => {
               const selected = { ...node.data, id: nodeId };
               if (onOpenExplore) onOpenExplore(selected);
@@ -1060,6 +1072,7 @@ export function KnowledgeGraph({
       structuredTree.depths,
       structuredTree.positions,
       toggleCollapse,
+      onSelect,
       onOpenExplore,
       onStudy,
       view,
@@ -1182,7 +1195,7 @@ export function KnowledgeGraph({
     const targetZoom = clampGraphZoom(1, minimumZoom, maximumZoom);
     void flowInstance.setCenter(pos.x, pos.y, {
       zoom: targetZoom,
-      duration: motionDuration(480),
+      duration: motionDuration(320),
     });
     window.setTimeout(() => {
       suppressAutoFit.current = false;
@@ -1221,7 +1234,7 @@ export function KnowledgeGraph({
         suppressAutoFit.current = true;
         void flowInstance.setCenter(center.x, center.y, {
           zoom: flowInstance.getZoom(),
-          duration: motionDuration(420),
+          duration: motionDuration(320),
         });
         window.setTimeout(() => {
           suppressAutoFit.current = false;
@@ -1265,7 +1278,7 @@ export function KnowledgeGraph({
           width: Math.max(1, maxX - minX),
           height: Math.max(1, maxY - minY),
         },
-        { duration: motionDuration(460), padding: compact ? 0.3 : 0.22 },
+        { duration: motionDuration(320), padding: compact ? 0.3 : 0.22 },
       );
       window.setTimeout(() => {
         suppressAutoFit.current = false;

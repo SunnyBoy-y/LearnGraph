@@ -1,10 +1,10 @@
 /* Short, event-driven feedback. Persistent history never receives these flags. */
 .task-status-icon[data-completed] {
-  animation: task-completed-settle 240ms cubic-bezier(.16, 1, .3, 1) both;
+  animation: task-completed-settle var(--motion-panel) var(--ease-enter) both;
 }
 .task-status-icon[data-completed] .task-status-icon__check path {
   stroke-dasharray: 24;
-  animation: task-completed-check 260ms ease-out both;
+  animation: task-completed-check var(--motion-dialog) var(--ease-micro) both;
 }
 @keyframes task-completed-settle {
   from { transform: scale(.8); opacity: .6; }

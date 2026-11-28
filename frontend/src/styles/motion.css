@@ -1,0 +1,52 @@
+/*
+ * LearnGraph Motion Design System Tokens
+ * Grounded in IBM Carbon Productive Motion, Apple HIG continuity,
+ * Microsoft Fluent 2 spatial predictability, and Material 3 easing.
+ */
+:root {
+  /* Duration */
+  --motion-instant: 0ms;
+  --motion-micro: 70ms;
+  --motion-control: 100ms;
+  --motion-fast: 120ms;
+  --motion-menu: 150ms;
+  --motion-normal: 180ms;
+  --motion-card: 200ms;
+  --motion-panel: 240ms;
+  --motion-dialog: 260ms;
+  --motion-layout: 320ms;
+
+  /* Easing */
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-micro: ease-out;
+
+  /* Distance */
+  --motion-distance-sm: 4px;
+  --motion-distance-md: 8px;
+  --motion-distance-lg: 16px;
+
+  /* Scale */
+  --motion-scale-enter: 0.97;
+  --motion-scale-press: 0.98;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-micro: 0ms;
+    --motion-control: 0ms;
+    --motion-fast: 0ms;
+    --motion-menu: 0ms;
+    --motion-normal: 0ms;
+    --motion-card: 0ms;
+    --motion-panel: 0ms;
+    --motion-dialog: 0ms;
+    --motion-layout: 0ms;
+    --motion-distance-sm: 0px;
+    --motion-distance-md: 0px;
+    --motion-distance-lg: 0px;
+    --motion-scale-enter: 1;
+    --motion-scale-press: 1;
+  }
+}

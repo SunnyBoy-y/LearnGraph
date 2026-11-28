@@ -1,0 +1,34 @@
+[data-context-target] { -webkit-touch-callout: none; }
+[data-context-target] :is(input, textarea, select, [contenteditable], [data-native-context-menu], [role="textbox"]) { -webkit-touch-callout: default; }
+.object-menu-anchor { position: fixed; pointer-events: none; visibility: hidden; }
+.object-menu-popover[role="menu"] {
+  z-index: 81;
+  width: 192px;
+  min-width: 0;
+  max-width: calc(100vw - 16px);
+  max-height: var(--radix-dropdown-menu-content-available-height, calc(100dvh - 16px));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  border-radius: 12px !important;
+  padding: 6px;
+  background-color: var(--popover);
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin, top left);
+  animation-duration: var(--motion-menu);
+}
+.object-menu-popover[role="menu"][data-state="open"] {
+  animation-timing-function: var(--ease-enter);
+}
+.object-menu-popover[role="menu"][data-state="closed"] {
+  animation-timing-function: var(--ease-exit);
+}
+.object-menu-popover [role="menuitem"] {
+  min-height: 42px;
+  gap: 10px;
+  padding-inline: 10px;
+  font-size: 14px;
+}
+.object-menu-popover [role="menuitem"] svg { width: 18px; height: 18px; }
+.object-menu-popover [role="separator"] { margin: 4px; }
+@media (pointer: coarse) {
+  .object-menu-popover [role="menuitem"] { min-height: 44px; }
+}

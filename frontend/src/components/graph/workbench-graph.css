@@ -118,17 +118,19 @@
 .wb-graph__region { position: absolute; pointer-events: none; border: 1px dashed var(--wb-region-border); border-radius: 20px; background: var(--wb-region-bg); }
 .wb-graph__region--practice { background: var(--wb-region-practice-bg); border-color: var(--wb-region-practice-border); }
 .wb-graph__relations { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
-.wb-edge { color: var(--wb-edge); transition: opacity .15s ease, color .15s ease; }
+.wb-edge { color: var(--wb-edge); transition: opacity var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard); }
 .wb-edge--prerequisite { color: var(--wb-edge-prereq); }
-.wb-edge--contains > path { stroke-width: 1.2; opacity: .72; }
-.wb-edge--association > path { stroke-dasharray: 5 4; stroke-width: 1.2; opacity: .78; }
-.wb-edge--plan { color: var(--wb-edge-plan); stroke-dasharray: 5 5; }
-.wb-edge--active { color: var(--wb-edge-active); }
-.wb-edge > path { stroke: currentColor; stroke-width: 1.5; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-.wb-edge--active > path { stroke-width: 2.2; opacity: 1; }
+.wb-edge--contains > path:not(.wb-edge__hit) { stroke-width: 1.5; opacity: .78; }
+.wb-edge--association > path:not(.wb-edge__hit) { stroke-width: 1.5; opacity: .74; }
+.wb-edge--plan > path:not(.wb-edge__hit) { color: var(--wb-edge-plan); stroke-dasharray: 5 4; }
+.wb-edge--active, .wb-edge--hovered { color: var(--wb-edge-active); }
+.wb-edge > path:not(.wb-edge__hit) { stroke: currentColor; stroke-width: 1.5; fill: none; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.wb-edge__hit { stroke: transparent; stroke-width: 14; fill: none; pointer-events: stroke; cursor: pointer; }
+.wb-edge--active > path:not(.wb-edge__hit), .wb-edge--hovered > path:not(.wb-edge__hit) { stroke-width: 2.2; opacity: 1; }
 .wb-edge--dim { opacity: .2; }
-.wb-edge text { fill: var(--wb-edge-label); stroke: var(--wb-bg); stroke-width: 4; paint-order: stroke; text-anchor: middle; font-size: 11px; font-weight: 600; }
-.wb-edge-junction { fill: var(--wb-edge); opacity: .75; transition: opacity .15s ease, fill .15s ease; }
+.wb-edge text { fill: var(--wb-edge-label); stroke: var(--wb-bg); stroke-width: 4; paint-order: stroke; text-anchor: middle; font-size: 11px; font-weight: 600; pointer-events: none; }
+.wb-graph__guide { stroke: var(--wb-accent); stroke-width: 1; stroke-dasharray: 4 4; opacity: .65; pointer-events: none; }
+.wb-edge-junction { fill: var(--wb-edge); opacity: .75; transition: opacity var(--motion-fast) var(--ease-standard), fill var(--motion-fast) var(--ease-standard); }
 .wb-edge-junction--prerequisite { fill: var(--wb-edge-prereq); opacity: .95; }
 .wb-edge-junction--active { fill: var(--wb-edge-active); opacity: 1; }
 .wb-edge-junction--dim { opacity: .2; }
@@ -148,13 +150,15 @@
   border-radius: 12px;
   background: var(--wb-surface);
   color: var(--wb-ink);
+  transition: border-color var(--motion-control) var(--ease-micro);
 }
 
 .wb-card:hover { border-color: var(--wb-card-hover-border); }
 .wb-card--goal { background: var(--wb-accent-soft); border-color: var(--wb-accent-border); }
 .wb-card--locked { border-style: dashed; }
 .wb-card--active, .wb-card--matched { border-color: var(--wb-accent); outline: 2px solid var(--wb-accent-outline); outline-offset: 1px; }
-.wb-card__select { position: absolute; inset: 0; z-index: 1; border-radius: inherit; cursor: pointer; }
+.wb-card__select { position: absolute; inset: 0; z-index: 1; border-radius: inherit; cursor: grab; }
+.wb-card__select:active { cursor: grabbing; }
 .wb-card__select:focus-visible { outline: 2px solid var(--wb-accent-strong); outline-offset: 2px; }
 .wb-card__meta { display: flex; align-items: center; gap: 6px; min-height: 18px; color: var(--wb-ink-muted); font-size: 12px; }
 .wb-card__meta svg { width: 14px; height: 14px; flex: none; }

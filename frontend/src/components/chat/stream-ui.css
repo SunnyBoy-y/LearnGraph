@@ -28,6 +28,11 @@
   border: 0;
   background: transparent;
   box-shadow: none;
+  animation: stream-ui-enter var(--motion-fast) var(--ease-enter) both;
+}
+@keyframes stream-ui-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 .message-component.stream-ui.stream-ui--document { font-size: var(--reading-font-size, 16px); }
 .message-component.stream-ui:not([data-presentation="canvas"]) {
@@ -105,35 +110,35 @@
   .stream-ui__legend { display: flex; gap: 6px; flex-wrap: wrap; padding: 4px 0; }
   .stream-ui__legend [aria-pressed="false"] { opacity: .45; text-decoration: line-through; }
   .stream-ui__legend i { width: 8px; height: 8px; border-radius: 50%; }
-  .stream-ui__chart-context { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted-foreground); font-size: 13px; margin-top: -6px; }
-  .stream-ui__chart-context strong { font-size: 24px; color: var(--foreground); font-weight: 600; letter-spacing: -.04em; }
-  .stream-ui .stream-ui__explore { border: 0; padding: 0; margin: 4px 0 0; text-align: right; font-size: 12px; color: var(--muted-foreground); }
-  .stream-ui .stream-ui__explore summary { width: fit-content; margin-left: auto; font-size: 12px; cursor: pointer; }
-  .stream-ui__explore[open] { margin-bottom: 8px; }
-  .stream-ui__chart { width: 100%; display: block; overflow: visible; }
+  .stream-ui__chart-context { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; color: var(--muted-foreground); font-size: 12px; }
+  .stream-ui__chart-context small { font: inherit; }
+  .stream-ui__chart { width: 100%; height: 100%; display: block; }
   .stream-ui__chart text, .stream-ui__graph-scroll svg text { font-size: 13px; font-family: inherit; fill: var(--muted-foreground); }
-  .stream-ui__chart .stream-ui__endpoint { fill: var(--genui-accent); font-size: 17px; font-weight: 650; paint-order: stroke; stroke: var(--background); stroke-width: 4px; stroke-linejoin: round; }
-  .stream-ui__grid { stroke: var(--border); stroke-width: 1; }
-  .stream-ui__tooltip { min-height: 25px; padding: 4px 0 0; color: var(--muted-foreground); font-size: 13px; }
-  .stream-ui__graph { --graph-background: var(--background); --graph-foreground: var(--foreground); --graph-edge: var(--muted-foreground); --graph-node: var(--background); --graph-border: var(--border); }
+  .stream-ui__chart .stream-ui__endpoint { fill: var(--viz-series-1); font-size: 13px; font-weight: 600; paint-order: stroke; stroke: var(--background); stroke-width: 4px; stroke-linejoin: round; }
+  .stream-ui__grid, .stream-ui__guide { stroke: var(--viz-grid); stroke-width: 1; stroke-dasharray: 3 3; }
+  .stream-ui__data-point:focus { outline: none; }
+  .stream-ui__data-point:focus-visible rect { stroke: var(--ring); stroke-width: 2; vector-effect: non-scaling-stroke; }
+  .stream-ui__tooltip-anchor { position: absolute; inset-block-start: 14px; inline-size: max-content; pointer-events: none; }
+  .stream-ui__tooltip-anchor[data-side="right"] { transform: translateX(8px); }
+  .stream-ui__tooltip-anchor[data-side="left"] { transform: translateX(calc(-100% - 8px)); }
+  .stream-ui__graph { --graph-background: transparent; --graph-foreground: var(--foreground); --graph-edge: var(--viz-series-2); --graph-node: var(--background); --graph-border: color-mix(in oklab, var(--viz-series-2) 45%, var(--border)); }
   .stream-ui__graph[data-background="paper"] { --graph-background: #fafafa; --graph-node: #fff; --graph-foreground: #20242a; --graph-edge: #59626f; --graph-border: #cbd1d8; }
   .stream-ui__graph[data-background="warm"] { --graph-background: #f5f0e5; --graph-node: #fffdf7; --graph-foreground: #3c3429; --graph-edge: #76664f; --graph-border: #d3c5ac; }
   .stream-ui__graph[data-background="cool"] { --graph-background: #edf4fc; --graph-node: #fff; --graph-foreground: #213b55; --graph-edge: #526d89; --graph-border: #becfe2; }
   .stream-ui__graph[data-background="dark"] { --graph-background: #18212e; --graph-node: #243246; --graph-foreground: #f0f5ff; --graph-edge: #a2b4cc; --graph-border: #52647e; }
-  .stream-ui__graph-scroll { position: relative; overflow: hidden; height: clamp(260px, 45vw, 420px); border: 1px solid var(--graph-border); border-radius: 10px; background: var(--graph-background); overscroll-behavior: contain; }
-  .stream-ui__graph-fullscreen { position: absolute; top: 8px; right: 8px; z-index: 1; color: var(--graph-foreground); background: var(--graph-node); border-color: var(--graph-border); }
-  .stream-ui__graph:fullscreen { display: flex; flex-direction: column; gap: 0; width: 100%; height: 100%; padding: 16px; box-sizing: border-box; overflow: auto; background: var(--background); color: var(--foreground); }
-  .stream-ui__graph:fullscreen .stream-ui__toolbar { flex-shrink: 0; padding: 0 0 12px; }
-  .stream-ui__graph:fullscreen .stream-ui__graph-scroll { flex: 1; min-height: 0; height: auto; }
-  .stream-ui__graph-scroll > svg { display: block; width: 100%; height: 100%; min-width: 0; touch-action: none; user-select: none; cursor: grab; }
+  .stream-ui__graph-scroll { position: relative; overflow: clip; block-size: var(--graph-height); border-radius: var(--viz-radius); background: var(--graph-background); }
+  .stream-ui__graph[data-expanded] { display: flex; flex-direction: column; flex: 1 0 220px; min-block-size: 0; }
+  .stream-ui__graph[data-expanded] .stream-ui__graph-scroll { background: var(--viz-canvas); flex: 1; min-height: 0; }
+  .stream-ui__graph[data-expanded]:not([data-background="auto"]) .stream-ui__graph-scroll { background: var(--graph-background); }
+  .stream-ui__graph-scroll > svg { display: block; width: 100%; height: 100%; min-width: 0; touch-action: pan-y; user-select: none; cursor: grab; }
+  .stream-ui__graph[data-expanded] svg { touch-action: none; }
   .stream-ui__graph-scroll > svg:active { cursor: grabbing; }
   .stream-ui__graph .stream-ui__edge path { fill: none; stroke: var(--graph-edge); stroke-width: 1.5; opacity: .8; }
   .stream-ui__graph .stream-ui__edge text { fill: var(--graph-edge); paint-order: stroke; stroke: var(--graph-background); stroke-width: 5px; stroke-linejoin: round; }
   .stream-ui__graph .stream-ui__node rect { fill: var(--graph-node); stroke: var(--graph-border); }
   .stream-ui__graph .stream-ui__node text { fill: var(--graph-foreground); }
   .stream-ui__graph .stream-ui__node[data-selected="true"] rect { fill: var(--graph-node); stroke: var(--genui-accent); }
-  .stream-ui__graph[data-direction="TB"] .stream-ui__graph-scroll { height: 440px; }
-  .stream-ui__graph[data-layout="mindmap"] .stream-ui__edge path { stroke-width: 2.5; }
+  .stream-ui__graph[data-layout="mindmap"] .stream-ui__edge path { stroke-width: 2; }
   .stream-ui__graph[data-layout="mindmap"] .stream-ui__edge[data-cross-link="true"] path { stroke-dasharray: 5 4; stroke-width: 1.5; }
   .stream-ui__graph[data-layout="mindmap"] .stream-ui__node[data-root="true"] rect { fill: var(--primary); stroke: var(--primary); }
   .stream-ui__graph[data-layout="mindmap"] .stream-ui__node[data-root="true"] text { fill: var(--primary-foreground); font-weight: 650; }
@@ -148,7 +153,7 @@
   .stream-ui__detail p, .stream-ui__flow-detail p { margin: 4px 0; color: var(--muted-foreground); white-space: pre-wrap; }
   .stream-ui__linear ol { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 0; list-style: none; margin: 0; padding: 0; }
   .stream-ui__linear li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; }
-  .stream-ui__linear button { border: 1px solid var(--border); padding: 8px 14px; border-radius: 6px; font-size: 14px; color: var(--foreground); background: var(--background); cursor: pointer; }
+  .stream-ui__linear button { border: 1px solid var(--border); padding: 8px 14px; border-radius: 6px; font-size: 14px; color: var(--foreground); background: var(--background); cursor: pointer; transition: background-color var(--motion-control) var(--ease-micro), border-color var(--motion-control) var(--ease-micro), color var(--motion-control) var(--ease-micro); }
   .stream-ui__linear button[aria-pressed="true"] {
     color: var(--genui-accent);
     border-color: var(--genui-accent);
@@ -157,72 +162,41 @@
   .stream-ui__flow-arrow { color: var(--muted-foreground); margin-left: 8px; }
   .stream-ui__linear small { color: var(--muted-foreground); font-size: 12px; }
   .stream-ui__flow-detail { margin-top: 12px; padding: 8px 0 0; border-top: 1px solid var(--border); font-size: 14px; }
-  .stream-ui__table-scroll { inline-size: 100%; max-inline-size: 100%; min-inline-size: 0; overflow-x: auto; max-height: 420px; margin: 0; }
-  .stream-ui table { border-collapse: collapse; width: 100%; font-size: 14px; line-height: 1.65; }
-  .stream-ui th, .stream-ui td { text-align: left; border-bottom: 1px solid var(--border); padding: 10px 12px; white-space: normal; min-width: 90px; vertical-align: top; }
-  .stream-ui :where(th, td):first-child { padding-left: 0; }
-  .stream-ui :where(th, td):last-child { padding-right: 0; }
-  .stream-ui tbody th { font-weight: 600; color: var(--foreground); }
-  .stream-ui thead th { font-weight: 500; color: var(--muted-foreground); font-size: 13px; }
-  .stream-ui thead { position: sticky; top: 0; background: var(--background); }
-  .stream-ui__events { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
-  .stream-ui__events li { display: flex; gap: 20px; align-items: baseline; margin: 0; padding: 0; }
-  .stream-ui__events time { flex: 0 0 6rem; color: var(--muted-foreground); font-size: 13px; }
-  .stream-ui__events p { margin: 4px 0 0; font-size: 15px; color: var(--muted-foreground); }
-  .stream-ui .stream-ui__metrics { display: grid; grid-template-columns: repeat(var(--metric-columns), minmax(0, 1fr)); align-items: baseline; gap: 16px; padding: 0; margin: 0; list-style: none; }
-  .stream-ui__metrics .metric-card__item { border: 0; background: transparent; padding: 0; min-width: 0; }
+  .stream-ui__table-scroll { inline-size: 100%; min-inline-size: 0; overflow-x: auto; margin: 0; }
+  .stream-ui__events { list-style: none; margin: 0; padding: 0; }
+  .stream-ui__events li { position: relative; margin: 0; padding: 0 0 14px 22px; }
+  .stream-ui__events li:last-child { padding-block-end: 0; }
+  .stream-ui__events li::before { content: ""; position: absolute; inset: 9px auto -9px 3px; width: 1px; background: var(--viz-grid); }
+  .stream-ui__events li:last-child::before { display: none; }
+  .stream-ui__events li::after { content: ""; position: absolute; inset: 8px auto auto 0; width: 7px; height: 7px; border-radius: 50%; background: var(--viz-series-2); }
+  .stream-ui__events :is(time, small) { display: block; color: var(--muted-foreground); font-size: 12px; }
+  .stream-ui__events strong { font-size: 14px; font-weight: 600; }
+  .stream-ui__events p { margin: 2px 0 0; font-size: 14px; color: var(--muted-foreground); }
+  .stream-ui .stream-ui__metrics { display: grid; grid-template-columns: repeat(var(--metric-columns), minmax(0, 1fr)); gap: 12px 16px; padding: 0; margin: 0; list-style: none; }
+  .stream-ui__metrics .metric-card__item { display: grid; align-content: start; gap: 2px; border: 0; background: transparent; padding: 0; min-width: 0; }
   .stream-ui__metrics .metric-card__label { font-size: 13px; color: var(--muted-foreground); }
-  .stream-ui__metrics .metric-card__value { display: flex; align-items: baseline; gap: 4px; font-size: 32px; line-height: 1.3; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.035em; margin: 5px 0; }
-  .stream-ui__metrics [data-emphasis="primary"] .metric-card__value { font-size: 40px; }
-  .stream-ui__metrics [data-emphasis="context"] .metric-card__value { font-size: 24px; font-weight: 500; }
-  .stream-ui__metrics .metric-card__value small, .stream-ui__metrics .metric-card__hint { font-size: 13px; font-weight: 400; letter-spacing: normal; color: var(--muted-foreground); }
-  .stream-ui__footer { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 8px 0 0; font-size: 12px; color: var(--muted-foreground); }
-  .stream-ui[data-ui-component="graph"] > .stream-ui__footer { justify-content: flex-end; }
-  .stream-ui__footer > span { overflow-wrap: anywhere; white-space: pre-wrap; }
-  .stream-ui__footer strong { font-weight: 400; }
+  .stream-ui__metrics .metric-card__value { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; font-size: clamp(24px, 5cqi, 32px); line-height: 1.15; font-weight: 600; font-variant-numeric: tabular-nums; margin: 0; overflow-wrap: anywhere; }
+  .stream-ui__metrics .metric-card__value small, .stream-ui__metrics .metric-card__hint { font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
   .stream-ui__checks { display: grid; gap: 6px; list-style: none; margin: 10px 0 0; padding: 0; font-size: 13px; }
   .stream-ui__checks li { padding: 8px 12px; border-radius: 8px; background: var(--genui-surface-subtle); color: var(--foreground); }
   .stream-ui__checks li[data-severity="warning"] { background: var(--genui-check-warn-bg); color: var(--genui-check-warn-fg); }
   .stream-ui__checks li[data-severity="error"] { background: var(--genui-check-err-bg); color: var(--destructive); }
-  .stream-ui__series { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted-foreground); margin-top: 8px; }
-  .stream-ui__series span { display: inline-flex; align-items: center; gap: 6px; }
-  .stream-ui__series [data-hidden="true"] { opacity: .45; text-decoration: line-through; }
-  .stream-ui__series i { width: 8px; height: 8px; border-radius: 50%; }
-
-  /* Outrank prose list rules without changing ordinary Markdown or MetricCard. */
-  .message-component.stream-ui[data-ui-component="metric"] .stream-ui__metrics { padding: 0; margin: 0; }
-  .message-component.stream-ui[data-ui-component="metric"] .stream-ui__metrics > li { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(52px, auto) auto; align-items: start; gap: 4px; padding: 0; margin: 0; border: 0; }
-  .message-component.stream-ui[data-ui-component="metric"] .stream-ui__metrics .metric-card__value { grid-column: 1; grid-row: 2; min-height: 52px; height: auto; align-self: end; align-items: baseline; flex-wrap: wrap; line-height: 1.25; padding: 0; margin: 0; text-align: left; overflow-wrap: anywhere; }
-  .message-component.stream-ui[data-ui-component="metric"] .stream-ui__metrics .metric-card__hint { grid-column: 1; grid-row: 3; }
-  .message-component.stream-ui[data-ui-component] .stream-ui__linear ol, .message-component.stream-ui[data-ui-component] .stream-ui__events { padding: 0; margin: 0; }
-  .message-component.stream-ui[data-ui-component] .stream-ui__linear li, .message-component.stream-ui[data-ui-component] .stream-ui__events li { margin: 0; }
-
   @keyframes stream-ui-pulse { 50% { opacity: .3; } }
-  @media (prefers-reduced-motion: reduce) { .stream-ui[aria-busy="true"] .stream-ui__status::before { animation: none; } }
-  @media (max-width: 560px) {
-    .stream-ui__metrics .metric-card__value { font-size: 28px; }
-    .stream-ui__metrics [data-emphasis="primary"] .metric-card__value { font-size: 34px; }
-    .stream-ui__metrics [data-emphasis="context"] .metric-card__value { font-size: 22px; }
-    .stream-ui__chart text { font-size: 16px; }
-    .stream-ui__chart .stream-ui__endpoint { font-size: 18px; }
-    .stream-ui__linear ol { display: grid; }
-    .stream-ui__linear li { flex-wrap: nowrap; }
-    .stream-ui__linear li:first-child { padding-left: 28px; }
-    .stream-ui__flow-arrow { transform: rotate(90deg); margin-left: 0; width: 20px; }
-    .stream-ui__footer { align-items: flex-start; flex-wrap: wrap; }
-    .stream-ui__events li { gap: 12px; }
-    .stream-ui__events time { flex-basis: 4rem; }
-    .message-component.stream-ui[data-ui-component="metric"] .stream-ui__metrics > li { grid-template-rows: auto minmax(44px, auto) auto; }
-    .message-component.stream-ui[data-ui-component="metric"] .stream-ui__metrics .metric-card__value { min-height: 44px; height: auto; line-height: 1.25; }
-    .message-component.stream-ui :where(th, td) { min-width: 68px; padding-inline: 8px; }
-    .message-component.stream-ui :where(th, td):first-child { padding-left: 0; }
-    .message-component.stream-ui :where(th, td):last-child { padding-right: 0; }
+  @media (prefers-reduced-motion: reduce) {
+    .message-component.stream-ui { animation: none; }
+    .stream-ui[aria-busy="true"] .stream-ui__status::before { animation: none; }
   }
-  @supports (grid-template-rows: subgrid) {
-    .message-component.stream-ui[data-ui-component="metric"] .stream-ui__metrics > li { grid-template-rows: subgrid; grid-row: span 3; }
-  }
-  @container (max-width: 420px) {
-    .message-component.stream-ui[data-ui-component="metric"] .stream-ui__metrics:has(> li:nth-child(3)) { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 8px; }
-    .message-component.stream-ui[data-ui-component="metric"] .stream-ui__metrics:has(> li:nth-child(3)) > li:first-child { grid-column: 1 / -1; }
+  @container (max-width: 300px) {
+    .stream-ui .stream-ui__metrics:has(> li:nth-child(3)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 }
+
+.stream-ui--visualization { min-inline-size: 0; max-inline-size: 100%; margin-block: 16px; }
+.stream-ui--visualization :is(.stream-ui__events, .stream-ui__metrics) { list-style: none; margin: 0; padding: 0; }
+.stream-ui--visualization :is(.stream-ui__events, .stream-ui__metrics) > li { margin: 0; }
+
+/* Share the Markdown reading-table treatment without inheriting its toolbar. */
+:is([data-streamdown="table"], .visualization-table) { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.55; }
+:is([data-streamdown="table"], .visualization-table) :is(th, td) { padding: 8px 12px; text-align: start; vertical-align: top; white-space: normal; overflow-wrap: anywhere; border-block-end: 1px solid var(--border); }
+:is([data-streamdown="table"], .visualization-table) thead { background: transparent; }
+:is([data-streamdown="table"], .visualization-table) th { font-weight: 600; }
