@@ -192,3 +192,68 @@ for model, embed_input in [
     ("text-embedding-v1", .7),
 ]:
     _add("qwen", model, "CNY", embed_input, 0, source_url=QWEN)
+
+
+def official_price_entries(vendor: str | None, model_id: str, base_url: str | None,
+                           capabilities: dict[str, Any], now: Any) -> list[dict[str, Any]]:
+    """Reviewed local overrides, scoped to first-party endpoints only."""
+    from datetime import date
+    from urllib.parse import urlparse
+    from zoneinfo import ZoneInfo
+
+    try:
+        host = urlparse(base_url or "").hostname
+    except ValueError:
+        return []
+    model = model_id.strip().casefold()
+    if any(capabilities.get(key) not in (None, "", "standard") for key in ("billing_tier", "deployment", "plan", "mode")):
+        return []
+    items: list[dict[str, Any]] = []
+
+    def add(inp, out, cached, *, currency="USD", source, conditions=None, ttl=None, effective=None):
+        rules = dict(conditions or {})
+        if ttl:
+            rules["cache_write_per_million_by_ttl"] = ttl
+        if effective:
+            rules["rule_effective_date"] = effective
+        item = _entry(vendor, model, currency, inp, out, cached=cached, conditions=rules, source_url=source)
+        item.update(catalog_id=f"official:{vendor}:{model}:{rules.get('min_input_tokens', 0)}",
+                    source="official_rule", as_of="2026-11-11", original_unit="per_million_tokens")
+        items.append(item)
+
+    if (vendor, host, model) == ("openai", "api.openai.com", "gpt-5.6-sol"):
+        add("4", "20", "0.4", source=OPENAI, conditions={"max_input_tokens": 272000, "context_tier": "short"}, ttl={"30m": "5", "12h": "10"})
+        add("8", "30", "0.8", source=OPENAI, conditions={"min_input_tokens": 272001, "context_tier": "long"}, ttl={"30m": "10", "12h": "20"})
+    elif (vendor, host) == ("anthropic", "api.anthropic.com"):
+        src = "https://platform.claude.com/docs/en/about-claude/pricing"
+        if model == "claude-sonnet-4-6":
+            add("3", "15", "0.3", source=src, ttl={"5m": "3.75", "1h": "6"})
+        elif model == "claude-opus-5-5":
+            add("4", "20", "0.2", source=src, ttl={"5m": "5", "1h": "8"})
+        elif model == "claude-haiku-5-5":
+            add("0.1", "0.5", "0.01", source=src, conditions={"max_input_tokens": 100000, "context_tier": "short"}, ttl={"5m": "0.125", "1h": "0.2"})
+            add("0.5", "2.5", "0.05", source=src, conditions={"min_input_tokens": 100001, "context_tier": "long"}, ttl={"5m": "0.625", "1h": "1"})
+    elif (vendor, host, model) == ("google", "generativelanguage.googleapis.com", "gemini-3.1-pro-preview"):
+        for item in PRICING_CATALOG:
+            if item["provider_key"] == vendor and item["model_id"] == model:
+                add(item["native_input_per_million"], item["native_output_per_million"],
+                    item["native_cached_input_per_million"], source=GEMINI, conditions=item["conditions"])
+    elif ((vendor, host, model) == ("deepseek", "api.deepseek.com", "deepseek-flash")
+          or ((vendor, host) == ("alibaba-cn", "dashscope.aliyuncs.com")
+              and model in {"deepseek-v4.1-flash", "deepseek-v4.1-flash-1017"}
+              and capabilities.get("region") in (None, "", "cn-beijing"))):
+        local_day = now.astimezone(ZoneInfo("Asia/Shanghai")).date()
+        updated = local_day >= date(2026, 11, 11)
+        if vendor == "deepseek" and not updated:
+            return []
+        conditions = {"time_zone": "Asia/Shanghai", "peak_multiplier": "2", "require_cache_read_usage": True}
+        if vendor == "deepseek":
+            conditions.update(peak_windows=["09:00-12:00", "14:00-18:00"], peak_weekdays=list(range(5)),
+                peak_excluded_dates=list(capabilities.get("billing_holidays") or []),
+                holiday_calendar_years=list(capabilities.get("billing_holiday_calendar_years") or []),
+                require_holiday_calendar=True)
+        else:
+            conditions.update(peak_windows=["08:00-22:00"])
+        add("1", "4", "0.02" if updated else None, currency="CNY", source=DS if vendor == "deepseek" else QWEN,
+            conditions=conditions, effective="2026-11-11" if updated else None)
+    return items

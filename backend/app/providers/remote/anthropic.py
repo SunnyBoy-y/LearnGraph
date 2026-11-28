@@ -130,51 +130,41 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
     def _normalized_usage(usage: dict[str, Any]) -> ProviderUsage:
         uncached = max(0, int(usage.get("input_tokens") or 0))
         cached = max(0, int(usage.get("cache_read_input_tokens") or 0))
-        created = max(0, int(usage.get("cache_creation_input_tokens") or 0))
-        return {
+        detail = usage.get("cache_creation")
+        parts = {ttl: int(detail[key]) for ttl, key in (
+            ("5m", "ephemeral_5m_input_tokens"), ("1h", "ephemeral_1h_input_tokens"))
+            if isinstance(detail, dict) and detail.get(key) is not None}
+        created = usage.get("cache_creation_input_tokens")
+        created = int(created) if created is not None else sum(parts.values())
+        result: ProviderUsage = {
             "input_tokens": uncached + cached + created,
-            "cached_input_tokens": cached,
-            "cache_creation_input_tokens": created,
             "output_tokens": max(0, int(usage.get("output_tokens") or 0)),
             "reasoning_tokens": 0,
         }
+        if usage.get("cache_read_input_tokens") is not None:
+            result["cached_input_tokens"] = cached
+        if usage.get("cache_creation_input_tokens") is not None or parts:
+            result["cache_creation_input_tokens"] = created
+        if parts:
+            result["cache_write_tokens_by_ttl"] = parts
+        return result
 
     def _merge_usage(self, usage: dict[str, Any]) -> None:
-        current_cached = int(self.last_usage.get("cached_input_tokens") or 0)
-        current_created = int(self.last_usage.get("cache_creation_input_tokens") or 0)
-        current_uncached = max(
-            0,
-            int(self.last_usage.get("input_tokens") or 0)
-            - current_cached
-            - current_created,
-        )
-        uncached = (
-            max(0, int(usage.get("input_tokens") or 0))
-            if "input_tokens" in usage
-            else current_uncached
-        )
-        cached = (
-            max(0, int(usage.get("cache_read_input_tokens") or 0))
-            if "cache_read_input_tokens" in usage
-            else current_cached
-        )
-        created = (
-            max(0, int(usage.get("cache_creation_input_tokens") or 0))
-            if "cache_creation_input_tokens" in usage
-            else current_created
-        )
-        output = (
-            max(0, int(usage.get("output_tokens") or 0))
-            if "output_tokens" in usage
-            else int(self.last_usage.get("output_tokens") or 0)
-        )
-        self.last_usage = {
-            "input_tokens": uncached + cached + created,
-            "cached_input_tokens": cached,
-            "cache_creation_input_tokens": created,
-            "output_tokens": output,
-            "reasoning_tokens": 0,
-        }
+        previous = self.last_usage
+        cached = previous.get("cached_input_tokens", 0)
+        created = previous.get("cache_creation_input_tokens", 0)
+        native = {"input_tokens": previous.get("input_tokens", 0) - cached - created,
+                  "output_tokens": previous.get("output_tokens", 0)}
+        if "cached_input_tokens" in previous:
+            native["cache_read_input_tokens"] = cached
+        if "cache_creation_input_tokens" in previous and "cache_creation" not in usage:
+            native["cache_creation_input_tokens"] = created
+        parts = previous.get("cache_write_tokens_by_ttl") or {}
+        merged = {"cache_creation": {
+            **{f"ephemeral_{ttl}_input_tokens": count for ttl, count in parts.items()},
+            **(usage.get("cache_creation") or {}),
+        }}
+        self.last_usage = self._normalized_usage({**native, **usage, **merged})
 
     # Date suffixes such as -20250514 are not minor model versions.
     _MODEL_VERSION_RE = re.compile(r"^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d{1,2})(?!\d))?")

@@ -234,7 +234,7 @@ def test_models_dev_native_currency_is_selected_without_conversion(client, regis
     def tariff(currency, source):
         return dict(currency=currency, provider_key="native-vendor", model_id="catalog-model", catalog_id=source+currency,
             native_input_per_million="0.25", native_output_per_million="0", conditions={}, source=source, source_url="https://models.dev")
-    monkeypatch.setattr(module, "price_entry_for_model", lambda *args, currency=None, **kwargs: tariff(currency, "models_dev") if currency in currencies else None)
+    monkeypatch.setattr(module, "model_price_entries", lambda *args, **kwargs: [tariff(currency, "models_dev") for currency in currencies])
     with SessionLocal() as db:
         config = db.get(ProviderConfig, provider)
         config.capabilities = {"pricing_provider_key": "native-vendor"}
@@ -315,7 +315,7 @@ def test_missing_models_dev_price_never_reuses_an_old_automatic_tariff(client, r
     from app.services import billing as module
 
     _, workspace, provider = setup_native(register_user)
-    monkeypatch.setattr(module, "price_entry_for_model", lambda *args, **kwargs: None)
+    monkeypatch.setattr(module, "model_price_entries", lambda *args, **kwargs: [])
     with SessionLocal() as db:
         config = db.get(ProviderConfig, provider)
         config.capabilities = {"pricing_provider_key": "openai", "billing_currency": "USD"}

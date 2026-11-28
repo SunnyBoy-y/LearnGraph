@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 from typing import Any
@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError
 from app.core.money import amount_text, currency_code, decimal_amount, exact_money, sum_amounts
 from app.domain.models import BudgetAlert, BudgetPolicy, PriceVersion, ProviderConfig, UsageEvent, Workspace, utc_now
-from app.providers.models_dev import price_entry_for_model
+from app.providers.models_dev import model_price_entries
+from app.services.pricing_catalog import official_price_entries
 from app.repositories.audit import AuditRepository
 from app.repositories.domain import BudgetAlertRepository, BudgetPolicyRepository, PriceVersionRepository, UsageRepository
 
@@ -29,8 +30,8 @@ class BillingQuote:
     currency: str | None
     price_version_id: str | None = None
     input_per_million: str = "0"
-    cached_input_per_million: str = "0"
-    cache_write_per_million: str = "0"
+    cached_input_per_million: str | None = "0"
+    cache_write_per_million: str | None = "0"
     output_per_million: str = "0"
     fixed_per_call: str = "0"
     price_multiplier: str = "1"
@@ -44,6 +45,18 @@ class BillingQuote:
     schema_version: int = 2
     durable_reservation: bool = False
     approval_fingerprint: str | None = None
+    tariffs: list[dict[str, Any]] | None = None
+    tariff_conditions: dict[str, Any] = field(default_factory=dict)
+    cache_write_rates: dict[str, str] = field(default_factory=dict)
+
+    def for_input(self, tokens: int) -> BillingQuote:
+        if self.tariffs is None:
+            return self  # Quotes persisted before rule snapshots keep their original rates.
+        for tariff in self.tariffs:
+            if (tariff["minimum"] <= tokens
+                and (tariff["maximum"] is None or tokens <= tariff["maximum"])):
+                return replace(self, **tariff["rates"])
+        return replace(self, price_version_id=None, source="unknown", tariff_conditions={})
 
     def snapshot(self) -> dict[str, Any]:
         return asdict(self)
@@ -254,22 +267,23 @@ class BillingService:
         # Some existing internal provider ports have no persisted configuration.
         # They can produce usage, but no vendor/currency is inferred from their
         # name. Unknown pricing is still blocked by any matching hard budget.
-        price = self._active_price(provider_id, model_id, feature, current, max(0, estimated_input_tokens)) if configured else None
-        if configured and (price is None or price.source != MANUAL_PRICE_SOURCE):
-            price = self._seed_default_catalog_price(provider_id=provider_id, model_id=model_id, feature=feature,
-                now=current, input_tokens=max(0, estimated_input_tokens), existing=price)
         declared = (configured.capabilities or {}).get("billing_currency") if configured else None
-        native_currency = price.currency if price else (currency_code(declared) if declared else None)
-        quote = BillingQuote(provider_id, model_id, feature, True, native_currency,
+        quote = BillingQuote(provider_id, model_id, feature, True, currency_code(declared) if declared else None,
                              quoted_at=current.isoformat(), workspace_id=self.workspace_id, durable_reservation=durable_reservation)
-        if price:
-            quote.price_version_id, quote.source = price.id, price.source
-            quote.input_per_million, quote.output_per_million, quote.fixed_per_call = price.input_per_million, price.output_per_million, price.fixed_per_call
-            quote.cached_input_per_million = price.cached_input_per_million if price.cached_input_per_million is not None else price.input_per_million
-            quote.cache_write_per_million = price.cache_write_per_million if price.cache_write_per_million is not None else price.input_per_million
-            quote.price_multiplier = amount_text(self._price_multiplier(price, current))
-            quote.rates_by_unit = dict(price.rates_by_unit or {})
-            quote.projected_amount = self._cost(quote, max(0, estimated_input_tokens), max(0, estimated_output_tokens), 0, 0, estimated_units)
+        if configured:
+            quote.tariffs = self._freeze_tariffs(configured, model_id, feature, current)
+            if quote.tariffs and quote.currency is None:
+                quote.currency = quote.tariffs[0]["rates"]["currency"]
+            inp = max(0, estimated_input_tokens)
+            quote = quote.for_input(inp)
+            if quote.price_version_id:
+                # With no upstream usage yet, assume no hits and budget for the
+                # highest configured cache-write rate on this tier.
+                estimate_rate = max(map(decimal_amount, [quote.input_per_million,
+                    *quote.cache_write_rates.values(),
+                    (quote.cache_write_per_million or "0") if (configured.capabilities or {}).get("billing_estimate_cache_write") else "0"]))
+                quote.projected_amount = self._cost(replace(quote, input_per_million=amount_text(estimate_rate)),
+                    inp, max(0, estimated_output_tokens), 0, 0, estimated_units)
         if reserve:
             self._reserve(quote)
         else:
@@ -406,12 +420,28 @@ class BillingService:
         key = quote.quote_id + ":" + str(max(1, int(attempt)))
         self._lock_budget()
         event = self.db.scalar(self.usage.query().where(UsageEvent.idempotency_key == key))
-        tokens_required = any(decimal_amount(rate) for rate in (quote.input_per_million, quote.cached_input_per_million,
+        units = dict(usage_units or {})
+        inp, out = max(0, int(input_tokens)), max(0, int(output_tokens))
+        cached = int(units.get("cached_input_tokens", cached_input_tokens))
+        created = int(units.get("cache_creation_input_tokens", cache_creation_input_tokens))
+        reasoning_tokens = units.get("reasoning_tokens", reasoning_tokens)
+        valid_cache_usage = (min(cached, created) >= 0 and cached + created <= inp
+            and ("uncached_input_tokens" not in units or units["uncached_input_tokens"] == inp - cached - created))
+        if quote.tariffs is None:
+            cached = min(inp, max(0, cached))
+            created = min(inp-cached, max(0, created))
+            valid_cache_usage = True
+        if usage_reported:
+            quote = quote.for_input(inp)
+        if quote.tariff_conditions.get("require_cache_read_usage") and inp and not cached and "cached_input_tokens" not in units:
+            valid_cache_usage = False
+        breakdown = None
+        tokens_required = any(rate is not None and decimal_amount(rate) for rate in (quote.input_per_million, quote.cached_input_per_million,
             quote.cache_write_per_million, quote.output_per_million))
-        zero_tariff = not decimal_amount(quote.price_multiplier) or not any(decimal_amount(rate) for rate in (
+        zero_tariff = not decimal_amount(quote.price_multiplier) or not any(rate is not None and decimal_amount(rate) for rate in (
             quote.input_per_million, quote.cached_input_per_million, quote.cache_write_per_million,
-            quote.output_per_million, quote.fixed_per_call, *quote.rates_by_unit.values()))
-        actual_usage_available = usage_reported or zero_tariff or (bool(usage_units) and not tokens_required)
+            quote.output_per_million, quote.fixed_per_call, *quote.cache_write_rates.values(), *quote.rates_by_unit.values()))
+        actual_usage_available = usage_reported or (zero_tariff and not (quote.tariffs and len(quote.tariffs) > 1)) or (bool(units) and not tokens_required)
         actual_report_available = provider_reported_cost_amount is not None or (actual_usage_available and quote.price_version_id is not None)
         if event and event.record_stage == "settled" and (event.cost_amount is not None or not actual_report_available):
             self.db.commit()
@@ -422,9 +452,6 @@ class BillingService:
                 event = self.usage.add(UsageEvent(workspace_id=self.workspace_id, provider_id=quote.provider_id,
                     model_id=quote.model_id, feature=quote.feature, idempotency_key=key, created_at=utc_now()))
             event.idempotency_key = key
-        inp, out = max(0, int(input_tokens)), max(0, int(output_tokens))
-        cached = min(inp, max(0, int(cached_input_tokens)))
-        created = min(inp-cached, max(0, int(cache_creation_input_tokens)))
         currency = quote.currency
         if not quote.remote_capability:
             amount, status, source = "0", "non_billable", "non_billable"
@@ -434,7 +461,8 @@ class BillingService:
             currency = currency_code(provider_reported_currency)
             amount, status, source = amount_text(provider_reported_cost_amount), "provider_reported", "provider_reported"
         elif quote.price_version_id and actual_usage_available:
-            amount = self._cost(quote, inp, out, cached, created, usage_units)
+            breakdown = self._cost_components(quote, inp, out, cached, created, units) if valid_cache_usage else None
+            amount = sum_amounts(breakdown.values()) if breakdown is not None else None
             status, source = ("priced", quote.source) if amount is not None else ("unpriced_units", "unknown")
         else:
             # Missing actual usage is unknown, never a fabricated zero.
@@ -447,7 +475,10 @@ class BillingService:
         event.cached_input_tokens, event.cache_creation_input_tokens = cached, created
         event.reasoning_tokens, event.total_tokens = min(out, max(0, int(reasoning_tokens))), inp+out
         event.latency_ms, event.price_version_id = max(0, int(latency_ms)), quote.price_version_id
-        event.pricing_snapshot, event.usage_units = quote.snapshot(), dict(usage_units or {})
+        event.pricing_snapshot, event.usage_units = quote.snapshot(), units
+        if quote.tariffs is not None:
+            event.pricing_snapshot = {**event.pricing_snapshot, "settled_at": utc_now().isoformat(),
+                "cost_components": breakdown, "ordinary_input_tokens": inp - cached - created if valid_cache_usage else None}
         event.reservation_expires_at = None
         self.db.flush()
         self.db.commit()
@@ -457,26 +488,46 @@ class BillingService:
     @staticmethod
     def _cost(quote: BillingQuote, inp: int, out: int, cached: int, created: int,
               units: dict[str, Any] | None = None) -> str | None:
+        components = BillingService._cost_components(quote, inp, out, cached, created, units or {})
+        return sum_amounts(components.values()) if components is not None else None
+
+    @staticmethod
+    def _cost_components(quote: BillingQuote, inp: int, out: int, cached: int, created: int,
+                         units: dict[str, Any]) -> dict[str, str] | None:
         with localcontext() as context:
             context.prec = 256
-            if not decimal_amount(quote.price_multiplier):
-                return "0"
-            value = (Decimal(inp-cached-created)*decimal_amount(quote.input_per_million)
-                + Decimal(cached)*decimal_amount(quote.cached_input_per_million)
-                + Decimal(created)*decimal_amount(quote.cache_write_per_million)
-                + Decimal(out)*decimal_amount(quote.output_per_million)) / Decimal(1000000)
-            value += decimal_amount(quote.fixed_per_call)
-            for unit, rate in quote.rates_by_unit.items():
-                if not decimal_amount(rate):
-                    continue
-                if not units or unit not in units:
+            multiplier = decimal_amount(quote.price_multiplier)
+            if not multiplier:
+                return {}
+            tokens = {"input": (inp-cached-created, quote.input_per_million),
+                      "cache_read": (cached, quote.cached_input_per_million),
+                      "output": (out, quote.output_per_million)}
+            details = units.get("cache_write_tokens_by_ttl")
+            if quote.tariffs is not None and details is not None:
+                if (not isinstance(details, dict) or any(type(n) is not int or n < 0 for n in details.values())
+                    or sum(details.values()) != created):
                     return None
-                value += decimal_amount(units[unit])*decimal_amount(rate)
+                for ttl, count in details.items():
+                    rate = quote.cache_write_rates.get(ttl) if quote.cache_write_rates else quote.cache_write_per_million
+                    tokens[f"cache_write:{ttl}"] = (count, rate)
+            else:
+                tokens["cache_write"] = (created, quote.cache_write_per_million)
+            if any(count and rate is None for count, rate in tokens.values()):
+                return None
             try:
-                return amount_text(value*decimal_amount(quote.price_multiplier))
+                result = {name: amount_text(Decimal(count)*decimal_amount(rate)*multiplier / Decimal(1000000))
+                          if count else "0" for name, (count, rate) in tokens.items()}
+                result["fixed_per_call"] = amount_text(decimal_amount(quote.fixed_per_call)*multiplier)
+                for unit, rate in quote.rates_by_unit.items():
+                    if not decimal_amount(rate):
+                        continue
+                    if unit not in units:
+                        return None
+                    result[f"unit:{unit}"] = amount_text(decimal_amount(units[unit])*decimal_amount(rate)*multiplier)
+                # Check the total against the same precision limits as each component.
+                sum_amounts(result.values())
+                return result
             except ValueError:
-                # Preserve unsupported legacy rate evidence as unknown rather
-                # than rounding a charge or crashing after a provider call.
                 return None
 
     def _totals_for_policy(self, policy: BudgetPolicy, start: datetime, end: datetime) -> tuple[Decimal, Decimal, int]:
@@ -533,26 +584,68 @@ class BillingService:
             raise AppError(404, "provider_not_found", "Provider is not in the current workspace")
         return provider
 
-    def _active_price(self, provider_id: str, model_id: str, feature: str, now: datetime, input_tokens: int = 0) -> PriceVersion | None:
-        provider = self._require_provider(provider_id)
-        candidates = [price for price in self.db.scalars(self.prices.query().where(
-            PriceVersion.provider_id == provider_id, PriceVersion.model_id.in_([model_id, "*"]),
+    def _matching_prices(self, provider: ProviderConfig, model_id: str, feature: str, now: datetime) -> list[PriceVersion]:
+        return [price for price in self.db.scalars(self.prices.query().where(
+            PriceVersion.provider_id == provider.id, PriceVersion.model_id.in_([model_id, "*"]),
             PriceVersion.feature.in_([feature, "*"]), PriceVersion.effective_at <= now)).all()
             if (price.retired_at is None or self._as_utc(price.retired_at) > now)
-            and self._conditions_match(price.conditions or {}, input_tokens, provider) and not (price.conditions or {}).get("native_unpriced")]
-        if not candidates:
-            return None
-        declared_currency = (provider.capabilities or {}).get("billing_currency")
-        if declared_currency:
-            candidates = [price for price in candidates if price.currency == currency_code(declared_currency)]
-        if not candidates:
-            return None
-        manual = [price for price in candidates if price.source == MANUAL_PRICE_SOURCE]
-        if not manual:
-            # Auto prices are revalidated against the current snapshot below.
-            # An obsolete, more specific tier must not outrank its replacement.
-            return max(candidates, key=lambda price: (self._as_utc(price.effective_at), price.version))
-        candidates = manual
+            and self._conditions_match(price.conditions or {}, None, provider)
+            and not (price.conditions or {}).get("native_unpriced")]
+
+    def _freeze_tariffs(self, provider: ProviderConfig, model_id: str, feature: str, now: datetime) -> list[dict[str, Any]]:
+        capabilities = provider.capabilities or {}
+        declared = capabilities.get("billing_currency")
+        vendor = self._provider_catalog_key(provider)
+        official = official_price_entries(vendor, model_id, provider.base_url, capabilities, now)
+        catalog = model_price_entries(model_id, provider_key=vendor) if vendor else []
+        def eligible(currency: str, conditions: dict[str, Any]) -> bool:
+            return (not declared or currency == currency_code(declared)) and self._conditions_match(conditions, None, provider)
+        official, catalog = ([item for item in group if eligible(item["currency"], item["conditions"])]
+                             for group in (official, catalog))
+        persisted = self._matching_prices(provider, model_id, feature, now)
+        manual = [price for price in persisted if price.source == MANUAL_PRICE_SOURCE and eligible(price.currency, price.conditions or {})]
+        boundaries = {0}
+        for conditions in [*(price.conditions or {} for price in manual), *(item["conditions"] for item in official + catalog)]:
+            if conditions.get("min_input_tokens") is not None:
+                boundaries.add(int(conditions["min_input_tokens"]))
+            if conditions.get("max_input_tokens") is not None:
+                boundaries.add(int(conditions["max_input_tokens"]) + 1)
+        starts = sorted(point for point in boundaries if point >= 0)
+        tariffs = []
+        for index, start in enumerate(starts):
+            maximum = starts[index + 1] - 1 if index + 1 < len(starts) else None
+            overrides = [price for price in manual if self._conditions_match(price.conditions or {}, start)]
+            if overrides:
+                price = self._select_manual_price(overrides, model_id, feature)
+            else:
+                choices = [item for item in official if self._conditions_match(item["conditions"], start)]
+                if not choices:
+                    choices = [item for item in catalog if self._conditions_match(item["conditions"], start)]
+                if len({item["currency"] for item in choices}) > 1:
+                    raise AppError(409, "pricing_currency_ambiguous", "Select the provider's native billing currency before execution")
+                if len(choices) != 1:
+                    continue
+                price = self._seed_default_catalog_price(provider.id, model_id, feature, now, choices[0], persisted)
+            conditions = dict(price.conditions or {})
+            multiplier = self._price_multiplier(price, now)
+            if multiplier is None:
+                continue
+            tariffs.append({"minimum": start, "maximum": maximum, "rates": dict(
+                currency=price.currency, price_version_id=price.id, source=price.source,
+                input_per_million=price.input_per_million, output_per_million=price.output_per_million,
+                cached_input_per_million=price.cached_input_per_million, cache_write_per_million=price.cache_write_per_million,
+                cache_write_rates=dict(conditions.get("cache_write_per_million_by_ttl") or {}),
+                fixed_per_call=price.fixed_per_call, rates_by_unit=dict(price.rates_by_unit or {}),
+                price_multiplier=amount_text(multiplier), tariff_conditions={**conditions,
+                    "time_band": ("peak" if decimal_amount(multiplier) != 1 else "off_peak") if conditions.get("peak_windows") else None,
+                    "pricing_time_basis": "preflight"},
+            )})
+        if len({tariff["rates"]["currency"] for tariff in tariffs}) > 1:
+            raise AppError(409, "pricing_currency_ambiguous", "Select the provider's native billing currency before execution")
+        return tariffs
+
+    @staticmethod
+    def _select_manual_price(candidates: list[PriceVersion], model_id: str, feature: str) -> PriceVersion:
         def rank(price: PriceVersion) -> tuple[int, ...]:
             binding = price.conditions or {}
             specificity = sum(binding.get(key) is not None for key in ("region", "endpoint", "billing_tier", "min_input_tokens", "max_input_tokens"))
@@ -562,51 +655,44 @@ class BillingService:
         finalists = [price for price in candidates if rank(price) == best_rank]
         if len({price.currency for price in finalists}) > 1:
             raise AppError(409, "pricing_currency_ambiguous", "Select the provider's billing currency before calling a model with tariffs in both currencies")
-        return max(finalists, key=lambda price: (self._as_utc(price.effective_at), price.version))
+        return max(finalists, key=lambda price: (BillingService._as_utc(price.effective_at), price.version, price.id))
 
     @staticmethod
     def _provider_catalog_key(provider: ProviderConfig) -> str | None:
         declared = (provider.capabilities or {}).get("pricing_provider_key")
+        host = BillingService._provider_host(provider)
         if isinstance(declared, str) and declared.strip():
-            return declared.strip().casefold()
-        kinds = {"openai_responses": "openai", "deepseek_chat": "deepseek", "qwen": "qwen"}
-        if provider.provider_type in kinds:
-            return kinds[provider.provider_type]
-        try:
-            host = (urlparse(provider.base_url or "").hostname or "").casefold()
-        except ValueError:
-            return None
+            key = declared.strip().casefold()
+            if key == "qwen":
+                return {"dashscope.aliyuncs.com": "alibaba-cn", "dashscope-intl.aliyuncs.com": "alibaba"}.get(host)
+            return key
+        if not host:
+            return {"openai_responses": "openai", "deepseek_chat": "deepseek"}.get(provider.provider_type) if not provider.base_url else None
         for suffix, vendor in (("api.openai.com", "openai"), ("api.deepseek.com", "deepseek"),
-            ("dashscope.aliyuncs.com", "qwen"), ("moonshot.cn", "kimi"), ("kimi.com", "kimi"),
-            ("z.ai", "zai"), ("bigmodel.cn", "zai"), ("minimax.io", "minimax"),
+            ("dashscope.aliyuncs.com", "alibaba-cn"), ("dashscope-intl.aliyuncs.com", "alibaba"),
+            ("api.moonshot.cn", "moonshotai-cn"), ("api.moonshot.ai", "moonshotai"),
+            ("api.kimi.com", "kimi"), ("api.z.ai", "zai"), ("open.bigmodel.cn", "zhipuai"),
+            ("api.minimax.io", "minimax"), ("openrouter.ai", "openrouter"),
             ("generativelanguage.googleapis.com", "google"), ("api.anthropic.com", "anthropic")):
-            if host == suffix or host.endswith("." + suffix):
+            if host == suffix:
                 return vendor
         return None
+
+    @staticmethod
+    def _provider_host(provider: ProviderConfig) -> str:
+        try:
+            return (urlparse(provider.base_url or "").hostname or "").casefold()
+        except ValueError:
+            return ""
 
     def provider_ids_for_catalog_key(self, provider_key: str) -> list[str]:
         return [provider.id for provider in self.db.scalars(select(ProviderConfig).where(ProviderConfig.workspace_id == self.workspace_id)).all()
             if self._provider_catalog_key(provider) == provider_key.strip().casefold()]
 
-    def _seed_default_catalog_price(self, *, provider_id: str, model_id: str, feature: str,
-                                   now: datetime, input_tokens: int, existing: PriceVersion | None = None) -> PriceVersion | None:
-        provider = self._require_provider(provider_id)
-        vendor = self._provider_catalog_key(provider)
-        if vendor is None:
-            return None
-        declared_currency = (provider.capabilities or {}).get("billing_currency")
-        native_currencies = [currency_code(declared_currency)] if declared_currency else ["USD", "CNY"]
-        network_choices = [entry for currency in native_currencies
-            if (entry := price_entry_for_model(model_id, input_tokens, provider_key=vendor, currency=currency))
-            and self._conditions_match(entry.get("conditions") or {}, input_tokens, provider)]
-        choices = network_choices
-        if len({entry["currency"] for entry in choices}) > 1:
-            raise AppError(409, "pricing_currency_ambiguous", "Select the provider's native billing currency before execution")
-        item = choices[-1] if choices else None
-        if item is None:
-            return None
-        source = f"models_dev:{item.get('source_url') or 'https://models.dev/api.json'}"
-        conditions = {**(item.get("conditions") or {}), "catalog_id": item["catalog_id"], "catalog_provider_key": vendor,
+    def _seed_default_catalog_price(self, provider_id: str, model_id: str, feature: str,
+                                    now: datetime, item: dict[str, Any], persisted: list[PriceVersion]) -> PriceVersion:
+        source = f"{item.get('source', 'models_dev')}:{item.get('source_url')}"
+        conditions = {**item["conditions"], "catalog_id": item["catalog_id"], "catalog_provider_key": item["provider_key"],
             "catalog_as_of": item.get("as_of"), "catalog_source_url": item.get("source_url"), "native_schema": 2}
         amounts = {
             "input_per_million": amount_text(item["native_input_per_million"]),
@@ -616,22 +702,26 @@ class BillingService:
             "fixed_per_call": amount_text(item.get("native_fixed_per_call", "0")),
         }
         units = {key: amount_text(value) for key, value in (item.get("rates_by_unit") or {}).items()}
-        if (existing is not None and existing.source == source and existing.currency == item["currency"]
-            and existing.model_id == model_id and existing.feature == feature
-            and existing.conditions == conditions and (existing.rates_by_unit or {}) == units
-            and all(getattr(existing, key) == value for key, value in amounts.items())):
+        existing = next((price for price in reversed(persisted) if price.source == source
+            and price.currency == item["currency"] and price.model_id == model_id and price.feature == feature
+            and price.conditions == conditions and (price.rates_by_unit or {}) == units
+            and all(getattr(price, key) == value for key, value in amounts.items())), None)
+        if existing is not None:
             return existing
-        return self.create_price(provider_id=provider_id, model_id=model_id, feature=feature, currency=item["currency"],
+        price = self.create_price(provider_id=provider_id, model_id=model_id, feature=feature, currency=item["currency"],
             **amounts, rates_by_unit=units, effective_at=now, commit=False, source=source, conditions=conditions)
+        persisted.append(price)
+        return price
 
     @staticmethod
-    def _conditions_match(conditions: dict[str, Any], input_tokens: int, provider: ProviderConfig | None = None) -> bool:
-        if ((conditions.get("min_input_tokens") is not None and input_tokens < int(conditions["min_input_tokens"]))
+    def _conditions_match(conditions: dict[str, Any], input_tokens: int | None, provider: ProviderConfig | None = None) -> bool:
+        if input_tokens is not None and (
+            (conditions.get("min_input_tokens") is not None and input_tokens < int(conditions["min_input_tokens"]))
             or (conditions.get("max_input_tokens") is not None and input_tokens > int(conditions["max_input_tokens"]))):
             return False
         if provider:
             capabilities = provider.capabilities or {}
-            for key in ("region", "endpoint", "billing_tier"):
+            for key in ("region", "endpoint", "billing_tier", "deployment", "plan", "mode", "modality"):
                 expected = conditions.get(key)
                 if expected is not None:
                     actual = provider.base_url if key == "endpoint" else capabilities.get(key)
@@ -646,12 +736,20 @@ class BillingService:
         if windows:
             from zoneinfo import ZoneInfo
             local = now.astimezone(ZoneInfo(str(conditions.get("time_zone") or "UTC")))
+            weekdays = conditions.get("peak_weekdays")
+            if weekdays is not None and local.weekday() not in weekdays:
+                return "1"
             minute = local.hour*60 + local.minute
             for window in windows:
                 start, end = str(window).split("-", 1)
                 sh, sm = map(int, start.split(":"))
                 eh, em = map(int, end.split(":"))
-                if sh*60+sm <= minute < eh*60+em:
+                first, last = sh*60+sm, eh*60+em
+                if (first <= minute < last) if first <= last else (minute >= first or minute < last):
+                    if local.date().isoformat() in conditions.get("peak_excluded_dates", []):
+                        return "1"
+                    if conditions.get("require_holiday_calendar") and local.year not in conditions.get("holiday_calendar_years", []):
+                        return None
                     return conditions.get("peak_multiplier", "1")
         return "1"
 

@@ -14,7 +14,7 @@ from jsonschema.exceptions import SchemaError, ValidationError
 from app.providers.dialects import thinking_off_verdict
 from app.providers.model_options import ModelCallOptions
 from app.providers.qwen_catalog import is_dashscope_origin
-from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent
+from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent, ProviderUsage
 from app.providers.remote.response_citations import ResponseCitations
 from app.providers.remote.schema_compat import sanitize_tool_definitions
 
@@ -658,26 +658,33 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
     supports_agent_tools = True
 
     @staticmethod
-    def _usage_from_response(response: object) -> dict[str, int]:
+    def _usage_from_response(response: object) -> ProviderUsage:
         usage = response.get("usage") if isinstance(response, dict) else None
-        if not isinstance(usage, dict):
+        if not isinstance(usage, dict) or usage.get("input_tokens") is None or usage.get("output_tokens") is None:
             return {}
-        input_details = usage.get("input_tokens_details") or {}
-        output_details = usage.get("output_tokens_details") or {}
-        return {
-            "input_tokens": int(usage.get("input_tokens") or 0),
-            "cached_input_tokens": int(
-                (input_details.get("cached_tokens") or 0)
-                if isinstance(input_details, dict)
-                else 0
-            ),
-            "output_tokens": int(usage.get("output_tokens") or 0),
-            "reasoning_tokens": int(
-                (output_details.get("reasoning_tokens") or 0)
-                if isinstance(output_details, dict)
-                else 0
-            ),
+        input_details = usage.get("input_tokens_details")
+        input_details = input_details if isinstance(input_details, dict) else {}
+        output_details = usage.get("output_tokens_details")
+        output_details = output_details if isinstance(output_details, dict) else {}
+        result: ProviderUsage = {
+            "input_tokens": int(usage["input_tokens"]),
+            "output_tokens": int(usage["output_tokens"]),
+            "reasoning_tokens": int(output_details.get("reasoning_tokens") or 0),
         }
+        if input_details.get("cached_tokens") is not None:
+            result["cached_input_tokens"] = int(input_details["cached_tokens"])
+        total = input_details.get("cache_write_tokens", usage.get("cache_write_tokens"))
+        detail = input_details.get("cache_write_tokens_details", usage.get("cache_write_tokens_details"))
+        if isinstance(detail, dict):
+            parts = {ttl: int(detail[key]) for ttl in ("30m", "12h")
+                     for key in (ttl, f"{ttl}_tokens", f"cache_write_{ttl}_tokens") if detail.get(key) is not None}
+            if parts:
+                result["cache_write_tokens_by_ttl"] = parts
+                if total is None:
+                    total = sum(parts.values())
+        if total is not None:
+            result["cache_creation_input_tokens"] = int(total)
+        return result
 
     @staticmethod
     def _response_items(response: object) -> list[dict[str, Any]]:
@@ -1263,16 +1270,9 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
                     # 模式流式中返回 search_info，必须在此捕获，否则极速/思考
                     # 模式的来源 URL 不会进入 last_sources 供前端渲染。
                     self._capture_chat_sources(event)
-                    usage = event.get("usage")
-                    if isinstance(usage, dict):
-                        input_details = usage.get("prompt_tokens_details") or {}
-                        output_details = usage.get("completion_tokens_details") or {}
-                        self.last_usage = {
-                            "input_tokens": int(usage.get("prompt_tokens") or 0),
-                            "cached_input_tokens": int(input_details.get("cached_tokens") or 0),
-                            "output_tokens": int(usage.get("completion_tokens") or 0),
-                            "reasoning_tokens": int(output_details.get("reasoning_tokens") or 0),
-                        }
+                    usage = self._usage_from_chat_chunk(event.get("usage"))
+                    if usage is not None:
+                        self.last_usage = usage
                     choices = event.get("choices")
                     if not isinstance(choices, list) or not choices:
                         continue
@@ -1293,25 +1293,19 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
             self._audit_thinking_off()
 
     @staticmethod
-    def _usage_from_chat_chunk(usage: object) -> dict[str, int] | None:
-        if not isinstance(usage, dict):
+    def _usage_from_chat_chunk(usage: object) -> ProviderUsage | None:
+        if not isinstance(usage, dict) or usage.get("prompt_tokens") is None or usage.get("completion_tokens") is None:
             return None
-        input_details = usage.get("prompt_tokens_details") or {}
-        output_details = usage.get("completion_tokens_details") or {}
-        return {
-            "input_tokens": int(usage.get("prompt_tokens") or 0),
-            "cached_input_tokens": int(
-                input_details.get("cached_tokens") or 0
-                if isinstance(input_details, dict)
-                else 0
-            ),
-            "output_tokens": int(usage.get("completion_tokens") or 0),
-            "reasoning_tokens": int(
-                output_details.get("reasoning_tokens") or 0
-                if isinstance(output_details, dict)
-                else 0
-            ),
-        }
+        result = OpenAIResponsesProvider._usage_from_response({"usage": {
+            **usage, "input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"],
+            "input_tokens_details": usage.get("prompt_tokens_details"),
+            "output_tokens_details": usage.get("completion_tokens_details"),
+        }})
+        if usage.get("prompt_cache_hit_tokens") is not None:
+            result["cached_input_tokens"] = int(usage["prompt_cache_hit_tokens"])
+        if usage.get("prompt_cache_miss_tokens") is not None:
+            result["uncached_input_tokens"] = int(usage["prompt_cache_miss_tokens"])
+        return result
 
     @staticmethod
     def _merge_chat_tool_delta(
@@ -1699,15 +1693,6 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
         # fence or prepend a short sentence even when the response_format is
         # accepted. Use the same bounded extractor as the prompted-json path so
         # those harmless wrappers do not consume all three generation retries.
-        usage = response.get("usage") or {}
-        input_details = usage.get("prompt_tokens_details") or {}
-        output_details = usage.get("completion_tokens_details") or {}
-        self.last_usage = {
-            "input_tokens": int(usage.get("prompt_tokens") or 0),
-            "cached_input_tokens": int(input_details.get("cached_tokens") or 0),
-            "output_tokens": int(usage.get("completion_tokens") or 0),
-            "reasoning_tokens": int(output_details.get("reasoning_tokens") or 0),
-        }
         result = _parse_json_object_text(content)
         return self._validate_structured_result(result, schema)
 
@@ -1881,16 +1866,10 @@ class QwenChatProvider(OpenAICompatibleChatProvider):
         }
 
     def _usage_from_native_dashscope(self, usage: dict[str, Any]) -> None:
-        def _int(value: object) -> int:
-            return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
-
-        details = usage.get("input_tokens_details")
-        cached = details.get("cached_tokens") if isinstance(details, dict) else None
-        self.last_usage = {
-            "input_tokens": _int(usage.get("input_tokens")),
-            "output_tokens": _int(usage.get("output_tokens")),
-            "cached_input_tokens": _int(cached),
-        }
+        normalized = OpenAIResponsesProvider._usage_from_response({"usage": usage})
+        if "output_tokens_details" not in usage:
+            normalized.pop("reasoning_tokens", None)
+        self.last_usage = normalized
 
     def _stream_native_dashscope(
         self, messages: list[ProviderChatMessage]

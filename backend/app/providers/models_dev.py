@@ -506,6 +506,7 @@ def _price_entry(
         "source_url": str(record.get("doc") or MODELS_DEV_URL),
         "as_of": as_of,
         "source": "models_dev",
+        "original_unit": "per_million_tokens",
     }
 
 
@@ -517,10 +518,15 @@ def _entries_for_record(record: dict[str, Any], key: str, as_of: str) -> list[di
         tier
         for tier in (cost.get("tiers") or [])
         if isinstance(tier, dict)
-        and str((tier.get("tier") or {}).get("type") or "") == "context"
-        and isinstance((tier.get("tier") or {}).get("size"), (int, float))
-    ]
-    tiers.sort(key=lambda tier: float(tier["tier"]["size"]))
+        and isinstance(tier.get("tier"), dict)
+        and tier["tier"].get("type") == "context"
+        and type(tier["tier"].get("size")) is int and tier["tier"]["size"] > 0
+    ] if isinstance(cost.get("tiers"), list) else []
+    if not tiers and isinstance(cost.get("context_over_200k"), dict):
+        tiers = [{**cost["context_over_200k"], "tier": {"type": "context", "size": 200000}}]
+    tiers.sort(key=lambda tier: tier["tier"]["size"])
+    if len({tier["tier"]["size"] for tier in tiers}) != len(tiers):
+        return []
     entries: list[dict[str, Any]] = []
     base_conditions: dict[str, Any] = {}
     if tiers:
@@ -579,35 +585,28 @@ def pricing_entries() -> list[dict[str, Any]]:
     return entries
 
 
+def model_price_entries(model_id: str, *, provider_key: str | None = None) -> list[dict[str, Any]]:
+    """Return the exact API model's tariffs, without capability-name fallback."""
+    snapshot = get_snapshot()
+    meta = snapshot.get("_meta") or {}
+    if meta.get("origin") in {"bundled", "missing"}:
+        return []
+    key = _normalize(model_id)
+    aliases = {"qwen": {"alibaba", "alibaba-cn"}, "kimi": {"moonshotai", "moonshotai-cn"},
+               "zai": {"zhipuai", "zai"}, "xiaomi_mimo": {"xiaomi"}}
+    bindings = aliases.get(provider_key, {provider_key}) if provider_key else None
+    records = snapshot.get("pricing_records") or snapshot.get("models") or {}
+    as_of = str(meta.get("fetched_at") or "unknown")
+    return [entry for record_key, record in records.items()
+        if (record_key.casefold() == key or record_key.casefold() == f"{record.get('provider')}:{key}")
+        and (bindings is None or record.get("provider") in bindings)
+        for entry in _entries_for_record(record, key, as_of) if entry["currency"] in {"USD", "CNY"}]
+
+
 def price_entry_for_model(model_id: str, input_tokens: int, *, provider_key: str | None = None,
                           currency: str | None = None) -> dict[str, Any] | None:
-    """Select a native tariff only when its vendor binding is known."""
-
-    canonical = lookup_model(model_id)
-    if canonical is None:
-        return None
-    aliases = {"qwen": {"alibaba", "alibaba-cn"}, "kimi": {"moonshotai"}, "zai": {"zhipuai"}, "xiaomi_mimo": {"xiaomi"}}
-    key = _normalize(str(canonical.get("id") or model_id))
-    snapshot = get_snapshot()
-    if (snapshot.get("_meta") or {}).get("origin") in {"bundled", "missing"}:
-        return None
-    records = snapshot.get("pricing_records") or {key: canonical}
-    bindings = aliases.get(provider_key, {provider_key}) if provider_key else None
-    matches = []
-    entries = [entry for record in records.values()
-        if _normalize(str(record.get("id") or "")) == key and (bindings is None or record.get("provider") in bindings)
-        for entry in _entries_for_record(record, key, _snapshot_as_of())]
-    for entry in entries:
-        if entry["currency"] not in {"USD", "CNY"} or (currency and entry["currency"] != currency.upper().replace("RMB", "CNY")):
-            continue
-        conditions = entry.get("conditions") or {}
-        minimum = conditions.get("min_input_tokens")
-        maximum = conditions.get("max_input_tokens")
-        if minimum is not None and input_tokens < int(minimum):
-            continue
-        if maximum is not None and input_tokens > int(maximum):
-            continue
-        matches.append(entry)
-    if len({entry["currency"] for entry in matches}) > 1:
-        return None
-    return matches[-1] if matches else None
+    matches = [entry for entry in model_price_entries(model_id, provider_key=provider_key)
+        if (not currency or entry["currency"] == currency.upper().replace("RMB", "CNY"))
+        and entry["conditions"].get("min_input_tokens", 0) <= input_tokens
+        and input_tokens <= entry["conditions"].get("max_input_tokens", input_tokens)]
+    return matches[0] if len(matches) == 1 else None
