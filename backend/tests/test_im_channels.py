@@ -15,6 +15,8 @@ from app.api.routers.im import (
     delete_wechat_config,
     poll_feishu_qr,
     poll_wechat_qr,
+    reconnect_feishu,
+    reconnect_wechat,
     save_config,
     start_feishu_qr,
     start_wechat_qr,
@@ -658,6 +660,361 @@ class TestIMChannels(TestCase):
         self.assertEqual(err.exception.status_code, 503)
         self.assertEqual(err.exception.code, 'feishu_qr_failed')
         self.assertIn('Too many requests', err.exception.message)
+
+    def test_channel_connection_status_and_reconnect(self):
+        import asyncio
+        import tempfile
+        from pathlib import Path
+        import httpx
+
+        from app.services.im_feishu_manager import FeishuListenerManager
+        from app.services.im_wechat_manager import WeChatListenerManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(
+                storage_root=Path(tmp),
+                secret_provider='environment',
+                master_key='test-master-key-for-im-channels',
+                durable_queue_enabled=True,
+            )
+            ctx_a = self.context('a')
+
+            # Unconfigured channels report disconnected
+            fs_unconf = status(self.db, ctx_a, settings)
+            wx_unconf = wechat_status(self.db, ctx_a, settings)
+            self.assertEqual(fs_unconf['connection_status'], 'disconnected')
+            self.assertEqual(wx_unconf['connection_status'], 'disconnected')
+
+            # Save Feishu config and verify retrying + reconnect_feishu
+            with patch('app.api.routers.im.feishu_listener_manager.wake'):
+                save_config(FeishuConfigRequest(app_id='cli_status_a', app_secret='sec_a'), self.db, ctx_a, settings)
+
+            with (
+                patch(
+                    'app.api.routers.im.feishu_listener_manager.get_status',
+                    return_value={
+                        'connection_status': 'retrying',
+                        'last_error': '飞书长连接已断开（退出码 1），正在自动重试',
+                        'retry_count': 2,
+                        'next_retry_in': 10,
+                    },
+                ),
+            ):
+                fs_retry = status(self.db, ctx_a, settings)
+                self.assertEqual(fs_retry['connection_status'], 'retrying')
+                self.assertEqual(fs_retry['retry_count'], 2)
+                self.assertEqual(fs_retry['next_retry_in'], 10)
+                self.assertIn('自动重试', fs_retry['last_error'])
+
+            with patch('app.api.routers.im.feishu_listener_manager.retry_now') as retry_now:
+                reconnect_feishu(self.db, ctx_a, settings)
+                retry_now.assert_called_once()
+
+            # FeishuListenerManager retry_now clears backoff and sets connecting
+            mgr = FeishuListenerManager()
+            with patch.object(mgr, '_has_sdk', return_value=True):
+                mgr._retry_at['cfg-1'] = (9999999.0, 3)
+                from app.services.im_feishu_manager import _ChannelRuntimeStatus
+                mgr._statuses['cfg-1'] = _ChannelRuntimeStatus(
+                    status='retrying',
+                    last_error='err',
+                    retry_count=3,
+                    next_retry_at=9999999.0,
+                )
+                self.assertEqual(mgr.get_status('cfg-1')['connection_status'], 'retrying')
+                mgr.retry_now('cfg-1')
+                self.assertNotIn('cfg-1', mgr._retry_at)
+                self.assertEqual(mgr.get_status('cfg-1')['connection_status'], 'connecting')
+
+            # WeChatListenerManager treats ConnectTimeout as retrying and ReadTimeout as connected
+            wx_mgr = WeChatListenerManager()
+
+            async def _exercise_wechat():
+                stop = asyncio.Event()
+                calls = 0
+
+                class _FakeClient:
+                    def __init__(self, *args, **kwargs):
+                        pass
+
+                    async def __aenter__(self):
+                        return self
+
+                    async def __aexit__(self, *args):
+                        return False
+
+                    async def post(self, *args, **kwargs):
+                        nonlocal calls
+                        calls += 1
+                        if calls == 1:
+                            raise httpx.ConnectTimeout('connect failed')
+                        if calls == 2:
+                            raise httpx.ReadTimeout('idle long poll')
+                        stop.set()
+                        raise asyncio.CancelledError()
+
+                async def _noop_sleep(*_args, **_kwargs):
+                    return None
+
+                with (
+                    patch.object(wx_mgr, '_load_config_credentials', return_value=('bot_1', 'tok', 'https://example.com', '')),
+                    patch('app.services.im_wechat_manager.httpx.AsyncClient', _FakeClient),
+                    patch.object(wx_mgr, '_sleep_or_retry', side_effect=_noop_sleep) as sleep_retry,
+                ):
+                    try:
+                        await wx_mgr._poll_config('wx-cfg-1', stop)
+                    except asyncio.CancelledError:
+                        pass
+                    self.assertEqual(sleep_retry.call_count, 1)
+                    self.assertEqual(wx_mgr.get_status('wx-cfg-1')['connection_status'], 'connected')
+
+            asyncio.run(_exercise_wechat())
+
+            # reconnect_wechat delegates to wechat_listener_manager.retry_now when not expired
+            self.db.add(
+                IMChannelConfig(
+                    id='wx-cfg-1',
+                    provider='wechat',
+                    workspace_id='a',
+                    user_id='a',
+                    app_id='bot_1@im.bot',
+                    secret_ciphertext='x',
+                    secret_algorithm='x',
+                    secret_key_provider='x',
+                    secret_key_version=1,
+                    enabled=True,
+                )
+            )
+            self.db.commit()
+            with patch('app.api.routers.im.wechat_listener_manager.retry_now') as wx_retry:
+                reconnect_wechat(self.db, ctx_a, settings)
+                wx_retry.assert_called_once_with('wx-cfg-1')
+
+    def test_wechat_format_and_feishu_markdown_payload(self):
+        from app.services.im_feishu import _build_feishu_message_payload, _chunk_feishu_text, parse_event_rich
+        from app.services.im_wechat import format_wechat_text
+
+        raw_md = (
+            "## 二次方程\n\n"
+            "求根公式：**$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$**\n\n"
+            "| 变量 | 含义 |\n| --- | --- |\n| a | 二次项系数 |\n\n"
+            "```python\nprint(1)\n```\n\n"
+            "参考 [维基](https://example.com)"
+        )
+        wx_plain = format_wechat_text(raw_md)
+        self.assertIn("【二次方程】", wx_plain)
+        self.assertIn("±", wx_plain)
+        self.assertIn("√(b² - 4ac)", wx_plain)
+        self.assertIn("a | 二次项系数", wx_plain)
+        self.assertNotIn("| --- |", wx_plain)
+        self.assertIn("[python 代码]", wx_plain)
+        self.assertIn("维基 (https://example.com)", wx_plain)
+        self.assertNotIn("**", wx_plain)
+
+        msg_type_md, _ = _build_feishu_message_payload("## 标题\n- 列表")
+        self.assertEqual(msg_type_md, "interactive")
+        msg_type_plain, _ = _build_feishu_message_payload("纯文本回答")
+        self.assertEqual(msg_type_plain, "text")
+        self.assertEqual(len(_chunk_feishu_text("a" * 5000, limit=3800)), 2)
+
+        long_ev = NS(event=NS(
+            message=NS(chat_type='p2p', message_type='text', message_id='m-long', content=f'{{"text":"{"字" * 9000}"}}'),
+            sender=NS(sender_type='user', sender_id=NS(open_id='ou_long')),
+        ))
+        parsed_long = parse_event_rich(long_ev)
+        self.assertIsNotNone(parsed_long)
+        self.assertEqual(len(parsed_long['text']), 8000)
+
+    def test_closed_session_recovers_and_commands_work(self):
+        code = im.issue_code(self.db, self.context('a'), self.conn)
+        im.intake(self.db, self.conn, 'sender-a', 'bind-1', f'/bind {code}')
+        b_id = self.db.scalar(select(IMInbound.id).where(IMInbound.message_id == 'bind-1'))
+        with patch.object(im, 'feishu_connection', return_value=self.conn):
+            self.assertTrue(im.process(self.db, None, b_id))
+            self.assertIn('/help', self.db.get(IMOutbound, b_id).text)
+
+            # /help command
+            im.intake(self.db, self.conn, 'sender-a', 'help-1', '/help')
+            h_id = self.db.scalar(select(IMInbound.id).where(IMInbound.message_id == 'help-1'))
+            self.assertTrue(im.process(self.db, None, h_id))
+            self.assertIn('/new', self.db.get(IMOutbound, h_id).text)
+
+            # Simulate closed web session; _target should clear session_id instead of cancelling
+            binding = self.db.scalar(select(IMBinding).where(IMBinding.sender == 'sender-a'))
+            closed_chat = ChatSession(
+                id='closed-s1',
+                workspace_id='a',
+                title='飞书 · 学习助手',
+                session_kind='standalone',
+                memory_enabled=False,
+                status='closed',
+            )
+            self.db.add(closed_chat)
+            binding.session_id = 'closed-s1'
+            self.db.commit()
+
+            im.intake(self.db, self.conn, 'sender-a', 'ask-after-close', '继续学习')
+            q_id = self.db.scalar(select(IMInbound.id).where(IMInbound.message_id == 'ask-after-close'))
+            with patch.object(im, '_answer', return_value='已恢复解答') as ans:
+                self.assertTrue(im.process(self.db, None, q_id))
+                ans.assert_called_once()
+            self.db.refresh(binding)
+            self.assertIsNone(binding.session_id)
+            self.assertEqual(self.db.get(IMOutbound, q_id).text, '已恢复解答')
+
+            # /new resets session_id
+            binding.session_id = 'active-s2'
+            self.db.commit()
+            im.intake(self.db, self.conn, 'sender-a', 'new-1', '/new')
+            n_id = self.db.scalar(select(IMInbound.id).where(IMInbound.message_id == 'new-1'))
+            self.assertTrue(im.process(self.db, None, n_id))
+            self.db.refresh(binding)
+            self.assertIsNone(binding.session_id)
+            self.assertIn('已开启新对话', self.db.get(IMOutbound, n_id).text)
+
+    def test_unbound_notice_and_html_failure_placeholder(self):
+        with patch.object(im, '_send_ephemeral_notice') as notice:
+            im.intake(self.db, self.conn, 'stranger-1', 'u-1', '你好')
+            im.intake(self.db, self.conn, 'stranger-1', 'u-2', '/bind badcode')
+            self.assertEqual(notice.call_count, 2)
+            self.assertIn('尚未绑定', notice.call_args_list[0].args[3])
+            self.assertIn('格式有误', notice.call_args_list[1].args[3])
+
+        # HTML render failure replaces misleading placeholder text
+        code = im.issue_code(self.db, self.context('a'), self.conn)
+        im.intake(self.db, self.conn, 'sender-a', 'b-html', f'/bind {code}')
+        binding = self.db.scalar(select(IMBinding).where(IMBinding.sender == 'sender-a'))
+        ctx_a = self.context('a')
+        row = IMInbound(connection=self.conn, workspace_id='a', message_id='m-html', binding_id=binding.id, text='hi')
+        self.db.add(row)
+        self.db.commit()
+        settings = Settings()
+        with patch('app.services.im_media.render_html_to_png', side_effect=RuntimeError('no browser')):
+            cleaned, media = im._build_outbound_media(
+                self.db,
+                settings,
+                row,
+                binding,
+                ctx_a,
+                "示例：\n```html\n<div>hello world with enough length to render</div>\n```",
+            )
+        self.assertEqual(media, [])
+        self.assertIn("HTML 渲染失败", cleaned)
+        self.assertNotIn("HTML 内容已转为图片发送", cleaned)
+
+    def test_im_ux_tools_web_search_placeholders_and_no_followups(self):
+        from app.api.routers.im import save_config
+        from app.domain.models import ChatSession
+        from app.services import im_feishu
+        from app.services.chat_service_factory import build_chat_service
+
+        engine = create_engine('sqlite://')
+        Base.metadata.create_all(engine)
+        db = Session(engine, expire_on_commit=False)
+        self.addCleanup(engine.dispose)
+        self.addCleanup(db.close)
+        db.add(User(id='a', tenant_id='t', username='a', username_normalized='a', password_hash='unused'))
+        db.add(Workspace(id='a', tenant_id='t', owner_user_id='a', name='a'))
+        db.commit()
+
+        settings = Settings(secret_provider='environment', master_key='test-master-key-for-im-channels', durable_queue_enabled=True)
+        ctx_a = WorkspaceContext(Principal('a', 'a', 't', 'test'), db.get(Workspace, 'a'), frozenset({'workspace.read', 'workspace.write'}))
+        with patch('app.api.routers.im.feishu_listener_manager.wake'):
+            save_config(FeishuConfigRequest(app_id='app-ux', app_secret='sec-ux'), db, ctx_a, settings)
+
+        # 1. /bind tolerates trailing whitespace
+        code = create_code(db, ctx_a, settings)['code']
+        im.intake(db, 'feishu:app-ux', 'sender-ux', 'b-space', f'/bind {code}   ')
+        b_id = db.scalar(select(IMInbound.id).where(IMInbound.message_id == 'b-space'))
+        self.assertTrue(im.process(db, settings, b_id))
+        binding = db.scalar(select(IMBinding).where(IMBinding.sender == 'sender-ux'))
+        self.assertIsNotNone(binding)
+
+        # 2. _answer enables agent_mode=True and web_search=True when search_provider is available
+        captured_reqs = []
+        created_sessions = []
+
+        class _FakeSearchProv:
+            available = True
+
+        class _FakeModelProv:
+            search_route = 'auto'
+
+        class _FakeSvc:
+            model_provider = _FakeModelProv()
+            search_provider = _FakeSearchProv()
+
+            def create_session(self, req, **kwargs):
+                cs = ChatSession(
+                    id='sess-ux-1',
+                    workspace_id='a',
+                    title=req.title,
+                    session_kind=req.session_kind,
+                    memory_enabled=req.memory_enabled,
+                    context_capsule={},
+                    status='active',
+                )
+                db.add(cs)
+                db.commit()
+                created_sessions.append(cs)
+                return cs
+
+            def create_stream(self, session_id, req, **kwargs):
+                captured_reqs.append(req)
+                return iter(())
+
+        fake_svc = _FakeSvc()
+        im.intake(db, 'feishu:app-ux', 'sender-ux', 'm-ux-1', '什么是量子纠缠？')
+        m1_id = db.scalar(select(IMInbound.id).where(IMInbound.message_id == 'm-ux-1'))
+        with patch('app.services.chat_service_factory.build_chat_service', return_value=fake_svc) as build_mock:
+            with patch('app.services.im_feishu.send_thinking_card', return_value='om_think_1'):
+                self.assertTrue(im.process(db, settings, m1_id))
+        self.assertTrue(build_mock.call_args.kwargs['agent_mode'])
+        self.assertEqual(build_mock.call_args.kwargs['search_route'], 'auto')
+        self.assertTrue(captured_reqs[0].agent_mode)
+        self.assertTrue(captured_reqs[0].web_search)
+        self.assertEqual(created_sessions[0].context_capsule.get('im_channel'), 'feishu')
+
+        # 3. Placeholder persisted in DB survives memory cache clear and updates chunk 1 on long Feishu reply
+        im._FEISHU_PLACEHOLDERS.clear()
+        self.assertEqual(im._pop_feishu_placeholder(m1_id, db=db), 'om_think_1')
+        with patch('app.services.im_feishu.update_card_message', return_value=True) as upd_mock:
+            with patch('app.services.im_feishu._tenant_token', return_value='t-tok'):
+                with patch('httpx.Client.post') as post_mock:
+                    post_mock.return_value = NS(status_code=200, is_success=True, json=lambda: {'code': 0, 'data': {'message_id': 'om_chunk_2'}})
+                    receipt = im_feishu.send_text('sender-ux', '段' * 4000, 'n-long', app_id='app-ux', app_secret='sec-ux', placeholder_id='om_think_1')
+        self.assertEqual(receipt, 'om_chunk_2')
+        self.assertEqual(upd_mock.call_count, 1)
+        self.assertTrue(upd_mock.call_args.args[1].startswith('[1/2]'))
+
+        # 4. IM channel session disables suggested prompts (follow-up questions)
+        chat_svc = build_chat_service(db, workspace_context=ctx_a, settings=settings, agent_mode=False, search_route='disabled')
+        self.assertIsNone(chat_svc.get_suggested_prompt_batch('sess-ux-1'))
+        from app.domain.schemas.chat import SuggestedPromptGenerateRequest
+        with self.assertRaises(AppError) as sp_err:
+            chat_svc.generate_suggested_prompts('sess-ux-1', SuggestedPromptGenerateRequest())
+        self.assertEqual(sp_err.exception.code, 'suggested_prompts_disabled')
+
+        # 5. /new archives the previous session title so sidebar doesn't stack identical names
+        im.intake(db, 'feishu:app-ux', 'sender-ux', 'm-new', '/new')
+        new_id = db.scalar(select(IMInbound.id).where(IMInbound.message_id == 'm-new'))
+        self.assertTrue(im.process(db, settings, new_id))
+        archived_chat = db.get(ChatSession, 'sess-ux-1')
+        self.assertTrue(archived_chat.title.startswith('飞书 · 学习助手（'))
+
+        # 6. Web model sync endpoint updates binding and status exposes preferred_model_id & active_reply_in_progress
+        from app.api.routers.im import ImBindingModelRequest, status as feishu_status, update_feishu_binding_model
+        with patch('app.api.routers.im.feishu_listener_manager.get_status', return_value={'connection_status': 'connected', 'last_error': None, 'retry_count': 0, 'next_retry_in': None}):
+            res = update_feishu_binding_model(ImBindingModelRequest(provider_id='prov-1', model_id='gpt-5'), db, ctx_a, settings)
+            self.assertEqual(res['preferred_provider_id'], 'prov-1')
+            self.assertEqual(res['preferred_model_id'], 'gpt-5')
+            st = feishu_status(db, ctx_a, settings)
+            self.assertEqual(st['preferred_provider_id'], 'prov-1')
+            self.assertEqual(st['preferred_model_id'], 'gpt-5')
+            self.assertFalse(st['active_reply_in_progress'])
+
+
+
 
 
 

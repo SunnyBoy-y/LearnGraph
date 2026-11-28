@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.core.errors import AppError
-from app.domain.im_models import IMBinding, IMBindingCode, IMChannelConfig, IMChannelState
+from app.domain.im_models import IMBinding, IMBindingCode, IMChannelConfig, IMChannelState, IMInbound
+from app.domain.models import Workspace, utc_now
 from app.services.im_channels import (
     encode_feishu_secret_payload,
     encode_wechat_secret_payload,
@@ -250,13 +253,28 @@ def _upsert_wechat_config(
 
 
 def _status_payload(db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
-    private = _is_personal_workspace(context)
-    connection, user_cfg = (
-        feishu_connection_for_user(
-            db,
-            user_id=context.principal.user_id,
-            workspace_id=context.workspace_id,
+    return _feishu_status(db, settings, context.workspace_id, context.principal.user_id, _is_personal_workspace(context))
+
+
+def _has_active_inbound(db: DB, binding: IMBinding | None) -> bool:
+    if binding is None:
+        return False
+    cutoff = utc_now() - timedelta(minutes=10)
+    active = db.scalar(
+        select(IMInbound.id)
+        .where(
+            IMInbound.binding_id == binding.id,
+            IMInbound.status == "queued",
+            IMInbound.created_at >= cutoff,
         )
+        .limit(1)
+    )
+    return active is not None
+
+
+def _feishu_status(db, settings, workspace_id: str, user_id: str, private: bool) -> dict:
+    connection, user_cfg = (
+        feishu_connection_for_user(db, user_id=user_id, workspace_id=workspace_id)
         if settings.durable_queue_enabled
         else (None, None)
     )
@@ -264,31 +282,50 @@ def _status_payload(db: DB, context: CurrentWorkspace, settings: AppSettings) ->
         db.scalar(
             select(IMBinding).where(
                 IMBinding.connection == connection,
-                IMBinding.workspace_id == context.workspace_id,
-                IMBinding.user_id == context.principal.user_id,
+                IMBinding.workspace_id == workspace_id,
+                IMBinding.user_id == user_id,
             )
         )
         if connection
         else None
     )
+    if user_cfg is not None:
+        runtime = feishu_listener_manager.get_status(user_cfg.id)
+    elif connection:
+        runtime = {
+            "connection_status": "connected",
+            "last_error": None,
+            "retry_count": 0,
+            "next_retry_in": None,
+        }
+    else:
+        runtime = {
+            "connection_status": "disconnected",
+            "last_error": None,
+            "retry_count": 0,
+            "next_retry_in": None,
+        }
     return {
         "configured": bool(connection),
         "personal_workspace": private,
         "bound": binding is not None,
         "session_id": binding.session_id if binding else None,
+        "preferred_provider_id": binding.preferred_provider_id if binding else None,
+        "preferred_model_id": binding.preferred_model_id if binding else None,
+        "active_reply_in_progress": _has_active_inbound(db, binding),
         "config_source": "user" if user_cfg is not None else ("env" if connection else None),
         "app_id": user_cfg.app_id if user_cfg is not None else (connection.removeprefix("feishu:") if connection else None),
+        **runtime,
     }
 
 
 def _wechat_status_payload(db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
-    private = _is_personal_workspace(context)
+    return _wechat_status(db, settings, context.workspace_id, context.principal.user_id, _is_personal_workspace(context))
+
+
+def _wechat_status(db, settings, workspace_id: str, user_id: str, private: bool) -> dict:
     connection, user_cfg = (
-        wechat_connection_for_user(
-            db,
-            user_id=context.principal.user_id,
-            workspace_id=context.workspace_id,
-        )
+        wechat_connection_for_user(db, user_id=user_id, workspace_id=workspace_id)
         if settings.durable_queue_enabled
         else (None, None)
     )
@@ -296,27 +333,76 @@ def _wechat_status_payload(db: DB, context: CurrentWorkspace, settings: AppSetti
         db.scalar(
             select(IMBinding).where(
                 IMBinding.connection == connection,
-                IMBinding.workspace_id == context.workspace_id,
-                IMBinding.user_id == context.principal.user_id,
+                IMBinding.workspace_id == workspace_id,
+                IMBinding.user_id == user_id,
             )
         )
         if connection
         else None
     )
     state = db.get(IMChannelState, user_cfg.id) if user_cfg is not None else None
+    session_expired = bool(state.session_expired) if state is not None else False
+    if user_cfg is not None:
+        if session_expired:
+            runtime = {
+                "connection_status": "expired",
+                "last_error": state.last_error if state is not None else "微信登录态已失效，请重新扫码登录。",
+                "retry_count": 0,
+                "next_retry_in": None,
+            }
+        else:
+            runtime = wechat_listener_manager.get_status(user_cfg.id)
+            if runtime["last_error"] is None and state is not None and state.last_error:
+                runtime["last_error"] = state.last_error
+    else:
+        runtime = {
+            "connection_status": "disconnected",
+            "last_error": None,
+            "retry_count": 0,
+            "next_retry_in": None,
+        }
     return {
         "configured": bool(connection),
         "personal_workspace": private,
         "bound": binding is not None,
         "session_id": binding.session_id if binding else None,
+        "preferred_provider_id": binding.preferred_provider_id if binding else None,
+        "preferred_model_id": binding.preferred_model_id if binding else None,
+        "active_reply_in_progress": _has_active_inbound(db, binding),
         "bot_id": user_cfg.app_id if user_cfg is not None else None,
-        "session_expired": bool(state.session_expired) if state is not None else False,
-        "last_error": state.last_error if state is not None else None,
+        "session_expired": session_expired,
+        **runtime,
+    }
+
+
+def connector_widget_status(db, settings, workspace_id: str, user_id: str) -> dict:
+    workspace = db.get(Workspace, workspace_id)
+    if workspace is None or workspace.workspace_kind != "personal" or workspace.owner_user_id != user_id:
+        return {"available": False, "reason": "personal_workspace_required"}
+    if not settings.durable_queue_enabled:
+        return {"available": False, "reason": "durable_queue_disabled"}
+    feishu = _feishu_status(db, settings, workspace_id, user_id, True)
+    wechat = _wechat_status(db, settings, workspace_id, user_id, True)
+    return {
+        "available": True, "observed_at": utc_now().isoformat(),
+        "feishu": {key: feishu[key] for key in ("connection_status", "bound")},
+        "wechat": {key: wechat[key] for key in ("connection_status", "bound")},
     }
 
 
 @router.get("/feishu")
 def status(db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
+    return _status_payload(db, context, settings)
+
+
+@router.post("/feishu/reconnect")
+def reconnect_feishu(db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
+    _require_personal_workspace(context)
+    if not settings.durable_queue_enabled:
+        raise AppError(503, "durable_queue_disabled", "Durable queue must be enabled for IM channels")
+    cfg = feishu_config_for_user(db, user_id=context.principal.user_id, workspace_id=context.workspace_id)
+    if cfg is not None:
+        feishu_listener_manager.retry_now(cfg.id)
     return _status_payload(db, context, settings)
 
 
@@ -449,6 +535,19 @@ def wechat_status(db: DB, context: CurrentWorkspace, settings: AppSettings) -> d
     return _wechat_status_payload(db, context, settings)
 
 
+@router.post("/wechat/reconnect")
+def reconnect_wechat(db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
+    _require_personal_workspace(context)
+    if not settings.durable_queue_enabled:
+        raise AppError(503, "durable_queue_disabled", "Durable queue must be enabled for IM channels")
+    cfg = wechat_config_for_user(db, user_id=context.principal.user_id, workspace_id=context.workspace_id)
+    if cfg is not None:
+        state = db.get(IMChannelState, cfg.id)
+        if not (state and state.session_expired):
+            wechat_listener_manager.retry_now(cfg.id)
+    return _wechat_status_payload(db, context, settings)
+
+
 @router.post("/wechat/qr", status_code=201)
 def start_wechat_qr(context: CurrentWorkspace, settings: AppSettings) -> dict:
     _require_personal_workspace(context)
@@ -523,3 +622,66 @@ def delete_wechat_config(db: DB, context: CurrentWorkspace, settings: AppSetting
     db.commit()
     wechat_listener_manager.wake()
     return _wechat_status_payload(db, context, settings)
+
+
+class ImBindingModelRequest(BaseModel):
+    provider_id: str | None = Field(default=None, max_length=128)
+    model_id: str | None = Field(default=None, max_length=128)
+
+
+def _update_binding_model(
+    db: DB,
+    context: CurrentWorkspace,
+    connection: str | None,
+    body: ImBindingModelRequest,
+) -> dict:
+    if not connection:
+        raise AppError(404, "im_channel_not_configured", "IM channel is not configured")
+    binding = db.scalar(
+        select(IMBinding).where(
+            IMBinding.connection == connection,
+            IMBinding.workspace_id == context.workspace_id,
+            IMBinding.user_id == context.principal.user_id,
+        )
+    )
+    if binding is None:
+        raise AppError(404, "im_binding_not_found", "IM channel binding not found")
+    binding.preferred_provider_id = body.provider_id.strip() if body.provider_id and body.provider_id.strip() else None
+    binding.preferred_model_id = body.model_id.strip() if body.model_id and body.model_id.strip() else None
+    db.commit()
+    return {
+        "preferred_provider_id": binding.preferred_provider_id,
+        "preferred_model_id": binding.preferred_model_id,
+    }
+
+
+@router.patch("/feishu/model")
+def update_feishu_binding_model(
+    body: ImBindingModelRequest,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    _require_personal_workspace(context)
+    connection, _ = (
+        feishu_connection_for_user(db, user_id=context.principal.user_id, workspace_id=context.workspace_id)
+        if settings.durable_queue_enabled
+        else (None, None)
+    )
+    return _update_binding_model(db, context, connection, body)
+
+
+@router.patch("/wechat/model")
+def update_wechat_binding_model(
+    body: ImBindingModelRequest,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    _require_personal_workspace(context)
+    connection, _ = (
+        wechat_connection_for_user(db, user_id=context.principal.user_id, workspace_id=context.workspace_id)
+        if settings.durable_queue_enabled
+        else (None, None)
+    )
+    return _update_binding_model(db, context, connection, body)
