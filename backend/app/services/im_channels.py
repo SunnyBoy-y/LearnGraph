@@ -384,16 +384,18 @@ def _collect_assistant_part_media(db: Session, submission: MessageSubmission | N
     parts = list(
         db.scalars(
             select(MessagePartRecord).where(
+                MessagePartRecord.workspace_id == submission.workspace_id,
                 MessagePartRecord.message_version_id == submission.message_version_id,
                 MessagePartRecord.status == "completed",
-            )
+            ).order_by(MessagePartRecord.ordinal)
         )
     )
     media: list[dict] = []
+    seen_files: set[str] = set()
     for part in parts:
         data = part.data if isinstance(part.data, dict) else {}
         file_id = data.get("file_id")
-        if not isinstance(file_id, str) or not file_id:
+        if not isinstance(file_id, str) or not file_id or file_id in seen_files:
             continue
         if part.part_type == "image":
             media.append({
@@ -406,9 +408,12 @@ def _collect_assistant_part_media(db: Session, submission: MessageSubmission | N
             media.append({
                 "kind": "file",
                 "file_id": file_id,
-                "filename": str(data.get("filename") or data.get("title") or f"{file_id}.bin"),
+                "filename": str(data.get("filename") or ""),
                 "mime_type": str(data.get("mime_type") or "application/octet-stream"),
             })
+        else:
+            continue
+        seen_files.add(file_id)
     return media
 
 
@@ -765,7 +770,7 @@ def _deliver_media_items(
                     content,
                     filename,
                     nonce,
-                    mime_type=record.mime_type,
+                    mime_type=record.mime_type or "application/octet-stream",
                     **feishu_kwargs,
                 )
     return last_receipt

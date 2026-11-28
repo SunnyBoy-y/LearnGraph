@@ -19,6 +19,7 @@ BASE = "https://open.feishu.cn/open-apis"
 LARK_BASE = "https://open.larksuite.com/open-apis"
 FEISHU_ACCOUNTS_URL = "https://accounts.feishu.cn"
 LARK_ACCOUNTS_URL = "https://accounts.larksuite.com"
+MAX_MESSAGE_FILE_BYTES = 30 * 1024 * 1024
 REGISTRATION_PATH = "/oauth/v1/app/registration"
 
 
@@ -128,15 +129,11 @@ def _feishu_file_type(filename: str) -> str:
     ext = os.path.splitext(filename or "")[1].casefold()
     mapping = {
         ".opus": "opus",
-        ".ogg": "opus",
         ".mp4": "mp4",
         ".pdf": "pdf",
         ".doc": "doc",
-        ".docx": "doc",
         ".xls": "xls",
-        ".xlsx": "xls",
         ".ppt": "ppt",
-        ".pptx": "ppt",
     }
     return mapping.get(ext, "stream")
 
@@ -154,6 +151,10 @@ def send_file(
 ) -> str:
     api_base = open_api_base(domain)
     resolved_name = filename or "attachment.bin"
+    if not file_bytes:
+        raise AppError(422, "feishu_empty_file", "Feishu cannot upload an empty file")
+    if len(file_bytes) > MAX_MESSAGE_FILE_BYTES:
+        raise AppError(413, "feishu_file_too_large", "Feishu message attachments are limited to 30 MB")
     try:
         with httpx.Client(timeout=30, follow_redirects=False) as client:
             tenant_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
@@ -163,8 +164,9 @@ def send_file(
                 data={"file_type": _feishu_file_type(resolved_name), "file_name": resolved_name},
                 files={"file": (resolved_name, file_bytes, mime_type)},
             )
-            file_key = _result(upload_resp).get("data", {}).get("file_key")
-            if not file_key:
+            upload_data = _result(upload_resp).get("data")
+            file_key = upload_data.get("file_key") if isinstance(upload_data, dict) else None
+            if not isinstance(file_key, str) or not file_key.strip():
                 raise AppError(503, "feishu_upload_failed", "Feishu did not return a file_key")
             reply = client.post(
                 f"{api_base}/im/v1/messages",
@@ -177,8 +179,9 @@ def send_file(
                     "content": json.dumps({"file_key": file_key}, ensure_ascii=False),
                 },
             )
-            receipt = _result(reply).get("data", {}).get("message_id")
-            if not receipt:
+            send_data = _result(reply).get("data")
+            receipt = send_data.get("message_id") if isinstance(send_data, dict) else None
+            if not isinstance(receipt, str) or not receipt.strip():
                 raise AppError(503, "feishu_receipt_unknown", "Feishu did not return a message receipt")
             return receipt
     except (httpx.TransportError, ValueError) as exc:
@@ -274,6 +277,8 @@ def _result(response: httpx.Response) -> dict:
     if response.status_code == 429 or response.status_code >= 500:
         raise AppError(503, "feishu_unavailable", "Feishu is temporarily unavailable")
     data = response.json()
+    if not isinstance(data, dict):
+        raise AppError(503, "feishu_unavailable", "Feishu returned an invalid response")
     if data.get("code") in (99991400, 230020):
         raise AppError(429, "feishu_throttled", "Feishu rate limit")
     if not response.is_success or data.get("code") != 0:

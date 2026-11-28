@@ -9,7 +9,7 @@ import os
 import secrets
 import threading
 import time
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from cryptography.hazmat.primitives import padding as sym_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -20,6 +20,7 @@ from app.core.errors import AppError
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com"
+CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c"
 BOT_TYPE = "3"
 CHANNEL_VERSION = "1.0.0"
 QR_SESSION_TTL_SECONDS = 300
@@ -502,7 +503,7 @@ def _upload_media(
     filekey = secrets.token_hex(16)
     raw_md5 = hashlib.md5(raw_bytes).hexdigest()
     try:
-        with httpx.Client(timeout=30, follow_redirects=True) as client:
+        with httpx.Client(timeout=30, follow_redirects=False) as client:
             url_resp = client.post(
                 f"{resolved_base}/ilink/bot/getuploadurl",
                 headers=build_headers(bot_token),
@@ -521,29 +522,40 @@ def _upload_media(
             if url_resp.status_code == 429 or url_resp.status_code >= 500:
                 raise AppError(503, "wechat_unavailable", "WeChat upload URL unavailable")
             url_data = url_resp.json() if url_resp.content else {}
+            if not isinstance(url_data, dict):
+                raise AppError(503, "wechat_unavailable", "WeChat returned an invalid upload ticket")
             errcode = url_data.get("errcode", 0)
             ret = url_data.get("ret", 0)
             if errcode == SESSION_EXPIRED_ERRCODE or ret == SESSION_EXPIRED_ERRCODE:
                 raise AppError(422, "wechat_session_expired", "WeChat bot session expired")
+            if not url_resp.is_success or ret not in (0, None) or errcode not in (0, None):
+                raise AppError(422, "wechat_upload_failed", "WeChat rejected the upload ticket request")
             upload_full_url = str(url_data.get("upload_full_url") or "").strip()
             upload_param = str(url_data.get("upload_param") or "").strip()
             if not upload_full_url and upload_param:
-                upload_full_url = f"{resolved_base}/c2c/upload?encrypted_query_param={upload_param}&filekey={filekey}"
+                upload_full_url = f"{CDN_BASE_URL}/upload?encrypted_query_param={quote(upload_param, safe='')}&filekey={filekey}"
             if not upload_full_url:
                 raise AppError(422, "wechat_upload_failed", "WeChat did not return an upload URL")
+            parsed_upload = urlparse(upload_full_url)
+            host = parsed_upload.hostname or ""
+            if parsed_upload.scheme != "https" or not host.endswith(".weixin.qq.com") or parsed_upload.username is not None:
+                raise AppError(422, "wechat_upload_failed", "WeChat returned an invalid upload URL")
             put_resp = client.post(
                 upload_full_url,
                 content=encrypted,
                 headers={"Content-Type": "application/octet-stream"},
+                follow_redirects=False,
             )
             if put_resp.status_code == 429 or put_resp.status_code >= 500:
                 raise AppError(503, "wechat_unavailable", "WeChat media upload unavailable")
             if not put_resp.is_success:
                 raise AppError(422, "wechat_upload_failed", "WeChat media upload failed")
-            download_param = str(put_resp.headers.get("x-encrypted-param") or upload_param).strip()
+            download_param = put_resp.headers.get("x-encrypted-param", "").strip()
+            if not download_param:
+                raise AppError(503, "wechat_unavailable", "WeChat upload did not return a download reference")
             return {
                 "encrypt_query_param": download_param,
-                "aes_key": base64.b64encode(aes_key).decode("ascii"),
+                "aes_key": base64.b64encode(aes_key.hex().encode("ascii")).decode("ascii"),
                 "encrypt_type": 1,
                 "ciphertext_size": len(encrypted),
             }
@@ -596,7 +608,9 @@ def send_file(
     base_url: str = DEFAULT_BASE_URL,
     context_token: str = "",
 ) -> str:
-    uploaded = _upload_media(sender, file_bytes, media_type=4, bot_token=bot_token, base_url=base_url)
+    if not context_token:
+        raise AppError(422, "wechat_context_missing", "WeChat message context token is missing")
+    uploaded = _upload_media(sender, file_bytes, media_type=3, bot_token=bot_token, base_url=base_url)
     return _send_ilink_message(
         sender,
         [
@@ -633,7 +647,7 @@ def send_audio(
 ) -> str:
     ext = os.path.splitext(filename or "")[1].casefold()
     if ext == ".silk":
-        uploaded = _upload_media(sender, audio_bytes, media_type=3, bot_token=bot_token, base_url=base_url)
+        uploaded = _upload_media(sender, audio_bytes, media_type=4, bot_token=bot_token, base_url=base_url)
         return _send_ilink_message(
             sender,
             [
