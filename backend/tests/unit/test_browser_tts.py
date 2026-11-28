@@ -99,3 +99,63 @@ def test_engine_names_are_allowlisted():
     assert parse_voice_tts_engine("browser-kokoro") == "browser-kokoro"
     with pytest.raises(AppError):
         parse_voice_tts_engine({"provider": "unsupported"})
+
+
+@pytest.mark.anyio
+async def test_foreground_busy_ends_segment_without_finalizing_turn(adapter):
+    service, journal, _ = adapter
+    journal.foreground_busy.return_value = True
+    await frames(service, LLMFullResponseStartFrame(), LLMTextFrame("好的，我查一下。"), LLMFullResponseEndFrame())
+    await service.receipt(receipt(1, "started"))
+    await service.receipt(receipt(1, "ended"))
+    journal.playback_ended.assert_awaited_once_with(turn_final=False)
+    service.on_playback_ended.assert_not_awaited()
+
+
+def test_long_sentence_chunks_at_punctuation_or_space():
+    text = ("这是一段比较长的解释，" * 18) + "结尾说明。"
+    chunks = BrowserTTSService._chunk_text(text, limit=180)
+    assert len(chunks) >= 2
+    assert all(len(chunk) <= 180 for chunk in chunks)
+    assert "".join(chunks) == text
+    assert chunks[0].endswith("，")
+
+
+@pytest.mark.anyio
+async def test_rtvi_client_message_envelope_routes_browser_tts_receipt(adapter):
+    from pipecat.processors.frameworks.rtvi import RTVIProcessor
+    from pipecat.processors.frameworks.rtvi.frames import RTVIClientMessageFrame
+    from pipecat.processors.frameworks.rtvi.models import Message as RTVIMessage
+    from app.voice.embedded_browser_tts import BROWSER_TTS_RECEIPT
+
+    service, journal, _ = adapter
+    await frames(service, LLMFullResponseStartFrame(), LLMTextFrame("你好。"), LLMFullResponseEndFrame())
+
+    rtvi = RTVIProcessor()
+    rtvi.push_frame = AsyncMock()
+    rtvi._send_error_response = AsyncMock()
+
+    # Raw custom type without client-message wrapper is rejected by Pipecat RTVI.
+    await rtvi._handle_message(RTVIMessage.model_validate({
+        "label": "rtvi-ai",
+        "id": "bad-1",
+        "type": BROWSER_TTS_RECEIPT,
+        "data": receipt(1, "started"),
+    }))
+    assert rtvi._send_error_response.await_count == 1
+
+    # Standard RTVI client-message envelope unwraps to RTVIClientMessageFrame(type=t, data=d).
+    rtvi._send_error_response.reset_mock()
+    await rtvi._handle_message(RTVIMessage.model_validate({
+        "label": "rtvi-ai",
+        "id": "rcpt-1",
+        "type": "client-message",
+        "data": {"t": BROWSER_TTS_RECEIPT, "d": receipt(1, "started")},
+    }))
+    assert rtvi._send_error_response.await_count == 0
+    pushed = [call.args[0] for call in rtvi.push_frame.await_args_list if isinstance(call.args[0], RTVIClientMessageFrame)]
+    assert len(pushed) == 1
+    assert pushed[0].type == BROWSER_TTS_RECEIPT
+    await service.receipt(pushed[0].data)
+    assert journal.sentence_queued.await_count == 1
+    assert journal.playback_started.await_count == 1

@@ -66,7 +66,7 @@ import { VoiceUserTranscript } from "./voice-user-transcript";
 import { createVoiceNoiseInput, type VoiceNoiseInput } from "./rnnoise/input";
 import { resetVoiceNoiseStatus, setVoiceNoiseStatus } from "./voice-noise-store";
 import { fastBargeInEnabled, VoiceBargeIn } from './voice-barge-in';
-import { BrowserTTSPlayback, warmKokoro } from "./voice-browser-tts";
+import { BrowserTTSPlayback, warmKokoro, type BrowserSpeechReceipt } from "./voice-browser-tts";
 import { BROWSER_TTS_MESSAGE, BROWSER_TTS_RECEIPT, loadVoiceTTS, systemVoiceSupported, type VoiceTTSEngine, type VoiceTTSSettings } from "./voice-tts-settings";
 
 let browserTTS: BrowserTTSPlayback | null = null;
@@ -1087,7 +1087,9 @@ function processVoiceEvent(event: VoiceEventEnvelope, live = false) {
         : task) };
       syncTaskState();
     }
-    if (remoteAudio) remoteAudio.muted = conversationPolicy.quiet || conversationPolicy.mode === "display" || (localBargeIn?.muted ?? false);
+    const mutedByPolicy = conversationPolicy.quiet || conversationPolicy.mode === "display";
+    browserTTS?.setMuted(mutedByPolicy);
+    if (remoteAudio) remoteAudio.muted = mutedByPolicy || (localBargeIn?.muted ?? false);
   }
   const turnId = event.turn_id || String(payload.turn_id ?? payload.turnId ?? "") || undefined;
   const text = String(payload.text ?? payload.content ?? payload.delta ?? "");
@@ -1370,7 +1372,8 @@ function processVoiceEvent(event: VoiceEventEnvelope, live = false) {
       // 不是错误：不设置 error、不进降级、不强制文字输入，只在状态区提醒代价。
       // 只认白名单 code——其它 notice 是排障信息（ASR 自适应重连、VAD 兜底帧缺失），
       // 不该占用界面。
-      if (String(payload.code ?? "") !== THINKING_OFF_UNAVAILABLE_NOTICE_CODE) return;
+      const code = String(payload.code ?? "");
+      if (code !== THINKING_OFF_UNAVAILABLE_NOTICE_CODE && code !== "browser_tts_unavailable") return;
       const message = String(payload.message ?? "").trim();
       if (!message) return;
       update({ pipelineNotice: message });
@@ -1975,6 +1978,8 @@ export const voiceSessionController = {
       try {
         await player.resume();
         if (browserTTS !== player) return false;
+        if (voiceSocket && !await voiceSocket.resume()) return false;
+        if (browserTTS !== player) return false;
         update({ playbackBlocked: false });
         return true;
       } catch { return false; }
@@ -2073,14 +2078,16 @@ export const voiceSessionController = {
       // 延迟面板按"每次通话"清空：上一通电话的耗时数字对新会话没有意义。
       resetVoiceLatency();
     }
-    update({ transport: "connecting", state: "ready", error: null, interimUserText: "", streamingAssistantText: "", audioLevel: 0, audioSource: "idle", playbackBlocked: false });
+    update({ transport: "connecting", state: "ready", latencyCallEnded: false, error: null, interimUserText: "", streamingAssistantText: "", audioLevel: 0, audioSource: "idle", playbackBlocked: false });
     try {
+      const sendBrowserTTSReceipt = (receipt: BrowserSpeechReceipt) => {
+        if (current()) sendRtvi({ type: "client-message", data: { t: BROWSER_TTS_RECEIPT, d: receipt } });
+      };
       if (ttsEngine === "browser-kokoro") {
         try {
           if (typeof AudioContext !== "function") throw new Error("当前浏览器不支持 Web Audio");
-          browserTTS = new BrowserTTSPlayback(preferredTTS, (receipt) => {
-            if (current()) sendRtvi({ type: BROWSER_TTS_RECEIPT, data: receipt });
-          });
+          browserTTS = new BrowserTTSPlayback(preferredTTS, sendBrowserTTSReceipt);
+          browserTTS.setMuted(Boolean(snapshot.conversationPolicy?.quiet || snapshot.conversationPolicy?.mode === "display"));
           void browserTTS.resume().catch(() => undefined);
           update({ pipelineNotice: "正在准备本地语音模型，首次可能需要下载…" });
           await warmKokoro(preferredTTS);
@@ -2097,9 +2104,8 @@ export const voiceSessionController = {
       }
       if (ttsEngine === "browser-native") {
         if (!systemVoiceSupported()) throw new Error("当前浏览器不支持系统语音，请在语音设置中选择其他引擎。");
-        browserTTS = new BrowserTTSPlayback({ ...preferredTTS, engine: ttsEngine }, (receipt) => {
-          if (current()) sendRtvi({ type: BROWSER_TTS_RECEIPT, data: receipt });
-        });
+        browserTTS = new BrowserTTSPlayback({ ...preferredTTS, engine: ttsEngine }, sendBrowserTTSReceipt);
+        browserTTS.setMuted(Boolean(snapshot.conversationPolicy?.quiet || snapshot.conversationPolicy?.mode === "display"));
       }
       // The endpoint is intentionally explicit: until the backend voice contract
       // is deployed, the UI reports the unavailable service instead of faking a call.

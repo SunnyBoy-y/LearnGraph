@@ -83,6 +83,7 @@ class BrowserTTSService(FrameProcessor):
             return
         self._finished_text = False
         if self._journal.foreground_busy():
+            await self._journal.playback_ended(turn_final=False)
             return
         self._turn_id = None
         if self.on_playback_ended is not None:
@@ -118,17 +119,39 @@ class BrowserTTSService(FrameProcessor):
             self._generation = generation
             self._cursor_ms = 0
         # Bound both the client queue and the amount of text in a single job.
-        for offset in range(0, len(text), 180):
+        for part in self._chunk_text(text):
             if len(self._sentences) >= 128:
                 await self._fail()
                 return
-            part = text[offset:offset + 180]
             seq = self._journal.reserve_sentence_seq()
             if seq is None:
                 return
             self._journal.tts_submitted()
             self._sentences.append(_Sentence(seq, part))
             await self._send("speak", sentence_seq=seq, text=part)
+
+    @staticmethod
+    def _chunk_text(text: str, limit: int = 180) -> list[str]:
+        remaining = text.strip()
+        chunks: list[str] = []
+        while len(remaining) > limit:
+            window = remaining[:limit + 1]
+            cut = max(
+                window.rfind("。"), window.rfind("！"), window.rfind("？"),
+                window.rfind("；"), window.rfind("，"), window.rfind("、"),
+                window.rfind(";"), window.rfind(","), window.rfind(" "),
+            )
+            if cut < limit // 2:
+                cut = limit
+            else:
+                cut += 1
+            part = remaining[:cut].strip()
+            if part:
+                chunks.append(part)
+            remaining = remaining[cut:].strip()
+        if remaining:
+            chunks.append(remaining)
+        return chunks
 
     async def receipt(self, data: dict):
         async with self._lock:

@@ -1,4 +1,5 @@
 import { KokoroTTS, env } from "@uzen/kokoro-js";
+import type { KokoroVoiceId } from "./voice-tts-settings";
 
 const modelId = "onnx-community/Kokoro-82M-v1.1-zh-ONNX";
 const voicePath = `https://huggingface.co/${modelId}/resolve/main/voices`;
@@ -8,7 +9,7 @@ let model: KokoroTTS | undefined;
 let backend: "webgpu" | "wasm" = "wasm";
 let serial = Promise.resolve();
 
-interface Request { id: number; text: string; voice: "zf_001" | "zf_002" | "zf_003"; speed: number; warmup?: boolean }
+interface Request { id: number; text: string; voice: KokoroVoiceId; speed: number; warmup?: boolean }
 
 function hasAudibleSamples(pcm: unknown): pcm is Float32Array {
   return pcm instanceof Float32Array && pcm.some((sample) => Number.isFinite(sample) && Math.abs(sample) > 0.0001);
@@ -52,8 +53,9 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
       }
       const pcm = audio.audio.slice();
       self.postMessage({ id: data.id, status: "done", backend, pcm, sampleRate: audio.sampling_rate }, { transfer: [pcm.buffer] });
-    } catch {
-      self.postMessage({ id: data.id, status: "error" });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message.slice(0, 160) : "";
+      self.postMessage({ id: data.id, status: "error", detail });
     }
   });
 };

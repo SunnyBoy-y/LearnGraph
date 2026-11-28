@@ -4,11 +4,12 @@ const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), del
 const voice = vi.hoisted(() => ({ getVoiceCapabilities: vi.fn(), getVoiceIceServers: vi.fn(), getVoiceSession: vi.fn(), getVoiceTask: vi.fn(), startVoiceTask: vi.fn(), cancelVoiceTask: vi.fn(), approveVoiceTask: vi.fn(), reviseVoiceTask: vi.fn(), deliverVoiceResult: vi.fn() }));
 const noise = vi.hoisted(() => ({ createVoiceNoiseInput: vi.fn() }));
 const wss = vi.hoisted(() => ({ instances: [] as Array<{
-  options: { onMessage: (message: unknown) => void; onClose: () => void; reconnecting: boolean };
+  options: { onMessage: (message: unknown) => void; onClose: () => void; reconnecting: boolean; ttsEngine?: string };
   isOpen: boolean;
   connect: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>;
   send: ReturnType<typeof vi.fn>; startCapture: ReturnType<typeof vi.fn>;
   setMuted: ReturnType<typeof vi.fn>; clearPlayback: ReturnType<typeof vi.fn>;
+  resume: ReturnType<typeof vi.fn>;
 }> }));
 vi.mock('@/api/client', () => ({ apiClient: api, ApiError: class ApiError extends Error {} }));
 vi.mock('@/api/voice', () => voice);
@@ -493,5 +494,50 @@ describe('voice connection ownership', () => {
     expect(controller.getSnapshot()).toMatchObject({ tasks: [], error: null, busyTaskIds: ['same-task'] });
     nextGate.resolve({ task_id: 'same-task', status: 'running' }); await next;
     expect(controller.getSnapshot().busyTaskIds).toEqual([]);
+  });
+  it('wraps browser TTS receipts in RTVI client-message, surfaces unavailability notices, and resumes WSS capture', async () => {
+    const { authStore } = await import('@/api/auth-store');
+    authStore.setSession({ workspaceId: 'workspace', userId: 'u1', accessToken: 'tok-1' });
+    class FakeUtterance {
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(readonly text: string) {}
+    }
+    const synth = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [], pause: vi.fn(), resume: vi.fn(), speaking: false, pending: false, paused: false };
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+    vi.stubGlobal('speechSynthesis', synth);
+    vi.stubGlobal('AudioContext', class { close = vi.fn().mockResolvedValue(undefined); });
+    api.get.mockImplementation(async (path: string) =>
+      path === '/voice/tts-preferences' ? { value: { engine: 'browser-native', systemVoice: '', kokoroVoice: 'zf_001', rate: 1 }, revision: 1 }
+        : path.includes('/events?') ? { events: [] }
+          : path.includes('/transcript?') ? { turns: [] }
+            : remote(path.split('/').pop()!));
+    api.post.mockImplementation(async (path: string, data: Record<string, unknown>) =>
+      path === '/voice/sessions' ? { ...remote(`remote-${data.session_id}`), websocket_url: '/api/v1/voice/sessions/{session_id}/api/audio' } : {});
+    await controller.connect(); await flush();
+    expect(voice.getVoiceCapabilities).toHaveBeenCalledWith('browser-native');
+    expect(wss.instances[0].options).toMatchObject({ ttsEngine: 'browser-native' });
+    wss.instances[0].options.onMessage({
+      label: 'rtvi-ai', type: 'server-message',
+      data: { type: 'learngraph-browser-tts', action: 'speak', generation_id: 0, turn_id: 'turn-1', sentence_seq: 1, text: '你好。' },
+    });
+    expect(synth.speak).toHaveBeenCalledTimes(1);
+    const utterance = synth.speak.mock.calls[0][0] as FakeUtterance;
+    utterance.onstart?.();
+    utterance.onend?.();
+    const sent = wss.instances[0].send.mock.calls.map(([raw]) => JSON.parse(raw));
+    const receipts = sent.filter((msg) => msg.type === 'client-message' && msg.data?.t === 'learngraph-browser-tts-receipt');
+    expect(receipts.map((msg) => msg.data.d.phase)).toEqual(['started', 'ended']);
+    expect(receipts[0].data.d).toMatchObject({ generation_id: 0, turn_id: 'turn-1', sentence_seq: 1 });
+    wss.instances[0].options.onMessage({
+      label: 'rtvi-ai', type: 'server-message',
+      data: { event: { event_id: 'notice-1', event_seq: 9, session_id: 'remote-A', session_epoch: 1, type: 'processor.notice', payload: { code: 'browser_tts_unavailable', message: '浏览器语音未能完成播报。' } } },
+    });
+    expect(controller.getSnapshot().pipelineNotice).toBe('浏览器语音未能完成播报。');
+    wss.instances[0].resume.mockClear();
+    expect(await controller.resumeRemoteAudio()).toBe(true);
+    expect(wss.instances[0].resume).toHaveBeenCalledOnce();
+    authStore.clear();
   });
 });

@@ -3,10 +3,12 @@ import { preferenceScope, type Preference } from "@/lib/user-preferences";
 
 export type VoiceTTSEngine = "volcengine" | "browser-native" | "browser-kokoro";
 
+export type KokoroVoiceId = "zf_001" | "zf_002" | "zf_003" | "zm_009" | "zm_010";
+
 export interface VoiceTTSSettings {
   engine: VoiceTTSEngine;
   systemVoice: string;
-  kokoroVoice: "zf_001" | "zf_002" | "zf_003";
+  kokoroVoice: KokoroVoiceId;
   rate: number;
 }
 

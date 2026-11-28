@@ -30,7 +30,7 @@ class VoiceTTSPreference(BaseModel):
 
     engine: VoiceTTSEngine = "volcengine"
     systemVoice: str = Field(default="", max_length=512)
-    kokoroVoice: Literal["zf_001", "zf_002", "zf_003"] = "zf_001"
+    kokoroVoice: Literal["zf_001", "zf_002", "zf_003", "zm_009", "zm_010"] = "zf_001"
     rate: float = Field(default=1, ge=0.75, le=1.4)
 
 

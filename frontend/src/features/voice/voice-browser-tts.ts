@@ -4,9 +4,9 @@ export interface BrowserSpeechCommand { generation_id: number; turn_id: string; 
 export interface BrowserSpeechReceipt extends Omit<BrowserSpeechCommand, "text"> { phase: "started" | "ended" | "failed"; duration_ms?: number }
 export interface KokoroStatus { backend: "webgpu" | "wasm"; progress?: number }
 interface PCM extends KokoroStatus { pcm: Float32Array<ArrayBuffer>; sampleRate: number }
-interface WorkerResponse extends Partial<PCM> { id: number; status: "loading" | "done" | "error" }
+interface WorkerResponse extends Partial<PCM> { id: number; status: "loading" | "done" | "error"; detail?: string }
 
-type Job = { resolve: (response: WorkerResponse) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; progress?: (status: KokoroStatus) => void };
+type Job = { resolve: (response: WorkerResponse) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; timeoutMs: number; progress?: (status: KokoroStatus) => void };
 let worker: Worker | null = null;
 let sequence = 0;
 const jobs = new Map<number, Job>();
@@ -33,18 +33,24 @@ function runKokoro(settings: VoiceTTSSettings, text: string, warmup: boolean, pr
         const job = jobs.get(data.id);
         if (!job) return;
         if (data.status === "loading" && data.backend) {
+          clearTimeout(job.timer);
+          job.timer = setTimeout(resetWorker, job.timeoutMs);
           job.progress?.({ backend: data.backend, progress: data.progress });
           return;
         }
         jobs.delete(data.id);
         clearTimeout(job.timer);
         if (data.status === "done") job.resolve(data);
-        else job.reject(new Error("Kokoro 合成失败，请检查模型下载和设备支持情况。"));
+        else {
+          const detail = data.detail ? `（${data.detail}）` : "";
+          job.reject(new Error(`Kokoro 合成失败，请检查模型下载和设备支持情况${detail}。`));
+        }
       };
     }
     const id = ++sequence;
-    const timer = setTimeout(resetWorker, warmup ? 180_000 : 45_000);
-    jobs.set(id, { resolve, reject, timer, progress });
+    const timeoutMs = warmup ? 120_000 : 45_000;
+    const timer = setTimeout(resetWorker, timeoutMs);
+    jobs.set(id, { resolve, reject, timer, timeoutMs, progress });
     worker.postMessage({ id, text, voice: settings.kokoroVoice, speed: settings.rate, warmup });
   });
 }
@@ -83,6 +89,7 @@ export class BrowserTTSPlayback {
   private turn: string | null = null;
   private busy = false;
   private ducked = false;
+  private muted = false;
   private closed = false;
   private stop: (() => void) | null = null;
   private prefetched: { job: BrowserSpeechCommand; audio: Promise<PCM | null> } | null = null;
@@ -150,17 +157,35 @@ export class BrowserTTSPlayback {
     this.floor = this.generation + 1;
   }
 
+  private applyGain() {
+    if (this.gain && this.context) {
+      const target = this.muted ? 0 : this.ducked ? .25 : 1;
+      this.gain.gain.setTargetAtTime(target, this.context.currentTime, .01);
+    }
+  }
+
   setDucked(ducked: boolean) {
     if (this.ducked === ducked) return;
     this.ducked = ducked;
-    if (this.gain && this.context) this.gain.gain.setTargetAtTime(ducked ? .25 : 1, this.context.currentTime, .01);
+    this.applyGain();
     // System engines cannot change a live utterance's gain. Some browsers also
     // cannot pause a live utterance reliably; confirmed barge-in always cancels.
     if (this.speaking && this.settings.engine === "browser-native" && systemVoiceSupported()) {
-      if (ducked) window.speechSynthesis.pause();
+      if (ducked || this.muted) window.speechSynthesis.pause();
       else window.speechSynthesis.resume();
     }
-    if (!ducked) this.pump();
+    if (!ducked && !this.muted) this.pump();
+  }
+
+  setMuted(muted: boolean) {
+    if (this.muted === muted) return;
+    this.muted = muted;
+    this.applyGain();
+    if (this.settings.engine === "browser-native" && systemVoiceSupported()) {
+      if (muted && this.speaking) window.speechSynthesis.pause();
+      else if (!muted && !this.ducked && this.speaking) window.speechSynthesis.resume();
+    }
+    if (!muted && !this.ducked) this.pump();
   }
 
   private abort() {
@@ -189,7 +214,7 @@ export class BrowserTTSPlayback {
   }
 
   private pump() {
-    if (this.busy || this.closed || this.blocked || (this.ducked && !this.context)) return;
+    if (this.busy || this.closed || this.blocked || ((this.ducked || this.muted) && !this.context)) return;
     const job = this.queue.shift();
     if (!job) return;
     const token = this.token;
@@ -225,19 +250,25 @@ export class BrowserTTSPlayback {
   private playSystem(text: string, notify: (phase: BrowserSpeechReceipt["phase"]) => void) {
     if (!systemVoiceSupported()) throw new Error("System TTS unavailable");
     const synth = window.speechSynthesis;
+    if (synth.paused) synth.resume();
     const utterance = new SpeechSynthesisUtterance(text);
     const voice = chooseSystemVoice(text, this.settings.systemVoice, synth.getVoices());
     if (voice) utterance.voice = voice;
     utterance.lang = voice?.lang ?? (/\p{Script=Han}/u.test(text) ? "zh-CN" : "en-US");
     utterance.rate = this.settings.rate;
-    const timeout = setTimeout(() => notify("failed"), 45_000);
+    const playTimeoutMs = Math.max(45_000, Math.ceil((text.length / Math.max(this.settings.rate, 0.5)) * 600) + 15_000);
+    let timeout = setTimeout(() => notify("failed"), 20_000);
     this.stop = () => {
       clearTimeout(timeout);
       utterance.onstart = utterance.onend = utterance.onerror = null;
       if (synth.speaking || synth.pending || synth.paused) synth.cancel();
       if (synth.paused) synth.resume();
     };
-    utterance.onstart = () => notify("started");
+    utterance.onstart = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => notify("failed"), playTimeoutMs);
+      notify("started");
+    };
     utterance.onend = () => notify("ended");
     utterance.onerror = () => notify("failed");
     synth.speak(utterance);

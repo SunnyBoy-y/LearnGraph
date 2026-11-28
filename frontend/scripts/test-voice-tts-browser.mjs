@@ -55,6 +55,11 @@ try {
     assert.equal(await page.getByRole('combobox', { name: '音色' }).inputValue(), 'local-cn');
     await engine.selectOption('browser-kokoro');
     await page.getByRole('button', { name: '下载并预热' }).waitFor();
+    await page.getByRole('combobox', { name: '音色' }).selectOption('zm_009');
+    await page.getByText('当前引擎能力').waitFor();
+    await page.getByText('PCM 音频访问').waitFor();
+    await page.getByText('实时音量压低').waitFor();
+    await page.getByText('无需 TTS API Key').waitFor();
     if (width === 1440 && process.argv.includes('--model')) {
       page.on('console', message => { if (message.type() === 'error' || message.type() === 'warning') console.error(message.text()); });
       page.on('requestfailed', request => {

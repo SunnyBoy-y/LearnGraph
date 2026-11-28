@@ -9,6 +9,10 @@ def test_tts_engine_preferences_persist_per_user_and_workspace(client, register_
     saved = client.put(path, headers=headers, json=payload)
     assert saved.status_code == 200, saved.text
     assert client.get(path, headers=headers).json() == {"value": payload, "revision": 1}
+    male_payload = {**payload, "kokoroVoice": "zm_009"}
+    saved_male = client.put(path, headers=headers, json=male_payload)
+    assert saved_male.status_code == 200, saved_male.text
+    assert client.get(path, headers=headers).json() == {"value": male_payload, "revision": 2}
     for invalid in ({"engine": "custom"}, {"rate": 2}, {"kokoroVoice": "unknown"}):
         assert client.put(path, headers=headers, json={**payload, **invalid}).status_code == 422
     other_token, other_workspace, *_ = register_user("voice_tts_prefs_other")

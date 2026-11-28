@@ -1,18 +1,44 @@
 import { useEffect, useRef, useState } from "react";
+import { Check, Minus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { apiClient } from "@/api/client";
 import { useAuth } from "@/features/auth/auth-context-value";
+import { useSettingsDirty } from "@/lib/settings-dirty";
 import { useUserPreference, type Preference } from "@/lib/user-preferences";
 import { BrowserTTSPlayback, warmKokoro } from "@/features/voice/voice-browser-tts";
-import { defaultVoiceTTS, systemVoiceSupported, voiceTTSPreferencePath, type VoiceTTSSettings } from "@/features/voice/voice-tts-settings";
+import { defaultVoiceTTS, systemVoiceSupported, voiceTTSPreferencePath, type VoiceTTSEngine, type VoiceTTSSettings } from "@/features/voice/voice-tts-settings";
 import { SettingRow, SettingsSection } from "./settings-primitives";
 
 const sample = "你好，我是 LearnGraph 的语音助手。今天想学习什么？";
 const selectClass = "min-w-0 max-w-full rounded-md border bg-background px-2 py-1.5 text-sm";
-const description = {
-  volcengine: "默认的云端流式播报，沿用工作区的火山引擎配置。",
-  "browser-native": "无需下载模型，也无需 TTS 密钥。音色取决于设备，离线能力取决于所选音色。",
-  "browser-kokoro": "Kokoro 中文模型 · 优先 WebGPU，WebAssembly 备用。首次需要从 Hugging Face 下载约 339 MB 的模型权重，浏览器会尝试缓存。",
+const description: Record<VoiceTTSEngine, string> = {
+  volcengine: "默认的云端高质量流式播报，沿用工作区的火山引擎配置。",
+  "browser-native": "无需配置、无需下载模型，也无需 TTS API Key。音色与离线能力取决于当前设备。",
+  "browser-kokoro": "Kokoro 中文模型 · WebGPU 优先，WebAssembly 备用。首次需从 Hugging Face 下载约 339 MB 模型权重并由浏览器缓存。",
+};
+
+const capabilitiesByEngine: Record<VoiceTTSEngine, Array<{ label: string; supported: boolean; note?: string }>> = {
+  volcengine: [
+    { label: "连续语音播报", supported: true },
+    { label: "主动语音打断", supported: true },
+    { label: "实时音量压低", supported: true },
+    { label: "PCM 音频访问", supported: true },
+    { label: "无需 TTS API Key", supported: false, note: "需云端配置" },
+  ],
+  "browser-native": [
+    { label: "连续语音播报", supported: true, note: "分句播报" },
+    { label: "主动语音打断", supported: true },
+    { label: "实时音量压低", supported: false, note: "软打断降级为暂停" },
+    { label: "PCM 音频访问", supported: false },
+    { label: "无需 TTS API Key", supported: true },
+  ],
+  "browser-kokoro": [
+    { label: "连续语音播报", supported: true, note: "分块预合成" },
+    { label: "主动语音打断", supported: true },
+    { label: "实时音量压低", supported: true },
+    { label: "PCM 音频访问", supported: true },
+    { label: "无需 TTS API Key", supported: true },
+  ],
 };
 
 export function VoiceTTSSettingsPanel() {
@@ -32,6 +58,7 @@ function VoiceTTSSettingsForm({ workspaceId }: { workspaceId: string }) {
   const operation = useRef(0);
   const isBrowser = settings.engine !== "volcengine";
   const isKokoro = settings.engine === "browser-kokoro";
+  useSettingsDirty("voice-tts", Boolean(draft));
 
   useEffect(() => {
     const synth = systemVoiceSupported() ? window.speechSynthesis : null;
@@ -117,7 +144,11 @@ function VoiceTTSSettingsForm({ workspaceId }: { workspaceId: string }) {
       <SettingRow title="音色" description={!isKokoro && !voices.some((voice) => voice.lang.startsWith("zh")) ? "浏览器尚未报告中文音色；如不能正常播报，可先安装系统中文语音包。" : undefined}>
         {isKokoro ? <select aria-label="音色" className={selectClass} value={settings.kokoroVoice}
           onChange={(event) => change({ kokoroVoice: event.target.value as VoiceTTSSettings["kokoroVoice"] })}>
-          <option value="zf_001">中文女声 1（默认）</option><option value="zf_002">中文女声 2</option><option value="zf_003">中文女声 3</option>
+          <option value="zf_001">中文女声 1（默认）</option>
+          <option value="zf_002">中文女声 2</option>
+          <option value="zf_003">中文女声 3</option>
+          <option value="zm_009">中文男声 1</option>
+          <option value="zm_010">中文男声 2</option>
         </select> : <select aria-label="音色" className={`${selectClass} w-40`} value={settings.systemVoice}
           onChange={(event) => change({ systemVoice: event.target.value })}>
           <option value="">自动选择（本地优先）</option>
@@ -125,8 +156,13 @@ function VoiceTTSSettingsForm({ workspaceId }: { workspaceId: string }) {
         </select>}
       </SettingRow>
       <SettingRow title="语速" description={`${settings.rate.toFixed(2)}×`}>
-        <input aria-label="语速" type="range" min="0.75" max="1.4" step="0.05" value={settings.rate}
-          onChange={(event) => change({ rate: Number(event.target.value) })} />
+        <div className="flex w-44 max-w-full flex-col gap-1">
+          <input aria-label="语速" type="range" min="0.75" max="1.4" step="0.05" value={settings.rate}
+            onChange={(event) => change({ rate: Number(event.target.value) })} />
+          <div className="flex justify-between text-[11px] text-muted-foreground">
+            <span>慢</span><span>正常</span><span>快</span>
+          </div>
+        </div>
       </SettingRow>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" disabled={busy || (!isKokoro && !systemVoiceSupported())} onClick={() => void prepare(true)}>试听</Button>
@@ -140,7 +176,21 @@ function VoiceTTSSettingsForm({ workspaceId }: { workspaceId: string }) {
         }}>停止</Button>}
       </div>
     </>}
-    <p className="text-xs text-muted-foreground">{isBrowser ? (isKokoro ? "支持连续播报、语音打断、实时压低音量和原始音频。" : "支持逐句播报和语音打断。软打断尝试暂停，不支持实时压低音量或访问原始音频。") : "支持连续流式播报和语音打断；使用现有云端音色。"}</p>
+    <div className="rounded-lg border bg-muted/20 p-3">
+      <p className="mb-2 text-xs font-medium text-muted-foreground">当前引擎能力</p>
+      <ul className="grid grid-cols-1 gap-1.5 text-xs sm:grid-cols-2">
+        {capabilitiesByEngine[settings.engine].map((item) => (
+          <li key={item.label} className="flex items-center gap-1.5">
+            {item.supported
+              ? <Check className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              : <Minus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
+            <span className={item.supported ? "text-foreground" : "text-muted-foreground"}>
+              {item.label}{item.note ? `（${item.note}）` : ""}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
     <Button type="button" disabled={!draft || saving || busy} onClick={() => void save()}>{saving ? "正在保存…" : "保存语音设置"}</Button>
     </fieldset>
     </>}

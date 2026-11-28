@@ -84,9 +84,29 @@ describe("browser voice output", () => {
     expect(receipt).toHaveBeenCalledWith(expect.objectContaining({ phase: "started", turn_id: "b" }));
     player.setDucked(true);
     expect(gain.gain.setTargetAtTime).toHaveBeenCalledWith(.25, 1, .01);
+    player.setMuted(true);
+    expect(gain.gain.setTargetAtTime).toHaveBeenCalledWith(0, 1, .01);
+    player.setMuted(false);
+    expect(gain.gain.setTargetAtTime).toHaveBeenCalledWith(.25, 1, .01);
+    player.setDucked(false);
+    expect(gain.gain.setTargetAtTime).toHaveBeenCalledWith(1, 1, .01);
     player.interrupt();
     expect(source.stop).toHaveBeenCalledOnce();
     expect(source.onended).toBeNull();
+    player.close();
+  });
+
+  it("resumes a paused system synthesizer before speaking and fails fast if onstart never fires", async () => {
+    vi.useFakeTimers();
+    const pausedSynth = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [], pause: vi.fn(), resume: vi.fn(), speaking: false, pending: false, paused: true };
+    vi.stubGlobal("speechSynthesis", pausedSynth);
+    const receipt = vi.fn<(message: BrowserSpeechReceipt) => void>();
+    const player = new BrowserTTSPlayback({ ...defaultVoiceTTS, engine: "browser-native" }, receipt);
+    player.accept(packet(1));
+    expect(pausedSynth.resume).toHaveBeenCalledOnce();
+    expect(pausedSynth.speak).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(receipt).toHaveBeenCalledWith(expect.objectContaining({ phase: "failed", sentence_seq: 1 }));
     player.close();
   });
 });
