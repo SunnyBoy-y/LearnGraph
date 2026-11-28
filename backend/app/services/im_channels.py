@@ -379,12 +379,12 @@ def _prepare_inbound_media(
 def _collect_assistant_part_media(db: Session, submission: MessageSubmission | None) -> list[dict]:
     from app.domain.models import MessagePartRecord
 
-    if not submission or not submission.assistant_message_version_id:
+    if not submission or not submission.message_version_id:
         return []
     parts = list(
         db.scalars(
             select(MessagePartRecord).where(
-                MessagePartRecord.message_version_id == submission.assistant_message_version_id,
+                MessagePartRecord.message_version_id == submission.message_version_id,
                 MessagePartRecord.status == "completed",
             )
         )
