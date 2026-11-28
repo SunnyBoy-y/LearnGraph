@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Header, Query
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
+from app.services.user_preferences import WorkspaceUserPreferences
 from app.providers.realtime_information import ClientEnvironment
 from app.voice.schemas import (
     VoiceEventResponse, VoiceSession, VoiceSessionCreateRequest, VoiceTaskStartRequest,
@@ -18,21 +20,45 @@ from app.voice.scene import SceneReceipt
 from app.voice.service import VoiceSessionService
 from app.voice.runtime import runtime_info, websocket_runtime_url
 from app.voice.availability import inspect_voice_capabilities, inspect_voice_provider_status
+from app.voice.tts_engine import VoiceTTSEngine
 
 router = APIRouter(prefix="/voice", tags=["voice"])
 
+
+class VoiceTTSPreference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    engine: VoiceTTSEngine = "volcengine"
+    systemVoice: str = Field(default="", max_length=512)
+    kokoroVoice: Literal["zf_001", "zf_002", "zf_003"] = "zf_001"
+    rate: float = Field(default=1, ge=0.75, le=1.4)
+
+
+@router.get("/tts-preferences")
+def get_tts_preferences(db: DB, context: CurrentWorkspace):
+    prefs = WorkspaceUserPreferences(db, context.workspace_id, context.principal.user_id)
+    return prefs.read("voice-tts", VoiceTTSPreference().model_dump())
+
+
+@router.put("/tts-preferences")
+def put_tts_preferences(payload: VoiceTTSPreference, db: DB, context: CurrentWorkspace):
+    prefs = WorkspaceUserPreferences(db, context.workspace_id, context.principal.user_id)
+    return prefs.write("voice-tts", lambda _: payload.model_dump())
+
+
 @router.get("/capabilities")
-def voice_capabilities(settings: AppSettings, db: DB, context: CurrentWorkspace):
+def voice_capabilities(settings: AppSettings, db: DB, context: CurrentWorkspace, tts_engine: VoiceTTSEngine = "volcengine"):
     """Describe voice runtime and Agent capabilities without running a model."""
     info = runtime_info(settings)
-    provider_status = inspect_voice_provider_status(db, context, settings)
+    provider_status = inspect_voice_provider_status(db, context, settings, tts_engine=tts_engine)
     return {
         "runtime_ready": info.ready,
         "signaling_url": info.signaling_url,
         "websocket_url": websocket_runtime_url(settings),
         "reason": info.reason,
         "transcription_model": "qwen3-asr-flash-realtime",
-        "tts_provider": "huoshan_bidirectional_streaming",
+        "tts_provider": "huoshan_bidirectional_streaming" if tts_engine == "volcengine" else tts_engine,
+        "tts_engine": tts_engine,
         **provider_status,
         "agent_capabilities": inspect_voice_capabilities(db, context, settings),
     }

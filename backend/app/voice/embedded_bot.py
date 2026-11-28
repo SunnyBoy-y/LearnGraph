@@ -92,6 +92,8 @@ from app.voice.embedded_turn_strategy import AdaptiveUserTurnStartStrategy
 from app.voice.embedded_noise_filter import VoiceNoiseFilterProcessor
 from app.voice.embedded_turn_stop import GuardedSmartTurnStopStrategy
 from app.voice.embedded_volcengine_tts import VolcengineTTSService
+from app.voice.embedded_browser_tts import BROWSER_TTS_RECEIPT, BrowserTTSService
+from app.voice.tts_engine import parse_voice_tts_engine
 from app.voice.journal import (
     STAGE_LLM,
     VOICE_TYPED_TURN_MESSAGE,
@@ -217,7 +219,7 @@ class _VoiceProviderConfig:
     session: object | None = None
 
 
-def _resolve_voice_provider_config(session_id: str) -> _VoiceProviderConfig:
+def _resolve_voice_provider_config(session_id: str, *, client_tts: bool = False) -> _VoiceProviderConfig:
     """Resolve same workspace providers without request-scoped objects."""
     if not session_id:
         return _VoiceProviderConfig()
@@ -244,7 +246,7 @@ def _resolve_voice_provider_config(session_id: str) -> _VoiceProviderConfig:
             asr = realtime_asr_provider_for_workspace(
                 db, handle.workspace_id, settings
             )
-            tts = tts_provider_for_workspace(db, handle.workspace_id, settings)
+            tts = None if client_tts else tts_provider_for_workspace(db, handle.workspace_id, settings)
             llm = model_provider_for_workspace(
                 db,
                 handle.workspace_id,
@@ -1382,7 +1384,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
             runtime_peer_generation = int(runner_body["runtime_peer_generation"])
         except (TypeError, ValueError):
             runtime_peer_generation = None
-    providers = _resolve_voice_provider_config(session_id)
+    tts_engine = parse_voice_tts_engine(runner_body.get("tts_engine") if isinstance(runner_body, dict) else None)
+    client_tts = tts_engine != "volcengine"
+    providers = _resolve_voice_provider_config(session_id, client_tts=True) if client_tts else _resolve_voice_provider_config(session_id)
     asr_provider = providers.asr if getattr(providers.asr, "available", False) else None
     llm_provider = providers.llm if getattr(providers.llm, "available", False) else None
     tts_provider = providers.tts if getattr(providers.tts, "available", False) else None
@@ -1594,7 +1598,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         ),
     )
 
-    tts = VolcengineTTSService(
+    generation_gate = VoiceGenerationGate()
+    browser_tts = BrowserTTSService(journal=journal, generation_source=lambda: generation_gate.generation) if client_tts else None
+    tts = browser_tts or VolcengineTTSService(
         api_key=str(
             getattr(tts_provider, "api_key", None)
             or os.getenv("VOLC_TTS_API_KEY", "")
@@ -1738,7 +1744,6 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         thinking_off_intent=thinking_off.expressible,
         on_thinking_off_verdict=report_thinking_off_verdict,
     )
-    generation_gate = VoiceGenerationGate()
     bridge = BusBridgeProcessor(
         bus=runner.bus,
         worker_name=MAIN_WORKER_NAME,
@@ -1800,6 +1805,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         agent=agent, result_port=delegation_port, floor=speech_floor, control_dispatch=dispatch_control, result_dispatch=dispatch_result,
         conversation_policy=conversation_policy,
     )
+
+    if browser_tts is not None:
+        browser_tts.on_playback_ended = result_delivery.playback_ended
 
     playback_context = VoicePlaybackContext(context) if journal is not None else None
     from app.voice.response_feedback import VoiceResponseFeedback
@@ -1946,6 +1954,10 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
 
         @rtvi.event_handler("on_client_message")
         async def on_client_message(rtvi_processor, message):
+            if getattr(message, "type", None) == BROWSER_TTS_RECEIPT:
+                if browser_tts is not None and isinstance(message.data, dict):
+                    await browser_tts.receipt(message.data)
+                return
             await handle_learngraph_client_message(
                 message=message,
                 journal=journal,

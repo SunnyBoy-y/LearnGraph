@@ -16,6 +16,7 @@ from starlette.requests import Request
 from app.api.deps import AppSettings, DB, current_principal, workspace_context
 from app.core.errors import AppError
 from app.voice.websocket_socket import BoundedVoiceSocket
+from app.voice.tts_engine import parse_voice_tts_engine
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ def authorize_voice_socket(db, websocket, settings, session_id, start):
     from app.voice.runner_registry import runtime_owner_id
     from app.voice.service import VoiceSessionService
 
+    tts_engine = parse_voice_tts_engine(start.get("tts_engine"))
     token = start.get("token")
     workspace_id = start.get("workspace_id")
     if not isinstance(token, str) or not token or len(token) > 4096:
@@ -57,6 +59,7 @@ def authorize_voice_socket(db, websocket, settings, session_id, start):
         "runtime_session_epoch": epoch,
         "runtime_owner_id": owner,
         "runtime_peer_generation": bound.peer_generation,
+        "tts_engine": tts_engine,
     }
 
 

@@ -1,3 +1,20 @@
+def test_tts_engine_preferences_persist_per_user_and_workspace(client, register_user, auth_headers):
+    token, workspace, *_ = register_user("voice_tts_prefs")
+    headers = auth_headers(token, workspace)
+    path = "/api/v1/voice/tts-preferences"
+    initial = client.get(path, headers=headers)
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["value"]["engine"] == "volcengine"
+    payload = {"engine": "browser-kokoro", "systemVoice": "local-zh", "kokoroVoice": "zf_002", "rate": 1.25}
+    saved = client.put(path, headers=headers, json=payload)
+    assert saved.status_code == 200, saved.text
+    assert client.get(path, headers=headers).json() == {"value": payload, "revision": 1}
+    for invalid in ({"engine": "custom"}, {"rate": 2}, {"kokoroVoice": "unknown"}):
+        assert client.put(path, headers=headers, json={**payload, **invalid}).status_code == 422
+    other_token, other_workspace, *_ = register_user("voice_tts_prefs_other")
+    assert client.get(path, headers=auth_headers(other_token, other_workspace)).json() == initial.json()
+
+
 def create_voice(client, headers, *, enabled=None):
     chat = client.post("/api/v1/sessions", headers=headers, json={"title": "voice preferences"})
     assert chat.status_code in (200, 201), chat.text

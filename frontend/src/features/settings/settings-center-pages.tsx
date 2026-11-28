@@ -3,6 +3,7 @@ import { PageFrame, PageIntro } from '@/components/shared/page-elements'
 import { SettingsTabs } from './settings-tabs'
 import { SettingsSection } from './settings-primitives'
 import { VoiceInputSettings } from './voice-input-settings'
+import { VoiceTTSSettingsPanel } from './voice-tts-settings-panel'
 import { VoiceDebugSettings } from './voice-debug-settings'
 import { WorkspaceOverview } from './workspace-overview'
 import { TaskModelSettings } from './task-model-settings'
@@ -35,6 +36,7 @@ export function VoiceSettingsPage() {
   return <PageFrame><PageIntro title="语音与音频" description="管理语音识别、音频处理与中继连接。"/>
     <SettingsTabs items={[
       { id: 'input', label: '语音输入', content: <VoiceInputSettings/> },
+      { id: 'tts', label: '语音合成', content: <VoiceTTSSettingsPanel/> },
       { id: 'relay', label: '语音中继', content: <SettingsSection title="语音中继" description="全系统配置，仅系统管理员可修改。"><VoiceRelayPage/></SettingsSection> },
       { id: 'diagnostics', label: '高级诊断', content: <VoiceDebugSettings/> },
     ]}/></PageFrame>

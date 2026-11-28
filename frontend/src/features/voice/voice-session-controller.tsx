@@ -66,6 +66,10 @@ import { VoiceUserTranscript } from "./voice-user-transcript";
 import { createVoiceNoiseInput, type VoiceNoiseInput } from "./rnnoise/input";
 import { resetVoiceNoiseStatus, setVoiceNoiseStatus } from "./voice-noise-store";
 import { fastBargeInEnabled, VoiceBargeIn } from './voice-barge-in';
+import { BrowserTTSPlayback, warmKokoro } from "./voice-browser-tts";
+import { BROWSER_TTS_MESSAGE, BROWSER_TTS_RECEIPT, loadVoiceTTS, systemVoiceSupported, type VoiceTTSEngine, type VoiceTTSSettings } from "./voice-tts-settings";
+
+let browserTTS: BrowserTTSPlayback | null = null;
 
 export type VoiceTransportState = "idle" | "connecting" | "connected" | "reconnecting" | "error";
 export type VoiceSessionState = "closed" | "ready" | "listening" | "thinking" | "speaking" | "error";
@@ -519,14 +523,15 @@ function resetTaskState() {
   update({ busyTaskIds: [] });
 }
 
-function loadVoiceCapabilities(force = false): Promise<void> {
+function loadVoiceCapabilities(force = false, ttsEngine?: VoiceTTSEngine): Promise<void> {
   if (capabilitiesRequest && !force) return capabilitiesRequest;
   const generation = ++capabilitiesGeneration;
   const workspaceId = snapshot.workspaceId;
   const sessionId = snapshot.sessionId;
   const current = () => generation === capabilitiesGeneration
     && workspaceId === snapshot.workspaceId && sessionId === snapshot.sessionId;
-  capabilitiesRequest = getVoiceCapabilities()
+  capabilitiesRequest = (ttsEngine ? Promise.resolve(ttsEngine) : loadVoiceTTS(workspaceId).then((settings) => settings.engine))
+    .then((engine) => engine === "volcengine" ? getVoiceCapabilities() : getVoiceCapabilities(engine))
     .then((result) => {
       if (!current()) return;
       update({
@@ -1317,6 +1322,7 @@ function processVoiceEvent(event: VoiceEventEnvelope, live = false) {
       return;
     }
     case "turn.finalized":
+      if (turnId && String(payload.role ?? "") !== "user") browserTTS?.cancelTurn(turnId);
       if (String(payload.role ?? "") === "user") {
         renderAuthoritativeUserTurn(turnId || ensureUserTurnId(), text);
       } else {
@@ -1330,6 +1336,7 @@ function processVoiceEvent(event: VoiceEventEnvelope, live = false) {
       }
       return;
     case "turn.interrupted":
+      if (turnId) browserTTS?.cancelTurn(turnId);
       localBargeIn?.confirm(performance.now());
       finishForegroundActivity(turnId);
       renderPlaybackEvent(event);
@@ -1433,6 +1440,10 @@ function handleRtviMessage(raw: string) {
   try { payload = JSON.parse(raw) as RtviEnvelope; } catch { return; }
   if (!payload || payload.label !== RTVI_LABEL) return;
   const data = asRecord(payload.data) ?? {};
+  if (payload.type === "server-message" && data.type === BROWSER_TTS_MESSAGE) {
+    browserTTS?.accept(data);
+    return;
+  }
   // New durable/live event envelopes have appeared in all of these forms in
   // the wild: `data.event`, `server-message.data.event`, and a JSON-string
   // nested in `data`. Walk those wrappers, but leave observer messages (such
@@ -1660,6 +1671,8 @@ function isRuntimeOwnerConflict(error: unknown): boolean {
   );
 }
 function cleanupAudioTransport() {
+  browserTTS?.close();
+  browserTTS = null;
   voiceSocket?.close();
   voiceSocket = null;
   localBargeIn?.reset('disconnect'); localBargeIn = null;
@@ -1957,6 +1970,15 @@ export const voiceSessionController = {
    * and re-issuing it outside a gesture would fail exactly as it did on `ontrack`.
    */
   async resumeRemoteAudio(): Promise<boolean> {
+    const player = browserTTS;
+    if (player) {
+      try {
+        await player.resume();
+        if (browserTTS !== player) return false;
+        update({ playbackBlocked: false });
+        return true;
+      } catch { return false; }
+    }
     if (voiceSocket && !await voiceSocket.resume()) return false;
     const audio = remoteAudio;
     const current = captureVoiceOwner();
@@ -2016,10 +2038,23 @@ export const voiceSessionController = {
         ownedPeer.close();
       }
     };
-    update({ transport: "connecting", state: "ready", error: null });
-    await loadVoiceCapabilities(true);
+    update({ transport: "connecting", state: "ready", error: null, pipelineNotice: null });
+    let preferredTTS: VoiceTTSSettings;
+    try {
+      preferredTTS = await loadVoiceTTS(workspaceId, connectionController.signal);
+    } catch {
+      if (current()) {
+        connectingRemoteCloser = null;
+        update({ transport: "error", state: "error", error: "无法读取语音合成设置，请重试。", textFallback: true });
+      }
+      return;
+    }
+    if (!current()) return;
+    let ttsEngine = preferredTTS.engine;
+    await loadVoiceCapabilities(true, ttsEngine);
     if (!current()) return;
     if (snapshot.capabilitiesLoaded && snapshot.voiceProviderReady === false) {
+      connectingRemoteCloser = null;
       const reason = snapshot.voiceProviderReason || "ASR、TTS 或语音模型 Provider 未配置";
       update({ transport: "error", state: "error", error: `语音服务未就绪：${reason}`, degradedNotice: `语音服务未就绪：${reason}`, textFallback: true });
       return;
@@ -2040,6 +2075,32 @@ export const voiceSessionController = {
     }
     update({ transport: "connecting", state: "ready", error: null, interimUserText: "", streamingAssistantText: "", audioLevel: 0, audioSource: "idle", playbackBlocked: false });
     try {
+      if (ttsEngine === "browser-kokoro") {
+        try {
+          if (typeof AudioContext !== "function") throw new Error("当前浏览器不支持 Web Audio");
+          browserTTS = new BrowserTTSPlayback(preferredTTS, (receipt) => {
+            if (current()) sendRtvi({ type: BROWSER_TTS_RECEIPT, data: receipt });
+          });
+          void browserTTS.resume().catch(() => undefined);
+          update({ pipelineNotice: "正在准备本地语音模型，首次可能需要下载…" });
+          await warmKokoro(preferredTTS);
+          checkCurrent();
+          update({ pipelineNotice: null });
+        } catch (error) {
+          checkCurrent();
+          if (!systemVoiceSupported()) throw error;
+          browserTTS?.close();
+          browserTTS = null;
+          ttsEngine = "browser-native";
+          update({ pipelineNotice: "本地语音模型不可用，本次已切换到系统语音。" });
+        }
+      }
+      if (ttsEngine === "browser-native") {
+        if (!systemVoiceSupported()) throw new Error("当前浏览器不支持系统语音，请在语音设置中选择其他引擎。");
+        browserTTS = new BrowserTTSPlayback({ ...preferredTTS, engine: ttsEngine }, (receipt) => {
+          if (current()) sendRtvi({ type: BROWSER_TTS_RECEIPT, data: receipt });
+        });
+      }
       // The endpoint is intentionally explicit: until the backend voice contract
       // is deployed, the UI reports the unavailable service instead of faking a call.
       const path = import.meta.env.VITE_VOICE_SESSION_PATH || "/voice/sessions";
@@ -2245,9 +2306,10 @@ export const voiceSessionController = {
       checkCurrent();
       rawMicrophoneStream = rawStream;
       applyMutedToLocalStream();
-      if(fastBargeInEnabled()){
+      if(fastBargeInEnabled() || browserTTS){
         localBargeIn=new VoiceBargeIn((muted,reason)=>{
           if(!current())return;
+          browserTTS?.setDucked(muted);
           if(remoteAudio)remoteAudio.muted=muted || Boolean(snapshot.conversationPolicy?.quiet || snapshot.conversationPolicy?.mode === "display");
           window.dispatchEvent(new CustomEvent('learngraph:voice-playback-gate',{detail:{muted,reason,at:performance.now()}}));
         });
@@ -2257,7 +2319,7 @@ export const voiceSessionController = {
         signal: connectionController.signal,
         onStatus: (status) => { if (current()) setVoiceNoiseStatus(status); },
         onSpeech: localBargeIn ? evidence=>{
-          if(current()&&!snapshot.muted)localBargeIn?.frame(evidence,performance.now(),snapshot.state==='speaking'||botAudioLevel>0.01);
+          if(current()&&!snapshot.muted)localBargeIn?.frame(evidence,performance.now(),browserTTS?.active || snapshot.state==='speaking'||botAudioLevel>0.01);
         } : undefined,
       });
       checkCurrent();
@@ -2280,7 +2342,7 @@ export const voiceSessionController = {
         // gesture. Surface it instead of swallowing it, and clear it when playback
         // does start (either from the gesture-triggered retry or a later frame).
         const markPlayback = (blocked: boolean) => {
-          if (!current() || remoteAudio !== audio) return;
+          if (!current() || remoteAudio !== audio || browserTTS) return;
           if (remoteAudioBlocked === blocked) return;
           remoteAudioBlocked = blocked;
           update({ playbackBlocked: blocked });
@@ -2293,6 +2355,7 @@ export const voiceSessionController = {
         const socket = new VoiceSocketTransport(new AudioContext({ sampleRate: 48_000 }), {
           url: websocketPath, token: authStore.getAccessToken() || "",
           workspaceId, reconnecting: reconnectingExistingSession,
+          ttsEngine: ttsEngine === "volcengine" ? undefined : ttsEngine,
           signal: connectionController.signal,
           onMessage: (message) => { if (current()) handleRtviMessage(JSON.stringify(message)); },
           onClose: () => {
@@ -2306,7 +2369,7 @@ export const voiceSessionController = {
         await socket.connect();
         checkCurrent();
         socket.setMuted(snapshot.muted);
-        attachRemoteStream(socket.playbackStream);
+        if (!browserTTS) attachRemoteStream(socket.playbackStream);
         if (!await socket.resume() && current()) update({ playbackBlocked: true });
         await socket.startCapture(stream);
         checkCurrent();
@@ -2324,7 +2387,7 @@ export const voiceSessionController = {
         checkCurrent();
         await pc.setLocalDescription(offer);
         checkCurrent();
-        const answer = await apiClient.post<{ sdp: string; type: RTCSdpType; pc_id?: string }>(offerPath, { sdp: offer.sdp, type: offer.type, request_data: { voice_session_id: remoteId, reconnecting: reconnectingExistingSession } }, { signal: connectionController.signal });
+        const answer = await apiClient.post<{ sdp: string; type: RTCSdpType; pc_id?: string }>(offerPath, { sdp: offer.sdp, type: offer.type, request_data: { voice_session_id: remoteId, reconnecting: reconnectingExistingSession, ...(ttsEngine !== "volcengine" && { tts_engine: ttsEngine }) } }, { signal: connectionController.signal });
         checkCurrent();
         await pc.setRemoteDescription(answer);
         checkCurrent();
@@ -2332,6 +2395,7 @@ export const voiceSessionController = {
         remotePcId = answer?.pc_id ?? null;
         flushIceCandidates();
       }
+      if (browserTTS?.blocked) update({ playbackBlocked: true });
       connectingRemoteId = null;
       connectingRemoteCloser = null;
       if (remoteId) setVoiceSessionActive(snapshot.workspaceId, snapshot.sessionId, true);
@@ -2423,6 +2487,7 @@ export const voiceSessionController = {
     if (wasConnected) playVoiceCue(440);
   },
   async interrupt() {
+    browserTTS?.interrupt();
     voiceSocket?.clearPlayback(true);
     // Durable first: the interrupt must reach the worker even when this page is
     // the one that lost its data channel. The RTVI path stays as a faster copy

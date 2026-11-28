@@ -91,6 +91,7 @@ export interface VoiceSocketOptions {
   token: string;
   workspaceId: string;
   reconnecting: boolean;
+  ttsEngine?: "browser-native" | "browser-kokoro";
   signal: AbortSignal;
   onMessage: (message: unknown) => void;
   onClose: () => void;
@@ -183,6 +184,7 @@ export class VoiceSocketTransport {
           type: "voice.start", version: 1, token: this.options.token,
           workspace_id: this.options.workspaceId, codec: this.codec,
           reconnecting: this.options.reconnecting,
+          ...(this.options.ttsEngine && { tts_engine: this.options.ttsEngine }),
         }));
       };
       socket.onmessage = (event: MessageEvent) => {

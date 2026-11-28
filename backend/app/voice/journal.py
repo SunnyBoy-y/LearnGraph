@@ -1854,9 +1854,12 @@ class VoiceJournalProcessor(FrameProcessor):
             self._journal.llm_closed()
             return
         if isinstance(frame, BotStartedSpeakingFrame):
-            await self._journal.playback_started()
+            if not frame.metadata.get("browser_tts"):
+                await self._journal.playback_started()
             return
         if isinstance(frame, BotStoppedSpeakingFrame):
+            if frame.metadata.get("browser_tts"):
+                return
             try:
                 await self._journal.playback_ended(turn_final=False)
             except TypeError as exc:

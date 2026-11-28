@@ -11,6 +11,8 @@ import logging
 import uuid
 from typing import Annotated, Any
 
+from app.voice.tts_engine import parse_voice_tts_engine
+
 logger = logging.getLogger(__name__)
 
 
@@ -87,6 +89,7 @@ def install_embedded_runtime(app: Any) -> bool:
         request_voice_session_id = str(request_data.get("voice_session_id") or "")
         if request_voice_session_id and request_voice_session_id != session_id:
             raise HTTPException(status_code=409, detail="Voice session mismatch")
+        tts_engine = parse_voice_tts_engine(request_data.get("tts_engine"))
         owner_id = runtime_owner_id()
         reconnecting = bool(request_data.get("reconnecting"))
         if not service.claim_runtime_owner(
@@ -140,7 +143,7 @@ def install_embedded_runtime(app: Any) -> bool:
 
         async def on_connection(connection: SmallWebRTCConnection):
             nonlocal runner_body_ref
-            body = dict(parsed_request.request_data or {})
+            body = {**request_data, "tts_engine": tts_engine}
             body["runtime_session_epoch"] = session_state.session_epoch
             body["runtime_owner_id"] = owner_id
             # The peer generation is assigned by bind_peer after the offer

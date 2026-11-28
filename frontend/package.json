@@ -29,6 +29,7 @@
     "@streamdown/mermaid": "^1.0.2",
     "@tanstack/react-query": "^5.101.2",
     "@tanstack/react-virtual": "^3.14.26",
+    "@uzen/kokoro-js": "1.2.4",
     "@xyflow/react": "^12.11.2",
     "@zip.js/zip.js": "^2.23.0",
     "ai": "^7.0.22",

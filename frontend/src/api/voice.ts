@@ -1,4 +1,5 @@
 import { apiClient } from "./client";
+import type { VoiceTTSEngine } from "@/features/voice/voice-tts-settings";
 
 export interface VoiceTaskWire extends Record<string, unknown> {
   link_id?: string;
@@ -104,8 +105,8 @@ export interface VoiceCapabilitiesWire {
   agent_capabilities: VoiceCapabilityWire[];
 }
 
-export function getVoiceCapabilities(): Promise<VoiceCapabilitiesWire> {
-  return apiClient.get<VoiceCapabilitiesWire>("/voice/capabilities");
+export function getVoiceCapabilities(ttsEngine: VoiceTTSEngine = "volcengine"): Promise<VoiceCapabilitiesWire> {
+  return apiClient.get<VoiceCapabilitiesWire>("/voice/capabilities", ttsEngine === "volcengine" ? undefined : { query: { tts_engine: ttsEngine } });
 }
 
 export interface VoiceTaskStartWire {

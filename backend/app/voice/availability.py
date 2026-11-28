@@ -21,20 +21,25 @@ from app.providers.factory import (
 from app.services.agent_execution_profiles import resolve_agent_execution_profile
 from app.services.chat_service_factory import build_agent_tool_runtime
 from app.voice.capabilities import VOICE_CAPABILITIES, VoiceCapabilitySpec
+from app.voice.tts_engine import VoiceTTSEngine
 
 
 def inspect_voice_provider_status(
     db: Any,
     context: WorkspaceContext,
     settings: Settings,
+    *,
+    tts_engine: VoiceTTSEngine = "volcengine",
 ) -> dict[str, object]:
-    """Resolve the three providers required before a voice call can speak."""
+    """Resolve server providers required for the selected speech path."""
     checks: list[tuple[str, Any]] = []
     for label, resolver in (
         ("asr", realtime_asr_provider_for_workspace),
         ("tts", tts_provider_for_workspace),
         ("model", model_provider_for_workspace),
     ):
+        if label == "tts" and tts_engine != "volcengine":
+            continue
         try:
             provider = resolver(db, context.workspace_id, settings)
             if provider is None or not bool(getattr(provider, "available", False)):

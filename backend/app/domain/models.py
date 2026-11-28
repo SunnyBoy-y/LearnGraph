@@ -3331,6 +3331,15 @@ class WorkspaceSetting(Base, TimestampMixin, WorkspaceScopedMixin):
     value: Mapped[Any] = mapped_column(JSON)
 
 
+class WorkspaceUserPreference(Base, TimestampMixin):
+    __tablename__ = "workspace_user_preferences"
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+
+
 # --- Generic Agent egress approval queue (D2.1) ---------------------------
 # Durable control-plane foundation for *generic* Agent outbound authorization,
 # parallel to (and deliberately separate from) the web_fetch approval
