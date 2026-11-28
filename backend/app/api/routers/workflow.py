@@ -17,6 +17,8 @@ from app.domain.schemas.workflow import (
     DeleteConfirm,
     DeleteImpact,
     ProjectCreate,
+    ProjectReorderRequest,
+    ProjectSortMode,
     ProjectUpdate,
     ProjectView,
     RoadmapItemInsert,
@@ -123,11 +125,25 @@ def assert_roadmap_access(
     return roadmap
 
 @router.get("/projects", response_model=list[ProjectView])
-def projects(db: DB, context: CurrentWorkspace, include_archived: Annotated[bool, Query()] = False):
+def projects(
+    db: DB,
+    context: CurrentWorkspace,
+    include_archived: Annotated[bool, Query()] = False,
+    sort: Annotated[ProjectSortMode, Query()] = "recent_activity",
+):
     authz = AuthorizationService(db, context.principal)
     return [
         item
-        for item in service(db, context).projects(include_archived)
+        for item in service(db, context).projects(include_archived, sort=sort)
+        if authz.can_access_resource(context.workspace, "project", item.id, "read")
+    ]
+
+@router.put("/projects/pinned-order", response_model=list[ProjectView])
+def reorder_pinned_projects(payload: ProjectReorderRequest, db: DB, context: CurrentWorkspace):
+    authz = AuthorizationService(db, context.principal)
+    return [
+        item
+        for item in service(db, context).reorder_pinned_projects(payload.project_ids)
         if authz.can_access_resource(context.workspace, "project", item.id, "read")
     ]
 

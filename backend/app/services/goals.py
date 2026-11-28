@@ -815,6 +815,8 @@ class GoalService:
                 value = self._store_deadline_as_utc(value)
             setattr(goal, field, value)
         goal.status = "confirmed"
+        from app.services.project_activity import touch_project_activity
+        touch_project_activity(self.db, self.workspace_id, goal_id=goal.id)
         self.audit.record(
             actor_id=self.actor_id,
             action="goal.confirm",
@@ -864,6 +866,8 @@ class GoalService:
             resource_id=goal.id,
             details={"fields": sorted(values)},
         )
+        from app.services.project_activity import touch_project_activity
+        touch_project_activity(self.db, self.workspace_id, goal_id=goal.id)
         self.db.commit()
         self.db.refresh(goal)
         return goal

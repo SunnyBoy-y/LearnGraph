@@ -251,6 +251,8 @@ class GraphService:
                 "fields": sorted(values),
             },
         )
+        from app.services.project_activity import touch_project_activity
+        touch_project_activity(self.db, self.workspace_id, graph_id=graph.id)
         self.db.commit()
         self.db.refresh(node)
         node.has_learning_page = self._node_has_learning_page(node.id)
@@ -415,6 +417,8 @@ class GraphService:
                 "revision_created": True,
             },
         )
+        from app.services.project_activity import touch_project_activity
+        touch_project_activity(self.db, self.workspace_id, graph_id=graph.id)
         self.db.commit()
         return node_id
 
@@ -722,6 +726,8 @@ class GraphService:
             resource_id=merge.id,
             details={"source_node_id": source.id, "target_node_id": target.id},
         )
+        from app.services.project_activity import touch_project_activity
+        touch_project_activity(self.db, self.workspace_id, graph_id=source.graph_id)
         self.db.commit()
         self.db.refresh(merge)
         return merge

@@ -1036,6 +1036,8 @@ class GraphChangeSetService:
                 "mastery_evidence_created": False,
             },
         )
+        from app.services.project_activity import touch_project_activity
+        touch_project_activity(self.db, self.workspace_id, graph_id=graph.id, goal_id=goal.id)
         self.db.commit()
         self.db.refresh(item)
         return item
@@ -1353,6 +1355,9 @@ class GraphChangeSetService:
                 "deleted_edge_count": len(created_edge_ids),
             },
         )
+        if not deleted_graph:
+            from app.services.project_activity import touch_project_activity
+            touch_project_activity(self.db, self.workspace_id, graph_id=graph.id)
         self.db.commit()
         self.db.refresh(item)
         return item

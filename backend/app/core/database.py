@@ -1802,6 +1802,10 @@ def _apply_sqlite_additive_migrations(connection: Any = None) -> None:
         "document_jobs": {
             "execution_token": "VARCHAR(36) NOT NULL DEFAULT ''",
         },
+        "projects": {
+            "is_pinned": "BOOLEAN NOT NULL DEFAULT 0",
+            "last_activity_at": "DATETIME",
+        },
         "mastery_review_jobs": {
             "dedupe_key": "VARCHAR(160)",
             "attempt_count": "INTEGER NOT NULL DEFAULT 0",

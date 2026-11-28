@@ -436,6 +436,9 @@ class ImageChatService:
             apply_session_title_fallback(session, payload.content)
 
         user_part_id = str(uuid4())
+        if session.project_id:
+            from app.services.project_activity import touch_project_activity
+            touch_project_activity(self.db, self.workspace_id, project_id=session.project_id)
         user = self.messages.add(
             Message(
                 workspace_id=self.workspace_id,

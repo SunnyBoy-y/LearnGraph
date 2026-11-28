@@ -753,6 +753,23 @@ class FileService:
                 "locator": reference.locator,
             },
         )
+        from app.services.project_activity import touch_project_activity
+        if reference.target_type == "project":
+            touch_project_activity(self.db, self.workspace_id, project_id=reference.target_id)
+        elif reference.target_type == "graph":
+            touch_project_activity(self.db, self.workspace_id, graph_id=reference.target_id)
+        elif reference.target_type == "goal":
+            touch_project_activity(self.db, self.workspace_id, goal_id=reference.target_id)
+        elif reference.target_type == "session":
+            from app.domain.models import ChatSession
+            session_project_id = self.db.scalar(
+                select(ChatSession.project_id).where(
+                    ChatSession.workspace_id == self.workspace_id,
+                    ChatSession.id == reference.target_id,
+                )
+            )
+            if session_project_id:
+                touch_project_activity(self.db, self.workspace_id, project_id=session_project_id)
         self.db.commit()
         self.db.refresh(reference)
         return reference

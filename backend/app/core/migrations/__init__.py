@@ -450,6 +450,112 @@ def _memory_search_event_at(connection: Connection) -> None:
     )
 
 
+def _project_sorting_and_activity(connection: Connection) -> None:
+    """Add ``projects.is_pinned`` / ``projects.last_activity_at`` and backfill activity."""
+
+    from datetime import datetime, timezone
+    from app.domain.models import Project
+
+    inspector = inspect(connection)
+    table = Project.__table__
+    if not inspector.has_table(table.name):
+        return
+    existing = {str(column["name"]) for column in inspector.get_columns(table.name)}
+    if "is_pinned" not in existing:
+        default_literal = "0" if connection.dialect.name == "sqlite" else "FALSE"
+        connection.exec_driver_sql(
+            f'ALTER TABLE "{table.name}" ADD COLUMN is_pinned BOOLEAN NOT NULL DEFAULT {default_literal}'
+        )
+    if "last_activity_at" not in existing:
+        ddl = str(CreateColumn(table.c.last_activity_at).compile(dialect=connection.dialect))
+        connection.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN {ddl}')
+    connection.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS ix_projects_workspace_pinned_activity "
+        "ON projects (workspace_id, is_pinned, last_activity_at)"
+    )
+
+    has_sessions = inspector.has_table("chat_sessions")
+    has_messages = inspector.has_table("messages")
+    has_change_sets = inspector.has_table("graph_change_sets")
+    has_goals = inspector.has_table("goals")
+
+    def _as_dt(value):
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        if isinstance(value, str):
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            except ValueError:
+                return None
+        return None
+
+    rows = connection.exec_driver_sql(
+        "SELECT id, created_at, primary_graph_id, primary_goal_id "
+        "FROM projects WHERE last_activity_at IS NULL"
+    ).fetchall()
+    for project_id, created_at, primary_graph_id, primary_goal_id in rows:
+        candidates = [dt for dt in (_as_dt(created_at),) if dt is not None]
+        if has_sessions and has_messages:
+            row = connection.exec_driver_sql(
+                "SELECT MAX(m.created_at) FROM messages m "
+                "JOIN chat_sessions s ON s.id = m.session_id "
+                "WHERE s.project_id = ? AND m.role = 'user'",
+                (project_id,),
+            ).fetchone() if connection.dialect.name == "sqlite" else None
+            if connection.dialect.name != "sqlite":
+                from sqlalchemy import text
+                row = connection.execute(
+                    text(
+                        "SELECT MAX(m.created_at) FROM messages m "
+                        "JOIN chat_sessions s ON s.id = m.session_id "
+                        "WHERE s.project_id = :pid AND m.role = 'user'"
+                    ),
+                    {"pid": project_id},
+                ).fetchone()
+            if row and (dt := _as_dt(row[0])) is not None:
+                candidates.append(dt)
+        if has_sessions:
+            from sqlalchemy import text
+            row = connection.execute(
+                text("SELECT MAX(created_at) FROM chat_sessions WHERE project_id = :pid"),
+                {"pid": project_id},
+            ).fetchone()
+            if row and (dt := _as_dt(row[0])) is not None:
+                candidates.append(dt)
+        if has_change_sets and primary_graph_id:
+            from sqlalchemy import text
+            row = connection.execute(
+                text(
+                    "SELECT MAX(reviewed_at) FROM graph_change_sets "
+                    "WHERE graph_id = :gid AND status = 'confirmed'"
+                ),
+                {"gid": primary_graph_id},
+            ).fetchone()
+            if row and (dt := _as_dt(row[0])) is not None:
+                candidates.append(dt)
+        if has_goals and primary_goal_id:
+            from sqlalchemy import text
+            row = connection.execute(
+                text("SELECT updated_at FROM goals WHERE id = :goal_id"),
+                {"goal_id": primary_goal_id},
+            ).fetchone()
+            if row and (dt := _as_dt(row[0])) is not None:
+                candidates.append(dt)
+        if candidates:
+            from sqlalchemy import text
+            latest = max(candidates)
+            connection.execute(
+                text(
+                    "UPDATE projects SET last_activity_at = :ts "
+                    "WHERE id = :pid AND last_activity_at IS NULL"
+                ),
+                {"ts": latest, "pid": project_id},
+            )
+
+
 MIGRATIONS = (
     SchemaMigration("0001_memory_foundation", "Create event-store FTS projection", _memory_foundation),
     SchemaMigration(
@@ -570,6 +676,11 @@ MIGRATIONS = (
         "v1.22.0",
         "Temporal event_at projection and search index",
         _memory_search_event_at,
+    ),
+    SchemaMigration(
+        "v1.23.0",
+        "Project pinning, manual pinned order, and last_activity_at backfill",
+        _project_sorting_and_activity,
     ),
 )
 

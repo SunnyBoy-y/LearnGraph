@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -27,6 +27,7 @@ from app.domain.schemas.workflow import (
     DeleteImpact,
     ImpactItem,
     ProjectCreate,
+    ProjectSortMode,
     ProjectUpdate,
     RoadmapItemInsert,
     RoadmapItemReschedule,
@@ -37,6 +38,7 @@ from app.domain.schemas.workflow import (
 )
 from app.repositories.audit import AuditRepository
 from app.services.authorization import AuthorizationService
+from app.services.project_activity import touch_project_activity
 
 
 def now() -> datetime:
@@ -58,11 +60,37 @@ class WorkflowService:
         self.authz = AuthorizationService(db, principal)
         self.audit = AuditRepository(db, workspace.id)
 
-    def projects(self, include_archived: bool = False) -> list[Project]:
+    def projects(
+        self,
+        include_archived: bool = False,
+        sort: ProjectSortMode = "recent_activity",
+    ) -> list[Project]:
         stmt = select(Project).where(Project.workspace_id == self.workspace_id)
         if not include_archived:
             stmt = stmt.where(Project.status != "archived")
-        return list(self.db.scalars(stmt.order_by(Project.position, Project.created_at)))
+        pinned_rank = case((Project.is_pinned.is_(True), Project.position), else_=0).asc()
+        activity_expr = func.coalesce(Project.last_activity_at, Project.created_at)
+        if sort == "created_desc":
+            order_clauses = (Project.is_pinned.desc(), pinned_rank, Project.created_at.desc(), Project.id.asc())
+        elif sort == "created_asc":
+            order_clauses = (Project.is_pinned.desc(), pinned_rank, Project.created_at.asc(), Project.id.asc())
+        elif sort == "title_asc":
+            order_clauses = (
+                Project.is_pinned.desc(),
+                pinned_rank,
+                func.lower(Project.title).asc(),
+                Project.created_at.desc(),
+                Project.id.asc(),
+            )
+        else:
+            order_clauses = (
+                Project.is_pinned.desc(),
+                pinned_rank,
+                activity_expr.desc(),
+                Project.created_at.desc(),
+                Project.id.asc(),
+            )
+        return list(self.db.scalars(stmt.order_by(*order_clauses)))
 
     def _project(self, project_id: str) -> Project:
         item = self.db.scalar(select(Project).where(Project.workspace_id == self.workspace_id, Project.id == project_id))
@@ -78,7 +106,7 @@ class WorkflowService:
 
     def create_project(self, payload: ProjectCreate) -> Project:
         self._check_binding(payload.primary_goal_id, payload.primary_graph_id)
-        item = Project(workspace_id=self.workspace_id, **payload.model_dump())
+        item = Project(workspace_id=self.workspace_id, last_activity_at=now(), **payload.model_dump())
         self.db.add(item); self.db.flush()
         self.audit.record(actor_id=self.actor_id, action="project.create", resource_type="project", resource_id=item.id)
         self.db.commit(); self.db.refresh(item)
@@ -121,7 +149,8 @@ class WorkflowService:
                 )), None)
                 if project is None:
                     project = Project(workspace_id=self.workspace_id, title=graph.title,
-                                      primary_graph_id=graph.id, primary_goal_id=graph.goal_id)
+                                      primary_graph_id=graph.id, primary_goal_id=graph.goal_id,
+                                      last_activity_at=now())
                     self.db.add(project)
                     self.db.flush()
                     self.audit.record(actor_id=self.actor_id, action="project.create", resource_type="project",
@@ -159,10 +188,56 @@ class WorkflowService:
     def update_project(self, project_id: str, payload: ProjectUpdate) -> Project:
         item = self._project(project_id); values = payload.model_dump(exclude_unset=True)
         self._check_binding(values.get("primary_goal_id"), values.get("primary_graph_id"))
+        if "is_pinned" in values:
+            pin_next = bool(values["is_pinned"])
+            if pin_next and not item.is_pinned and "position" not in values:
+                max_pos = self.db.scalar(
+                    select(func.max(Project.position)).where(
+                        Project.workspace_id == self.workspace_id,
+                        Project.is_pinned.is_(True),
+                        Project.status != "archived",
+                    )
+                )
+                values["position"] = (int(max_pos) + 1) if max_pos is not None else 0
+            elif not pin_next and item.is_pinned and "position" not in values:
+                values["position"] = 0
         for key, value in values.items(): setattr(item, key, value)
         self.audit.record(actor_id=self.actor_id, action="project.update", resource_type="project", resource_id=item.id, details={"fields": list(values)})
         self.db.commit(); self.db.refresh(item)
         return item
+
+    def reorder_pinned_projects(self, project_ids: list[str]) -> list[Project]:
+        pinned = list(
+            self.db.scalars(
+                select(Project).where(
+                    Project.workspace_id == self.workspace_id,
+                    Project.is_pinned.is_(True),
+                    Project.status != "archived",
+                ).order_by(Project.position.asc(), Project.created_at.desc(), Project.id.asc())
+            )
+        )
+        by_id = {item.id: item for item in pinned}
+        ordered: list[Project] = []
+        seen: set[str] = set()
+        for pid in project_ids:
+            if pid in by_id and pid not in seen:
+                ordered.append(by_id[pid])
+                seen.add(pid)
+        for item in pinned:
+            if item.id not in seen:
+                ordered.append(item)
+                seen.add(item.id)
+        for index, item in enumerate(ordered):
+            item.position = index
+        self.audit.record(
+            actor_id=self.actor_id,
+            action="project.reorder_pinned",
+            resource_type="project",
+            resource_id=ordered[0].id if ordered else self.workspace_id,
+            details={"project_ids": [item.id for item in ordered]},
+        )
+        self.db.commit()
+        return self.projects(include_archived=False)
 
     def archive_project(self, project_id: str, archived: bool) -> Project:
         item = self._project(project_id)
@@ -289,6 +364,8 @@ class WorkflowService:
         if not session: raise AppError(404, "session_not_found", "Session was not found")
         if project_id: self._project(project_id)
         session.project_id = project_id
+        if project_id:
+            touch_project_activity(self.db, self.workspace_id, project_id=project_id)
         self.audit.record(actor_id=self.actor_id, action="session.assign_project", resource_type="session", resource_id=session.id, details={"project_id": project_id})
         self.db.commit(); self.db.refresh(session)
         return session
@@ -1047,6 +1124,7 @@ class WorkflowService:
             )
         item = ActionItem(workspace_id=self.workspace_id, source="user", **payload.model_dump())
         self.db.add(item); self.db.flush(); self.audit.record(actor_id=self.actor_id, action="action.create", resource_type="action_item", resource_id=item.id)
+        touch_project_activity(self.db, self.workspace_id, project_id=item.project_id, graph_id=item.graph_id, goal_id=item.goal_id)
         self.db.commit(); self.db.refresh(item); return item
 
     def update_action(self, action_id: str, payload: ActionUpdate) -> ActionItem:
@@ -1106,6 +1184,7 @@ class WorkflowService:
         for key, value in values.items(): setattr(item, key, value)
         if "status" in values: item.completed_at = now() if values["status"] == "completed" else None
         self.audit.record(actor_id=self.actor_id, action="action.update", resource_type="action_item", resource_id=item.id, details={"fields": list(values)})
+        touch_project_activity(self.db, self.workspace_id, project_id=item.project_id, graph_id=item.graph_id, goal_id=item.goal_id)
         self.db.commit(); self.db.refresh(item); return item
 
     def create_composite(self, payload: CompositeCreate) -> CompositeDraft:
@@ -1984,6 +2063,7 @@ class WorkflowService:
                 "mode": "versionless_active",
             },
         )
+        touch_project_activity(self.db, self.workspace_id, graph_id=graph.id, goal_id=goal_id)
         self.db.commit(); self.db.refresh(roadmap); return roadmap
 
     def reschedule_roadmap_item(
@@ -2186,6 +2266,7 @@ class WorkflowService:
                 "mode": "versionless_inplace",
             },
         )
+        touch_project_activity(self.db, self.workspace_id, graph_id=roadmap.graph_id, goal_id=roadmap.goal_id)
         self.db.commit()
         self.db.refresh(roadmap)
         return roadmap
@@ -2479,6 +2560,7 @@ class WorkflowService:
                 "mode": "versionless_inplace",
             },
         )
+        touch_project_activity(self.db, self.workspace_id, graph_id=roadmap.graph_id, goal_id=roadmap.goal_id)
         self.db.commit()
         self.db.refresh(roadmap)
         return roadmap
@@ -2553,6 +2635,7 @@ class WorkflowService:
                 "mode": "versionless_compat_publish",
             },
         )
+        touch_project_activity(self.db, self.workspace_id, graph_id=roadmap.graph_id, goal_id=roadmap.goal_id)
         self.db.commit()
         self.db.refresh(roadmap)
         return roadmap

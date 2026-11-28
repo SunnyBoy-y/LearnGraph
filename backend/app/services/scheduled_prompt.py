@@ -2,7 +2,6 @@
 from __future__ import annotations
 import json
 import threading
-import time
 from datetime import timedelta
 from sqlalchemy import select,update
 from app.core.errors import AppError
@@ -48,13 +47,9 @@ def execute_prompt(service,task,run,session_factory):
     # Every request/tool result remains in normal chat messages/parts. Do not
     # make an acknowledgement-only model call or bypass billing/permissions.
     chat._build_fast_preface_provider=lambda:None
-    if hasattr(chat.model_provider,'timeout_seconds'):
-        chat.model_provider.timeout_seconds=min(float(chat.model_provider.timeout_seconds),task.timeout_seconds)
     started=utc_now()
-    deadline=time.monotonic()+task.timeout_seconds
     stop=threading.Event()
     cancelled=threading.Event()
-    expired=threading.Event()
     session_id=session.id
     task_id,run_id,lease=task.id,run.id,task.lease_token
     workspace_id=task.workspace_id
@@ -67,10 +62,8 @@ def execute_prompt(service,task,run,session_factory):
                 with session_factory() as monitor:
                     current=monitor.get(Run,run_id)
                     if current is None:return
-                    timed_out=time.monotonic()>deadline
-                    if timed_out:expired.set()
-                    if current.cancel_requested:cancelled.set()
-                    if timed_out or current.cancel_requested:
+                    if current.cancel_requested:
+                        cancelled.set()
                         latest=monitor.scalar(select(Message).where(Message.workspace_id==workspace_id,
                             Message.session_id==session_id,Message.role=='assistant',Message.created_at>=started)
                             .order_by(Message.created_at.desc()).limit(1))
@@ -81,7 +74,7 @@ def execute_prompt(service,task,run,session_factory):
                             control=ChatService(monitor,workspace_id,actor_id,None,settings=settings)
                             control.cancel_message(session_id,latest.id)
                     # Keep the lease while the actual worker still exists,
-                    # including cancellation. A timeout is not a fake terminal.
+                    # including cancellation.
                     monitor.execute(update(Task).where(Task.id==task_id,Task.lease_token==lease)
                         .values(lease_until=utc_now()+timedelta(seconds=120)))
                     monitor.commit()
@@ -99,10 +92,9 @@ def execute_prompt(service,task,run,session_factory):
     stream=None
     try:
         stream=chat.create_stream(session_id,MessageCreateRequest(content=prompt,agent_mode=task.agent_mode,
-            web_search=task.web_search,search_route='auto' if task.web_search else 'disabled'),idempotency_key='scheduled:'+run.id)
+            web_search=task.web_search,search_route='auto' if task.web_search else 'disabled'),idempotency_key='scheduled:'+run.id,record_project_activity=False)
         for _ in stream:
-            if time.monotonic()>deadline:expired.set()
-            if expired.is_set() or cancelled.is_set():
+            if cancelled.is_set():
                 latest=db.scalar(select(Message).where(Message.session_id==session_id,Message.role=='assistant',
                     Message.created_at>=started).order_by(Message.created_at.desc()).limit(1))
                 if latest and latest.status not in {'completed','failed','cancelled'}:
@@ -115,7 +107,6 @@ def execute_prompt(service,task,run,session_factory):
         stop.set();watcher.join(timeout=3)
     db.refresh(run,['cancel_requested'])
     if run.cancel_requested:cancelled.set()
-    if expired.is_set():raise AppError(504,'scheduled_prompt_timeout','Scheduled prompt exceeded its execution timeout')
     if cancelled.is_set():raise AppError(409,'scheduled_prompt_cancelled','Scheduled prompt was cancelled')
     db.expire_all()
     latest=db.scalar(select(Message).where(Message.session_id==session_id,Message.role=='assistant',Message.created_at>=started)

@@ -8,6 +8,9 @@ from pydantic import BaseModel, Field, field_validator
 from app.domain.schemas.common import ORMModel
 
 
+ProjectSortMode = Literal["recent_activity", "created_desc", "created_asc", "title_asc"]
+
+
 class ProjectCreate(BaseModel):
     title: str = Field(min_length=1, max_length=240)
     primary_goal_id: str | None = None
@@ -19,6 +22,11 @@ class ProjectUpdate(BaseModel):
     primary_goal_id: str | None = None
     primary_graph_id: str | None = None
     position: int | None = Field(default=None, ge=0)
+    is_pinned: bool | None = None
+
+
+class ProjectReorderRequest(BaseModel):
+    project_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class ProjectView(ORMModel):
@@ -29,6 +37,8 @@ class ProjectView(ORMModel):
     primary_goal_id: str | None
     primary_graph_id: str | None
     position: int
+    is_pinned: bool = False
+    last_activity_at: datetime | None = None
     archived_at: datetime | None
     created_at: datetime
     updated_at: datetime

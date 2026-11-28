@@ -231,6 +231,8 @@ class Project(Base, TimestampMixin, WorkspaceScopedMixin):
     primary_goal_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     primary_graph_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     position: Mapped[int] = mapped_column(Integer, default=0)
+    is_pinned: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    last_activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 

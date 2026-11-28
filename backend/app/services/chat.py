@@ -5252,6 +5252,14 @@ class ChatService:
                     settings=self.settings,
                 )
 
+        widget = result_meta.get("native_widget")
+        if isinstance(widget, dict):
+            from app.services.native_widgets import CAPABILITIES
+
+            capability = CAPABILITIES.get(widget.get("widget"))
+            if capability is not None and widget.get("state_mode") in capability.states:
+                candidates.append(("widget", "completed", {**widget, "title": capability.title}))
+
         skill_trigger = result_meta.get("skill_trigger")
         if isinstance(skill_trigger, dict) and skill_trigger.get("skill_key"):
             candidates.append(
@@ -5429,7 +5437,7 @@ class ChatService:
                     or data.get("card_id")
                     or "交互卡片"
                 )
-            elif part_type == "image":
+            elif part_type in {"image", "widget"}:
                 content = str(data.get("title") or data.get("alt") or "生成图片")
             record = self.message_parts.add(
                 MessagePartRecord(
@@ -8790,6 +8798,9 @@ class ChatService:
                     },
                 )
             )
+            if session.project_id:
+                from app.services.project_activity import touch_project_activity
+                touch_project_activity(self.db, self.workspace_id, project_id=session.project_id)
             self.audit.record(
                 actor_id=self.actor_id,
                 action="session.create",
@@ -14695,6 +14706,7 @@ class ChatService:
         *,
         idempotency_key: str | None = None,
         last_event_id: str | None = None,
+        record_project_activity: bool = True,
     ) -> Iterable[str]:
         session = self.sessions.require(session_id, "session")
         from app.services.managed_agent_session import bind_chat_session
@@ -15082,6 +15094,9 @@ class ChatService:
         # conversation is identifiable even while that request is pending (or
         # when the configured title provider is unavailable).
         self._apply_first_message_title_fallback(session, payload.content)
+        if record_project_activity and session.project_id:
+            from app.services.project_activity import touch_project_activity
+            touch_project_activity(self.db, self.workspace_id, project_id=session.project_id)
         user_message = self.messages.add(
             Message(
                 workspace_id=self.workspace_id,
