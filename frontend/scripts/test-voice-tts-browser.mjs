@@ -56,11 +56,16 @@ try {
     await engine.selectOption('browser-kokoro');
     await page.getByRole('button', { name: '下载并预热' }).waitFor();
     if (width === 1440 && process.argv.includes('--model')) {
+      page.on('console', message => { if (message.type() === 'error' || message.type() === 'warning') console.error(message.text()); });
       page.on('requestfailed', request => {
-        if (new URL(request.url()).protocol === 'https:') console.error(new URL(request.url()).hostname, request.failure()?.errorText);
+        console.error(new URL(request.url()).pathname, request.failure()?.errorText);
       });
       await page.getByRole('button', { name: '下载并预热' }).click();
-      await page.getByText(/模型已预热|Kokoro 合成失败|无法运行 Kokoro/).waitFor({ timeout: 195_000 });
+      await page.getByText(/正在准备|模型已预热|Kokoro 合成失败|无法运行 Kokoro/).first().waitFor({ timeout: 10_000 });
+      await page.getByText(/模型已预热|Kokoro 合成失败|无法运行 Kokoro/).waitFor({ timeout: 195_000 }).catch(async error => {
+        console.error('Kokoro status:', await page.getByRole('status').allTextContents());
+        throw error;
+      });
       const status = await page.getByRole('status').last().innerText();
       assert.match(status, /模型已预热/);
       await page.getByRole('button', { name: '试听' }).click();
