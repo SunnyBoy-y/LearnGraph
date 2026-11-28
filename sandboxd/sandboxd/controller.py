@@ -936,13 +936,18 @@ class SandboxController:
             timeout_seconds=body.timeout_seconds, output_limit=min(body.output_limit, self.config.max_stdout_bytes))
         return self.get_execution(body.execution_id, scope)
 
-    def get_execution(self, execution_id: str, scope: str) -> dict:
+    def _execution_sandbox(self, execution_id: str, scope: str) -> tuple[dict, SandboxRecord]:
         record = self.store.get_execution(execution_id)
-        if record is None:
+        sandbox = self.store.get_sandbox(record['sandbox_id']) if record is not None else None
+        if sandbox is None:
+            # Without the sandbox record there is no scope to authorize against.
             raise SandboxdError('sandbox_not_found', 'Execution was not found')
-        sandbox = self.store.get_sandbox(record['sandbox_id'])
-        if sandbox is None or sandbox.owner_scope != scope or sandbox.deployment_id != self.config.deployment_id:
+        if sandbox.owner_scope != scope or sandbox.deployment_id != self.config.deployment_id:
             raise SandboxdError('owner_mismatch', 'Execution belongs to a different scope')
+        return record, sandbox
+
+    def get_execution(self, execution_id: str, scope: str) -> dict:
+        record, sandbox = self._execution_sandbox(execution_id, scope)
         if record.get('result_json'):
             return json.loads(record['result_json'])
         read = getattr(self.runtime, 'execution_result', None)
@@ -1004,16 +1009,7 @@ class SandboxController:
 
     def cancel_execution(self, execution_id: str, scope: str) -> dict[str, Any]:
         """Persist cancellation and signal the container-owned watchdog."""
-        record = self.store.get_execution(execution_id)
-        if record is None:
-            raise SandboxdError("sandbox_not_found", "execution was not found")
-        sandbox = self.store.get_sandbox(record["sandbox_id"])
-        if (
-            sandbox is None
-            or sandbox.owner_scope != scope
-            or sandbox.deployment_id != self.config.deployment_id
-        ):
-            raise SandboxdError("owner_mismatch", "execution belongs to a different scope")
+        record, sandbox = self._execution_sandbox(execution_id, scope)
         with self._lock:
             cancelled = self.store.cancel_execution(execution_id)
         if cancelled:

@@ -53,6 +53,10 @@ class SandboxBackendUnavailable(SandboxBackendError):
     pass
 
 
+class SandboxExecutionLost(SandboxBackendError):
+    """The sandbox that owned a durable execution has been removed."""
+
+
 class SandboxCapabilityMismatch(SandboxBackendError):
     pass
 

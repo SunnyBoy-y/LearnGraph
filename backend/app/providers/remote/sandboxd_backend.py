@@ -32,6 +32,7 @@ from app.providers.remote.sandbox import (
     SandboxBackendUnavailable,
     SandboxCapabilityMismatch,
     SandboxDestructiveAuthorizationRequired,
+    SandboxExecutionLost,
     SandboxOutputLimitExceeded,
     SandboxWorkspaceQuotaExceeded,
 )
@@ -442,6 +443,18 @@ class SandboxdBackend(SandboxBackendPort):
         except SandboxdUnavailable as exc:
             raise SandboxBackendUnavailable(str(exc)) from exc
         except SandboxdProtocolError as exc:
+            if exc.code == 'sandbox_not_found':
+                raise SandboxExecutionLost('The original sandbox was removed') from exc
+            raise _map_protocol_error(exc) from exc
+
+    def _verify_execution_sandbox(self, session):
+        try:
+            self._daemon().get_sandbox(session.backend_ref, session.session_id)
+        except SandboxdUnavailable as exc:
+            raise SandboxBackendUnavailable(str(exc)) from exc
+        except SandboxdProtocolError as exc:
+            if exc.code == 'sandbox_not_found':
+                raise SandboxExecutionLost('The original sandbox was removed') from exc
             raise _map_protocol_error(exc) from exc
 
     def execution_result(self, session, execution_id):
@@ -451,6 +464,8 @@ class SandboxdBackend(SandboxBackendPort):
             raise SandboxBackendUnavailable(str(exc)) from exc
         except SandboxdProtocolError as exc:
             if exc.code == 'sandbox_not_found':
+                # A live sandbox can still accept the original idempotent admission.
+                self._verify_execution_sandbox(session)
                 return None
             raise _map_protocol_error(exc) from exc
 
@@ -460,6 +475,8 @@ class SandboxdBackend(SandboxBackendPort):
         except SandboxdUnavailable as exc:
             raise SandboxBackendUnavailable(str(exc)) from exc
         except SandboxdProtocolError as exc:
+            if exc.code == 'sandbox_not_found':
+                self._verify_execution_sandbox(session)
             raise _map_protocol_error(exc) from exc
 
     def kernel_open(

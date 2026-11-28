@@ -87,6 +87,7 @@ from app.providers.remote.sandbox import (
     SandboxBackendUnavailable,
     SandboxCapabilityMismatch,
     SandboxDestructiveAuthorizationRequired,
+    SandboxExecutionLost,
     SandboxOutputLimitExceeded,
     SandboxWorkspaceQuotaExceeded,
     image_ref_is_pinned,
@@ -2450,20 +2451,24 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         backend = self._runtime_backend(session)
         handle = SandboxSessionHandle(meta['owner_session_id'],meta['backend_ref'])
         self.db.commit()
-        result = backend.execution_result(handle,meta['execution_id'])
-        self.db.expire_all()
-        job = self.db.get(SandboxJob,command.job_id) if command.job_id else None
-        self.db.commit()
-        if job and job.cancel_requested and result is not None:
-            backend.cancel_execution(handle,meta['execution_id'])
-        if result is None or result.get('launch_pending'):
-            if job:
+        try:
+            result = backend.execution_result(handle,meta['execution_id'])
+            self.db.expire_all()
+            job = self.db.get(SandboxJob,command.job_id) if command.job_id else None
+            self.db.commit()
+            if job and job.cancel_requested and result and result.get('status') in {'running', 'cancelling'}:
+                backend.cancel_execution(handle,meta['execution_id'])
+            if result is None or result.get('launch_pending'):
+                if job is None:
+                    return
                 request = SandboxAgentCommandRequest.model_validate(job.payload_json)
                 result = backend.start_agent_execution(handle,meta['execution_id'],tuple(request.argv),
                     cwd=meta['cwd'],timeout_seconds=meta['timeout_seconds'],output_limit=self.settings.sandbox_output_bytes,
                     cancel_requested=job.cancel_requested)
-            else:
-                return
+        except SandboxExecutionLost:
+            self.db.expire_all()
+            job = self.db.get(SandboxJob,command.job_id) if command.job_id else None
+            result = {'status': 'lost'}
         if result.get('status') in {'running','cancelling'}:
             stdout_tail = result.get('stdout_tail') or ''
             stderr_tail = result.get('stderr_tail') or ''
@@ -2499,6 +2504,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
             self.db.rollback(); self.db.refresh(command); return
         self.db.refresh(command)
         failed = result['status'] != 'succeeded'
+        lost = result['status'] == 'lost'
         command.status = 'failed' if failed else 'completed'
         command.exit_code = result.get('exit_code')
         command.timed_out = bool(result.get('timed_out'))
@@ -2506,18 +2512,39 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         command.latency_ms = result.get('latency_ms',0)
         command.stdout_summary = _redact_agent_text(result.get('stdout',''),limit=self.settings.sandbox_output_bytes)
         command.stderr_summary = _redact_agent_text(result.get('stderr',''),limit=self.settings.sandbox_output_bytes)
-        command.error_class = ('sandbox_cancelled' if result['status']=='cancelled' else
+        command.error_class = ('sandbox_execution_lost' if lost else
+            'sandbox_cancelled' if result['status']=='cancelled' else
             'sandbox_timeout' if command.timed_out else 'sandbox_output_limit_exceeded' if command.truncated else
             'sandbox_command_failed') if failed else None
-        command.error_message = command.error_class
+        command.error_message = 'The original sandbox was removed' if lost else command.error_class
         if command.instance_id:
             count = SandboxInstance.active_executions
-            self.db.execute(update(SandboxInstance).where(SandboxInstance.id == command.instance_id).values(
+            instance_update = update(SandboxInstance).where(SandboxInstance.id == command.instance_id)
+            instance_state = case((count<=1,'READY'),else_='BUSY')
+            if lost:
+                instance_update = instance_update.where(SandboxInstance.backend_resource_ref == handle.backend_ref)
+                instance_state = case(
+                    (SandboxInstance.state.in_(['READY', 'BUSY', 'SATURATED']), 'ERROR'),
+                    else_=SandboxInstance.state,
+                )
+            self.db.execute(instance_update.values(
                 active_executions=case((count>0,count-1),else_=0),
-                state=case((count<=1,'READY'),else_='BUSY'),idle_since=utc_now()))
-        self.db.execute(update(SandboxSession).where(SandboxSession.id==session.id,
-            SandboxSession.active_command_id==command.id).values(active_command_id=None,
-                lease_token_hash=None,lease_expires_at=None,status='ready',lifecycle_state='WARM_IDLE'))
+                state=instance_state,idle_since=utc_now()))
+        session_update = update(SandboxSession).where(
+            SandboxSession.id==session.id, SandboxSession.active_command_id==command.id)
+        session_values = dict(active_command_id=None, lease_token_hash=None, lease_expires_at=None)
+        if lost:
+            removed_binding = SandboxSession.backend_session_ref == handle.backend_ref
+            session_values.update(
+                backend_session_ref=case((removed_binding, None), else_=SandboxSession.backend_session_ref),
+                lifecycle_state=case(
+                    (removed_binding & SandboxSession.lifecycle_state.not_in(['EXPIRED', 'CLEANING']), 'COLD'),
+                    else_=SandboxSession.lifecycle_state,
+                ),
+            )
+        else:
+            session_values.update(status='ready', lifecycle_state='WARM_IDLE')
+        self.db.execute(session_update.values(**session_values))
         if job:
             job.status = 'CANCELLED' if result['status']=='cancelled' or job.cancel_requested else 'FAILED' if failed else 'SUCCEEDED'
             job.reason = command.error_class

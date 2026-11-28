@@ -48,7 +48,10 @@ def test_durable_execution_replay_result_and_owner_scope(config,store,runtime):
     assert client.post(url,headers=_headers(),json=body).json()['status']=='running'
     assert client.post(url,headers=_headers(),json=body).status_code==200
     assert launches==[eid]
-    assert client.get('/v1/executions/'+eid,headers=_headers(scope='deploy-test|other')).status_code==403
+    result_url = '/v1/executions/' + eid
+    other_scope = _headers(scope='deploy-test|other')
+    assert client.get(result_url, headers=other_scope).status_code == 403
+    assert client.post(result_url + '/cancel', headers=other_scope).status_code == 403
     native[eid]={'status':'succeeded','exit_code':0,'stdout':'COMPLETE','stderr':'',
                  'timed_out':False,'truncated':False,'latency_ms':12}
     completed=client.get('/v1/executions/'+eid,headers=_headers()).json()
@@ -58,6 +61,16 @@ def test_durable_execution_replay_result_and_owner_scope(config,store,runtime):
     restarted=_client(config,runtime,store)
     assert restarted.get('/v1/executions/'+eid,headers=_headers()).json()==completed
     assert restarted.post(url,headers=_headers(),json=body).json()==completed
+
+    assert restarted.delete('/v1/sandboxes/' + sandbox, headers=_headers()).status_code == 204
+    assert store.get_execution(eid)['result_json']
+    for method, suffix in [('GET', ''), ('POST', '/cancel')]:
+        for headers in [_headers(), other_scope]:
+            orphan = restarted.request(method, result_url + suffix, headers=headers)
+            unknown = restarted.request(method, '/v1/executions/ex_' + 'b' * 32 + suffix, headers=headers)
+            assert orphan.status_code == unknown.status_code == 404
+            assert orphan.json()['error']['code'] == unknown.json()['error']['code'] == 'sandbox_not_found'
+            assert orphan.json()['error']['message'] == unknown.json()['error']['message']
 
 
 def _create_payload(**overrides):

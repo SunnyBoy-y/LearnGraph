@@ -81,6 +81,89 @@ def test_recovered_completion_releases_one_slot_once_with_stale_worker(context,s
     assert logical.active_command_id is None and logical.lease_expires_at is None
 
 
+@pytest.mark.parametrize('scenario', ['deleted', 'deleted_before_replay', 'deleted_before_cancel', 'replay'])
+def test_reconcile_missing_remote_execution(context, monkeypatch, scenario):
+    from app.domain.models import SandboxAgentCommand, SandboxJob, SandboxReservation
+    from app.providers.remote.sandboxd_backend import SandboxdBackend
+    from app.providers.remote.sandboxd_client import SandboxdProtocolError
+
+    db, settings, _ = context
+    instance = pool(db)
+    logical = db.get(SandboxSession, 'logical')
+    job = SandboxJob(workspace_id='ws', owner_user_id='actor', chat_session_id='chat',
+        kind='agent_command', status='RUNNING', cancel_requested=scenario == 'deleted_before_cancel',
+        payload_json={'chat_session_id': 'chat', 'argv': ['echo', 'ok']})
+    db.add(job)
+    db.flush()
+    execution_id = 'ex_' + 'b' * 32
+    command = SandboxAgentCommand(workspace_id='ws', owner_user_id='actor', sandbox_session_id=logical.id,
+        chat_session_id='chat', job_id=job.id, instance_id=instance.id, status='running', argv_digest='a' * 64,
+        resource_usage={'execution_id': execution_id, 'owner_session_id': instance.id,
+                        'backend_ref': 'real-pool', 'cwd': '.', 'timeout_seconds': 2})
+    reservation = SandboxReservation(workspace_id='ws', job_id=job.id, instance_id=instance.id,
+        token_hash='held', expires_at=utc_now() + timedelta(minutes=5))
+    db.add_all([command, reservation])
+    db.flush()
+    logical.active_command_id = command.id
+    logical.lease_token_hash = 'lease'
+    logical.lease_expires_at = utc_now() + timedelta(minutes=5)
+    db.commit()
+    calls = []
+    owner_id = instance.id
+
+    def get_execution(eid, scope):
+        assert (eid, scope) == (execution_id, owner_id)
+        calls.append('get')
+        if scenario == 'deleted_before_cancel':
+            return {'status': 'running'}
+        raise SandboxdProtocolError('sandbox_not_found', 'Execution was not found')
+
+    def get_sandbox(ref, scope):
+        assert (ref, scope) == ('real-pool', owner_id)
+        calls.append('verify')
+        if scenario in {'deleted', 'deleted_before_cancel'}:
+            raise SandboxdProtocolError('sandbox_not_found', 'Sandbox was not found')
+        return {'sandbox_id': ref}
+
+    def start_execution(ref, scope, body):
+        assert (ref, scope) == ('real-pool', owner_id)
+        assert body['execution_id'] == body['idempotency_key'] == execution_id
+        calls.append('start')
+        if scenario == 'deleted_before_replay':
+            raise SandboxdProtocolError('sandbox_not_found', 'Sandbox was not found')
+        return {'status': 'succeeded', 'exit_code': 0, 'stdout': 'ok'}
+
+    def cancel_execution(eid, scope):
+        assert (eid, scope) == (execution_id, owner_id)
+        calls.append('cancel')
+        raise SandboxdProtocolError('sandbox_not_found', 'Execution was not found')
+
+    backend = SandboxdBackend(settings, client=SimpleNamespace(get_execution=get_execution,
+        get_sandbox=get_sandbox, start_agent_execution=start_execution, cancel_execution=cancel_execution))
+    monkeypatch.setattr(SandboxAgentWorkspaceService, '_runtime_backend', lambda *_: backend)
+    service = scheduler.SandboxSchedulerService(db, settings)
+    assert service.reconcile_commands() == 1
+    assert service.reconcile_commands() == 0
+
+    assert calls == {
+        'deleted': ['get', 'verify'],
+        'deleted_before_replay': ['get', 'verify', 'start'],
+        'deleted_before_cancel': ['get', 'cancel', 'verify'],
+        'replay': ['get', 'verify', 'start'],
+    }[scenario]
+    assert instance.active_executions == 0
+    assert logical.active_command_id is None and logical.lease_token_hash is None and logical.lease_expires_at is None
+    assert reservation.status == 'RELEASED' and reservation.released_at
+    assert job.finished_at
+    if scenario == 'replay':
+        assert (command.status, job.status) == ('completed', 'SUCCEEDED')
+        assert (instance.state, logical.lifecycle_state) == ('READY', 'WARM_IDLE')
+    else:
+        assert command.status == 'failed' and command.error_class == job.error_class == 'sandbox_execution_lost'
+        assert job.status == ('CANCELLED' if scenario == 'deleted_before_cancel' else 'FAILED')
+        assert (instance.state, logical.lifecycle_state, logical.backend_session_ref) == ('ERROR', 'COLD', None)
+
+
 def test_shared_pool_is_counted_once_and_free_slot_reused(context):
     db, settings, _ = context
     pool(db)
