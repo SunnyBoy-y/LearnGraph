@@ -23,6 +23,10 @@ export type SidebarProject = {
   graphId?: string;
   graphTitle?: string;
   goalId?: string;
+  isPinned?: boolean;
+  position?: number;
+  lastActivityAt?: string | null;
+  createdAt?: string | null;
 };
 
 export function toSidebarSession(session: {

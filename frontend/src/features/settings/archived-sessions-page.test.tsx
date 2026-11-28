@@ -9,7 +9,12 @@ import { ArchivedSessionsPage } from './archived-sessions-page'
 
 vi.mock('@/api/session-browser', () => ({ listSessionPage: vi.fn() }))
 vi.mock('@/api/workflow', () => ({
+  deleteProject: vi.fn(),
+  deleteSession: vi.fn(),
+  getProjectDeleteImpact: vi.fn(),
+  getSessionDeleteImpact: vi.fn(),
   listProjects: vi.fn(),
+  restoreProject: vi.fn(),
   restoreSession: vi.fn(),
 }))
 

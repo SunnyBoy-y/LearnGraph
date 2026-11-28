@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { RotateCcw, SquareCheck, Trash2 } from 'lucide-react'
-import { Link, useParams } from 'react-router-dom'
+import { Folder, RotateCcw, SquareCheck, Trash2 } from 'lucide-react'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { listSessionPage, type SessionPageParam, type SessionScope, type SessionSummary } from '@/api/session-browser'
 import { deleteSessionsBatch, getSessionBatchDeleteImpact } from '@/api/sessions'
-import { deleteSession, getSessionDeleteImpact, listProjects, restoreSession } from '@/api/workflow'
+import { deleteProject, deleteSession, getProjectDeleteImpact, getSessionDeleteImpact, listProjects, restoreProject, restoreSession } from '@/api/workflow'
+import type { Project } from '@/types/workflow'
 import { ClearableSearchInput } from '@/components/shared/clearable-search-input'
 import { DeleteImpactDialog } from '@/components/shared/delete-impact-dialog'
 import { EmptyState, PageFrame, PageIntro } from '@/components/shared/page-elements'
@@ -25,10 +26,13 @@ export function ArchivedSessionsPage() {
 
 function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
   const client = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab = searchParams.get('tab') === 'projects' ? 'projects' : 'sessions'
   const [search, setSearch] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'single'; session: SessionSummary }
     | { kind: 'batch'; sessions: SessionSummary[] }
+    | { kind: 'project'; project: Project }
     | null
   >(null)
 
@@ -41,10 +45,19 @@ function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
     retry: false,
   })
   const projects = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, 'projects'),
+    queryKey: workspaceQueryKey(workspaceId, 'projects', 'archived'),
     queryFn: () => listProjects(true),
     staleTime: 30_000,
   })
+  const archivedProjects = useMemo(
+    () => (projects.data ?? []).filter(project => project.status === 'archived'),
+    [projects.data],
+  )
+  const filteredProjects = useMemo(() => {
+    const q = search.trim().toLocaleLowerCase()
+    if (!q) return archivedProjects
+    return archivedProjects.filter(project => project.title.toLocaleLowerCase().includes(q))
+  }, [archivedProjects, search])
 
   const projectTitles = useMemo(
     () => new Map(projects.data?.map(project => [project.id, project.title])),
@@ -106,17 +119,29 @@ function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
     onError: error => toast.error(error instanceof Error ? error.message : '批量恢复失败'),
   })
 
+  const restoreProj = useMutation({
+    mutationFn: restoreProject,
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'projects') })
+      toast.success('项目已恢复')
+    },
+    onError: error => toast.error(error.message || '恢复项目失败'),
+  })
+
   const deleteImpact = useQuery({
     queryKey: workspaceQueryKey(
       workspaceId,
       'archived-session-delete-impact',
       deleteTarget?.kind === 'single'
         ? deleteTarget.session.id
-        : deleteTarget?.sessions.map(s => s.id).join(',') ?? '',
+        : deleteTarget?.kind === 'project'
+          ? `project:${deleteTarget.project.id}`
+          : deleteTarget?.sessions.map(s => s.id).join(',') ?? '',
     ),
     queryFn: ({ signal }) => {
       if (!deleteTarget) throw new Error('missing target')
       if (deleteTarget.kind === 'single') return getSessionDeleteImpact(deleteTarget.session.id, { signal })
+      if (deleteTarget.kind === 'project') return getProjectDeleteImpact(deleteTarget.project.id, { signal })
       return getSessionBatchDeleteImpact(deleteTarget.sessions.map(s => s.id), { signal })
     },
     enabled: Boolean(deleteTarget),
@@ -124,16 +149,28 @@ function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
 
   const confirmDelete = useMutation({
     mutationFn: async (confirmationText: string) => {
-      if (!deleteTarget) return [] as string[]
+      if (!deleteTarget) return { kind: 'sessions' as const, ids: [] as string[] }
       if (deleteTarget.kind === 'single') {
         await deleteSession(deleteTarget.session.id, confirmationText)
-        return [deleteTarget.session.id]
+        return { kind: 'sessions' as const, ids: [deleteTarget.session.id] }
+      }
+      if (deleteTarget.kind === 'project') {
+        await deleteProject(deleteTarget.project.id, confirmationText)
+        return { kind: 'project' as const, ids: [deleteTarget.project.id] }
       }
       const ids = deleteTarget.sessions.map(s => s.id)
       await deleteSessionsBatch(ids, confirmationText)
-      return ids
+      return { kind: 'sessions' as const, ids }
     },
-    onSuccess: deletedIds => {
+    onSuccess: result => {
+      if (result.kind === 'project') {
+        setDeleteTarget(null)
+        void client.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'projects') })
+        void scheduleSessionRefresh(client, workspaceId)
+        toast.success('项目已永久删除')
+        return
+      }
+      const deletedIds = result.ids
       selection.removeIds(deletedIds)
       removeSessionsFromCaches(client, workspaceId, deletedIds)
       setDeleteTarget(null)
@@ -141,16 +178,16 @@ function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
       void archive.refetch()
       toast.success(deletedIds.length > 1 ? `已删除 ${deletedIds.length} 个会话` : '会话已删除')
     },
-    onError: error => toast.error(error instanceof Error ? error.message : '删除会话失败'),
+    onError: error => toast.error(error instanceof Error ? error.message : '删除失败'),
   })
 
-  const busy = restore.isPending || batchRestore.isPending || confirmDelete.isPending
+  const busy = restore.isPending || restoreProj.isPending || batchRestore.isPending || confirmDelete.isPending
 
   return (
     <PageFrame>
       <PageIntro
         actions={
-          sessions.length ? (
+          activeTab === 'sessions' && sessions.length ? (
             <Button
               aria-pressed={selection.multiSelect}
               onClick={selection.toggleMultiSelect}
@@ -162,8 +199,85 @@ function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
             </Button>
           ) : null
         }
-        title="已归档会话"
+        title={activeTab === 'projects' ? '已归档项目' : '已归档会话'}
       />
+      <div className="flex items-center gap-1 border-b pb-2" role="tablist" aria-label="归档内容类型">
+        <Button
+          aria-selected={activeTab === 'sessions'}
+          onClick={() => {
+            setSearchParams({}, { replace: true })
+          }}
+          role="tab"
+          size="sm"
+          variant={activeTab === 'sessions' ? 'secondary' : 'ghost'}
+        >
+          已归档会话{sessions.length ? ` (${sessions.length})` : ''}
+        </Button>
+        <Button
+          aria-selected={activeTab === 'projects'}
+          onClick={() => {
+            setSearchParams({ tab: 'projects' }, { replace: true })
+          }}
+          role="tab"
+          size="sm"
+          variant={activeTab === 'projects' ? 'secondary' : 'ghost'}
+        >
+          已归档项目{archivedProjects.length ? ` (${archivedProjects.length})` : ''}
+        </Button>
+      </div>
+      {activeTab === 'projects' ? (
+        <>
+          {archivedProjects.length ? (
+            <ClearableSearchInput
+              aria-label="搜索已归档项目"
+              containerClassName="min-w-52 sm:max-w-sm"
+              onChange={setSearch}
+              placeholder="搜索已归档项目…"
+              value={search}
+            />
+          ) : null}
+          {projects.isPending ? <p className="text-sm text-muted-foreground" role="status">正在加载已归档项目…</p> : null}
+          {projects.isSuccess && !archivedProjects.length ? (
+            <EmptyState title="暂无已归档项目" description="归档后的项目会显示在这里，可随时恢复。" />
+          ) : null}
+          {archivedProjects.length > 0 && !filteredProjects.length ? (
+            <EmptyState title="没有匹配的已归档项目" description={`未找到与「${search.trim()}」匹配的项目。`} />
+          ) : null}
+          {filteredProjects.length ? (
+            <ul aria-label="已归档项目列表" className="divide-y rounded-xl border">
+              {filteredProjects.map(project => (
+                <li className="flex min-w-0 items-center gap-3 px-3 py-2.5 sm:px-4" key={project.id}>
+                  <Folder className="size-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium" title={project.title}>{project.title}</p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      aria-label={`恢复项目 ${project.title}`}
+                      disabled={busy}
+                      onClick={() => restoreProj.mutate(project.id)}
+                      size="sm"
+                      variant="outline"
+                    >
+                      {restoreProj.isPending && restoreProj.variables === project.id ? '恢复中…' : '恢复'}
+                    </Button>
+                    <Button
+                      aria-label={`删除项目 ${project.title}`}
+                      disabled={busy}
+                      onClick={() => setDeleteTarget({ kind: 'project', project })}
+                      size="sm"
+                      variant="ghost"
+                    >
+                      <Trash2 className="size-3.5 text-destructive" />
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      ) : (
+        <>
       {sessions.length ? (
         <div className="flex flex-wrap items-center gap-2">
           <ClearableSearchInput
@@ -285,6 +399,8 @@ function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
           {archive.isFetchingNextPage ? '加载中…' : '加载更多'}
         </Button>
       ) : null}
+        </>
+      )}
 
       <DeleteImpactDialog
         confirmLabel="永久删除"
@@ -298,7 +414,9 @@ function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
         objectLabel={
           deleteTarget?.kind === 'batch'
             ? `${deleteTarget.sessions.length} 个已归档会话`
-            : deleteTarget?.session.title || '新会话'
+            : deleteTarget?.kind === 'project'
+              ? deleteTarget.project.title
+              : deleteTarget?.session.title || '新会话'
         }
         onConfirm={async () => {
           if (!deleteImpact.data) return

@@ -1,19 +1,22 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { Archive, Folder, FolderOpen, ListChecks, LoaderCircle, MoreHorizontal, Pencil, Pin, Plus, Save, Share2, Trash2, X } from 'lucide-react'
+import { ContextMenuProvider, useContextMenu } from '@/components/shared/context-menu'
+import type { ContextTarget } from '@/components/shared/context-actions'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from 'react'
+import { Archive, ArrowDown, ArrowUp, Check, Folder, FolderOpen, ListChecks, LoaderCircle, MoreHorizontal, Pencil, Pin, Plus, Save, Share2, Trash2, X } from 'lucide-react'
 import { toast } from '@/lib/notifications'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import { applyRangeSelection, useEscapeKey } from '@/lib/list-selection'
-import { withScrollLockBypass } from '@/lib/scroll-lock'
 import { isVoiceSessionActive } from '@/features/voice/voice-session-markers'
 import { getSessionActivity, getSessionActivitySnapshot, sortSidebarSessions, subscribeSessionActivity } from '@/lib/session-activity'
+import { DEFAULT_PROJECT_SORT_MODE, PROJECT_SORT_OPTIONS, sortSidebarProjects } from '@/lib/project-sorting'
 import { sidebarFolderStateKey, type SidebarFolderState, type SidebarFolderKind, type SidebarFolderRef } from '@/lib/sidebar-folders'
 import { sessionScopeId } from '@/lib/session-queries'
 import type { SessionScope } from '@/api/session-browser'
+import type { ProjectSortMode } from '@/types/workflow'
 import type { SessionNavigator } from './use-session-navigator'
 import { VirtualSessionList, SessionPageSentinel } from './virtual-session-list'
 import { branchRowDisplayTitle, flattenSidebarSessions, legacyBranchSiblingIndex, type SidebarSession, type SidebarProject } from './session-sidebar-model'
@@ -21,7 +24,11 @@ function findProjectForSession(projects: SidebarProject[], id: string) { return 
 
 const MAX_SELECTED_SESSIONS = 100;
 
-export function SessionProjects({
+export function SessionProjects(props: Parameters<typeof SessionProjectsContent>[0]) {
+  return <ContextMenuProvider><SessionProjectsContent {...props} /></ContextMenuProvider>;
+}
+
+function SessionProjectsContent({
   navigator,
   workspaceId,
   activeSessionId,
@@ -48,6 +55,11 @@ export function SessionProjects({
   onShareSession,
   onSelectProject,
   onSelectSession,
+  projectSortMode = DEFAULT_PROJECT_SORT_MODE,
+  onChangeProjectSortMode,
+  onToggleProjectPin,
+  onReorderPinnedProjects,
+  onOpenArchivedProjects,
   projects,
   ungroupedSessions,
 }: {
@@ -87,6 +99,11 @@ export function SessionProjects({
   onShareSession: (session: SidebarSession) => void;
   onSelectProject: (projectId?: string) => void;
   onSelectSession: (sessionId: string, project?: SidebarProject) => void;
+  projectSortMode?: ProjectSortMode;
+  onChangeProjectSortMode?: (mode: ProjectSortMode) => void;
+  onToggleProjectPin?: (project: SidebarProject) => void;
+  onReorderPinnedProjects?: (projectIds: string[]) => void;
+  onOpenArchivedProjects?: () => void;
   projects: SidebarProject[];
   ungroupedSessions: SidebarSession[];
 }) {
@@ -115,38 +132,7 @@ export function SessionProjects({
   const [batchBusy, setBatchBusy] = useState(false);
   const sessionAnchorRef = useRef<string | null>(null);
   const sessionShiftRef = useRef(false);
-  // 会话「更多」菜单受控态（长按/右键唤起，与 MoreHorizontal 触发共用）
-  const [menuOpenFor, setMenuOpenFor] = useState<string | null>(null);
-  const [projectMenuOpenFor, setProjectMenuOpenFor] = useState<string | null>(null);
-  const longPressRef = useRef<{
-    timer: number | null;
-    id: string | null;
-    fired: boolean;
-    x: number;
-    y: number;
-  }>({ timer: null, id: null, fired: false, x: 0, y: 0 });
-  const beginLongPress =
-    (sessionId: string) => (event: ReactPointerEvent<HTMLElement>) => {
-      if (event.pointerType === "mouse" && event.button !== 0) return;
-      const lp = longPressRef.current;
-      lp.id = sessionId;
-      lp.fired = false;
-      lp.x = event.clientX;
-      lp.y = event.clientY;
-      if (lp.timer != null) window.clearTimeout(lp.timer);
-      lp.timer = window.setTimeout(() => {
-        lp.fired = true;
-        setMenuOpenFor(sessionId);
-      }, 500);
-    };
-  const cancelLongPress = () => {
-    const lp = longPressRef.current;
-    if (lp.timer != null) {
-      window.clearTimeout(lp.timer);
-      lp.timer = null;
-    }
-    lp.id = null;
-  };
+  const contextMenu = useContextMenu();
   const sessionActivity = useSyncExternalStore(
     subscribeSessionActivity,
     getSessionActivitySnapshot,
@@ -185,11 +171,21 @@ export function SessionProjects({
     folderState[sidebarFolderStateKey("section", "recent")] !== false;
   const visibleProjects = useMemo(
     () =>
-      projects.map((project) => ({
-        ...project, sessions: sortSidebarSessions(project.sessions, sessionActivity),
-      })),
-    [projects, sessionActivity],
+      sortSidebarProjects(
+        projects.map((project) => ({
+          ...project,
+          sessions: sortSidebarSessions(project.sessions, sessionActivity),
+        })),
+        projectSortMode,
+      ),
+    [projectSortMode, projects, sessionActivity],
   );
+  const pinnedProjects = useMemo(
+    () => visibleProjects.filter((project) => project.isPinned),
+    [visibleProjects],
+  );
+  const [draggingPinnedId, setDraggingPinnedId] = useState<string | null>(null);
+  const [dropTargetPinnedId, setDropTargetPinnedId] = useState<string | null>(null);
   const visibleUngroupedSessions = useMemo(
     () =>
       sortSidebarSessions(ungroupedSessions, sessionActivity),
@@ -334,10 +330,6 @@ export function SessionProjects({
   }, [allSessions, projects]);
 
   function beginSelection(project?: SidebarProject) {
-    cancelLongPress();
-    longPressRef.current.fired = false;
-    setMenuOpenFor(null);
-    setProjectMenuOpenFor(null);
     setCreatingProject(false);
     selectedRecords.current.clear();
     setSelectedProjectIds(new Set(project ? [project.id] : []));
@@ -599,10 +591,22 @@ export function SessionProjects({
     void voiceMarkerVersion;
     const voiceActive = isVoiceSessionActive(workspaceId, session.id);
     const activity = getSessionActivity(session.id);
+    const target: ContextTarget = { kind: "session", id: session.id, title: displayTitle, actions: () => [
+      { id: "share", label: "分享", icon: <Share2 className="size-3.5" />, run: () => onShareSession(session) },
+      { id: "rename", label: "重命名", icon: <Pencil className="size-3.5" />, run: () => beginSessionRename(session) },
+      { id: "pin", label: session.pinned ? "取消置顶" : "置顶聊天", icon: <Pin className={cn("size-3.5", session.pinned && "sidebar-project__pin-icon--pinned")} />, run: () => onToggleSessionPin(session) },
+      { id: "archive", label: session.status === "archived" ? "恢复" : "归档", icon: <Archive className="size-3.5" />, run: () => onToggleSessionArchive(session) },
+      { id: "move", label: "移动到", icon: <Folder className="size-3.5" />, separatorBefore: true, disabled: !options.project && projects.length === 0, children: [
+        ...(options.project ? [{ id: "out", label: "移出项目", icon: <Folder className="size-3.5" />, run: () => onMoveSession(session.id) }] : []),
+        ...projects.filter(entry => entry.id !== options.project?.id).map((project, index) => ({ id: project.id, label: project.title, separatorBefore: Boolean(options.project && index === 0), icon: <Folder className="size-3.5" />, run: () => onMoveSession(session.id, project.id) })),
+      ] },
+      { id: "delete", label: "删除会话", icon: <Trash2 className="size-3.5" />, destructive: true, separatorBefore: true, run: () => onRequestSessionDeletion(session) },
+    ] };
 
     return (
       <div className="sidebar-session-tree" key={session.id}>
         <div
+          {...contextMenu.bind(!selectionMode && renamingSessionId !== session.id ? target : undefined)}
           className={cn(
             "sidebar-project__session group",
             options.ungrouped && depth === 0 && "sidebar-project__session--ungrouped",
@@ -665,11 +669,8 @@ export function SessionProjects({
             <button
               className="sidebar-project__session-title min-w-0 flex-1 truncate text-left"
               onClick={(event) => {
-                if (longPressRef.current.fired) {
-                  longPressRef.current.fired = false;
-                  return;
-                }
-                if (selectionMode) {
+                if (selectionMode || event.ctrlKey || event.metaKey || event.shiftKey) {
+                  if (!selectionMode) beginSelection();
                   toggleSessionSelection(session.id, event.shiftKey);
                   return;
                 }
@@ -678,16 +679,6 @@ export function SessionProjects({
                 if (hasChildren) toggleSessionFolder(session.id);
                 onSelectSession(session.id, options.project);
               }}
-              onContextMenu={(event) => {
-                if (selectionMode) return;
-                event.preventDefault();
-                setMenuOpenFor(session.id);
-              }}
-              onPointerCancel={cancelLongPress}
-              onPointerDown={selectionMode ? undefined : beginLongPress(session.id)}
-              onPointerLeave={cancelLongPress}
-              onPointerMove={event => { const lp = longPressRef.current; if (Math.hypot(event.clientX - lp.x, event.clientY - lp.y) > 8) cancelLongPress(); }}
-              onPointerUp={cancelLongPress}
               type="button"
             >
               {hasChildren ? (
@@ -749,104 +740,9 @@ export function SessionProjects({
                   {session.pinned ? "取消置顶" : "置顶会话"}
                 </TooltipContent>
               </Tooltip>
-              <DropdownMenu
-                onOpenChange={(open) =>
-                  setMenuOpenFor(open ? session.id : null)
-                }
-                open={menuOpenFor === session.id}
-              >
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    aria-label={`更多会话操作 ${displayTitle}`}
-                    className="sidebar-project__more"
-                    size="icon-xs"
-                    variant="ghost"
-                  >
-                    <MoreHorizontal className="size-3" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="end"
-                  className="w-48"
-                  side="bottom"
-                >
-                  <DropdownMenuItem onSelect={() => onShareSession(session)}>
-                    <Share2 className="size-3.5" />
-                    分享
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => beginSessionRename(session)}
-                  >
-                    <Pencil className="size-3.5" />
-                    重命名
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => onToggleSessionPin(session)}
-                  >
-                    <Pin
-                      className={cn(
-                        "size-3.5",
-                        session.pinned && "sidebar-project__pin-icon--pinned",
-                      )}
-                    />
-                    {session.pinned ? "取消置顶" : "置顶聊天"}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => onToggleSessionArchive(session)}
-                  >
-                    <Archive className="size-3.5" />
-                    {session.status === "archived" ? "恢复" : "归档"}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuSub>
-                    <DropdownMenuSubTrigger
-                      disabled={!options.project && projects.length === 0}
-                    >
-                      <Folder className="size-3.5" />
-                      移动到
-                    </DropdownMenuSubTrigger>
-                    <DropdownMenuPortal>
-                      <DropdownMenuSubContent
-                        className="max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] w-60 max-w-[calc(100vw-2rem)] overflow-x-hidden overflow-y-auto"
-                        onTouchMove={withScrollLockBypass()}
-                        onWheel={withScrollLockBypass()}
-                      >
-                        {options.project ? (
-                          <>
-                            <DropdownMenuItem
-                              onSelect={() => onMoveSession(session.id)}
-                            >
-                              <Folder className="size-3.5" />
-                              移出项目
-                            </DropdownMenuItem>
-                            {projects.length > 1 ? <DropdownMenuSeparator /> : null}
-                          </>
-                        ) : null}
-                        {projects
-                          .filter((entry) => entry.id !== options.project?.id)
-                          .map((target) => (
-                            <DropdownMenuItem
-                              key={target.id}
-                              onSelect={() => onMoveSession(session.id, target.id)}
-                              title={target.title}
-                            >
-                              <Folder className="size-3.5" />
-                              <span className="min-w-0 truncate">{target.title}</span>
-                            </DropdownMenuItem>
-                          ))}
-                      </DropdownMenuSubContent>
-                    </DropdownMenuPortal>
-                  </DropdownMenuSub>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    onSelect={() => onRequestSessionDeletion(session)}
-                    variant="destructive"
-                  >
-                    <Trash2 className="size-3.5" />
-                    删除会话
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+              <Button {...contextMenu.trigger(target)} aria-label={`更多会话操作 ${displayTitle}`} className="sidebar-project__more" size="icon-xs" type="button" variant="ghost">
+                <MoreHorizontal className="size-3" />
+              </Button>
             </>
           ) : null}
         </div>
@@ -856,7 +752,7 @@ export function SessionProjects({
 
   type NavigatorRow =
     | { key: string; kind: "project"; project: SidebarProject }
-    | { key: string; kind: "projects" | "recent" | "project-form" }
+    | { key: string; kind: "projects" | "recent" | "project-form" | "projects-divider" }
     | { key: string; kind: "page"; scope: SessionScope; direction: "next" | "previous" }
     | { key: string; kind: "session"; session: SidebarSession; project?: SidebarProject; depth: number; legacyBranchIndex?: number };
   const rows = useMemo(() => {
@@ -884,7 +780,14 @@ export function SessionProjects({
     result.push({ key: "projects", kind: "projects" });
     if (projectsOpen) {
       if (creatingProject) result.push({ key: "project-form", kind: "project-form" });
+      let sawPinned = false;
+      let addedDivider = false;
       for (const project of visibleProjects) {
+        if (project.isPinned) sawPinned = true;
+        else if (sawPinned && !addedDivider) {
+          result.push({ key: "projects-divider", kind: "projects-divider" });
+          addedDivider = true;
+        }
         result.push({ key: `project:${project.id}`, kind: "project", project });
         if (projectFolderOpen[project.id] && project.status !== "archived") {
           const scope: SessionScope = { project_id: project.id, roots_only: true };
@@ -899,13 +802,94 @@ export function SessionProjects({
     }
     return result;
   }, [creatingProject, navigator.scopes, projectFolderOpen, projectsOpen, recentOpen, sessionFolderOpen, visibleProjects, visibleUngroupedSessions]);
-  useEffect(() => () => {
-    if (longPressRef.current.timer != null) window.clearTimeout(longPressRef.current.timer);
-  }, []);
+  function movePinnedProject(projectId: string, delta: -1 | 1) {
+    if (!onReorderPinnedProjects) return;
+    const ids = pinnedProjects.map((item) => item.id);
+    const from = ids.indexOf(projectId);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    const next = [...ids];
+    [next[from], next[to]] = [next[to], next[from]];
+    onReorderPinnedProjects(next);
+  }
 
   function renderProjectHeader(project: SidebarProject) {
     const open = projectFolderOpen[project.id] ?? false;
-    return <section className="sidebar-project"><div className={cn("sidebar-project__heading group", selectedProjectId === project.id && "is-current", selectionMode && "is-selecting")}>
+    const isPinned = Boolean(project.isPinned);
+    const pinnedIndex = isPinned ? pinnedProjects.findIndex((item) => item.id === project.id) : -1;
+    const canReorderPinned = Boolean(onReorderPinnedProjects && isPinned && pinnedProjects.length > 1 && !selectionMode);
+    const target: ContextTarget = { kind: "project", id: project.id, title: project.title, actions: () => [
+      ...(project.status !== "archived" ? [{ id: "new-session", label: "新建会话", icon: <Plus className="size-3.5" />, run: () => {
+        onSelectProject(project.id); onToggleFolder("project", project.id, true); void onCreateConversation(project.id);
+      } }] : []),
+      ...(onToggleProjectPin && project.status !== "archived" ? [{
+        id: "pin",
+        label: isPinned ? "取消置顶" : "置顶项目",
+        icon: <Pin className={cn("size-3.5", isPinned && "sidebar-project__pin-icon--pinned")} />,
+        run: () => onToggleProjectPin(project),
+      }] : []),
+      ...(canReorderPinned && pinnedIndex > 0 ? [{
+        id: "move-up",
+        label: "上移置顶项目",
+        icon: <ArrowUp className="size-3.5" />,
+        run: () => movePinnedProject(project.id, -1),
+      }] : []),
+      ...(canReorderPinned && pinnedIndex >= 0 && pinnedIndex < pinnedProjects.length - 1 ? [{
+        id: "move-down",
+        label: "下移置顶项目",
+        icon: <ArrowDown className="size-3.5" />,
+        run: () => movePinnedProject(project.id, 1),
+      }] : []),
+      ...(project.status !== "archived" ? [{ id: "rename", label: "重命名", icon: <Pencil className="size-3.5" />, separatorBefore: true, run: () => onRenameProject(project) }] : []),
+      { id: "archive", label: project.status === "archived" ? "恢复项目" : "归档项目", icon: <Archive className="size-3.5" />, run: () => onToggleProjectArchive(project) },
+      { id: "select", label: "批量管理", icon: <ListChecks className="size-3.5" />, separatorBefore: true, run: () => beginSelection(project) },
+      { id: "delete", label: "永久删除", icon: <Trash2 className="size-3.5" />, separatorBefore: true, destructive: true, run: () => onRequestProjectDeletion(project) },
+    ] };
+    return <section className="sidebar-project"><div
+      {...contextMenu.bind(!selectionMode ? target : undefined)}
+      draggable={canReorderPinned}
+      onDragStart={canReorderPinned ? (event) => {
+        setDraggingPinnedId(project.id);
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", project.id);
+      } : undefined}
+      onDragOver={canReorderPinned ? (event) => {
+        if (!draggingPinnedId || draggingPinnedId === project.id) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        setDropTargetPinnedId(project.id);
+      } : undefined}
+      onDragLeave={canReorderPinned ? () => {
+        setDropTargetPinnedId((current) => (current === project.id ? null : current));
+      } : undefined}
+      onDrop={canReorderPinned ? (event) => {
+        event.preventDefault();
+        const sourceId = draggingPinnedId ?? event.dataTransfer.getData("text/plain");
+        setDraggingPinnedId(null);
+        setDropTargetPinnedId(null);
+        if (!sourceId || sourceId === project.id || !onReorderPinnedProjects) return;
+        const ids = pinnedProjects.map((item) => item.id);
+        const from = ids.indexOf(sourceId);
+        const to = ids.indexOf(project.id);
+        if (from < 0 || to < 0) return;
+        const next = [...ids];
+        next.splice(from, 1);
+        next.splice(to, 0, sourceId);
+        onReorderPinnedProjects(next);
+      } : undefined}
+      onDragEnd={() => {
+        setDraggingPinnedId(null);
+        setDropTargetPinnedId(null);
+      }}
+      className={cn(
+        "sidebar-project__heading group",
+        selectedProjectId === project.id && "is-current",
+        isPinned && "is-pinned",
+        draggingPinnedId === project.id && "is-dragging",
+        dropTargetPinnedId === project.id && "is-drop-target",
+        selectionMode && "is-selecting",
+      )}
+    >
       {selectionMode ? <Checkbox aria-label={`选择项目 ${project.title}`} checked={selectedProjectIds.has(project.id)} className="sidebar-project__select" onCheckedChange={() => toggleProjectSelection(project)} /> : null}
       <button aria-expanded={open} aria-label={`${open ? "折叠" : "展开"}文件夹 ${project.title}`} className="sidebar-project__folder-toggle" type="button" onClick={() => {
         if (selectionMode) { toggleProjectSelection(project); return; }
@@ -919,17 +903,11 @@ export function SessionProjects({
       }}>
         <span>{project.title}</span>{project.status === "archived" ? <small>已归档</small> : null}
       </button>
+      {!selectionMode && isPinned ? <Pin aria-label="已置顶" className="sidebar-project__pin-badge size-3" /> : null}
       {!selectionMode && project.status !== "archived" ? <Button aria-label={`在文件夹 ${project.title} 中新建会话`} className="sidebar-project__new-session" disabled={creatingConversation} size="icon-xs" type="button" variant="ghost" onClick={() => {
         onSelectProject(project.id); onToggleFolder("project", project.id, true); void onCreateConversation(project.id);
       }}><Plus className="size-3.5" /></Button> : null}
-      {!selectionMode ? <DropdownMenu open={projectMenuOpenFor === project.id} onOpenChange={open => setProjectMenuOpenFor(open ? project.id : null)}><DropdownMenuTrigger asChild><Button aria-label={`管理项目 ${project.title}`} className="sidebar-project__delete-project" size="icon-xs" type="button" variant="ghost"><MoreHorizontal className="size-3.5" /></Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-40" side="right">
-          {project.status !== "archived" ? <DropdownMenuItem onSelect={() => onRenameProject(project)}><Pencil className="size-3.5" />改名</DropdownMenuItem> : null}
-          <DropdownMenuItem onSelect={() => onToggleProjectArchive(project)}><Archive className="size-3.5" />{project.status === "archived" ? "恢复项目" : "归档项目"}</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => beginSelection(project)}><ListChecks className="size-3.5" />批量管理</DropdownMenuItem>
-          <DropdownMenuSeparator /><DropdownMenuItem onSelect={() => onRequestProjectDeletion(project)} variant="destructive"><Trash2 className="size-3.5" />永久删除</DropdownMenuItem>
-        </DropdownMenuContent></DropdownMenu> : null}
+      {!selectionMode ? <Button {...contextMenu.trigger(target)} aria-label={`管理项目 ${project.title}`} className="sidebar-project__delete-project" size="icon-xs" type="button" variant="ghost"><MoreHorizontal className="size-3.5" /></Button> : null}
     </div></section>;
   }
 
@@ -947,9 +925,23 @@ export function SessionProjects({
           </>}
           <DropdownMenu>
             <DropdownMenuTrigger asChild><Button aria-label={isProjects ? "管理项目分组" : "管理最近会话"} className="sidebar-section__more" size="icon-xs" variant="ghost"><MoreHorizontal className="size-3.5" /></Button></DropdownMenuTrigger>
-            <DropdownMenuContent align="end" side="right" className="w-44">
+            <DropdownMenuContent align="end" side="right" className="w-48">
+              {isProjects && onChangeProjectSortMode ? <>
+                <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">排序方式</DropdownMenuLabel>
+                {PROJECT_SORT_OPTIONS.map((option) => (
+                  <DropdownMenuItem key={option.value} onSelect={() => onChangeProjectSortMode(option.value)}>
+                    <Check className={cn("size-3.5", projectSortMode === option.value ? "opacity-100" : "opacity-0")} />
+                    <span>{option.label}</span>
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+              </> : null}
               {isProjects && folderEntries.length ? <DropdownMenuItem onSelect={toggleAllFolders}>{allFoldersCollapsed ? <FolderOpen className="size-3.5" /> : <Folder className="size-3.5" />}{allFoldersCollapsed ? "展开所有文件夹" : "折叠所有文件夹"}</DropdownMenuItem> : null}
               <DropdownMenuItem onSelect={() => selectionMode ? exitSelection() : beginSelection()}><ListChecks className="size-3.5" />{selectionMode ? "退出批量管理" : "批量管理"}</DropdownMenuItem>
+              {isProjects && onOpenArchivedProjects ? <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={onOpenArchivedProjects}><Archive className="size-3.5" />已归档项目</DropdownMenuItem>
+              </> : null}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -961,9 +953,10 @@ export function SessionProjects({
     <section className="sidebar-recent sidebar-sessions" aria-label="项目和最近会话">
       <div className="sidebar-sessions__list">
         <VirtualSessionList rows={rows} workspaceId={workspaceId}
-          pinnedKeys={[...([menuOpenFor, renamingSessionId].filter(Boolean).map(id => `session:${id}`)), ...(projectMenuOpenFor ? [`project:${projectMenuOpenFor}`] : []), ...(creatingProject ? ["project-form"] : [])]}
+          pinnedKeys={[...(renamingSessionId ? [`session:${renamingSessionId}`] : []), ...(creatingProject ? ["project-form"] : [])]}
           renderRow={row => {
             if (row.kind === "projects" || row.kind === "recent") return renderSectionHeader(row.kind);
+            if (row.kind === "projects-divider") return <div className="sidebar-projects__divider" role="separator" />;
             if (row.kind === "project") return renderProjectHeader(row.project);
             if (row.kind === "session") return renderSessionRow(row.session, { project: row.project, ungrouped: !row.project, depth: row.depth, legacyBranchIndex: row.legacyBranchIndex });
             if (row.kind === "page") return <SessionPageSentinel scope={row.scope} navigator={navigator} direction={row.direction} />;

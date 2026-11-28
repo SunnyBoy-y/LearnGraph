@@ -149,7 +149,7 @@ describe('sidebar batch management', () => {
   it('offers batch management alongside existing project actions and preselects that project', async () => {
     const { props, selectProject } = fixture()
     await openMenu('管理项目 计算机网络')
-    for (const name of ['改名', '归档项目', '永久删除', '批量管理']) {
+    for (const name of ['新建会话', '重命名', '归档项目', '永久删除', '批量管理']) {
       expect(screen.getByRole('menuitem', { name })).toBeInTheDocument()
     }
     fireEvent.click(screen.getByRole('menuitem', { name: '批量管理' }))
@@ -161,13 +161,39 @@ describe('sidebar batch management', () => {
     expect(props.onRequestMixedBatchDeletion).not.toHaveBeenCalled()
   })
 
-  it('also exposes batch management for an archived project', async () => {
-    const project = { id: 'archived', title: '旧项目', status: 'archived', sessions: [] }
-    const { props } = fixture({}, { projects: [project] })
-    await enterBatchMode('管理项目 旧项目')
-    expect(screen.getByRole('checkbox', { name: '选择项目 旧项目' })).toBeChecked()
-    fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
-    expect(props.onRequestMixedBatchDeletion).toHaveBeenCalledExactlyOnceWith([project], [])
+  it('excludes archived projects from the normal sidebar list', () => {
+    const archived = { id: 'archived', title: '旧项目', status: 'archived', sessions: [] }
+    const active = { id: 'active', title: '当前项目', status: 'active', sessions: [] }
+    fixture({}, { projects: [archived, active] })
+    expect(screen.queryByRole('button', { name: '选择项目 旧项目' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '选择项目 当前项目' })).toBeInTheDocument()
+  })
+
+  it('exposes sort modes and archived projects entry in the projects section menu and renders pinned divider', async () => {
+    const onChangeProjectSortMode = vi.fn()
+    const onToggleProjectPin = vi.fn()
+    const onOpenArchivedProjects = vi.fn()
+    fixture({}, {
+      projectSortMode: 'recent_activity',
+      onChangeProjectSortMode,
+      onToggleProjectPin,
+      onOpenArchivedProjects,
+      projects: [
+        { id: 'p-pinned', title: '置顶项目A', status: 'active', isPinned: true, position: 0, sessions: [] },
+        { id: 'p-normal', title: '普通项目B', status: 'active', isPinned: false, position: 0, sessions: [] },
+      ],
+    })
+    expect(screen.getByRole('separator')).toBeInTheDocument()
+    await openMenu('管理项目 置顶项目A')
+    fireEvent.click(screen.getByRole('menuitem', { name: '取消置顶' }))
+    expect(onToggleProjectPin).toHaveBeenCalledWith(expect.objectContaining({ id: 'p-pinned' }))
+
+    await openMenu('管理项目分组')
+    for (const label of ['最近活跃', '最新创建', '最早创建', '项目名称', '已归档项目']) {
+      expect(screen.getByRole('menuitem', { name: label })).toBeInTheDocument()
+    }
+    fireEvent.click(screen.getByRole('menuitem', { name: '项目名称' }))
+    expect(onChangeProjectSortMode).toHaveBeenCalledWith('title_asc')
   })
 
   it.each(['管理项目分组', '管理最近会话'])('enters with no selections from %s', async trigger => {

@@ -1,3 +1,4 @@
+import { ContextMenuProvider } from '@/components/shared/context-menu';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import "./graph-rail.css";
@@ -48,7 +49,6 @@ import {
   Package,
   Pencil,
   Play,
-  Plus,
   Save,
   Search,
   Settings,
@@ -62,7 +62,7 @@ import { toast } from '@/lib/notifications';
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { WorkspaceTabs } from "@/features/chat/workspace-tabs";
 import { useModalDrawerFocus } from "./use-modal-drawer-focus";
 import { useWorkspaceRailResize } from "./use-workspace-rail-resize";
 import { useSessionNavigator } from "./use-session-navigator";
@@ -139,7 +139,6 @@ const KnowledgeGraph = lazy(() =>
 );
 import { NodeExploreChain } from "@/components/graph/node-explore";
 const SessionFilePreviewRail = lazy(() => import("@/features/chat/right-rail-panels").then(module => ({ default: module.SessionFilePreviewRail })));
-const SideConversationRail = lazy(() => import("@/features/chat/right-rail-panels").then(module => ({ default: module.SideConversationRail })));
 const MemoryProcessRail = lazy(() => import("@/features/memory/components/memory-process-rail").then(module => ({ default: module.MemoryProcessRail })));
 const VoiceLatencyRail = lazy(() => import("@/features/voice/voice-debug-panel").then(module => ({ default: module.VoiceLatencyRail })));
 import { SessionShareDialog } from "@/features/chat/session-share-dialog";
@@ -161,11 +160,13 @@ import {
   listNodeQuestions,
   listProjects,
   listSettings,
+  reorderPinnedProjects,
   restoreProject,
   restoreSession,
   updateGraphNode,
   updateProject as updateProjectRecord,
   updateSession,
+  updateSetting,
 } from "@/api";
 import { createSession } from "@/api/sessions";
 import {
@@ -185,6 +186,12 @@ import {
   setSessionComposerPrefs,
 } from "@/lib/session-composer-prefs";
 import { readChatDefaultResponseMode } from "@/lib/workspace-settings";
+import {
+  readProjectSortMode,
+  withProjectSortMode,
+  writeLocalProjectSortMode,
+} from "@/lib/project-sorting";
+import type { ProjectSortMode } from "@/types/workflow";
 import { isVoiceDebugPanelEnabled } from "@/lib/workspace-settings";
 import {
   readSidebarFolderState,
@@ -405,9 +412,23 @@ function SidebarNav({
     getSessionActivitySnapshot,
     getSessionActivitySnapshot,
   );
+  const settingsQueryKey = workspaceQueryKey(workspaceId, "settings");
+  const settingsQuery = useQuery({
+    queryKey: settingsQueryKey,
+    queryFn: listSettings,
+    staleTime: 30_000,
+  });
+  const projectSortMode = useMemo(
+    () =>
+      readProjectSortMode(
+        settingsQuery.data as WorkspaceSetting[] | undefined,
+        workspaceId,
+      ),
+    [settingsQuery.data, workspaceId],
+  );
   const projectsQuery = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "projects"),
-    queryFn: () => listProjects(true),
+    queryKey: workspaceQueryKey(workspaceId, "projects", projectSortMode),
+    queryFn: () => listProjects(false, projectSortMode),
     staleTime: 30_000,
   });
   const sessionNavigator = useSessionNavigator(workspaceId);
@@ -425,12 +446,6 @@ function SidebarNav({
     return [...items.values()];
   }, [sessionNavigator.data, ancestors.data, routedSession.data]);
   const sessionsQuery = { data: sessionRecords, refetch: sessionNavigator.refetch };
-  const settingsQueryKey = workspaceQueryKey(workspaceId, "settings");
-  const settingsQuery = useQuery({
-    queryKey: settingsQueryKey,
-    queryFn: listSettings,
-    staleTime: 30_000,
-  });
   const workspaceDefaultResponseMode = useMemo(
     () =>
       readChatDefaultResponseMode(
@@ -636,6 +651,19 @@ function SidebarNav({
       if (sessionId === draftSessionId.current) {
         releaseDraftSession(sessionId);
       }
+      const nowIso = new Date().toISOString();
+      setProjects((current) => {
+        let changed = false;
+        const next = current.map((project) => {
+          const belongs = flattenSidebarSessions(project.sessions).some(
+            (item) => item.id === sessionId,
+          );
+          if (!belongs) return project;
+          changed = true;
+          return { ...project, lastActivityAt: nowIso };
+        });
+        return changed ? next : current;
+      });
     };
     window.addEventListener("learngraph:session-started", markDraftStarted);
     return () =>
@@ -668,6 +696,10 @@ function SidebarNav({
       graphId: project.primary_graph_id ?? undefined,
       graphTitle: project.primary_graph_id ? project.title : undefined,
       goalId: project.primary_goal_id ?? undefined,
+      isPinned: Boolean(project.is_pinned),
+      position: project.position,
+      lastActivityAt: project.last_activity_at ?? null,
+      createdAt: project.created_at,
       sessions: nestSidebarSessions(grouped.get(project.id) ?? [], sessionActivity),
     })));
     setUngroupedSessions(nestSidebarSessions(grouped.get("") ?? [], sessionActivity));
@@ -1017,7 +1049,12 @@ function SidebarNav({
         const project: SidebarProject = {
           id: record.id, title: record.title, status: record.status,
           graphId, graphTitle: request.title ?? record.title,
-          goalId: record.primary_goal_id ?? undefined, sessions: [],
+          goalId: record.primary_goal_id ?? undefined,
+          isPinned: Boolean(record.is_pinned),
+          position: record.position,
+          lastActivityAt: record.last_activity_at ?? null,
+          createdAt: record.created_at,
+          sessions: [],
         };
         setProjects(current => current.some(item => item.id === project.id)
           ? current.map(item => item.id === project.id ? { ...item, ...project, sessions: item.sessions } : item)
@@ -1124,6 +1161,7 @@ function SidebarNav({
         if (project.id !== projectId) return { ...project, sessions: remaining };
         return {
           ...project,
+          lastActivityAt: new Date().toISOString(),
           sessions: nestSidebarSessions(
             [
               moved,
@@ -1578,6 +1616,87 @@ function SidebarNav({
     }
   }
 
+  async function changeProjectSortMode(mode: ProjectSortMode) {
+    writeLocalProjectSortMode(workspaceId, mode);
+    const currentPrefs = (settingsQuery.data as WorkspaceSetting[] | undefined)?.find(
+      (item) => item.key === "ui.preferences",
+    )?.value;
+    const nextPrefs = withProjectSortMode(currentPrefs, mode);
+    queryClient.setQueryData<WorkspaceSetting[]>(settingsQueryKey, (current) => {
+      const rest = (current ?? []).filter((item) => item.key !== "ui.preferences");
+      return [...rest, { key: "ui.preferences", value: nextPrefs, updated_at: new Date().toISOString() }];
+    });
+    try {
+      const saved = await updateSetting("ui.preferences", nextPrefs);
+      queryClient.setQueryData<WorkspaceSetting[]>(settingsQueryKey, (current) => [
+        ...(current ?? []).filter((item) => item.key !== "ui.preferences"),
+        saved,
+      ]);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "排序偏好保存失败");
+    }
+  }
+
+  async function toggleProjectPin(project: SidebarProject) {
+    const nextPinned = !project.isPinned;
+    const nextPosition = nextPinned
+      ? Math.max(-1, ...projects.filter((item) => item.isPinned).map((item) => item.position ?? 0)) + 1
+      : 0;
+    setProjects((current) =>
+      current.map((item) =>
+        item.id === project.id
+          ? { ...item, isPinned: nextPinned, position: nextPosition }
+          : item,
+      ),
+    );
+    try {
+      const updated = await updateProjectRecord(project.id, { is_pinned: nextPinned });
+      setProjects((current) =>
+        current.map((item) =>
+          item.id === project.id
+            ? {
+                ...item,
+                isPinned: Boolean(updated.is_pinned),
+                position: updated.position,
+                lastActivityAt: updated.last_activity_at ?? item.lastActivityAt,
+              }
+            : item,
+        ),
+      );
+      await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "projects") });
+      toast.success(nextPinned ? "项目已置顶" : "已取消置顶");
+    } catch (error) {
+      setProjects((current) =>
+        current.map((item) =>
+          item.id === project.id
+            ? { ...item, isPinned: project.isPinned, position: project.position }
+            : item,
+        ),
+      );
+      toast.error(error instanceof Error ? error.message : "置顶状态更新失败");
+    }
+  }
+
+  async function reorderPinnedProjectList(projectIds: string[]) {
+    const previous = projects;
+    const posById = new Map(projectIds.map((id, index) => [id, index]));
+    setProjects((current) =>
+      current.map((item) =>
+        posById.has(item.id) ? { ...item, position: posById.get(item.id)! } : item,
+      ),
+    );
+    try {
+      const updated = await reorderPinnedProjects(projectIds);
+      queryClient.setQueryData(
+        workspaceQueryKey(workspaceId, "projects", projectSortMode),
+        updated,
+      );
+    } catch (error) {
+      setProjects(previous);
+      toast.error(error instanceof Error ? error.message : "置顶排序更新失败");
+    }
+  }
+
   async function batchArchiveSelection(targetProjects: SidebarProject[], targetSessions: SidebarSession[]) {
     const projectResults = await Promise.allSettled(
       targetProjects.map((project) =>
@@ -1899,6 +2018,14 @@ function SidebarNav({
             onNavigate?.();
           }}
           onSelectProject={(projectId) => setSelectedProjectId(projectId)}
+          projectSortMode={projectSortMode}
+          onChangeProjectSortMode={(mode) => void changeProjectSortMode(mode)}
+          onToggleProjectPin={(project) => void toggleProjectPin(project)}
+          onReorderPinnedProjects={(ids) => void reorderPinnedProjectList(ids)}
+          onOpenArchivedProjects={() => {
+            navigate(`${base}/settings/archived-sessions?tab=projects`);
+            onNavigate?.();
+          }}
           projects={projects}
           ungroupedSessions={ungroupedSessions}
         />
@@ -2445,9 +2572,11 @@ function TopBar({
 export function ContextRail({
   collapsed = false,
   onSelectionExplanationChange,
+  onBack,
   drawerSwipe = "ignore",
 }: {
   collapsed?: boolean;
+  onBack?: () => void;
   onSelectionExplanationChange?: (open: boolean) => void;
   drawerSwipe?: "ignore" | "allow";
 } = {}) {
@@ -2637,6 +2766,8 @@ export function ContextRail({
         <GraphWorkspaceRail />
       ) : isChat ? (
         <ChatGraphRail
+          railVisible={!collapsed}
+          onBack={onBack}
           selectionExplanation={selectionExplanation}
           onCloseExplanation={() => setSelectionExplanation(null)}
           creationParentSessionId={creationParentSessionId}
@@ -2698,6 +2829,8 @@ function ActivityRail() {
 }
 
 function ChatGraphRail({
+  railVisible,
+  onBack,
   selectionExplanation,
   onCloseExplanation,
   creationParentSessionId,
@@ -2706,6 +2839,8 @@ function ChatGraphRail({
   sessionId,
   workspaceId,
 }: {
+  railVisible: boolean;
+  onBack?: () => void;
   selectionExplanation?: SelectionExplanationOpenDetail | null;
   onCloseExplanation?: () => void;
   creationParentSessionId?: string;
@@ -2714,20 +2849,6 @@ function ChatGraphRail({
   sessionId?: string;
   workspaceId: string;
 }) {
-  const queryClient = useQueryClient();
-  const [view, setView] = useState<
-    | "learning"
-    | "capability"
-    | "files"
-    | "conversation"
-    | "voice"
-  >("learning");
-  const [sideConversationFocusId, setSideConversationFocusId] = useState<string>();
-  const [creatingSideConversation, setCreatingSideConversation] = useState(false);
-  const creatingSideConversationRef = useRef(false);
-  useEffect(() => {
-    setSideConversationFocusId(undefined);
-  }, [sessionId]);
   const { binding: sessionBinding, boundNodeId } = useSessionGraphBinding(workspaceId, sessionId);
   const [bookshelfOpen, setBookshelfOpen] = useState(false);
   useEffect(() => {
@@ -2756,119 +2877,19 @@ function ChatGraphRail({
   });
   const voiceDebugEnabled = isVoiceDebugPanelEnabled(settings.data);
 
-  // 同一个约定：语音调试面板关掉时栏目整个不渲染，视点也不能停在它上面。
-  useEffect(() => {
-    if (!voiceDebugEnabled && view === "voice") setView("learning");
-  }, [voiceDebugEnabled, view]);
-
-  // Keep the selected rail tab while switching between conversations. This
-  // makes the right side feel like a persistent workspace instead of a page
-  // fragment that resets every time the main chat changes.
-  useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem("learngraph:right-rail-view");
-      if (
-        stored === "learning" ||
-        stored === "capability" ||
-        stored === "files" ||
-        stored === "conversation" ||
-        stored === "voice"
-      ) {
-        setView(stored);
-      }
-    } catch {
-      // Local storage is optional; the rail remains fully usable in private
-      // browsing modes where storage can be denied.
-    }
-  }, []);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem("learngraph:right-rail-view", view);
-    } catch {
-      // See the read-side comment above.
-    }
-  }, [view]);
-
-  const createSideConversation = useCallback(async () => {
-    setView("conversation");
-    if (creatingSideConversationRef.current) return;
-    creatingSideConversationRef.current = true;
-    setCreatingSideConversation(true);
-    try {
-      const parentSessionId =
-        session?.parent_session_id ??
-        (sessionId && sessionId !== "new" ? sessionId : null);
-      const created = await createSession({
-        title: "侧边对话",
-        session_kind: "side",
-        parent_session_id: parentSessionId,
-      });
-      queryClient.setQueryData<Session[]>(
-        workspaceQueryKey(workspaceId, "sessions"),
-        (current) => [
-          created,
-          ...(current ?? []).filter((item) => item.id !== created.id),
-        ],
-      );
-      onCloseExplanation?.();
-      setSideConversationFocusId(created.id);
-      toast.success("已创建侧边会话");
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "创建侧边会话失败",
-      );
-    } finally {
-      creatingSideConversationRef.current = false;
-      setCreatingSideConversation(false);
-    }
-  }, [
-    queryClient,
-    onCloseExplanation,
-    session?.parent_session_id,
-    sessionId,
-    workspaceId,
-  ]);
-
-  useEffect(() => {
-    if (selectionExplanation) setView("conversation");
-  }, [selectionExplanation]);
-
   const openGraph = (graph: GraphSummary) => {
-    window.dispatchEvent(new CustomEvent("learngraph:open-learning-project", {
-      detail: { graphId: graph.id, title: graph.title },
-    }));
+    window.dispatchEvent(new CustomEvent("learngraph:open-learning-project", { detail: { graphId: graph.id, title: graph.title } }));
   };
-
-  return (
-    <Tabs className="chat-graph-rail" value={view} onValueChange={value => setView(value as typeof view)}>
-      <div className="chat-graph-rail__switch">
-        <TabsList aria-label="右侧工作区" className="chat-graph-rail__tabs" variant="line">
-          <TabsTrigger value="learning">当前学习</TabsTrigger>
-          <TabsTrigger value="conversation">侧边对话</TabsTrigger>
-          <TabsTrigger value="files">会话文件</TabsTrigger>
-          {view === "capability" ? <TabsTrigger value="capability">能力成长</TabsTrigger> : null}
-          {voiceDebugEnabled ? <TabsTrigger value="voice">语音延迟</TabsTrigger> : null}
-        </TabsList>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button size="icon-xs" variant="ghost" aria-label="更多工作区"><MoreHorizontal className="size-3.5" /></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => setView("capability")}>能力成长</DropdownMenuItem></DropdownMenuContent>
-        </DropdownMenu>
-        <Button aria-label="新建侧边对话" className="chat-graph-rail__add" disabled={creatingSideConversation} onClick={() => void createSideConversation()} size="icon-xs" title="新建侧边对话" variant="ghost">
-          {creatingSideConversation ? <LoaderCircle className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
-        </Button>
-      </div>
-      <TabsContent value="conversation" className="chat-graph-rail__panel">
-        <Suspense fallback={<div role="status">正在打开侧边对话…</div>}><SideConversationRail currentSessionId={sessionId} focusSessionId={sideConversationFocusId} selectionDetail={selectionExplanation} creationParentSessionId={creationParentSessionId ?? sessionId} onCloseSelection={onCloseExplanation} workspaceId={workspaceId} /></Suspense>
-      </TabsContent>
-      <TabsContent value="files" className="chat-graph-rail__panel"><Suspense fallback={<div role="status">正在打开会话文件…</div>}><SessionFilePreviewRail sessionId={sessionId} workspaceId={workspaceId} /></Suspense></TabsContent>
-      {voiceDebugEnabled ? <TabsContent value="voice" className="chat-graph-rail__panel"><Suspense fallback={null}><VoiceLatencyRail /></Suspense></TabsContent> : null}
-      <TabsContent value="learning" className="chat-graph-rail__panel">
-        {binding && !bookshelfOpen ? <BoundGraphRail graphId={binding.graphId} boundNodeId={boundNodeId ?? undefined} sessionId={sessionId} title={binding.graphTitle} folderTitle={project?.title} onSwitchGraph={() => setBookshelfOpen(true)} workspaceId={workspaceId} /> : <ProjectBookshelf onOpen={openGraph} onBack={binding ? () => setBookshelfOpen(false) : undefined} workspaceId={workspaceId} />}
-      </TabsContent>
-      <TabsContent value="capability" className="chat-graph-rail__panel"><CapabilityGraphRail workspaceId={workspaceId} /></TabsContent>
-    </Tabs>
-  );
+  return <WorkspaceTabs key={workspaceId} workspaceId={workspaceId} sessionId={sessionId} session={session}
+    projectId={session?.project_id ?? project?.id} projectTitle={project?.title}
+    voiceEnabled={voiceDebugEnabled} settingsReady={settings.isSuccess} railVisible={railVisible} onBack={onBack}
+    selection={selectionExplanation} selectionParentId={creationParentSessionId} onCloseSelection={onCloseExplanation}
+    renderTool={(kind, openFile) => {
+      if (kind === "files") return <Suspense fallback={<div role="status">正在打开会话文件…</div>}><SessionFilePreviewRail sessionId={sessionId} workspaceId={workspaceId} onOpenFile={openFile} /></Suspense>;
+      if (kind === "voice") return <Suspense fallback={null}><VoiceLatencyRail sessionId={sessionId} workspaceId={workspaceId} /></Suspense>;
+      if (kind === "capability") return <CapabilityGraphRail workspaceId={workspaceId} />;
+      return binding && !bookshelfOpen ? <BoundGraphRail graphId={binding.graphId} boundNodeId={boundNodeId ?? undefined} sessionId={sessionId} title={binding.graphTitle} folderTitle={project?.title} onSwitchGraph={() => setBookshelfOpen(true)} workspaceId={workspaceId} /> : <ProjectBookshelf onOpen={openGraph} onBack={binding ? () => setBookshelfOpen(false) : undefined} workspaceId={workspaceId} />;
+    }} />;
 }
 
 function ProjectBookshelf({ onOpen, onBack, workspaceId }: {
@@ -3878,7 +3899,11 @@ const SettingsOutlet = memo(function SettingsOutlet() {
 });
 
 export function WorkspaceShell() {
-  const { pathname, search } = useLocation();
+  return <ContextMenuProvider><WorkspaceShellContent /></ContextMenuProvider>;
+}
+
+function WorkspaceShellContent() {
+  const { pathname, search, key: locationKey } = useLocation();
   const navigate = useNavigate();
   const { workspaceId = "" } = useParams();
   const settings = useQuery({
@@ -3941,10 +3966,16 @@ export function WorkspaceShell() {
   // same shell column as chat so it can be opened/collapsed consistently.
   const showContextRail = isChat || isGoalClarify || isMemory;
   const showRailToggle = (isChat || isMemory) && !isGoalClarify;
+  const previewFileRequested = isChat && new URLSearchParams(search).has("previewFile");
   useEffect(() => {
     setGraphDrawerOpen(false);
     setSelectionExplanationOpen(false);
   }, [pathname]);
+  useEffect(() => {
+    if (!previewFileRequested) return;
+    setRailCollapsed(false);
+    if (window.matchMedia("(max-width: 1120px)").matches) setGraphDrawerOpen(true);
+  }, [locationKey, previewFileRequested]);
   useEffect(() => {
     if (!graphDrawerOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -4167,6 +4198,7 @@ export function WorkspaceShell() {
           <MemoContextRail
             // Desktop fold, or narrow drawer closed: keep mounted for CSS but not interactive.
             collapsed={railCollapsedEffective && !graphDrawerOpen}
+            onBack={() => { setGraphDrawerOpen(false); setSelectionExplanationOpen(false); }}
             onSelectionExplanationChange={handleSelectionExplanationChange}
           />
           <Button

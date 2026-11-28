@@ -1,13 +1,14 @@
 import { apiClient, type ApiRequestOptions } from './client'
-import type { ActionItem, CompositeDraft, DeleteImpact, Project, ProjectCreate, Roadmap, RoadmapItemInsertRequest, RoadmapItemRescheduleRequest, RoadmapRejectRequest, RoadmapVersion, SourceLink, SourceRecord, SourceTargetType } from '@/types/workflow'
+import type { ActionItem, CompositeDraft, DeleteImpact, Project, ProjectCreate, ProjectSortMode, Roadmap, RoadmapItemInsertRequest, RoadmapItemRescheduleRequest, RoadmapRejectRequest, RoadmapVersion, SourceLink, SourceRecord, SourceTargetType } from '@/types/workflow'
 import type { ActionResponse } from '@/types/common'
 import type { Session } from '@/types/sessions'
 
-export const listProjects = (includeArchived = false) => apiClient.get<Project[]>('/projects', { query: { include_archived: includeArchived } })
+export const listProjects = (includeArchived = false, sort: ProjectSortMode = 'recent_activity') => apiClient.get<Project[]>('/projects', { query: { include_archived: includeArchived, sort } })
 export const createProject = (payload: ProjectCreate) => apiClient.post<Project, ProjectCreate>('/projects', payload)
 /** Resolve the server-persisted graph → learning folder ID mapping. No session mutation. */
 export const openGraphFolder = (graphId: string) => apiClient.post<Project>(`/graphs/${encodeURIComponent(graphId)}/learning-folder`)
-export const updateProject = (id: string, payload: Partial<ProjectCreate & { position: number }>) => apiClient.patch<Project, typeof payload>(`/projects/${encodeURIComponent(id)}`, payload)
+export const updateProject = (id: string, payload: Partial<ProjectCreate & { position: number; is_pinned: boolean }>) => apiClient.patch<Project, typeof payload>(`/projects/${encodeURIComponent(id)}`, payload)
+export const reorderPinnedProjects = (projectIds: string[]) => apiClient.put<Project[], { project_ids: string[] }>('/projects/pinned-order', { project_ids: projectIds })
 export const archiveProject = (id: string) => apiClient.post<Project>(`/projects/${encodeURIComponent(id)}/archive`)
 export const restoreProject = (id: string) => apiClient.post<Project>(`/projects/${encodeURIComponent(id)}/restore`)
 export const getProjectDeleteImpact = (id: string, options?: ApiRequestOptions) => apiClient.get<DeleteImpact>(`/projects/${encodeURIComponent(id)}/delete-impact`, options)
