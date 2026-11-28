@@ -20,8 +20,11 @@ import type { Sticker } from "@/api/stickers";
 import { useNativeComposerContract } from "@/lib/native-composer-contract";
 import { useLatestCallback } from "@/hooks/use-latest-callback";
 import { controlChatGoal, startChatGoal } from "@/api/chat-goals";
+import { apiClient } from "@/api/client";
 import { parseGoalCommand } from "./chat-goal-command";
 import { ChatGoalPanel, chatGoalIsActive, chatGoalKey, useChatGoal } from "./chat-goal-panel";
+import { useMobileChatViewport } from "./use-mobile-chat-viewport";
+import "./mobile-chat-layout.css";
 import { useLiveChatMessages } from "./use-live-chat-messages";
 import { useComposerField, promoteComposerScope } from "./composer-session-state";
 import { requestConfirmedStop, type StopState } from "./confirmed-cancellation";
@@ -75,6 +78,7 @@ import { CheckpointRewindDialog } from "@/components/chat/checkpoint-rewind-dial
 import { SandboxBuildProgress } from "@/components/shared/sandbox-build-progress";
 import { StreamStatsAction, StreamStatsBadge } from "@/components/chat/stream-stats-badge";
 import { RetryAnswerMenu, RetryMenuSettings } from "@/components/chat/retry-answer-menu";
+import { NativeModelSettingsContext } from "@/features/chat/native-widget-context";
 import {
   FloatingMenuContent,
   GenerationConfigMenu,
@@ -422,6 +426,7 @@ import {
 import { messageCopyText } from "@/features/chat/message-copy";
 import { ThinkingChain } from "@/components/chat/thinking-chain";
 import { MessageReading } from "@/components/chat/message-reading";
+import { ConversationReplyOutline } from "@/components/chat/conversation-reply-outline";
 import { ReasoningSummaryRow } from "@/components/chat/reasoning-summary-row";
 import {
   GoalSetupConversation,
@@ -853,6 +858,164 @@ function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+type ImChannelStatusPayload = {
+  configured?: boolean;
+  connected?: boolean;
+  bound?: boolean;
+  connection_status?: string | null;
+  session_expired?: boolean;
+  last_error?: string | null;
+  preferred_provider_id?: string | null;
+  preferred_model_id?: string | null;
+  active_reply_in_progress?: boolean;
+};
+
+function ImChannelSessionBanner({
+  channel,
+  workspaceId,
+  externalGenerating = false,
+}: {
+  channel: "wechat" | "feishu";
+  workspaceId: string;
+  externalGenerating?: boolean;
+}) {
+  const navigate = useNavigate();
+  const statusQuery = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "im-channel-status", channel),
+    queryFn: () =>
+      apiClient.get<ImChannelStatusPayload>(
+        channel === "wechat" ? "/im/wechat" : "/im/feishu",
+      ),
+    staleTime: 15_000,
+    refetchInterval: (query) =>
+      query.state.data?.active_reply_in_progress || externalGenerating
+        ? 2_500
+        : 30_000,
+    retry: false,
+  });
+
+  const channelName = channel === "wechat" ? "微信" : "飞书";
+  const label = `${channelName} · 学习助手`;
+  const data = statusQuery.data;
+  let statusBadge = "检查连接中";
+  let statusTone =
+    "bg-muted text-muted-foreground border-border/70";
+  if (statusQuery.isError) {
+    statusBadge = "状态获取失败";
+    statusTone =
+      "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20";
+  } else if (statusQuery.isSuccess && data) {
+    if (data.session_expired) {
+      statusBadge = "登录已失效";
+      statusTone =
+        "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20";
+    } else if (!data.connected || !data.bound) {
+      statusBadge = "未连接";
+      statusTone =
+        "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20";
+    } else if (
+      data.connection_status === "retrying" ||
+      data.connection_status === "error"
+    ) {
+      statusBadge = "重连中";
+      statusTone =
+        "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20";
+    } else {
+      statusBadge = "已连接";
+      statusTone =
+        "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20";
+    }
+  }
+
+  const showLastError = Boolean(
+    statusQuery.isSuccess &&
+      data?.last_error &&
+      (data.session_expired ||
+        !data.connected ||
+        data.connection_status === "retrying" ||
+        data.connection_status === "error"),
+  );
+  const showGenerating = Boolean(
+    data?.active_reply_in_progress || externalGenerating,
+  );
+
+  return (
+    <div
+      className="shrink-0 border-b border-border/60 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80"
+      data-testid="im-channel-session-banner-bar"
+    >
+      <div className="mx-auto w-full max-w-[var(--chat-rail-max-width,48rem)] px-3 py-2 sm:px-6">
+        <div
+          className="flex flex-col gap-1 rounded-xl border border-border/70 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+          data-testid="im-channel-session-banner"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                <Bot className="size-3.5 text-primary" />
+                {label}
+              </span>
+              <span
+                className={cn(
+                  "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                  statusTone,
+                )}
+              >
+                {statusBadge}
+              </span>
+              {showGenerating ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                  <LoaderCircle className="size-3 animate-spin" />
+                  {channelName}端正在生成回复…
+                </span>
+              ) : null}
+              {data?.preferred_model_id ? (
+                <span
+                  className="max-w-[14rem] truncate rounded-md bg-background/70 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                  title={`IM 端当前模型：${data.preferred_model_id}`}
+                >
+                  IM 模型：{data.preferred_model_id}
+                </span>
+              ) : null}
+              <span className="min-w-0">
+                此会话同步自{channelName}，网页端发送的新消息不会推送到{channelName}客户端。
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {statusQuery.isError ? (
+                <Button
+                  onClick={() => void statusQuery.refetch()}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  重试
+                </Button>
+              ) : null}
+              <Button
+                onClick={() =>
+                  navigate(`/w/${workspaceId}/settings/extensions?tab=im`)
+                }
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                <Settings2 className="size-3" />
+                渠道设置
+              </Button>
+            </div>
+          </div>
+          {showLastError ? (
+            <p className="text-[11px] text-rose-600 dark:text-rose-400">
+              {data?.last_error}
+            </p>
+          ) : null}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -2231,6 +2394,7 @@ function AssistantMessageInner({
         ) : null}
         <MessageReading
           answerRef={messageContentRef}
+          managedOutline
           key={shown.version}
           process={displaySegments.filter(segment => segment.kind === "chain").map(segment => (
             <div key={`chain-wrap-${message.id}`}>
@@ -2363,6 +2527,16 @@ function AssistantMessageInner({
                 </span>
               ) : null}
             </DropdownMenuItem>
+            {sessionId && shown.session_id === sessionId && shown.status === "completed" && fullText.trim() ? (
+              <DropdownMenuItem onSelect={() => openSelectionExplanation({
+                parentSessionId: sessionId,
+                sourceMessageId: shown.id,
+                selectedText: fullText.trim().slice(0, 3000),
+                action: "explain",
+              })}>
+                <GitBranch className="size-3.5" />在工作台继续讨论
+              </DropdownMenuItem>
+            ) : null}
             {onRewindCheckpoint && checkpointFileCount > 0 ? (
               <DropdownMenuItem
                 disabled={branchDisabled}
@@ -2657,6 +2831,8 @@ export function ChatCanvasPage() {
   const promotingDraftSessionIdRef = useRef<string | null>(null);
   const mentionMenuId = useId();
   const isPhoneLayout = usePhoneLayout();
+  const chatCanvasRef = useRef<HTMLDivElement>(null);
+  useMobileChatViewport(chatCanvasRef, isPhoneLayout);
   // On phones the model picker renders inside the top bar (slot owned by the
   // workspace shell) instead of the cramped composer end addon.
   const [topbarModelSlot, setTopbarModelSlot] = useState<HTMLElement | null>(
@@ -3585,6 +3761,15 @@ export function ChatCanvasPage() {
       ? getSessionComposerPrefs(sessionId)
       : defaultComposerPrefsForResponseMode(workspaceDefaultResponseMode);
     const session = sessions.data?.find((item) => item.id === sessionId);
+    const capsule = session?.context_capsule;
+    const sessionTitle = (session?.title || "").trim();
+    const isImSession =
+      Boolean(
+        capsule &&
+          (capsule.im_channel === "wechat" || capsule.im_channel === "feishu"),
+      ) ||
+      sessionTitle.startsWith("微信 · 学习助手") ||
+      sessionTitle.startsWith("飞书 · 学习助手");
     const fromSnapshot = prefsFromModelSnapshot(
       session?.model_snapshot as Record<string, unknown> | undefined,
     );
@@ -3600,6 +3785,11 @@ export function ChatCanvasPage() {
       // A saved choice remains explicit even when it equals the defaults.
       // Snapshots initialize a first visit only; local preferences win thereafter.
       ...(!hasStoredPrefs ? fromSnapshot : {}),
+      ...(!hasStoredPrefs &&
+      isImSession &&
+      (fromSnapshot.searchRoute ?? stored.searchRoute) === "disabled"
+        ? { searchRoute: "auto" as SearchRoute }
+        : {}),
     };
     setResponseMode(merged.responseMode);
     setThinkingMode(merged.thinkingMode);
@@ -4486,23 +4676,65 @@ export function ChatCanvasPage() {
     registerSessionStream(sessionId, controller, inFlight.id);
     markSessionRunning(sessionId, true);
     setStatus("streaming");
-    setStreamConnectionNotice({
-      phase: "reconnecting",
-      attempt: 0,
-      maxAttempts: DEFAULT_STREAM_RECONNECTS,
-      detail: "检测到仍在生成的回答，正在从持久事件续接",
-    });
+    // Normal cross-device observation attaches silently without showing a
+    // reconnect/resume banner; only actual transport failures surface a notice.
+    setStreamConnectionNotice(null);
 
     void (async () => {
       latestOperationId.current += 1;
       beginStreamStats(inFlight.id, Date.now());
       const streamSessionId = sessionId;
+      const messagesQueryKey = workspaceQueryKey(
+        workspaceId,
+        "messages",
+        streamSessionId,
+      );
       let completed = false;
       let terminalFailure = "";
+      let snapshotSeeded = false;
       let lastEventId = "";
       const seenEventIds = new Set<string>();
       let lastEventSeq = 0;
       const isViewing = () => viewingSessionIdRef.current === streamSessionId;
+      const upsertQueryMessage = (updated: Message) => {
+        queryClient.setQueryData<Message[]>(messagesQueryKey, (current) => {
+          if (!current?.length) return [updated];
+          let found = false;
+          const next = current.map((item) => {
+            if (item.id !== updated.id) return item;
+            found = true;
+            return updated;
+          });
+          return found ? next : [...next, updated];
+        });
+      };
+      const seedFromSnapshot = (snapshot: MessageSnapshot): boolean => {
+        if (
+          TERMINAL_MESSAGE_STATUSES.includes(
+            snapshot.status as (typeof TERMINAL_MESSAGE_STATUSES)[number],
+          )
+        ) {
+          upsertQueryMessage(snapshot);
+          completed = true;
+          return true;
+        }
+        lastEventId = snapshot.last_event_id ?? "";
+        lastEventSeq = snapshot.last_sequence ?? 0;
+        snapshotSeeded = true;
+        setLocalMessages((current) => {
+          const normalizedStatus =
+            snapshot.status === "pending" ? "streaming" : snapshot.status;
+          const seeded: Message = { ...snapshot, status: normalizedStatus };
+          const existing = current.find((item) => item.id === snapshot.id);
+          if (existing) {
+            return current.map((item) =>
+              item.id === snapshot.id ? seeded : item,
+            );
+          }
+          return [...current, seeded];
+        });
+        return false;
+      };
       const frameQueue = createStreamRenderQueue(
         (updates) => {
           setLocalMessages((current) => {
@@ -4576,6 +4808,42 @@ export function ChatCanvasPage() {
         let pollDelayMs = 400;
         while (!controller.signal.aborted) {
           if (controller.signal.aborted) break;
+          if (!snapshotSeeded) {
+            try {
+              const initialSnapshot = await getMessageSnapshot(
+                streamSessionId,
+                inFlight.id,
+                undefined,
+                { signal: controller.signal },
+              );
+              consecutiveFailures = 0;
+              if (isViewing()) setStreamConnectionNotice(null);
+              if (seedFromSnapshot(initialSnapshot)) break;
+            } catch (error) {
+              if (controller.signal.aborted) throw error;
+              consecutiveFailures += 1;
+              pollDelayMs = Math.min(pollDelayMs * 2, 4_000);
+              if (isViewing()) {
+                setStreamConnectionNotice({
+                  phase:
+                    consecutiveFailures >= DEFAULT_STREAM_RECONNECTS
+                      ? "failed"
+                      : "reconnecting",
+                  attempt: consecutiveFailures,
+                  maxAttempts: DEFAULT_STREAM_RECONNECTS,
+                  detail: streamErrorDetail(error),
+                });
+              }
+              if (consecutiveFailures >= DEFAULT_STREAM_RECONNECTS) {
+                throw error;
+              }
+              await waitForStreamReconnect(
+                Math.max(0, STREAM_RECONNECT_DELAYS_MS.findIndex((delay) => delay >= pollDelayMs)),
+                controller.signal,
+              );
+              continue;
+            }
+          }
           const lastEventIdBefore = lastEventId;
           try {
             const replay = await listSessionMessageEvents(
@@ -4589,12 +4857,20 @@ export function ChatCanvasPage() {
             replay.forEach((event) =>
               consume(event as Record<string, unknown>),
             );
+            if (consecutiveFailures > 0 && isViewing()) {
+              setStreamConnectionNotice(null);
+            }
             consecutiveFailures = 0;
             pollDelayMs =
               lastEventId !== lastEventIdBefore
                 ? 400
                 : Math.min(pollDelayMs * 2, 4_000);
           } catch (error) {
+            if (controller.signal.aborted) throw error;
+            if (error instanceof ApiError && error.code === "last_event_not_found") {
+              snapshotSeeded = false;
+              continue;
+            }
             consecutiveFailures += 1;
             pollDelayMs = Math.min(pollDelayMs * 2, 4_000);
             if (isViewing()) {
@@ -4630,19 +4906,7 @@ export function ChatCanvasPage() {
                 refreshed.status as (typeof TERMINAL_MESSAGE_STATUSES)[number],
               )
             ) {
-              queryClient.setQueryData<Message[]>(
-                workspaceQueryKey(workspaceId, "messages", streamSessionId),
-                (current) => {
-                  if (!current?.length) return [refreshed];
-                  let found = false;
-                  const next = current.map((item) => {
-                    if (item.id !== refreshed.id) return item;
-                    found = true;
-                    return refreshed;
-                  });
-                  return found ? next : [...next, refreshed];
-                },
-              );
+              upsertQueryMessage(refreshed);
               completed = true;
               break;
             }
@@ -4656,7 +4920,15 @@ export function ChatCanvasPage() {
         }
         await frameQueue.drain();
         if (terminalFailure) {
+          const terminalStatus =
+            terminalFailure === "生成已取消。" ? "cancelled" : "failed";
+          upsertQueryMessage({ ...inFlight, status: terminalStatus });
+          clearSessionStream(streamSessionId, controller);
           markSessionRunning(streamSessionId, false);
+          void queryClient.invalidateQueries({ queryKey: messagesQueryKey });
+          setLocalMessages((current) =>
+            current.filter((message) => message.id !== inFlight.id),
+          );
           if (isViewing()) {
             setStatus("error");
             setStreamConnectionNotice(terminalFailure === "生成已取消。" ? {
@@ -4671,9 +4943,20 @@ export function ChatCanvasPage() {
           return;
         }
         if (completed) {
-          await queryClient.invalidateQueries({
-            queryKey: workspaceQueryKey(workspaceId, "messages", streamSessionId),
-          });
+          try {
+            const finalSnapshot = await getMessageSnapshot(
+              streamSessionId,
+              inFlight.id,
+            );
+            upsertQueryMessage(finalSnapshot);
+          } catch {
+            upsertQueryMessage({ ...inFlight, status: "completed" });
+          }
+          // Release the stream handle BEFORE invalidating queries so
+          // readVisibleSessionTimeline does not short-circuit and return
+          // the stale in-flight cache (which would re-trigger this effect).
+          clearSessionStream(streamSessionId, controller);
+          await queryClient.invalidateQueries({ queryKey: messagesQueryKey });
           void scheduleSessionRefresh(queryClient, workspaceId);
           // Always drop the optimistic row once the durable message is terminal,
           // even if the user is currently looking at another session.
@@ -4832,6 +5115,73 @@ export function ChatCanvasPage() {
     });
   }, [history.data, sessionId, setLocalMessages]);
   const currentSession = sessions.session;
+  const imChannel: "wechat" | "feishu" | null = useMemo(() => {
+    if (!currentSession) return null;
+    const capsule = currentSession.context_capsule;
+    if (
+      capsule &&
+      (capsule.im_channel === "wechat" || capsule.im_channel === "feishu")
+    ) {
+      return capsule.im_channel;
+    }
+    const title = (currentSession.title || "").trim();
+    if (title.startsWith("微信 · 学习助手")) return "wechat";
+    if (title.startsWith("飞书 · 学习助手")) return "feishu";
+    return null;
+  }, [currentSession]);
+  const imChannelStatusQuery = useQuery({
+    queryKey: workspaceQueryKey(
+      workspaceId,
+      "im-channel-status",
+      imChannel ?? "none",
+    ),
+    queryFn: () =>
+      apiClient.get<ImChannelStatusPayload>(
+        imChannel === "wechat" ? "/im/wechat" : "/im/feishu",
+      ),
+    enabled: Boolean(imChannel),
+    staleTime: 15_000,
+    retry: false,
+  });
+  const syncImChannelModel = useCallback(
+    (providerId: string, modelId: string) => {
+      if (!imChannel) return;
+      void apiClient
+        .patch(
+          imChannel === "wechat" ? "/im/wechat/model" : "/im/feishu/model",
+          { provider_id: providerId || null, model_id: modelId || null },
+        )
+        .then(() =>
+          queryClient.invalidateQueries({
+            queryKey: workspaceQueryKey(
+              workspaceId,
+              "im-channel-status",
+              imChannel,
+            ),
+          }),
+        )
+        .catch(() => {});
+    },
+    [imChannel, queryClient, workspaceId],
+  );
+  useEffect(() => {
+    if (!imChannel || !sessionId || sessionId === "new") return;
+    if (composerPrefsReadySessionId !== sessionId) return;
+    if (hasSessionComposerPrefs(sessionId)) return;
+    const prefModel = imChannelStatusQuery.data?.preferred_model_id;
+    const prefProvider = imChannelStatusQuery.data?.preferred_provider_id;
+    if (prefModel && !selectedModelId) {
+      if (prefProvider) setSelectedProviderId(prefProvider);
+      setSelectedModelId(prefModel);
+    }
+  }, [
+    composerPrefsReadySessionId,
+    imChannel,
+    imChannelStatusQuery.data?.preferred_model_id,
+    imChannelStatusQuery.data?.preferred_provider_id,
+    selectedModelId,
+    sessionId,
+  ]);
   const managedTasks = useManagedSessionTasks(sessionId !== "new" && currentSession?.session_kind !== "agent" ? sessionId : null);
   const currentVoiceTasks = voiceSnapshotForGating.sessionId === sessionId ? voiceSnapshotForGating.tasks : [];
   const roundTasks = useMemo(() => mergeConversationTasks(managedTasks.tasks, currentVoiceTasks), [managedTasks.tasks, currentVoiceTasks]);
@@ -4967,8 +5317,17 @@ export function ChatCanvasPage() {
       sessionId !== "new" &&
       generationMode === "text" &&
       Boolean(activeModelProvider),
+    // A new timeline stamp refreshes the estimate without interrupting the open sheet.
+    placeholderData: (previous, query) => {
+      const key = query?.queryKey;
+      return isPhoneLayout && key?.[1] === workspaceId && key.at(-5) === sessionId &&
+        key.at(-4) === (activeModelProvider?.id ?? "") && key.at(-3) === (selectedModel?.id ?? "") &&
+        key.at(-2) === effectiveAgentMode ? previous : undefined;
+    },
     staleTime: 30_000,
   });
+  const [statsSheetSession, setStatsSheetSession] = useState<string | null>(null);
+  const statsAvailable = contextUsageEnabled && generationMode === "text" && sessionId !== "new" && Boolean(contextUsage.data);
   const autoTitleModel = useMemo(
     () =>
       readChatFeatureModelSetting(
@@ -5166,6 +5525,7 @@ export function ChatCanvasPage() {
   // 空会话的开场问题单独从授权记忆生成，不创建会话或持久化回合批次。
   const canPrepareSuggestedPrompts = Boolean(
     !goalMode &&
+      !imChannel &&
       !voiceBlocksComposer &&
       !suggestionAnchorIsVoice &&
       !isEmptySession &&
@@ -5800,6 +6160,11 @@ export function ChatCanvasPage() {
           modelConnected: Boolean(activeGenerationProvider),
           sessionClosed: sessionIsClosed,
           sessionTitle: currentSession?.title ?? "新会话",
+          runtimeStats: isPhoneLayout && statsAvailable ? {
+            sessionId,
+            workspaceId,
+            open: () => setStatsSheetSession(sessionId),
+          } : undefined,
         },
       }),
     );
@@ -5812,7 +6177,13 @@ export function ChatCanvasPage() {
     sessionId,
     sessionIsClosed,
     status,
+    isPhoneLayout,
+    statsAvailable,
+    workspaceId,
   ]);
+  useEffect(() => {
+    setStatsSheetSession(null);
+  }, [sessionId, workspaceId, isPhoneLayout, statsAvailable]);
   useEffect(() => {
     const requestClose = () => {
       if (
@@ -6339,13 +6710,11 @@ export function ChatCanvasPage() {
         { isViewing: isViewingStream },
       );
       try {
-        for (
-          let reconnectAttempt = 0;
-          reconnectAttempt <= DEFAULT_STREAM_RECONNECTS;
-          reconnectAttempt += 1
-        ) {
+        let consecutiveFailures = 0;
+        while (!controller.signal.aborted) {
           let transientError: unknown;
           let terminalFailure = "";
+          let receivedEventThisAttempt = false;
           try {
             for await (const event of streamSessionMessage(targetSessionId, request, {
               signal: controller.signal,
@@ -6355,6 +6724,8 @@ export function ChatCanvasPage() {
                 ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}),
               },
             })) {
+              receivedEventThisAttempt = true;
+              consecutiveFailures = 0;
               if (event.id) lastEventId = event.id;
               if (isViewingStream()) {
                 setStatus("streaming");
@@ -6518,6 +6889,35 @@ export function ChatCanvasPage() {
             }
           } catch (error) {
             if (controller.signal.aborted) throw error;
+            if (error instanceof ApiError && error.code === "last_event_not_found") {
+              lastEventId = "";
+              if (!receivedEventThisAttempt) {
+                consecutiveFailures += 1;
+              }
+              if (consecutiveFailures > DEFAULT_STREAM_RECONNECTS) throw error;
+              if (isViewingStream()) {
+                setStreamConnectionNotice({
+                  phase: "reconnecting",
+                  attempt: consecutiveFailures,
+                  maxAttempts: DEFAULT_STREAM_RECONNECTS,
+                  detail: streamErrorDetail(error),
+                });
+              }
+              await waitForStreamReconnect(
+                Math.max(0, consecutiveFailures - 1),
+                controller.signal,
+              );
+              continue;
+            }
+            if (
+              error instanceof ApiError &&
+              error.status >= 400 &&
+              error.status < 500 &&
+              error.status !== 408 &&
+              error.status !== 429
+            ) {
+              throw error;
+            }
             transientError = error;
           }
 
@@ -6526,19 +6926,20 @@ export function ChatCanvasPage() {
             await frameQueue.drain();
             throw new Error(terminalFailure);
           }
-          if (reconnectAttempt === DEFAULT_STREAM_RECONNECTS)
+          consecutiveFailures += 1;
+          if (consecutiveFailures > DEFAULT_STREAM_RECONNECTS)
             throw transientError instanceof Error
               ? transientError
               : new Error("消息流意外中断，五次恢复均未完成。");
           if (isViewingStream()) {
             setStreamConnectionNotice({
               phase: "reconnecting",
-              attempt: reconnectAttempt + 1,
+              attempt: consecutiveFailures,
               maxAttempts: DEFAULT_STREAM_RECONNECTS,
               detail: streamErrorDetail(transientError),
             });
           }
-          await waitForStreamReconnect(reconnectAttempt, controller.signal);
+          await waitForStreamReconnect(consecutiveFailures - 1, controller.signal);
         }
         await frameQueue.drain();
         if (!completed) throw new Error("消息流结束但没有收到完成事件。");
@@ -9868,6 +10269,22 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     setRetryHistoricalConfig(null);
     retry.mutate(variables);
   };
+  const handleComposerModeChange = (mode: ResponseMode) => {
+    setGenerationMode("text");
+    setResponseMode(mode);
+    if (mode === "fast") {
+      setThinkingMode("off");
+    } else {
+      setThinkingMode((current) =>
+        current !== "off" && thinkingModes.includes(current)
+          ? current
+          : thinkingModes.includes("medium") ? "medium" : thinkingModes[0] ?? "off",
+      );
+      if (hasAuthorizedAgentSearchProvider) {
+        setSearchRoute((current) => (current === "disabled" ? "auto" : current));
+      }
+    }
+  };
   const submitDirectRetry = () => {
     if (!retryHistoricalConfig) return;
     submitRetryWithConfig(retryHistoricalConfig);
@@ -9927,8 +10344,19 @@ ${detail.text!.trim()}` : detail.text!.trim(),
   const showNewChatWelcome = isEmptySession && !roundTasks.length && !longGoal.data && !voiceModeOpen && !goalSetupStarted;
 
   return (
-    <div className={cn("chat-canvas-page relative flex h-full min-h-0 flex-col bg-background", showNewChatWelcome && "is-new-chat-welcome")} data-session-id={sessionId}>
+    <div ref={chatCanvasRef} className={cn("chat-canvas-page relative flex h-full min-h-0 flex-col bg-background", isPhoneLayout && "is-phone-chat", showNewChatWelcome && "is-new-chat-welcome")} data-session-id={sessionId}>
       {currentSession?.session_kind === "agent" && currentSession.parent_session_id ? <ManagedChildSessionControls sessionId={sessionId} parentId={currentSession.parent_session_id} /> : null}
+      {imChannel ? (
+        <ImChannelSessionBanner
+          channel={imChannel}
+          externalGenerating={
+            !streamOrSubmitted &&
+            messages.at(-1)?.role === "assistant" &&
+            messages.at(-1)?.status === "streaming"
+          }
+          workspaceId={workspaceId}
+        />
+      ) : null}
       <ConversationJumpNav
         branches={conversationBranchLinks}
         items={conversationJumpItems}
@@ -9941,6 +10369,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           scrollMessageIntoView(messageId, "center");
         }}
       />
+      <ConversationReplyOutline sessionId={sessionId} />
       <Conversation
         className={cn("min-h-0 flex-1", showNewChatWelcome && "new-chat-conversation")}
         controller={conversationScroll}
@@ -9954,6 +10383,27 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           sessionId={sessionId}
           workspaceId={workspaceId}
         >
+        <NativeModelSettingsContext.Provider value={{
+          groups: textModelGroups,
+          providerId: activeModelProvider?.id ?? "",
+          modelId: selectedModelId,
+          responseMode,
+          thinkingMode: effectiveThinkingMode,
+          thinkingModes,
+          supportsAgent: supportsAgentMode,
+          thinkingRequired,
+          modelError: Boolean(discoveredModels?.isError),
+          onModelChange: (providerId, modelId) => {
+            setGenerationMode("text");
+            setSelectedProviderId(providerId);
+            setSelectedModelId(modelId);
+            syncImChannelModel(providerId, modelId);
+          },
+          onModeChange: handleComposerModeChange,
+          onThinkingChange: (mode) => { setGenerationMode("text"); setThinkingMode(mode); },
+          onManageModels: () => navigate(`/w/${workspaceId}/settings/providers`),
+          onRefreshModels: () => void discoveredModels?.refetch(),
+        }}>
         <ConversationContent
           className="chat-messages-content chat-outline-lane gap-7 px-0 py-6 sm:py-7"
           onMouseUp={() => {
@@ -10322,6 +10772,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             </>
           )}
         </ConversationContent>
+        </NativeModelSettingsContext.Provider>
         </PartUIStateProvider>
         <ConversationScrollButton portalTarget={scrollButtonHost} />
       </Conversation>
@@ -11139,7 +11590,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                       : "描述你想生成的画面…"
                     : showNewChatWelcome
                       ? "询问 LearnGraph"
-                      : "输入消息，或输入 @ 选择模式 / 文件…"
+                      : imChannel
+                        ? `在网页端继续追问（不会推送到${imChannel === "wechat" ? "微信" : "飞书"}客户端）…`
+                        : "输入消息，或输入 @ 选择模式 / 文件…"
               }
               ref={composerTextareaRef}
               onPointerCancel={handleComposerPointerCancel}
@@ -11178,24 +11631,6 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                      : effectiveAgentMode
                        ? "智能"
                        : thinkingLabels[thinkingMode] || "思考";
-               const handleComposerModeChange = (mode: ResponseMode) => {
-                 setGenerationMode("text");
-                 setResponseMode(mode);
-                 if (mode === "fast") {
-                   setThinkingMode("off");
-                 } else {
-                   setThinkingMode((current) =>
-                     current !== "off" && thinkingModes.includes(current)
-                       ? current
-                       : thinkingModes.includes("medium")
-                         ? "medium"
-                         : thinkingModes[0] ?? "off",
-                   );
-                   if (hasAuthorizedAgentSearchProvider) {
-                     setSearchRoute((current) => (current === "disabled" ? "auto" : current));
-                   }
-                 }
-               };
                const modelTriggerButton = isPhoneLayout ? (
                  <Button
                    aria-label={modelTriggerAriaLabel}
@@ -11288,6 +11723,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                    onModelChange={(providerId, modelId) => {
                      setSelectedProviderId(providerId);
                      setSelectedModelId(modelId);
+                     syncImChannelModel(providerId, modelId);
                    }}
                    onModeChange={handleComposerModeChange}
                    onThinkingChange={(mode) => {
@@ -11420,9 +11856,12 @@ ${detail.text!.trim()}` : detail.text!.trim(),
          </PromptInput>
         </div>
         {composerNotice ? <ComposerFeedback id={`${mentionMenuId}-feedback`} notice={composerNotice} onDismiss={clearComposerNotice} /> : null}
-        {!showNewChatWelcome && contextUsageEnabled && generationMode === "text" && sessionId !== "new" && contextUsage.data ? (
+        {(isPhoneLayout || !showNewChatWelcome) && statsAvailable && contextUsage.data ? (
           <ContextUsageStatus
             key={sessionId}
+            presentation={isPhoneLayout ? "sheet" : "footer"}
+            sheetOpen={statsSheetSession === sessionId}
+            onSheetOpenChange={open => setStatsSheetSession(open ? sessionId : null)}
             usage={contextUsage.data}
             messages={messages}
             sessionId={sessionId}
@@ -11439,7 +11878,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             projectId={currentSession?.project_id ?? draftProjectId ?? undefined}
             providerId={suggestedPromptsModel.provider_id ?? activeModelProvider?.id}
             modelId={suggestedPromptsModel.model_id ?? selectedModel?.id}
-            enabled={settings.isSuccess && suggestedPromptsEnabled && !sessionIsClosed && Boolean(
+            enabled={!imChannel && settings.isSuccess && suggestedPromptsEnabled && !sessionIsClosed && Boolean(
               (suggestedPromptsModel.provider_id && suggestedPromptsModel.model_id) || remoteSuggestionProviderAvailable
             )}
             disabled={(sessionId !== "new" && history.isPending) || status !== "ready" || sessionIsClosed}
