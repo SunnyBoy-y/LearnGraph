@@ -40,3 +40,5 @@ export * from "./extensions";
 export * from "./control";
 export * from "./fetch-authorizations";
 export * from "./egress";
+export * from "./reflections";
+export * from "./rsi";

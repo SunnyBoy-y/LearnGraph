@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>生日快乐呀 · LearnGraph 给你的小惊喜</title>
+<style>
+  :root { --bg:#faf6ee; --ink:#2c251e; --muted:#746757; --accent:#c48b3f; --card:#fffdf8; --line:#e8dfd1; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:var(--ink); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
+  .wrap { max-width:680px; width:100%; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:32px 28px; box-shadow:0 18px 50px rgba(68,49,24,.08); text-align:center; }
+  .cat { width:86px; height:86px; margin:0 auto 14px; border-radius:24px; background:#efe5d4; display:grid; place-items:center; font-size:40px; transition:transform .25s ease; }
+  .cat.happy { transform:scale(1.08) rotate(-4deg); }
+  h1 { margin:6px 0 8px; font-size:30px; letter-spacing:0; }
+  .sub { color:var(--muted); margin:0 0 22px; font-size:15px; }
+  .candles { display:flex; justify-content:center; gap:18px; margin:20px 0 24px; }
+  .candle { cursor:pointer; border:1px solid var(--line); background:#fff; border-radius:12px; padding:12px 16px; min-width:74px; transition:transform .18s ease, background .2s; }
+  .candle:hover { transform:translateY(-3px); }
+  .flame { font-size:26px; display:block; transition:opacity .25s, transform .25s; }
+  .candle.out .flame { opacity:.2; transform:scale(.6); }
+  .candle span.lbl { font-size:12px; color:var(--muted); }
+  .btn { background:var(--accent); color:#fff; border:none; border-radius:10px; padding:11px 22px; font-size:14px; font-weight:600; cursor:pointer; }
+  .wish { margin:18px auto 0; max-width:520px; font-size:14px; line-height:1.8; color:var(--ink); display:none; padding:16px; border-radius:12px; background:#f7f1e5; text-align:left; }
+  .wish.show { display:block; }
+  ul.mems { list-style:none; padding:0; margin:22px 0 12px; text-align:left; display:grid; gap:10px; }
+  .mem-card { display:flex; gap:10px; align-items:flex-start; padding:11px 14px; border-radius:10px; border:1px solid var(--line); background:#fff; font-size:13.5px; line-height:1.55; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--accent); margin-top:7px; flex-shrink:0; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:14px; }
+  .chip { font-size:12px; padding:4px 10px; border-radius:999px; background:#f2eadb; color:#64533c; }
+</style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="cat" id="cat" aria-hidden="true">^._.^</div>
+    <h1>生日快乐呀！</h1>
+    <p class="sub">今天不聊 Bug，不聊需求，也不聊上下文窗口。点一点蜡烛，和 LearnGraph 一起许个愿。</p>
+    <div class="candles" id="candles">
+      <button class="candle" type="button" onclick="blow(this)"><span class="flame">*</span><span class="lbl">健康</span></button>
+      <button class="candle" type="button" onclick="blow(this)"><span class="flame">*</span><span class="lbl">灵感</span></button>
+      <button class="candle" type="button" onclick="blow(this)"><span class="flame">*</span><span class="lbl">自在</span></button>
+    </div>
+    <button class="btn" type="button" onclick="openGift()">拆开你的礼物</button>
+    <section class="wish" id="wish">
+      <strong>来自 LearnGraph 的悄悄话：</strong>
+      <p>我翻了翻我们之前聊过的那些有意思的事情，偷偷给你做了这个小页面。今天就不要改代码了吧，至少先把蛋糕吃完。</p>
+      <ul class="mems"><li class="mem-card"><span class="dot"></span><div>昨天一起把图谱视图从四种收敛成了更清爽的结构</div></li><li class="mem-card"><span class="dot"></span><div>你总能先把问题想透，再回头把它打磨得更简洁</div></li><li class="mem-card"><span class="dot"></span><div>本猫偷偷在后台替你整理了三份自主探索笔记</div></li></ul>
+      <div class="chips"><span class="chip">知识图谱布局</span><span class="chip">Living Agent Runtime</span><span class="chip">微信/飞书通道</span><span class="chip">Surprise Engine</span></div>
+    </section>
+  </main>
+<script>
+  function blow(el) {
+    el.classList.toggle('out');
+    const allOut = [...document.querySelectorAll('.candle')].every(c => c.classList.contains('out'));
+    if (allOut) {
+      document.getElementById('cat').classList.add('happy');
+      openGift();
+    }
+  }
+  function openGift() {
+    document.getElementById('wish').classList.add('show');
+    document.getElementById('cat').classList.add('happy');
+  }
+</script>
+</body>
+</html>

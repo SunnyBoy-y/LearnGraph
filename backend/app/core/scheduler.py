@@ -1558,3 +1558,27 @@ async def hot_table_archive_scheduler(
             await asyncio.wait_for(stop.wait(), timeout=interval)
         except TimeoutError:
             continue
+
+
+async def living_agent_heartbeat_scheduler(
+    stop: asyncio.Event,
+    interval_seconds: int | None = None,
+) -> None:
+    """Zero-LLM pre-screened periodic heartbeat for enabled Living Agents."""
+    from app.services.living_agent_runtime import run_living_agent_heartbeat_sweep
+
+    interval = max(
+        300,
+        interval_seconds
+        if interval_seconds is not None
+        else get_settings().living_agent_heartbeat_interval_seconds,
+    )
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(run_living_agent_heartbeat_sweep)
+        except Exception:
+            logger.exception("Living agent heartbeat sweep failed")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+        except TimeoutError:
+            continue

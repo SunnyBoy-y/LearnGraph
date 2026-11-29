@@ -18,6 +18,7 @@ from app.frontend_static import install_frontend_static
 from app.core.seed import ensure_demo_data
 from app.core.scheduler import (
     hot_table_archive_scheduler,
+    living_agent_heartbeat_scheduler,
     mastery_scheduler,
     memory_extraction_scheduler,
     memory_retention_scheduler,
@@ -190,6 +191,15 @@ async def lifespan(app: FastAPI):
     from app.services.scheduled_tasks import scheduled_task_worker
     schedules_stop = asyncio.Event()
     schedules_task = asyncio.create_task(scheduled_task_worker(schedules_stop, settings)) if settings.scheduled_tasks_enabled else None
+    from app.services.reflections import reflection_scheduler_worker
+    reflections_stop = asyncio.Event()
+    reflections_task = asyncio.create_task(reflection_scheduler_worker(reflections_stop, settings)) if settings.scheduled_tasks_enabled else None
+    living_stop = asyncio.Event()
+    living_task = (
+        asyncio.create_task(living_agent_heartbeat_scheduler(living_stop))
+        if settings.living_agent_scheduler_enabled
+        else None
+    )
     from app.services.im_feishu_manager import feishu_listener_manager
     from app.services.im_wechat_manager import wechat_listener_manager
     feishu_stop: asyncio.Event | None = None
@@ -213,6 +223,12 @@ async def lifespan(app: FastAPI):
         schedules_stop.set()
         if schedules_task is not None:
             await schedules_task
+        reflections_stop.set()
+        if reflections_task is not None:
+            await reflections_task
+        living_stop.set()
+        if living_task is not None:
+            await living_task
         pricing_stop.set()
         if pricing_task is not None:
             await pricing_task
