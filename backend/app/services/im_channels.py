@@ -381,6 +381,16 @@ def intake(
         db.flush()
         if context_token:
             db.add(IMMessageContext(inbound_id=row.id, context_token=context_token))
+        if not is_bind:
+            from app.services.channel_hub import record_inbound_channel_message
+
+            record_inbound_channel_message(
+                db,
+                binding=binding,
+                external_message_id=message_id,
+                text=clean_text,
+                media_parts=media if isinstance(media, list) else None,
+            )
         DurableQueue(db).enqueue(workspace_id=row.workspace_id, kind="im.process", payload={"id": row.id},
                                  dedupe_key=f"im.process:{row.id}", commit=False)
         db.commit()
@@ -461,6 +471,7 @@ def _prepare_inbound_media(
             feishu_kwargs = {"app_id": cfg.app_id, "app_secret": app_secret, "domain": domain}
 
     file_ids: list[str] = []
+    resolved_ledger_files: list[dict] = []
     asr_transcripts: list[str] = []
     audio_asr_failed = False
     for idx, item in enumerate(items):
@@ -515,6 +526,12 @@ def _prepare_inbound_media(
             mime_type=mime_type,
             source=f"im:{'wechat' if is_wechat else 'feishu'}",
         )
+        resolved_ledger_files.append({
+            "kind": kind,
+            "file_id": file_record.id,
+            "filename": file_record.original_name,
+            "mime_type": file_record.mime_type,
+        })
         if kind == "audio":
             transcript = transcribe_im_audio(
                 db,
@@ -536,6 +553,16 @@ def _prepare_inbound_media(
 
     prompt_parts = [p for p in (row.text.strip(), *asr_transcripts) if p]
     prompt_text = "\n".join(prompt_parts).strip()
+    if resolved_ledger_files or asr_transcripts:
+        from app.services.channel_hub import sync_inbound_message_parts
+
+        sync_inbound_message_parts(
+            db,
+            binding=binding,
+            external_message_id=row.message_id,
+            resolved_files=resolved_ledger_files,
+            transcript_text="\n".join(asr_transcripts).strip() if asr_transcripts else None,
+        )
     if not prompt_text and not file_ids and audio_asr_failed:
         raise AppError(422, "im_voice_transcription_failed", "语音识别失败，请重发文字消息，或在 LearnGraph 网页端检查语音转写配置。")
     if not prompt_text and file_ids:
@@ -545,6 +572,7 @@ def _prepare_inbound_media(
 
 def _collect_assistant_part_media(db: Session, submission: MessageSubmission | None) -> list[dict]:
     from app.domain.models import MessagePartRecord
+    from app.services.im_media import infer_im_media_kind
 
     if not submission or not submission.message_version_id:
         return []
@@ -572,11 +600,13 @@ def _collect_assistant_part_media(db: Session, submission: MessageSubmission | N
                 "mime_type": str(data.get("mime_type") or "image/png"),
             })
         elif part.part_type in {"sandbox_artifact", "subapp_artifact"}:
+            filename = str(data.get("filename") or "")
+            mime_type = str(data.get("mime_type") or "application/octet-stream")
             media.append({
-                "kind": "file",
+                "kind": infer_im_media_kind(filename, mime_type),
                 "file_id": file_id,
-                "filename": str(data.get("filename") or ""),
-                "mime_type": str(data.get("mime_type") or "application/octet-stream"),
+                "filename": filename,
+                "mime_type": mime_type,
             })
         else:
             continue
@@ -595,6 +625,8 @@ def _answer(
     file_ids: list[str] | None = None,
 ) -> str | None:
     from app.services.chat_service_factory import build_chat_service
+    from app.domain.living_agent_models import AgentSelfState
+    from app.services.prompt_context import AgentExecutionContext
 
     key = f"im:{row.id}"
     service = build_chat_service(
@@ -608,6 +640,7 @@ def _answer(
     )
     if not binding.session_id:
         channel_kind = "wechat" if row.connection.startswith("wechat:") else "feishu"
+        setattr(service, "_active_im_channel", channel_kind)
         title = "微信 · 学习助手" if channel_kind == "wechat" else "飞书 · 学习助手"
         chat = service.create_session(
             SessionCreateRequest(
@@ -625,7 +658,33 @@ def _answer(
             chat_row.context_capsule = capsule
         binding.session_id = chat.id
         db.commit()
+    else:
+        channel_kind = "wechat" if row.connection.startswith("wechat:") else "feishu"
+        setattr(service, "_active_im_channel", channel_kind)
     session_id = binding.session_id
+    bound_agent_id: str | None = None
+    if binding.agent_identity_id:
+        agent_row = db.scalar(
+            select(AgentSelfState).where(
+                AgentSelfState.id == binding.agent_identity_id,
+                AgentSelfState.workspace_id == row.workspace_id,
+                AgentSelfState.user_id == binding.user_id,
+                AgentSelfState.enabled.is_(True),
+            )
+        )
+        if agent_row is not None:
+            bound_agent_id = agent_row.id
+    service.set_execution_context(
+        AgentExecutionContext(
+            user_id=binding.user_id,
+            workspace_id=row.workspace_id,
+            session_id=session_id,
+            agent_identity_id=bound_agent_id,
+            origin=channel_kind,  # type: ignore[arg-type]
+            execution_mode="companion" if bound_agent_id else "assistant",
+            channel_binding_id=binding.id,
+        )
+    )
     query = select(MessageSubmission).where(MessageSubmission.workspace_id == row.workspace_id,
                                             MessageSubmission.session_id == session_id, MessageSubmission.idempotency_key_hash == digest(key))
     submission = db.scalar(query)
@@ -658,6 +717,21 @@ def _answer(
     if submission and submission.status == "completed":
         answer = db.get(Message, submission.assistant_message_id)
         if answer and answer.content.strip():
+            if bound_agent_id:
+                try:
+                    from app.services.living_agent_runtime import record_living_agent_event
+
+                    record_living_agent_event(
+                        db,
+                        workspace_id=row.workspace_id,
+                        user_id=binding.user_id,
+                        agent_identity_id=bound_agent_id,
+                        event_type="im_message",
+                        topic=(row.text or "").strip()[:80] or None,
+                        detail={"channel": channel_kind},
+                    )
+                except Exception:
+                    pass
             return answer.content
     if submission and submission.status in {"interrupted", "streaming"}:
         # Let the existing chat recovery job finish before we publish a result.
@@ -718,12 +792,14 @@ def _build_outbound_media(
         )
 
     if row.tts_requested and cleaned_text:
+        is_wechat = row.connection.startswith("wechat:")
         tts_result = synthesize_tts_audio(
             db,
             ctx,
             settings,
             text=cleaned_text,
-            prefer_opus=not row.connection.startswith("wechat:"),
+            prefer_opus=not is_wechat,
+            prefer_silk=is_wechat,
         )
         if tts_result is not None:
             audio_bytes, audio_name, audio_mime, duration_ms = tts_result
@@ -1043,6 +1119,20 @@ def process(db: Session, settings: Settings, row_id: str) -> bool:
         text=text,
         media_json=json.dumps(outbound_media, ensure_ascii=False) if outbound_media else "",
     ))
+    from app.services.channel_hub import create_outbound_channel_message
+
+    create_outbound_channel_message(
+        db,
+        binding=binding,
+        text=text,
+        media_parts=outbound_media,
+        external_message_id=f"im_outbound:{row.id}",
+        source_kind="channel_chat",
+        source_session_id=binding.session_id,
+        sender_role="assistant",
+        idempotency_key=f"im_outbound:{row.id}",
+        initial_status="pending",
+    )
     DurableQueue(db).enqueue(workspace_id=row.workspace_id, kind="im.send", payload={"id": row.id},
                              dedupe_key=f"im.send:{row.id}", commit=False)
     db.commit()
@@ -1062,8 +1152,18 @@ def _deliver_media_items(
     feishu_kwargs: dict[str, str],
 ) -> str | None:
     from app.services.files import FileService
-    from app.services.im_feishu import send_audio as send_feishu_audio, send_file as send_feishu_file, send_image as send_feishu_image
-    from app.services.im_wechat import send_audio as send_wechat_audio, send_file as send_wechat_file, send_image as send_wechat_image
+    from app.services.im_feishu import (
+        send_audio as send_feishu_audio,
+        send_file as send_feishu_file,
+        send_image as send_feishu_image,
+        send_video as send_feishu_video,
+    )
+    from app.services.im_wechat import (
+        send_audio as send_wechat_audio,
+        send_file as send_wechat_file,
+        send_image as send_wechat_image,
+        send_video as send_wechat_video,
+    )
 
     file_service = FileService(db, ctx.workspace_id, ctx.principal.user_id, settings)
     last_receipt: str | None = None
@@ -1089,6 +1189,8 @@ def _deliver_media_items(
                     duration_ms=int(item.get("duration_ms") or 1000),
                     **wechat_kwargs,
                 )
+            elif kind == "video":
+                last_receipt = send_wechat_video(sender, content, filename, nonce, **wechat_kwargs)
             else:
                 last_receipt = send_wechat_file(sender, content, filename, nonce, **wechat_kwargs)
         else:
@@ -1101,6 +1203,15 @@ def _deliver_media_items(
                     filename,
                     nonce,
                     duration_ms=int(item.get("duration_ms") or 1000),
+                    **feishu_kwargs,
+                )
+            elif kind == "video":
+                last_receipt = send_feishu_video(
+                    sender,
+                    content,
+                    filename,
+                    nonce,
+                    duration_ms=int(item["duration_ms"]) if item.get("duration_ms") else None,
                     **feishu_kwargs,
                 )
             else:
@@ -1135,9 +1246,29 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
             media_items = []
     if not target:
         outbound.status, outbound.text, outbound.media_json = "cancelled", "", ""
+        from app.services.channel_hub import update_outbound_delivery_status
+
+        update_outbound_delivery_status(
+            db,
+            external_message_id=f"im_outbound:{row.id}",
+            workspace_id=row.workspace_id,
+            status="failed",
+            error_code="channel_unbound",
+            error_message="渠道已解绑或不可用，消息已取消发送。",
+        )
     elif outbound.first_attempt_at and utc_now() - outbound.first_attempt_at.replace(tzinfo=timezone.utc) > timedelta(minutes=45):
         # Do not retry beyond the platform deduplication window.
         outbound.status, outbound.text, outbound.media_json = "uncertain", "", ""
+        from app.services.channel_hub import update_outbound_delivery_status
+
+        update_outbound_delivery_status(
+            db,
+            external_message_id=f"im_outbound:{row.id}",
+            workspace_id=row.workspace_id,
+            status="failed",
+            error_code="delivery_window_expired",
+            error_message="超出平台去重窗口，投递结果未确认。",
+        )
     elif row.connection.startswith("wechat:"):
         cfg = wechat_config_for_user(db, user_id=target[0].user_id, workspace_id=target[0].workspace_id)
         if cfg is None or f"wechat:{cfg.app_id}" != row.connection:
@@ -1149,6 +1280,14 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
             context_token = (msg_ctx.context_token if msg_ctx else "") or (state.context_token if state else "")
             outbound.status = "sending"
             outbound.first_attempt_at = outbound.first_attempt_at or utc_now()
+            from app.services.channel_hub import update_outbound_delivery_status
+
+            update_outbound_delivery_status(
+                db,
+                external_message_id=f"im_outbound:{row.id}",
+                workspace_id=row.workspace_id,
+                status="sending",
+            )
             db.commit()
             try:
                 wechat_kwargs = {
@@ -1198,8 +1337,23 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                     except Exception:
                         pass
                 outbound.status, outbound.text, outbound.media_json = "failed", "", ""
+                update_outbound_delivery_status(
+                    db,
+                    external_message_id=f"im_outbound:{row.id}",
+                    workspace_id=row.workspace_id,
+                    status="failed",
+                    error_code=exc.code,
+                    error_message=exc.message,
+                )
             else:
                 outbound.status, outbound.text, outbound.media_json = "sent", "", ""
+                update_outbound_delivery_status(
+                    db,
+                    external_message_id=f"im_outbound:{row.id}",
+                    workspace_id=row.workspace_id,
+                    status="accepted",
+                    receipt=outbound.receipt,
+                )
     else:
         cfg = feishu_config_for_user(db, user_id=target[0].user_id, workspace_id=target[0].workspace_id)
         send_kwargs: dict[str, str] = {}
@@ -1213,6 +1367,14 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                 send_kwargs["domain"] = "lark"
         outbound.status = "sending"
         outbound.first_attempt_at = outbound.first_attempt_at or utc_now()
+        from app.services.channel_hub import update_outbound_delivery_status
+
+        update_outbound_delivery_status(
+            db,
+            external_message_id=f"im_outbound:{row.id}",
+            workspace_id=row.workspace_id,
+            status="sending",
+        )
         db.commit()
         placeholder_id: str | None = None
         try:
@@ -1259,6 +1421,522 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
             except Exception:
                 pass
             outbound.status, outbound.text, outbound.media_json = "failed", "", ""
+            update_outbound_delivery_status(
+                db,
+                external_message_id=f"im_outbound:{row.id}",
+                workspace_id=row.workspace_id,
+                status="failed",
+                error_code=exc.code,
+                error_message=exc.message,
+            )
         else:
             outbound.status, outbound.text, outbound.media_json = "sent", "", ""
+            update_outbound_delivery_status(
+                db,
+                external_message_id=f"im_outbound:{row.id}",
+                workspace_id=row.workspace_id,
+                status="accepted",
+                receipt=outbound.receipt,
+            )
     db.commit()
+
+
+SUPPORTED_IM_MEDIA_TYPES = ("text", "image", "file", "audio", "video", "tts_voice", "html_image")
+MAX_PROACTIVE_ATTACHMENTS = 10
+
+
+def _require_personal_im_workspace(db: Session, *, workspace_id: str, user_id: str) -> Workspace:
+    workspace = db.get(Workspace, workspace_id)
+    if workspace is None or workspace.workspace_kind != "personal" or workspace.owner_user_id != user_id:
+        raise AppError(403, "im_personal_workspace_only", "IM 主动推送仅支持在个人工作区中发送给当前用户自己绑定的微信/飞书")
+    return workspace
+
+
+def _resolve_proactive_target(
+    db: Session,
+    settings: Settings,
+    *,
+    provider: str,
+    workspace_id: str,
+    user_id: str,
+) -> dict:
+    if provider == "wechat":
+        conn, cfg = wechat_connection_for_user(db, user_id=user_id, workspace_id=workspace_id)
+        binding = (
+            db.scalar(
+                select(IMBinding).where(
+                    IMBinding.workspace_id == workspace_id,
+                    IMBinding.user_id == user_id,
+                    IMBinding.connection == conn,
+                )
+            )
+            if conn
+            else None
+        )
+        state = db.get(IMChannelState, cfg.id) if cfg is not None else None
+        session_expired = bool(state and state.session_expired)
+        context_token = (state.context_token or "").strip() if state is not None else ""
+        can_send = bool(cfg is not None and binding is not None and not session_expired and context_token)
+        reason = None
+        if cfg is None:
+            reason = "not_configured"
+        elif binding is None:
+            reason = "not_bound"
+        elif session_expired:
+            reason = "wechat_session_expired"
+        elif not context_token:
+            reason = "wechat_context_missing"
+        return {
+            "provider": "wechat",
+            "configured": cfg is not None,
+            "bound": binding is not None,
+            "can_send": can_send,
+            "reason": reason,
+            "session_expired": session_expired,
+            "has_context_token": bool(context_token),
+            "supported_types": list(SUPPORTED_IM_MEDIA_TYPES),
+            "_cfg": cfg,
+            "_binding": binding,
+            "_context_token": context_token,
+        }
+    if provider == "feishu":
+        conn, cfg = feishu_connection_for_user(db, user_id=user_id, workspace_id=workspace_id)
+        binding = (
+            db.scalar(
+                select(IMBinding).where(
+                    IMBinding.workspace_id == workspace_id,
+                    IMBinding.user_id == user_id,
+                    IMBinding.connection == conn,
+                )
+            )
+            if conn
+            else None
+        )
+        can_send = bool(conn and binding is not None)
+        reason = None
+        if not conn:
+            reason = "not_configured"
+        elif binding is None:
+            reason = "not_bound"
+        return {
+            "provider": "feishu",
+            "configured": bool(conn),
+            "bound": binding is not None,
+            "can_send": can_send,
+            "reason": reason,
+            "session_expired": False,
+            "has_context_token": True,
+            "supported_types": list(SUPPORTED_IM_MEDIA_TYPES),
+            "_cfg": cfg,
+            "_binding": binding,
+            "_connection": conn,
+        }
+    raise AppError(422, "im_channel_invalid", f"Unsupported IM channel: {provider}")
+
+
+def get_proactive_im_status(
+    db: Session,
+    settings: Settings,
+    *,
+    workspace_id: str,
+    user_id: str,
+) -> dict:
+    workspace = db.get(Workspace, workspace_id)
+    if workspace is None or workspace.workspace_kind != "personal" or workspace.owner_user_id != user_id:
+        return {
+            "available": False,
+            "reason": "personal_workspace_required",
+            "channels": {},
+        }
+    channels: dict[str, dict] = {}
+    for provider in ("wechat", "feishu"):
+        info = _resolve_proactive_target(
+            db,
+            settings,
+            provider=provider,
+            workspace_id=workspace_id,
+            user_id=user_id,
+        )
+        channels[provider] = {k: v for k, v in info.items() if not k.startswith("_")}
+    return {
+        "available": True,
+        "channels": channels,
+        "supported_types": list(SUPPORTED_IM_MEDIA_TYPES),
+    }
+
+
+def proactive_send_im(
+    db: Session,
+    settings: Settings,
+    ctx: WorkspaceContext,
+    *,
+    channel: str,
+    text: str | None = None,
+    attachments: list[dict] | None = None,
+    voice_text: str | None = None,
+    html_content: str | None = None,
+    idempotency_key: str | None = None,
+    source_kind: str = "agent_session",
+    source_session_id: str | None = None,
+    source_message_id: str | None = None,
+    source_title: str | None = None,
+    sender_role: str = "assistant",
+    sender_agent_identity_id: str | None = None,
+    delivery_mode: str = "relay",
+    delegation_depth: int = 0,
+    existing_channel_message_id: str | None = None,
+) -> dict:
+    from app.services.channel_hub import (
+        create_outbound_channel_message,
+        update_outbound_delivery_status,
+    )
+    from app.services.files import FileService
+    from app.services.im_feishu import send_text as send_feishu_text
+    from app.services.im_media import infer_im_media_kind, render_html_to_png, store_im_bytes, synthesize_tts_audio
+    from app.services.im_wechat import send_text as send_wechat_text
+
+    _require_personal_im_workspace(db, workspace_id=ctx.workspace_id, user_id=ctx.principal.user_id)
+    normalized_channel = (channel or "").strip().casefold()
+    if normalized_channel not in {"wechat", "feishu", "all"}:
+        raise AppError(422, "im_channel_invalid", "channel must be 'wechat', 'feishu', or 'all'")
+    normalized_delivery_mode = (delivery_mode or "relay").strip().casefold()
+    if normalized_delivery_mode not in {"relay", "notify", "delegate"}:
+        raise AppError(422, "im_delivery_mode_invalid", "delivery_mode must be 'relay', 'notify', or 'delegate'")
+    if normalized_delivery_mode == "delegate" and delegation_depth >= 1:
+        raise AppError(
+            409,
+            "channel_delegation_depth_exceeded",
+            "已达到跨渠道委托最大深度，已阻止循环委托",
+        )
+
+    clean_text = (text or "").strip()
+    if normalized_delivery_mode == "notify" and clean_text:
+        origin_label = (source_title or "LearnGraph 工作台").strip()
+        if not clean_text.startswith("【"):
+            clean_text = f"【来自 {origin_label}】\n{clean_text}"
+    clean_voice_text = (voice_text or "").strip()
+    clean_html = (html_content or "").strip()
+    raw_attachments = list(attachments or [])
+    if len(raw_attachments) > MAX_PROACTIVE_ATTACHMENTS:
+        raise AppError(422, "im_too_many_attachments", f"单次最多发送 {MAX_PROACTIVE_ATTACHMENTS} 个附件")
+    if not (clean_text or raw_attachments or clean_voice_text or clean_html):
+        raise AppError(422, "im_empty_payload", "请至少提供 text、attachments、voice_text 或 html_content 之一")
+
+    providers = ["wechat", "feishu"] if normalized_channel == "all" else [normalized_channel]
+    resolved_targets: list[dict] = []
+    for provider in providers:
+        info = _resolve_proactive_target(
+            db,
+            settings,
+            provider=provider,
+            workspace_id=ctx.workspace_id,
+            user_id=ctx.principal.user_id,
+        )
+        if normalized_channel == "all":
+            if info["bound"]:
+                resolved_targets.append(info)
+        else:
+            if not info["configured"]:
+                raise AppError(422, "im_channel_not_configured", f"{provider} 尚未配置，请先在消息连接器中配置并绑定")
+            if not info["bound"]:
+                raise AppError(422, "im_channel_not_bound", f"{provider} 尚未绑定当前账号")
+            if provider == "wechat" and info["session_expired"]:
+                raise AppError(422, "wechat_session_expired", "微信登录态已失效，请重新扫码登录")
+            if provider == "wechat" and not info["has_context_token"]:
+                raise AppError(
+                    422,
+                    "wechat_context_missing",
+                    "尚未获取微信会话上下文（context_token），请先在微信里给机器人发任意一条消息后再试",
+                )
+            resolved_targets.append(info)
+
+    if not resolved_targets:
+        raise AppError(422, "im_no_bound_channels", "当前账号尚未绑定微信或飞书")
+
+    # Validate and normalize explicit workspace file attachments upfront.
+    file_service = FileService(db, ctx.workspace_id, ctx.principal.user_id, settings)
+    base_media_items: list[dict] = []
+    for entry in raw_attachments:
+        if not isinstance(entry, dict):
+            raise AppError(422, "invalid_im_attachment", "附件项格式无效")
+        file_id = str(entry.get("file_id") or "").strip()
+        if not file_id:
+            raise AppError(422, "invalid_im_attachment", "附件缺少 file_id")
+        record = file_service.content_record(file_id)
+        req_kind = str(entry.get("kind") or "auto").strip().casefold()
+        if req_kind not in {"auto", "image", "file", "audio", "video"}:
+            raise AppError(422, "invalid_im_attachment", f"不支持的媒体类型：{req_kind}")
+        filename = str(entry.get("filename") or record.original_name or "attachment.bin").strip()
+        resolved_kind = infer_im_media_kind(filename, record.mime_type) if req_kind == "auto" else req_kind
+        base_media_items.append({
+            "kind": resolved_kind,
+            "file_id": record.id,
+            "filename": filename,
+            "mime_type": record.mime_type or "application/octet-stream",
+            **(
+                {"_part_ordinal": entry["_part_ordinal"]}
+                if isinstance(entry.get("_part_ordinal"), int)
+                else {}
+            ),
+        })
+
+    if clean_html:
+        png_bytes = render_html_to_png(clean_html)
+        html_rec = store_im_bytes(
+            db,
+            ctx,
+            settings,
+            filename="im_card_preview.png",
+            content=png_bytes,
+            mime_type="image/png",
+            source="im:proactive_html",
+        )
+        base_media_items.append({
+            "kind": "image",
+            "file_id": html_rec.id,
+            "filename": html_rec.original_name,
+            "mime_type": "image/png",
+        })
+
+    nonce_base = (
+        f"push-{digest(idempotency_key)[:20]}"
+        if isinstance(idempotency_key, str) and idempotency_key.strip()
+        else f"push-{secrets.token_hex(10)}"
+    )
+
+    results: dict[str, dict] = {}
+    any_sent = False
+    any_failed = False
+
+    for target in resolved_targets:
+        provider = target["provider"]
+        binding: IMBinding = target["_binding"]
+        cfg: IMChannelConfig | None = target["_cfg"]
+        if normalized_delivery_mode == "delegate":
+            if (
+                sender_agent_identity_id
+                and binding.agent_identity_id
+                and binding.agent_identity_id == sender_agent_identity_id
+            ):
+                raise AppError(
+                    409,
+                    "channel_delegation_self_loop",
+                    "禁止向同一智能体循环委托",
+                )
+        if provider == "wechat" and not target["can_send"]:
+            any_failed = True
+            err_code = target["reason"] or "wechat_unavailable"
+            err_msg = (
+                "微信登录态已失效，请重新扫码登录"
+                if err_code == "wechat_session_expired"
+                else "尚未获取微信会话上下文（context_token），请先在微信里给机器人发一条消息"
+            )
+            results[provider] = {"sent": False, "error_code": err_code, "error_message": err_msg}
+            continue
+
+        provider_media = list(base_media_items)
+        if clean_voice_text:
+            tts_result = synthesize_tts_audio(
+                db,
+                ctx,
+                settings,
+                text=clean_voice_text,
+                prefer_opus=(provider == "feishu"),
+                prefer_silk=(provider == "wechat"),
+            )
+            if tts_result is None:
+                if normalized_channel != "all" and not (clean_text or provider_media):
+                    raise AppError(422, "tts_unavailable", "当前工作区未配置可用的语音合成（TTS）服务，无法发送语音")
+            else:
+                audio_bytes, audio_name, audio_mime, duration_ms = tts_result
+                audio_rec = store_im_bytes(
+                    db,
+                    ctx,
+                    settings,
+                    filename=audio_name,
+                    content=audio_bytes,
+                    mime_type=audio_mime,
+                    source="im:proactive_tts",
+                )
+                provider_media.append({
+                    "kind": "audio",
+                    "file_id": audio_rec.id,
+                    "filename": audio_rec.original_name,
+                    "mime_type": audio_rec.mime_type,
+                    "duration_ms": duration_ms,
+                })
+
+        row_nonce = f"{nonce_base}-{provider[:2]}"
+        last_receipt: str | None = None
+        if existing_channel_message_id:
+            ledger_msg_id = existing_channel_message_id
+            ledger_conv_id = None
+            update_outbound_delivery_status(
+                db,
+                channel_message_id=ledger_msg_id,
+                status="sending",
+                increment_retry=True,
+            )
+            db.commit()
+        else:
+            ledger_msg, _ledger_rec = create_outbound_channel_message(
+                db,
+                binding=binding,
+                text=clean_text or None,
+                media_parts=provider_media,
+                external_message_id=row_nonce,
+                source_kind=source_kind,
+                source_session_id=source_session_id,
+                source_message_id=source_message_id,
+                source_title=source_title,
+                sender_role=sender_role,
+                sender_agent_identity_id=sender_agent_identity_id,
+                delivery_mode=normalized_delivery_mode,
+                idempotency_key=row_nonce,
+                initial_status="sending",
+            )
+            ledger_msg_id = ledger_msg.id
+            ledger_conv_id = ledger_msg.conversation_id
+            db.commit()
+
+        text_ok = False
+        part_outcomes: list[tuple[int, str, str | None, str | None]] = []
+        first_part_error: AppError | None = None
+        try:
+            if provider == "wechat":
+                assert cfg is not None
+                bot_token, base_url, _ilink_uid = decrypt_wechat_credentials(settings, cfg)
+                wechat_kwargs = {
+                    "bot_token": bot_token,
+                    "base_url": base_url,
+                    "context_token": target["_context_token"],
+                }
+                if clean_text:
+                    last_receipt = send_wechat_text(binding.sender, clean_text, row_nonce, **wechat_kwargs)
+                    text_ok = True
+                if provider_media:
+                    for idx, item in enumerate(provider_media):
+                        ord_idx = item.get("_part_ordinal") if isinstance(item.get("_part_ordinal"), int) else idx
+                        try:
+                            media_receipt = _deliver_media_items(
+                                db,
+                                settings,
+                                ctx,
+                                is_wechat=True,
+                                sender=binding.sender,
+                                row_id=f"{row_nonce}-p{ord_idx}",
+                                media_items=[item],
+                                wechat_kwargs=wechat_kwargs,
+                                feishu_kwargs={},
+                            )
+                            if media_receipt:
+                                last_receipt = media_receipt
+                            part_outcomes.append((ord_idx, "accepted", media_receipt, None))
+                        except AppError as part_exc:
+                            if first_part_error is None:
+                                first_part_error = part_exc
+                            part_outcomes.append((ord_idx, "failed", None, part_exc.message))
+            else:
+                feishu_kwargs: dict[str, str] = {}
+                if cfg is not None:
+                    app_secret, domain = decrypt_feishu_credentials(settings, cfg)
+                    feishu_kwargs = {"app_id": cfg.app_id, "app_secret": app_secret, "domain": domain}
+                if clean_text:
+                    last_receipt = send_feishu_text(binding.sender, clean_text, row_nonce, **feishu_kwargs)
+                    text_ok = True
+                if provider_media:
+                    for idx, item in enumerate(provider_media):
+                        ord_idx = item.get("_part_ordinal") if isinstance(item.get("_part_ordinal"), int) else idx
+                        try:
+                            media_receipt = _deliver_media_items(
+                                db,
+                                settings,
+                                ctx,
+                                is_wechat=False,
+                                sender=binding.sender,
+                                row_id=f"{row_nonce}-p{ord_idx}",
+                                media_items=[item],
+                                wechat_kwargs={},
+                                feishu_kwargs=feishu_kwargs,
+                            )
+                            if media_receipt:
+                                last_receipt = media_receipt
+                            part_outcomes.append((ord_idx, "accepted", media_receipt, None))
+                        except AppError as part_exc:
+                            if first_part_error is None:
+                                first_part_error = part_exc
+                            part_outcomes.append((ord_idx, "failed", None, part_exc.message))
+        except AppError as exc:
+            if provider == "wechat" and exc.code == "wechat_session_expired" and cfg is not None:
+                state_row = db.get(IMChannelState, cfg.id)
+                if state_row is None:
+                    state_row = IMChannelState(config_id=cfg.id)
+                    db.add(state_row)
+                state_row.session_expired = True
+                state_row.last_error = "微信登录态已失效，请重新扫码登录。"
+            update_outbound_delivery_status(
+                db,
+                channel_message_id=ledger_msg_id,
+                status="failed",
+                error_code=exc.code,
+                error_message=exc.message,
+                part_outcomes=part_outcomes or None,
+            )
+            db.commit()
+            if normalized_channel != "all":
+                raise
+            any_failed = True
+            results[provider] = {
+                "sent": False,
+                "error_code": exc.code,
+                "error_message": exc.message,
+                "channel_message_id": ledger_msg_id,
+                "conversation_id": ledger_conv_id,
+            }
+        else:
+            any_part_failed = any(st == "failed" for _, st, _, _ in part_outcomes)
+            any_part_ok = any(st == "accepted" for _, st, _, _ in part_outcomes)
+            if any_part_failed and (text_ok or any_part_ok):
+                final_status = "partial_failed"
+                any_sent = True
+                any_failed = True
+            elif any_part_failed:
+                final_status = "failed"
+                any_failed = True
+            else:
+                final_status = "accepted"
+                any_sent = True
+
+            update_outbound_delivery_status(
+                db,
+                channel_message_id=ledger_msg_id,
+                status=final_status,
+                receipt=last_receipt,
+                error_code=first_part_error.code if first_part_error else None,
+                error_message=first_part_error.message if first_part_error else None,
+                part_outcomes=part_outcomes or None,
+            )
+            db.commit()
+            if final_status == "failed" and first_part_error is not None and normalized_channel != "all":
+                raise first_part_error
+            results[provider] = {
+                "sent": final_status != "failed",
+                "delivery_status": final_status,
+                "receipt": last_receipt,
+                "channel_message_id": ledger_msg_id,
+                "conversation_id": ledger_conv_id,
+                "error_code": first_part_error.code if first_part_error else None,
+                "error_message": first_part_error.message if first_part_error else None,
+                "text_sent": bool(clean_text and text_ok),
+                "media_sent": [
+                    {"kind": item["kind"], "file_id": item["file_id"], "filename": item["filename"]}
+                    for idx, item in enumerate(provider_media)
+                    if idx < len(part_outcomes) and part_outcomes[idx][1] == "accepted"
+                ],
+            }
+
+    return {
+        "ok": any_sent and not any_failed,
+        "partial": any_sent and any_failed,
+        "channels": results,
+    }

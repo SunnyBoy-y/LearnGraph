@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.domain.models import Base, TimestampMixin, WorkspaceScopedMixin, new_id
+from app.domain.models import Base, LenientJSON, TimestampMixin, WorkspaceScopedMixin, new_id
 
 
 class IMChannelConfig(Base, TimestampMixin, WorkspaceScopedMixin):
@@ -59,6 +59,7 @@ class IMBinding(Base, TimestampMixin, WorkspaceScopedMixin):
     session_id: Mapped[str | None] = mapped_column(ForeignKey("chat_sessions.id", ondelete="SET NULL"), index=True)
     preferred_provider_id: Mapped[str | None] = mapped_column(String(36), default=None)
     preferred_model_id: Mapped[str | None] = mapped_column(String(160), default=None)
+    agent_identity_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
 
 
 class IMInbound(Base, TimestampMixin, WorkspaceScopedMixin):
@@ -92,3 +93,107 @@ class IMMessageContext(Base):
         primary_key=True,
     )
     context_token: Mapped[str] = mapped_column(Text)
+
+
+class ChannelConversation(Base, TimestampMixin, WorkspaceScopedMixin):
+    """Independent external communication space (WeChat / Feishu DM or group)."""
+
+    __tablename__ = "channel_conversations"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "user_id",
+            "platform",
+            "external_conversation_id",
+            name="uq_channel_conversation_identity",
+        ),
+        Index("ix_channel_conversations_ws_user_last", "workspace_id", "user_id", "last_message_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    platform: Mapped[str] = mapped_column(String(32), index=True)
+    connection: Mapped[str] = mapped_column(String(64), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    external_conversation_id: Mapped[str] = mapped_column(String(192))
+    title: Mapped[str] = mapped_column(String(160))
+    default_session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    agent_identity_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_message_preview: Mapped[str] = mapped_column(Text, default="")
+
+
+class ChannelMessage(Base, TimestampMixin, WorkspaceScopedMixin):
+    """Durable communication ledger entry independent of AgentSession lifecycle."""
+
+    __tablename__ = "channel_messages"
+    __table_args__ = (
+        Index("ix_channel_messages_conv_created", "conversation_id", "created_at"),
+        Index("ix_channel_messages_ws_ext", "workspace_id", "external_message_id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("channel_conversations.id", ondelete="CASCADE"),
+        index=True,
+    )
+    direction: Mapped[str] = mapped_column(String(16))  # inbound | outbound
+    sender_role: Mapped[str] = mapped_column(String(24), default="user")  # user | assistant | operator | system
+    external_message_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    # Plain session/message IDs (no CASCADE delete) so deleting/archiving a normal session preserves ledger history.
+    source_kind: Mapped[str] = mapped_column(String(32), default="channel_chat")
+    sender_agent_identity_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    delivery_mode: Mapped[str] = mapped_column(String(24), default="relay")
+    source_session_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    source_message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    text: Mapped[str] = mapped_column(Text, default="")
+    reply_to_message_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    reply_to_preview: Mapped[dict | None] = mapped_column(LenientJSON, nullable=True)
+    # pending | sending | accepted | delivered | partial_failed | failed
+    delivery_status: Mapped[str] = mapped_column(String(24), default="accepted", index=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ChannelMessagePart(Base, TimestampMixin, WorkspaceScopedMixin):
+    """Structured media/file/card component attached to a ChannelMessage."""
+
+    __tablename__ = "channel_message_parts"
+    __table_args__ = (
+        Index("ix_channel_message_parts_msg_ord", "channel_message_id", "ordinal"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    channel_message_id: Mapped[str] = mapped_column(
+        ForeignKey("channel_messages.id", ondelete="CASCADE"),
+        index=True,
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, default=0)
+    part_type: Mapped[str] = mapped_column(String(24), default="file")  # text | image | file | audio | video | card
+    file_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    mime_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    payload: Mapped[dict | None] = mapped_column(LenientJSON, nullable=True)
+    delivery_status: Mapped[str] = mapped_column(String(24), default="accepted")
+    external_item_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ChannelDeliveryRecord(Base, TimestampMixin, WorkspaceScopedMixin):
+    """Delivery state, retry counter, and idempotency record for an outbound ChannelMessage."""
+
+    __tablename__ = "channel_delivery_records"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    channel_message_id: Mapped[str] = mapped_column(
+        ForeignKey("channel_messages.id", ondelete="CASCADE"),
+        unique=True,
+        index=True,
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0)
+    platform_receipt: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

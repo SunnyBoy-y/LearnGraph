@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import hashlib
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -384,6 +385,159 @@ def download_media(
         raise AppError(503, "wechat_unavailable", "WeChat media download failed") from exc
 
 
+_SUPERSCRIPT_MAP = str.maketrans("0123456789+-=()ni", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ")
+_SUBSCRIPT_MAP = str.maketrans("0123456789+-=()aeoxhklmnpst", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜ")
+
+_LATEX_SYMBOL_MAP = {
+    r"\times": "×",
+    r"\div": "÷",
+    r"\pm": "±",
+    r"\mp": "∓",
+    r"\cdot": "·",
+    r"\leq": "≤",
+    r"\le": "≤",
+    r"\geq": "≥",
+    r"\ge": "≥",
+    r"\neq": "≠",
+    r"\ne": "≠",
+    r"\approx": "≈",
+    r"\equiv": "≡",
+    r"\propto": "∝",
+    r"\infty": "∞",
+    r"\partial": "∂",
+    r"\nabla": "∇",
+    r"\sum": "∑",
+    r"\prod": "∏",
+    r"\int": "∫",
+    r"\in": "∈",
+    r"\notin": "∉",
+    r"\subset": "⊂",
+    r"\subseteq": "⊆",
+    r"\cup": "∪",
+    r"\cap": "∩",
+    r"\forall": "∀",
+    r"\exists": "∃",
+    r"\alpha": "α",
+    r"\beta": "β",
+    r"\gamma": "γ",
+    r"\delta": "δ",
+    r"\epsilon": "ε",
+    r"\varepsilon": "ε",
+    r"\zeta": "ζ",
+    r"\eta": "η",
+    r"\theta": "θ",
+    r"\iota": "ι",
+    r"\kappa": "κ",
+    r"\lambda": "λ",
+    r"\mu": "μ",
+    r"\nu": "ν",
+    r"\xi": "ξ",
+    r"\pi": "π",
+    r"\rho": "ρ",
+    r"\sigma": "σ",
+    r"\tau": "τ",
+    r"\phi": "φ",
+    r"\varphi": "φ",
+    r"\chi": "χ",
+    r"\psi": "ψ",
+    r"\omega": "ω",
+    r"\Gamma": "Γ",
+    r"\Delta": "Δ",
+    r"\Theta": "Θ",
+    r"\Lambda": "Λ",
+    r"\Sigma": "Σ",
+    r"\Omega": "Ω",
+    r"\Rightarrow": "⇒",
+    r"\Leftrightarrow": "⇔",
+    r"\rightarrow": "→",
+    r"\leftarrow": "←",
+    r"\to": "→",
+    r"\degree": "°",
+    r"\circ": "°",
+}
+
+
+def _to_sup(text: str) -> str:
+    if text and all(ch in "0123456789+-=()ni" for ch in text):
+        return text.translate(_SUPERSCRIPT_MAP)
+    return f"^({text})" if len(text) > 1 else f"^{text}"
+
+
+def _to_sub(text: str) -> str:
+    if text and all(ch in "0123456789+-=()aeoxhklmnpst" for ch in text):
+        return text.translate(_SUBSCRIPT_MAP)
+    return f"_({text})" if len(text) > 1 else f"_{text}"
+
+
+def format_latex_to_unicode(text: str) -> str:
+    """Convert LaTeX math expressions into readable Unicode plain text."""
+    cleaned = text or ""
+    cleaned = re.sub(r"\$\$([\s\S]*?)\$\$", lambda m: m.group(1).strip(), cleaned)
+    cleaned = re.sub(r"(?<!\\)\$([^$\n]+?)\$", lambda m: m.group(1).strip(), cleaned)
+    cleaned = re.sub(r"\\\[([\s\S]*?)\\\]", lambda m: m.group(1).strip(), cleaned)
+    cleaned = re.sub(r"\\\(([\s\S]*?)\\\)", lambda m: m.group(1).strip(), cleaned)
+    cleaned = re.sub(r"\\(?:left|right)\s*([()\[\]{}|.])", r"\1", cleaned)
+    cleaned = re.sub(r"\\(?:text|mathrm|mathbf|mathit|operatorname|boldsymbol)\{([^{}]*)\}", r"\1", cleaned)
+    for _ in range(3):
+        cleaned = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"(\1)/(\2)", cleaned)
+        cleaned = re.sub(r"\\sqrt\{([^{}]+)\}", r"√(\1)", cleaned)
+    for cmd, sym in _LATEX_SYMBOL_MAP.items():
+        cleaned = re.sub(re.escape(cmd) + r"(?![A-Za-z])", sym, cleaned)
+    cleaned = re.sub(r"\^\{([^{}]+)\}", lambda m: _to_sup(m.group(1).strip()), cleaned)
+    cleaned = re.sub(r"\^([0-9ni])(?![A-Za-z0-9])", lambda m: _to_sup(m.group(1)), cleaned)
+    cleaned = re.sub(r"_\{([^{}]+)\}", lambda m: _to_sub(m.group(1).strip()), cleaned)
+    cleaned = re.sub(r"_([0-9aeox])(?![A-Za-z0-9])", lambda m: _to_sub(m.group(1)), cleaned)
+    return cleaned
+
+
+def format_wechat_text(text: str) -> str:
+    """Convert Markdown and common LaTeX into clean plain text readable in WeChat."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+
+    # Preserve fenced code blocks while removing backtick fences.
+    def _replace_code_fence(match: re.Match[str]) -> str:
+        lang = (match.group(1) or "").strip()
+        body = (match.group(2) or "").strip("\n")
+        header = f"[{lang} 代码]" if lang else "[代码]"
+        return f"\n{header}\n{body}\n"
+
+    cleaned = re.sub(r"```([A-Za-z0-9_+-]*)\n([\s\S]*?)```", _replace_code_fence, cleaned)
+
+    # Images and links.
+    cleaned = re.sub(r"!\[([^\]]*)\]\([^)]+\)", lambda m: f"[图片: {m.group(1).strip()}]" if m.group(1).strip() else "[图片]", cleaned)
+    cleaned = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", cleaned)
+
+    # Headings -> 【标题】.
+    cleaned = re.sub(r"^#{1,6}\s+(.+?)\s*#*$", r"【\1】", cleaned, flags=re.MULTILINE)
+
+    # Blockquotes -> subtle prefix.
+    cleaned = re.sub(r"^>\s?", "｜", cleaned, flags=re.MULTILINE)
+
+    # Markdown tables: drop separator rows and tidy pipe rows.
+    cleaned = re.sub(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$", "", cleaned, flags=re.MULTILINE)
+    cleaned = re.sub(
+        r"^\s*\|(.+)\|\s*$",
+        lambda m: " | ".join(cell.strip() for cell in m.group(1).split("|")),
+        cleaned,
+        flags=re.MULTILINE,
+    )
+
+    # Inline formatting.
+    cleaned = re.sub(r"`([^`\n]+)`", r"\1", cleaned)
+    cleaned = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", cleaned)
+    cleaned = re.sub(r"__([^_\n]+)__", r"\1", cleaned)
+    cleaned = re.sub(r"~~([^~\n]+)~~", r"\1", cleaned)
+    cleaned = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"\1", cleaned)
+
+    # Common LaTeX math expressions -> Unicode readable equivalents.
+    cleaned = format_latex_to_unicode(cleaned)
+
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
 def send_text(
     sender: str,
     text: str,
@@ -394,15 +548,24 @@ def send_text(
     context_token: str = "",
 ) -> str:
     resolved_base = normalize_base_url(base_url)
-    chunks = chunk_text(text)
+    formatted = format_wechat_text(text)
+    if not formatted:
+        return nonce
+    chunk_limit = MAX_TEXT_CHUNK - 16 if len(formatted) > MAX_TEXT_CHUNK else MAX_TEXT_CHUNK
+    chunks = chunk_text(formatted, limit=chunk_limit)
     if not chunks:
         return nonce
+    if len(chunks) > 1:
+        total = len(chunks)
+        chunks = [f"[{idx + 1}/{total}]\n{chunk}" for idx, chunk in enumerate(chunks)]
     if not context_token:
         raise AppError(422, "wechat_context_missing", "WeChat message context token is missing")
     last_client_id = nonce
     try:
         with httpx.Client(timeout=15, follow_redirects=False) as client:
             for idx, chunk in enumerate(chunks):
+                if idx > 0:
+                    time.sleep(0.15)
                 client_id = f"{nonce}-{idx}" if len(chunks) > 1 else nonce
                 last_client_id = client_id
                 payload = {
@@ -575,6 +738,10 @@ def send_image(
     base_url: str = DEFAULT_BASE_URL,
     context_token: str = "",
 ) -> str:
+    if not context_token:
+        raise AppError(422, "wechat_context_missing", "WeChat message context token is missing")
+    if not image_bytes:
+        raise AppError(422, "wechat_empty_media", "WeChat cannot send an empty image")
     uploaded = _upload_media(sender, image_bytes, media_type=1, bot_token=bot_token, base_url=base_url)
     return _send_ilink_message(
         sender,
@@ -598,6 +765,54 @@ def send_image(
     )
 
 
+def send_video(
+    sender: str,
+    video_bytes: bytes,
+    filename: str,
+    nonce: str,
+    *,
+    bot_token: str,
+    base_url: str = DEFAULT_BASE_URL,
+    context_token: str = "",
+) -> str:
+    if not context_token:
+        raise AppError(422, "wechat_context_missing", "WeChat message context token is missing")
+    if not video_bytes:
+        raise AppError(422, "wechat_empty_media", "WeChat cannot send an empty video")
+    ext = os.path.splitext(filename or "")[1].casefold()
+    if ext and ext != ".mp4":
+        return send_file(
+            sender,
+            video_bytes,
+            filename or "video.bin",
+            nonce,
+            bot_token=bot_token,
+            base_url=base_url,
+            context_token=context_token,
+        )
+    uploaded = _upload_media(sender, video_bytes, media_type=2, bot_token=bot_token, base_url=base_url)
+    return _send_ilink_message(
+        sender,
+        [
+            {
+                "type": 5,
+                "video_item": {
+                    "media": {
+                        "encrypt_query_param": uploaded["encrypt_query_param"],
+                        "aes_key": uploaded["aes_key"],
+                        "encrypt_type": uploaded["encrypt_type"],
+                    },
+                    "video_size": len(video_bytes),
+                },
+            }
+        ],
+        nonce,
+        bot_token=bot_token,
+        base_url=base_url,
+        context_token=context_token,
+    )
+
+
 def send_file(
     sender: str,
     file_bytes: bytes,
@@ -610,6 +825,8 @@ def send_file(
 ) -> str:
     if not context_token:
         raise AppError(422, "wechat_context_missing", "WeChat message context token is missing")
+    if not file_bytes:
+        raise AppError(422, "wechat_empty_media", "WeChat cannot send an empty file")
     uploaded = _upload_media(sender, file_bytes, media_type=3, bot_token=bot_token, base_url=base_url)
     return _send_ilink_message(
         sender,
@@ -645,9 +862,28 @@ def send_audio(
     base_url: str = DEFAULT_BASE_URL,
     context_token: str = "",
 ) -> str:
+    if not context_token:
+        raise AppError(422, "wechat_context_missing", "WeChat message context token is missing")
+    if not audio_bytes:
+        raise AppError(422, "wechat_empty_media", "WeChat cannot send an empty audio file")
     ext = os.path.splitext(filename or "")[1].casefold()
+    silk_bytes: bytes | None = None
+    effective_duration_ms = max(100, int(duration_ms))
     if ext == ".silk":
-        uploaded = _upload_media(sender, audio_bytes, media_type=4, bot_token=bot_token, base_url=base_url)
+        from app.services.im_media import normalize_tencent_silk
+
+        silk_bytes = normalize_tencent_silk(audio_bytes) or audio_bytes
+    else:
+        from app.services.im_media import convert_audio_to_silk
+
+        converted = convert_audio_to_silk(audio_bytes, src_ext=ext or ".wav", sample_rate=24_000)
+        if converted is not None:
+            silk_bytes, converted_ms = converted
+            if converted_ms > 0:
+                effective_duration_ms = max(100, int(converted_ms))
+
+    if silk_bytes:
+        uploaded = _upload_media(sender, silk_bytes, media_type=4, bot_token=bot_token, base_url=base_url)
         return _send_ilink_message(
             sender,
             [
@@ -662,7 +898,7 @@ def send_audio(
                         "encode_type": 6,
                         "bits_per_sample": 16,
                         "sample_rate": 24000,
-                        "playtime": max(100, int(duration_ms)),
+                        "playtime": effective_duration_ms,
                     },
                 }
             ],

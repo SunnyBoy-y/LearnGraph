@@ -40,6 +40,34 @@ _HTML_FENCE_RE = re.compile(r"```(?:html|htm)\s*\n(.*?)```", re.IGNORECASE | re.
 _FULL_HTML_DOC_RE = re.compile(r"(<!doctype\s+html\b.*?</html>|<html\b.*?</html>)", re.IGNORECASE | re.DOTALL)
 
 
+_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+_AUDIO_EXTS = frozenset({".mp3", ".wav", ".ogg", ".opus", ".amr", ".silk", ".m4a", ".aac", ".flac"})
+_VIDEO_EXTS = frozenset({".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"})
+
+
+def infer_im_media_kind(filename: str = "", mime_type: str | None = None) -> str:
+    """Classify a workspace file into image / audio / video / file for IM delivery."""
+    mime = (mime_type or "").split(";", 1)[0].strip().casefold()
+    ext = Path(filename or "").suffix.casefold()
+    # Vector graphics (SVG) are rejected by Feishu/WeChat raster image upload APIs;
+    # deliver them as file attachments while keeping the original SVG artifact intact.
+    if mime == "image/svg+xml" or ext == ".svg":
+        return "file"
+    if mime.startswith("image/"):
+        return "image"
+    if mime.startswith("audio/"):
+        return "audio"
+    if mime.startswith("video/"):
+        return "video"
+    if ext in _IMAGE_EXTS:
+        return "image"
+    if ext in _AUDIO_EXTS:
+        return "audio"
+    if ext in _VIDEO_EXTS:
+        return "video"
+    return "file"
+
+
 def run_async(coro: Any) -> Any:
     try:
         asyncio.get_running_loop()
@@ -141,6 +169,141 @@ def convert_audio_with_ffmpeg(
         return dst_path.read_bytes()
 
 
+_SILK_V3_HEADER = b"#!SILK_V3"
+_TENCENT_SILK_HEADER = b"\x02#!SILK_V3"
+
+
+def _is_silk_bytes(content: bytes) -> bool:
+    return content.startswith(_TENCENT_SILK_HEADER) or content.startswith(_SILK_V3_HEADER)
+
+
+def normalize_tencent_silk(content: bytes) -> bytes | None:
+    if content.startswith(_TENCENT_SILK_HEADER):
+        return content
+    if content.startswith(_SILK_V3_HEADER):
+        return b"\x02" + content
+    return None
+
+
+def encode_pcm_to_silk(pcm_bytes: bytes, *, sample_rate: int = 24_000) -> bytes | None:
+    """Encode 16-bit mono PCM bytes into Tencent/WeChat SILK v3 bytes."""
+    if not pcm_bytes:
+        return None
+    try:
+        import pysilk
+    except Exception:
+        logger.warning("pysilk is unavailable; cannot encode WeChat SILK voice")
+        return None
+    try:
+        silk_bytes = pysilk.encode(pcm_bytes, data_rate=sample_rate, sample_rate=sample_rate)
+        return normalize_tencent_silk(silk_bytes) or silk_bytes
+    except Exception:
+        logger.warning("SILK encoding failed (sample_rate=%s)", sample_rate, exc_info=True)
+        return None
+
+
+def decode_silk_to_wav(silk_bytes: bytes, *, sample_rate: int = 24_000) -> bytes | None:
+    """Decode Tencent/standard SILK v3 bytes into a standard 16-bit mono WAV."""
+    normalized = normalize_tencent_silk(silk_bytes)
+    if not normalized:
+        return None
+    try:
+        import pysilk
+    except Exception:
+        logger.warning("pysilk is unavailable; cannot decode WeChat SILK voice")
+        return None
+    try:
+        return pysilk.decode(normalized, to_wav=True, sample_rate=sample_rate)
+    except Exception:
+        logger.warning("SILK decoding failed", exc_info=True)
+        return None
+
+
+def convert_audio_to_silk(
+    content: bytes,
+    *,
+    src_ext: str,
+    sample_rate: int = 24_000,
+) -> tuple[bytes, int] | None:
+    """Convert common audio payloads (wav/mp3/ogg/silk) into Tencent SILK v3 and duration_ms."""
+    if not content:
+        return None
+    normalized_silk = normalize_tencent_silk(content)
+    if normalized_silk is not None:
+        return normalized_silk, 0
+
+    normalized_src = src_ext.casefold() if src_ext else ".wav"
+    if not normalized_src.startswith("."):
+        normalized_src = f".{normalized_src}"
+
+    wav_bytes: bytes | None = None
+    if normalized_src == ".wav" and content[:4] == b"RIFF" and content[8:12] == b"WAVE":
+        wav_bytes = content
+    else:
+        wav_bytes = convert_audio_with_ffmpeg(content, src_ext=normalized_src, dst_ext=".wav", sample_rate=sample_rate, channels=1)
+    if not wav_bytes:
+        return None
+
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            rate = wf.getframerate()
+            frames = wf.readframes(wf.getnframes())
+    except Exception:
+        return None
+
+    if channels != 1 or sampwidth != 2 or rate != sample_rate:
+        converted = convert_audio_with_ffmpeg(wav_bytes, src_ext=".wav", dst_ext=".wav", sample_rate=sample_rate, channels=1)
+        if converted:
+            try:
+                with wave.open(io.BytesIO(converted), "rb") as wf:
+                    channels = wf.getnchannels()
+                    sampwidth = wf.getsampwidth()
+                    rate = wf.getframerate()
+                    frames = wf.readframes(wf.getnframes())
+            except Exception:
+                return None
+        if channels != 1 or sampwidth != 2:
+            return None
+
+    silk_bytes = encode_pcm_to_silk(frames, sample_rate=rate)
+    if not silk_bytes:
+        return None
+    duration_ms = max(100, int(len(frames) / (max(1, rate) * 2) * 1000))
+    return silk_bytes, duration_ms
+
+
+def extract_video_cover_with_ffmpeg(content: bytes, *, src_ext: str = ".mp4") -> bytes | None:
+    """Best-effort first-frame JPEG extraction for IM video cover thumbnails."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or not content:
+        return None
+    normalized_src = src_ext if src_ext.startswith(".") else f".{src_ext}"
+    with tempfile.TemporaryDirectory() as tmp:
+        src_path = Path(tmp) / f"in{normalized_src}"
+        dst_path = Path(tmp) / "cover.jpg"
+        src_path.write_bytes(content)
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-i",
+            str(src_path),
+            "-frames:v",
+            "1",
+            "-q:v",
+            "5",
+            str(dst_path),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=20, check=False)
+        except Exception:
+            return None
+        if proc.returncode != 0 or not dst_path.exists():
+            return None
+        return dst_path.read_bytes()
+
+
 def transcribe_im_audio(
     db: Session,
     ctx: WorkspaceContext,
@@ -172,7 +335,11 @@ def transcribe_im_audio(
     if provider is not None and raw_bytes:
         ext = Path(filename or "").suffix.casefold() or ".ogg"
         candidates: list[tuple[str, str, bytes]] = [(filename, mime_type, raw_bytes)]
-        wav_bytes = convert_audio_with_ffmpeg(raw_bytes, src_ext=ext, dst_ext=".wav")
+        wav_bytes: bytes | None = None
+        if ext == ".silk" or _is_silk_bytes(raw_bytes):
+            wav_bytes = decode_silk_to_wav(raw_bytes, sample_rate=24_000)
+        if not wav_bytes:
+            wav_bytes = convert_audio_with_ffmpeg(raw_bytes, src_ext=ext, dst_ext=".wav")
         if wav_bytes:
             candidates.insert(0, (f"{Path(filename).stem}.wav", "audio/wav", wav_bytes))
         for cand_name, cand_mime, cand_bytes in candidates:
@@ -235,6 +402,7 @@ def synthesize_tts_audio(
     *,
     text: str,
     prefer_opus: bool = False,
+    prefer_silk: bool = False,
 ) -> tuple[bytes, str, str, int] | None:
     clean_text = strip_markdown_for_tts(text)
     if not clean_text:
@@ -267,10 +435,24 @@ def synthesize_tts_audio(
         return None
 
     wav_bytes, duration_ms = _pcm16_to_wav(pcm_bytes, sample_rate=sample_rate, channels=1)
+    if prefer_silk:
+        if sample_rate != 24_000:
+            resampled = convert_audio_to_silk(wav_bytes, src_ext=".wav", sample_rate=24_000)
+            if resampled is not None:
+                silk_bytes, resampled_ms = resampled
+                return silk_bytes, "reply.silk", "audio/silk", resampled_ms or duration_ms
+        silk_bytes = encode_pcm_to_silk(pcm_bytes, sample_rate=sample_rate)
+        if silk_bytes:
+            return silk_bytes, "reply.silk", "audio/silk", duration_ms
+
     if prefer_opus:
         opus_bytes = convert_audio_with_ffmpeg(wav_bytes, src_ext=".wav", dst_ext=".ogg", sample_rate=16_000)
         if opus_bytes:
             return opus_bytes, "reply.ogg", "audio/ogg", duration_ms
+    else:
+        mp3_bytes = convert_audio_with_ffmpeg(wav_bytes, src_ext=".wav", dst_ext=".mp3", sample_rate=24_000)
+        if mp3_bytes:
+            return mp3_bytes, "reply.mp3", "audio/mpeg", duration_ms
     return wav_bytes, "reply.wav", "audio/wav", duration_ms
 
 

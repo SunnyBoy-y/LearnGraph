@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -51,6 +52,74 @@ def _tenant_token(
     return str(tenant_access_token)
 
 
+_MARKDOWN_HINT_RE = re.compile(
+    r"(^#{1,6}\s|\*\*[^*\n]+\*\*|`[^`\n]+`|```|^[-*+]\s|^\d+\.\s|^>\s|\|.+\|)",
+    re.MULTILINE,
+)
+MAX_FEISHU_TEXT_CHUNK = 3800
+
+
+def _has_markdown(text: str) -> bool:
+    return bool(_MARKDOWN_HINT_RE.search(text or ""))
+
+
+def _chunk_feishu_text(text: str, limit: int = MAX_FEISHU_TEXT_CHUNK) -> list[str]:
+    stripped = (text or "").strip()
+    if not stripped:
+        return []
+    if len(stripped) <= limit:
+        return [stripped]
+    chunks: list[str] = []
+    remaining = stripped
+    while len(remaining) > limit:
+        cut = remaining.rfind("\n\n", 0, limit)
+        if cut < limit // 3:
+            cut = remaining.rfind("\n", 0, limit)
+        if cut < limit // 3:
+            cut = remaining.rfind(" ", 0, limit)
+        if cut < limit // 3:
+            cut = limit
+        piece = remaining[:cut].strip()
+        if piece:
+            chunks.append(piece)
+        remaining = remaining[cut:].strip()
+    if remaining:
+        chunks.append(remaining)
+    return chunks
+
+
+def format_feishu_text(text: str) -> str:
+    """Keep Feishu Markdown while converting LaTeX formulas outside code blocks into Unicode."""
+    from app.services.im_wechat import format_latex_to_unicode
+
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+
+    preserved: list[str] = []
+
+    def _stash(match: re.Match[str]) -> str:
+        token = f"\x00CODE{len(preserved)}\x00"
+        preserved.append(match.group(0))
+        return token
+
+    stashed = re.sub(r"```[\s\S]*?```|`[^`\n]+`", _stash, cleaned)
+    converted = format_latex_to_unicode(stashed)
+    for idx, original in enumerate(preserved):
+        converted = converted.replace(f"\x00CODE{idx}\x00", original)
+    return converted.strip()
+
+
+def _build_feishu_message_payload(text: str) -> tuple[str, str]:
+    if _has_markdown(text):
+        card = {
+            "config": {"wide_screen_mode": True},
+            "elements": [{"tag": "markdown", "content": text}],
+        }
+        return "interactive", json.dumps(card, ensure_ascii=False)
+    return "text", json.dumps({"text": text}, ensure_ascii=False)
+
+
 def send_text(
     sender: str,
     text: str,
@@ -59,10 +128,74 @@ def send_text(
     app_id: str | None = None,
     app_secret: str | None = None,
     domain: str = "feishu",
+    placeholder_id: str | None = None,
 ) -> str:
     api_base = open_api_base(domain)
+    stripped = format_feishu_text(text)
+    if not stripped:
+        return nonce
+    chunk_limit = MAX_FEISHU_TEXT_CHUNK - 16 if len(stripped) > MAX_FEISHU_TEXT_CHUNK else MAX_FEISHU_TEXT_CHUNK
+    chunks = _chunk_feishu_text(stripped, limit=chunk_limit)
+    if len(chunks) > 1:
+        total = len(chunks)
+        chunks = [f"[{idx + 1}/{total}]\n{chunk}" for idx, chunk in enumerate(chunks)]
+    last_receipt = nonce
+    start_idx = 0
+    if placeholder_id and chunks:
+        if update_card_message(
+            placeholder_id,
+            chunks[0],
+            app_id=app_id,
+            app_secret=app_secret,
+            domain=domain,
+            preformatted=True,
+        ):
+            last_receipt = placeholder_id
+            start_idx = 1
+            if start_idx >= len(chunks):
+                return last_receipt
     try:
         with httpx.Client(timeout=10, follow_redirects=False) as client:
+            tenant_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
+            for idx in range(start_idx, len(chunks)):
+                chunk = chunks[idx]
+                msg_type, content = _build_feishu_message_payload(chunk)
+                uuid = f"{nonce}-{idx}" if len(chunks) > 1 else nonce
+                reply = client.post(
+                    f"{api_base}/im/v1/messages",
+                    params={"receive_id_type": "open_id"},
+                    headers={"Authorization": f"Bearer {tenant_token}"},
+                    json={
+                        "receive_id": sender,
+                        "msg_type": msg_type,
+                        "uuid": uuid,
+                        "content": content,
+                    },
+                )
+                receipt = _result(reply).get("data", {}).get("message_id")
+                if not receipt:
+                    raise AppError(503, "feishu_receipt_unknown", "Feishu did not return a message receipt")
+                last_receipt = receipt
+            return last_receipt
+    except (httpx.TransportError, ValueError) as exc:
+        raise AppError(503, "feishu_unavailable", "Feishu is unavailable") from exc
+
+
+def send_thinking_card(
+    sender: str,
+    nonce: str,
+    *,
+    app_id: str | None = None,
+    app_secret: str | None = None,
+    domain: str = "feishu",
+) -> str | None:
+    api_base = open_api_base(domain)
+    card = {
+        "config": {"wide_screen_mode": True},
+        "elements": [{"tag": "markdown", "content": "⏳ 正在思考中…"}],
+    }
+    try:
+        with httpx.Client(timeout=5, follow_redirects=False) as client:
             tenant_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
             reply = client.post(
                 f"{api_base}/im/v1/messages",
@@ -70,17 +203,45 @@ def send_text(
                 headers={"Authorization": f"Bearer {tenant_token}"},
                 json={
                     "receive_id": sender,
-                    "msg_type": "text",
-                    "uuid": nonce,
-                    "content": json.dumps({"text": text}, ensure_ascii=False),
+                    "msg_type": "interactive",
+                    "uuid": f"thinking-{nonce}",
+                    "content": json.dumps(card, ensure_ascii=False),
                 },
             )
-            receipt = _result(reply).get("data", {}).get("message_id")
-            if not receipt:
-                raise AppError(503, "feishu_receipt_unknown", "Feishu did not return a message receipt")
-            return receipt
-    except (httpx.TransportError, ValueError) as exc:
-        raise AppError(503, "feishu_unavailable", "Feishu is unavailable") from exc
+            data = _result(reply).get("data")
+            mid = data.get("message_id") if isinstance(data, dict) else None
+            return str(mid).strip() if isinstance(mid, str) and mid.strip() else None
+    except Exception:
+        return None
+
+
+def update_card_message(
+    message_id: str,
+    text: str,
+    *,
+    app_id: str | None = None,
+    app_secret: str | None = None,
+    domain: str = "feishu",
+    preformatted: bool = False,
+) -> bool:
+    api_base = open_api_base(domain)
+    content_text = text if preformatted else format_feishu_text(text)
+    card = {
+        "config": {"wide_screen_mode": True},
+        "elements": [{"tag": "markdown", "content": content_text}],
+    }
+    try:
+        with httpx.Client(timeout=10, follow_redirects=False) as client:
+            tenant_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
+            resp = client.patch(
+                f"{api_base}/im/v1/messages/{message_id}",
+                headers={"Authorization": f"Bearer {tenant_token}"},
+                json={"content": json.dumps(card, ensure_ascii=False)},
+            )
+            _result(resp)
+            return True
+    except Exception:
+        return False
 
 
 def send_image(
@@ -199,10 +360,32 @@ def send_audio(
     app_secret: str | None = None,
     domain: str = "feishu",
 ) -> str:
+    if not audio_bytes:
+        raise AppError(422, "feishu_empty_file", "Feishu cannot upload an empty audio file")
     api_base = open_api_base(domain)
     resolved_name = filename or "reply.ogg"
     ext = os.path.splitext(resolved_name)[1].casefold()
     is_opus = ext in {".opus", ".ogg"}
+    upload_bytes = audio_bytes
+    if not is_opus and ext in {".wav", ".mp3", ".m4a", ".aac", ".flac", ".amr"}:
+        try:
+            from app.services.im_media import convert_audio_with_ffmpeg
+
+            converted = convert_audio_with_ffmpeg(
+                audio_bytes,
+                src_ext=ext,
+                dst_ext=".ogg",
+                sample_rate=24_000,
+                channels=1,
+            )
+            if converted:
+                upload_bytes = converted
+                resolved_name = f"{os.path.splitext(resolved_name)[0] or 'reply'}.ogg"
+                is_opus = True
+        except Exception:
+            pass
+    if len(upload_bytes) > MAX_MESSAGE_FILE_BYTES:
+        raise AppError(413, "feishu_file_too_large", "Feishu message attachments are limited to 30 MB")
     try:
         with httpx.Client(timeout=30, follow_redirects=False) as client:
             tenant_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
@@ -216,7 +399,7 @@ def send_audio(
                 f"{api_base}/im/v1/files",
                 headers={"Authorization": f"Bearer {tenant_token}"},
                 data=upload_data,
-                files={"file": (resolved_name, audio_bytes, "audio/ogg" if is_opus else "audio/wav")},
+                files={"file": (resolved_name, upload_bytes, "audio/ogg" if is_opus else "audio/wav")},
             )
             file_key = _result(upload_resp).get("data", {}).get("file_key")
             if not file_key:
@@ -235,6 +418,95 @@ def send_audio(
             )
             receipt = _result(reply).get("data", {}).get("message_id")
             if not receipt:
+                raise AppError(503, "feishu_receipt_unknown", "Feishu did not return a message receipt")
+            return receipt
+    except (httpx.TransportError, ValueError) as exc:
+        raise AppError(503, "feishu_unavailable", "Feishu is unavailable") from exc
+
+
+def send_video(
+    sender: str,
+    video_bytes: bytes,
+    filename: str,
+    nonce: str,
+    *,
+    duration_ms: int | None = None,
+    cover_image_bytes: bytes | None = None,
+    app_id: str | None = None,
+    app_secret: str | None = None,
+    domain: str = "feishu",
+) -> str:
+    api_base = open_api_base(domain)
+    resolved_name = filename or "video.mp4"
+    if not video_bytes:
+        raise AppError(422, "feishu_empty_file", "Feishu cannot upload an empty video")
+    if len(video_bytes) > MAX_MESSAGE_FILE_BYTES:
+        raise AppError(413, "feishu_file_too_large", "Feishu message attachments are limited to 30 MB")
+    ext = os.path.splitext(resolved_name)[1].casefold()
+    if ext and ext != ".mp4":
+        return send_file(
+            sender,
+            video_bytes,
+            resolved_name,
+            nonce,
+            app_id=app_id,
+            app_secret=app_secret,
+            domain=domain,
+            mime_type="application/octet-stream",
+        )
+    cover_bytes = cover_image_bytes
+    if cover_bytes is None:
+        try:
+            from app.services.im_media import extract_video_cover_with_ffmpeg
+
+            cover_bytes = extract_video_cover_with_ffmpeg(video_bytes, src_ext=ext or ".mp4")
+        except Exception:
+            cover_bytes = None
+    try:
+        with httpx.Client(timeout=30, follow_redirects=False) as client:
+            tenant_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
+            upload_data = {
+                "file_type": "mp4",
+                "file_name": resolved_name,
+            }
+            if duration_ms is not None and int(duration_ms) > 0:
+                upload_data["duration"] = str(int(duration_ms))
+            upload_resp = client.post(
+                f"{api_base}/im/v1/files",
+                headers={"Authorization": f"Bearer {tenant_token}"},
+                data=upload_data,
+                files={"file": (resolved_name, video_bytes, "video/mp4")},
+            )
+            upload_body = _result(upload_resp).get("data")
+            file_key = upload_body.get("file_key") if isinstance(upload_body, dict) else None
+            if not isinstance(file_key, str) or not file_key.strip():
+                raise AppError(503, "feishu_upload_failed", "Feishu did not return a file_key")
+            content_payload: dict[str, str] = {"file_key": file_key}
+            if cover_bytes:
+                img_resp = client.post(
+                    f"{api_base}/im/v1/images",
+                    headers={"Authorization": f"Bearer {tenant_token}"},
+                    data={"image_type": "message"},
+                    files={"image": ("cover.jpg", cover_bytes, "image/jpeg")},
+                )
+                img_body = _result(img_resp).get("data")
+                image_key = img_body.get("image_key") if isinstance(img_body, dict) else None
+                if isinstance(image_key, str) and image_key.strip():
+                    content_payload["image_key"] = image_key
+            reply = client.post(
+                f"{api_base}/im/v1/messages",
+                params={"receive_id_type": "open_id"},
+                headers={"Authorization": f"Bearer {tenant_token}"},
+                json={
+                    "receive_id": sender,
+                    "msg_type": "media",
+                    "uuid": nonce,
+                    "content": json.dumps(content_payload, ensure_ascii=False),
+                },
+            )
+            send_data = _result(reply).get("data")
+            receipt = send_data.get("message_id") if isinstance(send_data, dict) else None
+            if not isinstance(receipt, str) or not receipt.strip():
                 raise AppError(503, "feishu_receipt_unknown", "Feishu did not return a message receipt")
             return receipt
     except (httpx.TransportError, ValueError) as exc:
@@ -321,9 +593,9 @@ def parse_event_rich(data) -> dict | None:
     mtype = message.message_type
     if mtype == "text":
         text = payload.get("text")
-        if not isinstance(text, str) or not text.strip() or len(text) > 8000:
+        if not isinstance(text, str) or not text.strip():
             return None
-        return {"sender": user, "message_id": mid, "text": text.strip(), "media": []}
+        return {"sender": user, "message_id": mid, "text": text.strip()[:8000], "media": []}
 
     if mtype == "image":
         image_key = str(payload.get("image_key") or "").strip()
@@ -675,6 +947,28 @@ def run_listener(app_id: str, app_secret: str, *, domain: str = "feishu") -> Non
                     attempts=6,
                     base_delay_seconds=0.2,
                 )
+            return
+        try:
+            event = data.event
+            message, sender = event.message, event.sender
+            if (
+                message.chat_type == "p2p"
+                and sender.sender_type == "user"
+                and sender.sender_id
+                and sender.sender_id.open_id
+                and message.message_id
+                and message.message_type not in {"text", "image", "file", "audio", "media", "post", "sticker"}
+            ):
+                send_text(
+                    sender.sender_id.open_id,
+                    "暂不支持该消息类型，目前支持文字、图片、文件和语音消息。",
+                    f"unsupported-{message.message_id}",
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    domain=domain,
+                )
+        except Exception:
+            pass
 
     handler = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(on_message).build()
     client_kwargs: dict = {"event_handler": handler, "log_level": lark.LogLevel.WARNING}
@@ -688,7 +982,7 @@ def main(argv: list[str] | None = None) -> None:
 
     from app.core.config import get_settings
     from app.core.database import SessionLocal
-    from app.domain.im_models import IMChannelConfig
+    from app.domain.im_models import IMChannelConfig, IMChannelState
     from app.services.im_channels import decrypt_feishu_credentials, feishu_connection
 
     parser = argparse.ArgumentParser(description="LearnGraph Feishu WebSocket listener")
@@ -706,7 +1000,21 @@ def main(argv: list[str] | None = None) -> None:
                 raise SystemExit(f"Feishu config {args.config_id} is not active.")
             app_id = cfg.app_id
             app_secret, domain = decrypt_feishu_credentials(settings, cfg)
-        run_listener(app_id, app_secret, domain=domain)
+            state = db.get(IMChannelState, cfg.id)
+            if state is not None and state.last_error is not None:
+                state.last_error = None
+                db.commit()
+        try:
+            run_listener(app_id, app_secret, domain=domain)
+        except Exception as exc:
+            with SessionLocal() as db:
+                state = db.get(IMChannelState, args.config_id)
+                if state is None:
+                    state = IMChannelState(config_id=args.config_id)
+                    db.add(state)
+                state.last_error = f"飞书长连接异常：{str(exc)[:300]}"
+                db.commit()
+            raise
         return
 
     connection = feishu_connection()

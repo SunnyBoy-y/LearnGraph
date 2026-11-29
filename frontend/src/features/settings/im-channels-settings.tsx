@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -15,6 +15,7 @@ import QRCode from 'qrcode'
 import { ApiError, apiClient } from '@/api/client'
 import { adaptivePollInterval } from '@/lib/network-quality'
 import { Badge } from '@/components/ui/badge'
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -26,6 +27,8 @@ import { SettingsSection } from './settings-primitives'
 const feishuEndpoint = '/im/feishu'
 const wechatEndpoint = '/im/wechat'
 
+type ChannelConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'retrying' | 'expired' | 'error'
+
 type FeishuStatus = {
   configured: boolean
   personal_workspace: boolean
@@ -33,6 +36,10 @@ type FeishuStatus = {
   session_id: string | null
   config_source: 'user' | 'env' | null
   app_id: string | null
+  connection_status?: ChannelConnectionStatus
+  last_error?: string | null
+  retry_count?: number
+  next_retry_in?: number | null
 }
 
 type FeishuQrStartResponse = {
@@ -58,6 +65,95 @@ type WeChatStatus = {
   bot_id: string | null
   session_expired: boolean
   last_error: string | null
+  connection_status?: ChannelConnectionStatus
+  retry_count?: number
+  next_retry_in?: number | null
+}
+
+function resolveFeishuConnectionStatus(data: FeishuStatus): ChannelConnectionStatus {
+  if (data.connection_status) return data.connection_status
+  return data.configured ? 'connected' : 'disconnected'
+}
+
+function resolveWeChatConnectionStatus(data: WeChatStatus): ChannelConnectionStatus {
+  if (data.session_expired) return 'expired'
+  if (data.connection_status) return data.connection_status
+  return data.configured ? 'connected' : 'disconnected'
+}
+
+function ConnectionStatusBadge({ status }: { status: ChannelConnectionStatus }) {
+  switch (status) {
+    case 'connected':
+      return (
+        <Badge variant="secondary" className="gap-1.5">
+          <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+          已连接
+        </Badge>
+      )
+    case 'connecting':
+      return (
+        <Badge variant="outline" className="gap-1">
+          <Loader2 className="size-3 animate-spin" />
+          连接中
+        </Badge>
+      )
+    case 'retrying':
+      return (
+        <Badge variant="destructive" className="gap-1">
+          <RefreshCw className="size-3 animate-spin" />
+          自动重试中
+        </Badge>
+      )
+    case 'expired':
+      return <Badge variant="destructive">登录已失效</Badge>
+    case 'error':
+      return <Badge variant="destructive">连接异常</Badge>
+    case 'disconnected':
+    default:
+      return <Badge variant="outline">未连接</Badge>
+  }
+}
+
+function ConnectionRetryNotice({
+  status,
+  lastError,
+  retryCount,
+  nextRetryIn,
+  busy,
+  onRetry,
+}: {
+  status: 'retrying' | 'error'
+  lastError?: string | null
+  retryCount?: number
+  nextRetryIn?: number | null
+  busy: boolean
+  onRetry: () => void
+}) {
+  const retryDetail =
+    status === 'retrying'
+      ? nextRetryIn != null && nextRetryIn > 0
+        ? `约 ${nextRetryIn} 秒后进行第 ${Math.max(1, retryCount ?? 1)} 次自动重试`
+        : '正在自动重试连接'
+      : null
+
+  return (
+    <div
+      role="alert"
+      className="flex w-full max-w-md flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+        <div className="space-y-0.5">
+          <p className="font-medium">{lastError || '连接失败，正在自动重试。'}</p>
+          {retryDetail ? <p className="text-destructive/80">{retryDetail}</p> : null}
+        </div>
+      </div>
+      <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onRetry}>
+        <RefreshCw className="size-3.5" />
+        立即重试
+      </Button>
+    </div>
+  )
 }
 
 type WeChatQrStartResponse = {
@@ -175,7 +271,51 @@ function QrLoginBox({
   )
 }
 
-export function IMChannelsSettings() {
+export type ConnectorVariant = 'page' | 'inline' | 'sidebar'
+
+function ConnectorSection({ title, description, variant, status, pending, failed, personal, children }: {
+  title: string
+  description: string
+  variant: ConnectorVariant
+  status: ChannelConnectionStatus
+  pending: boolean
+  failed: boolean
+  personal: boolean | undefined
+  children: ReactNode
+}) {
+  if (variant === 'page') return <SettingsSection title={title} description={description}>{children}</SettingsSection>
+  return (
+    <details className="min-w-0 border-t border-border/70">
+      <summary className="cursor-pointer px-3 py-2.5 text-sm focus-visible:outline-2 focus-visible:outline-ring">
+        <span className="ms-1 inline-flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-x-3 gap-y-1 align-middle">
+          <span className="font-medium">{title}</span>
+          {failed ? <span className="text-destructive">读取失败</span> : pending ? <span className="text-muted-foreground">读取中…</span> : personal ? <ConnectionStatusBadge status={status} /> : <span className="text-muted-foreground">需要个人工作区</span>}
+          <span className="text-xs text-muted-foreground">{personal && !pending && !failed ? (status === 'disconnected' ? '连接' : status === 'expired' ? '重新授权' : '管理') : '详情'}</span>
+        </span>
+      </summary>
+      <div className="px-3 pb-3 [overflow-wrap:anywhere]">{children}</div>
+    </details>
+  )
+}
+
+function DisconnectControl({ variant, busy, onDisconnect, label, description }: {
+  variant: ConnectorVariant
+  busy: boolean
+  onDisconnect: () => void
+  label: string
+  description: string
+}) {
+  if (variant === 'page') return <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onDisconnect}>{label}</Button>
+  return <AlertDialog>
+    <AlertDialogTrigger asChild><Button type="button" variant="outline" size="sm" disabled={busy}>{label}</Button></AlertDialogTrigger>
+    <AlertDialogContent>
+      <AlertDialogHeader><AlertDialogTitle>{label}？</AlertDialogTitle><AlertDialogDescription>{description}</AlertDialogDescription></AlertDialogHeader>
+      <AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={onDisconnect}>确认{label}</AlertDialogAction></AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>
+}
+
+export function IMChannelsSettings({ variant = 'page' }: { variant?: ConnectorVariant } = {}) {
   const { workspaceId } = useAuth()
   const [tutorialOpen, setTutorialOpen] = useState(false)
   const [tutorialTab, setTutorialTab] = useState<IMTutorialChannel>('feishu')
@@ -187,8 +327,8 @@ export function IMChannelsSettings() {
 
   return (
     <>
-      <FeishuChannelSection key={`feishu-${workspaceId}`} workspaceId={workspaceId} onOpenTutorial={() => openTutorial('feishu')} />
-      <WeChatChannelSection key={`wechat-${workspaceId}`} workspaceId={workspaceId} onOpenTutorial={() => openTutorial('wechat')} />
+      <FeishuChannelSection key={`feishu-${workspaceId}`} workspaceId={workspaceId} variant={variant} onOpenTutorial={() => openTutorial('feishu')} />
+      <WeChatChannelSection key={`wechat-${workspaceId}`} workspaceId={workspaceId} variant={variant} onOpenTutorial={() => openTutorial('wechat')} />
       <IMChannelTutorialDialog open={tutorialOpen} initialTab={tutorialTab} onOpenChange={setTutorialOpen} />
     </>
   )
@@ -197,9 +337,11 @@ export function IMChannelsSettings() {
 function FeishuChannelSection({
   workspaceId,
   onOpenTutorial,
+  variant,
 }: {
   workspaceId: string
   onOpenTutorial: () => void
+  variant: ConnectorVariant
 }) {
   const queryClient = useQueryClient()
   const [command, setCommand] = useState('')
@@ -222,7 +364,12 @@ function FeishuChannelSection({
   const status = useQuery({
     queryKey: ['im-feishu', workspaceId],
     queryFn: () => apiClient.get<FeishuStatus>(feishuEndpoint, options),
-    refetchInterval: () => adaptivePollInterval(command ? 3000 : false),
+    refetchInterval: query => {
+      const d = query.state.data
+      const conn = d ? resolveFeishuConnectionStatus(d) : 'disconnected'
+      const ms = command || conn === 'connecting' || conn === 'retrying' ? 3000 : d?.configured ? 15000 : false
+      return adaptivePollInterval(ms)
+    },
   })
 
   useEffect(() => {
@@ -457,12 +604,32 @@ function FeishuChannelSection({
     }
   }
 
+  async function reconnect() {
+    setBusy(true)
+    setError('')
+    try {
+      const updated = await apiClient.post<FeishuStatus, Record<string, never>>(
+        `${feishuEndpoint}/reconnect`,
+        {},
+        options,
+      )
+      queryClient.setQueryData(['im-feishu', workspaceId], updated)
+      toast.success('正在重新连接飞书')
+    } catch {
+      setError('触发重连失败，请稍后重试。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const data = status.data
+  const connStatus = data ? resolveFeishuConnectionStatus(data) : 'disconnected'
 
   return (
-    <SettingsSection title="飞书" description="通过飞书机器人私聊提问，并在 LearnGraph 继续同一条会话。">
+    <ConnectorSection title="飞书" description="通过飞书机器人私聊提问，并在 LearnGraph 继续同一条会话。" variant={variant} status={connStatus} pending={status.isPending} failed={status.isError} personal={data?.personal_workspace}>
       <div className="space-y-3 pt-1">
         <div className="flex flex-wrap items-center gap-2">
+          {data?.personal_workspace ? <ConnectionStatusBadge status={connStatus} /> : null}
           {data?.personal_workspace && data.configured ? (
             <Badge variant={data.bound ? 'secondary' : 'outline'}>
               {data.bound ? '已绑定' : '待绑定'}
@@ -599,6 +766,17 @@ function FeishuChannelSection({
               </form>
             )}
 
+            {data.configured && !qrSession && (connStatus === 'retrying' || connStatus === 'error') && (
+              <ConnectionRetryNotice
+                status={connStatus}
+                lastError={data.last_error}
+                retryCount={data.retry_count}
+                nextRetryIn={data.next_retry_in}
+                busy={busy}
+                onRetry={() => void reconnect()}
+              />
+            )}
+
             {data.configured && !qrSession && (
               data.bound ? (
                 <div className="flex flex-col items-start gap-2">
@@ -606,9 +784,7 @@ function FeishuChannelSection({
                     <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
                     已绑定。问题发送后，会话会出现在 LearnGraph「飞书 · 学习助手」。
                   </p>
-                  <Button variant="outline" size="sm" disabled={busy} onClick={() => void act(true)}>
-                    解除绑定
-                  </Button>
+                  <DisconnectControl variant={variant} busy={busy} onDisconnect={() => void act(true)} label="解除绑定" description="飞书私聊将不再同步到当前 LearnGraph 会话。" />
                 </div>
               ) : (
                 <div className="flex flex-col items-start gap-2">
@@ -650,16 +826,18 @@ function FeishuChannelSection({
           </p>
         )}
       </div>
-    </SettingsSection>
+    </ConnectorSection>
   )
 }
 
 function WeChatChannelSection({
   workspaceId,
   onOpenTutorial,
+  variant,
 }: {
   workspaceId: string
   onOpenTutorial: () => void
+  variant: ConnectorVariant
 }) {
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
@@ -676,6 +854,12 @@ function WeChatChannelSection({
   const status = useQuery({
     queryKey: ['im-wechat', workspaceId],
     queryFn: () => apiClient.get<WeChatStatus>(wechatEndpoint, options),
+    refetchInterval: query => {
+      const d = query.state.data
+      const conn = d ? resolveWeChatConnectionStatus(d) : 'disconnected'
+      const ms = conn === 'connecting' || conn === 'retrying' ? 3000 : d?.configured && !d.session_expired ? 15000 : false
+      return adaptivePollInterval(ms)
+    },
   })
 
   useEffect(() => {
@@ -804,20 +988,36 @@ function WeChatChannelSection({
     }
   }
 
+  async function reconnect() {
+    setBusy(true)
+    setError('')
+    try {
+      const updated = await apiClient.post<WeChatStatus, Record<string, never>>(
+        `${wechatEndpoint}/reconnect`,
+        {},
+        options,
+      )
+      queryClient.setQueryData(['im-wechat', workspaceId], updated)
+      toast.success('正在重新连接微信')
+    } catch {
+      setError('触发重连失败，请稍后重试。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const data = status.data
+  const connStatus = data ? resolveWeChatConnectionStatus(data) : 'disconnected'
 
   return (
-    <SettingsSection
+    <ConnectorSection
+      variant={variant} status={connStatus} pending={status.isPending} failed={status.isError} personal={data?.personal_workspace}
       title="个人微信"
       description="通过微信 ClawBot（iLink）扫码授权接入私聊问答，并在 LearnGraph 继续同一条会话。"
     >
       <div className="space-y-3 pt-1">
         <div className="flex flex-wrap items-center gap-2">
-          {data?.personal_workspace && data.configured ? (
-            <Badge variant={data.session_expired ? 'destructive' : 'secondary'}>
-              {data.session_expired ? '登录已失效' : '已连接'}
-            </Badge>
-          ) : null}
+          {data?.personal_workspace ? <ConnectionStatusBadge status={connStatus} /> : null}
           <Button type="button" variant="outline" size="sm" onClick={onOpenTutorial}>
             <BookOpen className="size-3.5" />
             查看微信接入教程
@@ -877,6 +1077,20 @@ function WeChatChannelSection({
                     <AlertTriangle className="size-4 shrink-0" />
                     {data.last_error || '微信登录态已失效，请重新扫码登录。'}
                   </p>
+                ) : connStatus === 'retrying' || connStatus === 'error' ? (
+                  <ConnectionRetryNotice
+                    status={connStatus}
+                    lastError={data.last_error}
+                    retryCount={data.retry_count}
+                    nextRetryIn={data.next_retry_in}
+                    busy={busy}
+                    onRetry={() => void reconnect()}
+                  />
+                ) : connStatus === 'connecting' ? (
+                  <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                    <Loader2 className="size-4 shrink-0 animate-spin" />
+                    正在连接微信机器人{data.bot_id ? `（${data.bot_id}）` : ''}…
+                  </p>
                 ) : (
                   <p className="flex items-center gap-1.5 text-sm text-foreground">
                     <CheckCircle2 className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -894,9 +1108,7 @@ function WeChatChannelSection({
                     <QrCode className="size-3.5" />
                     {data.session_expired ? '重新扫码登录' : '重新扫码'}
                   </Button>
-                  <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void disconnect()}>
-                    退出登录
-                  </Button>
+                  <DisconnectControl variant={variant} busy={busy} onDisconnect={() => void disconnect()} label="退出登录" description="微信机器人将停止收发消息，恢复连接需要重新扫码。" />
                 </div>
               </div>
             )}
@@ -908,6 +1120,6 @@ function WeChatChannelSection({
           </p>
         )}
       </div>
-    </SettingsSection>
+    </ConnectorSection>
   )
 }

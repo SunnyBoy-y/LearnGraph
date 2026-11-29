@@ -1,0 +1,274 @@
+"""Agent tools for inspecting and proactively sending messages/media to bound IM channels (WeChat / Feishu)."""
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from app.core.config import get_settings
+from app.core.errors import AppError
+from app.services.im_channels import (
+    MAX_PROACTIVE_ATTACHMENTS,
+    actor,
+    get_proactive_im_status,
+    proactive_send_im,
+)
+
+STATUS_TOOL_NAME = "im_channel_status"
+SEND_TOOL_NAME = "send_im_message"
+TOOL_NAMES = frozenset({STATUS_TOOL_NAME, SEND_TOOL_NAME})
+
+
+class _ImAttachmentArg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: str = Field(..., min_length=1, max_length=64, description="Workspace file_id from list_session_files, generate_image, or sandbox_publish_file.")
+    kind: Literal["auto", "image", "file", "audio", "video"] = Field(
+        default="auto",
+        description="Media delivery kind. Use 'auto' to infer from MIME/extension, or 'file' to force raw file attachment without image/video compression.",
+    )
+    filename: str | None = Field(default=None, max_length=255, description="Optional override display filename.")
+
+
+class _SendImMessageArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    channel: Literal["wechat", "feishu", "all"] = Field(
+        default="wechat",
+        description="Target bound IM channel for the current user: 'wechat', 'feishu', or 'all' bound channels.",
+    )
+    text: str | None = Field(
+        default=None,
+        max_length=16000,
+        description="Optional text or Markdown message (auto-formatted for WeChat plain text or Feishu rich card).",
+    )
+    file_ids: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_PROACTIVE_ATTACHMENTS,
+        description="Optional list of durable workspace file_ids (images, documents, audio, video, archives) to send; media kind is auto-detected.",
+    )
+    attachments: list[_ImAttachmentArg] = Field(
+        default_factory=list,
+        max_length=MAX_PROACTIVE_ATTACHMENTS,
+        description="Optional structured attachment list when you need to specify explicit kind ('image'|'file'|'audio'|'video') or custom filename.",
+    )
+    sandbox_paths: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_PROACTIVE_ATTACHMENTS,
+        description="Optional relative paths in the current session sandbox workspace; automatically published to the workspace file zone and sent.",
+    )
+    voice_text: str | None = Field(
+        default=None,
+        max_length=3000,
+        description="Optional text to synthesize with the workspace TTS provider and send as a voice/audio message.",
+    )
+    html_content: str | None = Field(
+        default=None,
+        max_length=100000,
+        description="Optional HTML snippet or document to render into a PNG screenshot and send as an image.",
+    )
+    delivery_mode: Literal["relay", "notify", "delegate"] = Field(
+        default="relay",
+        description="Delivery semantics: 'relay' forwards content/artifacts as-is, 'notify' sends a brief source-attributed notification, 'delegate' asks the target channel's bound companion agent to handle independently (depth-limited to prevent loops).",
+    )
+
+
+def _inline_schema(model: type[BaseModel]) -> dict[str, Any]:
+    schema = model.model_json_schema()
+    defs = schema.pop("$defs", {})
+
+    def _resolve(value: Any) -> Any:
+        if isinstance(value, list):
+            return [_resolve(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        if "$ref" in value:
+            key = value["$ref"].removeprefix("#/$defs/")
+            return _resolve(defs[key])
+        return {k: _resolve(v) for k, v in value.items()}
+
+    return _resolve(schema)
+
+
+def tool_definitions() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": STATUS_TOOL_NAME,
+                "description": (
+                    "Check the current user's bound IM channels (WeChat and Feishu): whether configured, bound, "
+                    "ready for proactive push (including whether WeChat has a context_token and active session), "
+                    "and supported media types (text, image, file, audio, video, tts_voice, html_image). Read-only."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": SEND_TOOL_NAME,
+                "description": (
+                    "Proactively send text, files, images, audio, videos, TTS voice messages, or HTML-rendered images "
+                    "to the current user's own bound WeChat and/or Feishu (channel='wechat'|'feishu'|'all'). "
+                    "Can send existing workspace file_ids (call list_session_files first if unsure), sandbox_paths "
+                    "(files generated in the current session sandbox), synthesized voice via voice_text, or rendered "
+                    "PNG cards via html_content. Only sends to the current user's bound account in their personal "
+                    "workspace. Works in both interactive chats and scheduled tasks. For WeChat, the user must have "
+                    "sent at least one message to the bot so a context_token is cached."
+                ),
+                "parameters": _inline_schema(_SendImMessageArgs),
+            },
+        },
+    ]
+
+
+def execute(
+    runtime: Any,
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    chat_session_id: str | None = None,
+) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+    db = runtime.extensions.db
+    settings = runtime.settings or get_settings()
+
+    if name == STATUS_TOOL_NAME:
+        status = get_proactive_im_status(
+            db,
+            settings,
+            workspace_id=runtime.workspace_id,
+            user_id=runtime.actor_id,
+        )
+        return runtime._success(status, {"tool": name}, [])
+
+    if name != SEND_TOOL_NAME:
+        raise AppError(422, "im_tool_unknown", f"Unsupported IM tool: {name}")
+
+    try:
+        payload = _SendImMessageArgs.model_validate(arguments or {})
+    except ValidationError as exc:
+        raise AppError(
+            422,
+            "invalid_tool_arguments",
+            "send_im_message arguments are invalid",
+            {"validation_error": str(exc)},
+        ) from exc
+
+    ctx = actor(db, runtime.workspace_id, runtime.actor_id)
+    if ctx is None:
+        raise AppError(403, "im_actor_unavailable", "Unable to resolve current workspace actor for IM delivery")
+
+    attachments: list[dict[str, Any]] = []
+    seen_file_ids: set[str] = set()
+    for item in payload.attachments:
+        if item.file_id not in seen_file_ids:
+            attachments.append({
+                "file_id": item.file_id,
+                "kind": item.kind,
+                "filename": item.filename,
+            })
+            seen_file_ids.add(item.file_id)
+
+    for fid in payload.file_ids:
+        clean_fid = fid.strip()
+        if clean_fid and clean_fid not in seen_file_ids:
+            attachments.append({"file_id": clean_fid, "kind": "auto"})
+            seen_file_ids.add(clean_fid)
+
+    if payload.sandbox_paths:
+        if runtime.sandbox is None or not runtime.sandbox_authorized:
+            raise AppError(403, "sandbox_not_authorized", "Sandbox is not authorized in this session; pass file_ids instead")
+        if not chat_session_id:
+            raise AppError(422, "sandbox_session_required", "sandbox_paths requires an active chat session")
+        for raw_path in payload.sandbox_paths:
+            clean_path = raw_path.strip()
+            if not clean_path:
+                continue
+            published = runtime.sandbox.publish_workspace_file(
+                chat_session_id=chat_session_id,
+                path=clean_path,
+                content=None,
+                title=None,
+                sandbox_session_id=None,
+            )
+            pub_fid = str(published.get("file_id") or "").strip() if isinstance(published, dict) else ""
+            if not pub_fid:
+                raise AppError(422, "sandbox_publish_failed", f"Failed to publish sandbox file: {clean_path}")
+            if pub_fid not in seen_file_ids:
+                attachments.append({
+                    "file_id": pub_fid,
+                    "kind": "auto",
+                    "filename": str(published.get("filename") or "").strip() or None,
+                })
+                seen_file_ids.add(pub_fid)
+
+    source_kind = "agent_session"
+    source_title: str | None = None
+    if chat_session_id:
+        from app.domain.models import ChatSession
+
+        chat_row = db.get(ChatSession, chat_session_id)
+        if chat_row is not None:
+            source_title = chat_row.title or None
+            capsule = chat_row.context_capsule if isinstance(chat_row.context_capsule, dict) else {}
+            if chat_row.session_kind == "scheduled_task" or capsule.get("scheduled_task_id"):
+                source_kind = "scheduled_task"
+
+    exec_ctx = getattr(runtime, "_execution_context", None)
+    sender_agent_identity_id = getattr(exec_ctx, "agent_identity_id", None) if exec_ctx is not None else None
+    delegation_depth = int(getattr(exec_ctx, "delegation_depth", 0) or 0) if exec_ctx is not None else 0
+    result = proactive_send_im(
+        db,
+        settings,
+        ctx,
+        channel=payload.channel,
+        text=payload.text,
+        attachments=attachments,
+        voice_text=payload.voice_text,
+        html_content=payload.html_content,
+        source_kind=source_kind,
+        source_session_id=chat_session_id,
+        source_title=source_title,
+        sender_role="assistant",
+        sender_agent_identity_id=sender_agent_identity_id,
+        delivery_mode=payload.delivery_mode,
+        delegation_depth=delegation_depth,
+    )
+
+    try:
+        runtime.audit.record(
+            actor_id=runtime.actor_id,
+            action="im.proactive_send",
+            resource_type="im_channel",
+            resource_id=payload.channel,
+            outcome="success" if result.get("ok") else ("partial" if result.get("partial") else "failure"),
+            payload={
+                "channel": payload.channel,
+                "has_text": bool((payload.text or "").strip()),
+                "attachment_count": len(attachments),
+                "has_voice_text": bool((payload.voice_text or "").strip()),
+                "has_html_content": bool((payload.html_content or "").strip()),
+                "channels": {
+                    k: {"sent": v.get("sent"), "error_code": v.get("error_code")}
+                    for k, v in (result.get("channels") or {}).items()
+                },
+            },
+        )
+    except Exception:
+        pass
+
+    return runtime._success(
+        result,
+        {
+            "tool": name,
+            "channel": payload.channel,
+            "ok": bool(result.get("ok")),
+            "attachment_count": len(attachments),
+        },
+        [],
+    )

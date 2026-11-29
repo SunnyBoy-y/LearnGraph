@@ -259,4 +259,68 @@ describe('IMChannelsSettings', () => {
     await user.click(await screen.findByRole('button', { name: /扫码一键接入/ }))
     expect(await screen.findByRole('alert')).toHaveTextContent('无法连接飞书授权服务，请检查网络后重试或点击「手动配置」。')
   })
+
+  it('shows disconnected badges when unconfigured and retrying status with manual reconnect', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async path => {
+      if (path === '/im/feishu') {
+        return {
+          configured: true,
+          personal_workspace: true,
+          bound: true,
+          session_id: 'fs-sess-1',
+          config_source: 'user',
+          app_id: 'cli_demo',
+          connection_status: 'retrying',
+          last_error: '飞书长连接已断开（退出码 1），正在自动重试',
+          retry_count: 2,
+          next_retry_in: 10,
+        }
+      }
+      if (path === '/im/wechat') {
+        return {
+          configured: false,
+          personal_workspace: true,
+          bound: false,
+          session_id: null,
+          bot_id: null,
+          session_expired: false,
+          last_error: null,
+          connection_status: 'disconnected',
+        }
+      }
+      throw new Error(`unexpected GET ${path}`)
+    })
+
+    const postSpy = vi.spyOn(apiClient, 'post').mockImplementation(async path => {
+      if (path === '/im/feishu/reconnect') {
+        return {
+          configured: true,
+          personal_workspace: true,
+          bound: true,
+          session_id: 'fs-sess-1',
+          config_source: 'user',
+          app_id: 'cli_demo',
+          connection_status: 'connecting',
+          last_error: null,
+          retry_count: 0,
+          next_retry_in: null,
+        }
+      }
+      throw new Error(`unexpected POST ${path}`)
+    })
+
+    renderPanel()
+    const user = userEvent.setup()
+
+    expect(await screen.findByText('自动重试中')).toBeInTheDocument()
+    expect(screen.getByText('未连接')).toBeInTheDocument()
+    expect(screen.getByText('飞书长连接已断开（退出码 1），正在自动重试')).toBeInTheDocument()
+    expect(screen.getByText('约 10 秒后进行第 2 次自动重试')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /立即重试/ }))
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('/im/feishu/reconnect', {}, expect.anything())
+    })
+    expect(await screen.findByText('连接中')).toBeInTheDocument()
+  })
 })

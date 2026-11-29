@@ -29,6 +29,10 @@ from app.core.database import Base
 from app.core.errors import AppError
 from app.core.security import Principal
 from app.domain.im_models import (
+    ChannelConversation,
+    ChannelDeliveryRecord,
+    ChannelMessage,
+    ChannelMessagePart,
     IMBinding,
     IMBindingCode,
     IMChannelConfig,
@@ -60,6 +64,10 @@ class TestIMChannels(TestCase):
             IMInbound,
             IMMessageContext,
             IMOutbound,
+            ChannelConversation,
+            ChannelMessage,
+            ChannelMessagePart,
+            ChannelDeliveryRecord,
         )
         Base.metadata.create_all(self.engine, tables=[m.__table__ for m in models])
         self.db = Session(self.engine, expire_on_commit=False)
@@ -1012,6 +1020,133 @@ class TestIMChannels(TestCase):
             self.assertEqual(st['preferred_provider_id'], 'prov-1')
             self.assertEqual(st['preferred_model_id'], 'gpt-5')
             self.assertFalse(st['active_reply_in_progress'])
+
+    def test_wechat_silk_voice_bubble_and_inbound_silk_decode(self):
+        from pathlib import Path
+        import tempfile
+        from types import SimpleNamespace as NS
+
+        from app.services import im_media, im_wechat
+
+        db = self.db
+        ctx_a = self.context('a')
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(
+                storage_root=Path(tmp),
+                secret_provider='environment',
+                master_key='test-master-key-for-im-channels',
+                durable_queue_enabled=True,
+            )
+            self._assert_wechat_silk_voice_flow(db, settings, ctx_a, im_media, im_wechat, NS)
+
+    def _assert_wechat_silk_voice_flow(self, db, settings, ctx_a, im_media, im_wechat, NS):
+
+        # 1. synthesize_tts_audio with prefer_silk=True outputs Tencent-format SILK v3
+        class _FakeTTS:
+            async def stream(self, text, **kw):
+                yield NS(audio=b'\x00\x00' * 12000, sample_rate=24000)
+
+            async def close(self):
+                pass
+
+        with patch('app.services.im_media.tts_provider_for_workspace', return_value=_FakeTTS()):
+            tts_out = im_media.synthesize_tts_audio(
+                db,
+                ctx_a,
+                settings,
+                text='你好，这是微信语音条测试',
+                prefer_silk=True,
+            )
+        self.assertIsNotNone(tts_out)
+        silk_bytes, filename, mime_type, duration_ms = tts_out
+        self.assertEqual(filename, 'reply.silk')
+        self.assertEqual(mime_type, 'audio/silk')
+        self.assertTrue(silk_bytes.startswith(b'\x02#!SILK_V3'))
+        self.assertGreaterEqual(duration_ms, 400)
+
+        # 2. decode_silk_to_wav decodes both Tencent-prefixed and raw SILK_V3 payloads to WAV
+        wav_from_tencent = im_media.decode_silk_to_wav(silk_bytes, sample_rate=24000)
+        self.assertIsNotNone(wav_from_tencent)
+        self.assertEqual(wav_from_tencent[:4], b'RIFF')
+        self.assertEqual(wav_from_tencent[8:12], b'WAVE')
+
+        wav_from_raw = im_media.decode_silk_to_wav(silk_bytes[1:], sample_rate=24000)
+        self.assertIsNotNone(wav_from_raw)
+        self.assertEqual(wav_from_raw[:4], b'RIFF')
+
+        # 3. im_wechat.send_audio sends native voice_item (media_type=4, type=3) for .wav as well as .silk
+        fake_uploaded = {
+            'encrypt_query_param': 'enc-silk-1',
+            'aes_key': 'aes-silk-1',
+            'encrypt_type': 1,
+        }
+        with (
+            patch('app.services.im_wechat._upload_media', return_value=fake_uploaded) as up_mock,
+            patch('app.services.im_wechat._send_ilink_message', return_value='rcpt-voice-1') as msg_mock,
+            patch('app.services.im_wechat.send_file', return_value='rcpt-file-fallback') as file_mock,
+        ):
+            rcpt = im_wechat.send_audio(
+                'u1@im.wechat',
+                wav_from_tencent,
+                'reply.wav',
+                'nonce-wav-1',
+                duration_ms=500,
+                bot_token='tok',
+                context_token='ctx-1',
+            )
+        self.assertEqual(rcpt, 'rcpt-voice-1')
+        self.assertEqual(file_mock.call_count, 0)
+        self.assertEqual(up_mock.call_count, 1)
+        self.assertEqual(up_mock.call_args.kwargs['media_type'], 4)
+        self.assertTrue(up_mock.call_args.args[1].startswith(b'\x02#!SILK_V3'))
+        sent_items = msg_mock.call_args.args[1]
+        self.assertEqual(len(sent_items), 1)
+        self.assertEqual(sent_items[0]['type'], 3)
+        self.assertEqual(sent_items[0]['voice_item']['encode_type'], 6)
+        self.assertEqual(sent_items[0]['voice_item']['sample_rate'], 24000)
+
+        # 4. Unconvertible audio payload gracefully falls back to send_file
+        with (
+            patch('app.services.im_wechat._upload_media') as up_mock,
+            patch('app.services.im_wechat.send_file', return_value='rcpt-file-fallback') as file_mock,
+        ):
+            rcpt = im_wechat.send_audio(
+                'u1@im.wechat',
+                b'not-a-valid-audio-stream',
+                'broken.wav',
+                'nonce-bad-1',
+                bot_token='tok',
+                context_token='ctx-1',
+            )
+        self.assertEqual(rcpt, 'rcpt-file-fallback')
+        self.assertEqual(up_mock.call_count, 0)
+        self.assertEqual(file_mock.call_count, 1)
+
+        # 5. Inbound WeChat .silk audio is decoded to WAV before calling workspace ASR
+        seen_calls: list[tuple[str, str, bytes]] = []
+
+        class _FakeASR:
+            def transcribe(self, *, filename: str, mime_type: str, content: bytes):
+                seen_calls.append((filename, mime_type, content))
+                return NS(text='本地ASR识别出的微信语音')
+
+        with patch('app.services.im_media.transcription_provider_for_workspace', return_value=_FakeASR()):
+            transcript = im_media.transcribe_im_audio(
+                db,
+                ctx_a,
+                settings,
+                file_record=None,
+                raw_bytes=silk_bytes,
+                filename='wx_voice.silk',
+                mime_type='audio/silk',
+                idempotency_key='wx-asr-1',
+                fallback_text='微信自带兜底文本',
+            )
+        self.assertEqual(transcript, '本地ASR识别出的微信语音')
+        self.assertEqual(len(seen_calls), 1)
+        self.assertEqual(seen_calls[0][0], 'wx_voice.wav')
+        self.assertEqual(seen_calls[0][1], 'audio/wav')
+        self.assertEqual(seen_calls[0][2][:4], b'RIFF')
 
 
 

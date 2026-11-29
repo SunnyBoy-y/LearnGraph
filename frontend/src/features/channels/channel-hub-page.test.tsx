@@ -1,0 +1,465 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { apiClient } from '@/api/client'
+import { ChannelHubPage } from './channel-hub-page'
+
+vi.mock('@/features/auth/auth-context-value', () => ({
+  useAuth: () => ({ workspaceId: 'ws-1', user: { id: 'u-1', username: 'alice' } }),
+}))
+
+vi.mock('@/features/settings/im-channels-settings', () => ({
+  IMChannelsSettings: () => <div data-testid="mock-im-settings">IM Settings</div>,
+}))
+
+function renderHub(initialPath = '/w/ws-1/channels') {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[initialPath]}>
+        <Routes>
+          <Route element={<ChannelHubPage />} path="/w/:workspaceId/channels" />
+          <Route element={<ChannelHubPage />} path="/w/:workspaceId/channels/:conversationId" />
+          <Route element={<div>Chat Target</div>} path="/w/:workspaceId/chat/:sessionId" />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+describe('ChannelHubPage', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    Element.prototype.scrollIntoView = vi.fn()
+  })
+
+  it('renders channel list, ledger messages with source attribution, dual-mode send, and retry', async () => {
+    const user = userEvent.setup()
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path: string) => {
+      if (path === '/living-agent/identities') {
+        return [
+          {
+            id: 'cat-tuanzi',
+            identity_name: '团子',
+            avatar_color: 'amber',
+            is_default: true,
+            user_callname: '主人',
+            relationship_mode: 'pet',
+            persona_archetype: 'mischievous',
+            companion_style: 'humorous',
+            bio_text: '主动探索、日常陪伴、幽默毒舌',
+            enabled: true,
+            current_status: 'resting',
+            bound_channels: ['wechat'],
+          },
+          {
+            id: 'cat-momo',
+            identity_name: '墨墨',
+            avatar_color: 'violet',
+            is_default: false,
+            user_callname: '同学',
+            relationship_mode: 'friend',
+            persona_archetype: 'gentle_observer',
+            companion_style: 'gentle',
+            bio_text: '稳重、理性、幽默',
+            enabled: true,
+            current_status: 'resting',
+            bound_channels: [],
+          },
+        ]
+      }
+      if (path === '/im/hub/conversations') {
+        return {
+          personal_workspace: true,
+          durable_queue_enabled: true,
+          conversations: [
+            {
+              id: 'conv-wx',
+              platform: 'wechat',
+              title: '微信 · 学习助手',
+              connection: 'wechat:bot1',
+              external_conversation_id: 'wx_alice',
+              agent_identity_id: 'cat-tuanzi',
+              agent_identity: {
+                id: 'cat-tuanzi',
+                identity_name: '团子',
+                avatar_color: 'amber',
+                persona_archetype: 'mischievous',
+                companion_style: 'humorous',
+                bio_text: '主动探索、日常陪伴、幽默毒舌',
+                enabled: true,
+              },
+              configured: true,
+              bound: true,
+              connected: true,
+              connection_status: 'connected',
+              session_expired: false,
+              can_send: true,
+              can_send_reason: null,
+              has_context_token: true,
+              last_error: null,
+              default_session_id: 'sess-wx-default',
+              preferred_provider_id: null,
+              preferred_model_id: null,
+              active_reply_in_progress: false,
+              last_message_at: '2026-11-28T14:20:00Z',
+              last_message_preview: '这是你今天的 Java 学习路线。',
+              message_count: 2,
+            },
+          ],
+        }
+      }
+      if (path.startsWith('/im/hub/conversations/conv-wx/messages')) {
+        return {
+          conversation_id: 'conv-wx',
+          platform: 'wechat',
+          title: '微信 · 学习助手',
+          default_session_id: 'sess-wx-default',
+          messages: [
+            {
+              id: 'm-1',
+              conversation_id: 'conv-wx',
+              direction: 'inbound',
+              sender_role: 'user',
+              external_message_id: 'ext-1',
+              source_kind: 'channel_chat',
+              source_session_id: 'sess-wx-default',
+              source_session_exists: true,
+              source_message_id: null,
+              source_title: '微信 · 学习助手',
+              text: '帮我看看杭州的天气',
+              reply_to_message_id: null,
+              reply_to_preview: null,
+              delivery_status: 'delivered',
+              error_code: null,
+              error_message: null,
+              retry_count: 0,
+              platform_receipt: null,
+              can_retry: false,
+              created_at: '2026-11-28T14:18:00Z',
+              updated_at: '2026-11-28T14:18:00Z',
+              parts: [],
+            },
+            {
+              id: 'm-2',
+              conversation_id: 'conv-wx',
+              direction: 'outbound',
+              sender_role: 'assistant',
+              external_message_id: 'ext-2',
+              source_kind: 'agent_session',
+              source_session_id: 'sess-java',
+              source_session_exists: true,
+              source_message_id: 'am-1',
+              source_title: 'Java 学习会话',
+              text: '这是你今天的 Java 学习路线。',
+              reply_to_message_id: null,
+              reply_to_preview: null,
+              delivery_status: 'partial_failed',
+              error_code: 'wechat_upload_failed',
+              error_message: '上传超时',
+              retry_count: 0,
+              platform_receipt: 'rcpt-1',
+              can_retry: true,
+              created_at: '2026-11-28T14:20:00Z',
+              updated_at: '2026-11-28T14:20:00Z',
+              parts: [
+                {
+                  id: 'p-1',
+                  ordinal: 0,
+                  part_type: 'file',
+                  file_id: 'file-1',
+                  filename: 'Java 学习路线.pdf',
+                  mime_type: 'application/pdf',
+                  payload: null,
+                  delivery_status: 'failed',
+                  external_item_id: null,
+                  error_message: '上传超时',
+                },
+              ],
+            },
+          ],
+        }
+      }
+      throw new Error(`Unexpected GET ${path}`)
+    })
+
+    const postSpy = vi.spyOn(apiClient, 'post').mockImplementation(async (path: string) => {
+      if (path === '/im/hub/messages/m-2/retry') {
+        return { ok: true, partial: false, message: null }
+      }
+      if (path === '/im/hub/conversations/conv-wx/send') {
+        return { mode: 'direct', ok: true, partial: false, message: null }
+      }
+      throw new Error(`Unexpected POST ${path}`)
+    })
+
+    renderHub()
+
+    expect(await screen.findByTestId('channel-item-wechat')).toBeInTheDocument()
+    expect(await screen.findByText('帮我看看杭州的天气')).toBeInTheDocument()
+    expect(screen.getByText('Java 学习路线.pdf')).toBeInTheDocument()
+    expect(screen.getByText('部分失败')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '添加渠道' })).not.toBeInTheDocument()
+
+    const sourceLink = screen.getByTestId('channel-source-link')
+    expect(sourceLink).toHaveTextContent('来自会话 · Java 学习会话')
+    expect(sourceLink).toHaveAttribute('href', '/w/ws-1/chat/sess-java?message=am-1')
+
+    // Retry failed message (button on failed attachment or status row)
+    const retryButtons = screen.getAllByRole('button', { name: '重试' })
+    await user.click(retryButtons[0])
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('/im/hub/messages/m-2/retry', {}, undefined)
+    })
+
+    // Switch to direct send mode via compact bottom dropdown and send a message
+    await user.click(screen.getByTestId('channel-mode-trigger'))
+    await user.click(screen.getByTestId('channel-mode-direct'))
+    const textarea = screen.getByPlaceholderText(/直接发送消息到微信/)
+    await user.type(textarea, '晚上记得复习并发编程')
+    await user.click(screen.getByRole('button', { name: '发送' }))
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/im/hub/conversations/conv-wx/send',
+        expect.objectContaining({
+          mode: 'direct',
+          text: '晚上记得复习并发编程',
+        }),
+        undefined,
+      )
+    })
+  })
+
+  it('shows structured fallback card without broken img when image preview fails while delivery is accepted', async () => {
+    vi.spyOn(apiClient, 'getBlob').mockRejectedValue(new Error('404 not found'))
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path: string) => {
+      if (path === '/im/hub/conversations') {
+        return {
+          personal_workspace: true,
+          durable_queue_enabled: true,
+          conversations: [
+            {
+              id: 'conv-fs',
+              platform: 'feishu',
+              title: '飞书 · 学习助手',
+              connection: 'feishu:bot1',
+              external_conversation_id: 'ou_1',
+              configured: true,
+              bound: true,
+              connected: true,
+              connection_status: 'connected',
+              session_expired: false,
+              can_send: true,
+              can_send_reason: null,
+              has_context_token: true,
+              last_error: null,
+              default_session_id: 'sess-fs',
+              preferred_provider_id: null,
+              preferred_model_id: null,
+              active_reply_in_progress: false,
+              last_message_at: '2026-11-29T00:57:00Z',
+              last_message_preview: '[图片] mmexport1795776263002.jpg',
+              message_count: 1,
+            },
+          ],
+        }
+      }
+      if (path.startsWith('/im/hub/conversations/conv-fs/messages')) {
+        return {
+          conversation_id: 'conv-fs',
+          platform: 'feishu',
+          title: '飞书 · 学习助手',
+          default_session_id: 'sess-fs',
+          messages: [
+            {
+              id: 'm-img',
+              conversation_id: 'conv-fs',
+              direction: 'outbound',
+              sender_role: 'operator',
+              external_message_id: 'ext-img',
+              source_kind: 'direct_send',
+              source_session_id: null,
+              source_session_exists: false,
+              source_message_id: null,
+              source_title: '渠道中心 · 直接发送',
+              text: '',
+              reply_to_message_id: null,
+              reply_to_preview: null,
+              delivery_status: 'accepted',
+              error_code: null,
+              error_message: null,
+              retry_count: 0,
+              platform_receipt: 'rcpt-img',
+              can_retry: false,
+              created_at: '2026-11-29T00:57:00Z',
+              updated_at: '2026-11-29T00:57:00Z',
+              parts: [
+                {
+                  id: 'p-jpg',
+                  ordinal: 0,
+                  part_type: 'image',
+                  file_id: 'file-missing',
+                  filename: 'mmexport1795776263002.jpg',
+                  mime_type: 'image/jpeg',
+                  payload: null,
+                  delivery_status: 'accepted',
+                  external_item_id: 'img-1',
+                  error_message: null,
+                },
+              ],
+            },
+          ],
+        }
+      }
+      throw new Error(`Unexpected GET ${path}`)
+    })
+
+    renderHub()
+
+    const card = await screen.findByTestId('channel-attachment-card')
+    expect(card).toHaveTextContent('mmexport1795776263002.jpg')
+    expect(card).toHaveTextContent('图片 · 本地预览不可用')
+    expect(screen.getByText('平台已接受')).toBeInTheDocument()
+    expect(document.querySelectorAll('img')).toHaveLength(0)
+  })
+
+  it('allows switching channel agent binding and displays My Agents section', async () => {
+    const user = userEvent.setup()
+    let boundAgentId: string | null = 'cat-tuanzi'
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path: string) => {
+      if (path === '/living-agent/identities') {
+        return [
+          {
+            id: 'cat-tuanzi',
+            identity_name: '团子',
+            avatar_color: 'amber',
+            is_default: true,
+            user_callname: '主人',
+            relationship_mode: 'pet',
+            persona_archetype: 'mischievous',
+            companion_style: 'humorous',
+            bio_text: '主动探索、日常陪伴',
+            enabled: true,
+            current_status: 'resting',
+            bound_channels: boundAgentId === 'cat-tuanzi' ? ['wechat'] : [],
+          },
+          {
+            id: 'cat-momo',
+            identity_name: '墨墨',
+            avatar_color: 'violet',
+            is_default: false,
+            user_callname: '同学',
+            relationship_mode: 'friend',
+            persona_archetype: 'gentle_observer',
+            companion_style: 'gentle',
+            bio_text: '稳重、理性',
+            enabled: true,
+            current_status: 'resting',
+            bound_channels: boundAgentId === 'cat-momo' ? ['wechat'] : [],
+          },
+        ]
+      }
+      if (path === '/im/hub/conversations') {
+        return {
+          personal_workspace: true,
+          durable_queue_enabled: true,
+          conversations: [
+            {
+              id: 'conv-wx',
+              platform: 'wechat',
+              title: '微信 · 学习助手',
+              connection: 'wechat:bot1',
+              external_conversation_id: 'wx_alice',
+              agent_identity_id: boundAgentId,
+              agent_identity:
+                boundAgentId === 'cat-momo'
+                  ? {
+                      id: 'cat-momo',
+                      identity_name: '墨墨',
+                      avatar_color: 'violet',
+                      persona_archetype: 'gentle_observer',
+                      companion_style: 'gentle',
+                      bio_text: '稳重、理性',
+                      enabled: true,
+                    }
+                  : boundAgentId === 'cat-tuanzi'
+                    ? {
+                        id: 'cat-tuanzi',
+                        identity_name: '团子',
+                        avatar_color: 'amber',
+                        persona_archetype: 'mischievous',
+                        companion_style: 'humorous',
+                        bio_text: '主动探索、日常陪伴',
+                        enabled: true,
+                      }
+                    : null,
+              configured: true,
+              bound: true,
+              connected: true,
+              connection_status: 'connected',
+              session_expired: false,
+              can_send: true,
+              can_send_reason: null,
+              has_context_token: true,
+              last_error: null,
+              default_session_id: 'sess-wx-default',
+              preferred_provider_id: null,
+              preferred_model_id: null,
+              active_reply_in_progress: false,
+              last_message_at: '2026-11-28T14:20:00Z',
+              last_message_preview: '你好',
+              message_count: 0,
+            },
+          ],
+        }
+      }
+      if (path.startsWith('/im/hub/conversations/conv-wx/messages')) {
+        return {
+          conversation_id: 'conv-wx',
+          platform: 'wechat',
+          title: '微信 · 学习助手',
+          default_session_id: 'sess-wx-default',
+          messages: [],
+        }
+      }
+      throw new Error(`Unexpected GET ${path}`)
+    })
+
+    const patchSpy = vi.spyOn(apiClient, 'patch').mockImplementation(async (_path: string, body?: unknown) => {
+      const payload = body as { agent_identity_id?: string | null }
+      boundAgentId = payload?.agent_identity_id ?? null
+      return {
+        platform: 'wechat',
+        conversation_id: 'conv-wx',
+        agent_identity_id: boundAgentId,
+        agent_identity:
+          boundAgentId === 'cat-momo'
+            ? { id: 'cat-momo', identity_name: '墨墨', avatar_color: 'violet', persona_archetype: 'gentle_observer', companion_style: 'gentle', bio_text: '', enabled: true }
+            : null,
+      }
+    })
+
+    renderHub()
+
+    expect(await screen.findByTestId('agent-identity-row-cat-tuanzi')).toHaveTextContent('团子')
+    expect(screen.getByTestId('agent-identity-row-cat-momo')).toHaveTextContent('墨墨')
+
+    await user.click(screen.getByTestId('channel-agent-selector'))
+    await user.click(await screen.findByTestId('bind-agent-option-cat-momo'))
+
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith(
+        '/im/hub/conversations/conv-wx/agent',
+        { agent_identity_id: 'cat-momo' },
+        undefined,
+      )
+    })
+  })
+})

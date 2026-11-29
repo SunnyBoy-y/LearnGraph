@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Literal
 
 from fastapi import APIRouter
+from fastapi import Query
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
@@ -15,7 +17,9 @@ from app.services.im_channels import (
     encode_wechat_secret_payload,
     feishu_config_for_user,
     feishu_connection_for_user,
+    get_proactive_im_status,
     issue_code,
+    proactive_send_im,
     wechat_config_for_user,
     wechat_connection_for_user,
 )
@@ -23,6 +27,13 @@ from app.services.im_feishu import feishu_qr_manager
 from app.services.im_feishu_manager import feishu_listener_manager
 from app.services.im_wechat import wechat_qr_manager
 from app.services.im_wechat_manager import wechat_listener_manager
+from app.services.channel_hub import (
+    list_hub_conversations,
+    list_hub_messages,
+    retry_hub_message,
+    send_hub_message,
+    set_channel_agent_binding,
+)
 from app.services.provider_secrets import encrypt_provider_secret
 
 router = APIRouter(prefix="/im", tags=["IM"])
@@ -629,6 +640,21 @@ class ImBindingModelRequest(BaseModel):
     model_id: str | None = Field(default=None, max_length=128)
 
 
+class ImProactiveAttachmentRequest(BaseModel):
+    file_id: str = Field(..., min_length=1, max_length=64)
+    kind: Literal["auto", "image", "file", "audio", "video"] = "auto"
+    filename: str | None = Field(default=None, max_length=255)
+
+
+class ImProactiveSendRequest(BaseModel):
+    text: str | None = Field(default=None, max_length=16000)
+    file_ids: list[str] = Field(default_factory=list, max_length=10)
+    attachments: list[ImProactiveAttachmentRequest] = Field(default_factory=list, max_length=10)
+    voice_text: str | None = Field(default=None, max_length=3000)
+    html_content: str | None = Field(default=None, max_length=100000)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
 def _update_binding_model(
     db: DB,
     context: CurrentWorkspace,
@@ -685,3 +711,172 @@ def update_wechat_binding_model(
         else (None, None)
     )
     return _update_binding_model(db, context, connection, body)
+
+
+@router.get("/proactive/status")
+def proactive_status(
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    _require_personal_workspace(context)
+    return get_proactive_im_status(
+        db,
+        settings,
+        workspace_id=context.workspace_id,
+        user_id=context.principal.user_id,
+    )
+
+
+@router.post("/{provider}/send")
+def proactive_send(
+    provider: Literal["wechat", "feishu", "all"],
+    body: ImProactiveSendRequest,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    _require_personal_workspace(context)
+    attachments = [item.model_dump() for item in body.attachments]
+    seen = {item["file_id"] for item in attachments}
+    for fid in body.file_ids:
+        clean = fid.strip()
+        if clean and clean not in seen:
+            attachments.append({"file_id": clean, "kind": "auto"})
+            seen.add(clean)
+    return proactive_send_im(
+        db,
+        settings,
+        context,
+        channel=provider,
+        text=body.text,
+        attachments=attachments,
+        voice_text=body.voice_text,
+        html_content=body.html_content,
+        idempotency_key=body.idempotency_key,
+        source_kind="direct_send",
+        sender_role="operator",
+    )
+
+
+class ChannelHubSendRequest(BaseModel):
+    mode: Literal["direct", "agent"] = "direct"
+    text: str | None = Field(default=None, max_length=16000)
+    file_ids: list[str] = Field(default_factory=list, max_length=10)
+    attachments: list[ImProactiveAttachmentRequest] = Field(default_factory=list, max_length=10)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+@router.get("/hub/conversations")
+def hub_conversations(
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    return list_hub_conversations(
+        db,
+        settings,
+        workspace_id=context.workspace_id,
+        user_id=context.principal.user_id,
+    )
+
+
+@router.get("/hub/conversations/{conversation_id}/messages")
+def hub_messages(
+    conversation_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    q: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=80, ge=1, le=200),
+) -> dict:
+    _require_personal_workspace(context)
+    return list_hub_messages(
+        db,
+        workspace_id=context.workspace_id,
+        user_id=context.principal.user_id,
+        conversation_id=conversation_id,
+        q=q,
+        limit=limit,
+    )
+
+
+@router.post("/hub/conversations/{conversation_id}/send")
+def hub_send(
+    conversation_id: str,
+    body: ChannelHubSendRequest,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    _require_personal_workspace(context)
+    attachments = [item.model_dump() for item in body.attachments]
+    seen = {item["file_id"] for item in attachments}
+    for fid in body.file_ids:
+        clean = fid.strip()
+        if clean and clean not in seen:
+            attachments.append({"file_id": clean, "kind": "auto"})
+            seen.add(clean)
+    return send_hub_message(
+        db,
+        settings,
+        context,
+        conversation_id=conversation_id,
+        mode=body.mode,
+        text=body.text,
+        attachments=attachments,
+        idempotency_key=body.idempotency_key,
+    )
+
+
+class ChannelAgentBindingRequest(BaseModel):
+    agent_identity_id: str | None = Field(default=None, max_length=64)
+
+
+@router.patch("/hub/conversations/{conversation_id}/agent")
+def hub_bind_conversation_agent(
+    conversation_id: str,
+    body: ChannelAgentBindingRequest,
+    db: DB,
+    context: CurrentWorkspace,
+) -> dict:
+    _require_personal_workspace(context)
+    return set_channel_agent_binding(
+        db,
+        workspace_id=context.workspace_id,
+        user_id=context.principal.user_id,
+        conversation_id=conversation_id,
+        agent_identity_id=body.agent_identity_id,
+    )
+
+
+@router.patch("/channels/{platform}/agent")
+def bind_platform_agent(
+    platform: Literal["wechat", "feishu"],
+    body: ChannelAgentBindingRequest,
+    db: DB,
+    context: CurrentWorkspace,
+) -> dict:
+    _require_personal_workspace(context)
+    return set_channel_agent_binding(
+        db,
+        workspace_id=context.workspace_id,
+        user_id=context.principal.user_id,
+        platform=platform,
+        agent_identity_id=body.agent_identity_id,
+    )
+
+
+@router.post("/hub/messages/{message_id}/retry")
+def hub_retry_message(
+    message_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    _require_personal_workspace(context)
+    return retry_hub_message(
+        db,
+        settings,
+        context,
+        message_id=message_id,
+    )
