@@ -171,6 +171,8 @@ export interface VoiceRealtimeDeliveryStats {
   lastDropAt: string | null;
 }
 export interface VoiceSessionSnapshot {
+  /** Display-only lifecycle flag for the latency dashboard. */
+  latencyCallEnded?: boolean;
   lowLatencyMode?: boolean;
   lowLatencySaving?: boolean;
   conversationPolicy?: { quiet: boolean; background_muted: boolean; wait_for_scene: boolean; mode: string };
@@ -1619,11 +1621,7 @@ function persistVoicePreferences(patch: Record<string, unknown>) {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...readVoicePreferences(), ...patch })); } catch { /* storage is optional */ }
 }
 function persistLimit(value: ThinkingLimit) { persistVoicePreferences({ thinkingLimit: value }); }
-function storedLowLatencyMode(): boolean | undefined {
-  const value = readVoicePreferences().lowLatencyMode;
-  return typeof value === "boolean" ? value : undefined;
-}
-function readLowLatencyMode() { return storedLowLatencyMode() === true; }
+let pendingInitialLowLatencyMode: boolean | undefined;
 
 /**
  * Turn a `getUserMedia` rejection into something the user can act on.
@@ -1895,7 +1893,7 @@ export const voiceSessionController = {
   open(workspaceId: string, sessionId: string, modelId?: string | null, providerId?: string | null) {
     const same = snapshot.workspaceId === workspaceId && snapshot.sessionId === sessionId;
     if (!same) {
-      if (snapshot.sessionId) voiceSessionController.disconnect();
+      if (snapshot.sessionId) voiceSessionController.disconnect({ preserveLatency: false });
       else invalidateVoiceConnection();
       playbackTranscript.reset();
       userTranscript.reset();
@@ -1931,7 +1929,10 @@ export const voiceSessionController = {
           });
       }
     }
-    if (!same) update({ lowLatencyMode: readLowLatencyMode(), lowLatencySaving: false });
+    if (!same) {
+      pendingInitialLowLatencyMode = undefined;
+      update({ lowLatencyMode: false, lowLatencySaving: false });
+    }
     void loadVoiceCapabilities();
   },
   setThinkingLimit(value: ThinkingLimit) { persistLimit(value); update({ thinkingLimit: value }); },
@@ -1944,15 +1945,16 @@ export const voiceSessionController = {
     }
   },
   async setLowLatencyMode(enabled: boolean) {
-    if (snapshot.lowLatencySaving) return;
+    if (snapshot.lowLatencySaving || snapshot.transport === 'connecting') return;
     const current = captureVoiceOwner();
     update({ lowLatencySaving: true });
     try {
-      if (snapshot.sessionIdRemote && snapshot.transport === "connected") {
+      if (snapshot.sessionIdRemote) {
         await apiClient.patch(`/voice/sessions/${snapshot.sessionIdRemote}/preferences`, { low_latency_mode: enabled });
+      } else {
+        pendingInitialLowLatencyMode = enabled;
       }
       if (!current()) return;
-      persistVoicePreferences({ lowLatencyMode: enabled });
       update({
         lowLatencyMode: enabled, lowLatencySaving: false,
         error: snapshot.error?.startsWith("低延迟模式保存失败") ? null : snapshot.error,
@@ -2114,7 +2116,7 @@ export const voiceSessionController = {
       // Reconnect the existing durable voice session so its event cursor and
       // unfinished turn survive WebRTC renegotiation.  A fresh session is only
       // created for the first connection.
-      const createSession = () => apiClient.post<{ id?: string; session_id?: string; sessionId?: string; low_latency_mode?: boolean; runtime_ready?: boolean; signaling_url?: string | null; websocket_url?: string | null; reason?: string; session_epoch?: number; tasks?: Array<Record<string, unknown>>; results?: Array<Record<string, unknown>> }>(path, { session_id: snapshot.sessionId, thinking_limit: snapshot.thinkingLimit, low_latency_mode: storedLowLatencyMode(), model_id: snapshot.modelId, provider_id: snapshot.providerId, after_event_seq: snapshot.lastEventSeq, last_event_seq: snapshot.lastEventSeq, client_environment: initialVoiceEnvironment() }, { signal: connectionController.signal });
+      const createSession = () => apiClient.post<{ id?: string; session_id?: string; sessionId?: string; low_latency_mode?: boolean; runtime_ready?: boolean; signaling_url?: string | null; websocket_url?: string | null; reason?: string; session_epoch?: number; tasks?: Array<Record<string, unknown>>; results?: Array<Record<string, unknown>> }>(path, { session_id: snapshot.sessionId, thinking_limit: snapshot.thinkingLimit, low_latency_mode: pendingInitialLowLatencyMode, model_id: snapshot.modelId, provider_id: snapshot.providerId, after_event_seq: snapshot.lastEventSeq, last_event_seq: snapshot.lastEventSeq, client_environment: initialVoiceEnvironment() }, { signal: connectionController.signal });
       let result;
       if (snapshot.sessionIdRemote) {
         try {
@@ -2145,15 +2147,8 @@ export const voiceSessionController = {
         return;
       }
       connectingRemoteId = remoteId;
-      if (storedLowLatencyMode() === undefined && typeof result?.low_latency_mode === "boolean") {
-        update({ lowLatencyMode: result.low_latency_mode });
-      }
-      const lowLatencyMode = Boolean(snapshot.lowLatencyMode);
-      if (remoteId && (result?.low_latency_mode !== undefined || lowLatencyMode)
-          && result?.low_latency_mode !== lowLatencyMode) {
-        await apiClient.patch(`/voice/sessions/${remoteId}/preferences`, { low_latency_mode: lowLatencyMode }, { signal: connectionController.signal });
-        checkCurrent();
-      }
+      pendingInitialLowLatencyMode = undefined;
+      update({ lowLatencyMode: result?.low_latency_mode === true });
       if (remoteId) persistRemoteSession(workspaceId, sessionId, remoteId);
       const environmentSessionId = remoteId;
       void environmentPromise.then(async (environment) => {
@@ -2456,11 +2451,24 @@ export const voiceSessionController = {
         scheduleReconnect();
         return;
       }
+      const isNonRetryableVoiceError =
+        Boolean(describeMicrophoneError(error)) ||
+        (error instanceof ApiError &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          error.status !== 408 &&
+          error.status !== 429) ||
+        (error instanceof VoiceSocketError &&
+          ["unauthorized", "invalid_start"].includes(error.code));
+      if (!isNonRetryableVoiceError && (reconnectAttempt > 0 || reconnectingExistingSession)) {
+        scheduleReconnect();
+        return;
+      }
       const message = describeMicrophoneError(error) ?? describeVoiceApiError(error) ?? (error instanceof Error ? error.message : "语音连接失败");
       update({ transport: "error", state: "error", error: message });
     }
   },
-  disconnect({ preserveLatency = false }: { preserveLatency?: boolean } = {}) {
+  disconnect({ preserveLatency = true }: { preserveLatency?: boolean } = {}) {
     update({ lowLatencySaving: false });
     const remote = snapshot.sessionIdRemote ?? connectingRemoteId;
     const pendingRemote = connectingRemoteId;
@@ -2468,6 +2476,7 @@ export const voiceSessionController = {
     connectingRemoteCloser = null;
     closePendingRemote?.();
     const wasConnected = ["connected", "connecting", "reconnecting"].includes(snapshot.transport);
+    const latencyCallEnded = preserveLatency && Boolean(snapshot.latencyCallEnded || remote || snapshot.transport === "connected" || snapshot.transport === "reconnecting");
     invalidateVoiceConnection();
     connectingRemoteId = null;
     reconnectAttempt = 0;
@@ -2487,7 +2496,7 @@ export const voiceSessionController = {
     if (pendingRemote !== remote) closeRemoteSession(pendingRemote);
     setVoiceSessionActive(snapshot.workspaceId, snapshot.sessionId, false);
     clearVoiceSessionResumable(snapshot.workspaceId, snapshot.sessionId);
-    const next = { ...snapshot, foregroundActivity: "idle" as const, activityTurnId: null, transport: "idle" as const, state: "closed" as const, sessionIdRemote: null, signalingUrl: null, muted: false, playbackBlocked: false, interimUserText: "", streamingAssistantText: "", audioLevel: 0, audioSource: "idle" as const, busyTaskIds: [] };
+    const next = { ...snapshot, latencyCallEnded, foregroundActivity: "idle" as const, activityTurnId: null, transport: "idle" as const, state: "closed" as const, sessionIdRemote: null, signalingUrl: null, muted: false, playbackBlocked: false, interimUserText: "", streamingAssistantText: "", audioLevel: 0, audioSource: "idle" as const, busyTaskIds: [] };
     sessionCache.set(`${snapshot.workspaceId}:${snapshot.sessionId}`, next);
     update(next);
     if (wasConnected) playVoiceCue(440);

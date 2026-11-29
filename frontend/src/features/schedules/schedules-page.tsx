@@ -424,7 +424,10 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
             <Label htmlFor="schedule-payload">高级参数（JSON）</Label>
             <Textarea id="schedule-payload" className="min-h-28 font-mono" dir="ltr" value={payloadText} onChange={event => setPayloadText(event.target.value)} />
           </details> : null}
-          <div className="grid gap-4 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="schedule-timeout">执行超时（秒）</Label><Input id="schedule-timeout" type="number" min={1} max={form.task_type === "prompt" ? 3600 : 600} required value={form.timeout_seconds} onChange={e => setForm({ ...form, timeout_seconds: Number(e.target.value) })} /></div><label className="flex items-center gap-2 text-sm"><Switch checked={form.enabled} onCheckedChange={value=>setForm({...form,enabled:value})}/>启用计划</label></div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {form.task_type !== "prompt" ? <div className="space-y-2"><Label htmlFor="schedule-timeout">执行超时（秒）</Label><Input id="schedule-timeout" type="number" min={1} max={600} required value={form.timeout_seconds} onChange={e => setForm({ ...form, timeout_seconds: Number(e.target.value) })} /></div> : null}
+            <label className="flex items-center gap-2 text-sm"><Switch checked={form.enabled} onCheckedChange={value=>setForm({...form,enabled:value})}/>启用计划</label>
+          </div>
           </div></details>
           {formError ? <p role="alert" className="text-sm text-destructive">{formError}</p> : null}
           </div>

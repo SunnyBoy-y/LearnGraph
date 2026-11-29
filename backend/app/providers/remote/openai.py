@@ -1589,8 +1589,10 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
             raise ProviderTimeoutError("Compatible Chat structured stream timed out") from exc
         except httpx.HTTPError as exc:
             self.reset_transport()
+            detail = " ".join(str(exc).split()).strip()
+            suffix = f": {detail[:200]}" if detail else ""
             raise ProviderTransportError(
-                f"Compatible Chat stream transport failed ({type(exc).__name__})"
+                f"Compatible Chat stream transport failed ({type(exc).__name__}{suffix})"
             ) from exc
 
         if not completed:

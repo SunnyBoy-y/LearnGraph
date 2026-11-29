@@ -130,9 +130,9 @@ describe('voice connection ownership', () => {
     expect(mic.track.stop).toHaveBeenCalled();
   });
   it.each([
-    { stored: undefined, expected: true, patches: false },
-    { stored: false, expected: false, patches: true },
-  ])('restores the server preference unless there is an explicit local value: $stored', async ({ stored, expected, patches }) => {
+    { stored: undefined },
+    { stored: false },
+  ])('restores the server preference without writing the stale local value: $stored', async ({ stored }) => {
     if (stored !== undefined) localStorage.setItem('learngraph.voice.preferences.v1', JSON.stringify({ lowLatencyMode: stored }));
     localStorage.setItem('learngraph.voice.remote-sessions.v1', JSON.stringify({ 'workspace:B': 'remote-B' }));
     api.get.mockImplementation(async (path: string) => path.includes('/events?') ? { events: [] }
@@ -140,25 +140,21 @@ describe('voice connection ownership', () => {
       : { ...remote(path.split('/').pop()!), low_latency_mode: true });
     controller.open('workspace', 'B');
     await controller.connect(); await flush();
-    expect(controller.getSnapshot().lowLatencyMode).toBe(expected);
-    expect(api.patch.mock.calls.some(([path]) => String(path).endsWith('/preferences'))).toBe(patches);
-    if (patches) expect(api.patch).toHaveBeenCalledWith('/voice/sessions/remote-B/preferences', { low_latency_mode: false }, expect.anything());
+    expect(controller.getSnapshot().lowLatencyMode).toBe(true);
+    expect(api.patch.mock.calls.some(([path]) => String(path).endsWith('/preferences'))).toBe(false);
   });
   it('persists low latency independently of the thinking limit and sends it when connecting', async () => {
     expect(controller.getSnapshot().lowLatencyMode).toBe(false);
     controller.setThinkingLimit('medium');
     await controller.setLowLatencyMode(true);
     controller.setThinkingLimit('off');
-    expect(JSON.parse(localStorage.getItem('learngraph.voice.preferences.v1')!)).toMatchObject({
-      thinkingLimit: 'off', lowLatencyMode: true,
-    });
-    controller.open('workspace', 'B');
-    expect(controller.getSnapshot().lowLatencyMode).toBe(true);
+    api.post.mockImplementation(async () => ({ ...remote('remote-A'), low_latency_mode: true }));
+    expect(JSON.parse(localStorage.getItem('learngraph.voice.preferences.v1')!)).toEqual({ thinkingLimit: 'off' });
     await controller.connect(); await flush();
     expect(api.post).toHaveBeenCalledWith('/voice/sessions',
-      expect.objectContaining({ session_id: 'B', low_latency_mode: true }), expect.anything());
+      expect.objectContaining({ session_id: 'A', low_latency_mode: true }), expect.anything());
     await controller.setLowLatencyMode(false);
-    expect(api.patch).toHaveBeenCalledWith('/voice/sessions/remote-B/preferences', { low_latency_mode: false });
+    expect(api.patch).toHaveBeenCalledWith('/voice/sessions/remote-A/preferences', { low_latency_mode: false });
     expect(controller.getSnapshot().lowLatencyMode).toBe(false);
   });
   it('keeps the old preference if the running service rejects the change', async () => {

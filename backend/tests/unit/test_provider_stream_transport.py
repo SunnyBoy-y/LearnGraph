@@ -7,6 +7,7 @@ from app.providers.error_policy import provider_stream_retry_category
 from app.providers.ports.model import ProviderChatMessage
 from app.providers.remote.deepseek import DeepSeekChatProvider
 from app.providers.remote.openai import (
+    OpenAICompatibleChatProvider,
     ProviderHTTPError, ProviderInvalidUrlError, ProviderResponseError,
     ProviderTimeoutError, ProviderTransportError,
 )
@@ -94,3 +95,25 @@ def test_large_deepseek_request_uses_bounded_chunks_without_losing_tool_context(
     assert received["payload"]["messages"] == [message.as_payload() for message in messages]
     assert received["payload"]["tools"] == tools
     provider.reset_transport()
+
+
+def test_compatible_chat_transport_error_includes_underlying_reason():
+    def respond(request):
+        raise httpx.RemoteProtocolError(
+            "Server disconnected without sending a response.",
+            request=request,
+        )
+
+    provider = OpenAICompatibleChatProvider(
+        provider_id="p",
+        model_id="gemini-4-hydrogen",
+        base_url="https://example.invalid/v1",
+        api_key="test",
+        transport=httpx.MockTransport(respond),
+    )
+    with pytest.raises(
+        ProviderTransportError,
+        match=r"RemoteProtocolError: Server disconnected without sending a response\.",
+    ):
+        list(provider.stream_chat([ProviderChatMessage(role="user", content="hello")]))
+    assert provider._http_client is None

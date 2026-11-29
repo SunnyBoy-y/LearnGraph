@@ -223,7 +223,7 @@ describe("脱敏事件流回放", () => {
       { useAcceptResponse: true },
       { controller: staticController, store: staticStore, latency: staticLatency },
     );
-    const view = render(<VoiceLatencyRail />);
+    const view = render(<VoiceLatencyRail workspaceId="test" sessionId="latency-replay" />);
     const text = (view.container.textContent ?? "").replace(/\s+/g, " ").trim();
     console.log(
       `========== 面板文字（渲染态）==========\n${text}\n========== 状态 ==========\n${report(

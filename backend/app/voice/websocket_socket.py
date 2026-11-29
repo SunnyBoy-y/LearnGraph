@@ -20,7 +20,7 @@ class BoundedVoiceSocket:
     async def send_text(self, text):
         try:
             async with self.lock:
-                await asyncio.wait_for(self.websocket.send_text(text), timeout=2)
+                await asyncio.wait_for(self.websocket.send_text(text), timeout=10)
         except TimeoutError:
             await self.close(code=1013)
             raise
@@ -28,7 +28,7 @@ class BoundedVoiceSocket:
     async def send_bytes(self, data):
         try:
             async with self.lock:
-                await asyncio.wait_for(self.websocket.send_bytes(data), timeout=2)
+                await asyncio.wait_for(self.websocket.send_bytes(data), timeout=10)
         except TimeoutError:
             await self.close(code=1013)
             raise

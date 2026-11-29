@@ -1,297 +1,205 @@
-/**
- * 右侧栏「语音延迟」栏目（语音调试面板）。
- *
- * 只在设置里的「语音调试面板」开关打开时渲染（见 workspace-shell 的 ChatGraphRail），
- * 关掉时整块不挂载，避免在未启用排障功能时占用右侧栏。
- *
- * 展示口径照参考实现 `demo-voice2o2/frontend/index.html` 的时序图：
- * 顶部一个总耗时（用户说完 → 导师出声），下面是本轮各环节的「累计 ms · Δ 每段」，
- * 再往下是内容对照与最近若干轮的总耗时 chip。行尾标注每个环节的时间点取自哪条通道，
- * 少了哪条信号一眼看得出来（面板的所有时间点都是本机收到的时刻，不是服务端时刻）。
- */
-import { useSyncExternalStore } from "react";
-import { Gauge } from "lucide-react";
+import { useMemo, useSyncExternalStore } from "react";
+import { AudioLines, ChevronRight, Ellipsis, Gauge, Info, Mic, Volume2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import {
-  VOICE_LATENCY_SOURCE_LABELS,
-  VOICE_LATENCY_TOTAL_LABEL,
-  shortTurnId,
-  voiceLatencyFocusTurn,
-  voiceLatencyHeldCount,
-  voiceLatencyRecognizedToSpeechMs,
-  voiceLatencyRows,
-  voiceLatencySpeechMs,
-  voiceLatencyTotalMs,
-} from "./voice-latency";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { VOICE_LATENCY_SOURCE_LABELS, VOICE_LATENCY_STAGES, shortTurnId, voiceLatencyHeldCount, voiceLatencySpeechMs, type VoiceLatencyState, type VoiceLatencyTurn } from "./voice-latency";
+import { voiceLatencyDashboard } from "./voice-latency-dashboard";
 import { resetVoiceLatency, useVoiceLatency } from "./voice-latency-store";
-import { voiceSessionController } from "./voice-session-controller";
 import { useVoiceNoiseStatus } from "./voice-noise-store";
+import { voiceSessionController, type VoiceSessionSnapshot } from "./voice-session-controller";
 
-function voiceTransportLabel(transport: string, state: string): string {
-  if (transport === "idle" || state === "closed") return "未连接";
-  if (transport === "connecting") return "接通中";
-  if (transport === "reconnecting") return "重连中";
-  return state === "speaking" ? "导师在说话" : state === "thinking" ? "思考中" : "聆听中";
+const metricHelp = "按本机记录事件的时刻计算。端到端延迟为用户说完至收到播放开始信号，不等同于扬声器实际出声。ASR 收尾只计说完到识别落定；各阶段可能重叠，不能相加。";
+type NoiseStatus = ReturnType<typeof useVoiceNoiseStatus>;
+type Dashboard = ReturnType<typeof voiceLatencyDashboard>;
+
+function noiseLabel(noise: NoiseStatus) {
+  if (noise.mode === "rnnoise") return "RNNoise";
+  if (noise.mode === "browser") return noise.browserNsEnabled === false ? "原始输入" : "浏览器降噪";
+  return noise.mode === "calibrating" ? "检测中" : "未启动";
 }
 
-function deliveryTimeLabel(value: string | null): string {
-  if (!value) return "暂无";
+function deliveryTimeLabel(value: string | null) {
+  if (!value) return null;
   const time = new Date(value);
-  return Number.isNaN(time.getTime()) ? "未知" : time.toLocaleTimeString();
+  return Number.isNaN(time.getTime()) ? null : time.toLocaleTimeString();
 }
 
-export function VoiceLatencyRail() {
-  const latency = useVoiceLatency();
-  const noise = useVoiceNoiseStatus();
-  const voice = useSyncExternalStore(
-    voiceSessionController.subscribe,
-    voiceSessionController.getSnapshot,
-    voiceSessionController.getSnapshot,
-  );
-  const turn = voiceLatencyFocusTurn(latency);
-  const rows = voiceLatencyRows(turn);
-  const total = voiceLatencyTotalMs(turn);
-  const recognizedToSpeech = voiceLatencyRecognizedToSpeechMs(turn);
-  const held = voiceLatencyHeldCount(latency);
-  const speechMs = voiceLatencySpeechMs(turn);
-  const serverTurnId = shortTurnId(turn?.turnId ?? null);
-  /** 这一轮还开着（服务端尚未收尾）——用来把"还没收尾"与"信号丢了"分开说。 */
-  const ongoing = Boolean(turn) && latency.current?.id === turn?.id;
-  const userDoneSource = turn?.sources.userDone
-    ? VOICE_LATENCY_SOURCE_LABELS[turn.sources.userDone]
-    : null;
-  const botSpeakingSource = turn?.sources.botSpeaking
-    ? VOICE_LATENCY_SOURCE_LABELS[turn.sources.botSpeaking]
-    : null;
+function Waterfall({ stages }: { stages: NonNullable<Dashboard["focus"]>["stages"] }) {
+  const origin = Math.min(...stages.map(({ start }) => start));
+  const duration = Math.max(...stages.map(({ end }) => end)) - origin;
+  const scale = duration || 1;
 
   return (
-    <div
-      aria-label="语音调试面板"
-      className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-2 text-xs"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5 font-medium">
-          <Gauge className="size-3.5 shrink-0 text-primary" />
-          <span className="truncate">语音延迟</span>
-          <span className="truncate text-[11px] font-normal text-muted-foreground">
-            {voiceTransportLabel(voice.transport, voice.state)}
+    <section aria-label="阶段瀑布图" className="grid gap-2.5">
+      <h3 className="font-medium">阶段耗时</h3>
+      <ul className="grid gap-2.5">
+        {stages.map(({ id, label, start, end, ms, color }) => (
+          <li className="min-w-0" data-stage={id} key={id}>
+            <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2">
+              <span>{label}</span>
+              <span className="shrink-0 font-medium tabular-nums">{ms} ms</span>
+            </div>
+            <div aria-hidden="true" className="relative h-1.5 overflow-hidden rounded-full bg-muted">
+              <span className="absolute inset-y-0 block min-w-[2px] rounded-full" style={{
+                backgroundColor: color,
+                left: `min(${((start - origin) / scale) * 100}%, calc(100% - 2px))`,
+                width: `${((end - start) / scale) * 100}%`,
+              }} />
+            </div>
+          </li>
+        ))}
+      </ul>
+      {duration > 0 && <div className="flex flex-wrap justify-between text-[11px] tabular-nums text-muted-foreground"><span>0 ms</span><span>{Math.round(duration)} ms</span></div>}
+    </section>
+  );
+}
+
+function LatencyTrend({ trend }: { trend: Dashboard["trend"] }) {
+  const max = Math.max(...trend.map(({ ms }) => ms));
+  const points = trend.map(({ id, ms }, index) => ({ id, ms, x: trend.length === 1 ? 120 : 5 + (index * 230) / (trend.length - 1), y: 64 - 56 * ms / (max || 1) }));
+  const latest = points[points.length - 1];
+
+  return (
+    <section aria-label="延迟趋势" className="grid gap-1.5 border-t border-border/60 pt-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+        <h3 className="font-medium">延迟趋势</h3>
+        <span className="text-[11px] text-muted-foreground">最近 {trend.length} 个有效语音回合</span>
+      </div>
+      <svg aria-label={points.map(({ id, ms }) => `第 ${id} 轮：${ms} ms`).join("；")} className="block h-20 w-full min-w-0 overflow-hidden" preserveAspectRatio="none" role="img" viewBox="0 0 240 70">
+        <path d="M0 8H240 M0 36H240 M0 64H240" fill="none" stroke="var(--border)" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+        <polyline fill="none" points={points.map(({ x, y }) => `${x},${y}`).join(" ")} stroke="var(--chart-1)" strokeLinejoin="round" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+        {points.map(({ id, ms, x, y }) => <circle cx={x} cy={y} fill="var(--chart-1)" key={id} r={id === latest.id ? 3.5 : 2.5}><title>第 {id} 轮：{ms} ms</title></circle>)}
+      </svg>
+      <div className="flex flex-wrap justify-between gap-x-2 text-[11px] tabular-nums text-muted-foreground">
+        <span>峰值 {max} ms</span><span>最近 {latest.ms} ms</span>
+      </div>
+    </section>
+  );
+}
+
+function Diagnostics({ latency, turn, noise, voice }: { latency: VoiceLatencyState; turn: VoiceLatencyTurn | null; noise: NoiseStatus; voice: VoiceSessionSnapshot }) {
+  const { realtimeDelivery: delivery } = voice;
+  const held = voiceLatencyHeldCount(latency);
+  const speechMs = voiceLatencySpeechMs(turn);
+  const origin = turn ? Math.min(...Object.values(turn.marks)) : 0;
+
+  return (
+    <details className="group min-w-0">
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />高级诊断
+      </summary>
+      <div className="grid min-w-0 gap-3 pt-2 pl-5 leading-relaxed break-words text-muted-foreground">
+        <p>{metricHelp} 带服务端回合身份的事件按该身份归位；不带身份的实时事件仅关联当前活跃轮次。</p>
+        <section aria-label="降噪诊断">
+          <h3 className="font-medium text-foreground">降噪线程</h3>
+          <p>{noise.cores === null ? "核心数未知" : `浏览器报告 ${noise.cores} 个逻辑核心`} · {noise.execution === "worker" ? "音频线程 + DSP Worker" : "单路音频独立线程"}</p>
+          {noise.calibration && <p>预检 P95 {noise.calibration.p95Ms.toFixed(2)} ms / 帧 · 10 ms 音频帧</p>}
+          {noise.mode === "rnnoise" && noise.calibration?.model === "lightweight" && <p>轻量 RNNoise · {noise.calibration.simd ? "SIMD 已启用" : "标量运算"}</p>}
+          {noise.mode === "rnnoise" && <p>已处理 {noise.processedFrames} 帧 · 重分帧缓冲 {noise.bufferMs} ms（另有模型延迟）</p>}
+          {noise.mode === "rnnoise" && noise.browserNsEnabled === true && <p>叠加使用浏览器内置降噪</p>}
+          {noise.reason && <p>{noise.mode === "rnnoise" ? "处理备注" : "回退原因"}：{noise.reason}</p>}
+        </section>
+        <section aria-label="已播字幕实时投递" data-role="realtime-sentence-delivery">
+          <h3 className="font-medium text-foreground">已播字幕实时投递</h3>
+          <p>queued {delivery.queued} · ended {delivery.ended} · 实时接受 {delivery.accepted}</p>
+          <p>收到 {delivery.received} · 去重 {delivery.duplicates} · 补投 {delivery.replayed}</p>
+          {delivery.lastAcceptedType && <p>最近接受：{[delivery.lastAcceptedType, deliveryTimeLabel(delivery.lastAcceptedAt)].filter(Boolean).join(" · ")}</p>}
+          {delivery.lastDropReason && <p>最近丢弃：{[delivery.lastDropReason, deliveryTimeLabel(delivery.lastDropAt)].filter(Boolean).join(" · ")}</p>}
+        </section>
+        {(held > 0 || latency.dropped > 0) && <p>事件队列：待归位 {held} · 丢弃无主事件 {latency.dropped}</p>}
+        {turn && (
+          <section aria-label="回合诊断" className="min-w-0">
+            <h3 className="font-medium text-foreground">第 {turn.id} 轮 · {turn.kind === "text" ? "打字" : "语音"}</h3>
+            <p>服务端回合：{shortTurnId(turn.turnId) ?? "未知"}{speechMs !== null && ` · 说话 ${speechMs} ms`}</p>
+            <ul>
+              {VOICE_LATENCY_STAGES.map(({ stage, label }) => {
+                const at = turn.marks[stage];
+                const source = turn.sources[stage];
+                return at === undefined ? null : <li key={stage}>{label}：+{Math.round(at - origin)} ms{source && ` · ${VOICE_LATENCY_SOURCE_LABELS[source]}`}</li>;
+              })}
+            </ul>
+            {turn.transcript && <p>识别：{turn.transcript}</p>}
+            {turn.reply && <p>已播：{turn.reply}</p>}
+          </section>
+        )}
+      </div>
+    </details>
+  );
+}
+
+export function VoiceLatencyRail({ workspaceId, sessionId }: { workspaceId: string; sessionId?: string }) {
+  const latency = useVoiceLatency();
+  const noise = useVoiceNoiseStatus();
+  const voice = useSyncExternalStore(voiceSessionController.subscribe, voiceSessionController.getSnapshot, voiceSessionController.getSnapshot);
+  const ownsCall = Boolean(sessionId) && voice.workspaceId === workspaceId && voice.sessionId === sessionId;
+  const dashboard = useMemo(() => ownsCall ? voiceLatencyDashboard(latency) : null, [latency, ownsCall]);
+  const { focus, trend = [], latestTurn = null } = dashboard ?? {};
+  const transport = ownsCall ? voice.transport : "idle";
+  const ended = ownsCall && Boolean(voice.latencyCallEnded);
+  const connected = transport === "connected";
+  const active = connected || transport === "connecting" || transport === "reconnecting";
+  const status = connected ? "通话中" : transport === "connecting" ? "接通中" : transport === "reconnecting" ? "重连中" : transport === "error" ? "连接异常" : ended ? "通话结束" : "未连接";
+  const canClear = ownsCall && Boolean(latestTurn || latency.dropped || voiceLatencyHeldCount(latency));
+  const primary = focus?.total ?? focus?.fallback;
+  const primaryLabel = focus?.total ? focus.turn.kind === "voice" ? "端到端延迟" : "文字发送 → 播放开始信号" : "识别落定 → 播放开始信号";
+
+  return (
+    <div aria-label="语音延迟监控" className="flex h-full min-h-0 min-w-0 flex-col gap-4 overflow-x-hidden overflow-y-auto px-3 py-2 text-xs sm:px-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold"><Gauge aria-hidden="true" className="size-4 shrink-0" />语音延迟</h2>
+        <div className="flex min-w-0 items-center gap-1">
+          <span className="flex items-center gap-1.5 text-muted-foreground" role="status">
+            <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${connected ? "bg-emerald-500" : transport === "error" ? "bg-destructive" : "bg-muted-foreground/70"}`} />{status}
           </span>
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild><Button aria-label="语音延迟更多操作" size="icon-xs" type="button" variant="ghost"><Ellipsis aria-hidden="true" /></Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-max max-w-[calc(100vw-1rem)]">
+              <DropdownMenuItem disabled={!canClear} onSelect={resetVoiceLatency}>清空记录</DropdownMenuItem>
+              <DropdownMenuLabel className="font-normal text-muted-foreground">刷新页面会清空记录</DropdownMenuLabel>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
-        <Button
-          disabled={!turn && latency.history.length === 0}
-          onClick={() => resetVoiceLatency()}
-          size="xs"
-          type="button"
-          variant="ghost"
-        >
-          清空
-        </Button>
       </div>
 
-      <p className="text-[11px] leading-4 text-muted-foreground">
-        全双工各环节耗时，全部按本机收到的时刻计（刷新即清空）。每条记号按服务端回合身份
-        归位：身份比信号后到（打字回合就是这样）也会补记，不会被扔掉或算错轮。
-      </p>
-
-      <section
-        aria-label="麦克风降噪状态"
-        className="rounded-xl border bg-card p-2"
-      >
-        <p className="font-medium">麦克风降噪 · {noise.mode === "rnnoise" ? "RNNoise" : noise.mode === "browser" ? noise.browserNsEnabled === false ? "原始输入" : "浏览器降噪" : noise.mode === "calibrating" ? "检测设备性能中" : "未启动"}</p>
-        <p className="mt-1 text-muted-foreground">
-          {noise.cores === null ? "核心数未知" : `浏览器报告 ${noise.cores} 个逻辑核心`} · {noise.execution === "worker" ? "音频线程 + DSP Worker" : "单路音频独立线程"}
-        </p>
-        {noise.calibration && <p className="text-muted-foreground">
-          预检 P95 {noise.calibration.p95Ms.toFixed(2)} ms / 帧 · 10 ms 音频帧
-        </p>}
-        {noise.mode === "rnnoise" && noise.calibration?.model === "lightweight" && <p className="text-muted-foreground">
-          轻量 RNNoise · {noise.calibration.simd ? "SIMD 已启用" : "标量运算"}
-        </p>}
-        {noise.mode === "rnnoise" && <p className="text-muted-foreground">
-          已处理 {noise.processedFrames} 帧 · 重分帧缓冲 {noise.bufferMs} ms（另有模型延迟）
-        </p>}
-        {noise.mode === "rnnoise" && noise.browserNsEnabled === true && <p className="text-muted-foreground">
-          浏览器仍启用内置降噪；当前为叠加处理
-        </p>}
-        {noise.reason && <p className="break-words text-muted-foreground">{noise.mode === "rnnoise" ? "处理备注" : "回退原因"}：{noise.reason}</p>}
-      </section>
-
-      <section
-        aria-label="已播字幕实时投递"
-        className="rounded-xl border bg-card p-2"
-        data-role="realtime-sentence-delivery"
-      >
-        <div className="flex items-baseline justify-between gap-2">
-          <p className="text-[11px] font-medium">已播字幕实时投递</p>
-          <span className="text-[10px] text-muted-foreground">只认播放账本</span>
-        </div>
-        <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
-          queued {voice.realtimeDelivery.queued} · ended {voice.realtimeDelivery.ended} ·
-          实时接受 {voice.realtimeDelivery.accepted}
-        </p>
-        <p className="text-[11px] leading-4 text-muted-foreground">
-          收到 {voice.realtimeDelivery.received} · 去重 {voice.realtimeDelivery.duplicates} ·
-          补投 {voice.realtimeDelivery.replayed}
-        </p>
-        <p className="text-[10px] leading-4 text-muted-foreground">
-          最近接受：{voice.realtimeDelivery.lastAcceptedType ?? "暂无"} · {deliveryTimeLabel(voice.realtimeDelivery.lastAcceptedAt)}
-        </p>
-        {voice.realtimeDelivery.lastDropReason ? (
-          <p className="mt-1 text-[10px] leading-4 text-destructive">
-            最近丢弃：{voice.realtimeDelivery.lastDropReason} · {deliveryTimeLabel(voice.realtimeDelivery.lastDropAt)}
-          </p>
-        ) : null}
-      </section>
-
-      {latency.dropped > 0 || held > 0 ? (
-        <p
-          className="rounded-lg border border-dashed px-2 py-1 text-[11px] leading-4 text-muted-foreground"
-          data-role="dropped"
-        >
-          {held > 0 ? (
-            <>
-              有 {held} 条信号正按回合身份寄存：它们带的身份还没在面板里出现过（打字回合的身份
-              由服务端受理应答给出，其余靠轮询补投），那一轮一认领就把它们补记上去，
-              不会被算错轮。
-            </>
-          ) : null}
-          {latency.dropped > 0 ? (
-            <>
-              {held > 0 ? " " : ""}
-              已丢弃 {latency.dropped} 条无主信号：它们既没有对应的活跃轮次，也没有可归位的回合
-              身份（或身份一直没出现、寄存超期），没有被算进任何一轮。
-            </>
-          ) : null}
-        </p>
-      ) : null}
-
-      {!turn ? (
-        <div className="grid place-items-center gap-1 px-4 py-10 text-center text-[11px] leading-5 text-muted-foreground">
-          <Gauge className="mb-1 size-5 opacity-60" />
-          <p>发起一次全双工语音后，这里实时显示每一轮的链路耗时。</p>
+      {focus ? (
+        <div className="grid min-w-0 gap-4">
+          <section aria-label="本轮延迟" className="grid min-w-0 gap-1 rounded-xl bg-muted/45 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 text-muted-foreground">
+              <div className="flex items-center gap-1">
+                <span>{primary ? primaryLabel : "端到端延迟未测得"}</span>
+                <TooltipProvider><Tooltip>
+                  <TooltipTrigger asChild><Button aria-label="指标说明" size="icon-xs" type="button" variant="ghost"><Info aria-hidden="true" /></Button></TooltipTrigger>
+                  <TooltipContent className="max-w-[min(18rem,calc(100vw-1rem))]" sideOffset={4}>{metricHelp}</TooltipContent>
+                </Tooltip></TooltipProvider>
+              </div>
+              <span>第 {focus.turn.id} 轮 · {focus.turn.kind === "text" ? "打字" : "语音"}</span>
+            </div>
+            {primary && <p aria-label={primaryLabel} className="text-3xl leading-tight font-semibold tabular-nums break-words">{primary.ms} <span className="text-xs font-medium text-muted-foreground">ms</span></p>}
+            {focus.total && focus.turn.kind === "voice" && <p className="text-[11px] text-muted-foreground">说完 → 播放开始信号</p>}
+            {active && latestTurn && latestTurn.id !== focus.turn.id && latency.current?.id === latestTurn.id && <p className="text-[11px] text-muted-foreground">第 {latestTurn.id} 轮正在采集</p>}
+          </section>
+          {focus.stages.length > 0 && <Waterfall stages={focus.stages} />}
+          {trend.length > 0 && <LatencyTrend trend={trend} />}
         </div>
       ) : (
-        <>
-          <div className="rounded-xl border bg-muted/30 p-3">
-            <p className="text-[11px] text-muted-foreground">
-              {VOICE_LATENCY_TOTAL_LABEL}
-            </p>
-            <p
-              aria-label="语音结束到语音开始耗时"
-              className="mt-0.5 text-xl font-semibold tabular-nums"
-            >
-              {total === null ? "未测得" : `${total} ms`}
-            </p>
-            <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
-              第 {turn.id} 轮 · {turn.kind === "text" ? "打字回合" : "语音回合"}
-              {serverTurnId ? ` · 服务端 ${serverTurnId}` : ""}
-              {ongoing ? " · 进行中" : ""}
-              {speechMs !== null ? ` · 说话 ${speechMs} ms` : ""}
-              {userDoneSource ? ` · 说完锚点：${userDoneSource}` : ""}
-              {botSpeakingSource ? ` · 出声锚点：${botSpeakingSource}` : ""}
-            </p>
-            {total === null ? (
-              <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
-                {turn.marks.userDone === undefined
-                  ? "这一轮没收到「用户说完」信号，无法给出总量。"
-                  : "还没听到导师出声（或这一轮先被打断），总量待定。"}
-                {ongoing && turn.marks.userDone !== undefined
-                  ? "（服务端尚未收尾，这一轮还在进行）"
-                  : ""}
-              </p>
-            ) : null}
-            {total === null && recognizedToSpeech !== null ? (
-              <p
-                className="mt-1 text-[11px] leading-4 text-muted-foreground"
-                data-role="recognized-to-speech"
-              >
-                只算「识别落定 → 导师出声」：
-                <span className="font-medium tabular-nums">{recognizedToSpeech} ms</span>
-                （不含识别收尾那一段，所以比真实感知延迟小；缺「用户说完」锚点时的补充读数）
-              </p>
-            ) : null}
-          </div>
+        <div className="grid justify-items-center gap-1.5 px-2 py-7 text-center">
+          <AudioLines aria-hidden="true" className="mb-1 size-7 text-muted-foreground/65" />
+          <p className="text-sm font-medium">{active ? "等待延迟数据" : ended ? "本次通话没有可用的延迟数据" : "等待语音通话"}</p>
+          {active ? <p className="text-muted-foreground">采集到有效事件后会自动显示</p> : !ended && <p className="text-muted-foreground">通话开始后自动监测延迟</p>}
+        </div>
+      )}
 
-          <ol className="grid gap-1">
-            {rows.map((row) => {
-              const pending = row.cumMs === null;
-              return (
-                <li
-                  className="rounded-lg border bg-card px-2 py-1.5"
-                  data-stage={row.stage}
-                  key={row.stage}
-                >
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="truncate">
-                      {row.icon} {row.label}
-                    </span>
-                    <span
-                      className={`shrink-0 tabular-nums ${pending ? "text-muted-foreground" : ""}`}
-                    >
-                      {pending ? "等待…" : `${row.cumMs} ms`}
-                    </span>
-                  </div>
-                  {!pending ? (
-                    <div className="mt-0.5 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
-                      <span className="truncate">
-                        {row.hint} <span className="text-primary">+{row.deltaMs} ms</span>
-                      </span>
-                      {row.source ? (
-                        <span className="shrink-0">{VOICE_LATENCY_SOURCE_LABELS[row.source]}</span>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ol>
-
-          {turn.transcript || turn.reply ? (
-            <div className="rounded-xl border bg-card p-2">
-              <p className="text-[11px] font-medium text-muted-foreground">内容</p>
-              {turn.transcript ? (
-                <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5">
-                  🎙️ {turn.transcript}
-                </p>
-              ) : null}
-              {turn.reply ? (
-                <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5">
-                  🤖 {turn.reply}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-
-          <div className="rounded-xl border bg-card p-2">
-            <p className="text-[11px] font-medium text-muted-foreground">
-              最近 {latency.history.length} 轮 · 说完 → 出声
-            </p>
-            <div className="mt-1.5 flex flex-wrap gap-1">
-              {latency.history.length === 0 ? (
-                <span className="text-[11px] text-muted-foreground">本轮进行中</span>
-              ) : (
-                latency.history.map((item) => {
-                  const ms = voiceLatencyTotalMs(item);
-                  const itemTurnId = shortTurnId(item.turnId);
-                  return (
-                    <span
-                      className="rounded-md border bg-background px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground"
-                      key={item.id}
-                      title={
-                        itemTurnId
-                          ? `本机第 ${item.id} 轮 · 服务端回合 ${itemTurnId}`
-                          : `本机第 ${item.id} 轮 · 服务端回合未知（起音信号没带身份）`
-                      }
-                    >
-                      {item.id}# {ms === null ? "未测得" : `${ms} ms`}
-                    </span>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </>
+      {active && <div aria-label="语音运行状态" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+        <span className="flex items-center gap-1"><Mic aria-hidden="true" className="size-3.5 shrink-0" />麦克风降噪：{noiseLabel(noise)}</span>
+        {connected && <span className="flex items-center gap-1"><Volume2 aria-hidden="true" className="size-3.5 shrink-0" />{voice.playbackBlocked ? "播放受阻" : voice.audioSource === "assistant" || voice.state === "speaking" ? "正在播放" : "未播放"}</span>}
+      </div>}
+      {ownsCall ? <Diagnostics latency={latency} noise={noise} turn={latestTurn} voice={voice} /> : (
+        <details className="group">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"><ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />高级诊断</summary>
+          <p className="pt-2 pl-5 leading-relaxed text-muted-foreground">{metricHelp}</p>
+        </details>
       )}
     </div>
   );

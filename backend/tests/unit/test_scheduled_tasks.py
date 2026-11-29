@@ -294,3 +294,53 @@ def test_default_timeout_and_utc_timestamps_and_timeout_result_status(env, monke
     run_view = ScheduledTaskRunView.model_validate(finished_run)
     for dt in (run_view.scheduled_for, run_view.started_at, run_view.finished_at):
         assert dt is not None and dt.tzinfo == timezone.utc
+
+
+def test_prompt_task_ignores_timeout_budget_and_preserves_provider_timeout(env, monkeypatch):
+    import time
+    from app.domain.models import Message
+    from app.domain.schemas.scheduled_tasks import ScheduledTaskCreate
+
+    class FakeChat:
+        def __init__(self, db):
+            self.db = db
+            self.model_provider = SimpleNamespace(available=True, timeout_seconds=120.0)
+
+        def create_stream(self, session_id, request, **kwargs):
+            time.sleep(1.1)
+            self.db.add(Message(
+                workspace_id=env.service.workspace_id,
+                session_id=session_id,
+                role='assistant',
+                content='报告已生成',
+                status='completed',
+                parts=[],
+            ))
+            self.db.commit()
+            yield 'event: done\ndata: {}\n\n'
+
+    observed_chats = []
+
+    def fake_build(db, **kwargs):
+        chat = FakeChat(db)
+        observed_chats.append(chat)
+        return chat
+
+    monkeypatch.setattr('app.services.chat_service_factory.build_chat_service', fake_build)
+    task = env.service.create(ScheduledTaskCreate(
+        name='Long prompt',
+        task_type='prompt',
+        trigger_type='time',
+        schedule_mode='daily',
+        time_of_day='08:30',
+        timezone='Asia/Shanghai',
+        prompt='Generate daily report',
+        timeout_seconds=1,
+    ))
+    run = env.service.claim(task.id)
+    execute_run(task.id, run.id, env.settings, env.factory)
+    env.db.expire_all()
+    finished = env.service.runs(task.id)[0]
+    assert finished.status == 'succeeded'
+    assert finished.result_json['text'] == '报告已生成'
+    assert observed_chats and observed_chats[0].model_provider.timeout_seconds == 120.0
