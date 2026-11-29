@@ -32,6 +32,10 @@
 .settings-section--danger { border: 1px solid color-mix(in srgb, var(--destructive) 30%, var(--border)); border-radius: 12px; padding: 20px; }
 .settings-section--danger h2 { color: var(--destructive); }
 .settings-rows { display: flex; flex-direction: column; gap: 4px; }
+.settings-rows--divided { gap: 0; }
+.settings-rows--divided > .settings-row { min-height: 60px; padding-block: 12px; }
+.settings-rows--divided > .settings-row + .settings-row,
+.settings-rows--divided > .settings-row-divider { border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent); }
 .settings-rows > .rounded-xl { border: 0; border-radius: 0; padding: 12px 0; }
 .settings-rows > .flex, .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 12px; }
 .settings-rows > .flex > div:first-child { flex: 1; }
@@ -50,6 +54,8 @@
 .settings-row__control { display: flex; align-items: center; gap: 8px; }
 .settings-row__control > [role="combobox"] { width: 260px; }
 .settings-row__control > button[aria-haspopup] { width: 260px; max-width: 100%; }
+.settings-row__control--compact > [role="combobox"],
+.settings-row__control--compact > button[aria-haspopup] { width: auto; min-width: 136px; }
 .settings-modal__body :is(input, textarea, [role="combobox"]) { max-width: 100%; }
 .settings-modal__body button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .settings-modal__body .settings-section > .settings-rows > .grid { grid-template-columns: minmax(0, 1fr); }

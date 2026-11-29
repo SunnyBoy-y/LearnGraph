@@ -1,0 +1,102 @@
+.stream-settings-card {
+  container-type: inline-size;
+  container-name: stream-settings;
+}
+
+.workspace-shell .stream-settings-card > .stream-settings-card__header,
+.stream-settings-card__header {
+  background: transparent !important;
+  border-bottom-color: transparent !important;
+}
+
+.is-assistant [data-message-content] .message-answer-segment .stream-settings-card h3.stream-settings-card__title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.5rem;
+  letter-spacing: 0;
+}
+
+.is-assistant [data-message-content] .message-answer-segment .stream-settings-card p.stream-settings-card__description {
+  margin: 0;
+}
+
+.stream-settings-matrix {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.stream-settings-matrix__header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.75rem 4.75rem;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0 0 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.stream-settings-matrix__col-head {
+  text-align: center;
+}
+
+.stream-settings-matrix__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.75rem 4.75rem;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.625rem 0;
+  border-top: 1px solid color-mix(in oklab, var(--border) 65%, transparent);
+}
+
+.stream-settings-matrix__row:first-of-type {
+  border-top-color: var(--border);
+}
+
+.stream-settings-matrix__cells {
+  display: contents;
+}
+
+.stream-settings-matrix__cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stream-settings-matrix__cell-label {
+  display: none;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+
+@container stream-settings (max-width: 420px) {
+  .stream-settings-matrix__header {
+    display: none;
+  }
+
+  .stream-settings-matrix__row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.625rem;
+    padding: 0.75rem 0;
+  }
+
+  .stream-settings-matrix__cells {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    padding-left: 1.75rem;
+  }
+
+  .stream-settings-matrix__cell {
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .stream-settings-matrix__cell-label {
+    display: inline;
+  }
+}

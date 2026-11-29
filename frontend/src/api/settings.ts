@@ -40,6 +40,10 @@ export async function updateSetting(
   return setting;
 }
 
+export function patchUiPreferences(value: Record<string, unknown>, options?: ApiRequestOptions): Promise<WorkspaceSetting> {
+  return apiClient.patch<WorkspaceSetting>('/settings/ui.preferences', value, options);
+}
+
 export async function getResearchPolicy(): Promise<ResearchPolicy> {
   const settings = await listSettings();
   const raw = settings.find((item) => item.key === "research.policy")?.value;

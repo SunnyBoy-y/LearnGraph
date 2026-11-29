@@ -1,19 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { listSettings, updateSetting } from '@/api'
+import { listSettings } from '@/api'
+import { patchUiPreferences } from '@/api/settings'
 import { readLocalAppearance } from '@/lib/appearance'
 import { renderWithProviders } from '@/test/render'
 import { AppearanceSettings } from './appearance-settings'
 
-vi.mock('@/api', () => ({ listSettings: vi.fn(), updateSetting: vi.fn() }))
+vi.mock('@/api', () => ({ listSettings: vi.fn() }))
+vi.mock('@/api/settings', () => ({ patchUiPreferences: vi.fn() }))
 let remote: Record<string, unknown>
 beforeEach(() => {
   remote = { theme: 'dark', sidebar_project_folders: { project: false }, anotherPreference: 42 }
   vi.mocked(listSettings).mockImplementation(async () => [{ key: 'ui.preferences', value: remote, updated_at: '' }])
-  vi.mocked(updateSetting).mockImplementation(async (_key, value) => {
-    remote = value as Record<string, unknown>
-    return { key: 'ui.preferences', value, updated_at: '' }
+  vi.mocked(patchUiPreferences).mockImplementation(async value => {
+    remote = { ...remote, ...value }
+    return { key: 'ui.preferences', value: remote, updated_at: '' }
   })
 })
 afterEach(() => {
@@ -26,9 +28,8 @@ describe('workspace appearance settings', () => {
     const user = userEvent.setup()
     renderWithProviders(<AppearanceSettings/>)
     await user.click(await screen.findByRole('radio', { name: '松绿' }))
-    await waitFor(() => expect(updateSetting).toHaveBeenCalledWith('ui.preferences', expect.objectContaining({
-      theme: 'dark', colorTheme: 'forest', sidebar_project_folders: { project: false }, anotherPreference: 42,
-    })))
+    await waitFor(() => expect(patchUiPreferences).toHaveBeenCalledWith({ colorTheme: 'forest' }))
+    expect(remote).toMatchObject({ theme: 'dark', sidebar_project_folders: { project: false }, anotherPreference: 42 })
     expect(document.documentElement).toHaveClass('dark')
     expect(readLocalAppearance().colorTheme).toBe('forest')
   })
@@ -40,15 +41,15 @@ describe('workspace appearance settings', () => {
     fireEvent.change(input, { target: { value: '#nope' } })
     await user.click(screen.getByRole('button', { name: '应用颜色' }))
     expect(screen.getByRole('alert')).toHaveTextContent('六位十六进制')
-    expect(updateSetting).not.toHaveBeenCalled()
+    expect(patchUiPreferences).not.toHaveBeenCalled()
     fireEvent.change(input, { target: { value: '#FFAA00' } })
     await user.type(input, '{Enter}')
-    await waitFor(() => expect(updateSetting).toHaveBeenCalledWith('ui.preferences', expect.objectContaining({ colorTheme: 'custom', customColor: '#ffaa00' })))
+    await waitFor(() => expect(patchUiPreferences).toHaveBeenCalledWith({ colorTheme: 'custom', customColor: '#ffaa00' }))
     expect(document.documentElement.dataset.colorMode).toBe('custom')
   })
 
   it('rolls back visible and persisted preferences if saving fails', async () => {
-    vi.mocked(updateSetting).mockRejectedValue(new Error('保存不可用'))
+    vi.mocked(patchUiPreferences).mockRejectedValue(new Error('保存不可用'))
     const user = userEvent.setup()
     renderWithProviders(<AppearanceSettings/>)
     await user.click(await screen.findByRole('radio', { name: '海蓝' }))
@@ -58,9 +59,9 @@ describe('workspace appearance settings', () => {
   })
 
   it('prevents overlapping saves and restores the saved choice on remount', async () => {
-    let finish: (value: Awaited<ReturnType<typeof updateSetting>>) => void
-    vi.mocked(updateSetting).mockImplementation((_key, value) => new Promise(resolve => {
-      finish = saved => { remote = value as Record<string, unknown>; resolve(saved) }
+    let finish: (value: Awaited<ReturnType<typeof patchUiPreferences>>) => void
+    vi.mocked(patchUiPreferences).mockImplementation(value => new Promise(resolve => {
+      finish = saved => { remote = { ...remote, ...value }; resolve(saved) }
     }))
     const user = userEvent.setup()
     const view = renderWithProviders(<AppearanceSettings/>)

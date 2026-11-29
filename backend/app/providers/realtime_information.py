@@ -10,6 +10,8 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
+from time import monotonic
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -18,6 +20,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.core.errors import AppError
+from app.services.location import LocationResolver
 
 
 class ApproximateLocation(BaseModel):
@@ -84,10 +87,22 @@ NEWS_FEEDS = {
 }
 
 
+class CurrentLocationQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+def location_tool_definition():
+    return {"type": "function", "function": {
+        "name": "get_user_location",
+        "description": "读取当前客户端主动提供的手动城市、设备大致位置或 IP 估算。不调用设备权限，不返回坐标。没有位置时使用呈现的位置控件或请用户提供城市。IP 不等同于实际所在地。",
+        "parameters": CurrentLocationQuery.model_json_schema(),
+    }}
+
+
 def information_tool_definitions():
     definitions = []
     for name, description, schema in (
-        ("get_weather", "查询实时天气及未来 1 到 7 天天气，直连 Open-Meteo，不使用搜索。用户指定城市时传 city；未指定时省略 city，使用客户端 IP 近似位置。返回 location_required 时询问城市，不猜位置。", WeatherQuery),
+        ("get_weather", "查询实时天气及未来 1 到 7 天天气，使用 Open-Meteo。用户指定城市时传 city；未指定时省略 city，自动使用客户端位置，无需先调用 get_user_location。成功调用后系统会自动展示原生天气卡片，请直接用简洁文字总结和给建议，不要再用 ui_stream 或 canvas_emit_trusted_component 重复生成天气卡片，也不要编造缺失的天气字段。标明位置来源；location_required 时引导用户选择位置，不猜城市。", WeatherQuery),
         ("get_news", "从官方 RSS 获取近期新闻标题、准确发布时间和原文链接，不使用搜索。category: general 综合、world 国际、business 财经、technology 科技。只描述返回条目，不声称覆盖全部新闻。", NewsQuery),
     ):
         parameters = schema.model_json_schema()
@@ -123,22 +138,98 @@ def _json(url: str, params: dict) -> dict:
         raise AppError(502, "information_source_invalid", "专用信息源返回了无效数据。") from exc
 
 
-def get_weather(query: WeatherQuery, environment: dict | None) -> dict:
+@lru_cache(maxsize=256)
+def _geocode(city: str, country_code: str | None, region: str | None, hour: int) -> tuple:
+    params = {"name": city, "count": 5, "language": "zh", "format": "json"}
+    if country_code:
+        params["countryCode"] = country_code
+    key = os.environ.get("OPEN_METEO_API_KEY", "").strip()
+    endpoint = "https://customer-geocoding-api.open-meteo.com/v1/search" if key else "https://geocoding-api.open-meteo.com/v1/search"
+    if key:
+        params["apikey"] = key
+    candidates = _json(endpoint, params).get("results") or []
+    if not candidates and city.endswith("市") and len(city) > 2:
+        candidates = _json(endpoint, {**params, "name": city[:-1]}).get("results") or []
+    candidates = [c for c in candidates if isinstance(c, dict) and c.get("name") and (not country_code or c.get("country_code") == country_code)]
+    if not candidates:
+        raise AppError(422, "location_not_found", "未找到该城市，请提供城市名称及所在国家。")
+    exact = [c for c in candidates if str(c["name"]).casefold().removesuffix("市") == city.casefold().removesuffix("市")]
+    choices = exact or candidates
+    if region:
+        def normalize(value):
+            return str(value or "").casefold().removesuffix("省").removesuffix("市")
+        matching = [c for c in choices if normalize(c.get("admin1")) == normalize(region)]
+        choices = matching or choices
+    if len({c.get("country_code") for c in choices}) > 1:
+        raise AppError(422, "location_ambiguous", "城市名存在歧义，请说明国家。", {"candidates": [{"city": c["name"], "country_code": c.get("country_code")} for c in choices]})
+    loc = choices[0]
+    try:
+        lat, lon = float(loc["latitude"]), float(loc["longitude"])
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as exc:
+        raise AppError(502, "information_source_invalid", "城市解析服务返回了无效坐标。") from exc
+    return loc["name"], loc.get("country_code", ""), lat, lon
+
+
+@lru_cache(maxsize=256)
+def _search_cities_cached(query: str, limit: int, hour: int) -> tuple[dict, ...]:
+    params = {"name": query, "count": max(1, min(limit, 10)), "language": "zh", "format": "json"}
+    key = os.environ.get("OPEN_METEO_API_KEY", "").strip()
+    endpoint = "https://customer-geocoding-api.open-meteo.com/v1/search" if key else "https://geocoding-api.open-meteo.com/v1/search"
+    if key:
+        params["apikey"] = key
+    raw = _json(endpoint, params).get("results") or []
+    if not raw and query.endswith("市") and len(query) > 2:
+        raw = _json(endpoint, {**params, "name": query[:-1]}).get("results") or []
+    items: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    for candidate in raw:
+        if not isinstance(candidate, dict):
+            continue
+        name = str(candidate.get("name") or "").strip()
+        if len(name) < 2 or len(name) > 120:
+            continue
+        raw_code = str(candidate.get("country_code") or "").strip().upper()
+        country_code = raw_code if len(raw_code) == 2 and raw_code.isascii() and raw_code.isalpha() else None
+        country = str(candidate.get("country") or "").strip()[:120] or None
+        admin1 = str(candidate.get("admin1") or "").strip()[:120] or None
+        dedup_key = (name.casefold(), country_code or "", (admin1 or "").casefold())
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        items.append({"city": name, "country_code": country_code, "country": country, "admin1": admin1})
+        if len(items) >= limit:
+            break
+    return tuple(items)
+
+
+def search_cities(query: str, limit: int = 6) -> list[dict]:
+    normalized = query.strip()
+    if len(normalized) < 1 or len(normalized) > 120:
+        return []
+    return [dict(item) for item in _search_cities_cached(normalized, max(1, min(limit, 10)), int(monotonic() // 3600))]
+
+
+def get_weather(query: WeatherQuery, environment: dict | None, resolver: LocationResolver | None = None) -> dict:
     if query.city:
-        params = {"name": query.city.strip(), "count": 5, "language": "zh", "format": "json"}
-        if query.country_code:
-            params["countryCode"] = query.country_code
-        candidates = _json("https://geocoding-api.open-meteo.com/v1/search", params).get("results") or []
-        if not candidates:
-            raise AppError(422, "location_not_found", "未找到该城市，请提供城市名称及所在国家。")
-        # Geocoder orders by relevance/population. Repeated city names across
-        # countries need clarification rather than silently picking a country.
-        exact = [c for c in candidates if str(c.get("name", "")).casefold() == query.city.strip().casefold()]
-        choices = exact or candidates
-        if len({c.get("country_code") for c in choices}) > 1:
-            raise AppError(422, "location_ambiguous", "城市名存在歧义，请说明国家。", {"candidates": [{"city": c.get("name"), "country_code": c.get("country_code")} for c in choices]})
-        loc = choices[0]
-        location = {"city": loc["name"], "country_code": loc.get("country_code", ""), "latitude": loc["latitude"], "longitude": loc["longitude"], "source": "user_city"}
+        name, code, lat, lon = _geocode(query.city.strip(), query.country_code, None, int(monotonic() // 3600))
+        location = {"city": name, "country_code": code, "latitude": lat, "longitude": lon, "source": "user_city", "precision": "city"}
+    elif resolver is not None:
+        resolved = resolver.resolve()
+        if resolved is None or (resolved.latitude is None and not resolved.city):
+            raise AppError(422, "location_required", "尚未取得可用于查询天气的位置，请授权设备定位或选择所在城市。")
+        location = resolved.public()
+        if resolved.latitude is not None:
+            location.update(latitude=resolved.latitude, longitude=resolved.longitude)
+        else:
+            try:
+                name, code, lat, lon = _geocode(resolved.city, resolved.country_code, resolved.region, int(monotonic() // 3600))
+            except AppError as exc:
+                if not (resolved.source == "ip" and exc.code in {"location_not_found", "location_ambiguous"}):
+                    raise
+                raise AppError(422, "location_required", "无法确定 IP 对应的城市，请授权设备定位或选择所在城市。") from exc
+            location.update(city=name, country_code=code, latitude=lat, longitude=lon)
     else:
         env = ClientEnvironment.model_validate(environment or {})
         if env.location_status != "available" or env.location is None:
@@ -167,6 +258,7 @@ def get_weather(query: WeatherQuery, environment: dict | None) -> dict:
             raise ValueError("incomplete forecast")
     except (KeyError, TypeError, ValueError, ZoneInfoNotFoundError) as exc:
         raise AppError(502, "weather_data_invalid", "天气源返回的数据不完整或已过期。") from exc
+    location = {key: value for key, value in location.items() if key not in {"latitude", "longitude", "accuracy_meters"}}
     return {"provider": "Open-Meteo", "fetched_at": datetime.now(timezone.utc).isoformat(), "location": location, "timezone": data["timezone"], "current": current, "current_units": data.get("current_units", {}), "daily": daily, "daily_units": data.get("daily_units", {}), "weather_code_standard": "WMO: 0晴,1大部晴,2多云,3阴,45/48雾,51-57毛毛雨,61-67雨,71-77雪,80-82阵雨,85/86阵雪,95-99雷雨", "sources": [{"title": "Open-Meteo 天气预报", "url": "https://open-meteo.com/en/docs"}]}
 
 
@@ -209,8 +301,16 @@ def get_news(query: NewsQuery) -> dict:
     return {"provider": source, "feed_url": url, "fetched_at": now.isoformat(), "coverage": "所选订阅源近期条目，不代表全部新闻", "items": items, "sources": items}
 
 
-def execute_information_tool(name: str, arguments: dict, environment: dict | None = None) -> dict:
+def execute_information_tool(name: str, arguments: dict, environment: dict | None = None, *, resolver: LocationResolver | None = None) -> dict:
     try:
-        return get_weather(WeatherQuery.model_validate(arguments), environment) if name == "get_weather" else get_news(NewsQuery.model_validate(arguments))
+        if name == "get_weather":
+            return get_weather(WeatherQuery.model_validate(arguments), environment, resolver)
+        if name == "get_user_location":
+            CurrentLocationQuery.model_validate(arguments)
+            location = resolver.resolve() if resolver is not None else None
+            if location is None:
+                raise AppError(422, "location_required", "尚未取得位置，请授权设备定位或选择所在城市。")
+            return {"location": location.public()}
+        return get_news(NewsQuery.model_validate(arguments))
     except ValidationError as exc:
         raise AppError(422, "invalid_tool_arguments", "天气、新闻或位置参数无效。") from exc

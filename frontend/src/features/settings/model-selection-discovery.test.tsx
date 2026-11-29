@@ -53,7 +53,84 @@ describe('ModelCapabilitiesDialog selection and discovery', () => {
     })
   })
 
-  it('leaves manually added models unchecked and supports Select All', async () => {
+  function renderConfiguration(provider = buildProvider()) {
+    const onClose = vi.fn()
+    const onConfigureBalance = vi.fn()
+    renderWithProviders(
+      <TooltipProvider>
+        <ModelCapabilitiesDialog
+          modelId="gpt-5.4"
+          models={{ provider_id: provider.id, status: 'persisted_discovery', models: [] }}
+          onClose={onClose}
+          onConfigureBalance={onConfigureBalance}
+          onSaved={() => {}}
+          onSetDefault={async () => {}}
+          onStatesSaved={() => {}}
+          provider={provider}
+        />
+      </TooltipProvider>,
+    )
+    return { onClose, onConfigureBalance }
+  }
+
+  it('saves models independently while preserving unsaved connection and Secret', async () => {
+    const { onClose } = renderConfiguration()
+    const patch = vi.spyOn(apiClient, 'patch').mockResolvedValue({ states: { 'gpt-5.4': true, 'gpt-5.4-mini': true } })
+    const post = vi.spyOn(apiClient, 'post')
+    fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'invalid-url' } })
+    fireEvent.change(screen.getByLabelText('Secret'), { target: { value: 'draft-secret' } })
+    fireEvent.click(screen.getByRole('switch', { name: '启用模型 gpt-5.4-mini' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存模型配置' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存模型配置' })).toBeDisabled())
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith('/providers/provider-a/models', { states: { 'gpt-5.4': true, 'gpt-5.4-mini': true } })
+    expect(post).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Base URL')).toHaveValue('invalid-url')
+    expect(screen.getByLabelText('Secret')).toHaveValue('draft-secret')
+    fireEvent.click(screen.getByRole('button', { name: '关闭', exact: true }))
+    expect(screen.getByText('尚未保存：连接配置、Secret。')).toBeVisible()
+  })
+
+  it('clears only the saved connection warning and keeps advanced balance behind its disclosure', async () => {
+    const { onClose, onConfigureBalance } = renderConfiguration()
+    const patch = vi.spyOn(apiClient, 'patch').mockResolvedValue(buildProvider())
+    expect(screen.queryByLabelText('请求头')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '配置余额查询' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '高级余额配置' }))
+    fireEvent.click(screen.getByRole('button', { name: '配置余额查询' }))
+    expect(onConfigureBalance).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: /高级连接配置/ }))
+    fireEvent.change(screen.getByLabelText('请求头'), { target: { value: '{"X-Test":"value"}' } })
+    fireEvent.click(screen.getByRole('button', { name: /高级连接配置/ }))
+    fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://changed.invalid/v1' } })
+    fireEvent.click(screen.getByRole('switch', { name: '启用模型 gpt-5.4-mini' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存连接' }))
+    await screen.findByText(/已配置 1 项/)
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith('/providers/provider-a', { provider_type: undefined, base_url: 'https://changed.invalid/v1', extra_headers: { 'X-Test': 'value' } }, expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: '关闭', exact: true }))
+    expect(screen.getByText('尚未保存：模型开关。')).toBeVisible()
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改', exact: true }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('rotates only the Secret and closes directly after the update', async () => {
+    const { onClose } = renderConfiguration()
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({})
+    const patch = vi.spyOn(apiClient, 'patch')
+    fireEvent.change(screen.getByLabelText('Secret'), { target: { value: 'new-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: '更新密钥' }))
+    await waitFor(() => expect(screen.getByLabelText('Secret')).toHaveValue(''))
+    expect(post).toHaveBeenCalledWith('/providers/provider-a/rotate-secret', { api_key: 'new-secret' }, undefined)
+    expect(patch).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '关闭', exact: true }))
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('leaves manually added models unchecked and supports enabling all in selection mode', async () => {
     const provider = buildProvider({
       capabilities: {
         discovered_model_ids: ['gpt-5.4', 'gpt-5.4-mini'],
@@ -108,6 +185,9 @@ describe('ModelCapabilitiesDialog selection and discovery', () => {
 
     expect(screen.getByText('已启用 0 / 2 个模型')).toBeInTheDocument()
 
+    expect(screen.queryByLabelText('批量添加模型')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '全部启用' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '添加模型' }))
     // 手动添加模型后默认未启用
     fireEvent.change(screen.getByLabelText('批量添加模型'), {
       target: { value: 'custom-model-1' },
@@ -116,11 +196,13 @@ describe('ModelCapabilitiesDialog selection and discovery', () => {
     await screen.findByText('custom-model-1')
     expect(screen.getByText('已启用 0 / 3 个模型')).toBeInTheDocument()
 
-    // 点击全选全部勾选，然后保存
-    fireEvent.click(screen.getByRole('button', { name: '全选' }))
+    // 多选中的批量启用只改开关，不勾选批量删除的复选框。
+    fireEvent.click(screen.getByRole('button', { name: '多选' }))
+    fireEvent.click(screen.getByRole('button', { name: '全部启用' }))
+    expect(screen.getByRole('checkbox', { name: '全选当前可见模型' })).not.toBeChecked()
     expect(screen.getByText('已启用 3 / 3 个模型')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: '保存模型开关' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存模型配置' }))
     await waitFor(() => expect(onStatesSaved).toHaveBeenCalledOnce())
     expect(patchSpy).toHaveBeenCalledWith(
       '/providers/provider-a/models',
@@ -179,7 +261,7 @@ describe('ModelCapabilitiesDialog selection and discovery', () => {
       </TooltipProvider>,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型' }))
 
     await screen.findByText('新增')
     expect(screen.getByText('发现 1 个新增模型（已置顶，默认未启用）')).toBeInTheDocument()

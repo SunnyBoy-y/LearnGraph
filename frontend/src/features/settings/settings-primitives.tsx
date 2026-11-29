@@ -2,21 +2,27 @@ import { useState, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
-export function SettingsSection({ title, description, children, danger = false, id }: {
-  title?: string; description?: string; children: ReactNode; danger?: boolean; id?: string
+export function SettingsSection({ title, description, icon, children, danger = false, divided = false, id, ariaLabel }: {
+  title?: string; description?: string; icon?: ReactNode; children: ReactNode; danger?: boolean; divided?: boolean; id?: string; ariaLabel?: string
 }) {
-  return <section id={id} className={cn('settings-section', danger && 'settings-section--danger')}>
-    {title || description ? <div className="mb-3">{title ? <h2 className="text-base font-semibold">{title}</h2> : null}
+  return <section id={id} aria-label={ariaLabel} className={cn('settings-section', danger && 'settings-section--danger')}>
+    {title || description ? <div className="mb-3">{title ? <h2 className="flex items-center gap-2 text-base font-semibold">{icon}{title}</h2> : null}
       {description ? <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p> : null}</div> : null}
-    <div className="settings-rows">{children}</div>
+    <div className={cn('settings-rows', divided && 'settings-rows--divided')}>{children}</div>
   </section>
 }
 
-export function SettingRow({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
-  return <div className="settings-row"><div className="min-w-0 flex-1"><p className="text-sm font-medium">{title}</p>
+export function SettingRow({ title, description, children, className, controlClassName, htmlFor }: {
+  title: string; description?: string; children: ReactNode; className?: string; controlClassName?: string; htmlFor?: string
+}) {
+  const TitleTag = htmlFor ? 'label' : 'p'
+  return <div className={cn('settings-row', className)}><div className="min-w-0 flex-1">
+    <TitleTag htmlFor={htmlFor} className={cn('block text-[14px] font-medium leading-5', htmlFor && 'cursor-pointer')}>{title}</TitleTag>
     {description ? <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p> : null}</div>
-    <div className="settings-row__control">{children}</div></div>
+    <div className={cn('settings-row__control', controlClassName)}>{children}</div></div>
 }
+
+export const SettingsRow = SettingRow
 
 // Native details keeps form state mounted while collapsed and supports keyboard navigation.
 export function AdvancedSettings({ title, description, children }: { title: string; description?: string; children: ReactNode }) {

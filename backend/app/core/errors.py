@@ -4,6 +4,8 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 
@@ -26,6 +28,15 @@ class AppError(Exception):
 
 
 def install_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation(request: Request, exc: RequestValidationError) -> JSONResponse:
+        body = exc.body
+        if request.url.path.endswith("/location/weather") or isinstance(body, dict) and "client_location" in body:
+            # Invalid fields can echo a parent object containing position data.
+            details = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]
+            return JSONResponse(status_code=422, content={"detail": details}, headers={"Cache-Control": "no-store"})
+        return await request_validation_exception_handler(request, exc)
+
     @app.exception_handler(AppError)
     async def handle_app_error(_: Request, exc: AppError) -> JSONResponse:
         return JSONResponse(

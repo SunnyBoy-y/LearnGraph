@@ -3,6 +3,7 @@ import { RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from '@/lib/notifications';
 import { AppearanceSettings } from './appearance-settings';
+import { LocationSettings } from '@/features/chat/location-controls';
 import { useSettingsDirty } from '@/lib/settings-dirty';
 import { listSettings, updateSetting } from "@/api";
 import { ErrorState, LoadingState, PageFrame, PageIntro, SectionHeading, Surface, } from "@/components/shared/page-elements";
@@ -70,6 +71,7 @@ export function PersonalizationPage() {
       <PageIntro description="调整外观与回答风格。明确的对话指令优先。" eyebrow="Personalization" title="通用与个性化"/>
 
       <AppearanceSettings />
+      <LocationSettings />
       <Surface className="p-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <SectionHeading title="回答风格"/>

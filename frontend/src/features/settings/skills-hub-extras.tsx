@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
@@ -371,8 +372,10 @@ export function MarketPanel({ onInstalled }: { onInstalled?: () => void }) {
 }
 
 /** 本机导入 tab：同机只读扫描 + 导入副本。 */
-function LocalProbePanel({ onInstalled }: { onInstalled?: () => void }) {
+export function LocalProbePanel({ onInstalled, configureOnly = false }: { onInstalled?: () => void; configureOnly?: boolean }) {
   const queryClient = useQueryClient();
+  const { confirm, dialog } = useActionConfirmation();
+  const [draft, setDraft] = useState<{ enabled: boolean; allowed_roots: string[] }>();
   const probePolicy = useQuery({
     queryKey: ["skill-local-probe-policy"],
     queryFn: getSkillLocalProbePolicy,
@@ -384,12 +387,10 @@ function LocalProbePanel({ onInstalled }: { onInstalled?: () => void }) {
   });
 
   const updateProbe = useMutation({
-    mutationFn: (enabled: boolean) =>
-      updateSkillLocalProbePolicy({
-        enabled,
-        allowed_roots: probePolicy.data?.allowed_roots ?? [],
-      }),
-    onSuccess: () => {
+    mutationFn: (payload: { enabled: boolean; allowed_roots: string[] }) => updateSkillLocalProbePolicy(payload),
+    onSuccess: (policy) => {
+      setDraft(undefined);
+      queryClient.setQueryData(["skill-local-probe-policy"], policy);
       toast.success("本机探测策略已更新");
       void queryClient.invalidateQueries({
         queryKey: ["skill-local-probe-policy"],
@@ -421,6 +422,41 @@ function LocalProbePanel({ onInstalled }: { onInstalled?: () => void }) {
     onError: (error) => toast.error(error.message),
   });
 
+  if (configureOnly) {
+    if (probePolicy.isPending) return <LoadingState />;
+    if (probePolicy.isError) return <ErrorState message={probePolicy.error.message} />;
+    const policy = probePolicy.data;
+    if (!policy.same_host_available) return <p>{policy.unavailable_reason ?? "当前环境不支持本机扫描。"}</p>;
+    const saved = { enabled: policy.enabled, allowed_roots: policy.allowed_roots };
+    const value = draft ?? saved;
+    const paths = new Map(policy.candidate_roots.filter((root) => root.exists && root.readable).map((root) => [root.path, root.label]));
+    for (const path of saved.allowed_roots) if (!paths.has(path)) paths.set(path, "已配置目录");
+    const unchanged = value.enabled === saved.enabled && value.allowed_roots.length === saved.allowed_roots.length &&
+      value.allowed_roots.every((path) => saved.allowed_roots.includes(path));
+    return <div className="space-y-3 text-sm">
+      {dialog}
+      <label className="flex items-center gap-2"><input type="checkbox" checked={value.enabled} disabled={updateProbe.isPending}
+        onChange={(event) => setDraft({ ...value, enabled: event.currentTarget.checked })} />启用本机 Skill 只读扫描</label>
+      <p className="text-xs text-muted-foreground">只扫描选中的目录。已有配置未指定目录时，旧规则会使用默认候选目录；重新启用或保存时请明确选择范围。</p>
+      <fieldset className="space-y-2" disabled={updateProbe.isPending}>
+        <legend className="mb-1 font-medium">允许扫描的目录</legend>
+        {[...paths].map(([path, label]) => <label className="flex items-start gap-2" key={path}>
+          <input type="checkbox" checked={value.allowed_roots.includes(path)} onChange={(event) => setDraft({ ...value,
+            allowed_roots: event.currentTarget.checked ? [...value.allowed_roots, path] : value.allowed_roots.filter((item) => item !== path),
+          })} /><span className="min-w-0">{label}<span className="block break-all text-xs text-muted-foreground">{path}</span></span>
+        </label>)}
+        {paths.size === 0 && <p>没有可选的现有目录。</p>}
+      </fieldset>
+      <Button size="sm" type="button" disabled={unchanged || updateProbe.isPending || (value.enabled && !value.allowed_roots.length)} onClick={() => confirm({
+        title: "保存本机扫描策略？",
+        description: value.enabled ? `允许后台只读扫描所选的 ${value.allowed_roots.length} 个目录。` : "停用后将不再扫描本机 Skill。",
+        label: "确认保存",
+        run: () => updateProbe.mutate(value),
+      })}>保存扫描范围</Button>
+      {updateProbe.isError && <p role="alert">{updateProbe.error.message}</p>}
+    </div>;
+  }
+
   return (
     <div>
       <SectionHeading
@@ -446,7 +482,7 @@ function LocalProbePanel({ onInstalled }: { onInstalled?: () => void }) {
                 !probePolicy.data.same_host_available ||
                 updateProbe.isPending
               }
-              onCheckedChange={(enabled) => updateProbe.mutate(enabled)}
+              onCheckedChange={(enabled) => updateProbe.mutate({ enabled, allowed_roots: probePolicy.data.allowed_roots })}
             />
             <Label>启用本机 Skill 只读扫描</Label>
           </div>

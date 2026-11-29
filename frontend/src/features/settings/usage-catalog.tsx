@@ -58,6 +58,7 @@ export function CatalogPanel({
   canRefresh,
   providers,
   historicalProviderNames,
+  manualOnly = false,
   onCurrencyChange,
   onBackToOverview,
 }: {
@@ -67,7 +68,8 @@ export function CatalogPanel({
   providers: Provider[];
   historicalProviderNames: Readonly<Record<string, string>>;
   onCurrencyChange: (next: BillingCurrency) => void;
-  onBackToOverview: () => void;
+  manualOnly?: boolean;
+  onBackToOverview?: () => void;
 }) {
   const client = useQueryClient();
   const { confirm, dialog } = useActionConfirmation();
@@ -76,11 +78,13 @@ export function CatalogPanel({
   const status = useQuery({
     queryKey: key("models-dev"),
     queryFn: ({ signal }) => getModelsDevStatus(scope, signal),
+    enabled: !manualOnly,
     refetchInterval: () => adaptivePollInterval(60_000),
   });
   const catalog = useQuery({
     queryKey: key("catalog", status.data?.fetched_at),
     queryFn: ({ signal }) => listPriceCatalog(scope, signal),
+    enabled: !manualOnly,
   });
   const manual = useQuery({
     queryKey: key("manual"),
@@ -199,18 +203,19 @@ export function CatalogPanel({
         <div>
           <h3 className="text-sm font-semibold">价格配置 · {scope.currency}</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            管理原币单价目录、连接结算币种与手动覆盖价格；不与概览统计混排。
+            {manualOnly ? "按服务连接配置手动覆盖价格。" : "管理原币单价目录、连接结算币种与手动覆盖价格；不与概览统计混排。"}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <CurrencySelect currency={scope.currency} onChange={onCurrencyChange} />
-          <Button onClick={onBackToOverview} size="sm" type="button" variant="outline">
+          {onBackToOverview && <Button onClick={onBackToOverview} size="sm" type="button" variant="outline">
             <ArrowLeft className="size-3.5" />
             返回概览
-          </Button>
+          </Button>}
         </div>
       </div>
 
+      {!manualOnly && <>
       <section className={cn(USAGE_CARD_CLASS, "space-y-2.5 p-4")}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -307,6 +312,7 @@ export function CatalogPanel({
             ))}
         </div>
       </section>
+      </>}
 
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -435,7 +441,7 @@ export function CatalogPanel({
         </QuerySection>
       </div>
 
-      <div className="space-y-3">
+      {!manualOnly && <div className="space-y-3">
         <ClearableSearchInput
           aria-label="搜索模型价格"
           onChange={(value) => {
@@ -548,7 +554,7 @@ export function CatalogPanel({
           pageSize={CATALOG_PAGE_SIZE}
           total={rows.length}
         />
-      </div>
+      </div>}
 
       <Dialog open={draft !== null} onOpenChange={(open) => !open && setDraft(null)}>
         <DialogContent className="max-h-[85vh] overflow-y-auto">

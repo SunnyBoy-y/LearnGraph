@@ -437,7 +437,7 @@ export function BudgetPanel({
   );
 }
 
-function EmailPanel({ scope }: { scope: UsageScope }) {
+export function EmailPanel({ scope }: { scope: UsageScope }) {
   const client = useQueryClient();
   const key = workspaceQueryKey(
     scope.workspaceId,

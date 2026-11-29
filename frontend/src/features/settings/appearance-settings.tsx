@@ -1,4 +1,5 @@
-import { listSettings, updateSetting } from '@/api'
+import { listSettings } from '@/api'
+import { patchUiPreferences } from '@/api/settings'
 import { ErrorState, LoadingState } from '@/components/shared/page-elements'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -35,7 +36,7 @@ export function AppearanceSettings() {
   }, [current, settings.isSuccess])
 
   const save = useMutation({
-    mutationFn: (value: Record<string, unknown>) => updateSetting('ui.preferences', value),
+    mutationFn: (value: Partial<AppearancePreferences>) => patchUiPreferences(value),
     onSuccess: (saved) => {
       queryClient.setQueryData<WorkspaceSetting[]>(queryKey, items => [
         ...(items ?? []).filter(item => item.key !== 'ui.preferences'), saved,
@@ -56,7 +57,7 @@ export function AppearanceSettings() {
     applyAppearance(next)
     setPreferences(next)
     setCustomError(false)
-    save.mutate({ ...(current && typeof current === 'object' && !Array.isArray(current) ? current : {}), ...next })
+    save.mutate(patch.customColor ? { ...patch, customColor: next.customColor } : patch)
   }
   function saveCustom() {
     if (!/^#[\da-f]{6}$/i.test(customDraft.trim())) { setCustomError(true); return }

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { authStore } from '@/api/auth-store'
+import { apiClient } from '@/api/client'
 import { renderWithProviders } from '@/test/render'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import { settingsNav, legacySettingsRoutes } from '@/components/shared/settings-nav-data'
@@ -297,10 +298,12 @@ describe('settings information architecture', () => {
     expect(policy.workspace_learning_enabled).toBe(false)
     expect(screen.getByRole('switch', { name: '记忆整理' })).toBeDisabled()
     expect(screen.getByRole('switch', { name: '高置信新记忆自动写入 Active Memory' })).toBeDisabled()
+    expect(screen.getByRole('switch', { name: '自动确认所有记忆' })).toBeDisabled()
     fireEvent.click(master)
     await waitFor(() => expect(screen.getByRole('switch', { name: '工作区读取记忆' })).toBeEnabled())
     expect(screen.getByRole('switch', { name: '工作区读取记忆' })).toBeChecked()
     expect(screen.getByRole('switch', { name: '工作区学习记忆' })).not.toBeChecked()
+    expect(screen.getByRole('switch', { name: '自动确认所有记忆' })).toBeEnabled()
   })
 
   it('shows real counts and the embedding fallback without a second model editor', async () => {
@@ -313,6 +316,8 @@ describe('settings information architecture', () => {
     expect(screen.queryByRole('combobox', { name: 'Embedding Provider' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('switch', { name: '高置信新记忆自动写入 Active Memory' }))
     await waitFor(() => expect(updateMemoryEnhancement).toHaveBeenCalledWith({ extraction: { auto_commit: false } }, { headers: { "X-Workspace-ID": "ws-a" } }))
+    fireEvent.click(screen.getByRole('switch', { name: '自动确认所有记忆' }))
+    await waitFor(() => expect(updateMemoryPolicy).toHaveBeenCalledWith({ auto_confirm_all: true }, { headers: { "X-Workspace-ID": "ws-a" } }))
   })
 
   it('keeps session policy writes separate from the workspace policy', async () => {
@@ -341,21 +346,36 @@ describe('settings information architecture', () => {
   })
 
   it('only changes summarization when enabling conversation compression', async () => {
-    const { queryClient } = renderWithProviders(<ConversationSettingsPage/>)
-    fireEvent.click(await screen.findByRole('switch', { name: '会话摘要' }))
-    await waitFor(() => expect(updateMemoryEnhancement).toHaveBeenCalledWith({ summarization: { enabled: true } }))
-    expect(queryClient.getQueryData<MemoryEnhancement>(workspaceQueryKey('ws-a', 'memory-enhancement'))?.extraction.enabled).toBe(true)
-    expect(screen.queryByRole('switch', { name: '显示缓存命中' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByText('高级诊断'))
-    // jsdom does not dispatch native details toggle consistently; exercise its real toggle handler.
-    const details = screen.getByText('高级诊断').closest('details')!
-    details.open = true
-    fireEvent(details, new Event('toggle'))
-    fireEvent.click(await screen.findByRole('switch', { name: '显示流式指标' }))
-    expect(localStorage.getItem('learngraph.showStreamStats')).toBe('1')
-    expect(screen.getByRole('switch', { name: '显示缓存命中' })).not.toBeChecked()
-    fireEvent.click(screen.getByRole('switch', { name: '显示缓存命中' }))
-    expect(localStorage.getItem('learngraph.showCacheHit')).toBe('1')
+    let display = {}
+    const path = '/user-preferences/chat-display'
+    const get = apiClient.get.bind(apiClient)
+    const read = vi.spyOn(apiClient, 'get').mockImplementation((url, opts) => url === path
+      ? Promise.resolve({ value: display, revision: 0 }) : get(url, opts))
+    const write = vi.spyOn(apiClient, 'patch').mockImplementation(async (_url, value) => {
+      display = { ...display, ...(value as object) }
+      return { value: display, revision: Object.keys(display).length }
+    })
+    try {
+      const { queryClient } = renderWithProviders(<ConversationSettingsPage/>)
+      fireEvent.click(await screen.findByRole('switch', { name: '会话摘要' }))
+      await waitFor(() => expect(updateMemoryEnhancement).toHaveBeenCalledWith({ summarization: { enabled: true } }))
+      expect(queryClient.getQueryData<MemoryEnhancement>(workspaceQueryKey('ws-a', 'memory-enhancement'))?.extraction.enabled).toBe(true)
+      expect(screen.queryByRole('switch', { name: '显示缓存命中' })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByText('高级诊断'))
+      const details = screen.getByText('高级诊断').closest('details')!
+      details.open = true
+      fireEvent(details, new Event('toggle'))
+      const stream = await screen.findByRole('switch', { name: '显示流式指标' })
+      await waitFor(() => expect(stream).toBeEnabled())
+      fireEvent.click(stream)
+      await waitFor(() => expect(stream).toBeChecked())
+      expect(screen.getByRole('switch', { name: '显示缓存命中' })).not.toBeChecked()
+      fireEvent.click(screen.getByRole('switch', { name: '显示缓存命中' }))
+      await waitFor(() => expect(screen.getByRole('switch', { name: '显示缓存命中' })).toBeChecked())
+      expect(write.mock.calls.map(([url, value]) => [url, value])).toEqual([[path, { stream_stats: true }], [path, { cache_hit: true }]])
+      expect(localStorage.getItem('learngraph.showStreamStats')).toBeNull()
+      expect(localStorage.getItem('learngraph.showCacheHit')).toBeNull()
+    } finally { read.mockRestore(); write.mockRestore() }
   })
 
   it('retains manual embedding IDs and confirms index invalidation before writing', async () => {

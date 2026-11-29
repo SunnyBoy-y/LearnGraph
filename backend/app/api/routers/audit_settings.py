@@ -3,12 +3,20 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from typing import Annotated, Literal
+
+from app.providers.realtime_information import search_cities
+from app.services.location import ClientId, LocationPreferences, LocationPreferencesPatch, location_preference_key
+from app.services.user_preferences import (
+    DisplayPatch, MemoryComposerPreference, WorkbenchTabsPreference, WorkspaceUserPreferences,
+)
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.domain.schemas.common import ActionResponse, AuditView
 from app.domain.schemas.management import SettingUpdateRequest, SettingView
 from app.services.management import AuditService, SettingsService
+from app.services.native_settings import Apply, NativeSettings, SETTING_STORAGE_KEYS, lock_workspace_settings
 from app.services.workspace_export import WorkspaceExportService
 
 
@@ -112,6 +120,106 @@ def list_settings(db: DB, context: CurrentWorkspace) -> list[SettingView]:
     return [SettingView.model_validate(item) for item in SettingsService(db, context.workspace_id, context.principal.user_id).list()]
 
 
+@router.get("/settings/native")
+def read_native_settings(db: DB, context: CurrentWorkspace, keys: list[str] = Query(default=[], max_length=16)) -> list[dict]:
+    native = NativeSettings(db, context.workspace_id, context.principal.user_id, "workspace.manage" in context.permissions)
+    return native.read(keys)
+
+
+@router.put("/settings/native/{key}", response_model=SettingView | None)
+def apply_native_setting(key: str, payload: Apply, db: DB, context: CurrentWorkspace) -> SettingView | None:
+    native = NativeSettings(db, context.workspace_id, context.principal.user_id, "workspace.manage" in context.permissions)
+    saved = native.apply(key, payload)
+    return SettingView.model_validate(saved) if saved is not None else None
+
+
+class AppearanceAndSortPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    theme: Literal["light", "dark", "system"] | None = None
+    colorTheme: Annotated[str, StringConstraints(min_length=1, max_length=32)] | None = None
+    customColor: Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
+    sidebar_project_sort: Literal["recent_activity", "created_desc", "created_asc", "title_asc"] | None = None
+
+
+@router.patch("/settings/ui.preferences", response_model=SettingView)
+def patch_ui_preferences(payload: AppearanceAndSortPatch, db: DB, context: CurrentWorkspace) -> SettingView:
+    context.require_permission("workspace.manage")
+    lock_workspace_settings(db, context.workspace_id)
+    service = SettingsService(db, context.workspace_id, context.principal.user_id)
+    current = service.get("ui.preferences")["value"]
+    value = {**(current if isinstance(current, dict) else {}), **payload.model_dump(exclude_none=True)}
+    return SettingView.model_validate(service.update("ui.preferences", SettingUpdateRequest(value=value)))
+
+
+def _personal(db: DB, context: CurrentWorkspace) -> WorkspaceUserPreferences:
+    return WorkspaceUserPreferences(db, context.workspace_id, context.principal.user_id)
+
+
+@router.get("/user-preferences/location/{client_id}")
+def read_location_preferences(client_id: ClientId, response: Response, db: DB, context: CurrentWorkspace) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return _personal(db, context).read(location_preference_key(client_id), LocationPreferences().model_dump())
+
+
+@router.patch("/user-preferences/location/{client_id}")
+def patch_location_preferences(client_id: ClientId, payload: LocationPreferencesPatch, response: Response, db: DB, context: CurrentWorkspace) -> dict:
+    changes = payload.model_dump(exclude_unset=True)
+    for key in ("allow_ip", "allow_device"):
+        if changes.get(key) is None:
+            changes.pop(key, None)
+    response.headers["Cache-Control"] = "no-store"
+    return _personal(db, context).write(location_preference_key(client_id), lambda current: LocationPreferences.model_validate({
+        **(current or {}), **changes,
+    }).model_dump())
+
+
+@router.get("/location/cities")
+def search_location_cities(
+    response: Response,
+    context: CurrentWorkspace,
+    q: str = Query(..., min_length=1, max_length=120),
+    limit: int = Query(6, ge=1, le=10),
+) -> dict:
+    _ = context
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": search_cities(q, limit=limit)}
+
+
+@router.get("/user-preferences/chat-display")
+def read_chat_display(db: DB, context: CurrentWorkspace) -> dict:
+    return _personal(db, context).read("chat-display", {})
+
+
+@router.patch("/user-preferences/chat-display")
+def patch_chat_display(payload: DisplayPatch, db: DB, context: CurrentWorkspace) -> dict:
+    return _personal(db, context).write("chat-display", lambda current: {
+        **(current or {}), **payload.model_dump(exclude_none=True),
+    })
+
+
+@router.get("/user-preferences/memory-composer")
+def read_memory_composer(db: DB, context: CurrentWorkspace) -> dict:
+    return _personal(db, context).read("memory-composer", {"model": None})
+
+
+@router.put("/user-preferences/memory-composer")
+def put_memory_composer(payload: MemoryComposerPreference, db: DB, context: CurrentWorkspace) -> dict:
+    return _personal(db, context).write("memory-composer", lambda _: payload.model_dump())
+
+
+@router.get("/user-preferences/workbench-tabs")
+def read_workbench_tabs(db: DB, context: CurrentWorkspace) -> dict:
+    return _personal(db, context).read("workbench-tabs", [])
+
+
+@router.put("/user-preferences/workbench-tabs")
+def put_workbench_tabs(payload: WorkbenchTabsPreference, db: DB, context: CurrentWorkspace) -> dict:
+    return _personal(db, context).write(
+        "workbench-tabs", lambda _: [tab.model_dump(exclude_none=True) for tab in payload.tabs],
+        expected_revision=payload.expected_revision,
+    )
+
+
 @router.put("/settings/{key}", response_model=SettingView)
 def update_setting(
     key: str,
@@ -119,6 +227,9 @@ def update_setting(
     db: DB,
     context: CurrentWorkspace,
 ) -> SettingView:
+    if key in SETTING_STORAGE_KEYS:
+        context.require_permission("workspace.manage")
+        lock_workspace_settings(db, context.workspace_id)
     return SettingView.model_validate(
         SettingsService(db, context.workspace_id, context.principal.user_id).update(key, payload)
     )

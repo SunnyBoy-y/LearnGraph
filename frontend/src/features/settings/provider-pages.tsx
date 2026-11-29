@@ -22,6 +22,7 @@ import {
   Activity,
   AlertTriangle,
   Bot,
+  Check,
   LockKeyhole,
   Pencil,
   Plus,
@@ -136,7 +137,8 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Ellipsis } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   isAnthropicProvider,
   isOfficialDeepSeekProvider,
@@ -514,11 +516,12 @@ function HostBridgeHint({ status }: { status?: HostBridgeStatus }) {
   );
 }
 
-export function ProvidersPage() {
+export function ProvidersPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { workspaceId } = useAuth();
-  return <ProvidersPageForm key={workspaceId}/>;
+  return <ProvidersPageForm key={workspaceId} embedded={embedded}/>;
 }
-function ProvidersPageForm() {
+function ProvidersPageForm({ embedded }: { embedded: boolean }) {
+  const frameClass = embedded ? "max-w-none px-0 pb-0 pt-0 sm:px-0 lg:pt-0" : undefined;
   const queryClient = useQueryClient();
   const providerWorkspaceId = String(currentWorkspaceQueryKey()[1]);
   const [roleFilter, setRoleFilter] = useState<ProviderRole>("model");
@@ -868,13 +871,13 @@ function ProvidersPageForm() {
 
   if (providers.isPending)
     return (
-      <PageFrame>
+      <PageFrame className={frameClass}>
         <LoadingState />
       </PageFrame>
     );
   if (providers.isError)
     return (
-      <PageFrame>
+      <PageFrame className={frameClass}>
         <ErrorState message={providers.error.message} />
       </PageFrame>
     );
@@ -956,7 +959,7 @@ function ProvidersPageForm() {
     }
   }
   return (
-    <PageFrame>
+    <PageFrame className={frameClass}>
       <div className="flex justify-end">
           <div className="flex flex-wrap gap-2">
             <ProviderDialog
@@ -3265,6 +3268,8 @@ function ProviderDialog({
   const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com");
   const [key, setKey] = useState("");
   const [headersText, setHeadersText] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showAllVendors, setShowAllVendors] = useState(false);
   const [speechDraft, setSpeechDraft] = useState<SpeechProviderDraft>(() =>
     speechDraftForModel(),
   );
@@ -3275,6 +3280,21 @@ function ProviderDialog({
   const selected = catalog.find((item) => item.provider_type === type);
   const roleTypes = creatable.filter((item) => item.role === role);
   const quickProviders = roleQuickProviders(role, catalog);
+  const activeQuickProvider = quickProviders.find((item) => item.id === quickPreset);
+  const customPreset = role === "vision"
+    ? roleTypes.find((item) => item.provider_type === "openai_compatible_vision")
+    : role === "model" ? compatiblePreset : roleTypes[0];
+  const customCard = { id: "compatible", name: "自定义连接", description: "手动配置", iconUrl: undefined };
+  // Reserve one slot for the custom entry: 8 vendors on desktop, 5 on mobile.
+  const featuredCards = quickProviders.slice(0, 8);
+  if (!showAllVendors && activeQuickProvider && !featuredCards.slice(0, 5).includes(activeQuickProvider)) {
+    const index = featuredCards.indexOf(activeQuickProvider);
+    if (index >= 0) featuredCards.splice(index, 1);
+    featuredCards.splice(4, 0, activeQuickProvider);
+  }
+  const vendorCards = showAllVendors
+    ? [...quickProviders.slice(0, 8), customCard, ...quickProviders.slice(8)]
+    : [...featuredCards.slice(0, 8), customCard];
   const isSpeechRole = role === "transcription" || role === "tts";
   const speechModels = speechModelsForRole(catalog, role);
   const selectedSpeechModel = speechModels.find(
@@ -3358,6 +3378,7 @@ function ProviderDialog({
   }
 
   function selectRole(nextRole: ProviderRole) {
+    setShowAllVendors(false);
     setRole(nextRole);
     const nextSpeechModels = speechModelsForRole(catalog, nextRole);
     if (nextSpeechModels.length) {
@@ -3392,18 +3413,8 @@ function ProviderDialog({
 
   function selectQuickProvider(kind: string) {
     if (kind === "compatible") {
-      const compatible =
-        role === "vision"
-          ? catalog.find(
-              (item) =>
-                item.create_allowed &&
-                item.provider_type === "openai_compatible_vision",
-            )
-          : role === "model"
-            ? compatiblePreset
-            : roleTypes[0];
-      if (!compatible) return;
-      applyCatalogItem(compatible);
+      if (!customPreset) return;
+      applyCatalogItem(customPreset);
       setQuickPreset(kind);
       return;
     }
@@ -3431,9 +3442,6 @@ function ProviderDialog({
     setQuickPreset(preset.id);
   }
 
-  const activeQuickProvider = quickProviders.find(
-    (item) => item.id === quickPreset,
-  );
   // For vendor-neutral "compatible" types the key console only matches while
   // the Base URL still points at the prefilled official endpoint.
   const normalizedBaseUrl = baseUrl.trim().replace(/\/+$/, "");
@@ -3481,6 +3489,7 @@ function ProviderDialog({
     try {
       extraHeaders = parseExtraHeadersInput(headersText);
     } catch (error) {
+      setShowAdvanced(true);
       toast.error(error instanceof Error ? error.message : "请求头格式不正确");
       return;
     }
@@ -3536,6 +3545,7 @@ function ProviderDialog({
       open={open}
       onOpenChange={(open) => {
         if (busy || submitting.current) return;
+        if (open) setShowAllVendors(false);
         setOpen(open);
         if (
           open &&
@@ -3557,15 +3567,11 @@ function ProviderDialog({
           className="flex min-h-0 max-h-[calc(100dvh-2rem)] flex-col"
           onSubmit={submit}
         >
-          <DialogHeader className="shrink-0 px-5 pt-5 pr-12">
+          <DialogHeader className="shrink-0 px-4 pt-4 pr-12 sm:px-5">
             <DialogTitle>添加连接</DialogTitle>
-            <DialogDescription>
-              {isSpeechRole
-                ? "选择已适配的 ASR/TTS 模型，地址与运行参数会按模型能力填充。"
-                : "选择厂商并填写 API Key；保存后自动验证连接，成功后继续管理模型。"}
-            </DialogDescription>
+            <DialogDescription className="sr-only">选择服务能力并配置连接。</DialogDescription>
           </DialogHeader>
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3 sm:px-5">
             {catalogError ? (
               <p className="text-sm text-destructive" role="alert">
                 {catalogError}
@@ -3574,14 +3580,14 @@ function ProviderDialog({
             <div className="space-y-2">
               <Label>服务能力</Label>
               <div
-                className="flex flex-wrap gap-2"
+                className="flex flex-wrap gap-1"
                 role="tablist"
                 aria-label="Provider 服务能力"
               >
                 {roles.map((item) => (
                   <button
                     aria-selected={role === item}
-                    className={`rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    className={`rounded-full border px-2.5 py-0.5 text-xs leading-5 font-medium transition-colors ${
                       role === item
                         ? "border-primary bg-primary text-primary-foreground"
                         : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
@@ -3666,116 +3672,79 @@ function ProviderDialog({
             ) : null}
             {!isSpeechRole ? <>
             <div className="space-y-2">
-              <Label>快捷接入</Label>
-              <div className="grid max-h-56 grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
-                {quickProviders.map((preset) => (
+              <div className="flex items-center justify-between gap-2">
+                <Label>快捷接入</Label>
+                {quickProviders.length > 5 ? (
                   <button
-                    aria-pressed={quickPreset === preset.id}
-                    className={`flex min-h-16 items-center gap-2 rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${quickPreset === preset.id ? "border-primary bg-primary/5" : "border-border bg-background hover:border-primary/45 hover:bg-muted/35"}`}
-                    disabled={catalogPending}
-                    key={preset.id}
-                    onClick={() => selectQuickProvider(preset.id)}
+                    aria-controls="provider-create-vendors"
+                    aria-expanded={showAllVendors}
+                    className={`flex items-center gap-1 rounded-md px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground ${quickProviders.length <= 8 ? "sm:hidden" : ""}`}
+                    onClick={() => setShowAllVendors((current) => !current)}
                     type="button"
                   >
-                    <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-white p-1 shadow-sm ring-1 ring-black/5">
-                      <QuickBrandIcon iconUrl={preset.iconUrl} name={preset.name} />
-                    </span>
-                    <span className="min-w-0"><span className="block truncate text-xs font-medium">{preset.name}</span><span className="mt-0.5 block truncate text-[10px] text-muted-foreground">{preset.description}</span></span>
+                    {showAllVendors ? "收起厂商" : "全部厂商"}
+                    <ChevronDown aria-hidden="true" className={`size-3.5 ${showAllVendors ? "rotate-180" : ""}`} />
                   </button>
-                ))}
-                <button
-                  aria-pressed={
-                    quickPreset === "compatible"
-                  }
-                  className={`flex min-h-20 items-center gap-3 rounded-xl border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                    quickPreset === "compatible"
-                      ? "border-primary bg-primary/5"
-                      : "border-border bg-background hover:border-primary/45 hover:bg-muted/35"
-                  }`}
-                  disabled={catalogPending || !compatiblePreset}
-                  onClick={() => selectQuickProvider("compatible")}
-                  type="button"
-                >
-                  <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted">
-                    <Bot className="size-4" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block text-sm font-medium">自定义兼容</span>
-                    <span className="mt-0.5 block text-xs text-muted-foreground">
-                      自定义地址与鉴权
-                    </span>
-                  </span>
-                </button>
+                ) : null}
               </div>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="provider-name">显示名称</Label>
-              <Input
-                id="provider-name"
-                onChange={(event) => setName(event.target.value)}
-                value={name}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label>协议类型</Label>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {roleTypes.map((item) => {
-                  const active = item.provider_type === type;
+              <div id="provider-create-vendors" className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                {vendorCards.map((preset, index) => {
+                  const custom = preset.id === "compatible";
+                  const active = quickPreset === preset.id;
                   return (
                     <button
                       aria-pressed={active}
-                      className={`rounded-xl border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                        active
-                          ? "border-primary bg-primary/5"
-                          : "border-border bg-background hover:border-primary/40 hover:bg-muted/30"
-                      }`}
-                      key={item.provider_type}
-                      onClick={() => selectType(item.provider_type)}
+                      className={`${!showAllVendors && !custom && index >= 5 ? "hidden sm:flex" : "flex"} h-14 min-w-0 items-center gap-1.5 rounded-lg border px-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "border-primary bg-primary/10" : "border-border bg-background hover:border-primary/45 hover:bg-muted/35"}`}
+                      disabled={catalogPending || (custom && !customPreset)}
+                      key={preset.id}
+                      onClick={() => selectQuickProvider(preset.id)}
+                      title={`${preset.name} · ${preset.description}`}
                       type="button"
                     >
-                      <span className="block text-sm font-medium">
-                        {item.label}
+                      <span aria-hidden="true" className={`grid size-7 shrink-0 place-items-center rounded-md p-1 ${custom ? "bg-muted" : "bg-white ring-1 ring-black/5"}`}>
+                        {custom ? <Plus className="size-4" /> : <QuickBrandIcon iconUrl={preset.iconUrl} name={preset.name} />}
                       </span>
-                      <span className="mt-1 line-clamp-2 block text-xs leading-5 text-muted-foreground">
-                        {item.description}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-medium">{preset.name}</span>
+                        <span className="block truncate text-[10px] text-muted-foreground">{preset.description}</span>
                       </span>
+                      {active ? <Check aria-hidden="true" className="size-3 shrink-0 text-primary" /> : null}
                     </button>
                   );
                 })}
-                {!roleTypes.length ? (
-                  <p className="col-span-full rounded-xl border border-dashed p-4 text-sm text-muted-foreground">
-                    当前能力下没有可创建的协议类型
-                  </p>
-                ) : null}
               </div>
-              {selected ? (
-                <div className="space-y-1.5">
-                  {selected.documentation_url || isDeepSeekQuick ? (
-                    <div className="flex flex-wrap gap-3 text-xs">
-                      {selected.documentation_url ? (
-                        <a
-                          className="text-primary underline-offset-4 hover:underline"
-                          href={selected.documentation_url}
-                          rel="noreferrer"
-                          target="_blank"
-                        >
-                          官方文档
-                        </a>
-                      ) : null}
-                      {isDeepSeekQuick ? (
-                        <a
-                          className="text-primary underline-offset-4 hover:underline"
-                          href="https://api-docs.deepseek.com/"
-                          rel="noreferrer"
-                          target="_blank"
-                        >
-                          DeepSeek 文档
-                        </a>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 border-t pt-3">
+              <h3 className="text-sm font-semibold">连接配置</h3>
+              {activeQuickProvider ? (
+                <span className="min-w-0 truncate text-xs text-muted-foreground">{activeQuickProvider.name} 预设</span>
               ) : null}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1.5">
+                <Label htmlFor="provider-name">显示名称</Label>
+                <Input id="provider-name" onChange={(event) => setName(event.target.value)} value={name} />
+              </div>
+              <div className="min-w-0 space-y-1.5">
+                <Label htmlFor="provider-create-protocol">协议类型</Label>
+                <Select disabled={!roleTypes.length} onValueChange={selectType} value={roleTypes.some((item) => item.provider_type === type) ? type : ""}>
+                  <SelectTrigger id="provider-create-protocol" className="w-full">
+                    <SelectValue placeholder="当前能力下无可用协议">
+                      <span className="min-w-0 truncate">{roleTypes.find((item) => item.provider_type === type)?.label}</span>
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent position="popper" align="start" className="max-w-[calc(100vw-3rem)] sm:max-w-sm">
+                    {roleTypes.map((item) => (
+                      <SelectItem key={item.provider_type} value={item.provider_type} textValue={item.label} className="py-1.5 whitespace-normal">
+                        <span className="block min-w-0">
+                          <span className="block font-medium">{item.label}</span>
+                          {item.description ? <span className="block text-xs leading-snug opacity-75">{item.description}</span> : null}
+                        </span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
             <div className="space-y-2">
               <Label htmlFor="provider-url">
@@ -3791,13 +3760,6 @@ function ProviderDialog({
                 }
                 value={baseUrl}
               />
-              <p className="text-xs text-muted-foreground">
-                {isDeepSeekQuick
-                  ? `厂商预设为 DeepSeek，当前使用 ${selected?.label ?? "所选"} 协议。请确认该端点真实支持此协议；模型名称不会替你改写协议。`
-                  : selected?.default_base_url
-                    ? `官方默认：${selected.default_base_url}。也可填写兼容网关或代理地址。`
-                    : "支持官方 API 或兼容网关地址。OpenAI 兼容网关的 API 地址通常以 /v1 结尾（如 http://localhost:8080/v1）。"}
-              </p>
               {trimmedBaseUrl && !baseUrlValid ? (
                 <p className="text-xs text-destructive" role="alert">
                   {invalidBaseUrlMessage(trimmedBaseUrl)}
@@ -3876,26 +3838,47 @@ function ProviderDialog({
                 </p>
               ) : null}
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="provider-create-headers">
-                自定义请求头（可选，中转站用）
-              </Label>
-              <Textarea
-                className="min-h-24 font-mono text-xs"
-                id="provider-create-headers"
-                onChange={(event) => setHeadersText(event.target.value)}
-                placeholder='{"X-Station-Token":"…"}'
-                value={headersText}
-              />
-              <p className="text-xs text-muted-foreground">
-                JSON 对象。Authorization / API Key 请勿写在这里，统一走 Secret。
-              </p>
-            </div>
-            {selected?.probe_notice ? (
-              <p className="rounded-xl border bg-muted/35 p-3 text-xs leading-5 text-muted-foreground">
-                探测说明：{selected.probe_notice}
-              </p>
-            ) : null}
+            <Collapsible open={showAdvanced} onOpenChange={setShowAdvanced}>
+              <CollapsibleTrigger asChild>
+                <Button className="group -ml-2 gap-1 text-muted-foreground" size="sm" type="button" variant="ghost">
+                  <ChevronRight aria-hidden="true" className="size-4 transition-transform group-data-[state=open]:rotate-90" />
+                  高级配置
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="space-y-2 pt-2">
+                <Label htmlFor="provider-create-headers">自定义请求头（可选，中转站用）</Label>
+                <Textarea
+                  className="min-h-24 font-mono text-xs"
+                  id="provider-create-headers"
+                  onChange={(event) => setHeadersText(event.target.value)}
+                  placeholder='{"X-Station-Token":"…"}'
+                  value={headersText}
+                />
+                <p className="text-xs text-muted-foreground">
+                  请输入 JSON 对象。Authorization / API Key 请使用上方凭据字段。
+                </p>
+                {isDeepSeekQuick && type !== "openai_compatible_chat" ? (
+                  <p className="text-xs text-muted-foreground">请确认 DeepSeek 端点支持所选协议。</p>
+                ) : null}
+                {selected?.probe_notice ? (
+                  <p className="text-xs text-muted-foreground">探测说明：{selected.probe_notice}</p>
+                ) : null}
+                {selected?.documentation_url || isDeepSeekQuick ? (
+                  <div className="flex flex-wrap gap-3 text-xs">
+                    {selected?.documentation_url ? (
+                      <a className="text-primary underline-offset-4 hover:underline" href={selected.documentation_url} rel="noreferrer" target="_blank">
+                        官方文档 ↗
+                      </a>
+                    ) : null}
+                    {isDeepSeekQuick ? (
+                      <a className="text-primary underline-offset-4 hover:underline" href="https://api-docs.deepseek.com/" rel="noreferrer" target="_blank">
+                        DeepSeek 文档 ↗
+                      </a>
+                    ) : null}
+                  </div>
+                ) : null}
+              </CollapsibleContent>
+            </Collapsible>
             {!secretStoreAvailable ? (
               <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/25 dark:text-amber-200">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" />
@@ -3904,7 +3887,10 @@ function ProviderDialog({
             ) : null}
             </> : null}
           </div>
-          <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none">
+          <DialogFooter className="mx-0 mb-0 shrink-0 flex-row justify-end rounded-none px-4 py-3 sm:px-5">
+            <Button disabled={busy} onClick={() => { if (!submitting.current) setOpen(false); }} type="button" variant="outline">
+              取消
+            </Button>
             <Button
               disabled={
                 busy || catalogPending || Boolean(catalogError) || !selected || !baseUrlValid ||
@@ -4093,6 +4079,8 @@ export function ModelCapabilitiesDialog({
   const [baseUrl, setBaseUrl] = useState(provider.base_url ?? "");
   const [protocolType, setProtocolType] = useState(provider.provider_type);
   const [headers, setHeaders] = useState(() => stringifyExtraHeaders(providerExtraHeaders(provider)));
+  const [savedConnection, setSavedConnection] = useState(() => ({ baseUrl, protocolType, headers }));
+  const [showAddModel, setShowAddModel] = useState(false);
   const [secret, setSecret] = useState("");
   const [modelSearch, setModelSearch] = useState("");
   const [batchDeletingModels, setBatchDeletingModels] = useState(false);
@@ -4213,14 +4201,14 @@ export function ModelCapabilitiesDialog({
     onError: (error) => toast.error(error.message),
   });
   const updateConnection = useMutation({
-    mutationFn: ({ close = false }: { close?: boolean } = {}) =>
+    mutationFn: (draft: typeof savedConnection) =>
       updateProvider(provider.id, {
-        provider_type:
-          protocolType === provider.provider_type ? undefined : protocolType,
-        base_url: baseUrl.trim() || null,
-        extra_headers: parseExtraHeadersInput(headers),
-      }, { headers: { 'X-Workspace-ID': providerWorkspaceId } }).then((updatedProvider) => ({ updatedProvider, close })),
-    onSuccess: ({ updatedProvider, close }) => {
+        provider_type: draft.protocolType === savedConnection.protocolType ? undefined : draft.protocolType,
+        base_url: draft.baseUrl.trim() || null,
+        extra_headers: parseExtraHeadersInput(draft.headers),
+      }, { headers: { 'X-Workspace-ID': providerWorkspaceId } }),
+    onSuccess: (updatedProvider, draft) => {
+      setSavedConnection(draft);
       queryClient.setQueryData<Provider[]>(workspaceQueryKey(providerWorkspaceId, "providers"), (current) =>
         current?.map((item) =>
           item.id === updatedProvider.id ? updatedProvider : item,
@@ -4228,18 +4216,14 @@ export function ModelCapabilitiesDialog({
       );
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-balance-status", provider.id) });
       toast.success("连接配置已保存");
-      if (close) onClose();
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error) => toast.error(error.message),
   });
   const saveModelStates = useMutation({
-    mutationFn: (input: { states: Record<string, boolean>; connectionDirty: boolean }) =>
-      updateProviderModelStates(provider.id, input.states).then((result) => ({
-        result,
-        connectionDirty: input.connectionDirty,
-      })),
-    onSuccess: ({ result, connectionDirty }) => {
+    mutationFn: (input: { states: Record<string, boolean>; keepOpen: boolean }) =>
+      updateProviderModelStates(provider.id, input.states),
+    onSuccess: (result, { keepOpen }) => {
       setModelsList((current) => ({
         ...current,
         models: current.models.map((model) => ({
@@ -4254,12 +4238,8 @@ export function ModelCapabilitiesDialog({
       );
       onStatesSaved(result);
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
-      if (connectionDirty) {
-        updateConnection.mutate({ close: true });
-      } else {
-        toast.success("模型开关已保存");
-        onClose();
-      }
+      toast.success("模型开关已保存");
+      if (!keepOpen) onClose();
     },
     onError: (error) => toast.error(error.message),
   });
@@ -4274,21 +4254,33 @@ export function ModelCapabilitiesDialog({
     onError: (error) => toast.error(error.message),
   });
 
-  const connectionDirty = (baseUrl.trim() || null) !== (provider.base_url ?? null) || protocolType !== provider.provider_type || headers !== stringifyExtraHeaders(providerExtraHeaders(provider));
-  const draftDirty = connectionDirty || Boolean(secret || manualModelId.trim()) || modelsList.models.some(model => modelStates[model.id] !== (model.enabled !== false));
-  useSettingsDirty(`provider-configuration-${provider.id}`, draftDirty);
+  const connectionDraft = { baseUrl, protocolType, headers };
+  const connectionDirty = baseUrl.trim() !== savedConnection.baseUrl.trim() || protocolType !== savedConnection.protocolType || headers.trim() !== savedConnection.headers.trim();
+  const modelsDirty = modelsList.models.some((model) => modelStates[model.id] !== (model.enabled !== false));
+  const unsavedSections = [
+    modelsDirty && "模型开关",
+    connectionDirty && "连接配置",
+    Boolean(secret.trim()) && "Secret",
+    Boolean(manualModelId.trim()) && "待添加的模型 ID",
+  ].filter(Boolean);
+  useSettingsDirty(`provider-configuration-${provider.id}`, unsavedSections.length > 0);
+  const saving = saveModelStates.isPending || updateConnection.isPending || rotateSecretHere.isPending || addManualModel.isPending;
+  const connectionUrl = baseUrl.trim();
+  const urlError = connectionUrl && !isValidHttpUrl(connectionUrl) ? invalidBaseUrlMessage(connectionUrl) : null;
+  const urlHint = urlError ? null : missingApiPathHint(connectionUrl);
+  const configuredHeaderCount = (() => {
+    try { return Object.keys(parseExtraHeadersInput(savedConnection.headers)).length; }
+    catch { return 0; }
+  })();
 
-  function submit(event: FormEvent) {
+  function submitConnection(event: FormEvent) {
     event.preventDefault();
-    const trimmedConnectionUrl = baseUrl.trim();
-    if (trimmedConnectionUrl && !isValidHttpUrl(trimmedConnectionUrl)) {
-      toast.error(invalidBaseUrlMessage(trimmedConnectionUrl));
+    if (saving || !connectionDirty) return;
+    if (urlError) {
+      toast.error(urlError);
       return;
     }
-    // 连接配置（URL/请求头/协议）在「连接配置」区有独立的「保存连接」按钮；
-    // 但用户在 URL 输入框按 Enter 或直接点底部「保存」时也会走到这里，
-    // 若连接已被改动不能静默丢弃——先提交模型开关，再一并保存连接。
-    saveModelStates.mutate({ states: modelStates, connectionDirty });
+    updateConnection.mutate(connectionDraft);
   }
 
   function addManualModelHandler() {
@@ -4394,10 +4386,15 @@ export function ModelCapabilitiesDialog({
   const balanceLast = balanceConfig?.enabled
     ? providerBalanceQueryLastResult(provider)
     : null;
+  function setTargetModelStates(enabled: boolean) {
+    for (const model of targetModels) touchedModelIds.current.add(model.id);
+    setModelStates((current) => ({ ...current, ...Object.fromEntries(targetModels.map((model) => [model.id, enabled])) }));
+  }
   const requestClose = () => {
-    if (!(!saveModelStates.isPending && !updateConnection.isPending)) return;
-    if (draftDirty) confirm({ title: "放弃修改？", description: "供应商配置尚未保存。", label: "放弃修改", destructive: true, run: onClose });
-    else onClose();
+    if (saving) return;
+    if (unsavedSections.length) {
+      confirm({ title: "放弃修改？", description: `尚未保存：${unsavedSections.join("、")}。`, label: "放弃修改", destructive: true, run: onClose });
+    } else onClose();
   };
   return (
     <>
@@ -4406,15 +4403,33 @@ export function ModelCapabilitiesDialog({
         {/* min-w-0：DialogContent 是 grid 容器，子项默认 min-width:auto，会被内容的
             min-content 撑到超过弹窗宽度；窄屏下即表现为「配置溢出窗口」——右侧内容
             被 overflow-hidden 直接裁掉。form 与滚动层都必须能收缩。 */}
-        <form className="flex min-h-0 min-w-0 flex-1 flex-col" onSubmit={submit}>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <DialogHeader className="shrink-0 border-b px-5 py-5 pr-14">
             <DialogTitle>供应商配置</DialogTitle>
           </DialogHeader>
-          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5">
-            <div className="space-y-5 py-5">
-              <section className="space-y-3 rounded-xl border p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-sm font-semibold">模型列表</p><p className="mt-1 text-xs text-muted-foreground">模型开关在底部保存；新增与手动添加的模型默认未启用，请按需勾选后保存。</p></div><div className="flex flex-wrap gap-2">{orderedModels.length > 0 ? <Button aria-pressed={modelSelection.multiSelect} disabled={batchDeletingModels} onClick={modelSelection.toggleMultiSelect} size="xs" type="button" variant={modelSelection.multiSelect ? "secondary" : "outline"}><SquareCheck className="size-3" />{modelSelection.multiSelect ? "退出多选" : "多选"}</Button> : null}<Button disabled={targetModels.length === 0 || allTargetSelected} onClick={() => { for (const model of targetModels) touchedModelIds.current.add(model.id); setModelStates((current) => ({ ...current, ...Object.fromEntries(targetModels.map((model) => [model.id, true])) })); }} size="xs" type="button" variant="outline">全选</Button><Button disabled={targetModels.length === 0 || !anyTargetSelected} onClick={() => { for (const model of targetModels) touchedModelIds.current.add(model.id); setModelStates((current) => ({ ...current, ...Object.fromEntries(targetModels.map((model) => [model.id, false])) })); }} size="xs" type="button" variant="outline">全部停用</Button></div></div>
-                <div className="flex items-center gap-2">
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-5">
+            <div className="space-y-5">
+              <section className="space-y-2.5" aria-labelledby="provider-model-list-title">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <h3 id="provider-model-list-title" className="text-sm font-semibold">模型列表</h3>
+                    <span className="text-xs text-muted-foreground">已启用 {enabledModelCount} / {orderedModels.length} 个模型</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {orderedModels.length > 0 ? (
+                      <Button aria-pressed={modelSelection.multiSelect} disabled={batchDeletingModels} onClick={modelSelection.toggleMultiSelect} size="xs" type="button" variant={modelSelection.multiSelect ? "secondary" : "outline"}>
+                        <SquareCheck className="size-3" />{modelSelection.multiSelect ? "退出多选" : "多选"}
+                      </Button>
+                    ) : null}
+                    <Button type="button" size="xs" variant="outline" disabled={latestModels.isFetching || saving} onClick={() => void latestModels.refetch()}>
+                      <RefreshCcw className="size-3" />{latestModels.isFetching ? "刷新中…" : "刷新模型"}
+                    </Button>
+                    <Button aria-expanded={showAddModel} type="button" size="xs" variant="outline" disabled={saving} onClick={() => setShowAddModel(!showAddModel)}>
+                      <Plus className="size-3" />添加模型
+                    </Button>
+                  </div>
+                </div>
+                {showAddModel ? <div className="flex flex-wrap items-center gap-2">
                   <Textarea
                     aria-label="批量添加模型"
                     className="min-h-16 min-w-0 flex-1 font-mono text-xs"
@@ -4439,16 +4454,7 @@ export function ModelCapabilitiesDialog({
                     <Plus className="size-3" />
                     {addManualModel.isPending ? "添加中…" : "手动添加"}
                   </Button>
-                </div>
-                <p className="text-[11px] text-muted-foreground">
-                  厂商未在列表暴露的模型（新发布型号 / 私有模型 / 中继别名）可手动添加，随后点击「编辑」设置上下文窗口。
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" size="xs" variant="outline" disabled={latestModels.isFetching} onClick={() => void latestModels.refetch()}>
-                    {latestModels.isFetching ? "正在请求供应商…" : "刷新模型列表"}
-                  </Button>
-                  <span className="text-xs text-muted-foreground">打开面板不会自动请求供应商</span>
-                </div>
+                </div> : null}
                 {latestModels.isError ? <p role="alert" className="text-xs text-destructive">模型刷新失败：{latestModels.error.message}；保留现有列表。</p> : null}
                 <ClearableSearchInput aria-label="搜索模型" onChange={setModelSearch} placeholder="模糊搜索模型名称…" value={modelSearch} />
                 {modelSelection.multiSelect && visibleModels.length > 0 ? (
@@ -4463,9 +4469,11 @@ export function ModelCapabilitiesDialog({
                       全选当前可见
                     </label>
                     <span className="tabular-nums text-muted-foreground">已选 {modelSelection.selectedCount} 个</span>
-                    <div className="ml-auto flex items-center gap-1.5">
+                    <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                      <Button disabled={saving || allTargetSelected} onClick={() => setTargetModelStates(true)} size="xs" type="button" variant="outline">{modelSearch.trim() ? "启用搜索结果" : "全部启用"}</Button>
+                      <Button disabled={saving || !anyTargetSelected} onClick={() => setTargetModelStates(false)} size="xs" type="button" variant="outline">{modelSearch.trim() ? "停用搜索结果" : "全部停用"}</Button>
                       <Button
-                        disabled={batchDeletingModels || !selectedModelIds.length}
+                        disabled={saving || batchDeletingModels || !selectedModelIds.length}
                         onClick={() =>
                           confirm({
                             title: `移除选中的 ${selectedModelIds.length} 个模型？`,
@@ -4490,22 +4498,10 @@ export function ModelCapabilitiesDialog({
                     </div>
                   </div>
                 ) : null}
-                {orderedModels.length > 0 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                    <span>已启用 {enabledModelCount} / {orderedModels.length} 个模型</span>
-                    {newModelCount > 0 ? (
-                      <span className="text-primary">发现 {newModelCount} 个新增模型（已置顶，默认未启用）</span>
-                    ) : null}
-                  </div>
+                {newModelCount > 0 ? (
+                  <p className="text-xs text-muted-foreground">发现 {newModelCount} 个新增模型（已置顶，默认未启用）</p>
                 ) : null}
-                {/* Radix ScrollArea 视口内层是 display:table（为横向滚动而设），会把行撑到
-                    max-content，令 truncate 失效、行溢出视口被裁。这里只做纵向滚动，
-                    因此压成 block，让行按可用宽度收缩与换行。 */}
-                <ScrollArea
-                  className="rounded-lg border [&>[data-slot=scroll-area-viewport]]:max-h-48 [&>[data-slot=scroll-area-viewport]>div]:block!"
-                  type="always"
-                >
-                  <div className="divide-y">
+                <div className="divide-y rounded-lg border">
                     {modelsList.models.length === 0 ? (
                       <p className="px-3 py-4 text-xs text-muted-foreground">尚未配置模型。可批量粘贴模型ID，或点击本面板「刷新模型列表」。</p>
                     ) : visibleModels.length === 0 ? (
@@ -4513,7 +4509,7 @@ export function ModelCapabilitiesDialog({
                     ) : null}
                     {visibleModels.map((model) => (
                     <div
-                      className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 text-xs ${modelSelection.multiSelect && modelSelection.selectedIds.has(model.id) ? "bg-primary/5" : ""}`}
+                      className={`flex min-h-11 items-center gap-2 px-3 text-xs ${modelSelection.multiSelect && modelSelection.selectedIds.has(model.id) ? "bg-primary/5" : "hover:bg-muted/40"}`}
                       key={model.id}
                     >
                       {modelSelection.multiSelect ? (
@@ -4523,30 +4519,23 @@ export function ModelCapabilitiesDialog({
                           {...modelSelection.checkboxProps(model.id)}
                         />
                       ) : null}
-                      {/* 窄屏：模型名独占一行（省略号截断），操作按钮整体换到下一行；
-                          宽屏（sm+）：回到 flex-1 的单行布局。 */}
-                      <div className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto sm:flex-1">
+                      <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 text-left" title={`编辑 ${model.id}`} onClick={() => setEditModelId(model.id)}>
                         <span className="min-w-0 truncate font-mono">{model.id}</span>
                         {model.is_new ? (
                           <span className="shrink-0 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                             新增
                           </span>
                         ) : null}
-                      </div>
-                      {overrideModelIds.includes(model.id) ? (
-                        <span
-                          className="rounded border px-1 py-0.5 text-[10px] text-muted-foreground"
-                          title="该模型有单独配置"
-                        >
-                          单独配置
-                        </span>
-                      ) : null}
-                      {defaultModelId === model.id ? (
-                        <Button disabled size="xs" type="button" variant="ghost">默认</Button>
-                      ) : (
-                        <Button
-                          disabled={removeModel.isPending || modelStates[model.id] !== true}
-                          onClick={async () => {
+                      </button>
+                      {defaultModelId === model.id ? <span className="shrink-0 rounded bg-muted px-1.5 py-0.5">默认</span> : null}
+                      {overrideModelIds.includes(model.id) ? <span className="shrink-0 text-muted-foreground">单独配置</span> : null}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button aria-label={`模型 ${model.id} 的更多操作`} size="icon-xs" type="button" variant="ghost"><Ellipsis /></Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem onSelect={() => setEditModelId(model.id)}>编辑</DropdownMenuItem>
+                          <DropdownMenuItem disabled={saving || defaultModelId === model.id || modelStates[model.id] !== true} onSelect={async () => {
                             try {
                               if (model.enabled === false) {
                                 await updateProviderModelState(provider.id, model.id, true);
@@ -4560,35 +4549,29 @@ export function ModelCapabilitiesDialog({
                               await onSetDefault(model.id);
                               setDefaultModelId(model.id);
                             } catch { /* parent mutation displays the actual PATCH failure */ }
-                          }}
-                          size="xs"
-                          title={modelStates[model.id] !== true ? "请先启用该模型后再设为默认" : undefined}
-                          type="button"
-                          variant="ghost"
-                        >
-                          设为默认
-                        </Button>
-                      )}
-                      <Button onClick={() => setEditModelId(model.id)} size="xs" type="button" variant="ghost"><Pencil className="size-3" />编辑</Button>
-                      <Button
-                        disabled={removeModel.isPending || batchDeletingModels}
-                        onClick={() =>
-                          confirm({
-                            title: `移除模型「${model.id}」？`,
-                            description: "将从此供应商的模型列表移除，可通过刷新模型列表或手动添加重新恢复。",
-                            label: "移除",
-                            destructive: true,
-                            run: () => removeModel.mutate(model.id),
-                          })
-                        }
-                        size="xs"
-                        title="从此供应商的模型列表移除"
-                        type="button"
-                        variant="ghost"
-                      >
-                        <Trash2 className="size-3" />删除
-                      </Button>
+                          }}>设为默认</DropdownMenuItem>
+                          <DropdownMenuItem onSelect={async () => {
+                            try {
+                              await navigator.clipboard.writeText(model.id);
+                              toast.success("已复制模型 ID");
+                            } catch {
+                              toast.error("无法访问剪贴板，请手动复制模型 ID");
+                            }
+                          }}>复制 ID</DropdownMenuItem>
+                          <DropdownMenuItem disabled={saving || removeModel.isPending || batchDeletingModels} variant="destructive" onSelect={() =>
+                            confirm({
+                              title: `移除模型「${model.id}」？`,
+                              description: "将从此供应商的模型列表移除，可通过刷新模型列表或手动添加重新恢复。",
+                              label: "移除",
+                              destructive: true,
+                              run: () => removeModel.mutate(model.id),
+                            })
+                          }>删除</DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                       <Switch
+                        aria-label={`启用模型 ${model.id}`}
+                        disabled={saving}
                         checked={modelStates[model.id] === true}
                         onCheckedChange={(checked) => {
                           touchedModelIds.current.add(model.id);
@@ -4600,96 +4583,75 @@ export function ModelCapabilitiesDialog({
                       />
                     </div>
                   ))}
-                  </div>
-                </ScrollArea>
-              </section>
-              <section className="space-y-3 rounded-xl border p-4">
-                <div>
-                  <p className="text-sm font-semibold">连接配置</p>
-                  <p className="mt-1 text-xs text-muted-foreground">URL、请求头和 Secret 统一在这里维护。</p>
                 </div>
-                <Label className="max-sm:flex-col max-sm:items-stretch max-sm:gap-1">
-                  协议类型
-                  <Select onValueChange={setProtocolType} value={protocolType}>
-                    <SelectTrigger className="mt-2 max-sm:w-full"><SelectValue /></SelectTrigger>
+              </section>
+              <form className="space-y-2.5 border-t pt-5" aria-labelledby="provider-connection-title" onSubmit={submitConnection}>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 id="provider-connection-title" className="text-sm font-semibold">连接配置</h3>
+                  <Button disabled={saving || !connectionDirty} size="xs" type="submit" variant="outline">
+                    {updateConnection.isPending ? "保存中…" : "保存连接"}
+                  </Button>
+                </div>
+                <div className="provider-config-field">
+                  <Label className="whitespace-nowrap" htmlFor="provider-config-protocol">协议类型</Label>
+                  <Select disabled={saving} onValueChange={setProtocolType} value={protocolType}>
+                    <SelectTrigger id="provider-config-protocol" className="!h-9 w-full min-w-0 sm:w-fit sm:max-w-full"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {protocolOptions.map((item) => (
-                        <SelectItem key={item.provider_type} value={item.provider_type}>
-                          {item.label}
-                        </SelectItem>
+                        <SelectItem key={item.provider_type} value={item.provider_type}>{item.label}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
-                </Label>
-                <Label className="max-sm:flex-col max-sm:items-stretch max-sm:gap-1">
-                  Base URL
-                  <Input className="mt-2" onChange={(event) => setBaseUrl(event.target.value)} value={baseUrl} />
-                  {(() => {
-                    const trimmedConnectionUrl = baseUrl.trim();
-                    if (trimmedConnectionUrl && !isValidHttpUrl(trimmedConnectionUrl)) {
-                      return (
-                        <span className="mt-1 block text-xs text-destructive" role="alert">
-                          {invalidBaseUrlMessage(trimmedConnectionUrl)}
-                        </span>
-                      );
-                    }
-                    const hint = missingApiPathHint(trimmedConnectionUrl);
-                    if (hint) {
-                      return (
-                        <span className="mt-1 block text-xs text-amber-600 dark:text-amber-400" role="note">
-                          {hint}
-                        </span>
-                      );
-                    }
-                    return null;
-                  })()}
-                </Label>
-                <Label className="max-sm:flex-col max-sm:items-stretch max-sm:gap-1">请求头（JSON 对象）<Textarea className="mt-2 min-h-20 min-w-0 font-mono text-xs" onChange={(event) => setHeaders(event.target.value)} value={headers} /></Label>
-                <div className="flex flex-wrap items-end gap-2">
-                  <Label className="min-w-0 flex-1 basis-52 sm:min-w-52">替换 Secret<Input className="mt-2" onChange={(event) => setSecret(event.target.value)} placeholder="输入新 Secret" type="password" value={secret} /></Label>
-                  <Button
-                    disabled={updateConnection.isPending}
-                    onClick={() => {
-                      const trimmedConnectionUrl = baseUrl.trim();
-                      if (trimmedConnectionUrl && !isValidHttpUrl(trimmedConnectionUrl)) {
-                        toast.error(invalidBaseUrlMessage(trimmedConnectionUrl));
-                        return;
-                      }
-                      updateConnection.mutate({});
-                    }}
-                    type="button"
-                    variant="outline"
-                  >
-                    保存连接
-                  </Button>
-                  <Button disabled={!secret.trim() || rotateSecretHere.isPending} onClick={() => rotateSecretHere.mutate()} type="button" variant="outline">更新 Secret</Button>
                 </div>
-              </section>
-              <section className="space-y-3 rounded-xl border p-4">
-                <ProviderBalanceStatus providerId={provider.id} />
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold">高级：手动余额查询</p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {balanceConfig?.enabled ? "自定义脚本仅供手动查询；不再由浏览器自动轮询。" : "后台先验证内置方法；也可手动配置并测试自定义查询。"}
-                    </p>
-                    {balanceLast ? (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {formatBalanceQuerySummary(balanceLast)} ·{" "}
-                        {relativeTimeLabel(balanceLast.queried_at)}
-                      </p>
+                <div className="provider-config-field">
+                  <Label className="whitespace-nowrap" htmlFor="provider-config-url">Base URL</Label>
+                  <div className="min-w-0">
+                    <Input id="provider-config-url" className="h-9" disabled={saving} aria-invalid={Boolean(urlError)} aria-describedby={urlError || urlHint ? "provider-config-url-note" : undefined} onChange={(event) => setBaseUrl(event.target.value)} value={baseUrl} />
+                    {urlError || urlHint ? (
+                      <p id="provider-config-url-note" className={`mt-1 text-xs ${urlError ? "text-destructive" : "text-amber-700 dark:text-amber-400"}`} role={urlError ? "alert" : "note"}>{urlError || urlHint}</p>
                     ) : null}
                   </div>
-                  <Button
-                    onClick={onConfigureBalance}
-                    size="xs"
-                    type="button"
-                    variant="outline"
-                  >
-                    <Settings2 className="size-3" />
-                    配置余额查询
-                  </Button>
                 </div>
+                <div className="provider-config-field">
+                  <Label htmlFor="provider-config-secret">Secret</Label>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Input id="provider-config-secret" autoComplete="new-password" className="h-9 min-w-0" disabled={saving} onChange={(event) => setSecret(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} placeholder="输入新 Secret" type="password" value={secret} />
+                    <Button className="h-9" disabled={saving || !secret.trim()} onClick={() => rotateSecretHere.mutate()} type="button" variant="outline">{rotateSecretHere.isPending ? "更新中…" : "更新密钥"}</Button>
+                  </div>
+                </div>
+                <Collapsible>
+                  <CollapsibleTrigger className="group flex min-h-9 w-full flex-wrap items-center gap-x-2 rounded-md px-1 py-1 text-left text-sm hover:bg-muted" type="button">
+                    <ChevronRight className="size-4 shrink-0 group-data-[state=open]:rotate-90" />
+                    高级连接配置
+                    <span className="text-xs text-muted-foreground">自定义请求头{configuredHeaderCount > 0 ? ` · 已配置 ${configuredHeaderCount} 项` : ""}</span>
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <div className="provider-config-field mt-2">
+                      <Label className="whitespace-nowrap" htmlFor="provider-config-headers">请求头</Label>
+                      <Textarea id="provider-config-headers" disabled={saving} className="min-h-16 min-w-0 font-mono text-sm" placeholder='JSON 对象，如 {"X-Example":"value"}' onChange={(event) => setHeaders(event.target.value)} value={headers} />
+                    </div>
+                  </CollapsibleContent>
+                </Collapsible>
+              </form>
+              <section className="space-y-2.5 border-t pt-5" aria-labelledby="provider-balance-title">
+                <ProviderBalanceStatus providerId={provider.id} />
+                <Collapsible>
+                  <CollapsibleTrigger className="group flex min-h-9 w-full items-center gap-2 rounded-md px-1 py-1 text-left text-sm hover:bg-muted" type="button">
+                    <ChevronRight className="size-4 shrink-0 group-data-[state=open]:rotate-90" />
+                    高级余额配置
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                      <div className="space-y-1 text-xs text-muted-foreground">
+                        <p>自定义脚本仅供手动查询，浏览器不会自动轮询。</p>
+                        {balanceLast ? <p>{formatBalanceQuerySummary(balanceLast)} · {relativeTimeLabel(balanceLast.queried_at)}</p> : null}
+                      </div>
+                      <Button onClick={onConfigureBalance} size="xs" type="button" variant="outline">
+                        <Settings2 className="size-3" />配置余额查询
+                      </Button>
+                    </div>
+                  </CollapsibleContent>
+                </Collapsible>
               </section>
               {saveModelStates.isError ? (
                 <p className="text-sm text-destructive" role="alert">
@@ -4699,19 +4661,16 @@ export function ModelCapabilitiesDialog({
             </div>
           </div>
           <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none rounded-b-2xl px-5 py-4">
+            <Button disabled={saving} onClick={requestClose} type="button" variant="outline">关闭</Button>
             <Button
-              disabled={saveModelStates.isPending}
-              onClick={onClose}
+              disabled={saving || !modelsDirty}
+              onClick={() => saveModelStates.mutate({ states: modelStates, keepOpen: connectionDirty || Boolean(secret.trim() || manualModelId.trim()) })}
               type="button"
-              variant="outline"
             >
-              关闭（不保存开关）
-            </Button>
-            <Button disabled={saveModelStates.isPending} type="submit">
-              {saveModelStates.isPending ? "保存中…" : "保存模型开关"}
+              {saveModelStates.isPending ? "保存中…" : "保存模型配置"}
             </Button>
           </DialogFooter>
-        </form>
+        </div>
       </DialogContent>
       {editModelId ? (
         <ModelOverrideDialog

@@ -7,3 +7,16 @@
 .provider-settings-list-row {
   min-width: 0;
 }
+
+.provider-config-field {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px 12px;
+}
+
+@media (min-width: 640px) {
+  .provider-config-field {
+    grid-template-columns: 104px minmax(0, 1fr);
+  }
+}

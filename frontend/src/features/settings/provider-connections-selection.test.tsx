@@ -160,6 +160,72 @@ describe('ProvidersPage unified single-layout selection', () => {
     })
   })
 
+  it('keeps the vendor preview compact and restores the selected vendor when collapsed', async () => {
+    const user = userEvent.setup()
+    const modelType = CATALOG[0]
+    vi.mocked(apiClient.get).mockImplementation(async (path: string) => {
+      if (path === '/providers/catalog') return [
+        ...CATALOG,
+        { ...modelType, provider_type: 'anthropic_messages', label: 'Anthropic Messages', description: 'Messages protocol description' },
+        { ...modelType, provider_type: 'github_copilot', label: 'GitHub Copilot', requires_base_url: false },
+      ]
+      if (path === '/providers/secret-store/status') return { available: true }
+      return []
+    })
+    renderProvidersPage()
+    await user.click(await screen.findByRole('button', { name: '添加连接' }))
+    const dialog = within(screen.getByRole('dialog', { name: '添加连接' }))
+    expect(dialog.queryByRole('button', { name: /OpenRouter/ })).not.toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: /自定义连接/ })).toBeEnabled()
+    await user.click(dialog.getByRole('button', { name: '全部厂商' }))
+    await user.click(dialog.getByRole('button', { name: /OpenRouter/ }))
+    await user.click(dialog.getByRole('button', { name: '收起厂商' }))
+    expect(dialog.getByRole('button', { name: /OpenRouter/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(dialog.getByLabelText('显示名称')).toHaveValue('OpenRouter')
+    expect(dialog.getByRole('combobox', { name: '协议类型' })).toHaveTextContent('Anthropic Messages')
+    expect(dialog.getByLabelText(/^Base URL/)).toHaveValue('https://openrouter.ai/api')
+
+    await user.click(dialog.getByRole('button', { name: /GitHub Copilot/ }))
+    expect(dialog.getByLabelText(/^GitHub OAuth 凭据/)).toBeInTheDocument()
+    expect(dialog.queryByLabelText(/^API Key/)).not.toBeInTheDocument()
+  })
+
+  it('saves editable preset fields and keeps headers when advanced settings are collapsed', async () => {
+    const user = userEvent.setup()
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue(buildProvider({ provider_type: 'openai_responses' }))
+    renderProvidersPage()
+    await user.click(await screen.findByRole('button', { name: '添加连接' }))
+    const dialog = within(screen.getByRole('dialog', { name: '添加连接' }))
+    await user.click(dialog.getByText('官方 Responses API', { exact: true }))
+    const protocol = dialog.getByRole('combobox', { name: '协议类型' })
+    expect(protocol).toHaveTextContent('OpenAI Responses')
+    expect(dialog.getByLabelText(/^Base URL/)).toHaveValue('https://api.openai.com/v1')
+    protocol.focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('option', { name: 'OpenAI-compatible Chat' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    const name = dialog.getByLabelText('显示名称')
+    await user.clear(name)
+    await user.type(name, '测试连接')
+    await user.type(dialog.getByLabelText(/^API Key/), 'test-key')
+    expect(dialog.queryByLabelText(/^自定义请求头/)).not.toBeInTheDocument()
+    const advanced = dialog.getByRole('button', { name: '高级配置' })
+    await user.click(advanced)
+    const headers = dialog.getByLabelText(/^自定义请求头/)
+    await user.click(headers)
+    await user.paste('{"X-Test":"value"}')
+    await user.click(advanced)
+    expect(advanced).toHaveAttribute('aria-expanded', 'false')
+    await user.click(dialog.getByRole('button', { name: '保存并连接' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/providers', expect.objectContaining({
+      display_name: '测试连接', provider_type: 'openai_responses', base_url: 'https://api.openai.com/v1',
+      api_key: 'test-key', capabilities: { brand_id: 'openai', extra_headers: { 'X-Test': 'value' } },
+    }), expect.anything()))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '添加连接' })).not.toBeInTheDocument())
+    expect(toast.success).toHaveBeenCalledWith('Provider 探测健康，已自动启用')
+    post.mockRestore()
+  })
+
   it('uses persistent checkboxes, removes mode toggle and details filler text, and updates the toolbar in-place', async () => {
     const user = userEvent.setup()
     renderProvidersPage()

@@ -44,6 +44,7 @@ export const settingsCatalog: SettingMetadata[] = [
   entry('effective_enabled', '会话当前有效状态', 'memory', '会话策略', 'session', '工作区设置', '/memory/policy: effective_enabled', 'read-only'),
   entry('extraction.enabled', '记忆整理', 'memory', '记忆整理与写入', 'workspace', '工作区设置 / 记忆弹窗', '/memory/enhancement: extraction.enabled', 'immediate', 'workspace_enabled, workspace_learning_enabled'),
   entry('extraction.auto_commit', '高置信新记忆自动写入', 'memory', '记忆整理与写入', 'workspace', '工作区设置 → 功能模型', '/memory/enhancement: extraction.auto_commit', 'immediate', 'workspace_enabled, workspace_learning_enabled, extraction.enabled'),
+  entry('auto_confirm_all', '自动确认所有记忆', 'memory', '记忆整理与写入', 'workspace', '工作区设置', '/memory/policy: auto_confirm_all', 'immediate', 'workspace_enabled'),
   entry('embedding.enabled', '语义检索', 'memory', '检索配置', 'workspace', '工作区设置', '/memory/enhancement: embedding.enabled', 'immediate', '启用的 Provider 与 Embedding 模型；未配置时保持原有默认召回'),
   entry('memory.index-status', '活跃记忆、索引数量与模型缓存状态', 'memory', '记忆总览 / 索引管理', 'workspace', '工作区设置', '/memory/enhancement', 'read-only'),
   entry('memory.reindex', '重建索引（可同时清理旧缓存）', 'memory', '索引管理', 'workspace', '工作区设置', '/memory/enhancement/reindex', 'operation'),

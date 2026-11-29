@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useAuth } from "@/features/auth/auth-context-value";
+import { workspaceQueryKey } from "@/lib/query-keys";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Boxes,
@@ -866,11 +868,24 @@ export function McpRevisionPanel() {
 /** Advanced Skill revision panel (version, source, manifest), embedded in the hub's Skills tab (D-076). */
 export function SkillRevisionPanel() {
   const queryClient = useQueryClient();
+  const { workspaceId } = useAuth();
+  const listKey = workspaceQueryKey(workspaceId, "skills");
   const [skillChoice, setSkillChoice] = useState("");
-  const skills = useQuery({ queryKey: ["skills"], queryFn: listSkills });
-  const selectedSkillId = skillChoice || skills.data?.[0]?.id || "";
-  const skill = useQuery({ queryKey: ["skill", selectedSkillId], queryFn: () => getSkill(selectedSkillId), enabled: Boolean(selectedSkillId) });
-  const updateSkillMutation = useMutation({ mutationFn: ({ id, payload }: { id: string; payload: Parameters<typeof updateSkill>[1] }) => updateSkill(id, payload), onSuccess: () => { toast.success("Skill 已更新"); void queryClient.invalidateQueries({ queryKey: ["skills"] }); void queryClient.invalidateQueries({ queryKey: ["skill", selectedSkillId] }); }, onError: (error) => toast.error(error.message) });
+  const skills = useQuery({ queryKey: listKey, queryFn: listSkills });
+  const selectedSkillId = skills.data?.find((item) => item.id === skillChoice)?.id ?? skills.data?.[0]?.id ?? "";
+  const detailKey = (id: string) => workspaceQueryKey(workspaceId, "skill", id);
+  const skill = useQuery({ queryKey: detailKey(selectedSkillId), queryFn: () => getSkill(selectedSkillId), enabled: Boolean(selectedSkillId) });
+  const updateSkillMutation = useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: Parameters<typeof updateSkill>[1] }) => updateSkill(id, payload),
+    onSuccess: (saved, { id }) => {
+      toast.success("Skill 已更新");
+      queryClient.setQueryData(detailKey(id), saved);
+      void queryClient.invalidateQueries({ queryKey: listKey });
+      void queryClient.invalidateQueries({ queryKey: ["skills"] });
+      void queryClient.invalidateQueries({ queryKey: ["skill", id] });
+    },
+    onError: (error) => toast.error(error.message),
+  });
   return <Surface className="p-5"><SectionHeading title="Skill 详情与修订" />{skills.isError ? <QueryFailure message={skills.error.message} /> : null}<SkillChooser onChange={setSkillChoice} skills={skills.data ?? []} value={selectedSkillId} />{skill.data ? <SkillEditor busy={updateSkillMutation.isPending} onSubmit={(payload) => updateSkillMutation.mutate({ id: skill.data!.id, payload })} skill={skill.data} /> : skill.isError ? <QueryFailure message={skill.error.message} /> : null}</Surface>;
 }
 
@@ -878,7 +893,7 @@ function ServerChooser({ onChange, servers, value }: { onChange: (value: string)
 
 function McpServerEditor({ busy, onSubmit, server }: { busy: boolean; onSubmit: (payload: Parameters<typeof updateMcpServer>[1]) => void; server: MCPServer }) { function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const data = new FormData(event.currentTarget); const manifest = parseObject(data.get("manifest"), "MCP Manifest") as MCPServerManifest | null; if (!manifest) return; onSubmit({ display_name: String(data.get("display_name") ?? "").trim() || undefined, source: String(data.get("source") ?? "").trim(), version: String(data.get("version") ?? "").trim(), endpoint_url: String(data.get("endpoint_url") ?? "").trim() || null, bearer_token: String(data.get("bearer_token") ?? "").trim() || undefined, clear_bearer_token: data.get("clear_bearer_token") === "on", manifest, agent_auto_invoke: data.get("agent_auto_invoke") === "on", timeout_ms: Number(data.get("timeout_ms")) || undefined, max_input_bytes: Number(data.get("max_input_bytes")) || undefined, max_result_bytes: Number(data.get("max_result_bytes")) || undefined, max_concurrency: Number(data.get("max_concurrency")) || undefined }); } return <form className="mt-4 space-y-3" key={server.id} onSubmit={submit}><div className="grid gap-3 sm:grid-cols-2"><Label>显示名称<Input defaultValue={server.display_name} name="display_name" /></Label><Label>来源<Input defaultValue={server.source} name="source" required /></Label><Label>版本<Input defaultValue={server.version} name="version" required /></Label><Label>Endpoint URL<Input defaultValue={server.endpoint_url ?? ""} name="endpoint_url" type="url" /></Label><Label>超时（ms）<Input defaultValue={server.timeout_ms} min="100" name="timeout_ms" type="number" /></Label><Label>最大并发<Input defaultValue={server.max_concurrency} min="1" name="max_concurrency" type="number" /></Label></div><Label>Manifest JSON<Textarea className="mt-2 font-mono text-xs" defaultValue={JSON.stringify(server.manifest_json, null, 2)} name="manifest" rows={9} required /></Label><details className="rounded-lg border p-3"><summary className="cursor-pointer text-xs">轮换或移除 Bearer Secret</summary><div className="mt-3 grid gap-2 sm:grid-cols-2"><Label>新 Secret<Input autoComplete="off" name="bearer_token" type="password" /></Label><Label className="flex items-center gap-2 pt-5 text-xs"><input name="clear_bearer_token" type="checkbox" />移除现有 Secret</Label></div></details><Label className="flex items-center gap-2 text-xs"><input defaultChecked={server.agent_auto_invoke} name="agent_auto_invoke" type="checkbox" />允许 Agent 自动调用（仍受授权快照约束）</Label><Button disabled={busy} size="sm" type="submit"><ServerCog className="size-4" />保存 MCP 配置</Button></form>; }
 
-function SkillChooser({ onChange, skills, value }: { onChange: (value: string) => void; skills: Skill[]; value: string }) { return <div className="mt-4"><Label htmlFor="runtime-skill">Skill</Label><select className="mt-2 h-9 w-full rounded-lg border bg-transparent px-3 text-sm" id="runtime-skill" onChange={(event) => onChange(event.target.value)} value={value}>{skills.map((skill) => <option key={skill.id} value={skill.id}>{skill.name} · v{skill.version}</option>)}</select>{!skills.length ? <p className="mt-3 text-sm text-muted-foreground">尚未安装 Skill。请先在基础工具页安装。</p> : null}</div>; }
+function SkillChooser({ onChange, skills, value }: { onChange: (value: string) => void; skills: Skill[]; value: string }) { const id = useId(); return <div className="mt-4"><Label htmlFor={id}>Skill</Label><select className="mt-2 h-9 w-full rounded-lg border bg-transparent px-3 text-sm" id={id} onChange={(event) => onChange(event.target.value)} value={value}>{skills.map((skill) => <option key={skill.id} value={skill.id}>{skill.name} · v{skill.version}</option>)}</select>{!skills.length ? <p className="mt-3 text-sm text-muted-foreground">尚未安装 Skill。请先在基础工具页安装。</p> : null}</div>; }
 
 function SkillEditor({ busy, onSubmit, skill }: { busy: boolean; onSubmit: (payload: Parameters<typeof updateSkill>[1]) => void; skill: Skill }) { function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const data = new FormData(event.currentTarget); const manifest = parseObject(data.get("manifest"), "Skill Manifest"); if (!manifest) return; onSubmit({ name: String(data.get("name") ?? "").trim() || undefined, source: String(data.get("source") ?? "").trim(), version: String(data.get("version") ?? "").trim(), manifest }); } return <form className="mt-4 space-y-3" key={skill.id} onSubmit={submit}><div className="grid gap-3 sm:grid-cols-2"><Label>名称<Input defaultValue={skill.name} name="name" /></Label><Label>来源<Input defaultValue={skill.source} name="source" required /></Label><Label>版本<Input defaultValue={skill.version} name="version" required /></Label><div className="rounded-lg border p-2 text-xs">状态：<StatePill status={skill.status} /></div></div><Label>声明式 Manifest JSON<Textarea className="mt-2 font-mono text-xs" defaultValue={JSON.stringify(skill.manifest_json, null, 2)} name="manifest" rows={10} required /></Label><Button disabled={busy} size="sm" type="submit"><FileCog className="size-4" />保存 Skill 修订</Button></form>; }
 

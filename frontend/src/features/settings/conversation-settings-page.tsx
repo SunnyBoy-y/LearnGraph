@@ -3,7 +3,7 @@ import { getMemoryEnhancement, listSettings, updateMemoryEnhancement, updateSett
 import { ErrorState, LoadingState, PageFrame, PageIntro } from '@/components/shared/page-elements';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { useShowCacheHit, useShowStreamStats } from "@/features/chat/stream-stats";
+import { usePerformancePreferences } from "@/features/chat/stream-stats";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import type { ResponseMode } from "@/lib/session-composer-prefs";
 import { CHAT_CONTEXT_USAGE_SETTING_KEY, CHAT_DEFAULT_RESPONSE_MODE_SETTING_KEY, CHAT_SUGGESTED_PROMPTS_SETTING_KEY, CHAT_THINKING_CHAIN_DEFAULT_SETTING_KEY, areChatSuggestedPromptsEnabled, isChatContextUsageEnabled, readChatDefaultResponseMode, readChatThinkingChainDefault } from "@/lib/workspace-settings";
@@ -25,8 +25,7 @@ function useConversationSettingsPage() {
         queryFn: listSettings,
         staleTime: 30000,
     });
-    const [showStreamStats, setShowStreamStats] = useShowStreamStats();
-    const [showCacheHit, setShowCacheHit] = useShowCacheHit();
+    const performance = usePerformancePreferences(auth.workspaceId);
     const saveSuggestedPrompts = useMutation({
         mutationFn: (enabled: boolean) => updateSetting(CHAT_SUGGESTED_PROMPTS_SETTING_KEY, { enabled }),
         onError: (error) => toast.error(error.message),
@@ -83,7 +82,7 @@ function useConversationSettingsPage() {
         onSuccess: (view) => {
             queryClient.setQueryData(workspaceQueryKey(auth.workspaceId, "memory-enhancement"), view);
             toast.success(view.cache_invalidated
-                ? "已切换 Embedding 模型：语义召回已降级，需重建索引"
+                ? "已切换语义检索模型：需重建索引后才能恢复语义检索"
                 : "记忆设置已更新");
         },
     });
@@ -91,7 +90,7 @@ function useConversationSettingsPage() {
     const contextUsageEnabled = isChatContextUsageEnabled(settings.data);
     const defaultResponseMode = readChatDefaultResponseMode(settings.data);
     const thinkingChainDefaultOpen = readChatThinkingChainDefault(settings.data);
-    return { settings, memoryEnhancement, saveDefaultResponseMode, defaultResponseMode, suggestedPromptsEnabled, saveSuggestedPrompts, saveThinkingChainDefault, thinkingChainDefaultOpen, saveMemoryEnhancement, contextUsageEnabled, saveContextUsage, showStreamStats, setShowStreamStats, showCacheHit, setShowCacheHit };
+    return { settings, memoryEnhancement, saveDefaultResponseMode, defaultResponseMode, suggestedPromptsEnabled, saveSuggestedPrompts, saveThinkingChainDefault, thinkingChainDefaultOpen, saveMemoryEnhancement, contextUsageEnabled, saveContextUsage, performance };
 }
 
 export function ConversationSettingsPage() {
@@ -114,7 +113,7 @@ export function ConversationSettingsPage() {
         setParams(updated, { replace: true });
     };
 
-    const { settings, memoryEnhancement, saveDefaultResponseMode, defaultResponseMode, suggestedPromptsEnabled, saveSuggestedPrompts, saveThinkingChainDefault, thinkingChainDefaultOpen, saveMemoryEnhancement, contextUsageEnabled, saveContextUsage, showStreamStats, setShowStreamStats, showCacheHit, setShowCacheHit } = useConversationSettingsPage();
+    const { settings, memoryEnhancement, saveDefaultResponseMode, defaultResponseMode, suggestedPromptsEnabled, saveSuggestedPrompts, saveThinkingChainDefault, thinkingChainDefaultOpen, saveMemoryEnhancement, contextUsageEnabled, saveContextUsage, performance } = useConversationSettingsPage();
     if (settings.isPending || memoryEnhancement.isPending)
         return <LoadingState />;
     const readError = settings.error ?? memoryEnhancement.error;
@@ -206,13 +205,13 @@ export function ConversationSettingsPage() {
                             <Switch aria-label="上下文用量显示" checked={contextUsageEnabled} disabled={saveContextUsage.isPending} onCheckedChange={(enabled) => saveContextUsage.mutate(enabled)} />
                         </SettingRow>
                     </SettingsSection>
-                    <AdvancedSettings title="高级诊断" description="响应性能指标 · 本设备即时生效">
+                    <AdvancedSettings title="高级诊断" description="响应性能指标 · 随当前账号和工作区同步">
                         <SettingsSection title="响应性能指标" description="">
-                            <SettingRow title="显示流式指标" description="在回答中显示生成速度与 Token 用量（本设备）。">
-                                <Switch aria-label="显示流式指标" checked={showStreamStats} onCheckedChange={setShowStreamStats} />
+                            <SettingRow title="显示流式指标" description="在回答中显示生成速度与 Token 用量。">
+                                <Switch aria-label="显示流式指标" checked={performance.showStreamStats} disabled={!performance.ready} onCheckedChange={(value) => void performance.save('stream_stats', value)} />
                             </SettingRow>
-                            <SettingRow title="显示缓存命中" description="显示缓存读取比例（本设备）。">
-                                <Switch aria-label="显示缓存命中" checked={showCacheHit} onCheckedChange={setShowCacheHit} />
+                            <SettingRow title="显示缓存命中" description="显示缓存读取比例。">
+                                <Switch aria-label="显示缓存命中" checked={performance.showCacheHit} disabled={!performance.ready} onCheckedChange={(value) => void performance.save('cache_hit', value)} />
                             </SettingRow>
                         </SettingsSection>
                     </AdvancedSettings>

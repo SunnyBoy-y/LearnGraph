@@ -1,0 +1,31 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script>
+if (new URLSearchParams(location.search).has('memory-preview')) {
+  const policies = {
+    'preview-enable': { workspace_id: 'native-settings-browser-qa', session_id: 'preview-enable', workspace_enabled: true, workspace_recall_enabled: true, workspace_learning_enabled: true, session_enabled: false, session_recall_enabled: true, session_learning_enabled: true },
+    'preview-blocked': { workspace_id: 'native-settings-browser-qa', session_id: 'preview-blocked', workspace_enabled: false, workspace_recall_enabled: true, workspace_learning_enabled: true, session_enabled: false, session_recall_enabled: true, session_learning_enabled: true },
+    'preview-matrix': { workspace_id: 'native-settings-browser-qa', session_id: 'preview-matrix', workspace_enabled: true, workspace_recall_enabled: true, workspace_learning_enabled: true, session_enabled: true, session_recall_enabled: true, session_learning_enabled: true },
+    'preview-narrow': { workspace_id: 'native-settings-browser-qa', session_id: 'preview-narrow', workspace_enabled: true, workspace_recall_enabled: true, workspace_learning_enabled: false, session_enabled: true, session_recall_enabled: true, session_learning_enabled: true },
+  };
+  const compute = (p) => ({
+    ...p,
+    effective_enabled: Boolean(p.workspace_enabled && p.session_enabled),
+    effective_recall_enabled: Boolean(p.workspace_enabled && p.session_enabled && p.workspace_recall_enabled && p.session_recall_enabled),
+    effective_learning_enabled: Boolean(p.workspace_enabled && p.session_enabled && p.workspace_learning_enabled && p.session_learning_enabled),
+  });
+  const origFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.origin);
+    if (url.pathname === '/api/v1/memory/policy') {
+      if (!init || !init.method || init.method.toUpperCase() === 'GET') {
+        const sid = url.searchParams.get('session_id') || 'preview-matrix';
+        return new Response(JSON.stringify(compute(policies[sid] || policies['preview-matrix'])), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      const sid = body.session_id || 'preview-matrix';
+      policies[sid] = { ...(policies[sid] || policies['preview-matrix']), ...body };
+      return new Response(JSON.stringify(compute(policies[sid])), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return origFetch(input, init);
+  };
+}
+</script></head><body><div id="root"></div><script type="module" src="/native-settings-qa.tsx"></script></body></html>

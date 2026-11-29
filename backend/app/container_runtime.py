@@ -26,7 +26,8 @@ def start(application: str, port: int, *, read_only: bool = False) -> subprocess
     environment["LEARNGRAPH_SQLITE_READ_ONLY"] = "true" if read_only else "false"
     return subprocess.Popen(
         [sys.executable, "-m", "uvicorn", application, "--host", "0.0.0.0",
-         "--port", str(port), "--proxy-headers", "--forwarded-allow-ips", "*"],
+         "--port", str(port), "--proxy-headers", "--forwarded-allow-ips",
+         environment.get("FORWARDED_ALLOW_IPS", "127.0.0.1,::1")],
         env=environment,
     )
 
