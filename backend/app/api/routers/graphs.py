@@ -9,7 +9,9 @@ from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.providers.factory import model_provider_for_workspace
 from app.domain.schemas.common import ActionResponse
 from app.domain.memory_event_models import LearningNodeState
-from app.domain.models import GraphNode
+from app.domain.models import Graph, GraphNode
+from app.core.errors import AppError
+from app.services.user_preferences import CanvasPositionPatch, WorkspaceUserPreferences
 from app.domain.graph_cover_models import COVER_ACTIVE_STATUSES, GraphCoverJob
 from app.domain.schemas.graphs import (
     GraphCoverAIJobView,
@@ -32,11 +34,19 @@ from app.domain.schemas.graphs import (
     RetryNodeRequest,
     UpdateNodeRequest,
 )
+from app.domain.schemas.node_resources import (
+    NodeResourceItemView,
+    NodeResourceLinkCreateRequest,
+    NodeResourceLinkUpdateRequest,
+    NodeResourcesResponse,
+    ResourceKind,
+)
 from app.services.graphs import GraphService
 from app.services.authorization import AuthorizationService
 from app.services.graph_cover import resolve_graph_cover
 from app.services.graph_cover_ai import GraphCoverAIService
 from app.services.graph_cover_management import GraphCoverService
+from app.services.node_resources import NodeResourceService
 
 
 router = APIRouter(prefix="/graphs", tags=["graphs"])
@@ -264,6 +274,41 @@ def graph_detail(graph_id: str, db: DB, context: CurrentWorkspace, settings: App
     return service(db, context, settings).detail(graph_id)
 
 
+def _canvas_preferences(graph_id: str, db: DB, context: CurrentWorkspace) -> WorkspaceUserPreferences:
+    graph = db.get(Graph, graph_id)
+    if graph is None or graph.workspace_id != context.workspace_id or not AuthorizationService(
+        db, context.principal,
+    ).can_access_bindings(context.workspace, "read", graph_id=graph_id):
+        raise AppError(404, "graph_not_found", "Graph was not found")
+    return WorkspaceUserPreferences(db, context.workspace_id, context.principal.user_id)
+
+
+@router.get("/{graph_id}/canvas-positions")
+def read_canvas_positions(graph_id: str, db: DB, context: CurrentWorkspace) -> dict:
+    return _canvas_preferences(graph_id, db, context).read(f"graph-layout:{graph_id}", {})
+
+
+@router.patch("/{graph_id}/canvas-positions")
+def patch_canvas_positions(graph_id: str, payload: CanvasPositionPatch, db: DB, context: CurrentWorkspace) -> dict:
+    preferences = _canvas_preferences(graph_id, db, context)
+    if (payload.node_id is None) != (payload.position is None):
+        raise AppError(422, "invalid_position", "Provide both node_id and position, or neither to reset the view")
+    if payload.node_id is not None:
+        node = db.get(GraphNode, payload.node_id)
+        if node is None or node.workspace_id != context.workspace_id or node.graph_id != graph_id:
+            raise AppError(404, "graph_node_not_found", "Graph node was not found")
+
+    def apply(current):
+        views = dict(current or {})
+        if payload.node_id is None or payload.position is None:
+            views.pop(payload.view, None)
+        else:
+            views[payload.view] = {**views.get(payload.view, {}), payload.node_id: payload.position.model_dump()}
+        return views
+
+    return preferences.write(f"graph-layout:{graph_id}", apply)
+
+
 @router.get("/{graph_id}/revisions", response_model=list[GraphRevisionView])
 def graph_revisions(graph_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings) -> list[GraphRevisionView]:
     return [GraphRevisionView.model_validate(item) for item in service(db, context, settings).revisions(graph_id)]
@@ -332,3 +377,72 @@ def multi_node_study(
 ) -> MultiNodeStudyResponse:
     """创建多节点学习关联。输入图谱 ID 与节点 ID 列表，输出可供学习会话使用的节点关系说明。"""
     return service(db, context, settings).multi_node_study(graph_id, payload)
+
+
+@router.get("/{graph_id}/nodes/{node_id}/resources", response_model=NodeResourcesResponse)
+def list_node_resources(
+    graph_id: str,
+    node_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+) -> NodeResourcesResponse:
+    """列出知识节点关联的真实学习材料（文件片段与网页来源）及三维学习进度。"""
+    svc = NodeResourceService(db, context.workspace_id, context.principal.user_id)
+    return svc.list_for_node(node_id, graph_id=graph_id)
+
+
+@router.post("/{graph_id}/nodes/{node_id}/resources", response_model=NodeResourceItemView)
+def link_node_resource(
+    graph_id: str,
+    node_id: str,
+    payload: NodeResourceLinkCreateRequest,
+    db: DB,
+    context: CurrentWorkspace,
+) -> NodeResourceItemView:
+    """为知识节点关联文件片段或网页学习资源。"""
+    svc = NodeResourceService(db, context.workspace_id, context.principal.user_id)
+    item = svc.link_resource(node_id, payload, graph_id=graph_id)
+    db.commit()
+    return item
+
+
+@router.patch(
+    "/{graph_id}/nodes/{node_id}/resources/{link_id}",
+    response_model=NodeResourceItemView,
+)
+def update_node_resource(
+    graph_id: str,
+    node_id: str,
+    link_id: str,
+    payload: NodeResourceLinkUpdateRequest,
+    db: DB,
+    context: CurrentWorkspace,
+) -> NodeResourceItemView:
+    """确认 AI 推荐候选资源或更新关联类型、片段说明与原因。"""
+    svc = NodeResourceService(db, context.workspace_id, context.principal.user_id)
+    item = svc.update_link(node_id, link_id, payload, graph_id=graph_id)
+    db.commit()
+    return item
+
+
+@router.delete(
+    "/{graph_id}/nodes/{node_id}/resources/{link_id}",
+    response_model=ActionResponse,
+)
+def unlink_node_resource(
+    graph_id: str,
+    node_id: str,
+    link_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    resource_kind: ResourceKind = Query(default="file"),
+) -> ActionResponse:
+    """解除知识节点与学习材料的关联（不删除原始文件或网页记录）。"""
+    svc = NodeResourceService(db, context.workspace_id, context.principal.user_id)
+    svc.unlink_resource(node_id, link_id, resource_kind=resource_kind, graph_id=graph_id)
+    db.commit()
+    return ActionResponse(
+        status="deleted",
+        message="Node resource link removed",
+        resource_id=link_id,
+    )

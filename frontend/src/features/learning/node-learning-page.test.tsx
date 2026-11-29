@@ -90,9 +90,24 @@ describe('node learning experience',()=>{
     expect(api.progress).toHaveBeenCalledWith('en',{expected_revision:0,action_id:'heat'})
     expect(screen.queryByText(/已验证/)).not.toBeInTheDocument()
   })
+  it.each([{ revision: 2, answers: { q1: '0' } }, { q1: '0' }])('keeps stale or legacy drafts without overwriting the current exam (%j)', async draft => {
+    const key = 'lg:exam-draft:w:at'
+    localStorage.setItem(key, JSON.stringify(draft))
+    api.attempt.mockResolvedValue({ ...attempt, revision: 3, answers: { q1: '1' } })
+    mount('?attempt=at')
+    expect(await screen.findByRole('alert')).toHaveTextContent('已停止同步')
+    expect(screen.getByRole('radio', { name: '热锅' })).toBeChecked()
+    expect(screen.queryByRole('button', { name: '保存答案' })).not.toBeInTheDocument()
+    expect(api.save).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '放弃本地草稿并载入服务器答案' }))
+    expect(screen.getByRole('radio', { name: '下菜' })).toBeChecked()
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(api.save).not.toHaveBeenCalled()
+  })
+
   it('autosaves before enabling submission and renders the server result',async()=>{
     api.save.mockImplementation((_id,revision,answers)=>Promise.resolve({...attempt,revision:revision+1,answers}))
-    api.submit.mockResolvedValue({...attempt,status:'failed',answers:{q1:'1'},result:{score:0,message:'请回到原理章节补练'}})
+    api.submit.mockResolvedValue({...attempt,revision:2,status:'failed',answers:{q1:'1'},result:{score:0,message:'请回到原理章节补练'}})
     mount('?attempt=at')
     fireEvent.click(await screen.findByRole('radio',{name:'下菜'}))
     expect(screen.getByRole('button',{name:'交卷评分'})).toBeDisabled()

@@ -17,11 +17,10 @@ export const ELK_WORKBENCH_LAYOUT_OPTIONS: Record<string, string> = {
   "elk.algorithm": "layered",
   "elk.direction": "RIGHT",
   "elk.edgeRouting": "ORTHOGONAL",
-  "elk.partitioning.activate": "true",
-  "elk.spacing.nodeNode": "40",
+  "elk.spacing.nodeNode": "44",
   "elk.spacing.edgeEdge": "12",
   "elk.spacing.edgeNode": "24",
-  "elk.layered.spacing.nodeNodeBetweenLayers": "100",
+  "elk.layered.spacing.nodeNodeBetweenLayers": "104",
   "elk.layered.spacing.edgeNodeBetweenLayers": "24",
   "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
   "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
@@ -85,20 +84,14 @@ export async function layoutWorkbenchWithElk(
     }))
     .filter((g) => g.ids.length);
 
-  // Remap partitions to contiguous 0..K so ELK never creates empty layers.
-  const uniquePartitions = [...new Set(stageByNode.values())].sort((a, b) => a - b);
-  const partitionIndex = new Map(uniquePartitions.map((p, idx) => [p, idx]));
-
   const children: ElkNode[] = nodes.map((node) => {
     const width = node.root ? CARD.goalWidth : CARD.width;
     const height = CARD.height;
-    const p = partitionIndex.get(stageByNode.get(node.id) ?? 0) ?? 0;
     return {
       id: node.id,
       width,
       height,
       layoutOptions: {
-        "elk.partitioning.partition": String(p),
         "elk.portConstraints": "FIXED_POS",
       },
       ports: [
@@ -164,13 +157,6 @@ export async function layoutWorkbenchWithElk(
         row: rowIdx,
       });
     });
-    const minX = Math.min(...items.map((i) => i.x));
-    const minY = Math.min(...items.map((i) => i.y));
-    const label =
-      hasGoalColumn && stage === 0
-        ? "学习目标"
-        : `阶段 ${String((hasGoalColumn ? stage : stage + 1)).padStart(2, "0")}`;
-    headings.push({ x: minX, y: minY - 12, label });
   });
 
   const elkEdgePoints = new Map<string, GraphPoint[]>();

@@ -5,7 +5,7 @@ import { ArrowLeft, BookOpen, Check, FlaskConical, LoaderCircle, Medal, MessageC
 import { toast } from '@/lib/notifications'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
-import { apiClient } from '@/api/client'
+import { ApiError, apiClient } from '@/api/client'
 import { sandboxedHtmlPreviewDocument } from '@/lib/sandboxed-html-preview'
 import { createUuid } from '@/lib/uuid'
 import { workspaceQueryKey } from '@/lib/query-keys'
@@ -66,19 +66,87 @@ function ExamView({attemptId, onRestart}: {attemptId: string; onRestart: () => v
   const draftKey = `lg:exam-draft:${workspaceId}:${attemptId}`
   const [answers, setAnswers] = useState<Attempt['answers'] | null>(null)
   const [dirty, setDirty] = useState(false)
+  const [conflict, setConflict] = useState(false)
   const latest = useRef<Attempt['answers']>({})
-  const update = (row: Attempt) => client.setQueryData(workspaceQueryKey(workspaceId, 'learning-attempt', attemptId), row)
-  const save = useMutation({mutationFn: ({revision, value}: {revision: number; value: Attempt['answers']}) => learningApi.save(attemptId, revision, value), onSuccess: (row, sent) => {update(row); if (JSON.stringify(latest.current) === JSON.stringify(sent.value)) {setDirty(false); try {localStorage.removeItem(draftKey)} catch { /* storage unavailable */ }}}, onError: (e: Error) => {toast.error(`答案尚未同步：${e.message}`); void query.refetch()}})
-  useEffect(() => { if (attempt && answers === null) { let initial = attempt.answers; try { const saved = localStorage.getItem(draftKey); if (saved && attempt.status === 'active') {initial = JSON.parse(saved); setDirty(true)} } catch { /* use durable draft */ } setAnswers(initial); latest.current = initial } }, [attempt, answers, draftKey])
-  useEffect(() => { if (!dirty || !attempt || attempt.status !== 'active' || save.isPending || save.isError) return; const timer = setTimeout(() => save.mutate({revision: attempt.revision, value: latest.current}), 800); return () => clearTimeout(timer) }, [dirty, answers, attempt, save.isPending, save.isError]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(()=>{if(attempt && attempt.status !== 'active'){setAnswers(attempt.answers);latest.current=attempt.answers;setDirty(false)}},[attempt])
-  const edit = (id: string, value: string | string[]) => { const next = {...latest.current, [id]: value}; latest.current = next; setAnswers(next); setDirty(true); if (save.isError) save.reset(); try {localStorage.setItem(draftKey, JSON.stringify(next))} catch { /* server autosave remains available */ } }
+  const baseRevision = useRef<number | null>(null)
+  const update = (row: Attempt) => client.setQueryData<Attempt>(workspaceQueryKey(workspaceId, 'learning-attempt', attemptId), current => !current || current.revision <= row.revision ? row : current)
+  function storeDraft(revision: number, value: Attempt['answers']) {
+    try { localStorage.setItem(draftKey, JSON.stringify({ revision, answers: value })) } catch { /* storage unavailable */ }
+  }
+  function clearDraft() {
+    try { localStorage.removeItem(draftKey) } catch { /* storage unavailable */ }
+  }
+  const save = useMutation({
+    mutationFn: ({ revision, value }: { revision: number; value: Attempt['answers'] }) => learningApi.save(attemptId, revision, value),
+    onSuccess: (row, sent) => {
+      baseRevision.current = row.revision
+      update(row)
+      if (latest.current === sent.value) { setDirty(false); clearDraft() }
+      else storeDraft(row.revision, latest.current)
+    },
+    onError: (error: Error) => {
+      if (error instanceof ApiError && error.status === 409) setConflict(true)
+      toast.error(`答案尚未同步：${error.message}`)
+      void query.refetch()
+    },
+  })
+  useEffect(() => {
+    if (!attempt) return
+    if (attempt.status !== 'active') {
+      latest.current = attempt.answers; setAnswers(attempt.answers); setDirty(false); setConflict(false); return
+    }
+    if (answers === null && !query.isFetching) {
+      let initial = attempt.answers
+      try {
+        const raw = localStorage.getItem(draftKey)
+        const saved = raw ? JSON.parse(raw) : null
+        if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+          const hasRevision = typeof saved.revision === 'number' && saved.answers && typeof saved.answers === 'object' && !Array.isArray(saved.answers)
+          const draft = (hasRevision ? saved.answers : saved) as Attempt['answers']
+          if (Object.values(draft).every(value => typeof value === 'string' || Array.isArray(value) && value.every(item => typeof item === 'string'))) {
+            initial = draft
+            setDirty(true)
+            baseRevision.current = hasRevision ? saved.revision : null
+            setConflict(!hasRevision || saved.revision !== attempt.revision)
+          }
+        }
+      } catch { /* use the server draft */ }
+      latest.current = initial; setAnswers(initial)
+    } else if (dirty && baseRevision.current !== attempt.revision && !save.isPending) {
+      setConflict(true)
+    } else if (!dirty && answers !== null && latest.current !== attempt.answers) {
+      latest.current = attempt.answers; setAnswers(attempt.answers)
+    }
+  }, [attempt, answers, dirty, draftKey, query.isFetching, save.isPending])
+  function saveAnswers() {
+    const revision = baseRevision.current
+    if (conflict || revision === null || revision !== attempt?.revision) return
+    save.mutate({ revision, value: latest.current })
+  }
+  useEffect(() => {
+    if (!dirty || conflict || !attempt || attempt.status !== 'active' || save.isPending || save.isError || query.isFetching) return
+    const timer = setTimeout(saveAnswers, 800)
+    return () => clearTimeout(timer)
+  }, [dirty, conflict, answers, attempt, save.isPending, save.isError, query.isFetching]) // eslint-disable-line react-hooks/exhaustive-deps
+  const edit = (id: string, value: string | string[]) => {
+    if (!attempt || conflict || answers === null) return
+    if (!dirty) baseRevision.current = attempt.revision
+    const next = { ...latest.current, [id]: value }
+    latest.current = next; setAnswers(next); setDirty(true)
+    if (save.isError) save.reset()
+    if (baseRevision.current !== null) storeDraft(baseRevision.current, next)
+  }
+  function useServerAnswers() {
+    if (!attempt || query.isFetching) return
+    clearDraft(); save.reset(); baseRevision.current = null
+    latest.current = attempt.answers; setAnswers(attempt.answers); setDirty(false); setConflict(false)
+  }
   const action = useMutation({mutationFn: ({id, reset}: {id?: string; reset?: boolean}) => learningApi.action(attemptId, attempt!.revision, id, reset), onSuccess: update, onError: (e: Error) => {toast.error(e.message); void query.refetch()}})
   const submit = useMutation({mutationFn: () => learningApi.submit(attemptId), onSuccess: row => {update(row); void client.invalidateQueries({queryKey: workspaceQueryKey(workspaceId, 'graphs')})}, onError: (e: Error) => toast.error(e.message)})
-  if (!attempt) return <div role="status"><p>{query.error?.message ?? '读取试卷…'}</p>{query.isError && <Button variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>重新读取试卷</Button>}</div>
+  if (!attempt || answers === null) return <div role="status"><p>{query.error?.message ?? '读取试卷…'}</p>{query.isError && <Button variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>重新读取试卷</Button>}</div>
   const active = attempt.status === 'active'
   const busy = save.isPending || action.isPending || submit.isPending || query.isFetching
-  return <section className="learning-exam"><header><span>节点关卡 · 满分 100</span><h2>{attempt.paper.title}</h2><p>{attempt.paper.pass_score} 分通过{attempt.paper.practical_points > 0 ? '，且必须独立通过实践卡' : ''} · 试卷版本已固定</p><p aria-live="polite">{active ? dirty ? save.isPending ? '正在保存…' : '有尚未同步的答案' : '答案已保存' : attempt.status === 'grading' ? '正在评分，离开页面后仍会继续' : '本次测评已结束'}</p></header><div className="learning-answer-index">{attempt.paper.questions.map((q,i) => <a href={`#exam-${q.id}`} key={q.id} aria-label={`第${i+1}题`}>{i+1}{answers?.[q.id]?.length ? ' ✓' : ''}</a>)}</div>{attempt.paper.questions.map((q,i) => <fieldset disabled={!active || submit.isPending || action.isPending} key={q.id} id={`exam-${q.id}`}><legend>{i+1}. {q.prompt} <small>{q.points} 分{q.critical ? ' · 关键题' : ''}</small></legend>{q.options.length > 0 ? q.options.map((option,j) => {const value = answers?.[q.id]; return <label key={j}><input type={q.kind === 'multiple_choice' ? 'checkbox' : 'radio'} name={q.id} checked={Array.isArray(value) ? value.includes(String(j)) : value === String(j)} onChange={e => edit(q.id, q.kind === 'multiple_choice' ? e.target.checked ? [...(Array.isArray(value)?value:[]),String(j)] : (Array.isArray(value)?value:[]).filter(x=>x!==String(j)) : String(j))} />{option}</label>}) : q.kind === 'fill_blank' ? <input aria-label={`第${i+1}题答案`} maxLength={2000} value={String(answers?.[q.id] ?? '')} onChange={e=>edit(q.id,e.target.value)} /> : <textarea aria-label={`第${i+1}题答案`} rows={6} maxLength={8000} value={String(answers?.[q.id] ?? '')} onChange={e=>edit(q.id,e.target.value)} placeholder="写出判断、理由与关键步骤…" />}</fieldset>)}{attempt.activity_spec && attempt.paper.practical_points > 0 && <ActivityCard spec={attempt.activity_spec} state={attempt.activity} exam busy={!active || busy || dirty} onAction={id=>action.mutateAsync({id})} onReset={()=>action.mutate({reset:true})} />}{active && <div className="learning-actions">{dirty && <Button variant="outline" disabled={busy} onClick={()=>save.mutate({revision:attempt.revision,value:latest.current})}>保存答案</Button>}<Button disabled={dirty || busy} onClick={()=>{const missing=attempt.paper.questions.filter(q=>!answers?.[q.id]?.length).length;if(!missing || window.confirm(`还有 ${missing} 道题未答，确定交卷？`))submit.mutate()}}>交卷评分</Button></div>}{attempt.result && <div className={attempt.status==='passed'?'learning-award':'learning-feedback'} aria-live="polite">{attempt.status==='passed' && <Medal className="size-8" />}<h2>{attempt.result.score !== undefined ? `${attempt.result.score} / 100` : '待复核'}</h2><p>{attempt.result.message}</p>{attempt.result.practical_passed === false && <p>实践必过项尚未通过。</p>}{attempt.result.questions?.map(q=><p key={q.id}><strong>{q.points}/{q.max_points}</strong> · {q.feedback}</p>)}<Button variant="outline" onClick={onRestart}>再挑战一次</Button></div>}</section>
+  return <section className="learning-exam"><header><span>节点关卡 · 满分 100</span><h2>{attempt.paper.title}</h2><p>{attempt.paper.pass_score} 分通过{attempt.paper.practical_points > 0 ? '，且必须独立通过实践卡' : ''} · 试卷版本已固定</p><p aria-live="polite">{active ? dirty ? save.isPending ? '正在保存…' : '有尚未同步的答案' : '答案已保存' : attempt.status === 'grading' ? '正在评分，离开页面后仍会继续' : '本次测评已结束'}</p>{active && conflict && <div className="learning-feedback" role="alert"><p>本地草稿不是基于当前试卷版本，已停止同步。你可以先复制下方的本地答案，再载入服务器答案。</p><Button variant="outline" disabled={busy} onClick={useServerAnswers}>放弃本地草稿并载入服务器答案</Button></div>}</header><div className="learning-answer-index">{attempt.paper.questions.map((q,i) => <a href={`#exam-${q.id}`} key={q.id} aria-label={`第${i+1}题`}>{i+1}{answers?.[q.id]?.length ? ' ✓' : ''}</a>)}</div>{attempt.paper.questions.map((q,i) => <fieldset disabled={!active || conflict || answers === null || submit.isPending || action.isPending} key={q.id} id={`exam-${q.id}`}><legend>{i+1}. {q.prompt} <small>{q.points} 分{q.critical ? ' · 关键题' : ''}</small></legend>{q.options.length > 0 ? q.options.map((option,j) => {const value = answers?.[q.id]; return <label key={j}><input type={q.kind === 'multiple_choice' ? 'checkbox' : 'radio'} name={q.id} checked={Array.isArray(value) ? value.includes(String(j)) : value === String(j)} onChange={e => edit(q.id, q.kind === 'multiple_choice' ? e.target.checked ? [...(Array.isArray(value)?value:[]),String(j)] : (Array.isArray(value)?value:[]).filter(x=>x!==String(j)) : String(j))} />{option}</label>}) : q.kind === 'fill_blank' ? <input aria-label={`第${i+1}题答案`} maxLength={2000} value={String(answers?.[q.id] ?? '')} onChange={e=>edit(q.id,e.target.value)} /> : <textarea aria-label={`第${i+1}题答案`} rows={6} maxLength={8000} value={String(answers?.[q.id] ?? '')} onChange={e=>edit(q.id,e.target.value)} placeholder="写出判断、理由与关键步骤…" />}</fieldset>)}{attempt.activity_spec && attempt.paper.practical_points > 0 && <ActivityCard spec={attempt.activity_spec} state={attempt.activity} exam busy={!active || busy || dirty} onAction={id=>action.mutateAsync({id})} onReset={()=>action.mutate({reset:true})} />}{active && <div className="learning-actions">{dirty && !conflict && <Button variant="outline" disabled={busy} onClick={saveAnswers}>保存答案</Button>}<Button disabled={dirty || busy} onClick={()=>{const missing=attempt.paper.questions.filter(q=>!answers?.[q.id]?.length).length;if(!missing || window.confirm(`还有 ${missing} 道题未答，确定交卷？`))submit.mutate()}}>交卷评分</Button></div>}{attempt.result && <div className={attempt.status==='passed'?'learning-award':'learning-feedback'} aria-live="polite">{attempt.status==='passed' && <Medal className="size-8" />}<h2>{attempt.result.score !== undefined ? `${attempt.result.score} / 100` : '待复核'}</h2><p>{attempt.result.message}</p>{attempt.result.practical_passed === false && <p>实践必过项尚未通过。</p>}{attempt.result.questions?.map(q=><p key={q.id}><strong>{q.points}/{q.max_points}</strong> · {q.feedback}</p>)}<Button variant="outline" onClick={onRestart}>再挑战一次</Button></div>}</section>
 }
 
 export function NodeLearningPage() {

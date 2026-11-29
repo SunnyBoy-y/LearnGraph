@@ -86,7 +86,7 @@ export function layoutGraph(nodes: UISnapshot["nodes"], edges: UISnapshot["edges
 /** A mind map uses a spanning forest, balanced branches and subtree spans.
  * Extra relationships remain explicit cross-links rather than duplicating nodes.
  */
-export function layoutMindMap(nodes: UISnapshot["nodes"], edges: UISnapshot["edges"], direction: "LR" | "TB" = "LR"): ReturnType<typeof layoutGraph> {
+export function layoutMindMap(nodes: UISnapshot["nodes"], edges: UISnapshot["edges"], direction: "LR" | "TB" = "LR", oneSided = false): ReturnType<typeof layoutGraph> {
   const layout = layoutGraph(nodes, edges, direction);
   layout.mindmap = true;
   if (!nodes.length) return layout;
@@ -109,12 +109,13 @@ export function layoutMindMap(nodes: UISnapshot["nodes"], edges: UISnapshot["edg
     const value = Math.max(graphNodeHeight(layout.byId.get(id)!.label) + 32, children.get(id)!.reduce((sum, child) => sum + span(child), 0));
     spans.set(id, value); return value;
   }
+  const spanStep = oneSided ? 218 : 260;
   function place(id: string, x: number, y: number, side: number) {
     layout.positions[id] = {x, y};
     const cs = children.get(id)!;
     let offset = y - cs.reduce((sum, child) => sum + spans.get(child)!, 0) / 2;
     for (const child of cs) {
-      const size = spans.get(child)!; place(child, x + side * 260, offset + size / 2, side); offset += size;
+      const size = spans.get(child)!; place(child, x + side * spanStep, offset + size / 2, side); offset += size;
     }
   }
   let cursor = 64;
@@ -122,14 +123,14 @@ export function layoutMindMap(nodes: UISnapshot["nodes"], edges: UISnapshot["edg
     span(root);
     const sides: string[][] = [[], []], weights = [0, 0];
     for (const child of children.get(root)!) {
-      const side = weights[0] <= weights[1] ? 0 : 1;
+      const side = oneSided || weights[0] <= weights[1] ? 0 : 1;
       sides[side].push(child); weights[side] += spans.get(child)!;
     }
     const rootY = cursor + Math.max(...weights, graphNodeHeight(layout.byId.get(root)!.label)) / 2;
     layout.positions[root] = {x: 0, y: rootY};
     sides.forEach((side, i) => {
       let offset = rootY - weights[i] / 2;
-      for (const child of side) { const size = spans.get(child)!; place(child, i === 0 ? 260 : -260, offset + size / 2, i === 0 ? 1 : -1); offset += size; }
+      for (const child of side) { const size = spans.get(child)!; place(child, i === 0 ? spanStep : -spanStep, offset + size / 2, i === 0 ? 1 : -1); offset += size; }
     });
     cursor += Math.max(...weights, graphNodeHeight(layout.byId.get(root)!.label)) + 96;
   }

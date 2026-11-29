@@ -209,4 +209,33 @@ describe('graph rendering regression', () => {
     await waitFor(() => expect(capture.props.nodes.some((node: KnowledgeNode) => node.id === '3')).toBe(true))
     await waitFor(() => expect(flow.setCenter).toHaveBeenCalled())
   })
+
+  it('surfaces cross-node relations on selection and on-demand toggle without extra views', async () => {
+    const g = graph(4)
+    g.edges.push({ id: 'cross-1-3', source: '1', target: '3', data: { relation: 'prerequisite' } })
+    const ui = render(
+      <KnowledgeGraph {...g} layout="tree" allowLayoutSwitch={false} interactive showZoomControls />,
+    )
+    // No separate layout switcher buttons in unified tree mode.
+    expect(ui.queryByRole('button', { name: '空间布局' })).toBeNull()
+    expect(ui.queryByRole('button', { name: '平铺布局' })).toBeNull()
+    // Cross edge hidden by default when no node is selected.
+    expect(capture.props.edges.some((edge: Edge) => edge.type === 'crossRelation')).toBe(false)
+
+    // Selecting an incident node reveals its cross-node relation.
+    ui.rerender(
+      <KnowledgeGraph {...g} layout="tree" allowLayoutSwitch={false} interactive selectedId="1" showZoomControls />,
+    )
+    await waitFor(() =>
+      expect(capture.props.edges.some((edge: Edge) => edge.id === 'cross-cross-1-3' && edge.type === 'crossRelation')).toBe(true),
+    )
+
+    // Deselecting hides it again; clicking the toolbar toggle shows all cross-node relations on demand.
+    ui.rerender(
+      <KnowledgeGraph {...g} layout="tree" allowLayoutSwitch={false} interactive showZoomControls />,
+    )
+    await waitFor(() => expect(capture.props.edges.some((edge: Edge) => edge.type === 'crossRelation')).toBe(false))
+    fireEvent.click(ui.getByRole('button', { name: '显示全部跨节点关联' }))
+    await waitFor(() => expect(capture.props.edges.some((edge: Edge) => edge.type === 'crossRelation')).toBe(true))
+  })
 })

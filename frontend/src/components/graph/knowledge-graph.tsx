@@ -7,6 +7,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import {
   Background,
@@ -32,6 +33,7 @@ import {
   Download,
   GitFork,
   LayoutDashboard,
+  Link2,
   Lock,
   Minus,
   MoreHorizontal,
@@ -97,6 +99,7 @@ export type KnowledgeNodeData = {
   tree?: boolean;
   rootEmphasis?: boolean;
   kind?: TreeNodeKind;
+  treeBranchSide?: "left" | "right";
   step?: number;
   stepTotal?: number;
   collapsed?: boolean;
@@ -179,6 +182,10 @@ export interface KnowledgeGraphProps {
   planEdges?: Edge[];
   /** Hide the built-in canvas heading (host renders its own title/legend). */
   showHeading?: boolean;
+  /** Allow switching between tree/spatial/flat views in the toolbar. */
+  allowLayoutSwitch?: boolean;
+  /** Optional floating legend / type filter slot. */
+  legend?: ReactNode;
   /** Imperative camera API so a host toolbar can locate / focus a node. */
   onCanvasApi?: (api: KnowledgeGraphCanvasApi) => void;
   /** Host-owned positions for a readable sidebar neighbourhood. */
@@ -323,6 +330,7 @@ const KnowledgeNodeView = memo(function KnowledgeNodeView({
       data-kind={kind}
       data-depth={data.depth ?? 0}
       data-status={learningStatus.id}
+      data-branch-side={data.treeBranchSide}
       data-collapsed-count={
         collapsed && hiddenCount > 0 ? `+${hiddenCount}` : undefined
       }
@@ -330,6 +338,13 @@ const KnowledgeNodeView = memo(function KnowledgeNodeView({
       <Handle
         className="!size-1 !border-0 !bg-transparent opacity-0"
         position={targetPosition}
+        type="target"
+      />
+      <Handle
+        className="!size-1 !border-0 !bg-transparent opacity-0"
+        id="cross-in"
+        position={Position.Bottom}
+        style={{ left: "50%", top: "50%", transform: "translate(-50%, -50%)" }}
         type="target"
       />
       {data.hasLearningPage ? (
@@ -456,6 +471,28 @@ const KnowledgeNodeView = memo(function KnowledgeNodeView({
         style={{ left: "50%", top: "50%", transform: "translate(-50%, -50%)" }}
         type="source"
       />
+      {tree ? (
+        <>
+          <Handle
+            className="!size-1 !border-0 !bg-transparent opacity-0"
+            id="spine-out"
+            position={Position.Top}
+            type="source"
+          />
+          <Handle
+            className="!size-1 !border-0 !bg-transparent opacity-0"
+            id="branch-left-out"
+            position={Position.Left}
+            type="source"
+          />
+          <Handle
+            className="!size-1 !border-0 !bg-transparent opacity-0"
+            id="branch-right-out"
+            position={Position.Right}
+            type="source"
+          />
+        </>
+      ) : null}
     </div>
   );
 });
@@ -484,8 +521,11 @@ function KnowledgeTreeEdge({
   // Edge path: vertical spine = line; horizontal branch = cubic @ 0.46.
   const dx = targetX - sourceX;
   const path =
-    Math.abs(dx) < 16
-      ? `M ${sourceX} ${sourceY} L ${targetX} ${targetY}`
+    spine || Math.abs(dx) < 16
+      ? (() => {
+          const x = spine ? (sourceX + targetX) / 2 : targetX;
+          return `M ${x} ${sourceY} L ${x} ${targetY}`;
+        })()
       : (() => {
           const midX = sourceX + dx * 0.46;
           return `M ${sourceX} ${sourceY} C ${midX} ${sourceY}, ${midX} ${targetY}, ${targetX} ${targetY}`;
@@ -530,8 +570,48 @@ function KnowledgePlanEdge({
   );
 }
 
+function KnowledgeCrossEdge({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  markerEnd,
+  data,
+  selected,
+}: EdgeProps) {
+  const active = Boolean(
+    data && typeof data === "object" && (data as Record<string, unknown>).active,
+  );
+  const dx = targetX - sourceX;
+  const dy = targetY - sourceY;
+  const dist = Math.hypot(dx, dy);
+  const bow = Math.min(48, Math.max(16, dist * 0.14));
+  const nx = dist > 1 ? -dy / dist : 0;
+  const ny = dist > 1 ? dx / dist : 0;
+  const cx = (sourceX + targetX) / 2 + nx * bow;
+  const cy = (sourceY + targetY) / 2 + ny * bow;
+  const path = `M ${sourceX} ${sourceY} Q ${cx} ${cy} ${targetX} ${targetY}`;
+  return (
+    <BaseEdge
+      id={id}
+      markerEnd={markerEnd}
+      path={path}
+      className={cn(
+        "knowledge-cross-edge",
+        active && "is-active",
+        selected && "is-selected",
+      )}
+    />
+  );
+}
+
 const nodeTypes = { knowledge: KnowledgeNodeView };
-const edgeTypes = { knowledgeTree: KnowledgeTreeEdge, planSequence: KnowledgePlanEdge };
+const edgeTypes = {
+  knowledgeTree: KnowledgeTreeEdge,
+  planSequence: KnowledgePlanEdge,
+  crossRelation: KnowledgeCrossEdge,
+};
 const emptyNodes: KnowledgeNode[] = [];
 const emptyEdges: Edge[] = [];
 
@@ -563,6 +643,8 @@ export function KnowledgeGraph({
   highlightNeighborhood = true,
   planEdges = emptyEdges,
   showHeading = true,
+  allowLayoutSwitch = true,
+  legend,
   initialFit = "view",
   onCanvasApi,
   nodePositions,
@@ -571,6 +653,7 @@ export function KnowledgeGraph({
 }: KnowledgeGraphProps) {
   const relationFeedback = useGraphRelationFeedback(nodes, edges);
   const [view, setView] = useState<KnowledgeGraphLayout>(layout);
+  const [showAllCrossRelations, setShowAllCrossRelations] = useState(false);
   const [visibleCount, setVisibleCount] = useState(grow ? 1 : nodes.length);
   const [internalSelectedIds, setInternalSelectedIds] = useState<string[]>(
     selectedIds ?? (selectedId ? [selectedId] : []),
@@ -933,6 +1016,7 @@ export function KnowledgeGraph({
       prev.position.y === next.position.y &&
       prev.data.depth === next.data.depth &&
       prev.data.kind === next.data.kind &&
+      prev.data.treeBranchSide === next.data.treeBranchSide &&
       prev.data.step === next.data.step &&
       prev.data.stepTotal === next.data.stepTotal &&
       prev.data.initial === next.data.initial &&
@@ -967,12 +1051,13 @@ export function KnowledgeGraph({
         const treePosition = structuredTree.positions[node.id];
         // React Flow positions nodes by top-left; layout uses card centers.
         const width =
-          kind === "root"
+          item?.width ??
+          (kind === "root"
             ? TREE_ROOT_SIZE
             : kind === "main"
               ? TREE_MAIN_W
-              : TREE_CARD_W;
-        const height = kind === "root" ? TREE_ROOT_SIZE : TREE_NODE_H;
+              : TREE_CARD_W);
+        const height = item?.height ?? (kind === "root" ? TREE_ROOT_SIZE : TREE_NODE_H);
         const centered =
           view === "tree" && treePosition
             ? {
@@ -986,6 +1071,7 @@ export function KnowledgeGraph({
             ...node.data,
             depth,
             kind,
+            treeBranchSide: item?.branchSide,
             step: item?.step,
             stepTotal: item?.stepTotal,
             initial: grow && visibleCount === 1,
@@ -1130,6 +1216,11 @@ export function KnowledgeGraph({
         id: edge.id,
         source: edge.source,
         target: edge.target,
+        sourceHandle: edge.spine
+          ? "spine-out"
+          : edge.side === "left"
+            ? "branch-left-out"
+            : "branch-right-out",
         type: "knowledgeTree" as const,
         data: {
           spine: edge.spine,
@@ -1144,11 +1235,86 @@ export function KnowledgeGraph({
         ),
         animated: false,
       }));
-    // The tree already communicates the learnable containment hierarchy.
-    // Rendering every additional semantic relation here made the canvas noisy
-    // and produced long, dashed lines with no clear action for the learner.
-    return [...treeEdges.map(markRelation), ...planOverlay];
-  }, [edges, neighborhoodHighlight, planEdges, relationFeedback.relations, relationFeedback.targets, structuredTree.edges, view, visibleIds]);
+    const treePairs = new Set(
+      structuredTree.edges.map((edge) => `${edge.source}->${edge.target}`),
+    );
+    const hierarchyPairs = new Set<string>();
+    structuredTree.parentByChild.forEach((parentId, childId) => {
+      hierarchyPairs.add(`${parentId}->${childId}`);
+      hierarchyPairs.add(`${childId}->${parentId}`);
+    });
+    const crossCandidates = edges.filter(
+      (edge) =>
+        visibleIds.has(edge.source) &&
+        visibleIds.has(edge.target) &&
+        edge.source !== edge.target &&
+        !treePairs.has(`${edge.source}->${edge.target}`) &&
+        !treePairs.has(`${edge.target}->${edge.source}`) &&
+        !hierarchyPairs.has(`${edge.source}->${edge.target}`),
+    );
+    const visibleCrossEdges = crossCandidates
+      .filter(
+        (edge) =>
+          showAllCrossRelations ||
+          (neighborhoodHighlight &&
+            focusId !== undefined &&
+            (edge.source === focusId || edge.target === focusId)),
+      )
+      .map((edge) => {
+        const active =
+          Boolean(focusId) &&
+          !focusIsRoot &&
+          (edge.source === focusId || edge.target === focusId);
+        return {
+          id: `cross-${edge.id}`,
+          source: edge.source,
+          target: edge.target,
+          targetHandle: "cross-in",
+          type: "crossRelation" as const,
+          data: {
+            ...(edge.data ?? {}),
+            cross: true,
+            active,
+          },
+          className: cn("knowledge-cross-edge", active && "is-active"),
+          animated: false,
+        };
+      });
+    return [...treeEdges.map(markRelation), ...visibleCrossEdges, ...planOverlay];
+  }, [
+    edges,
+    focusId,
+    focusIsRoot,
+    neighborhoodHighlight,
+    planEdges,
+    relationFeedback.relations,
+    relationFeedback.targets,
+    showAllCrossRelations,
+    structuredTree.edges,
+    view,
+    visibleIds,
+  ]);
+
+  const hasCrossRelations = useMemo(() => {
+    if (view !== "tree") return false;
+    const treePairs = new Set(
+      structuredTree.edges.map((edge) => `${edge.source}->${edge.target}`),
+    );
+    const hierarchyPairs = new Set<string>();
+    structuredTree.parentByChild.forEach((parentId, childId) => {
+      hierarchyPairs.add(`${parentId}->${childId}`);
+      hierarchyPairs.add(`${childId}->${parentId}`);
+    });
+    return edges.some(
+      (edge) =>
+        visibleIds.has(edge.source) &&
+        visibleIds.has(edge.target) &&
+        edge.source !== edge.target &&
+        !treePairs.has(`${edge.source}->${edge.target}`) &&
+        !treePairs.has(`${edge.target}->${edge.source}`) &&
+        !hierarchyPairs.has(`${edge.source}->${edge.target}`),
+    );
+  }, [edges, structuredTree.edges, structuredTree.parentByChild, view, visibleIds]);
 
   // Initial / structure fit — skip while the user is mid-focus or collapsing.
   useEffect(() => {
@@ -1606,35 +1772,53 @@ export function KnowledgeGraph({
                       <DropdownMenuSeparator />
                     </>
                   ) : null}
-                  <DropdownMenuLabel>布局</DropdownMenuLabel>
-                  <DropdownMenuItem
-                    className="gap-2"
-                    onClick={() => selectLayout("tree")}
-                  >
-                    <span className="flex size-4 items-center justify-center">
-                      {view === "tree" && <Check className="size-3.5" />}
-                    </span>
-                    树形布局
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    className="gap-2"
-                    onClick={() => selectLayout("spatial")}
-                  >
-                    <span className="flex size-4 items-center justify-center">
-                      {view === "spatial" && <Check className="size-3.5" />}
-                    </span>
-                    空间布局
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    className="gap-2"
-                    onClick={() => selectLayout("flat")}
-                  >
-                    <span className="flex size-4 items-center justify-center">
-                      {view === "flat" && <Check className="size-3.5" />}
-                    </span>
-                    平铺布局
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
+                  {allowLayoutSwitch ? (
+                    <>
+                      <DropdownMenuLabel>布局</DropdownMenuLabel>
+                      <DropdownMenuItem
+                        className="gap-2"
+                        onClick={() => selectLayout("tree")}
+                      >
+                        <span className="flex size-4 items-center justify-center">
+                          {view === "tree" && <Check className="size-3.5" />}
+                        </span>
+                        树形布局
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        className="gap-2"
+                        onClick={() => selectLayout("spatial")}
+                      >
+                        <span className="flex size-4 items-center justify-center">
+                          {view === "spatial" && <Check className="size-3.5" />}
+                        </span>
+                        空间布局
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        className="gap-2"
+                        onClick={() => selectLayout("flat")}
+                      >
+                        <span className="flex size-4 items-center justify-center">
+                          {view === "flat" && <Check className="size-3.5" />}
+                        </span>
+                        平铺布局
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                    </>
+                  ) : null}
+                  {hasCrossRelations ? (
+                    <>
+                      <DropdownMenuItem
+                        className="gap-2"
+                        onClick={() => setShowAllCrossRelations((v) => !v)}
+                      >
+                        <span className="flex size-4 items-center justify-center">
+                          {showAllCrossRelations && <Check className="size-3.5" />}
+                        </span>
+                        显示全部跨节点关联
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                    </>
+                  ) : null}
                   <DropdownMenuLabel>导出</DropdownMenuLabel>
                   <DropdownMenuItem
                     disabled={exporting === "svg"}
@@ -1687,33 +1871,49 @@ export function KnowledgeGraph({
                   </Button>
                 </>
               ) : null}
-              <Button
-                aria-label="树形布局"
-                onClick={() => selectLayout("tree")}
-                size="icon-sm"
-                title="树形布局"
-                variant={view === "tree" ? "secondary" : "ghost"}
-              >
-                <GitFork />
-              </Button>
-              <Button
-                aria-label="空间布局"
-                onClick={() => selectLayout("spatial")}
-                size="icon-sm"
-                title="空间布局"
-                variant={view === "spatial" ? "secondary" : "ghost"}
-              >
-                <Box />
-              </Button>
-              <Button
-                aria-label="平铺布局"
-                onClick={() => selectLayout("flat")}
-                size="icon-sm"
-                title="平铺布局"
-                variant={view === "flat" ? "secondary" : "ghost"}
-              >
-                <LayoutDashboard />
-              </Button>
+              {allowLayoutSwitch ? (
+                <>
+                  <Button
+                    aria-label="树形布局"
+                    onClick={() => selectLayout("tree")}
+                    size="icon-sm"
+                    title="树形布局"
+                    variant={view === "tree" ? "secondary" : "ghost"}
+                  >
+                    <GitFork />
+                  </Button>
+                  <Button
+                    aria-label="空间布局"
+                    onClick={() => selectLayout("spatial")}
+                    size="icon-sm"
+                    title="空间布局"
+                    variant={view === "spatial" ? "secondary" : "ghost"}
+                  >
+                    <Box />
+                  </Button>
+                  <Button
+                    aria-label="平铺布局"
+                    onClick={() => selectLayout("flat")}
+                    size="icon-sm"
+                    title="平铺布局"
+                    variant={view === "flat" ? "secondary" : "ghost"}
+                  >
+                    <LayoutDashboard />
+                  </Button>
+                </>
+              ) : null}
+              {hasCrossRelations ? (
+                <Button
+                  aria-label={showAllCrossRelations ? "隐藏全部跨节点关联" : "显示全部跨节点关联"}
+                  aria-pressed={showAllCrossRelations}
+                  onClick={() => setShowAllCrossRelations((v) => !v)}
+                  size="icon-sm"
+                  title={showAllCrossRelations ? "当前显示全部跨节点关联，点击切回选中高亮" : "按需展示全部跨节点知识关联"}
+                  variant={showAllCrossRelations ? "secondary" : "ghost"}
+                >
+                  <Link2 />
+                </Button>
+              ) : null}
               <DropdownMenu open={exportOpen} onOpenChange={setExportOpen}>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -1814,6 +2014,11 @@ export function KnowledgeGraph({
           />
         )}
       </ReactFlow>
+      {legend ? (
+        <div className="pointer-events-auto absolute bottom-3 left-3 z-10">
+          {legend}
+        </div>
+      ) : null}
     </div>
   );
 }

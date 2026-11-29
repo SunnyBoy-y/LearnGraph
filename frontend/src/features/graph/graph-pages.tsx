@@ -6,6 +6,8 @@ import {
   useState,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { listNodeResources } from "@/api/node-resources";
+import { NodeProgressBreakdownCard, NodeResourcesPanel } from "./node-resources-panel";
 import {
   ArrowRight,
   BadgeCheck,
@@ -82,7 +84,6 @@ import { Pagination } from "@/components/shared/pagination";
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { useEscapeKey, useListSelection } from "@/lib/list-selection";
 import { GraphTypeFilter } from "@/components/graph/graph-legend";
-import { WorkbenchGraph } from "@/components/graph/workbench-graph";
 import { GraphReviewDialog } from "@/components/graph/graph-review-dialog";
 import { GraphCoverAIBadge, GraphCoverAIEditor } from "@/features/graph/graph-cover-ai";
 import {
@@ -2693,15 +2694,16 @@ export function GraphWorkspacePage() {
                     </div>
                   </div>
                 ) : filteredWorkbenchGraph?.nodes.length ? (
-                  <WorkbenchGraph
-                    graphId={activeGraph.id}
+                  <KnowledgeGraph
+                    allowLayoutSwitch={false}
                     currentId={currentLearningId}
                     edges={filteredWorkbenchGraph.edges}
+                    initialFit="focus"
+                    layout="tree"
                     matchIds={searchMatchIds}
                     multiple={multiSelect}
                     nodes={filteredWorkbenchGraph.nodes}
                     maxDepth={effectiveDepthLimit}
-                    depthById={nodeDepthById}
                     planEdges={planPathEdges}
                     onCanvasApi={handleCanvasApi}
                     onSelect={selectWorkbenchNode}
@@ -2710,6 +2712,8 @@ export function GraphWorkspacePage() {
                     onStudy={studyFromNode}
                     selectedId={selectedNode?.id}
                     selectedIds={selectedNodeIds}
+                    showHeading={false}
+                    showZoomControls
                     title={activeGraph.title}
                     legend={<GraphTypeFilter counts={nodeTypeCounts} value={nodeTypeFilter} onChange={setNodeTypeFilter} />}
                   />
@@ -2979,9 +2983,16 @@ function GraphNodeInspector({
   };
 }) {
   const [tab, setTab] = useState<"core" | "relations" | "resources">("core");
-  useEffect(() => { if (exploreOpen) setTab("resources"); }, [exploreOpen, node?.id]);
+  useEffect(() => { if (exploreOpen) setTab("core"); }, [exploreOpen, node?.id]);
   const importance = weightToImportance(draft.targetWeight);
   const statusProfile = statusId ? NODE_STATUS_PROFILES[statusId] : undefined;
+  const nodeResourcesQuery = useQuery({
+    queryKey: ["graph-node-resources", node?.graph_id, node?.id],
+    enabled: Boolean(node?.graph_id && node?.id),
+    queryFn: () => listNodeResources(node!.graph_id, node!.id),
+    staleTime: 10_000,
+  });
+  const linkedResourceCount = nodeResourcesQuery.data?.items.length ?? 0;
 
   if (!node) {
     return (
@@ -3107,6 +3118,11 @@ function GraphNodeInspector({
             >
               {statusLabel}
             </span>
+            {linkedResourceCount > 0 ? (
+              <span className="graph-node-panel__flag is-muted">
+                关联 {linkedResourceCount} 份学习材料
+              </span>
+            ) : null}
             {node.attention_state === "focused" ? (
               <span className="graph-node-panel__flag">重点</span>
             ) : null}
@@ -3254,12 +3270,13 @@ function GraphNodeInspector({
               role="tab"
               type="button"
             >
-              学习资源
+              {linkedResourceCount > 0 ? `学习资源 · ${linkedResourceCount}` : "学习资源"}
             </button>
           </div>
 
           {tab === "core" ? (
             <div className="graph-node-panel__facts">
+              <NodeProgressBreakdownCard progress={nodeResourcesQuery.data?.progress} />
               <div className="graph-node-panel__fact">
                 <span>学习状态</span>
                 <strong>{statusLabel ?? "未学习"}</strong>
@@ -3298,6 +3315,42 @@ function GraphNodeInspector({
                   <strong>{upstream.map((entry) => entry.node.label).join("、")}</strong>
                 </div>
               ) : null}
+              <section className="node-detail-expand" aria-label="深入记录">
+                <div className="node-detail-expand__head">
+                  <div>
+                    <span>探索链</span>
+                    <strong>
+                      {exploreError ? "读取失败" : exploreLoading
+                        ? "加载中…"
+                        : exploreRounds.length
+                          ? `已深入 ×${exploreRounds.length}`
+                          : "未深入"}
+                    </strong>
+                  </div>
+                  {exploreRounds.length ? (
+                    <Button
+                      onClick={() =>
+                        exploreOpen ? onCloseExplore?.() : onOpenExplore?.()
+                      }
+                      size="xs"
+                      variant="ghost"
+                    >
+                      {exploreOpen ? "收起" : "展开"}
+                    </Button>
+                  ) : null}
+                </div>
+                {exploreOpen && exploreRounds.length ? (
+                  <NodeExploreChain
+                    onClose={onCloseExplore}
+                    rounds={exploreRounds}
+                    title={node.label}
+                  />
+                ) : null}
+                {exploreError && <div role="alert"><p>{exploreError}</p><Button size="xs" onClick={onRetryExplore} disabled={exploreLoading}>重试读取历史</Button></div>}
+                {!exploreRounds.length && !exploreLoading && !exploreError ? (
+                  <NodeExploreEmpty onLearn={onLearn} />
+                ) : null}
+              </section>
             </div>
           ) : tab === "relations" ? (
             <div className="graph-node-panel__relations">
@@ -3339,42 +3392,11 @@ function GraphNodeInspector({
             </div>
           ) : (
             <div className="graph-node-panel__resources">
-              <section className="node-detail-expand" aria-label="深入记录">
-                <div className="node-detail-expand__head">
-                  <div>
-                    <span>探索链</span>
-                    <strong>
-                      {exploreError ? "读取失败" : exploreLoading
-                        ? "加载中…"
-                        : exploreRounds.length
-                          ? `已深入 ×${exploreRounds.length}`
-                          : "未深入"}
-                    </strong>
-                  </div>
-                  {exploreRounds.length ? (
-                    <Button
-                      onClick={() =>
-                        exploreOpen ? onCloseExplore?.() : onOpenExplore?.()
-                      }
-                      size="xs"
-                      variant="ghost"
-                    >
-                      {exploreOpen ? "收起" : "展开"}
-                    </Button>
-                  ) : null}
-                </div>
-                {exploreOpen && exploreRounds.length ? (
-                  <NodeExploreChain
-                    onClose={onCloseExplore}
-                    rounds={exploreRounds}
-                    title={node.label}
-                  />
-                ) : null}
-                {exploreError && <div role="alert"><p>{exploreError}</p><Button size="xs" onClick={onRetryExplore} disabled={exploreLoading}>重试读取历史</Button></div>}
-                {!exploreRounds.length && !exploreLoading && !exploreError ? (
-                  <NodeExploreEmpty onLearn={onLearn} />
-                ) : null}
-              </section>
+              <NodeResourcesPanel
+                graphId={node.graph_id}
+                nodeId={node.id}
+                nodeLabel={node.label}
+              />
             </div>
           )}
         </div>

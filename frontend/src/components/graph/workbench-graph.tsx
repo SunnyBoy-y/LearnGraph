@@ -1,16 +1,18 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Background, BackgroundVariant, MiniMap, ReactFlow, ViewportPortal, type Edge, type NodeProps, type ReactFlowInstance, type Viewport } from "@xyflow/react";
-import { Box, Download, GitFork, LayoutDashboard, Lock, RotateCcw, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
+import { Box, Download, GitFork, LayoutDashboard, Lock, Maximize2, Minus, Plus, RotateCcw, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useContextMenu } from "@/components/shared/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/notifications";
 import { buildGraphSvg, downloadPngFile, downloadSvgFile, sanitizeFilename } from "./graph-export";
 import type { KnowledgeGraphProps, KnowledgeNode } from "./knowledge-graph";
 import { GraphLegend } from "./graph-legend";
-import { NODE_PRIMARY_ACTIONS, nodeExecutionLabel, resolveLearningStatus, resolveNodeTypeProfile, type NodeLearningStatusId, type NodeTypeId } from "./node-presentation";
+import { graphLevelLabel, NODE_PRIMARY_ACTIONS, nodeExecutionLabel, resolveLearningStatus, resolveNodeTypeProfile, type NodeLearningStatusId, type NodeTypeId } from "./node-presentation";
 import {
   buildRoundedOrthogonalPath,
+  computeAlignmentGuides,
   filterWorkbenchEdges,
   frameWorkbench,
   graphBounds,
@@ -19,12 +21,17 @@ import {
   structuralNodes,
   workbenchIsClipped,
   WORKBENCH_MIN_ZOOM,
+  type AlignmentGuide,
+  type CardBox,
   type EdgeRoute,
+  type GraphPoint,
   type TrunkJunction,
   type WorkbenchLayoutResult,
   type WorkbenchView,
 } from "./workbench-layout";
-import { layoutWorkbenchWithElk } from "./workbench-elk";
+import { loadWorkbenchCanvasState, saveWorkbenchCanvasState, type WorkbenchCanvasState } from "./workbench-layout-storage";
+import { apiClient } from '@/api/client';
+import { useUserPreference, type Preference } from '@/lib/user-preferences';
 import "./workbench-graph.css";
 
 const MIN_ZOOM = WORKBENCH_MIN_ZOOM;
@@ -32,10 +39,39 @@ const MODES = [{ id: "route", label: "学习路线", icon: GitFork }, { id: "rel
 const EMPTY_EDGES: Edge[] = [];
 const INITIAL_VIEWPORT = { x: 0, y: 0, zoom: 1 };
 
-type CardProps = { node: KnowledgeNode; active?: boolean; lod: "far" | "normal" | "near"; onSelect?: () => void; onStudy?: () => void; onExplore?: () => void };
+type CardLod = "far" | "compact" | "normal";
+type CardProps = {
+  node: KnowledgeNode;
+  active?: boolean;
+  lod: CardLod;
+  depth?: number;
+  hasChildren?: boolean;
+  childCount?: number;
+  collapsed?: boolean;
+  hiddenCount?: number;
+  branchSide?: -1 | 0 | 1;
+  onSelect?: () => void;
+  onStudy?: () => void;
+  onExplore?: () => void;
+  onToggleCollapse?: () => void;
+};
 const statusOf = (node: KnowledgeNode) => resolveLearningStatus({ stars: node.data.stars, retrievalState: node.data.state, blockedByPrerequisite: node.data.blockedByPrerequisite, attentionState: node.data.attention_state as string | undefined });
 
-function WorkbenchCard({ node, active, lod, onSelect, onStudy, onExplore }: CardProps) {
+function WorkbenchCard({
+  node,
+  active,
+  lod,
+  depth,
+  hasChildren,
+  childCount,
+  collapsed,
+  hiddenCount,
+  branchSide = 0,
+  onSelect,
+  onStudy,
+  onExplore,
+  onToggleCollapse,
+}: CardProps) {
   const { data } = node;
   const profile = resolveNodeTypeProfile(data.nodeType, { root: data.root });
   const status = statusOf(node);
@@ -44,27 +80,121 @@ function WorkbenchCard({ node, active, lod, onSelect, onStudy, onExplore }: Card
   const goalProgress = data.goalProgress as { completed: number; total: number } | undefined;
   const execution = nodeExecutionLabel(profile.id, typeof data.executionState === "string" ? data.executionState : null);
   const statusLabel = goalProgress ? `完成 ${goalProgress.completed}/${goalProgress.total} 个下级节点` : execution ?? status.label;
-  return <article className={cn("wb-card", data.root && "wb-card--goal", locked && "wb-card--locked", active && "wb-card--active", data.matched && "wb-card--matched")} data-lod={lod} data-card-id={node.id}>
-    <button type="button" className="wb-card__select nodrag nopan" aria-label={`${data.label}，${profile.label}，${status.label}`} aria-pressed={Boolean(active)} onClick={event => { event.stopPropagation(); onSelect?.(); }} title={data.label} />
+  const levelLabel = depth !== undefined ? graphLevelLabel(depth) : undefined;
+  const pointerDownPos = useRef<GraphPoint | null>(null);
+  const contextMenu = useContextMenu();
+  const menuProps = contextMenu.bind(onSelect || onExplore || (onStudy && !locked) || (hasChildren && onToggleCollapse) ? {
+    kind: "node", id: node.id, title: data.label, description: statusLabel,
+    actions: () => [
+      ...(onSelect ? [{ id: "open", label: "查看节点", run: onSelect }] : []),
+      ...(onStudy && !locked ? [{ id: "study", label: NODE_PRIMARY_ACTIONS[profile.id], run: onStudy }] : []),
+      ...(onExplore && !data.root ? [{ id: "explore", label: "深挖", run: onExplore }] : []),
+      ...(hasChildren && onToggleCollapse ? [{ id: "collapse", label: collapsed ? "展开子节点" : "折叠子节点", run: onToggleCollapse }] : []),
+    ],
+  } : undefined);
+  return <article
+    {...menuProps}
+    className={cn(
+      "wb-card",
+      data.root && "wb-card--goal",
+      depth === 1 && !data.root && "wb-card--main",
+      locked && "wb-card--locked",
+      active && "wb-card--active",
+      data.matched && "wb-card--matched",
+      collapsed && hasChildren && "wb-card--collapsed",
+    )}
+    data-lod={lod}
+    data-depth={depth}
+    data-status={status.id}
+    data-card-id={node.id}
+  >
+    <button
+      type="button"
+      className="wb-card__select"
+      aria-label={`${data.label}，${profile.label}，${status.label}`}
+      aria-pressed={Boolean(active)}
+      onPointerDown={event => {
+        pointerDownPos.current = { x: event.clientX, y: event.clientY };
+      }}
+      onClick={event => {
+        event.stopPropagation();
+        const start = pointerDownPos.current;
+        pointerDownPos.current = null;
+        if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 5) return;
+        onSelect?.();
+      }}
+      title={data.label}
+    />
     <div className="wb-card__meta">
       <span className={cn("wb-card__type", `knowledge-node__type--${profile.tone}`)}><Icon aria-hidden="true" />{lod !== "far" && profile.label}</span>
+      {levelLabel && <span className="wb-card__level" title="知识层级">{levelLabel}</span>}
       {data.hasLearningPage && lod !== "far" && <Sparkles aria-label="已生成交互页" />}
       {locked && <Lock aria-label="未解锁" />}
       {data.planMarker && lod !== "far" && <span className="wb-card__plan">{data.planMarker.label}</span>}
     </div>
     <strong className="wb-card__label">{data.label}</strong>
-    {lod === "near" && data.description && <p className="wb-card__summary" title={data.description}>{data.description}</p>}
-    {lod !== "far" && <div className="wb-card__footer"><span title={statusLabel}>{statusLabel}</span>
+    {lod !== "far" && data.description && <p className="wb-card__summary" title={data.description}>{data.description}</p>}
+    {lod !== "far" && !data.description && childCount ? <p className="wb-card__summary">{childCount} 个子概念</p> : null}
+    <div className="wb-card__footer">
+      <span className={cn("wb-card__status", `is-${status.tone}`)} title={statusLabel}>
+        <i aria-hidden="true" className="wb-card__status-dot" />
+        {lod !== "far" && <span>{statusLabel}</span>}
+      </span>
+      {lod === "normal" && (
       <div className="wb-card__actions">
-        {lod === "near" && !data.root && onExplore && <button type="button" className="wb-card__study nodrag nopan" onClick={event => { event.stopPropagation(); onExplore(); }}>深挖</button>}
+        {!data.root && onExplore && <button type="button" className="wb-card__study nodrag nopan" onClick={event => { event.stopPropagation(); onExplore(); }}>深挖</button>}
         {onStudy && !locked && <button type="button" className="wb-card__study nodrag nopan" onClick={event => { event.stopPropagation(); onStudy(); }}>{NODE_PRIMARY_ACTIONS[profile.id]}</button>}
       </div>
-    </div>}
+      )}
+    </div>
+    {hasChildren && onToggleCollapse && (
+      <button
+        type="button"
+        className={cn(
+          "wb-card__collapse nodrag nopan",
+          branchSide < 0 && "wb-card__collapse--left",
+          branchSide > 0 && "wb-card__collapse--right",
+        )}
+        aria-label={collapsed ? `展开 ${data.label} 的 ${hiddenCount ?? childCount ?? 0} 个子节点` : `折叠 ${data.label} 的子树`}
+        aria-expanded={!collapsed}
+        title={collapsed ? `展开隐藏的 ${hiddenCount ?? childCount ?? 0} 个子节点` : "折叠子树"}
+        onPointerDown={event => event.stopPropagation()}
+        onClick={event => {
+          event.stopPropagation();
+          onToggleCollapse();
+        }}
+      >
+        {collapsed ? (
+          <>
+            <Plus className="size-3" />
+            {(hiddenCount ?? 0) > 0 && <span>{hiddenCount}</span>}
+          </>
+        ) : (
+          <Minus className="size-3" />
+        )}
+      </button>
+    )}
   </article>;
 }
 
 const FlowCard = memo(function FlowCard({ id, data, selected }: NodeProps<KnowledgeNode>) {
-  return <WorkbenchCard node={{ id, data, type: "knowledge", position: { x: 0, y: 0 } }} active={selected} lod={data.lod as CardProps["lod"]} onSelect={() => (data.selectCard as (() => void) | undefined)?.()} onStudy={data.onStudy ? () => data.onStudy?.(id) : undefined} onExplore={data.onOpenExplore ? () => data.onOpenExplore?.(id) : undefined} />;
+  return (
+    <WorkbenchCard
+      node={{ id, data, type: "knowledge", position: { x: 0, y: 0 } }}
+      active={selected}
+      lod={data.lod as CardProps["lod"]}
+      depth={typeof data.depth === "number" ? data.depth : undefined}
+      hasChildren={Boolean(data.hasChildren)}
+      childCount={typeof data.childCount === "number" ? data.childCount : undefined}
+      collapsed={Boolean(data.collapsed)}
+      hiddenCount={typeof data.hiddenCount === "number" ? data.hiddenCount : undefined}
+      branchSide={(data.branchSide as -1 | 0 | 1 | undefined) ?? 0}
+      onSelect={() => (data.selectCard as (() => void) | undefined)?.()}
+      onStudy={data.onStudy ? () => data.onStudy?.(id) : undefined}
+      onExplore={data.onOpenExplore ? () => data.onOpenExplore?.(id) : undefined}
+      onToggleCollapse={data.onToggleCollapse ? () => data.onToggleCollapse?.(id) : undefined}
+    />
+  );
 });
 const nodeTypes = { knowledge: FlowCard };
 
@@ -75,21 +205,29 @@ const WorkbenchViewportLayer = memo(function WorkbenchViewportLayer({
   headings,
   routes,
   junctions,
+  alignmentGuides,
   activeFocusIds,
+  hoveredEdgeId,
+  selectedEdgeId,
+  onEdgeHover,
+  onEdgeSelect,
   planEdgeIds,
   lod,
   markerId,
-  view,
 }: {
   regions: WorkbenchLayoutResult["regions"];
   headings: WorkbenchLayoutResult["headings"];
   routes: WorkbenchRoutesResult;
   junctions: TrunkJunction[];
+  alignmentGuides: AlignmentGuide[];
   activeFocusIds: ReadonlySet<string>;
+  hoveredEdgeId: string | null;
+  selectedEdgeId: string | null;
+  onEdgeHover: (id: string | null) => void;
+  onEdgeSelect: (id: string) => void;
   planEdgeIds: ReadonlySet<string>;
   lod: CardProps["lod"];
   markerId: string;
-  view: WorkbenchView;
 }) {
   const hasFocus = activeFocusIds.size > 0;
   const activeEdgeIds = useMemo(() => {
@@ -112,20 +250,32 @@ const WorkbenchViewportLayer = memo(function WorkbenchViewportLayer({
           <marker id={`${markerId}-active`} viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="var(--wb-edge-active)" /></marker>
           <marker id={`${markerId}-plan`} viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="var(--wb-edge-plan)" /></marker>
         </defs>
-        {routes.map(({ edge, path, label, relationCategory, suppressLabel }) => {
-          const strong = activeEdgeIds.has(edge.id);
-          const dim = hasFocus && !strong;
+        {routes.map(({ edge, path, label, relationCategory, suppressLabel, isTreeEdge, isSpine }) => {
+          const isHovered = hoveredEdgeId === edge.id;
+          const isSelected = selectedEdgeId === edge.id;
+          const strong = activeEdgeIds.has(edge.id) || isSelected;
+          const dim = hasFocus && !strong && !isHovered;
           const prerequisite = relationCategory === "prerequisite";
           const plan = planEdgeIds.has(edge.id);
-          const arrowId = plan ? `${markerId}-plan` : strong ? `${markerId}-active` : markerId;
-          const showLabel = lod !== "far" && !suppressLabel && edge.label != null && (strong || prerequisite || view === "relations");
-          return <g key={edge.id} className={cn("wb-edge", `wb-edge--${relationCategory}`, strong && "wb-edge--active", dim && "wb-edge--dim", plan && "wb-edge--plan")}>
-            <path d={path} markerEnd={prerequisite || plan ? `url(#${arrowId})` : undefined} />
+          const arrowId = plan ? `${markerId}-plan` : strong || isHovered ? `${markerId}-active` : markerId;
+          const showLabel = lod !== "far" && edge.label != null && (isHovered || isSelected || (!suppressLabel && strong));
+          return <g key={edge.id} className={cn("wb-edge", `wb-edge--${relationCategory}`, isSpine && "wb-edge--spine", isTreeEdge && "wb-edge--tree", isTreeEdge === false && "wb-edge--cross", strong && "wb-edge--active", isHovered && "wb-edge--hovered", dim && "wb-edge--dim", plan && "wb-edge--plan")}>
+            <path d={path} markerEnd={(!isTreeEdge && prerequisite) || plan ? `url(#${arrowId})` : undefined} />
+            <path
+              d={path}
+              className="wb-edge__hit"
+              onMouseEnter={() => onEdgeHover(edge.id)}
+              onMouseLeave={() => onEdgeHover(null)}
+              onClick={event => {
+                event.stopPropagation();
+                onEdgeSelect(edge.id);
+              }}
+            />
             {showLabel && <text x={label.x} y={label.y}>{String(edge.label)}</text>}
           </g>;
         })}
         {junctions.map((junction) => {
-          const anyActive = junction.edgeIds.some((id) => activeEdgeIds.has(id));
+          const anyActive = junction.edgeIds.some((id) => activeEdgeIds.has(id) || hoveredEdgeId === id || selectedEdgeId === id);
           const allDim = hasFocus && !anyActive;
           return (
             <circle
@@ -142,13 +292,20 @@ const WorkbenchViewportLayer = memo(function WorkbenchViewportLayer({
             />
           );
         })}
+        {alignmentGuides.map((guide, idx) =>
+          guide.orientation === "vertical" ? (
+            <line key={`v-${idx}`} x1={guide.pos} y1={guide.start} x2={guide.pos} y2={guide.end} className="wb-graph__guide" />
+          ) : (
+            <line key={`h-${idx}`} x1={guide.start} y1={guide.pos} x2={guide.end} y2={guide.pos} className="wb-graph__guide" />
+          ),
+        )}
       </svg>
       {headings.map(heading => <div key={`${heading.x}:${heading.y}`} className="wb-graph__heading" style={{ left: heading.x, top: heading.y }}>{heading.label}</div>)}
     </ViewportPortal>
   );
 });
 
-const lodForZoom = (zoom: number): CardProps["lod"] => (zoom < .59 ? "far" : zoom >= 1.1 ? "near" : "normal");
+const lodForZoom = (zoom: number): CardProps["lod"] => (zoom < 0.34 ? "far" : zoom < 0.5 ? "compact" : "normal");
 
 type WorkbenchGraphProps = Pick<KnowledgeGraphProps, "currentId" | "edges" | "matchIds" | "multiple" | "onCanvasApi" | "onSelect" | "onSelectionChange" | "onStudy" | "onOpenExplore" | "planEdges" | "selectedId" | "selectedIds" | "title"> & {
   nodes: KnowledgeNode[];
@@ -172,30 +329,85 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
   const requestedFocus = useRef<{ id: string; neighbors?: boolean } | null>(null);
   const markerId = `workbench-${useId().replace(/[^a-zA-Z0-9-]/g, "")}`;
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
   const [showAllRelations, setShowAllRelations] = useState(false);
-  const [elkState, setElkState] = useState<{ key: string; result: WorkbenchLayoutResult } | null>(null);
-  const structure = useMemo(() => JSON.stringify(structuralNodes(nodes)), [nodes]);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  const collapseAnchorRef = useRef<{ id: string; box: CardBox } | null>(null);
+  const positionsPath = `/graphs/${encodeURIComponent(graphId ?? '')}/canvas-positions`;
+  const positions = useUserPreference<WorkbenchCanvasState['positionsByView']>(positionsPath, undefined, !!graphId);
+  const saveChain = useRef(Promise.resolve());
+  const savePosition = (payload: { view: 'route' | 'relations'; node_id?: string; position?: GraphPoint }) => {
+    if (!graphId || !positions.scope.enabled) return;
+    saveChain.current = saveChain.current.then(async () => {
+      try {
+        positions.accept(await apiClient.patch<Preference<WorkbenchCanvasState['positionsByView']>>(positionsPath, payload, { headers: positions.scope.headers }));
+      } catch {
+        toast.error('图谱布局保存失败，请重试。');
+        await positions.refetch();
+      }
+    });
+  };
+  const [canvasState, setCanvasState] = useState<WorkbenchCanvasState>(() => ({ positionsByView: {}, viewport: loadWorkbenchCanvasState(graphId)?.viewport }));
+  const initialFitDoneRef = useRef<string | undefined>(undefined);
+  const canvasStateRef = useRef(canvasState);
+  canvasStateRef.current = canvasState;
+
+  useEffect(() => {
+    setCanvasState({ positionsByView: {}, viewport: loadWorkbenchCanvasState(graphId)?.viewport });
+    setCollapsedIds(new Set());
+    initialFitDoneRef.current = undefined;
+  }, [graphId, positions.scope.userId]);
+  useEffect(() => {
+    if (positions.data?.value) {
+      const saved = positions.data.value;
+      setCanvasState(current => ({ ...current, positionsByView: saved }));
+    }
+  }, [positions.data]);
+
+  const parsedNodes = useMemo(() => structuralNodes(nodes), [nodes]);
+  const structure = useMemo(() => JSON.stringify(parsedNodes), [parsedNodes]);
   const structuralEdges = useMemo(
     () => JSON.stringify(edges.map(({ id, source, target, label, data }) => ({ id, source, target, label, data: { relation: data?.relation } }))),
     [edges],
   );
   const layoutKey = `${view}:${structure}:${structuralEdges}`;
-  const syncLayout = useMemo(() => layoutWorkbench(JSON.parse(structure), JSON.parse(structuralEdges), view), [structure, structuralEdges, view]);
-  useEffect(() => {
-    if (view !== "route") return;
-    let cancelled = false;
-    void layoutWorkbenchWithElk(JSON.parse(structure), JSON.parse(structuralEdges), view)
-      .then((result) => {
-        if (!cancelled && result) {
-          setElkState({ key: layoutKey, result });
-        }
-      })
-      .catch(() => {
-        // Synchronous layout remains active if ELK fails in a constrained environment.
-      });
-    return () => { cancelled = true; };
-  }, [layoutKey, structure, structuralEdges, view]);
-  const layout = elkState?.key === layoutKey ? elkState.result : syncLayout;
+  const autoLayout = useMemo(
+    () => layoutWorkbench(JSON.parse(structure), JSON.parse(structuralEdges), view, view === "route" ? { collapsedIds } : undefined),
+    [collapsedIds, structure, structuralEdges, view],
+  );
+
+  const activeViewKey = view === "catalog" ? null : view;
+  const savedViewPositions = activeViewKey ? canvasState.positionsByView[activeViewKey] : undefined;
+  const hasCustomPositions = Boolean(savedViewPositions && Object.keys(savedViewPositions).length > 0);
+
+  const resolvedPositions = hasCustomPositions ? savedViewPositions : undefined;
+
+  const effectiveBoxes = useMemo(() => {
+    if (!resolvedPositions) return autoLayout.boxes;
+    const boxes = new Map<string, CardBox>();
+    for (const [id, autoBox] of autoLayout.boxes) {
+      const pos = resolvedPositions[id];
+      boxes.set(id, pos ? { ...autoBox, x: pos.x, y: pos.y } : autoBox);
+    }
+    return boxes;
+  }, [autoLayout.boxes, resolvedPositions]);
+
+  const effectiveBounds = useMemo(
+    () => (resolvedPositions ? graphBounds(effectiveBoxes.values()) : autoLayout.bounds),
+    [autoLayout.bounds, effectiveBoxes, resolvedPositions],
+  );
+
+  const layout = useMemo(
+    () => ({
+      ...autoLayout,
+      boxes: effectiveBoxes,
+      bounds: effectiveBounds,
+      elkEdgePoints: hasCustomPositions ? undefined : autoLayout.elkEdgePoints,
+    }),
+    [autoLayout, effectiveBounds, effectiveBoxes, hasCustomPositions],
+  );
   const planEdgeIds = useMemo(() => new Set(planEdges.map(edge => edge.id)), [planEdges]);
   const chosen = useMemo(() => new Set(multiple ? selectedIds : selectedId ? [selectedId] : []), [multiple, selectedId, selectedIds]);
   const activeFocusIds = useMemo(() => {
@@ -219,9 +431,10 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
     () => filterWorkbenchEdges(allOrderedEdges, view, { activeNodeIds: activeFocusIds, showAllRelations, planEdgeIds }),
     [activeFocusIds, allOrderedEdges, planEdgeIds, showAllRelations, view],
   );
+  const treeMeta = view === "route" ? layout.treeMeta : undefined;
   const { routes, junctions } = useMemo(
-    () => routeWorkbenchEdgesWithJunctions(layout.boxes, visibleEdges, layout.elkEdgePoints),
-    [layout.boxes, layout.elkEdgePoints, visibleEdges],
+    () => routeWorkbenchEdgesWithJunctions(layout.boxes, visibleEdges, layout.elkEdgePoints, { treeMeta }),
+    [layout.boxes, layout.elkEdgePoints, treeMeta, visibleEdges],
   );
   const routeOrder = allOrderedEdges;
   const catalogItems = useMemo(() => new Map(nodes.map(node => [node.id, node])), [nodes]);
@@ -287,7 +500,75 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
       if (rafId) cancelAnimationFrame(rafId);
     };
   }, []);
-  useEffect(() => { const id = requestAnimationFrame(fit); return () => cancelAnimationFrame(id); }, [fit, graphId]);
+  useEffect(() => {
+    if (view === "catalog" || !flow || !dimensions.width || !dimensions.height || !layout.bounds) return;
+    const initKey = `${graphId ?? "anon"}:${view}:${hasCustomPositions ? "custom" : "sync"}`;
+    if (initialFitDoneRef.current === initKey) return;
+    // If we already fitted custom positions for this graphId+view, don't re-fit.
+    if (hasCustomPositions && initialFitDoneRef.current?.startsWith(`${graphId ?? "anon"}:${view}:`)) return;
+    initialFitDoneRef.current = initKey;
+    const id = requestAnimationFrame(() => {
+      if (canvasStateRef.current.viewport && hasCustomPositions) {
+        void flow.setViewport(canvasStateRef.current.viewport);
+        syncViewport(canvasStateRef.current.viewport);
+      } else {
+        fit();
+      }
+    });
+    return () => cancelAnimationFrame(id);
+  }, [dimensions.height, dimensions.width, fit, flow, graphId, hasCustomPositions, layout.bounds, layoutKey, syncViewport, view]);
+
+  const organizeLayout = useCallback(() => {
+    if (view === "catalog") return;
+    const nextPositionsByView = { ...canvasStateRef.current.positionsByView };
+    delete nextPositionsByView[view];
+    const nextState: WorkbenchCanvasState = {
+      ...canvasStateRef.current,
+      positionsByView: nextPositionsByView,
+    };
+    setCanvasState(nextState);
+    savePosition({ view });
+    initialFitDoneRef.current = undefined;
+    requestAnimationFrame(() => {
+      const bounds = autoLayout.bounds;
+      if (!flow || !bounds || !dimensions.width || !dimensions.height) return;
+      const first = autoLayout.rootId ? autoLayout.boxes.get(autoLayout.rootId) : autoLayout.boxes.values().next().value;
+      const nextViewport = frameWorkbench(bounds, dimensions, view, first);
+      void flow.setViewport(nextViewport);
+      syncViewport(nextViewport);
+    });
+  }, [autoLayout.bounds, autoLayout.boxes, autoLayout.rootId, dimensions, flow, graphId, syncViewport, view]);
+
+  const toggleCollapse = useCallback((nodeId: string) => {
+    const currentBox = effectiveBoxes.get(nodeId);
+    if (currentBox) collapseAnchorRef.current = { id: nodeId, box: currentBox };
+    setCollapsedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+  }, [effectiveBoxes]);
+
+  // Keep the toggled node anchored at the exact same viewport pixel when its subtree folds/unfolds.
+  useEffect(() => {
+    const anchor = collapseAnchorRef.current;
+    if (!anchor || !flow) return;
+    collapseAnchorRef.current = null;
+    const nextBox = effectiveBoxes.get(anchor.id);
+    if (!nextBox) return;
+    const dx = nextBox.x - anchor.box.x;
+    const dy = nextBox.y - anchor.box.y;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+    const vp = viewportRef.current;
+    const adjusted: Viewport = {
+      x: vp.x - dx * vp.zoom,
+      y: vp.y - dy * vp.zoom,
+      zoom: vp.zoom,
+    };
+    void flow.setViewport(adjusted);
+    syncViewport(adjusted);
+  }, [effectiveBoxes, flow, syncViewport]);
 
   const focusNode = useCallback((id: string, options?: { neighbors?: boolean }) => {
       if (view === "catalog") {
@@ -296,6 +577,24 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
         requestedFocus.current = null;
         card.scrollIntoView?.({ block: "nearest" });
         return;
+      }
+      // If target node is hidden under a collapsed ancestor, expand those ancestors first.
+      if (treeMeta && !layout.boxes.has(id)) {
+        const toExpand: string[] = [];
+        let cur = treeMeta.parentByChild.get(id);
+        while (cur) {
+          if (collapsedIds.has(cur)) toExpand.push(cur);
+          cur = treeMeta.parentByChild.get(cur);
+        }
+        if (toExpand.length) {
+          requestedFocus.current = { id, neighbors: options?.neighbors };
+          setCollapsedIds(prev => {
+            const next = new Set(prev);
+            for (const ancestor of toExpand) next.delete(ancestor);
+            return next;
+          });
+          return;
+        }
       }
       const box = layout.boxes.get(id);
       if (!box || !flow) { requestedFocus.current = { id, neighbors: options?.neighbors }; return; }
@@ -311,7 +610,7 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
       }
       const bounds = graphBounds([...ids].flatMap(key => layout.boxes.get(key) ?? []));
       if (bounds) void flow.fitBounds(bounds, { padding: .20 });
-  }, [flow, layout.boxes, routes, view]);
+  }, [collapsedIds, flow, layout.boxes, routes, treeMeta, view]);
   useEffect(() => { onCanvasApi?.({ fit, focusNode }); }, [fit, focusNode, onCanvasApi]);
   useEffect(() => {
     const id = requestAnimationFrame(() => {
@@ -338,8 +637,39 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
     const box = layout.boxes.get(node.id);
     if (!box) return [];
     const item = present(node);
-    return [{ ...item, position: { x: box.x, y: box.y }, width: box.width, height: box.height, style: { width: box.width, height: box.height }, type: "knowledge", selected: chosen.has(node.id), draggable: false, selectable: false, focusable: false, data: { ...item.data, lod, selectCard: () => select(node), onStudy: onStudy && (() => onStudy({ ...node.data, id: node.id })), onOpenExplore: onOpenExplore && (() => onOpenExplore({ ...node.data, id: node.id })) } }];
-  }), [chosen, layout.boxes, lod, nodes, onOpenExplore, onStudy, present, select]);
+    const depth = treeMeta?.depthById.get(node.id) ?? depthById?.get(node.id);
+    const directChildren = treeMeta?.childrenByParent.get(node.id) ?? [];
+    const hasChildren = Boolean(treeMeta && directChildren.length > 0 && node.id !== layout.rootId);
+    const collapsed = collapsedIds.has(node.id);
+    const hiddenCount = treeMeta?.hiddenCountById.get(node.id) ?? 0;
+    const branchSide = treeMeta?.sideById.get(node.id) ?? 0;
+    return [{
+      ...item,
+      position: { x: box.x, y: box.y },
+      width: box.width,
+      height: box.height,
+      style: { width: box.width, height: box.height },
+      type: "knowledge",
+      selected: chosen.has(node.id),
+      draggable: true,
+      selectable: false,
+      focusable: false,
+      data: {
+        ...item.data,
+        lod,
+        depth,
+        hasChildren,
+        childCount: directChildren.length,
+        collapsed,
+        hiddenCount,
+        branchSide,
+        selectCard: () => select(node),
+        onStudy: onStudy && (() => onStudy({ ...node.data, id: node.id })),
+        onOpenExplore: onOpenExplore && (() => onOpenExplore({ ...node.data, id: node.id })),
+        onToggleCollapse: hasChildren ? toggleCollapse : undefined,
+      },
+    }];
+  }), [chosen, collapsedIds, depthById, layout.boxes, layout.rootId, lod, nodes, onOpenExplore, onStudy, present, select, toggleCollapse, treeMeta]);
   const minimapNodeColor = useCallback(
     (node: KnowledgeNode) => (chosen.has(node.id) || relationIds.has(node.id) ? "var(--wb-minimap-active)" : "var(--wb-minimap-node)"),
     [chosen, relationIds],
@@ -347,6 +677,44 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
   const handleNodeClick = useCallback((_: unknown, node: KnowledgeNode) => {
     (node.data.selectCard as (() => void) | undefined)?.();
   }, []);
+  const handleNodeDrag = useCallback((_: unknown, draggedNode: KnowledgeNode) => {
+    if (!activeViewKey) return;
+    const { snappedX, snappedY, guides } = computeAlignmentGuides(draggedNode.id, draggedNode.position, effectiveBoxes);
+    setAlignmentGuides(guides);
+    setCanvasState(prev => {
+      const currentView = prev.positionsByView[activeViewKey] ?? Object.fromEntries([...effectiveBoxes].map(([id, b]) => [id, { x: b.x, y: b.y }]));
+      return {
+        ...prev,
+        positionsByView: {
+          ...prev.positionsByView,
+          [activeViewKey]: {
+            ...currentView,
+            [draggedNode.id]: { x: snappedX, y: snappedY },
+          },
+        },
+      };
+    });
+  }, [activeViewKey, effectiveBoxes]);
+  const handleNodeDragStop = useCallback((_: unknown, draggedNode: KnowledgeNode) => {
+    setAlignmentGuides([]);
+    if (!activeViewKey) return;
+    const { snappedX, snappedY } = computeAlignmentGuides(draggedNode.id, draggedNode.position, effectiveBoxes);
+    setCanvasState(prev => {
+      const currentView = prev.positionsByView[activeViewKey] ?? Object.fromEntries([...effectiveBoxes].map(([id, b]) => [id, { x: b.x, y: b.y }]));
+      const nextState: WorkbenchCanvasState = {
+        ...prev,
+        positionsByView: {
+          ...prev.positionsByView,
+          [activeViewKey]: {
+            ...currentView,
+            [draggedNode.id]: { x: snappedX, y: snappedY },
+          },
+        },
+      };
+      return nextState;
+    });
+    savePosition({ view: activeViewKey, node_id: draggedNode.id, position: { x: snappedX, y: snappedY } });
+  }, [activeViewKey, effectiveBoxes, savePosition]);
   const handleNodeMouseEnter = useCallback((_: unknown, node: KnowledgeNode) => {
     setHoveredId(node.id);
   }, []);
@@ -356,6 +724,18 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
   const handleMove = useCallback((_: unknown, value: Viewport) => {
     syncViewport(value);
   }, [syncViewport]);
+  const handleMoveEnd = useCallback((_: unknown, value: Viewport) => {
+    syncViewport(value);
+    const nextState: WorkbenchCanvasState = {
+      ...canvasStateRef.current,
+      viewport: value,
+    };
+    setCanvasState(nextState);
+    saveWorkbenchCanvasState(graphId, { positionsByView: {}, viewport: value });
+  }, [graphId, syncViewport]);
+  const handlePaneClick = useCallback(() => {
+    setSelectedEdgeId(null);
+  }, []);
   const zoomBy = (difference: number) => {
     if (!flow) return;
     void flow.zoomTo(Math.min(2, Math.max(MIN_ZOOM, flow.getZoom() * difference)));
@@ -398,8 +778,9 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
         <Button aria-label="缩小图谱" size="icon-sm" variant="ghost" onClick={() => zoomBy(.8)}><ZoomOut /></Button>
         <output ref={zoomOutputRef} title="缩放比例">{Math.round(viewportRef.current.zoom * 100)}%</output>
         <Button aria-label="放大图谱" size="icon-sm" variant="ghost" onClick={() => zoomBy(1.25)}><ZoomIn /></Button>
+        <Button aria-label="适应画布" size="icon-sm" title="适应画布" variant="ghost" onClick={fit}><Maximize2 /></Button>
         <DropdownMenu><DropdownMenuTrigger asChild><Button aria-label="导出图谱" size="icon-sm" variant="ghost"><Download /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => void exportView("svg")}>导出为 SVG（矢量）</DropdownMenuItem><DropdownMenuItem onSelect={() => void exportView("png")}>导出为 PNG（高清）</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
-        <Button aria-label="重置图谱视图" size="icon-sm" variant="ghost" onClick={fit}><RotateCcw /></Button>
+        <Button aria-label="整理布局" size="sm" title="自动整理节点布局" variant="ghost" onClick={organizeLayout}><RotateCcw /><span>整理布局</span></Button>
       </div>}
     </div>
     {legend ? <aside className="wb-graph__legend">{legend}</aside> : null}
@@ -411,9 +792,9 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
       </div></section>)}
     </div> : <>
       {!legend && <aside className="wb-graph__legend"><GraphLegend defaultCollapsed {...legendCounts} /></aside>}
-      <ReactFlow<KnowledgeNode> className="wb-flow" nodes={renderedNodes} nodeTypes={nodeTypes} onInit={setFlow} minZoom={MIN_ZOOM} maxZoom={2} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} onNodeClick={handleNodeClick} onNodeMouseEnter={handleNodeMouseEnter} onNodeMouseLeave={handleNodeMouseLeave} onMove={handleMove} defaultViewport={INITIAL_VIEWPORT} proOptions={{ hideAttribution: true }}>
+      <ReactFlow<KnowledgeNode> className="wb-flow" nodes={renderedNodes} nodeTypes={nodeTypes} onInit={setFlow} minZoom={MIN_ZOOM} maxZoom={2} nodesDraggable nodesConnectable={false} elementsSelectable={false} panOnDrag onNodeClick={handleNodeClick} onNodeDrag={handleNodeDrag} onNodeDragStop={handleNodeDragStop} onNodeMouseEnter={handleNodeMouseEnter} onNodeMouseLeave={handleNodeMouseLeave} onMove={handleMove} onMoveEnd={handleMoveEnd} onPaneClick={handlePaneClick} defaultViewport={INITIAL_VIEWPORT} proOptions={{ hideAttribution: true }}>
         <Background color="var(--wb-dot)" gap={30} size={1.4} variant={BackgroundVariant.Dots} />
-        <WorkbenchViewportLayer activeFocusIds={activeFocusIds} headings={layout.headings} junctions={junctions} lod={lod} markerId={markerId} planEdgeIds={planEdgeIds} regions={layout.regions} routes={routes} view={view} />
+        <WorkbenchViewportLayer activeFocusIds={activeFocusIds} alignmentGuides={alignmentGuides} headings={layout.headings} hoveredEdgeId={hoveredEdgeId} junctions={junctions} lod={lod} markerId={markerId} onEdgeHover={setHoveredEdgeId} onEdgeSelect={id => setSelectedEdgeId(current => (current === id ? null : id))} planEdgeIds={planEdgeIds} regions={layout.regions} routes={routes} selectedEdgeId={selectedEdgeId} />
         {clipped && <MiniMap pannable zoomable className="wb-graph__minimap" maskColor="var(--wb-minimap-mask)" nodeColor={minimapNodeColor} />}
       </ReactFlow>
     </>}

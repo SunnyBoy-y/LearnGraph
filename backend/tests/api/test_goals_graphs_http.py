@@ -58,6 +58,23 @@ def _insert_graph_via_sql(ws: str, goal_id: str) -> tuple[str, str]:
     return graph_id, node_id
 
 
+def test_graph_canvas_positions_are_separate_by_view_and_check_resource_access(client, register_user, auth_headers):
+    token, ws, _, _ = register_user()
+    headers = auth_headers(token, ws)
+    graph_id, node_id = _insert_graph_via_sql(ws, _insert_goal_via_sql(ws))
+    path = f"/api/v1/graphs/{graph_id}/canvas-positions"
+    assert client.get(path, headers=headers).json() == {"value": {}, "revision": 0}
+    for view in ("route", "relations"):
+        response = client.patch(path, headers=headers, json={"view": view, "node_id": node_id, "position": {"x": 10, "y": 20}})
+        assert response.status_code == 200, response.text
+    assert client.patch(path, headers=headers, json={"view": "route"}).json() == {
+        "value": {"relations": {node_id: {"x": 10, "y": 20}}}, "revision": 3,
+    }
+    assert client.patch(path, headers=headers, json={"view": "route", "node_id": "unknown", "position": {"x": 0, "y": 0}}).status_code == 404
+    other_token, other_ws, _, _ = register_user()
+    assert client.get(path, headers=auth_headers(other_token, other_ws)).status_code == 404
+
+
 def test_goals_list_empty(client, register_user, auth_headers):
     token, ws, _, _ = register_user()
     r = client.get("/api/v1/goals", headers=auth_headers(token, ws))

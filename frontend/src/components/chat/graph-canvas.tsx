@@ -1,5 +1,4 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import { Maximize2, Minimize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { UISnapshot } from "@/lib/stream-ui";
@@ -11,8 +10,8 @@ type Background = keyof typeof backgrounds;
 type Bounds = { x: number; y: number; width: number; height: number };
 const clampZoom = (value: number) => Math.max(.2, Math.min(4, value));
 
-export function GraphCanvas({ snapshot: s, selected, onSelect }: {
-  snapshot: UISnapshot; selected: string | null; onSelect: (id: string | null) => void;
+export function GraphCanvas({ snapshot: s, selected, onSelect, expanded = false }: {
+  snapshot: UISnapshot; selected: string | null; onSelect: (id: string | null) => void; expanded?: boolean;
 }) {
   const [query, setQuery] = useStreamUIState("query", "");
   const [zoom, setZoom] = useStreamUIState("zoom", 1);
@@ -24,48 +23,36 @@ export function GraphCanvas({ snapshot: s, selected, onSelect }: {
   const mode = layoutChoice ?? s.props.graph_layout ?? "flow";
   const [frozenBounds, setFrozenBounds] = useState<Bounds | null>(null);
   const container = useRef<HTMLDivElement>(null);
-  const [fullscreen, setFullscreen] = useState(false);
-  const [fullscreenError, setFullscreenError] = useState("");
-  useEffect(() => {
-    const onFullscreenChange = () => setFullscreen(document.fullscreenElement === container.current);
-    document.addEventListener("fullscreenchange", onFullscreenChange);
-    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
-  }, []);
-  async function toggleFullscreen() {
-    const element = container.current;
-    if (!element) return;
-    setFullscreenError("");
-    try {
-      if (document.fullscreenElement === element) await document.exitFullscreen();
-      else await element.requestFullscreen();
-    } catch {
-      setFullscreenError("无法切换全屏，请检查浏览器是否允许全屏后重试。");
-    }
-  }
   const [direction, setDirection] = useState<"LR" | "TB">("LR");
+  const [width, setWidth] = useState(0);
+  const horizontal = useMemo(() => mode === "mindmap" ? layoutMindMap(s.nodes, s.edges, "LR", true) : layoutGraph(s.nodes, s.edges), [mode, s.nodes, s.edges]);
   useEffect(() => {
     const element = container.current;
-    if (!element) return;
-    const observer = new ResizeObserver(() => {
-      // Hidden tabs / collapsed accordions report 0 width; keep the previous
-      // orientation so switching tabs never resets dragged nodes or camera.
-      if (element.clientWidth <= 0) return;
-      setDirection(element.clientWidth < 540 ? "TB" : "LR");
-    });
+    if (!element || expanded || typeof ResizeObserver === "undefined") return;
+    const measure = () => { if (element.clientWidth > 0) setWidth(element.clientWidth); };
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
-  const layout = useMemo(() => (mode === "mindmap" ? layoutMindMap : layoutGraph)(s.nodes, s.edges, direction), [s.nodes, s.edges, direction, mode]);
+  }, [expanded]);
+  useEffect(() => {
+    if (!width || expanded || frozenBounds) return;
+    const points = s.nodes.map(n => horizontal.positions[n.id].x);
+    const span = Math.max(0, ...points) - Math.min(0, ...points) + GRAPH_NODE_WIDTH;
+    setDirection(width < Math.min(620, span * (mode === "mindmap" ? .63 : .55)) ? "TB" : "LR");
+  }, [width, expanded, frozenBounds, horizontal, mode, s.nodes]);
+  const layout = useMemo(() => direction === "LR" ? horizontal : (mode === "mindmap" ? layoutMindMap : layoutGraph)(s.nodes, s.edges, direction), [horizontal, s.nodes, s.edges, direction, mode]);
   const computedBounds = useMemo<Bounds>(() => {
     const baseRoutes = s.edges.map((e, i) => graphEdgeRoute(e, layout, {}, i));
-    const points = s.nodes.map(n => layout.positions[n.id]);
-    return {
-      x: Math.min(0, ...points.map(p => p.x - 108), ...baseRoutes.map(r => r.left - 18)),
-      y: Math.min(0, ...baseRoutes.map(r => r.top - 24)),
-      width: Math.max(320, ...points.map(p => p.x + 116)),
-      height: Math.max(220, ...s.nodes.map(n => layout.positions[n.id].y + graphNodeHeight(n.label) / 2 + 42)),
-    };
-  }, [layout, s.edges, s.nodes]);
+    const points = s.nodes.map(node => ({ ...layout.positions[node.id], half: graphNodeHeight(node.label) / 2 }));
+    if (!points.length) return {x: 0, y: 0, width: 320, height: 72};
+    const edgeLabels = baseRoutes.flatMap((route, index) => s.edges[index].label ? [{ ...route.label, half: Math.min(120, s.edges[index].label.length * 7) }] : []);
+    const x = Math.min(...points.map(p => p.x - GRAPH_NODE_WIDTH / 2), ...baseRoutes.filter((_, i) => direction === "TB" && layout.back.has(s.edges[i].id)).map(r => r.left), ...edgeLabels.map(p => p.x - p.half)) - 14;
+    const y = Math.min(...points.map(p => p.y - p.half), ...baseRoutes.filter((_, i) => direction === "LR" && layout.back.has(s.edges[i].id)).map(r => r.top), ...edgeLabels.map(p => p.y - 16)) - 14;
+    const right = Math.max(...points.map(p => p.x + GRAPH_NODE_WIDTH / 2), ...edgeLabels.map(p => p.x + p.half)) + 14;
+    const bottom = Math.max(...points.map(p => p.y + p.half), ...edgeLabels.map(p => p.y + 6)) + 14;
+    return { x, y, width: right - x, height: bottom - y };
+  }, [layout, s.edges, s.nodes, direction]);
   const bounds = frozenBounds ?? computedBounds;
   const svg = useRef<SVGSVGElement>(null);
   const cameraGroup = useRef<SVGGElement>(null);
@@ -113,7 +100,7 @@ export function GraphCanvas({ snapshot: s, selected, onSelect }: {
   // ordinary inline scrolling to the surrounding conversation scroller.
   const wheelHandler = useRef<(e: WheelEvent) => void>(() => {});
   wheelHandler.current = event => {
-    if (!fullscreen && !event.ctrlKey && !event.metaKey) return;
+    if (!expanded && !event.ctrlKey && !event.metaKey) return;
     event.preventDefault(); setFrozenBounds(bounds);
     zoomAt(camera.current.zoom * Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * .004), screenPoint(event.clientX, event.clientY));
   };
@@ -196,22 +183,18 @@ export function GraphCanvas({ snapshot: s, selected, onSelect }: {
     if (active.current.size === 1) drag.current = {node: null, start: [...active.current.values()][0], position: camera.current.pan, moved: true};
   }
   const tone = background ?? s.props.background ?? "auto";
-  return <div ref={container} className="stream-ui__graph" data-background={tone} data-direction={direction} data-layout={mode} style={{"--graph-background": tone === "auto" ? "var(--background)" : undefined} as CSSProperties}>
-    <div className="stream-ui__toolbar">
+  const fit = (next: number) => { setFrozenBounds(bounds); zoomAt(next, { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }); };
+  const graphHeight = Math.max(72, Math.min(360, bounds.height * Math.min(1, (width || bounds.width) / bounds.width)));
+  return <div ref={container} className="stream-ui__graph" data-expanded={expanded || undefined} data-background={tone} data-direction={direction} data-layout={mode} style={{"--graph-height": `${graphHeight}px`} as CSSProperties}>
+    {expanded && <div className="stream-ui__toolbar">
       <Input className="stream-ui__search" aria-label="查找节点" placeholder="查找节点…" maxLength={500} value={query} onChange={e => setQuery(e.target.value)} />
       <label>底色<select aria-label="画布底色" value={tone} onChange={e => { setCustomized(true); setBackground(e.target.value as Background); }}>{Object.entries(backgrounds).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
       <label>布局<select aria-label="画布布局" value={mode} onChange={e => { setCustomized(true); setLayoutChoice(e.target.value as "flow" | "mindmap"); }}><option value="flow">关系图</option><option value="mindmap">思维导图</option></select></label>
-      <label>缩放<input aria-label="图谱缩放" type="range" min="0.2" max="4" step="0.05" value={zoom} onChange={e => {setFrozenBounds(bounds); zoomAt(Number(e.target.value), {x: (bounds.x + bounds.width) / 2, y: (bounds.y + bounds.height) / 2});}} /><output>{Math.round(zoom * 100)}%</output></label>
+      <label>缩放<input aria-label="图谱缩放" type="range" min="0.2" max="4" step="0.05" value={zoom} onChange={e => fit(Number(e.target.value))} /><output>{Math.round(zoom * 100)}%</output></label>
       <Button size="sm" variant="outline" type="button" onClick={() => {setPositions({}); updateCamera(1, {x: 0, y: 0}); setQuery(""); setFrozenBounds(null);}}>自动布局 / 适应画布</Button>
-    </div>
-    {fullscreenError && <p role="alert">{fullscreenError}</p>}
+    </div>}
     <div className="stream-ui__graph-scroll">
-      <Button className="stream-ui__graph-fullscreen" size="icon-sm" variant="outline" type="button"
-        aria-label={fullscreen ? "退出全屏" : "全屏查看"} title={fullscreen ? "退出全屏（Esc）" : "全屏查看"}
-        aria-pressed={fullscreen} onClick={() => { void toggleFullscreen(); }}>
-        {fullscreen ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
-      </Button>
-      <svg ref={svg} viewBox={`${bounds.x} ${bounds.y} ${bounds.width - bounds.x} ${bounds.height - bounds.y}`} role="group" aria-label={s.props.title} tabIndex={0}
+      <svg ref={svg} viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`} role="group" aria-label={s.props.title} tabIndex={0}
         onPointerDown={down} onPointerMove={move} onPointerUp={e => up(e)} onPointerCancel={e => up(e, true)} onLostPointerCapture={e => up(e, true)}
         onDoubleClick={event => {
           if ((event.target as Element).closest("[data-graph-node]")) return;
@@ -237,7 +220,7 @@ export function GraphCanvas({ snapshot: s, selected, onSelect }: {
             </g>;
           })}
         </g>
-        {!s.nodes.length && <text x="160" y="110" textAnchor="middle" fill="var(--graph-foreground)">{s.state === "streaming" ? "正在生成节点…" : "暂无节点"}</text>}
+        {!s.nodes.length && <text x={bounds.x + bounds.width / 2} y={bounds.y + bounds.height / 2} dominantBaseline="central" textAnchor="middle" fill="var(--graph-foreground)">{s.state === "streaming" ? "正在生成节点…" : "暂无节点"}</text>}
       </svg>
     </div>
   </div>;
