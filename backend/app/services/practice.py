@@ -13,6 +13,7 @@ owns weights, and no number is ever invented for display.
 
 from __future__ import annotations
 
+import json
 import statistics
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
@@ -54,6 +55,7 @@ from app.domain.schemas.practice import (
     PracticeStatsView,
     PracticeTodayPlanView,
     PracticeTrendPointView,
+    WrongBookAttemptView,
     WrongBookExerciseView,
     WrongBookNodeView,
     WrongBookView,
@@ -107,6 +109,23 @@ REASON_LABELS = {
     "goal_weight": "目标关键节点",
     "struggling": "反复出错",
 }
+
+
+def answer_display(value: str, question_type: str) -> str:
+    if question_type == "multiple_choice":
+        try:
+            choices = json.loads(value)
+            if isinstance(choices, list):
+                return " / ".join(str(choice) for choice in choices)
+        except (TypeError, ValueError):
+            pass
+    return value.strip()
+
+
+def local_day_start(value: datetime, tz_offset_minutes: int) -> datetime:
+    return datetime.combine(
+        local_day(value, tz_offset_minutes), datetime.min.time(), tzinfo=timezone.utc
+    ) - timedelta(minutes=tz_offset_minutes)
 
 
 def as_utc(value: datetime | None) -> datetime | None:
@@ -437,6 +456,7 @@ class PracticeService:
             "overdue_days": overdue_days,
             "very_recent_hours": very_recent,
             "mastery_score": mastery,
+            "weak_mastery": state is not None and (state.status == "weak" or float(state.mastery_score) < 0.5),
             "confidence": confidence,
             "consecutive_wrong": consecutive_wrong,
             "last_practiced_at": last_attempt,
@@ -537,6 +557,7 @@ class PracticeService:
                     retrieval_state=scored["retrieval_state"],
                     evidence_state=scored["evidence_state"],
                     mastery_score=scored["mastery_score"],
+                    weak_mastery=scored["weak_mastery"],
                     confidence=scored["confidence"],
                     consecutive_wrong=scored["consecutive_wrong"],
                 )
@@ -565,6 +586,7 @@ class PracticeService:
                 retrieval_state=scored["retrieval_state"],
                 evidence_state=scored["evidence_state"],
                 mastery_score=scored["mastery_score"],
+                weak_mastery=scored["weak_mastery"],
                 confidence=scored["confidence"],
                 consecutive_wrong=scored["consecutive_wrong"],
             )
@@ -741,8 +763,8 @@ class PracticeService:
             if node.evidence_state == "conflicted" or node.retrieval_state == "relearning":
                 attention.add(node_id)
         window_end = now
-        window_start = now - timedelta(days=7)
-        prev_start = now - timedelta(days=14)
+        window_start = local_day_start(now, tz_offset_minutes) - timedelta(days=6)
+        prev_start = window_start - timedelta(days=7)
         first_correct, first_total, answered = self._window_accuracy(
             history, start=window_start, end=window_end
         )
@@ -756,7 +778,6 @@ class PracticeService:
             if current_accuracy is not None and previous_accuracy is not None
             else None
         )
-        del tz_offset_minutes
         return PracticeStatsView(
             pending_node_count=plan.node_count,
             due_node_count=due,
@@ -799,8 +820,27 @@ class PracticeService:
             .order_by(PracticeSession.created_at.desc())
             .limit(1)
         )
+        day_start = local_day_start(now, tz_offset_minutes)
+        day_end = day_start + timedelta(days=1)
+        scheduled = self.sessions.query().where(PracticeSession.mode == "scheduled")
+        today_active = self.db.scalar(
+            scheduled.where(
+                PracticeSession.status.in_(("active", "planned")),
+                PracticeSession.created_at >= day_start,
+                PracticeSession.created_at < day_end,
+            ).order_by(PracticeSession.created_at.desc()).limit(1)
+        )
+        today_completed = self.db.scalar(
+            scheduled.where(
+                PracticeSession.status == "completed",
+                PracticeSession.completed_at >= day_start,
+                PracticeSession.completed_at < day_end,
+            ).order_by(PracticeSession.completed_at.desc()).limit(1)
+        )
         return PracticeOverviewView(
             generated_at=now,
+            today_active_session=self._summary(today_active) if today_active is not None else None,
+            today_completed_session=self._summary(today_completed) if today_completed is not None else None,
             stats=stats,
             today_plan=plan,
             focus_nodes=self._focus_nodes(plan),
@@ -1856,19 +1896,28 @@ class PracticeService:
                     "attempt_count": 0,
                     "last_wrong_at": None,
                     "last_feedback": "",
+                    "last_wrong_answer": "",
+                    "attempts": [],
                     "error_type": None,
                 },
             )
             entry["wrong_count"] += 1
             if entry["last_wrong_at"] is None or (
                 as_utc(answer.created_at) or utc_now()
-            ) > (as_utc(entry["last_wrong_at"]) or utc_now()):
+            ) >= (as_utc(entry["last_wrong_at"]) or utc_now()):
                 entry["last_wrong_at"] = answer.created_at
                 entry["last_feedback"] = answer.feedback
+                entry["last_wrong_answer"] = answer.answer
                 entry["error_type"] = evaluation.get("error_type")
-        for answer, node_id in history:
-            if answer.exercise_id in wrong_by_exercise:
-                wrong_by_exercise[answer.exercise_id]["attempt_count"] += 1
+        for answer, node_id in reversed(history):
+            entry = wrong_by_exercise.get(answer.exercise_id)
+            if entry is not None:
+                entry["attempt_count"] += 1
+                if len(entry["attempts"]) < 5 and answer.created_at is not None:
+                    entry["attempts"].append(WrongBookAttemptView(
+                        id=answer.id, at=answer.created_at, answer=answer.answer,
+                        is_correct=bool(answer.is_correct),
+                    ))
                 per_node[node_id]["recent"].append(
                     (as_utc(answer.created_at) or utc_now(), bool(answer.is_correct))
                 )
@@ -1891,6 +1940,11 @@ class PracticeService:
                     node_id=entry["node_id"],
                     question_type=exercise.question_type,
                     prompt=exercise.prompt,
+                    options=exercise.options or [],
+                    answer_display=answer_display(exercise.answer_key or "", exercise.question_type),
+                    explanation=(exercise.explanation or "").strip(),
+                    last_wrong_answer=answer_display(entry["last_wrong_answer"], exercise.question_type),
+                    attempts=entry["attempts"],
                     wrong_count=int(entry["wrong_count"]),
                     attempt_count=int(entry["attempt_count"]),
                     last_wrong_at=entry["last_wrong_at"],
@@ -1936,6 +1990,8 @@ class PracticeService:
                     label=node.label if node is not None else node_id,
                     graph_id=node.graph_id if node is not None else None,
                     wrong_question_count=len(wrong_exercises),
+                    wrong_attempt_count=sum(item.wrong_count for item in wrong_exercises),
+                    primary_error_type=max(error_counts, key=error_counts.__getitem__, default=None),
                     attempt_count=int(bucket["attempts"]),
                     recent_results=recent,
                     last_attempt_at=bucket["last_attempt_at"],
@@ -1970,27 +2026,13 @@ class PracticeService:
         history = self._answer_history()
         if window == "30d":
             days = 30
-            start = now - timedelta(days=30)
         elif window == "all":
             first = min((as_utc(answer.created_at) for answer, _ in history), default=None)
-            # "全部"就是全部：按真实跨度取窗口，不再截到 90 天（截断会让
-            # answered/正确率/趋势 与"全部"这个标签互相矛盾）。
-            days = (
-                max(
-                    1,
-                    (
-                        local_day(now, tz_offset_minutes)
-                        - local_day(first, tz_offset_minutes)
-                    ).days
-                    + 1,
-                )
-                if first is not None
-                else 7
-            )
-            start = now - timedelta(days=days)
+            # 「全部」按真实跨度，不截断历史记录。
+            days = max(1, (local_day(now, tz_offset_minutes) - local_day(first, tz_offset_minutes)).days + 1) if first is not None else 7
         else:
             days = 7
-            start = now - timedelta(days=7)
+        start = local_day_start(now, tz_offset_minutes) - timedelta(days=days - 1)
 
         first_correct = 0
         first_total = 0

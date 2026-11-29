@@ -1,7 +1,16 @@
 import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { getPracticeLearningReport } from "@/api";
+import { ErrorState } from "@/components/shared/page-elements";
+import { workspaceQueryKey } from "@/lib/query-keys";
 import { Link } from "react-router-dom";
 import { useReducedMotionPreference } from "@/lib/motion-preferences";
-import { CalendarDays, ExternalLink, TrendingDown, TrendingUp } from "lucide-react";
+import {
+  CalendarDays,
+  ExternalLink,
+  TrendingDown,
+  TrendingUp,
+} from "lucide-react";
 import {
   CartesianGrid,
   Line,
@@ -40,9 +49,7 @@ export function GraphNodeLink({
 }) {
   const href = graphNodeHref(workspaceId, graphId, nodeId);
   if (!href) {
-    return (
-      <span className="text-xs text-muted-foreground">未关联图谱</span>
-    );
+    return <span className="text-xs text-muted-foreground">未关联图谱</span>;
   }
   return (
     <Link
@@ -134,7 +141,9 @@ export function PracticeTrendChart({
   );
   if (!hasData) {
     return (
-      <p className="py-10 text-center text-sm text-muted-foreground">{emptyLabel}</p>
+      <p className="py-10 text-center text-sm text-muted-foreground">
+        {emptyLabel}
+      </p>
     );
   }
   const summary = data
@@ -148,8 +157,15 @@ export function PracticeTrendChart({
     <div>
       <div style={{ height }} className="w-full">
         <ResponsiveContainer height="100%" width="100%">
-          <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
-            <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+          <LineChart
+            data={data}
+            margin={{ top: 8, right: 8, bottom: 0, left: -18 }}
+          >
+            <CartesianGrid
+              stroke="var(--border)"
+              strokeDasharray="3 3"
+              vertical={false}
+            />
             <XAxis
               axisLine={false}
               dataKey="label"
@@ -184,7 +200,7 @@ export function PracticeTrendChart({
               dataKey="firstTry"
               dot={{ r: 3 }}
               name="firstTry"
-              stroke="var(--primary)"
+              stroke="var(--success-foreground)"
               strokeWidth={2}
               type="monotone"
             />
@@ -194,7 +210,7 @@ export function PracticeTrendChart({
               dataKey="final"
               dot={{ r: 3 }}
               name="final"
-              stroke="#60a5fa"
+              stroke="var(--muted-foreground)"
               strokeWidth={2}
               strokeDasharray="4 3"
               type="monotone"
@@ -204,11 +220,11 @@ export function PracticeTrendChart({
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-0.5 w-4 rounded bg-primary" />
+          <span className="h-0.5 w-4 rounded bg-[var(--success-foreground)]" />
           首次正确率
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-0.5 w-4 rounded bg-blue-400" />
+          <span className="w-4 border-t-2 border-dashed border-muted-foreground" />
           最终正确率
         </span>
         <span>没有练习的日期显示为空档，不按 0% 计算</span>
@@ -218,7 +234,11 @@ export function PracticeTrendChart({
   );
 }
 
-export function PracticeDeltaBadge({ delta }: { delta: number | null | undefined }) {
+export function PracticeDeltaBadge({
+  delta,
+}: {
+  delta: number | null | undefined;
+}) {
   if (delta === null || delta === undefined) {
     return <Badge variant="outline">暂无对比</Badge>;
   }
@@ -235,19 +255,50 @@ export function PracticeDeltaBadge({ delta }: { delta: number | null | undefined
   );
 }
 
-export function PracticeCalendarDialog({
+export function PracticeActivityList({
   points,
-  workspaceId,
 }: {
   points: PracticeTrendPoint[];
+}) {
+  const days = [...points].reverse().filter((day) => day.answered > 0);
+  return days.length ? (
+    <ul className="max-h-64 divide-y overflow-y-auto text-xs">
+      {days.map((day) => (
+        <li key={day.date}>
+          <details className="py-2">
+            <summary className="cursor-pointer break-words">
+              <span className="font-medium">{day.date}</span>
+              <span className="ml-2 tabular-nums text-muted-foreground">
+                {day.answered} 题 · {day.minutes} 分钟
+              </span>
+            </summary>
+            <p className="mt-2 pl-3 text-muted-foreground">
+              {day.sessions} 次练习会话 · 首次正确率{" "}
+              {percent(day.first_try_accuracy)} · 最终正确率{" "}
+              {percent(day.final_accuracy)}
+            </p>
+          </details>
+        </li>
+      ))}
+    </ul>
+  ) : (
+    <p className="text-xs text-muted-foreground">最近 30 天没有练习记录。</p>
+  );
+}
+
+export function PracticeCalendarDialog({
+  workspaceId,
+}: {
   workspaceId: string;
 }) {
   const [open, setOpen] = useState(false);
-  const days = useMemo(
-    () => [...points].slice(-30).reverse(),
-    [points],
-  );
-  const totalAnswered = days.reduce((sum, day) => sum + day.answered, 0);
+  const activity = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "practice-learning-report", {
+      window: "30d",
+    }),
+    queryFn: () => getPracticeLearningReport("30d"),
+    enabled: open,
+  });
   return (
     <>
       <Button onClick={() => setOpen(true)} size="sm" variant="outline">
@@ -255,48 +306,25 @@ export function PracticeCalendarDialog({
         学习日历
       </Button>
       <Dialog onOpenChange={setOpen} open={open}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-xl">
           <DialogHeader>
             <DialogTitle>学习日历</DialogTitle>
             <DialogDescription>
-              最近 30 天的练习活动，数据来自真实的练习会话与作答记录。
+              最近 30 天的练习活动。展开日期可查看当日详情。
             </DialogDescription>
           </DialogHeader>
-          {totalAnswered === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">
-              最近 30 天还没有练习记录。
+          {activity.isPending ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              正在读取学习记录…
             </p>
+          ) : activity.isError ? (
+            <ErrorState
+              message={activity.error.message}
+              onRetry={() => void activity.refetch()}
+            />
           ) : (
-            <div className="max-h-[60vh] overflow-y-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b text-left text-xs text-muted-foreground">
-                    <th className="py-2 font-medium">日期</th>
-                    <th className="py-2 font-medium">练习题数</th>
-                    <th className="py-2 font-medium">时长</th>
-                    <th className="py-2 font-medium">首次正确率</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {days.map((day) => (
-                    <tr className="border-b last:border-0" key={day.date}>
-                      <td className="py-2">{day.date}</td>
-                      <td className="py-2 tabular-nums">{day.answered}</td>
-                      <td className="py-2 tabular-nums">
-                        {day.minutes ? `${day.minutes} 分钟` : "—"}
-                      </td>
-                      <td className="py-2 tabular-nums">
-                        {percent(day.first_try_accuracy)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <PracticeActivityList points={activity.data.calendar} />
           )}
-          <p className="text-xs text-muted-foreground">
-            工作区 {workspaceId.slice(0, 8)} · 只统计已完成的作答
-          </p>
         </DialogContent>
       </Dialog>
     </>

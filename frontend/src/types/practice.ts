@@ -30,6 +30,7 @@ export interface PracticePlanItem {
   retrieval_state: string;
   evidence_state: string;
   mastery_score?: number | null;
+  weak_mastery?: boolean;
   confidence?: number | null;
   consecutive_wrong: number;
 }
@@ -249,6 +250,11 @@ export interface WrongBookExercise {
   node_id: string;
   question_type: string;
   prompt: string;
+  options?: string[];
+  answer_display?: string;
+  explanation?: string;
+  last_wrong_answer?: string;
+  attempts?: Array<{ id: string; at: IsoDateTime; answer: string; is_correct: boolean }>;
   wrong_count: number;
   attempt_count: number;
   last_wrong_at?: IsoDateTime | null;
@@ -261,6 +267,8 @@ export interface WrongBookNode {
   label: string;
   graph_id?: string | null;
   wrong_question_count: number;
+  wrong_attempt_count?: number;
+  primary_error_type?: string | null;
   attempt_count: number;
   recent_results: boolean[];
   last_attempt_at?: IsoDateTime | null;
@@ -323,5 +331,7 @@ export interface PracticeOverview {
   focus_nodes: PracticePlanItem[];
   recent_session?: PracticeSessionSummary | null;
   active_session?: PracticeSessionSummary | null;
+  today_active_session?: PracticeSessionSummary | null;
+  today_completed_session?: PracticeSessionSummary | null;
   trend: PracticeTrendPoint[];
 }

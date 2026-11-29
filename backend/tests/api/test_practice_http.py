@@ -241,6 +241,38 @@ def test_practice_overview_reports_real_plan_and_stats(practice_workspace, clien
     assert body["recent_session"] is None
 
 
+def test_practice_overview_separates_today_from_other_sessions(practice_workspace, client, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.domain.models import PracticeSession
+    from app.services import practice as practice_service
+
+    now = datetime(2026, 11, 28, 2, 30, tzinfo=timezone.utc)
+    monkeypatch.setattr(practice_service, "utc_now", lambda: now)
+    ws = practice_workspace["ws"]
+    with SessionLocal() as db:
+        local_today = PracticeSession(workspace_id=ws, mode="scheduled", status="planned", created_at=now - timedelta(hours=3))
+        earlier = PracticeSession(workspace_id=ws, mode="scheduled", status="active", created_at=now - timedelta(hours=22))
+        custom = PracticeSession(workspace_id=ws, mode="custom", status="planned", created_at=now - timedelta(minutes=1))
+        db.add_all([local_today, earlier, custom])
+        db.commit()
+        today_id, custom_id = local_today.id, custom.id
+
+    params = {"tz_offset_minutes": -300}
+    headers = practice_workspace["headers"]
+    overview = client.get("/api/v1/practice/overview", params=params, headers=headers).json()
+    assert overview["active_session"]["id"] == custom_id
+    assert overview["today_active_session"]["id"] == today_id
+    assert overview["today_completed_session"] is None
+    with SessionLocal() as db:
+        session = db.get(PracticeSession, today_id)
+        session.status, session.completed_at = "completed", now
+        db.commit()
+    overview = client.get("/api/v1/practice/overview", params=params, headers=headers).json()
+    assert overview["today_active_session"] is None
+    assert overview["today_completed_session"]["id"] == today_id
+
+
 def test_practice_session_full_loop(client, practice_workspace):
     headers = practice_workspace["headers"]
     short_id = practice_workspace["short"]

@@ -1,17 +1,10 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, RotateCcw, SquareCheck } from "lucide-react";
+import { ChevronDown, RotateCcw } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { toast } from '@/lib/notifications';
-
 import { createPracticeSession, getWrongBook } from "@/api";
 import { ClearableSearchInput } from "@/components/shared/clearable-search-input";
-import {
-  ErrorState,
-  Surface,
-} from "@/components/shared/page-elements";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Badge } from "@/components/ui/badge";
+import { ErrorState, Surface } from "@/components/shared/page-elements";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -21,11 +14,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/features/auth/auth-context-value";
 import { useListSelection } from "@/lib/list-selection";
+import { toast } from "@/lib/notifications";
 import { workspaceQueryKey } from "@/lib/query-keys";
-import { GraphNodeLink, RecentResultDots } from "./practice-shared";
 import { errorTypeLabel, formatDateTime } from "./practice-format";
+import { GraphNodeLink, RecentResultDots } from "./practice-shared";
 
 export function PracticeWrongBookTab() {
   const { workspaceId = "" } = useAuth();
@@ -33,59 +28,57 @@ export function PracticeWrongBookTab() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [errorFilter, setErrorFilter] = useState("all");
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const book = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "practice-wrong-book"),
     queryFn: getWrongBook,
   });
-
-  const errorTypes = useMemo(() => {
-    const types = new Set<string>();
-    for (const node of book.data?.nodes ?? []) {
-      for (const exercise of node.exercises) {
-        if (exercise.error_type) types.add(exercise.error_type);
-      }
-    }
-    return [...types];
-  }, [book.data]);
-
-  const filteredNodes = useMemo(() => {
-    const nodes = book.data?.nodes ?? [];
-    const q = search.trim().toLocaleLowerCase();
-    return nodes.filter((node) => {
-      if (
-        errorFilter !== "all" &&
-        !node.exercises.some((exercise) => exercise.error_type === errorFilter)
-      ) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        node.label.toLocaleLowerCase().includes(q) ||
-        node.repeated_patterns.some((pattern) => pattern.toLocaleLowerCase().includes(q)) ||
-        node.exercises.some((exercise) => exercise.prompt.toLocaleLowerCase().includes(q))
-      );
-    });
-  }, [book.data, errorFilter, search]);
-
-  const visibleNodeIds = useMemo(() => filteredNodes.map((node) => node.node_id), [filteredNodes]);
-  const selection = useListSelection(visibleNodeIds);
-  const selectedNodeIds = useMemo(
-    () =>
-      (book.data?.nodes ?? [])
-        .map((node) => node.node_id)
-        .filter((id) => selection.selectedIds.has(id)),
-    [book.data, selection.selectedIds],
+  const nodes = book.data?.nodes;
+  const errorTypes = useMemo(
+    () => [
+      ...new Set(
+        nodes?.flatMap((node) =>
+          node.exercises.flatMap((exercise) =>
+            exercise.error_type ? [exercise.error_type] : [],
+          ),
+        ),
+      ),
+    ],
+    [nodes],
   );
-
+  const filtered = useMemo(() => {
+    const q = search.trim().toLocaleLowerCase();
+    return (nodes ?? []).filter(
+      (node) =>
+        (errorFilter === "all" ||
+          node.exercises.some(
+            (exercise) => exercise.error_type === errorFilter,
+          )) &&
+        (!q ||
+          [
+            node.label,
+            ...node.repeated_patterns,
+            ...node.exercises.map((exercise) => exercise.prompt),
+          ].some((text) => text.toLocaleLowerCase().includes(q))),
+    );
+  }, [nodes, errorFilter, search]);
+  const visibleIds = useMemo(
+    () => filtered.map((node) => node.node_id),
+    [filtered],
+  );
+  const selection = useListSelection(visibleIds, { alwaysActive: true });
+  const selectedIds = (nodes ?? [])
+    .filter((node) => selection.selectedIds.has(node.node_id))
+    .map((node) => node.node_id);
   const restart = useMutation({
-    mutationFn: (nodeIds: string[]) =>
+    mutationFn: (ids: string[]) =>
       createPracticeSession({
         mode: "wrong_book",
-        node_ids: nodeIds,
+        node_ids: ids,
         question_type: "mixed",
       }),
     onSuccess: (view) => {
-      selection.exitMultiSelect();
+      selection.clear();
       void queryClient.invalidateQueries({
         queryKey: workspaceQueryKey(workspaceId, "practice-overview"),
       });
@@ -94,222 +87,276 @@ export function PracticeWrongBookTab() {
     onError: (error) =>
       toast.error(error instanceof Error ? error.message : "无法开始练习"),
   });
-
-  if (book.isPending) {
+  if (book.isPending) return <Skeleton className="h-36 w-full" />;
+  if (book.isError)
     return (
-      <Surface className="space-y-3 p-5">
-        <Skeleton className="h-5 w-40" />
-        <Skeleton className="h-24 w-full" />
-        <Skeleton className="h-24 w-full" />
+      <ErrorState
+        message={book.error.message}
+        onRetry={() => void book.refetch()}
+      />
+    );
+  if (!book.data.nodes.length)
+    return (
+      <Surface className="practice-panel text-sm text-muted-foreground">
+        错题本是空的。作答错误后会按知识点记录在这里。
       </Surface>
     );
-  }
-  if (book.isError) {
-    return <ErrorState message={book.error.message} onRetry={() => void book.refetch()} />;
-  }
-  const data = book.data;
-  if (!data.nodes.length) {
-    return (
-      <Surface className="p-8 text-center">
-        <p className="text-sm font-medium">错题本是空的</p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          作答错误会自动记录在这里，并按知识点归集。
-        </p>
-      </Surface>
-    );
-  }
-
   return (
-    <div className="flex flex-col gap-5">
-      <Surface className="space-y-4 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-semibold">
-              共 {data.total_wrong_questions} 道历史错题，涉及 {data.node_count} 个知识点
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              按知识点归集，重复出现的错误模式会单独标出；可多选多个知识点合并组卷重练。
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              aria-pressed={selection.multiSelect}
-              disabled={restart.isPending}
-              onClick={selection.toggleMultiSelect}
-              size="sm"
-              type="button"
-              variant={selection.multiSelect ? "secondary" : "outline"}
-            >
-              <SquareCheck className="size-4" />
-              {selection.multiSelect ? "退出多选" : "多选组卷"}
-            </Button>
-            <Button
-              onClick={() => void book.refetch()}
-              size="sm"
-              variant="outline"
-            >
-              刷新
-            </Button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <ClearableSearchInput
-            aria-label="搜索错题知识点或题干"
-            containerClassName="min-w-48 flex-1 sm:max-w-sm"
-            inputClassName="h-9"
-            onChange={setSearch}
-            placeholder="搜索知识点、错因模式或题干…"
-            value={search}
-          />
-          {errorTypes.length > 0 ? (
-            <Select onValueChange={setErrorFilter} value={errorFilter}>
-              <SelectTrigger aria-label="按错因筛选" className="w-40" size="sm">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部错因</SelectItem>
-                {errorTypes.map((type) => (
-                  <SelectItem key={type} value={type}>
-                    {errorTypeLabel(type)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : null}
-        </div>
-
-        {selection.multiSelect && filteredNodes.length > 0 ? (
-          <div
-            aria-label="错题本批量重练"
-            className="flex flex-wrap items-center gap-2 rounded-xl border bg-muted/25 px-3 py-2 text-xs"
-            role="region"
-          >
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                aria-label="全选当前错题知识点"
-                checked={selection.visibleCheckboxState}
-                disabled={restart.isPending}
-                onCheckedChange={(checked) => selection.toggleVisible(checked === true)}
-              />
-              全选当前列表
-            </label>
-            <span className="tabular-nums text-muted-foreground">
-              已选 {selection.selectedCount} 个知识点
-              {selection.otherSelectedCount > 0 ? `（另有 ${selection.otherSelectedCount} 个不在当前筛选）` : ""}
-            </span>
-            <div className="ml-auto flex flex-wrap items-center gap-1.5">
-              <Button
-                disabled={restart.isPending || !selectedNodeIds.length}
-                onClick={() => restart.mutate(selectedNodeIds)}
-                size="xs"
-                type="button"
-              >
-                <RotateCcw className="size-3.5" />
-                合并重练 ({selectedNodeIds.length})
-              </Button>
-              {selection.selectedCount > 0 ? (
-                <Button disabled={restart.isPending} onClick={selection.clear} size="xs" type="button" variant="ghost">
-                  取消选择
-                </Button>
-              ) : null}
-            </div>
-          </div>
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-medium">
+          {book.data.total_wrong_questions} 道历史错题 · {book.data.node_count}{" "}
+          个知识点
+        </p>
+        <Button
+          onClick={() => void book.refetch()}
+          disabled={book.isFetching}
+          size="sm"
+          variant="ghost"
+        >
+          刷新
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <ClearableSearchInput
+          aria-label="搜索错题"
+          containerClassName="min-w-36 flex-1"
+          onChange={setSearch}
+          placeholder="搜索知识点、错因模式或题干…"
+          value={search}
+        />
+        {errorTypes.length ? (
+          <Select onValueChange={setErrorFilter} value={errorFilter}>
+            <SelectTrigger aria-label="按错因筛选" className="w-36">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部错因</SelectItem>
+              {errorTypes.map((type) => (
+                <SelectItem key={type} value={type}>
+                  {errorTypeLabel(type)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         ) : null}
-      </Surface>
-
-      {!filteredNodes.length ? (
-        <Surface className="p-8 text-center">
-          <p className="text-sm font-medium">没有匹配的错题记录</p>
-          <p className="mt-1 text-xs text-muted-foreground">尝试清空搜索关键词或切换错因筛选。</p>
-        </Surface>
-      ) : null}
-
-      {filteredNodes.map((node) => {
-        const selected = selection.multiSelect && selection.selectedIds.has(node.node_id);
-        return (
-          <Surface className={`p-5 ${selected ? "ring-1 ring-ring" : ""}`} key={node.node_id}>
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex min-w-0 items-start gap-3">
-                {selection.multiSelect ? (
-                  <Checkbox
-                    aria-label={`选择错题知识点 ${node.label}`}
-                    className="mt-1"
+      </div>
+      <Surface className="divide-y overflow-hidden">
+        <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
+          <Checkbox
+            aria-label="全选当前错题知识点"
+            checked={selection.visibleCheckboxState}
+            disabled={!filtered.length || restart.isPending}
+            onCheckedChange={(checked) =>
+              selection.toggleVisible(checked === true)
+            }
+          />
+          <span>知识点</span>
+        </div>
+        {filtered.map((node) => {
+          const open = expanded.has(node.node_id);
+          const repeated =
+            node.repeated_patterns.length > 0 ||
+            node.exercises.some((exercise) => exercise.wrong_count > 1);
+          const error =
+            node.primary_error_type ??
+            node.exercises.find((exercise) => exercise.error_type)?.error_type;
+          return (
+            <div key={node.node_id}>
+              <div
+                className={`practice-wrong-row ${selection.selectedIds.has(node.node_id) ? "bg-muted/40" : ""}`}
+              >
+                <Checkbox
+                  aria-label={`选择错题知识点 ${node.label}`}
+                  disabled={restart.isPending}
+                  {...selection.checkboxProps(node.node_id)}
+                />
+                <button
+                  aria-controls={open ? `wrong-${node.node_id}` : undefined}
+                  aria-expanded={open}
+                  className="min-w-0 cursor-pointer break-words text-left"
+                  onClick={() =>
+                    setExpanded((previous) => {
+                      const next = new Set(previous);
+                      if (open) next.delete(node.node_id);
+                      else next.add(node.node_id);
+                      return next;
+                    })
+                  }
+                  type="button"
+                >
+                  <span className="block text-sm font-medium">
+                    {node.label}
+                  </span>
+                  <span className="block text-xs text-muted-foreground">
+                    {error ? errorTypeLabel(error) : "答案错误"}
+                  </span>
+                </button>
+                <span
+                  className={`practice-wrong-count text-xs tabular-nums ${repeated ? "practice-caution" : "text-muted-foreground"}`}
+                >
+                  {repeated ? "重复错误 · " : ""}
+                  {node.wrong_attempt_count == null
+                    ? `${node.wrong_question_count} 道错题`
+                    : `错误 ${node.wrong_attempt_count} 次`}
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button
+                    aria-label={`重练 ${node.label}`}
                     disabled={restart.isPending}
-                    {...selection.checkboxProps(node.node_id)}
+                    onClick={() => restart.mutate([node.node_id])}
+                    size="sm"
+                    variant="outline"
+                  >
+                    重练
+                  </Button>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={`size-4 text-muted-foreground ${open ? "rotate-180" : ""}`}
                   />
-                ) : null}
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold">{node.label}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {node.wrong_question_count} 道相关错题 · 节点累计作答 {node.attempt_count} 次 ·
-                    最近 {formatDateTime(node.last_attempt_at)}
-                  </p>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <RecentResultDots results={node.recent_results} />
-                <GraphNodeLink
-                  graphId={node.graph_id}
-                  label="查看图谱"
-                  nodeId={node.node_id}
-                  workspaceId={workspaceId}
-                />
-                <Button
-                  disabled={restart.isPending}
-                  onClick={() => restart.mutate([node.node_id])}
-                  size="sm"
+              {open ? (
+                <div
+                  className="space-y-3 border-t bg-muted/15 px-4 py-3"
+                  id={`wrong-${node.node_id}`}
                 >
-                  <RotateCcw className="size-4" />
-                  针对这个问题练习
-                </Button>
-              </div>
-            </div>
-
-            {node.repeated_patterns.length ? (
-              <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/60 p-3 dark:border-amber-900 dark:bg-amber-950/20">
-                <p className="flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
-                  <AlertTriangle className="size-3.5" />
-                  重复问题
-                </p>
-                <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
-                  {node.repeated_patterns.map((pattern) => (
-                    <li key={pattern}>{pattern}</li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-
-            <ul className="mt-3 divide-y">
-              {node.exercises.map((exercise) => (
-                <li className="py-3" key={exercise.exercise_id}>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="outline">错 {exercise.wrong_count} 次</Badge>
-                    <Badge variant="secondary">作答 {exercise.attempt_count} 次</Badge>
-                    {exercise.error_type ? (
-                      <Badge variant="outline">{errorTypeLabel(exercise.error_type)}</Badge>
-                    ) : null}
-                    <span className="text-xs text-muted-foreground">
-                      最近 {formatDateTime(exercise.last_wrong_at)}
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                    <span>
+                      {node.wrong_question_count} 道错题 · 节点累计作答{" "}
+                      {node.attempt_count} 次 · 最近{" "}
+                      {formatDateTime(node.last_attempt_at)}
                     </span>
+                    <RecentResultDots results={node.recent_results} />
+                    <GraphNodeLink
+                      graphId={node.graph_id}
+                      label="查看图谱"
+                      nodeId={node.node_id}
+                      workspaceId={workspaceId}
+                    />
                   </div>
-                  <p className="mt-1.5 text-sm">{exercise.prompt}</p>
-                  {exercise.last_feedback ? (
-                    <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                      {exercise.last_feedback}
+                  {node.repeated_patterns.length ? (
+                    <ul className="practice-caution space-y-1 text-xs">
+                      {node.repeated_patterns.map((pattern) => (
+                        <li key={pattern}>{pattern}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  <ul className="divide-y border-t">
+                    {node.exercises.map((exercise) => (
+                      <li
+                        className="space-y-2 py-3 break-words"
+                        key={exercise.exercise_id}
+                      >
+                        <p className="text-sm font-medium whitespace-pre-wrap">
+                          {exercise.prompt}
+                        </p>
+                        {exercise.options?.length ? (
+                          <ul className="space-y-1 text-xs text-muted-foreground">
+                            {exercise.options.map((option, index) => (
+                              <li key={index}>{option}</li>
+                            ))}
+                          </ul>
+                        ) : null}
+                        <dl className="space-y-1 text-xs whitespace-pre-wrap text-muted-foreground">
+                          <div>
+                            <dt className="inline font-medium">
+                              最近一次错答：
+                            </dt>
+                            <dd className="inline">
+                              {exercise.last_wrong_answer || "—"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="inline font-medium">正确答案：</dt>
+                            <dd className="inline">
+                              {exercise.answer_display || "—"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="inline font-medium">错因：</dt>
+                            <dd className="inline">
+                              {exercise.last_feedback ||
+                                errorTypeLabel(exercise.error_type)}
+                            </dd>
+                          </div>
+                          {exercise.explanation ? (
+                            <div>
+                              <dt className="inline font-medium">解析：</dt>
+                              <dd className="inline">{exercise.explanation}</dd>
+                            </div>
+                          ) : null}
+                        </dl>
+                        <p className="text-xs text-muted-foreground">
+                          错误 {exercise.wrong_count} 次 · 作答{" "}
+                          {exercise.attempt_count} 次 · 最近错答{" "}
+                          {formatDateTime(exercise.last_wrong_at)}
+                        </p>
+                        {exercise.attempts?.length ? (
+                          <details className="text-xs text-muted-foreground">
+                            <summary className="cursor-pointer">
+                              最近 {exercise.attempts.length} 次作答记录
+                            </summary>
+                            <ol className="mt-2 space-y-1">
+                              {exercise.attempts.map((attempt) => (
+                                <li className="break-words" key={attempt.id}>
+                                  {formatDateTime(attempt.at)} ·{" "}
+                                  {attempt.is_correct ? "正确" : "错误"} ·{" "}
+                                  {attempt.answer || "—"}
+                                </li>
+                              ))}
+                            </ol>
+                          </details>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                  {node.wrong_question_count > node.exercises.length ? (
+                    <p className="text-xs text-muted-foreground">
+                      仅列出最近 {node.exercises.length} 道错题。
                     </p>
                   ) : null}
-                </li>
-              ))}
-            </ul>
-            {node.wrong_question_count > node.exercises.length ? (
-              <p className="mt-2 text-xs text-muted-foreground">
-                仅列出最近 {node.exercises.length} 道错题，共 {node.wrong_question_count} 道
-              </p>
-            ) : null}
-          </Surface>
-        );
-      })}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+        {!filtered.length ? (
+          <p className="px-3 py-4 text-sm text-muted-foreground">
+            没有匹配的错题记录。
+          </p>
+        ) : null}
+      </Surface>
+      {selectedIds.length ? (
+        <div
+          aria-label="错题本批量操作"
+          className="practice-batch"
+          role="region"
+        >
+          <span className="mr-auto text-xs text-muted-foreground">
+            已选 {selectedIds.length} 项
+            {selection.otherSelectedCount
+              ? `（${selection.otherSelectedCount} 项不在当前筛选）`
+              : ""}
+          </span>
+          <Button
+            disabled={restart.isPending}
+            size="sm"
+            onClick={() => restart.mutate(selectedIds)}
+          >
+            <RotateCcw className="size-3.5" />
+            {selectedIds.length > 1 ? "联合组卷重练" : "重练所选"}
+          </Button>
+          <Button
+            disabled={restart.isPending}
+            onClick={selection.clear}
+            size="sm"
+            variant="ghost"
+          >
+            取消选择
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

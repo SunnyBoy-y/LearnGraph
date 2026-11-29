@@ -43,6 +43,7 @@ class PracticePlanItemView(BaseModel):
     retrieval_state: str = "unverified"
     evidence_state: str = "none"
     mastery_score: float | None = None
+    weak_mastery: bool = False
     confidence: float | None = None
     consecutive_wrong: int = 0
 
@@ -260,11 +261,23 @@ PracticeSessionReportView.model_rebuild()
 # --------------------------------------------------------------------------- #
 # 错题本 / 学习报告
 # --------------------------------------------------------------------------- #
+class WrongBookAttemptView(BaseModel):
+    id: str
+    at: datetime
+    answer: str
+    is_correct: bool
+
+
 class WrongBookExerciseView(BaseModel):
     exercise_id: str
     node_id: str
     question_type: str
     prompt: str
+    options: list[str] = Field(default_factory=list)
+    answer_display: str = ""
+    explanation: str = ""
+    last_wrong_answer: str = ""
+    attempts: list[WrongBookAttemptView] = Field(default_factory=list)
     wrong_count: int = 0
     attempt_count: int = 0
     last_wrong_at: datetime | None = None
@@ -277,6 +290,8 @@ class WrongBookNodeView(BaseModel):
     label: str
     graph_id: str | None = None
     wrong_question_count: int = 0
+    wrong_attempt_count: int = 0
+    primary_error_type: str | None = None
     attempt_count: int = 0
     recent_results: list[bool] = Field(default_factory=list)
     last_attempt_at: datetime | None = None
@@ -339,4 +354,6 @@ class PracticeOverviewView(BaseModel):
     focus_nodes: list[PracticePlanItemView] = Field(default_factory=list)
     recent_session: PracticeSessionSummaryView | None = None
     active_session: PracticeSessionSummaryView | None = None
+    today_active_session: PracticeSessionSummaryView | None = None
+    today_completed_session: PracticeSessionSummaryView | None = None
     trend: list[PracticeTrendPointView] = Field(default_factory=list)

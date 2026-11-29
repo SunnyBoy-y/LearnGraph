@@ -151,7 +151,35 @@ def test_wrong_book_session_only_picks_wrong_questions(client, audit_workspace, 
     wrong_book = client.get("/api/v1/practice/wrong-book", headers=headers).json()
     node = wrong_book["nodes"][0]
     assert node["wrong_question_count"] == 1
-    assert node["exercises"][0]["error_type"] == "wrong_judgement"
+    assert node["wrong_attempt_count"] == 1
+    assert node["primary_error_type"] == "wrong_judgement"
+    exercise = node["exercises"][0]
+    assert exercise["error_type"] == "wrong_judgement"
+    assert exercise["answer_display"] == "甲"
+    assert exercise["last_wrong_answer"] == "乙"
+    assert exercise["options"] == ["甲", "乙", "丙", "丁"]
+    assert [(item["answer"], item["is_correct"]) for item in exercise["attempts"]] == [("乙", False)]
+
+
+def test_learning_report_totals_match_local_calendar_window(client, audit_workspace, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.services import practice as practice_service
+
+    now = datetime(2026, 11, 28, 18, tzinfo=timezone.utc)
+    monkeypatch.setattr(practice_service, "utc_now", lambda: now)
+    with SessionLocal() as db:
+        for delta in (timedelta(days=6, hours=14), timedelta(days=6, hours=12)):
+            db.add(AnswerRecord(
+                workspace_id=audit_workspace["ws"], exercise_id=audit_workspace["wrong"],
+                answer="甲", is_correct=True, feedback="", created_at=now - delta,
+            ))
+        db.commit()
+    params = {"tz_offset_minutes": -300}
+    headers = audit_workspace["headers"]
+    report = client.get("/api/v1/practice/report", params={**params, "window": "7d"}, headers=headers).json()
+    overview = client.get("/api/v1/practice/overview", params=params, headers=headers).json()
+    assert report["answered"] == sum(day["answered"] for day in report["trend"]) == overview["stats"]["answered_7d"] == 1
 
 
 def test_wrong_book_without_history_falls_back_visibly(client, register_user, monkeypatch):
