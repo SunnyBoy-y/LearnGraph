@@ -43,6 +43,7 @@ const RoadmapPage = lazyWithRetry(() => import('@/features/learning/learning-pag
 const SourcesPage = lazyWithRetry(() => import('@/features/resources/resource-pages').then((module) => ({ default: module.SourcesPage })))
 const DocumentLearningPage = lazyWithRetry(() => import('@/features/resources/document-learning-page').then((module) => ({ default: module.DocumentLearningPage })))
 const MemoryPage = lazyWithRetry(() => import('@/features/memory/memory-page').then((module) => ({ default: module.MemoryPage })))
+const ReflectionsPage = lazyWithRetry(() => import('@/features/reflections/reflections-page').then((module) => ({ default: module.ReflectionsPage })))
 const PersonalizationPage = lazyWithRetry(() => import('@/features/settings/personalization-page').then((module) => ({ default: module.PersonalizationPage })))
 const ModelSettingsPage = lazyWithRetry(() => import('@/features/settings/settings-center-pages').then(m => ({ default: m.ModelSettingsPage })))
 const VoiceSettingsPage = lazyWithRetry(() => import('@/features/settings/settings-center-pages').then(m => ({ default: m.VoiceSettingsPage })))
@@ -55,7 +56,9 @@ const ConversationSettingsPage = lazyWithRetry(() => import('@/features/settings
 const AccountSettingsPage = lazyWithRetry(() => import('@/features/settings/account-settings-page').then(m => ({ default: m.AccountSettingsPage })))
 const AboutPage = lazyWithRetry(() => import('@/features/settings/settings-center-pages').then((module) => ({ default: module.AboutSettingsPage })))
 const SchedulesPage = lazyWithRetry(() => import('@/features/schedules/schedules-page').then(m => ({ default: m.SchedulesPage })))
+const ChannelHubPage = lazyWithRetry(() => import('@/features/channels/channel-hub-page').then(m => ({ default: m.ChannelHubPage })))
 const ArtifactsPage = lazyWithRetry(() => import('@/features/artifacts/artifacts-page').then((module) => ({ default: module.ArtifactsPage })))
+const LivingAgentPage = lazyWithRetry(() => import('@/features/living-agent/living-agent-page').then((module) => ({ default: module.LivingAgentPage })))
 const SessionShareViewPage = lazyWithRetry(() => import('@/features/chat/session-share-view').then((module) => ({ default: module.SessionShareViewPage })))
 
 const queryClient = new QueryClient({
@@ -187,6 +190,8 @@ function AppRoutes() {
         <Route element={<PracticeReportPage />} path="practice/report/:practiceSessionId" />
         <Route element={<ExerciseAnswerPage />} path="practice/:setId/:questionId" />
         <Route element={<MemoryPage />} path="memory" />
+        <Route element={<ReflectionsPage />} path="reflections" />
+        <Route element={<ReflectionsPage />} path="reflections/:reportId" />
         <Route element={<Navigate replace to="../settings/memory" />} path="memory/settings" />
         <Route element={<Navigate replace to="general" />} path="settings" />
         <Route element={<PersonalizationPage />} path="settings/general" />
@@ -203,6 +208,9 @@ function AppRoutes() {
         <Route element={<AboutPage />} path="settings/about" />
         <Route element={<ArtifactsPage />} path="artifacts" />
         <Route element={<SchedulesPage />} path="schedules" />
+        <Route element={<ChannelHubPage />} path="channels" />
+        <Route element={<ChannelHubPage />} path="channels/:conversationId" />
+        <Route element={<LivingAgentPage />} path="companion" />
         <Route element={<Navigate replace to="../artifacts" />} path="settings/artifacts" />
       </Route>
       <Route element={<NotFound />} path="*" />

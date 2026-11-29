@@ -151,21 +151,60 @@ def _tool_call_index(messages: Sequence[ProviderChatMessage]) -> dict[str, tuple
 
 def _extract_tool_metadata(raw_content: str) -> tuple[str | None, str | None]:
     """Return (existing_result_ref, status) if the tool payload is JSON."""
+    details = _extract_offload_metadata(raw_content)
+    return details["result_ref"], details["status"]
+
+
+def _extract_offload_metadata(raw_content: str) -> dict[str, Any]:
+    """Extract structured offloading metadata from a JSON tool payload."""
+    empty: dict[str, Any] = {
+        "result_ref": None,
+        "status": None,
+        "source": None,
+        "locators": None,
+        "summary": None,
+        "facts_ref": None,
+    }
     stripped = raw_content.strip()
     if not stripped.startswith("{"):
-        return None, None
+        return empty
     try:
         parsed = json.loads(stripped)
     except json.JSONDecodeError:
-        return None, None
+        return empty
     if not isinstance(parsed, dict):
-        return None, None
+        return empty
     ref = parsed.get("result_ref")
     status = parsed.get("status")
-    return (
-        ref if isinstance(ref, str) and ref.startswith("result_") else None,
-        str(status) if status is not None else None,
-    )
+    source = parsed.get("file_id") or parsed.get("source")
+    facts_ref = parsed.get("facts_ref") or parsed.get("artifact_ref")
+    summary = parsed.get("summary")
+    locators: list[str] = []
+    if isinstance(parsed.get("pages"), list) and parsed["pages"]:
+        locators = [str(p) for p in parsed["pages"][:4]]
+    elif isinstance(parsed.get("chunks"), list) and parsed["chunks"]:
+        first_loc = parsed["chunks"][0].get("locator") if isinstance(parsed["chunks"][0], dict) else None
+        last_loc = parsed["chunks"][-1].get("locator") if isinstance(parsed["chunks"][-1], dict) else None
+        if first_loc:
+            locators.append(str(first_loc))
+        if last_loc and str(last_loc) != str(first_loc):
+            locators.append(str(last_loc))
+    elif isinstance(parsed.get("locator"), str) and parsed["locator"]:
+        locators = [parsed["locator"]]
+    if not summary and isinstance(parsed.get("filename"), str):
+        count = len(parsed["chunks"]) if isinstance(parsed["chunks"], list) else None
+        if count:
+            summary = f"{parsed['filename']} ({count} chunks)"
+        else:
+            summary = str(parsed["filename"])
+    return {
+        "result_ref": ref if isinstance(ref, str) and ref.startswith("result_") else None,
+        "status": str(status) if status is not None else None,
+        "source": str(source) if source is not None else None,
+        "locators": locators or None,
+        "summary": str(summary)[:160] if isinstance(summary, str) and summary.strip() else None,
+        "facts_ref": str(facts_ref) if isinstance(facts_ref, str) and facts_ref.strip() else None,
+    }
 
 
 def microcompact_provider_messages(
@@ -199,7 +238,9 @@ def microcompact_provider_messages(
             continue
 
         tool_name, brief_args = calls.get(msg.tool_call_id or "", ("tool", ""))
-        existing_ref, status = _extract_tool_metadata(raw)
+        meta = _extract_offload_metadata(raw)
+        existing_ref = meta["result_ref"]
+        status = meta["status"]
         ref = existing_ref
         if ref is None and store is not None:
             try:
@@ -209,6 +250,10 @@ def microcompact_provider_messages(
                         "tool_call_id": msg.tool_call_id,
                         "args": brief_args,
                         "status": status or "completed",
+                        "source": meta["source"],
+                        "locators": meta["locators"],
+                        "summary": meta["summary"],
+                        "facts_ref": meta["facts_ref"],
                         "content": raw,
                     }
                 )
@@ -218,11 +263,22 @@ def microcompact_provider_messages(
         call_desc = f"{tool_name}({brief_args})" if brief_args else tool_name
         orig_tokens = estimate_tokens(raw)
         status_part = f"; status={status}" if status else ""
+        extra_parts: list[str] = []
+        if meta["source"]:
+            extra_parts.append(f"source={meta['source']}")
+        if meta["locators"]:
+            extra_parts.append("locators=" + "..".join(meta["locators"]))
+        if meta["summary"]:
+            extra_parts.append(f"summary={meta['summary']!r}")
+        if meta["facts_ref"]:
+            extra_parts.append(f"facts_ref={meta['facts_ref']}")
+        extra_text = ("; " + "; ".join(extra_parts)) if extra_parts else ""
         if ref:
+            recovery_tool = "sandbox_read_result" if tool_name.startswith("sandbox_") else "read_tool_result"
             stub = (
                 f"{MICROCOMPACT_MARKER} {call_desc} -> {len(raw)} chars (~{orig_tokens} tokens)"
-                f"{status_part}; result_ref={ref}; use sandbox_read_result(result_ref=\"{ref}\", "
-                "field=\"content\") if exact text is needed]"
+                f"{status_part}{extra_text}; result_ref={ref}; original_result_available=true; "
+                f"use {recovery_tool}(result_ref=\"{ref}\", field=\"content\") if exact text is needed]"
             )
         else:
             head = " ".join(raw[:100].split())

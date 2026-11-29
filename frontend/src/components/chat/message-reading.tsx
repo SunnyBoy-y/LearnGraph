@@ -9,6 +9,30 @@ const headingSelector = ".message-text-block :is(h1,h2,h3,h4,h5,h6), [data-outli
 const longReplyLength = 450;
 type Heading = { target: HTMLElement; title: string; level: number };
 
+export function readReplyOutline(body: HTMLElement) {
+  const found = readHeadings(body);
+  const headings = found.length >= 3 || (found.length === 2 && (
+    (body.textContent ?? "").trim().length >= longReplyLength || body.offsetHeight >= 380
+  )) ? found : [];
+  return { headings, count: found.length };
+}
+
+export function sameHeadings(previous: Heading[], next: Heading[]) {
+  return previous.length === next.length && previous.every((item, i) =>
+    item.target === next[i].target && item.title === next[i].title && item.level === next[i].level);
+}
+
+export function jumpToReplyHeading(target: HTMLElement, scroll: HTMLElement | null, offset: number) {
+  if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+  if (scroll) {
+    scroll.scrollTo?.({ top: scroll.scrollTop + target.getBoundingClientRect().top - scroll.getBoundingClientRect().top - offset, behavior });
+  } else {
+    target.scrollIntoView?.({ block: "start", behavior });
+  }
+}
+
 function readHeadings(body: HTMLElement): Heading[] {
   return Array.from(body.querySelectorAll<HTMLElement>(headingSelector)).flatMap(target => {
     if (target.closest('[hidden], [aria-hidden="true"], details:not([open]), .katex, .rich-doc__toc')) return [];
@@ -20,32 +44,28 @@ function readHeadings(body: HTMLElement): Heading[] {
   });
 }
 
-export function MessageReading({ process, children, answerRef }: {
+export function MessageReading({ process, children, answerRef, managedOutline = false }: {
   process?: ReactNode;
   children: ReactNode;
   answerRef?: Ref<HTMLDivElement>;
+  managedOutline?: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const outline = useRef<HTMLElement>(null);
-  const panelId = useId();
   const [headings, setHeadings] = useState<Heading[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [active, setActive] = useState<HTMLElement>();
 
   useLayoutEffect(() => {
     const node = body.current;
-    if (!node) return;
+    if (!node || managedOutline) return;
     let lastHeadingCount = 0;
     const collect = () => {
-      const found = readHeadings(node);
-      lastHeadingCount = found.length;
-      const next = found.length >= 3 || (found.length === 2 && (
-        (node.textContent ?? "").trim().length >= longReplyLength || node.offsetHeight >= 380
-      )) ? found : [];
-      setHeadings(previous => previous.length === next.length && previous.every((item, i) =>
-        item.target === next[i].target && item.title === next[i].title && item.level === next[i].level) ? previous : next);
+      const { headings: next, count } = readReplyOutline(node);
+      lastHeadingCount = count;
+      setHeadings(previous => sameHeadings(previous, next) ? previous : next);
       if (!next.length) setExpanded(false);
     };
     collect();
@@ -61,7 +81,7 @@ export function MessageReading({ process, children, answerRef }: {
     });
     resize?.observe(node);
     return () => { observer.disconnect(); resize?.disconnect(); cancelAnimationFrame(frame); };
-  }, []);
+  }, [managedOutline]);
 
   useEffect(() => {
     if (!expanded || !root.current) return;
@@ -97,55 +117,19 @@ export function MessageReading({ process, children, answerRef }: {
     const scrollTarget = scroll ?? window;
     scrollTarget.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
-    const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !outline.current?.contains(event.target)) setExpanded(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && event.target instanceof Node && outline.current?.contains(event.target)) {
-        event.preventDefault();
-        setExpanded(false);
-        button.current?.focus({ preventScroll: true });
-      }
-    };
-    document.addEventListener("keydown", escape);
     return () => {
       scrollTarget.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("keydown", escape);
       cancelAnimationFrame(frame);
     };
   }, [expanded, headings]);
 
-  const jump = (target: HTMLElement) => {
-    if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
-    target.focus({ preventScroll: true });
-    const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
-    const scroll = root.current?.closest<HTMLElement>("[data-conversation-scroll]");
-    if (scroll) {
-      scroll.scrollTo?.({ top: scroll.scrollTop + target.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 54, behavior });
-    } else {
-      target.scrollIntoView?.({ block: "start", behavior });
-    }
-    setExpanded(false);
-  };
-  const baseLevel = Math.min(...headings.map(item => item.level));
   return <MessageReadingContext.Provider value={true}>
     <div className="message-reading" ref={root}>
-      {headings.length > 0 && <div className="message-outline-track">
-        <nav className="rich-doc__toc message-outline" aria-label="回复目录" ref={outline}>
-          <button className="message-outline__trigger" type="button" aria-expanded={expanded} aria-controls={panelId}
-            ref={button} onClick={() => setExpanded(value => !value)}>
-            目录 <ChevronDown size={13} aria-hidden="true" />
-          </button>
-          <ol id={panelId} className="message-outline__panel" hidden={!expanded}>
-            {headings.map(({ target, title, level }, index) => <li key={index} style={{ "--outline-depth": Math.min(level - baseLevel, 3) } as CSSProperties}>
-              <button type="button" aria-current={target === (active ?? headings[0].target) ? "location" : undefined}
-                onClick={() => jump(target)}>{title}</button>
-            </li>)}
-          </ol>
-        </nav>
+      {!managedOutline && headings.length > 0 && <div className="message-outline-track">
+        <ReplyOutline headings={headings} active={active} expanded={expanded} onExpandedChange={setExpanded}
+          onJump={target => jumpToReplyHeading(target, root.current?.closest<HTMLElement>("[data-conversation-scroll]") ?? null, 54)}
+          outline={outline} button={button} />
       </div>}
       {Children.count(process) > 0 && <div className="message-reading__process">{process}</div>}
       <div className="message-reading__body" ref={node => {
@@ -155,4 +139,49 @@ export function MessageReading({ process, children, answerRef }: {
       }}>{children}</div>
     </div>
   </MessageReadingContext.Provider>;
+}
+
+export function ReplyOutline({ headings, active, expanded, onExpandedChange, onJump, outline, button }: {
+  headings: Heading[];
+  active?: HTMLElement;
+  expanded: boolean;
+  onExpandedChange: (value: boolean) => void;
+  onJump: (target: HTMLElement) => void;
+  outline: { current: HTMLElement | null };
+  button: { current: HTMLButtonElement | null };
+}) {
+  const panelId = useId();
+  useEffect(() => {
+    if (!expanded) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !outline.current?.contains(event.target)) onExpandedChange(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && event.target instanceof Node && outline.current?.contains(event.target)) {
+        event.preventDefault();
+        onExpandedChange(false);
+        button.current?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [expanded, onExpandedChange, outline, button]);
+
+  const baseLevel = Math.min(...headings.map(item => item.level));
+  return <nav className="rich-doc__toc message-outline" aria-label="回复目录" ref={outline} hidden={headings.length === 0}>
+    <button className="message-outline__trigger" type="button" aria-expanded={expanded} aria-controls={panelId}
+      ref={button} onClick={() => onExpandedChange(!expanded)}>
+      目录 <ChevronDown size={13} aria-hidden="true" />
+    </button>
+    <ol id={panelId} className="message-outline__panel" hidden={!expanded}>
+      {headings.map(({ target, title, level }, index) => <li key={index} style={{ "--outline-depth": Math.min(level - baseLevel, 3) } as CSSProperties}>
+        <button type="button" aria-current={target === (active ?? headings[0]?.target) ? "location" : undefined}
+          onClick={() => { onJump(target); onExpandedChange(false); }}>{title}</button>
+      </li>)}
+    </ol>
+  </nav>;
 }

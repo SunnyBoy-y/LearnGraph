@@ -161,4 +161,20 @@
 }
 .message-outline :focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 @media (prefers-reduced-motion: reduce) { .message-outline__trigger svg { transition: none; } }
-@media print { .message-outline-track { display: none; } }
+/* This layer is a sibling of the scroller and stays inside the chat canvas. */
+.conversation-reply-outline {
+  position: absolute;
+  z-index: 18;
+  inset-block-start: calc(var(--outline-toolbar-bottom, 44px) + 10px);
+  inset-inline-end: max(12px, calc(var(--chat-scroll-gutter, 0px) + 4px));
+  inline-size: min(240px, calc(100% - 32px));
+  pointer-events: none;
+}
+.conversation-reply-outline .message-outline {
+  position: relative;
+  inset-block-start: auto;
+  inline-size: 100%;
+  margin-inline: 0;
+}
+.message-outline[hidden] { display: none; }
+@media print { .message-outline-track, .conversation-reply-outline { display: none; } }

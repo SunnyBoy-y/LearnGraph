@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.domain.schemas.common import ORMModel
 from app.domain.schemas.stream_ui import UIAction
+from app.services.location import LocationRequest
 
 
 MessagePartType = Literal[
@@ -27,6 +28,7 @@ MessagePartType = Literal[
     "chart",
     "svg",
     "ui",
+    "widget",
     "sandbox",
     "sandbox_artifact",
     "subapp_artifact",
@@ -420,7 +422,47 @@ class MessageSelectionContext(BaseModel):
         return self
 
 
+class WorkspaceOpenResource(BaseModel):
+    kind: str = Field(min_length=1, max_length=32)
+    id: str = Field(min_length=1, max_length=120)
+    title: str = Field(default="", max_length=240)
+
+
+class WorkspaceActiveResource(BaseModel):
+    kind: str = Field(min_length=1, max_length=32)
+    id: str = Field(min_length=1, max_length=120)
+    title: str = Field(default="", max_length=240)
+    location: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkspaceSelectionSnapshot(BaseModel):
+    resource_id: str | None = Field(default=None, max_length=120)
+    title: str = Field(default="", max_length=240)
+    text: str = Field(min_length=1, max_length=4_000)
+    location: dict[str, Any] = Field(default_factory=dict)
+    pinned: bool = False
+
+
+class WorkspacePinnedReference(BaseModel):
+    kind: str = Field(default="file", max_length=32)
+    resource_id: str = Field(min_length=1, max_length=120)
+    title: str = Field(default="", max_length=240)
+    location: dict[str, Any] = Field(default_factory=dict)
+    selected_text: str | None = Field(default=None, max_length=4_000)
+
+
+class WorkspaceContextSnapshot(BaseModel):
+    """Frozen right-rail workspace context captured when the user sends a message."""
+
+    active_tab_kind: str = Field(default="", max_length=32)
+    open_resources: list[WorkspaceOpenResource] = Field(default_factory=list, max_length=10)
+    active_resource: WorkspaceActiveResource | None = None
+    selection: WorkspaceSelectionSnapshot | None = None
+    pinned_references: list[WorkspacePinnedReference] = Field(default_factory=list, max_length=8)
+
+
 class MessageCreateRequest(BaseModel):
+    client_location: LocationRequest | None = Field(default=None, exclude=True)
     content: str = Field(min_length=1, max_length=50_000)
     sticker_ids: list[str] = Field(default_factory=list, max_length=4)
     ui_action: UIAction | None = None
@@ -439,6 +481,7 @@ class MessageCreateRequest(BaseModel):
     file_ids: list[str] = Field(default_factory=list, max_length=20)
     document_selection: DocumentSelectionContext | None = None
     selection_context: MessageSelectionContext | None = None
+    workspace_context: WorkspaceContextSnapshot | None = None
     model_id: str | None = Field(default=None, min_length=1, max_length=160)
     provider_id: str | None = Field(default=None, min_length=1, max_length=36)
     thinking_mode: Literal["off", "low", "medium", "high", "xhigh", "max"] | None = None
@@ -474,6 +517,7 @@ class MessageCreateRequest(BaseModel):
 
 
 class MessageRetryRequest(BaseModel):
+    client_location: LocationRequest | None = Field(default=None, exclude=True)
     provider_id: str | None = Field(default=None, min_length=1, max_length=36)
     model_id: str | None = Field(default=None, min_length=1, max_length=160)
     thinking_mode: Literal["off", "low", "medium", "high", "xhigh", "max"] | None = None

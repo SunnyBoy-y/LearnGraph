@@ -1,7 +1,8 @@
-import type { FormEvent, ReactNode, Ref } from "react";
-import { ArrowUp, Square } from "lucide-react";
+import type { ReactNode, Ref } from "react";
+import { PromptInput, PromptInputTextarea } from "@/components/ai-elements/prompt-input";
+import { ArrowUp, RefreshCcw, Square } from "lucide-react";
 import { CopyMessageAction } from '@/components/shared/copy-feedback';
-import { Message as AiMessage, MessageContent, MessageActions } from "@/components/ai-elements/message";
+import { Message as AiMessage, MessageAction, MessageContent, MessageActions } from "@/components/ai-elements/message";
 import { ChatStreamPartRenderer } from "@/components/chat/chat-stream-part-renderer";
 import { QuestionSetPager, groupAnswerParts } from "@/components/chat/question-set-pager";
 import { SandboxImageStrip } from "@/components/chat/sandbox-image-artifact";
@@ -9,10 +10,11 @@ import { ReasoningSummaryRow } from "@/components/chat/reasoning-summary-row";
 import { ThinkingChain } from "@/components/chat/thinking-chain";
 import { MessageReading } from "@/components/chat/message-reading";
 import { StreamStatsAction, StreamStatsBadge } from "@/components/chat/stream-stats-badge";
+import { TurnErrorNotice } from "@/components/chat/turn-error-notice";
 import { Button } from "@/components/ui/button";
-import { InputGroup } from "@/components/ui/input-group";
-import { Textarea } from "@/components/ui/textarea";
+import { InputGroupAddon } from "@/components/ui/input-group";
 import { groupPartsForDisplay, isReasoningTextPart, thinkingDurationSeconds, toolCallCount } from "@/features/chat/chat-message-parts";
+import type { StructuredTurnErrorInput } from "@/features/chat/turn-error";
 import type { TrustedComponentAction } from "@/components/chat/trusted-component-renderer";
 import { messageCopyText } from "./message-copy";
 import type { Message, MessagePart } from "@/types/sessions";
@@ -29,6 +31,30 @@ function railMessageParts(message: Message): MessagePart[] {
         },
       ]
     : [];
+}
+
+function railFailureError(message: Message): StructuredTurnErrorInput | string | null {
+  if (message.status !== "failed" && message.status !== "cancelled") return null;
+  const errorPart = [...message.parts].reverse().find((part) => part.type === "error");
+  if (errorPart) {
+    const data = errorPart.data;
+    if (data && typeof data === "object") {
+      const record = data as Record<string, unknown>;
+      if (typeof record.error === "object" && record.error !== null) {
+        return record.error as StructuredTurnErrorInput;
+      }
+      if (typeof record.message === "string" && record.message.trim()) {
+        return {
+          code: typeof record.code === "string" ? record.code : undefined,
+          message: record.message,
+        };
+      }
+    }
+    if (errorPart.content?.trim()) return errorPart.content;
+  }
+  return message.status === "cancelled"
+    ? "生成已取消，可以重新生成。"
+    : "处理失败，请重试。";
 }
 
 function RailMessageContent({
@@ -160,27 +186,59 @@ function RailMessageContent({
 
 
 /** The rail keeps the main conversation's message primitives and reading styles. */
-export function RailConversationMessage({ message, onAction, thinkingChainDefaultOpen = false }: {
+export function RailConversationMessage({
+  message,
+  onAction,
+  onRetry,
+  onOpenProviderSettings,
+  retryPending = false,
+  retryDisabled = false,
+  thinkingChainDefaultOpen = false,
+}: {
   message: Message;
   onAction?: (action: TrustedComponentAction) => void | Promise<void>;
+  onRetry?: (message: Message) => void;
+  onOpenProviderSettings?: () => void;
+  retryPending?: boolean;
+  retryDisabled?: boolean;
   thinkingChainDefaultOpen?: boolean;
 }) {
   const user = message.role === "user";
+  const failureError = !user ? railFailureError(message) : null;
   return (
     <AiMessage from={user ? "user" : "assistant"} data-message-id={message.id}>
-      <MessageContent className={user ? undefined : "message-reading-surface message-reading-surface--compact w-full gap-1 overflow-visible"} data-message-content>
+      <MessageContent className={user ? undefined : "message-reading-surface w-full gap-1 overflow-visible"} data-message-content>
         {user ? <>
           {message.parts.filter((part) => ["attachment", "document_selection", "selection_quote"].includes(part.type)).map((part) => (
             <ChatStreamPartRenderer key={part.id} part={part} siblingParts={message.parts} />
           ))}
           <p className="whitespace-pre-wrap break-words">{message.content}</p>
         </> : <RailMessageContent message={message} onAction={onAction} thinkingChainDefaultOpen={thinkingChainDefaultOpen} />}
+        {failureError ? (
+          <TurnErrorNotice
+            busy={retryPending}
+            error={failureError}
+            onOpenProviderSettings={onOpenProviderSettings}
+            onRetry={onRetry ? () => onRetry(message) : undefined}
+            retryDisabled={retryDisabled}
+          />
+        ) : null}
       </MessageContent>
       {!user ? <>
         <StreamStatsBadge messageId={message.id} showCompleted={false} status={message.status} providerTrace={message.provider_trace} />
         {message.status !== "streaming" && message.status !== "pending" ? (
           <MessageActions className="opacity-60 transition-opacity focus-within:opacity-100 hover:opacity-100 has-[[data-state=open]]:opacity-100">
             <CopyMessageAction label="复制全文" scope={message.id} text={messageCopyText(message.parts, message.content)} />
+            {onRetry ? (
+              <MessageAction
+                disabled={retryDisabled || retryPending}
+                label="重新生成"
+                onClick={() => onRetry(message)}
+                tooltip="重新生成"
+              >
+                <RefreshCcw className="size-3.5" />
+              </MessageAction>
+            ) : null}
             <StreamStatsAction messageId={message.id} status={message.status} providerTrace={message.provider_trace} />
           </MessageActions>
         ) : null}
@@ -189,7 +247,7 @@ export function RailConversationMessage({ message, onAction, thinkingChainDefaul
   );
 }
 
-export function RailConversationComposer({ value, onChange, onSubmit, onStop, busy, disabled, inputRef, label, placeholder, sendLabel, stopLabel = "停止生成", controls, children }: {
+export function RailConversationComposer({ value, onChange, onSubmit, onStop, busy, disabled, inputRef, label, placeholder, sendLabel, stopLabel = "停止生成", controls, scrollButtonHostRef, children }: {
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
@@ -202,26 +260,41 @@ export function RailConversationComposer({ value, onChange, onSubmit, onStop, bu
   sendLabel: string;
   stopLabel?: string;
   controls?: ReactNode;
+  scrollButtonHostRef?: Ref<HTMLDivElement>;
   children?: ReactNode;
 }) {
   return (
-    <form className="rail-chat-composer chat-composer" onSubmit={(event: FormEvent) => { event.preventDefault(); if (!busy && !disabled) onSubmit(); }}>
+    <div className="chat-composer-dock rail-chat-composer-dock">
+      {scrollButtonHostRef ? <div className="chat-scroll-button-slot" ref={scrollButtonHostRef} /> : null}
       {children}
-      <InputGroup>
-        <Textarea aria-label={label} className="rail-chat-composer__textarea" disabled={disabled} ref={inputRef} rows={1}
-          value={value} placeholder={placeholder} onChange={(event) => onChange(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              if (!busy && !disabled && value.trim()) onSubmit();
-            }
-          }} />
-        <div className="rail-chat-composer__actions">
-          <div className="rail-chat-composer__controls">{controls}</div>
-          {busy ? <Button aria-label={stopLabel} className="chat-composer__submit chat-composer__submit--stop" onClick={onStop} size="icon-sm" type="button" variant="secondary"><Square className="size-3.5" fill="currentColor" strokeWidth={0} /></Button>
-            : <Button aria-label={sendLabel} className="chat-composer__submit" disabled={disabled || !value.trim()} size="icon-sm" type="submit"><ArrowUp className="size-4" /></Button>}
-        </div>
-      </InputGroup>
-    </form>
+      <div className="chat-composer-anchor">
+        <PromptInput className="chat-composer rail-chat-composer" onSubmit={() => { if (!busy && !disabled && value.trim()) onSubmit(); }}>
+          <InputGroupAddon align="inline-start" className="chat-composer__start">
+            {controls}
+          </InputGroupAddon>
+          <PromptInputTextarea
+            aria-label={label}
+            className="chat-composer__textarea rail-chat-composer__textarea"
+            disabled={disabled}
+            ref={inputRef}
+            rows={1}
+            value={value}
+            placeholder={placeholder}
+            onChange={(event) => onChange(event.currentTarget.value)}
+          />
+          <InputGroupAddon align="inline-end" className="chat-composer__end">
+            {busy ? (
+              <Button aria-label={stopLabel} className="chat-composer__submit chat-composer__submit--stop" onClick={onStop} size="icon-sm" type="button" variant="secondary">
+                <Square className="size-3.5" fill="currentColor" strokeWidth={0} />
+              </Button>
+            ) : (
+              <Button aria-label={sendLabel} className="chat-composer__submit" disabled={disabled || !value.trim()} size="icon-sm" type="submit">
+                <ArrowUp className="size-4" />
+              </Button>
+            )}
+          </InputGroupAddon>
+        </PromptInput>
+      </div>
+    </div>
   );
 }

@@ -13,7 +13,9 @@
  * survives React re-renders and animation-frame batching. Entries are tiny and
  * overwritten on the next stream for the same message.
  */
-import { useCallback, useState } from "react";
+import { apiClient } from '@/api/client';
+import { toast } from '@/lib/notifications';
+import { useUserPreference, type Preference } from '@/lib/user-preferences';
 
 export interface StreamStats {
   /** Wall-clock ms when the stream request was dispatched (client-side). */
@@ -27,8 +29,8 @@ export interface StreamStats {
   asciiChars: number;
 }
 
-const STREAM_STATS_KEY = "learngraph.showStreamStats";
-const CACHE_HIT_KEY = "learngraph.showCacheHit";
+const PERFORMANCE_PREFERENCE_PATH = '/user-preferences/chat-display';
+type PerformancePreferences = { stream_stats?: boolean; cache_hit?: boolean };
 const STREAM_STATS_MAX_ENTRIES = 200;
 
 const registry = new Map<string, StreamStats>();
@@ -105,58 +107,25 @@ export function formatTokenCount(tokens: number): string {
   return `${Math.round(tokens).toLocaleString("en-US")} tok`;
 }
 
-/**
- * Persisted UI toggle; default off.
- *
- * The setter accepts an optional explicit value: the settings switch passes the
- * new checked state, while callers without an argument keep toggling.
- */
-export function useShowStreamStats(): [boolean, (next?: boolean) => void] {
-  const [enabled, setEnabled] = useState<boolean>(() => {
+export function usePerformancePreferences(workspaceId?: string) {
+  const query = useUserPreference<PerformancePreferences>(PERFORMANCE_PREFERENCE_PATH, workspaceId);
+  const value = query.data?.value;
+  async function save(key: keyof PerformancePreferences, enabled: boolean) {
+    if (!query.scope.enabled) return;
     try {
-      return localStorage.getItem(STREAM_STATS_KEY) === "1";
+      const saved = await apiClient.patch<Preference<PerformancePreferences>>(PERFORMANCE_PREFERENCE_PATH, { [key]: enabled }, { headers: query.scope.headers });
+      query.accept(saved);
     } catch {
-      return false;
+      toast.error('显示设置保存失败，请重试。');
     }
-  });
-  const setOrToggle = useCallback((next?: boolean) => {
-    setEnabled((current) => {
-      const value = next === undefined ? !current : next;
-      try {
-        localStorage.setItem(STREAM_STATS_KEY, value ? "1" : "0");
-      } catch {
-        // localStorage unavailable (private mode): keep the in-memory state.
-      }
-      return value;
-    });
-  }, []);
-  return [enabled, setOrToggle];
+  }
+  return { showStreamStats: value?.stream_stats === true, showCacheHit: value?.cache_hit === true, save, ready: query.isSuccess };
 }
 
-/**
- * Persisted UI toggle for the cache-hit readout; default off.
- *
- * Mirrors {@link useShowStreamStats}: the badge shows the cache-hit segment
- * only while this is enabled. Stored per-device in localStorage.
- */
-export function useShowCacheHit(): [boolean, (next?: boolean) => void] {
-  const [enabled, setEnabled] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(CACHE_HIT_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
-  const setOrToggle = useCallback((next?: boolean) => {
-    setEnabled((current) => {
-      const value = next === undefined ? !current : next;
-      try {
-        localStorage.setItem(CACHE_HIT_KEY, value ? "1" : "0");
-      } catch {
-        // localStorage unavailable (private mode): keep the in-memory state.
-      }
-      return value;
-    });
-  }, []);
-  return [enabled, setOrToggle];
+export function useShowStreamStats(): [boolean] {
+  return [usePerformancePreferences().showStreamStats];
+}
+
+export function useShowCacheHit(): [boolean] {
+  return [usePerformancePreferences().showCacheHit];
 }

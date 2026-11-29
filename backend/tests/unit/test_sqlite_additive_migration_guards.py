@@ -22,6 +22,27 @@ PRACTICE_ANSWER_COLUMNS = {
     "evaluation_json",
 }
 
+AGENT_SELF_STATE_COLUMNS = {
+    "user_callname",
+    "relationship_mode",
+    "born_at",
+    "onboarding_completed",
+    "bio_text",
+    "active_intention_ids_json",
+    "behavior_policies_json",
+    "state_version",
+}
+
+AGENT_INTENTION_COLUMNS = {
+    "origin",
+    "motivation_note",
+    "evidence_refs_json",
+    "checkpoint_json",
+    "artifact_refs_json",
+    "delivery_policy",
+    "expires_at",
+}
+
 
 def _additions_literal() -> ast.Dict:
     tree = ast.parse(DATABASE_MODULE.read_text(encoding="utf-8"))
@@ -72,6 +93,20 @@ def test_answer_records_practice_columns_are_registered():
         f"{PRACTICE_ANSWER_COLUMNS - set(columns)}"
     )
     assert "actor_id" in columns, "legacy answer_records columns must be preserved"
+
+
+def test_living_agent_additive_columns_are_registered():
+    literal = _additions_literal()
+    self_state_columns = _columns_for(literal, "agent_self_states")
+    assert AGENT_SELF_STATE_COLUMNS.issubset(set(self_state_columns)), (
+        "living agent columns missing from agent_self_states additive migration: "
+        f"{AGENT_SELF_STATE_COLUMNS - set(self_state_columns)}"
+    )
+    intention_columns = _columns_for(literal, "agent_intentions")
+    assert AGENT_INTENTION_COLUMNS.issubset(set(intention_columns)), (
+        "living agent columns missing from agent_intentions additive migration: "
+        f"{AGENT_INTENTION_COLUMNS - set(intention_columns)}"
+    )
 
 
 def test_sqlite_metadata_shape_matches_after_init():

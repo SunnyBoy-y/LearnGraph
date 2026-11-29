@@ -82,7 +82,8 @@
   .rich-doc__illustration { min-width: 0; max-width: 100%; background: transparent; border: 0; padding: 0; }
   .rich-doc__illustration-stage { position: relative; inline-size: 100%; max-inline-size: 100%; min-inline-size: 0; }
   .rich-doc__illustration > svg,
-  .rich-doc__illustration-stage > svg { display: block; inline-size: 100%; max-inline-size: 100%; block-size: auto; max-block-size: min(70dvh, 640px); background: transparent; color: var(--foreground); }
+  .rich-doc__illustration-stage > svg,
+  .rich-doc__illustration-stage .svg-responsive__canvas > svg { display: block; inline-size: 100%; max-inline-size: 100%; block-size: auto; max-block-size: min(70dvh, 640px); background: transparent; color: var(--foreground); }
   .rich-doc__simulation { padding-block: 1rem; border-block: 1px solid var(--border); }
   .rich-doc__simulation svg { width: 100%; max-height: 260px; }
   .rich-doc__controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .75rem; }

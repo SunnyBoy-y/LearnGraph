@@ -38,6 +38,8 @@ from app.core.admission import (
     snapshot_admission_metrics,
 )
 from app.core.errors import AppError
+from app.services.location import LocationPreferences, LocationRequest, LocationResolver, WeatherLocationRequest, location_preference_key
+from app.services.user_preferences import WorkspaceUserPreferences
 from app.repositories.domain import SessionRepository
 from app.domain.models import (
     Message,
@@ -87,7 +89,8 @@ from app.domain.schemas.sandbox_checkpoints import (
     CheckpointRewindResultView,
     CheckpointTurnListResponse,
 )
-from app.services import chat_goals
+from app.services import card_actions, chat_goals
+from app.services.card_protocol import CardAction
 from app.services.queued_turns import QueuedTurnService
 from app.services.sandbox_checkpoints import SandboxCheckpointService
 from app.domain.schemas.opening_prompts import OpeningPromptRequest, OpeningPromptResponse
@@ -193,7 +196,7 @@ def _detached_sse_transport(
     keepalive_interval_seconds: float | None = None,
 ):
     output: queue.Queue[str | object | _DetachedStreamFailure] = queue.Queue(
-        maxsize=256
+        maxsize=2048
     )
     subscriber_active = threading.Event()
     subscriber_active.set()
@@ -350,6 +353,7 @@ def _detached_message_stream(
     last_event_id: str | None,
     session_factory: sessionmaker,
     lease: AdmissionTicket | None = None,
+    location_resolver: LocationResolver | None = None,
 ):
     """Run generation independently from the HTTP subscriber.
 
@@ -403,6 +407,7 @@ def _detached_message_stream(
                         search_route=payload.search_route,
                         agent_mode=payload.agent_mode,
                     )
+                    worker_service.location_resolver = location_resolver
                 yield from worker_service.create_stream(
                     session_id,
                     payload,
@@ -429,6 +434,7 @@ def _detached_retry_stream(
     payload: MessageRetryRequest,
     session_factory: sessionmaker,
     lease: AdmissionTicket | None = None,
+    location_resolver: LocationResolver | None = None,
 ):
     def produce():
         # Retry streams are full generations too — count them as active so
@@ -459,6 +465,7 @@ def _detached_retry_stream(
                     thinking_mode=payload.thinking_mode,
                     search_route=payload.search_route,
                 )
+                worker_service.location_resolver = location_resolver
                 yield from worker_service.retry_message(
                     session_id,
                     message_id,
@@ -514,6 +521,20 @@ def control_chat_goal(
     if payload.action == "resume" and not settings.durable_queue_enabled:
         raise AppError(503, "chat_goal_worker_disabled", "长程任务需要启用后台任务队列。")
     return chat_goals.control_goal(db, context, session_id, payload)
+
+
+@router.get("/widgets/{part_id}")
+def get_card_state(part_id: str, db: DB, context: CurrentWorkspace) -> dict:
+    record = card_actions.lookup(db, context.workspace_id, part_id)
+    require_session_access(record[1].session_id, "read", db, context)
+    return card_actions.view(db, context, record)
+
+
+@router.post("/widgets/{part_id}/action")
+def submit_card_action(part_id: str, payload: CardAction, db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
+    record = card_actions.lookup(db, context.workspace_id, part_id)
+    require_session_access(record[1].session_id, "write", db, context)
+    return card_actions.act(db, context, record, payload, queue_enabled=settings.durable_queue_enabled)
 
 
 @router.post("/{session_id}/ui/actions")
@@ -1412,6 +1433,44 @@ def list_session_files(
     ]
 
 
+@router.get("/{session_id}/files/workspace-content")
+def session_workspace_content(
+    session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+    path: Annotated[str, Query(min_length=1, max_length=1024)],
+    download: bool = False,
+) -> Response:
+    from itertools import chain
+    from app.services.session_file_content import session_file_object, attachment_headers
+
+    require_session_access(session_id, "read", db, context)
+    item = session_file_object(db, context, settings, session_id, path=path)
+    if not download:
+        limit = 5 * 1024 * 1024 if item.name.lower().endswith(".svg") else 16 * 1024 * 1024
+        if item.size > limit:
+            raise AppError(413, "file_preview_limit", "文件超过在线预览限制，请下载后查看。")
+        data = b"".join(item.chunks(0, item.size))
+        return Response(data, media_type="application/octet-stream", headers=attachment_headers(item.name))
+    stream = item.chunks(0, item.size)
+    first = next(stream, b"")
+    return StreamingResponse(chain((first,), stream), media_type="application/octet-stream",
+                             headers={**attachment_headers(item.name), "Content-Length": str(item.size)})
+
+
+@router.get("/{session_id}/files/archive")
+def session_file_archive(
+    session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+    path: Annotated[str | None, Query(max_length=1024)] = None,
+    file_id: Annotated[str | None, Query(max_length=64)] = None,
+    entry: Annotated[int | None, Query(ge=0, lt=10_000)] = None,
+    revision: Annotated[str | None, Query(max_length=64)] = None,
+) -> Response:
+    from app.services.session_file_content import archive_response, session_file_object
+
+    require_session_access(session_id, "read", db, context)
+    item = session_file_object(db, context, settings, session_id, path=path, file_id=file_id)
+    return archive_response(item, entry, revision, settings)
+
+
 @router.get(
     "/{session_id}/messages/{message_id}",
     response_model=MessageSnapshotView,
@@ -1468,9 +1527,31 @@ def put_part_ui_state(
     return PartUIStateView.model_validate(result)
 
 
+def _location_for_request(request: Request, payload: LocationRequest | None, db: DB, context: CurrentWorkspace) -> LocationResolver | None:
+    if payload is None:
+        return None
+    preferences = WorkspaceUserPreferences(db, context.workspace_id, context.principal.user_id)
+    stored = preferences.read(location_preference_key(payload.client_id), {})["value"]
+    return LocationResolver(payload, LocationPreferences.model_validate(stored), request.client.host if request.client else None)
+
+
+@router.post("/{session_id}/location/weather")
+def local_weather(session_id: str, payload: WeatherLocationRequest, request: Request, response: Response, db: DB, context: CurrentWorkspace) -> dict:
+    from app.providers.realtime_information import WeatherQuery, get_weather
+    from app.services.card_protocol import external_result
+
+    require_session_access(session_id, "write", db, context)
+    resolver = _location_for_request(request, payload, db, context)
+    db.rollback()  # Do not hold the auth read transaction during the forecast request.
+    result = get_weather(WeatherQuery(), None, resolver)
+    response.headers["Cache-Control"] = "no-store"
+    return external_result("get_weather", result)["snapshot"]
+
+
 @router.post("/{session_id}/messages/stream")
 def stream_message(
     session_id: str,
+    request: Request,
     payload: MessageCreateRequest,
     lease: AgentStreamLease,
     db: DB,
@@ -1541,6 +1622,7 @@ def stream_message(
             settings=settings,
             session_id=session_id,
             payload=payload,
+            location_resolver=_location_for_request(request, payload.client_location, db, context),
             idempotency_key=idempotency_key,
             last_event_id=after_event_id or last_event_id,
             session_factory=sessionmaker(
@@ -1564,6 +1646,7 @@ def stream_message(
 @router.post("/{session_id}/messages/async")
 def async_message(
     session_id: str,
+    request: Request,
     payload: MessageCreateRequest,
     lease: AgentStreamLease,
     db: DB,
@@ -1626,6 +1709,7 @@ def async_message(
         settings=settings,
         session_id=session_id,
         payload=payload,
+        location_resolver=_location_for_request(request, payload.client_location, db, context),
         idempotency_key=idempotency_key,
         last_event_id=None,
         session_factory=sessionmaker(
@@ -1961,6 +2045,7 @@ def execute_turn_checkpoint_rewind(
 def retry_message(
     session_id: str,
     message_id: str,
+    request: Request,
     lease: AgentStreamLease,
     db: DB,
     context: CurrentWorkspace,
@@ -1991,6 +2076,7 @@ def retry_message(
             session_id=session_id,
             message_id=message_id,
             payload=retry_payload,
+            location_resolver=_location_for_request(request, retry_payload.client_location, db, context),
             session_factory=sessionmaker(
                 bind=db.get_bind(),
                 autoflush=False,

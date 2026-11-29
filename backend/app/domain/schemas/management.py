@@ -329,6 +329,7 @@ class MemoryPolicyUpdateRequest(BaseModel):
     workspace_enabled: bool | None = None
     workspace_recall_enabled: bool | None = None
     workspace_learning_enabled: bool | None = None
+    auto_confirm_all: bool | None = None
     session_id: str | None = Field(default=None, min_length=1, max_length=36)
     session_enabled: bool | None = None
     session_recall_enabled: bool | None = None
@@ -343,6 +344,7 @@ class MemoryPolicyUpdateRequest(BaseModel):
                 self.workspace_enabled,
                 self.workspace_recall_enabled,
                 self.workspace_learning_enabled,
+                self.auto_confirm_all,
                 self.session_enabled,
                 self.session_recall_enabled,
                 self.session_learning_enabled,
@@ -373,6 +375,7 @@ class MemoryPolicyView(BaseModel):
     effective_enabled: bool
     workspace_recall_enabled: bool = True
     workspace_learning_enabled: bool = True
+    auto_confirm_all: bool = False
     session_recall_enabled: bool | None = None
     session_learning_enabled: bool | None = None
     effective_recall_enabled: bool = False

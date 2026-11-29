@@ -202,30 +202,18 @@ export function normalizeDisplayMode(
 export function resolveArtifactDisplayMode(
   part: MessagePart,
   artifactType: ArtifactKind,
-  isStaticSvgCard: boolean,
 ): { displayMode: RichContentDisplayMode; explicit: boolean } {
   const data = (part.data ?? {}) as Record<string, unknown>;
-  const reg =
-    data.artifact_registry &&
-    typeof data.artifact_registry === "object" &&
-    !Array.isArray(data.artifact_registry)
-      ? (data.artifact_registry as Record<string, unknown>)
-      : undefined;
+  // The registry stamps the old default even when the producer opted into neither mode.
+  // Explicit modes are persisted on the part itself, including after reconciliation.
   const explicit =
     normalizeDisplayMode(data.display_mode) ??
     normalizeDisplayMode(data.presentation_mode) ??
-    normalizeDisplayMode(data.render_mode) ??
-    normalizeDisplayMode(reg?.display_mode);
+    normalizeDisplayMode(data.render_mode);
   if (explicit) {
     return { displayMode: explicit, explicit: true };
   }
-  if (part.type === "svg") {
-    return { displayMode: "inline", explicit: false };
-  }
-  if (part.type === "magic_card" && isStaticSvgCard) {
-    return { displayMode: "inline", explicit: false };
-  }
-  if (part.type === "ui" || artifactType === "ui") {
+  if (part.type === "svg" || artifactType === "svg" || artifactType === "html" || part.type === "ui" || artifactType === "ui") {
     return { displayMode: "inline", explicit: false };
   }
   return { displayMode: "artifact", explicit: false };
@@ -355,7 +343,7 @@ function buildEntry(
       : [];
 
   const { displayMode, explicit: explicitDisplayMode } =
-    resolveArtifactDisplayMode(part, artifactType, isStaticSvgCard);
+    resolveArtifactDisplayMode(part, artifactType);
   const viewport =
     data.viewport && typeof data.viewport === "object" && !Array.isArray(data.viewport)
       ? (data.viewport as Record<string, unknown>)

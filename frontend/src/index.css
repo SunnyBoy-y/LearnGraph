@@ -3,6 +3,7 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 @import "./styles/themes.css";
+@import "./styles/motion.css";
 @import "./styles/workspace-tokens.css";
 @import "./components/layout/sidebar-navigation.css";
 
@@ -541,9 +542,9 @@ h1, h2, h3, p { margin-top: 0; }
 .dark .knowledge-node__type--lab { color: #6cd3e0; }
 .dark .knowledge-node__type--open { color: #f4c973; }
 .knowledge-node__level { color: #9aa19b; font-size: var(--lg-font-meta); font-weight: 700; letter-spacing: .04em; }
-.knowledge-node strong { font-size: 14px; line-height: 1.3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.knowledge-node strong { font-size: 14px; line-height: 1.3; max-height: calc(1.3em * 2); align-self: start; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; text-overflow: ellipsis; }
 .knowledge-node small { color: #818682; font-size: var(--lg-font-meta); }
-.knowledge-node__summary { margin: 2px 0 0; color: #6f766f; font-size: var(--lg-font-meta); line-height: 1.4; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.knowledge-node__summary { margin: 2px 0 0; color: #6f766f; font-size: var(--lg-font-meta); line-height: 1.45; max-height: calc(1.45em * 2); align-self: start; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; text-overflow: ellipsis; }
 .knowledge-node__status-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
 .knowledge-node__status { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 7px; border-radius: 999px; background: #f1f3f0; color: #4a554e; font-size: var(--lg-font-meta); font-weight: 700; letter-spacing: .01em; white-space: nowrap; }
 .knowledge-node__status-glyph { width: 10px; height: 10px; flex: none; }
@@ -573,18 +574,20 @@ h1, h2, h3, p { margin-top: 0; }
 .knowledge-node__page-badge svg { width: 11px; height: 11px; }
 .dark .knowledge-node__page-badge { border-color: rgba(111,211,183,.42); background: #16302a; color: #6fd3b7; }
 .knowledge-node__collapse { position: absolute; top: 50%; right: -11px; z-index: 3; display: grid; place-items: center; width: 22px; height: 22px; margin-top: -11px; border: 1px solid #c7cec7; border-radius: 999px; background: #fff; color: #2a3530; box-shadow: 0 4px 12px rgba(24,33,29,.1); cursor: pointer; transition: background .15s, border-color .15s, transform .15s; }
-.knowledge-node.is-tree-branch-left .knowledge-node__collapse { right: auto; left: -11px; }
+.knowledge-node.is-tree-branch-left .knowledge-node__collapse,
+.knowledge-node[data-branch-side="left"] .knowledge-node__collapse { right: auto; left: -11px; }
 .knowledge-node__collapse:hover { background: #f3f7f4; border-color: var(--lg-green-dark); transform: scale(1.06); }
 .knowledge-node.is-collapsed::after { content: attr(data-collapsed-count); position: absolute; top: -9px; right: 10px; padding: 2px 7px; border-radius: 999px; background: #eef4ef; color: #2f4a3d; font-size: var(--lg-font-meta); font-weight: 750; border: 1px solid #c9d5cc; }
-.knowledge-node.is-tree-branch-left.is-collapsed::after { right: auto; left: 10px; }
+.knowledge-node.is-tree-branch-left.is-collapsed::after,
+.knowledge-node[data-branch-side="left"].is-collapsed::after { right: auto; left: 10px; }
 .knowledge-node__root-dot { position: absolute; left: 50%; bottom: -28px; width: 18px; height: 18px; border: 2px solid rgba(23,61,49,.22); border-radius: 999px; background: rgba(23,61,49,.78); transform: translateX(-50%); box-shadow: 0 0 0 7px rgba(23,61,49,.06); }
 /* Tree cards: root seed + main spine + left/right branches */
-.knowledge-node.is-tree-card { width: 220px; min-height: 168px; padding: 13px 15px 14px; border-radius: 14px; border-color: #d3d7d3; box-shadow: 0 3px 10px rgba(31,42,37,.05); background: rgba(255,255,255,.99); }
+.knowledge-node.is-tree-card { width: 220px; min-height: 168px; align-content: start; padding: 13px 15px 14px; border-radius: 14px; border-color: #d3d7d3; box-shadow: 0 3px 10px rgba(31,42,37,.05); background: rgba(255,255,255,.99); }
 .knowledge-node.is-tree-main { width: 236px; min-height: 168px; border-color: #c3cbc4; box-shadow: 0 4px 12px rgba(31,42,37,.06); }
 .knowledge-node.is-tree-root,
-.knowledge-node.is-tree-card.is-root { width: 64px; height: 64px; min-height: 64px; min-width: 64px; place-items: center; align-content: center; padding: 0; border-radius: 999px; border-color: rgba(23,61,49,.35); background: #f4fbf7; color: #173d31; box-shadow: 0 0 0 10px rgba(50,127,109,.08), 0 10px 28px rgba(17,46,31,.12); }
+.knowledge-node.is-tree-card.is-root { width: 44px; height: 44px; min-height: 44px; min-width: 44px; place-items: center; align-content: center; padding: 0; border-radius: 999px; border-color: rgba(23,61,49,.22); background: rgba(244,251,247,.9); color: rgba(23,61,49,.72); box-shadow: 0 0 0 4px rgba(50,127,109,.05), 0 2px 8px rgba(17,46,31,.06); }
 .knowledge-node.is-tree-root strong,
-.knowledge-node.is-tree-card.is-root strong { font-size: 12px; max-width: 42px; -webkit-line-clamp: 1; line-clamp: 1; }
+.knowledge-node.is-tree-card.is-root strong { font-size: 11px; font-weight: 600; max-width: 34px; -webkit-line-clamp: 1; line-clamp: 1; }
 .knowledge-node.is-tree-root:hover,
 .knowledge-node.is-tree-card.is-root:hover,
 .knowledge-node.is-tree-root.is-selected,
@@ -605,7 +608,7 @@ h1, h2, h3, p { margin-top: 0; }
 .graph-canvas[data-zoom-level="low"] .knowledge-node__explore { display: none; }
 .graph-canvas[data-zoom-level="low"] .knowledge-node__meta { opacity: .78; }
 .graph-canvas[data-zoom-level="low"] .knowledge-node.is-tree-card { min-height: 96px; padding: 12px 14px; }
-.graph-canvas[data-zoom-level="mid"] .knowledge-node__summary { -webkit-line-clamp: 1; line-clamp: 1; }
+.graph-canvas[data-zoom-level="mid"] .knowledge-node__summary { -webkit-line-clamp: 1; line-clamp: 1; max-height: calc(1.45em * 1); }
 /* Tree edges: spine bold, inactive dimmed, horizontal cubic branches */
 /* Edges are the second visual layer: quiet by default; only the selected
    node's relations (and the trunk spine) carry weight. */
@@ -635,6 +638,19 @@ h1, h2, h3, p { margin-top: 0; }
 .knowledge-tree-edge.is-spine.is-dim path {
   stroke: rgba(23, 61, 49, 0.3);
   stroke-width: 1.8;
+}
+.react-flow__edge.knowledge-cross-edge path,
+.knowledge-cross-edge path {
+  stroke: rgba(43, 108, 163, 0.36);
+  stroke-width: 1.35;
+  stroke-dasharray: 4 4;
+  fill: none;
+}
+.react-flow__edge.knowledge-cross-edge.is-active path,
+.knowledge-cross-edge.is-active path {
+  stroke: rgba(11, 143, 112, 0.72);
+  stroke-width: 1.8;
+  stroke-dasharray: 5 3;
 }
 .react-flow__edge-path { transition: stroke .2s ease, stroke-width .2s ease, opacity .2s ease; }
 @media (prefers-reduced-motion: reduce) {
@@ -1073,7 +1089,7 @@ h1, h2, h3, p { margin-top: 0; }
 /* Seamless conversation workspace */
 .workspace-shell {
   display: grid !important;
-  grid-template-columns: var(--sidebar-width, 268px) minmax(360px, 1fr) 1px var(--rail-width, 360px) !important;
+  grid-template-columns: var(--sidebar-width, 268px) minmax(260px, 1fr) 1px var(--rail-width, 360px) !important;
   height: 100dvh;
   gap: 0 !important;
   padding: 0 !important;
@@ -1081,11 +1097,11 @@ h1, h2, h3, p { margin-top: 0; }
   background: var(--background);
 }
 .workspace-shell--no-inspector {
-  grid-template-columns: var(--sidebar-width, 268px) minmax(360px, 1fr) !important;
+  grid-template-columns: var(--sidebar-width, 268px) minmax(260px, 1fr) !important;
 }
 /* Desktop graph rail: collapse/expand from the right edge without unmounting. */
 .workspace-shell--rail-collapsed {
-  grid-template-columns: var(--sidebar-width, 268px) minmax(360px, 1fr) 0px 0px !important;
+  grid-template-columns: var(--sidebar-width, 268px) minmax(260px, 1fr) 0px 0px !important;
 }
 .workspace-shell--rail-collapsed .workspace-resizer {
   min-width: 0;
@@ -1102,10 +1118,10 @@ h1, h2, h3, p { margin-top: 0; }
   padding-inline: 0 !important;
   transform: translate3d(18px, 0, 0);
   transition:
-    opacity 0.18s ease,
-    transform 0.22s cubic-bezier(0.32, 0.72, 0, 1),
-    border-color 0.18s ease,
-    visibility 0s linear 0.18s;
+    opacity var(--motion-normal) var(--ease-standard),
+    transform var(--motion-panel) var(--ease-enter),
+    border-color var(--motion-normal) var(--ease-standard),
+    visibility 0s linear var(--motion-normal);
 }
 body.is-resizing .workspace-shell,
 body.is-resizing .context-rail,
@@ -1140,14 +1156,14 @@ body.is-resizing .workspace-resizer {
  * (roadmap, sources, home, …) must not pin Outlet into minmax(0,1fr) — that
  * clamps tall content so workspace-main never overflows and never scrolls.
  */
-.workspace-main:not(.workspace-main--chat):not(.workspace-main--goal) {
+.workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels) {
   display: block;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
 }
-.workspace-main:not(.workspace-main--chat):not(.workspace-main--goal) > :not(.workspace-topbar) {
+.workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels) > :not(.workspace-topbar) {
   min-height: auto;
 }
 .context-rail {
@@ -1243,7 +1259,7 @@ body.is-resizing .workspace-resizer {
 .chat-graph-rail .graph-canvas > .pointer-events-none { background: transparent; }
 .chat-graph-rail .react-flow__controls { border-radius: 8px !important; }
 .chat-graph-rail .react-flow__minimap { display: none; }
-.chat-canvas-page { overflow: hidden; background: #fff; }
+.chat-canvas-page { overflow: hidden; background: var(--lg-panel-bg); }
 .dark .chat-canvas-page { background: var(--background); }
 /* 用户消息气泡：从右往左占 60% 宽度，右缘贴聊天容器右缘。 */
 .chat-canvas-page .is-user,
@@ -1364,8 +1380,8 @@ body.is-resizing .workspace-resizer {
 .chat-workbench-toolbar__action[aria-pressed='true'] { background: color-mix(in srgb, var(--foreground) 9%, transparent); color: var(--foreground); font-weight: 600; }
 .chat-workbench-toolbar__action[aria-pressed='true']:hover:not(:disabled) { background: color-mix(in srgb, var(--foreground) 13%, transparent); color: var(--foreground); }
 .chat-workbench-toolbar__action:disabled { cursor: not-allowed; opacity: .42; }
-.chat-composer { width: 100%; }
-.chat-composer-anchor { position: relative; width: 100%; }
+.chat-composer { width: 100%; min-width: 0; box-sizing: border-box; }
+.chat-composer-anchor { position: relative; width: 100%; min-width: 0; box-sizing: border-box; }
 .chat-composer-dock {
   /* 定位唯一职责：自身完全透明，Surface 只属于 .chat-composer 输入框；
      与正文共用 --chat-content-width，保证左右边界一致。 */
@@ -1377,6 +1393,8 @@ body.is-resizing .workspace-resizer {
   flex-direction: column;
   align-items: flex-start;
   width: min(var(--chat-content-width), calc(100% - 48px));
+  min-width: 0;
+  box-sizing: border-box;
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -1446,6 +1464,9 @@ body.is-resizing .workspace-resizer {
 /* Composer 只有一层外壳：极浅 neutral border + 几乎不可见的阴影。 */
 .chat-composer [data-slot='input-group'] {
   display: flex;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   height: auto !important;
   min-height: 54px;
   align-items: center;
@@ -1469,12 +1490,12 @@ body.is-resizing .workspace-resizer {
   border-color: var(--focus-ring);
   background: var(--bg-input);
 }
-.chat-composer__start, .chat-composer__end { flex: none; cursor: default !important; }
+.chat-composer__start, .chat-composer__end { flex: none; min-width: 0; cursor: default !important; }
 /* The generic InputGroup addon pulls inline-start controls left by 0.3rem.
    That compact-field adjustment makes the add button's hover surface touch
    the composer border, so keep this pill's leading control visibly inset. */
 .chat-composer__start { margin-left: 0 !important; padding-left: 5px !important; }
-.chat-composer__end { gap: 3px !important; padding-right: 11px !important; }
+.chat-composer__end { margin-right: 0 !important; gap: 3px !important; padding-right: 11px !important; }
 .chat-composer__add { flex: none; border-radius: 50% !important; color: #2c2c2c; }
 /* Mode/model trigger: ChatGPT-style pill. Collapsed it is icon-only (the mode
    word only appears while the menu is open), so the long "模式 · Provider /
@@ -1528,10 +1549,15 @@ body.is-resizing .workspace-resizer {
 :root { --composer-textarea-min: 52px; --composer-textarea-max: 210px; }
 .chat-composer__textarea {
   field-sizing: fixed;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   min-height: var(--composer-textarea-min) !important;
   max-height: var(--composer-textarea-max) !important;
   padding: 14px 7px !important;
   line-height: 23px;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
   overflow-y: hidden;
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -1544,8 +1570,22 @@ body.is-resizing .workspace-resizer {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.chat-composer.is-expanded [data-slot='input-group'] { min-height: 112px; align-items: stretch; border-radius: 22px; }
-.chat-composer.is-expanded .chat-composer__start, .chat-composer.is-expanded .chat-composer__end { align-self: flex-end; padding-bottom: 8px !important; }
+.chat-composer.is-expanded [data-slot='input-group'] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  grid-template-areas:
+    "body body body"
+    "start . end";
+  column-gap: 6px;
+  row-gap: 4px;
+  min-height: 108px;
+  align-items: center;
+  border-radius: 22px;
+  padding: 8px 10px 8px 8px;
+}
+.chat-composer.is-expanded .chat-composer__start { grid-area: start; align-self: center; padding: 0 !important; }
+.chat-composer.is-expanded .chat-composer__end { grid-area: end; align-self: center; padding: 0 !important; }
 .chat-composer__resize {
   position: absolute;
   top: 10px;
@@ -1565,7 +1605,12 @@ body.is-resizing .workspace-resizer {
 .chat-composer__resize svg { width: 18px; height: 18px; }
 .chat-composer__resize:hover { background: color-mix(in srgb, var(--foreground) 7%, transparent); color: var(--foreground); }
 .chat-composer__resize:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.chat-composer.is-expanded .chat-composer__textarea { padding-right: 48px !important; }
+.chat-composer.is-expanded .chat-composer__textarea {
+  grid-area: body;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 44px 4px 10px !important;
+}
 /* Use the chat pane's height so expanded editing also fits split panes and zoom. */
 .chat-composer-dock.is-enlarged { height: calc(100% - 96px); }
 .chat-composer-dock.is-enlarged .chat-composer-anchor { flex: 1; min-height: 0; }
@@ -1608,6 +1653,7 @@ body.is-resizing .workspace-resizer {
 .chat-composer.is-enlarged .chat-composer__end { align-self: center; padding-bottom: 0 !important; }
 /* plus / mic / voice / submit 共用一套命中区与描边，视觉权重彼此接近。 */
 .chat-composer__add,
+.chat-composer__more,
 .chat-composer__microphone,
 .chat-composer__voice-mode,
 .chat-composer__mute,
@@ -1623,13 +1669,27 @@ body.is-resizing .workspace-resizer {
 }
 /* Keep the plus surface a little lighter than the larger voice/send hit areas;
    the mobile layout restores the 40px touch target below. */
-.chat-composer__add { width: 32px; height: 32px; min-width: 32px; }
+.chat-composer__add,
+.chat-composer__more { width: 32px; height: 32px; min-width: 32px; border-radius: 50% !important; color: #2c2c2c; }
+.chat-composer__hidden-anchor {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  min-width: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  overflow: hidden !important;
+}
 /* Slightly compact voice controls; mobile keeps its 40px touch targets below. */
 .chat-composer__microphone,
 .chat-composer__voice-mode { width: 38px; height: 38px; min-width: 38px; }
 .chat-composer__microphone svg,
 .chat-composer__voice-mode svg { width: 22px; height: 22px; }
 .chat-composer__add:hover:not(:disabled),
+.chat-composer__more:hover:not(:disabled),
 .chat-composer__microphone:hover:not(:disabled),
 .chat-composer__voice-mode:hover:not(:disabled),
 .chat-composer__mute:hover:not(:disabled) { color: var(--foreground); background: color-mix(in srgb, var(--foreground) 7%, transparent) !important; }
@@ -2097,6 +2157,7 @@ body.is-resizing .workspace-resizer {
 .chat-image-lightbox { position: fixed !important; top: 50% !important; left: 50% !important; display: block !important; width: 100vw !important; height: 100dvh !important; max-width: none !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; --tw-ring-shadow: 0 0 #0000; }
 .chat-image-lightbox__surface { position: absolute; inset: 0; display: grid; place-items: center; touch-action: none; -webkit-user-select: none; user-select: none; }
 .chat-image-lightbox__stage { position: relative; overflow: hidden; border-radius: 12px; background: #101010; box-shadow: 0 24px 80px rgba(0,0,0,.42); transform-origin: center center; will-change: transform; }
+.chat-image-lightbox__stage[data-surface-tone="canvas"] { background: var(--card); border: 1px solid var(--border); }
 .chat-image-lightbox__stage.is-zoomed { cursor: grab; }
 .chat-image-lightbox__stage.is-dragging { cursor: grabbing; }
 .chat-image-lightbox__image { display: block; max-width: min(92vw, 1500px); max-height: 82svh; object-fit: contain; -webkit-user-drag: none; }
@@ -4063,8 +4124,10 @@ body.is-resizing .workspace-resizer {
   justify-content: center;
 }
 
-.workspace-main--chat { display: grid !important; height: 100dvh; min-height: 0 !important; grid-template-rows: minmax(0, 1fr) !important; grid-template-columns: minmax(0, 1fr); overflow: hidden !important; }
-.workspace-main--chat .chat-canvas-page { height: 100%; min-height: 0; }
+.workspace-main--chat,
+.workspace-main--channels { display: grid !important; height: 100dvh; min-height: 0 !important; grid-template-rows: minmax(0, 1fr) !important; grid-template-columns: minmax(0, 1fr); overflow: hidden !important; }
+.workspace-main--chat .chat-canvas-page,
+.workspace-main--channels [data-testid="channel-hub-page"] { height: 100%; min-height: 0; }
 .workspace-topbar {
   position: absolute;
   top: 0;
@@ -4343,20 +4406,15 @@ body.is-resizing .workspace-resizer {
 .rail-session-picker__list small { color: var(--muted-foreground); font-size: var(--lg-font-meta); }
 .right-rail-conversation__active { display: flex; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; }
 .right-rail-conversation__messages-shell { min-height: 0; flex: 1; }
-.right-rail-conversation__messages, .rail-chat-messages { min-height: 100%; gap: 28px; padding: 18px 8px; scrollbar-width: thin; }
-.rail-chat-surface { min-width: 0; background: #fff; }
+.right-rail-conversation__messages, .rail-chat-messages { min-height: 100%; gap: 28px; padding-block: 18px; scrollbar-width: thin; }
+.rail-chat-surface { min-width: 0; background: var(--lg-panel-bg); }
 .dark .rail-chat-surface { background: var(--background); }
 .rail-chat-surface .is-assistant [data-message-content] { width: 100%; margin-inline: 0; overflow: visible; }
 .rail-chat-surface [data-message-content], .rail-chat-surface [data-message-content] > * { min-width: 0; max-width: 100%; }
 .rail-chat-surface .message-answer-segment { overflow-wrap: anywhere; word-break: break-word; }
 .rail-chat-surface .right-rail-rich-message__content { width: 100%; }
 .rail-chat-surface img, .rail-chat-surface video, .rail-chat-surface iframe { max-width: 100%; }
-.rail-chat-composer { flex: none; padding: 8px 0 2px; }
-.rail-chat-composer [data-slot='input-group'] { flex-direction: column; align-items: stretch; padding: 8px; }
-.rail-chat-composer__textarea { min-height: 38px; max-height: 160px; resize: none; field-sizing: content; border: 0; background: transparent; padding: 6px 8px; font-size: 14px; line-height: 1.6; box-shadow: none; }
-.rail-chat-composer__textarea:focus-visible { box-shadow: none; }
-.rail-chat-composer__actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.rail-chat-composer__controls { display: flex; min-width: 0; align-items: center; gap: 4px; }
+.rail-chat-composer-dock { padding-top: 8px; }
 
 .right-rail-files > [hidden] { display: none; }
 .right-rail-files__list { min-height: 0; flex: 1; overflow: auto; padding: 2px 0 9px; scrollbar-width: thin; }
@@ -5693,6 +5751,7 @@ html.dark .no-scrollbar { scrollbar-width: none; }
 .dark .chat-generated-image__state strong,
 .dark .message-image > div strong { color: var(--foreground); }
 .dark .chat-composer__add,
+.dark .chat-composer__more,
 .dark .chat-composer__mode,
 .dark .chat-composer__microphone,
 .dark .chat-graph-action,
@@ -6065,7 +6124,7 @@ html.dark[data-color-mode='mono'] .topbar-model-status {
      base `overflow-y: auto; overscroll-behavior-y: contain` still marks main
      as a scroll container, so wheel/touch scrolling dies inside it instead of
      chaining up to the page. Chat/goal keep their own inner scroll. */
-  .workspace-main:not(.workspace-main--chat):not(.workspace-main--goal) {
+  .workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels) {
     overflow-y: visible !important;
     overscroll-behavior-y: auto;
   }
@@ -6078,7 +6137,7 @@ html.dark[data-color-mode='mono'] .topbar-model-status {
      base `overflow-y: auto; overscroll-behavior-y: contain` still marks main
      as a scroll container, so wheel/touch scrolling dies inside it instead of
      chaining up to the page. Chat/goal keep their own inner scroll. */
-  html.is-native-app .workspace-main:not(.workspace-main--chat):not(.workspace-main--goal){
+  html.is-native-app .workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels){
     overflow-y: visible !important;
     overscroll-behavior-y: auto;
   }
@@ -7466,14 +7525,14 @@ html.is-native-app .topbar-model-trigger {
 }
 html.is-native-app .topbar-model-trigger > span:first-child { overflow: visible !important; text-overflow: clip !important; white-space: nowrap !important; }
 
-/* 需求6：移动侧栏取消加粗；会话行隐藏顶置/更多按钮，标题占满 */
+/* 移动侧栏沿用常规字重，置顶操作收进会话的更多菜单。 */
 .sidebar-nav.is-mobile .sidebar-project__session { font-size: 16px; font-weight: 400; }
 .sidebar-nav.is-mobile .sidebar-project__header { font-size: 17px; font-weight: 400; }
 .sidebar-nav.is-mobile .sidebar-nav__primary .sidebar-text,
 .sidebar-nav.is-mobile .sidebar-nav__scroll .sidebar-text { font-size: 16px; font-weight: 400; }
 .sidebar-nav.is-mobile svg { transform: scale(1.1); transform-origin: center; }
 .sidebar-nav.is-mobile .sidebar-project__session .sidebar-project__pin { display: none !important; }
-.sidebar-nav.is-mobile .sidebar-project__session .sidebar-project__more { visibility: hidden !important; }
+.sidebar-nav.is-mobile .sidebar-project__session .sidebar-project__more { opacity: 1; }
 
 /* 需求6：会话盒子左边距减半（26px -> 13px） */
 .sidebar-nav.is-mobile .sidebar-project__session { padding-left: 13px; }
@@ -7688,6 +7747,158 @@ path.knowledge-plan-edge.is-selected { opacity: .7 !important; }
 .workspace-topbar .topbar-menu-trigger,
 .workspace-topbar .topbar-graph-toggle,
 .workspace-topbar .topbar-status { transition: transform .18s ease; }
+
+/* 容器级响应式 Composer：依据中间对话区实际宽度 (.chat-canvas-page / chat-pane)
+   在多栏并行展开或拖拽分栏时实时切换两行独立布局与紧凑密度，不再只依赖窗口断点。 */
+@container chat-pane (max-width: 499px) {
+  .chat-composer {
+    --composer-textarea-min: 44px;
+    --composer-textarea-max: 160px;
+  }
+  .chat-composer [data-slot='input-group'] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    grid-template-areas:
+      "body body body"
+      "start . end";
+    column-gap: 4px;
+    row-gap: 4px;
+    min-height: 96px;
+    align-items: center;
+    border-radius: 22px;
+    padding: 8px;
+  }
+  .chat-composer__textarea {
+    grid-area: body;
+    width: 100%;
+    min-width: 0;
+    min-height: var(--composer-textarea-min) !important;
+    max-height: var(--composer-textarea-max) !important;
+    padding: 8px 10px 2px !important;
+    line-height: 22px;
+  }
+  .chat-composer.is-expanded .chat-composer__textarea {
+    padding: 8px 40px 4px 10px !important;
+  }
+  .chat-composer__start {
+    grid-area: start;
+    align-self: center;
+    padding: 0 !important;
+  }
+  .chat-composer__end {
+    grid-area: end;
+    align-self: center;
+    gap: 3px !important;
+    padding: 0 !important;
+  }
+  .chat-composer__resize {
+    top: 6px;
+    right: 6px;
+    width: 28px;
+    height: 28px;
+  }
+  .chat-composer__resize svg {
+    width: 16px;
+    height: 16px;
+  }
+  .chat-composer__mode {
+    height: 30px;
+    padding: 0 8px;
+    gap: 3px;
+    font-size: 12.5px;
+  }
+  .chat-composer__microphone,
+  .chat-composer__voice-mode,
+  .chat-composer__mute,
+  .chat-composer__hangup,
+  .chat-composer__submit {
+    width: 34px;
+    height: 34px;
+    min-width: 34px;
+  }
+  .chat-composer__microphone svg,
+  .chat-composer__voice-mode svg {
+    width: 19px;
+    height: 19px;
+  }
+  .chat-workbench-toolbar {
+    gap: 5px;
+    margin-bottom: 6px;
+    padding: 0 2px;
+  }
+  .chat-workbench-toolbar__action {
+    min-height: 30px;
+    padding: 0 9px;
+    gap: 5px;
+    font-size: 12.5px;
+  }
+  .chat-workbench-toolbar__action svg {
+    width: 15px;
+    height: 15px;
+  }
+}
+
+@container chat-pane (max-width: 399px) {
+  .chat-composer [data-slot='input-group'] {
+    border-radius: 20px;
+    padding: 6px 8px;
+  }
+  .chat-composer__textarea {
+    padding: 6px 8px 2px !important;
+  }
+  .chat-composer.is-expanded .chat-composer__textarea {
+    padding: 6px 36px 2px 8px !important;
+  }
+  .chat-composer__end {
+    gap: 2px !important;
+  }
+  .chat-workbench-toolbar {
+    overflow-x: visible;
+  }
+  .chat-workbench-toolbar__actions {
+    flex-wrap: wrap;
+    min-width: 0;
+    gap: 4px;
+  }
+  .chat-workbench-toolbar__action {
+    min-height: 28px;
+    padding: 0 8px;
+    gap: 4px;
+    font-size: 12px;
+  }
+}
+
+@container chat-pane (max-width: 339px) {
+  .chat-composer [data-slot='input-group'] {
+    min-height: 90px;
+    padding: 6px;
+    row-gap: 2px;
+  }
+  .chat-composer__textarea {
+    padding: 6px 6px 2px !important;
+  }
+  .chat-composer.is-expanded .chat-composer__textarea {
+    padding: 6px 32px 2px 6px !important;
+  }
+  .chat-composer__add,
+  .chat-composer__more,
+  .chat-composer__microphone,
+  .chat-composer__voice-mode,
+  .chat-composer__mute,
+  .chat-composer__hangup,
+  .chat-composer__submit {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+  }
+  .chat-composer__resize {
+    top: 4px;
+    right: 4px;
+    width: 26px;
+    height: 26px;
+  }
+}
 
 /* LEARNGRAPH-UI-CONSOLIDATION: 窄屏 Composer 一层外壳 + 一条动作行。
    输入区占满宽度，+ / 录音 / 语音 / 发送 收进底部一条 40px 命中区行。
@@ -7910,10 +8121,10 @@ path.knowledge-plan-edge.is-selected { opacity: .7 !important; }
    removes spatial travel without making the control feel unresponsive.
    -------------------------------------------------------------------------- */
 :root {
-  --lg-sidebar-motion-duration: 340ms;
-  --lg-sidebar-motion-fast: 180ms;
-  --lg-sidebar-motion-ease: cubic-bezier(.32, .72, 0, 1);
-  --lg-sidebar-feedback-ease: cubic-bezier(.4, 0, .2, 1);
+  --lg-sidebar-motion-duration: var(--motion-panel);
+  --lg-sidebar-motion-fast: var(--motion-normal);
+  --lg-sidebar-motion-ease: var(--ease-enter);
+  --lg-sidebar-feedback-ease: var(--ease-standard);
 }
 
 /* Desktop rail ------------------------------------------------------------ */
@@ -8055,7 +8266,7 @@ path.knowledge-plan-edge.is-selected { opacity: .7 !important; }
 
 @media (prefers-reduced-motion: no-preference) and (min-width: 1025px) {
   .sidebar-project__sessions {
-    animation: lg-sidebar-folder-open 220ms var(--lg-sidebar-motion-ease) both;
+    animation: lg-sidebar-folder-open var(--motion-card) var(--lg-sidebar-motion-ease) both;
   }
 }
 
@@ -8075,15 +8286,15 @@ path.knowledge-plan-edge.is-selected { opacity: .7 !important; }
   .mobile-nav-drawer {
     opacity: 0;
     transition:
-      transform 320ms var(--lg-sidebar-motion-ease),
+      transform var(--lg-sidebar-motion-duration) var(--lg-sidebar-motion-ease),
       opacity var(--lg-sidebar-motion-fast) var(--lg-sidebar-feedback-ease),
-      visibility 0s linear 320ms;
+      visibility 0s linear var(--lg-sidebar-motion-duration);
   }
 
   .mobile-nav-drawer.is-open {
     opacity: 1;
     transition:
-      transform 320ms var(--lg-sidebar-motion-ease),
+      transform var(--lg-sidebar-motion-duration) var(--lg-sidebar-motion-ease),
       opacity var(--lg-sidebar-motion-fast) var(--lg-sidebar-feedback-ease),
       visibility 0s linear;
   }
@@ -8099,15 +8310,15 @@ path.knowledge-plan-edge.is-selected { opacity: .7 !important; }
   .workspace-shell--rail-collapsed .context-rail {
     opacity: 0;
     transition:
-      transform 340ms var(--lg-sidebar-motion-ease),
+      transform var(--lg-sidebar-motion-duration) var(--lg-sidebar-motion-ease),
       opacity var(--lg-sidebar-motion-fast) var(--lg-sidebar-feedback-ease),
-      visibility 0s linear 340ms;
+      visibility 0s linear var(--lg-sidebar-motion-duration);
   }
 
   .workspace-shell--graph-open .context-rail {
     opacity: 1;
     transition:
-      transform 340ms var(--lg-sidebar-motion-ease),
+      transform var(--lg-sidebar-motion-duration) var(--lg-sidebar-motion-ease),
       opacity var(--lg-sidebar-motion-fast) var(--lg-sidebar-feedback-ease),
       visibility 0s linear;
   }

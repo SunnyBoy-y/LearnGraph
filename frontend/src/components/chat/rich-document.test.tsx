@@ -232,7 +232,7 @@ describe("rich document in the existing message lane", () => {
     expect(screen.getByText("卡片过窄，两侧空间浪费。")).toBeInTheDocument();
     expect(screen.getByText("充分利用宽度，统一表单边界。")).toBeInTheDocument();
     expect(screen.getByText("上方由标题、双列布局、两个独立 SVG 和说明文字共同组成。")).toBeInTheDocument();
-    expect(container.querySelectorAll(".rich-svg-figure[data-display-mode='inline']")).toHaveLength(2);
+    expect(container.querySelectorAll(".inline-content--inline[data-display-mode='inline']")).toHaveLength(2);
     expect(container.querySelector(".rich-doc__card")).toBeInTheDocument();
     expect(container.querySelector(".rich-doc__column")).toBeInTheDocument();
     expect(container.querySelector("hr")).toBeInTheDocument();

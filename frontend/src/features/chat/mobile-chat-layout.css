@@ -1,0 +1,79 @@
+.workspace-main--chat:has(.is-phone-chat) {
+  height: min(100dvh, var(--chat-visible-height, 100dvh));
+}
+
+/* The top bar overlays the canvas; keep the first reply's controls below it. */
+.chat-canvas-page.is-phone-chat .chat-messages-content {
+  padding-block-start: 64px;
+}
+
+/* The phone canvas uses equal page insets and does not reserve an outline lane. */
+.chat-canvas-page.is-phone-chat:has(.chat-messages-content.chat-outline-lane) {
+  --chat-rail-gutter-end: 12px;
+  --chat-rail-max-width: 100%;
+}
+
+.chat-canvas-page.is-phone-chat [data-conversation-scroll] {
+  --conversation-scrollbar-gutter: auto;
+  scrollbar-width: none;
+  scroll-padding-block-start: 48px;
+}
+
+/* The mobile composer spans the canvas independently of the reply-outline lane. */
+.chat-canvas-page.is-phone-chat .chat-composer-dock {
+  --chat-rail-gutter-start: 12px;
+  --chat-rail-gutter-end: 12px;
+  --chat-scroll-gutter: 0px;
+  --chat-rail-max-width: 100%;
+  box-sizing: border-box;
+  width: calc(100% - 24px);
+}
+
+.chat-canvas-page.is-phone-chat .chat-composer-dock:not(.is-enlarged) {
+  position: relative;
+  inset: auto;
+  flex: 0 0 auto;
+  margin-inline: 12px;
+  transform: none;
+}
+
+.chat-canvas-page.is-phone-chat:not(.is-new-chat-welcome) .chat-composer-dock:not(.is-enlarged) {
+  padding-block-end: max(6px, var(--chat-bottom-safe-area, env(safe-area-inset-bottom, 0px)));
+}
+
+.chat-canvas-page.is-phone-chat.is-new-chat-welcome {
+  scrollbar-gutter: auto;
+}
+
+.chat-canvas-page.is-phone-chat.is-new-chat-welcome .chat-composer-dock:not(.is-enlarged) {
+  flex-grow: 1;
+  min-height: auto;
+  padding-block-end: max(8px, var(--chat-bottom-safe-area, env(safe-area-inset-bottom, 0px))) !important;
+}
+
+.chat-canvas-page.is-phone-chat .chat-composer-dock.is-enlarged {
+  inset-inline: 12px;
+  transform: none;
+  bottom: max(6px, var(--chat-bottom-safe-area, env(safe-area-inset-bottom, 0px)));
+}
+
+/* In normal flow the flex scroller already stops at the top of the dock. */
+.chat-canvas-page.is-phone-chat:not(:has(.chat-composer-dock.is-enlarged)) .chat-messages-content {
+  padding-block-end: calc(8px + var(--conversation-tail-space, 0px));
+}
+
+.is-phone-chat .chat-workbench-toolbar {
+  margin-block-end: 2px;
+}
+
+.is-phone-chat .chat-workbench-toolbar__action {
+  min-height: 40px;
+}
+
+.is-phone-chat .chat-composer:not(.is-enlarged) [data-slot='input-group'] {
+  min-height: 100px;
+}
+
+.is-phone-chat .chat-composer:not(.is-enlarged) .chat-composer__textarea {
+  --composer-textarea-max: clamp(44px, calc(var(--chat-visible-height, 100dvh) * .26), 132px);
+}

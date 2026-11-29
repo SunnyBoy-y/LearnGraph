@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { FileText, Globe } from "lucide-react";
 import { citationHttpUrl } from "@/lib/citation-url";
+import { workspaceContextBridge } from "@/features/chat/workspace-context-bridge";
 
 import {
   Popover,
@@ -67,6 +68,15 @@ function sourceDate(value: string | undefined) {
 function CitationSourceItem({ source }: { source: CitationSource }) {
   const href = sourceUrl(source);
   const date = sourceDate(source.publishedAt);
+  const documentMatch =
+    source.kind === "document"
+      ? /^\/w\/[^/]+\/documents\/([^/?#]+)/.exec(source.url)
+      : null;
+  const parsedPage = (() => {
+    const loc = source.locator ?? "";
+    const match = /(?:page[:\s]*|第\s*|p\.?\s*)(\d+)/i.exec(loc);
+    return match ? Number(match[1]) : undefined;
+  })();
   const body = (
     <>
       <span className="citation-source-header">
@@ -78,6 +88,27 @@ function CitationSourceItem({ source }: { source: CitationSource }) {
       {date ? <time className="citation-source-meta" dateTime={source.publishedAt}>{date}</time> : null}
     </>
   );
+  if (documentMatch?.[1]) {
+    const fileId = decodeURIComponent(documentMatch[1]);
+    return (
+      <button
+        type="button"
+        className="citation-source-item text-left"
+        data-citation-id={source.id}
+        onClick={(event) => {
+          event.stopPropagation();
+          workspaceContextBridge.requestNavigateResource({
+            fileId,
+            filename: source.title,
+            page: parsedPage,
+            locator: source.locator,
+          });
+        }}
+      >
+        {body}
+      </button>
+    );
+  }
   return href ? (
     <a className="citation-source-item" href={href} target="_blank" rel="noopener noreferrer"
       data-citation-id={source.id} onClick={(event) => event.stopPropagation()}>

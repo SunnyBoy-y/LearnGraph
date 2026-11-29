@@ -23,9 +23,30 @@ const kaomoji = [
   ['挥手', '(￣▽￣)ノ'], ['得意', '(￣▽￣)✧'], ['无奈', '¯\\_(ツ)_/¯'], ['睡觉', '(－_－) zzZ'],
 ] as const;
 
-export function StickerPicker({ onSelect, onInsertText, disabled = false }: { onSelect: (sticker: Sticker) => void; onInsertText: (text: string) => void; disabled?: boolean }) {
+export function StickerPicker({
+  onSelect,
+  onInsertText,
+  disabled = false,
+  open: controlledOpen,
+  onOpenChange,
+  triggerClassName,
+  hideTrigger = false,
+}: {
+  onSelect: (sticker: Sticker) => void;
+  onInsertText: (text: string) => void;
+  disabled?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  triggerClassName?: string;
+  hideTrigger?: boolean;
+}) {
   const auth = useAuth();
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setInternalOpen(next);
+    onOpenChange?.(next);
+  };
   const triggerRef = useRef<HTMLButtonElement>(null);
   const selectionPendingRef = useRef(false);
   const openRef = useRef(open);
@@ -37,7 +58,21 @@ export function StickerPicker({ onSelect, onInsertText, disabled = false }: { on
   const pipeline = useQuery({ queryKey: ['stickers', auth.workspaceId, auth.userId, 'pipeline'], queryFn: getStickerPipeline, enabled: open && tab === 'stickers', refetchInterval: () => adaptivePollInterval(open && tab === 'stickers' ? 3000 : false) });
   const items = tab === 'emoji' ? emoji : kaomoji;
   return <><Popover open={open} onOpenChange={setOpen}>
-    <PopoverTrigger asChild><Button ref={triggerRef} aria-label="选择表情包" className="size-8 shrink-0" disabled={disabled} size="icon" type="button" variant="ghost"><Smile className="size-[18px]" /></Button></PopoverTrigger>
+    <PopoverTrigger asChild>
+      <Button
+        ref={triggerRef}
+        aria-hidden={hideTrigger || undefined}
+        aria-label="选择表情包"
+        className={hideTrigger ? "chat-composer__hidden-anchor" : (triggerClassName ? `chat-composer__sticker size-8 shrink-0 ${triggerClassName}` : "chat-composer__sticker size-8 shrink-0")}
+        disabled={disabled}
+        size="icon"
+        tabIndex={hideTrigger ? -1 : undefined}
+        type="button"
+        variant="ghost"
+      >
+        <Smile className="size-[18px]" />
+      </Button>
+    </PopoverTrigger>
     <PopoverContent align="start" className="w-[min(22rem,calc(100vw-2rem))] p-3" side="top" onCloseAutoFocus={event => {
       if (!selectionPendingRef.current) return;
       selectionPendingRef.current = false;

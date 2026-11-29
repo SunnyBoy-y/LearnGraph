@@ -24,6 +24,7 @@ import type {
   SuggestedPromptRequest,
 } from '@/types/sessions'
 import type { UIActionRequest } from '@/lib/stream-ui'
+import { clientLocation, type ClientLocation } from '@/lib/client-location'
 
 import { apiClient } from './client'
 import type { ApiRequestOptions, ApiStreamOptions } from './client'
@@ -318,9 +319,9 @@ export function streamSessionMessage(
   payload: MessageCreateRequest,
   options: ApiStreamOptions = {},
 ): AsyncGenerator<SseEvent<SessionMessageStreamData>> {
-  return apiClient.postSse<SessionMessageStreamData, MessageCreateRequest>(
+  return apiClient.postSse<SessionMessageStreamData, MessageCreateRequest & { client_location?: ClientLocation }>(
     `/sessions/${encodeURIComponent(sessionId)}/messages/stream`,
-    payload,
+    { ...payload, client_location: payload.generation_mode === 'image' ? undefined : clientLocation() },
     options,
   )
 }
@@ -366,9 +367,9 @@ export function retrySessionMessage(
   payload: MessageRetryRequest = {},
   options: ApiStreamOptions = {},
 ): AsyncGenerator<SseEvent<SessionMessageStreamData>> {
-  return apiClient.postSse<SessionMessageStreamData, MessageRetryRequest>(
+  return apiClient.postSse<SessionMessageStreamData, MessageRetryRequest & { client_location?: ClientLocation }>(
     `/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/retry`,
-    payload,
+    { ...payload, client_location: clientLocation() },
     options,
   )
 }

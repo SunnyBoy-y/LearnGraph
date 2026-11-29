@@ -51,7 +51,7 @@ export function useSessionNeighborhood(workspaceId: string, id?: string) {
 }
 export type SessionMetadata = SessionSummary & Partial<Pick<Session, 'model_snapshot' | 'context_capsule' | 'current_node_id'>>
 
-export function useSessionPicker(workspaceId: string, query: string, enabled: boolean, composing = false) {
+export function useSessionPicker(workspaceId: string, query: string, enabled: boolean, composing = false, projectId?: string) {
   const [debounced, setDebounced] = useState(query.trim())
   useEffect(() => {
     if (composing) return
@@ -59,8 +59,8 @@ export function useSessionPicker(workspaceId: string, query: string, enabled: bo
     return () => window.clearTimeout(timer)
   }, [query, composing])
   const pages = useInfiniteQuery({
-    queryKey: workspaceQueryKey(workspaceId, 'sessions', 'picker', debounced),
-    queryFn: ({ pageParam, signal }) => listSessionPage({ roots_only: false, q: debounced || undefined }, pageParam, { signal }),
+    queryKey: workspaceQueryKey(workspaceId, 'sessions', 'picker', debounced, projectId),
+    queryFn: ({ pageParam, signal }) => listSessionPage({ project_id: projectId, roots_only: false, q: debounced || undefined }, pageParam, { signal }),
     initialPageParam: {} as SessionPageParam,
     getNextPageParam: page => page.has_more && page.next_cursor ? { cursor: page.next_cursor, direction: 'next' as const } : undefined,
     getPreviousPageParam: page => page.has_previous && page.previous_cursor ? { cursor: page.previous_cursor, direction: 'previous' as const } : undefined,

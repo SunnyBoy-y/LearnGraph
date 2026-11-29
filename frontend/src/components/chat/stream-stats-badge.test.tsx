@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MessageActions } from '@/components/ai-elements/message'
 import { CopyMessageAction } from '@/components/shared/copy-feedback'
@@ -11,6 +11,10 @@ import { beginStreamStats, recordStreamDelta } from '@/features/chat/stream-stat
 import { renderWithProviders } from '@/test/render'
 import type { Message } from '@/types/sessions'
 import { StreamStatsAction, StreamStatsBadge } from './stream-stats-badge'
+
+let performance: { stream_stats?: boolean; cache_hit?: boolean }
+beforeEach(() => { performance = {} })
+vi.mock('@/lib/user-preferences', () => ({ useUserPreference: () => ({ data: { value: performance }, scope: { enabled: true }, isSuccess: true }) }))
 
 const sampleTrace = {
   first_token_ms: 3500,
@@ -42,8 +46,8 @@ const testAuthValue: AuthContextValue = {
 
 describe('StreamStatsBadge and StreamStatsAction', () => {
   it('hides standalone completed stats when showCompleted is false and renders stats in the action bar', async () => {
-    window.localStorage.setItem('learngraph.showStreamStats', '1')
-    window.localStorage.setItem('learngraph.showCacheHit', '1')
+    performance.stream_stats = true
+    performance.cache_hit = true
     const user = userEvent.setup()
 
     const { container } = render(
@@ -96,7 +100,7 @@ describe('StreamStatsBadge and StreamStatsAction', () => {
   })
 
   it('opens on hover, stays open when moving into the popover, and pins on click', async () => {
-    window.localStorage.setItem('learngraph.showStreamStats', '1')
+    performance.stream_stats = true
     const user = userEvent.setup()
 
     render(
@@ -137,7 +141,7 @@ describe('StreamStatsBadge and StreamStatsAction', () => {
   })
 
   it('opens on keyboard focus and hides cache row when cache-hit setting is disabled', async () => {
-    window.localStorage.setItem('learngraph.showStreamStats', '1')
+    performance.stream_stats = true
     const user = userEvent.setup()
 
     render(
@@ -189,8 +193,8 @@ describe('StreamStatsBadge and StreamStatsAction', () => {
   })
 
   it('wraps completed stats in MessageActions when showCompleted is true by default', async () => {
-    window.localStorage.setItem('learngraph.showStreamStats', '1')
-    window.localStorage.setItem('learngraph.showCacheHit', '1')
+    performance.stream_stats = true
+    performance.cache_hit = true
     const user = userEvent.setup()
 
     const { container } = render(
@@ -212,7 +216,7 @@ describe('StreamStatsBadge and StreamStatsAction', () => {
   })
 
   it('consolidates stats inside the single action bar in RailConversationMessage', () => {
-    window.localStorage.setItem('learngraph.showStreamStats', '1')
+    performance.stream_stats = true
     const message: Message = {
       id: 'rail-msg-1',
       session_id: 'sess-1',

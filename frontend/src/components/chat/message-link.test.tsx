@@ -38,6 +38,10 @@ describe("message links", () => {
     expect(screen.getByTestId("link-location")).toHaveTextContent("/w/workspace/chat/source");
     const link = screen.getByRole("link", { name: "查看原消息" });
     expect(link).not.toHaveAttribute("target");
+    expect(link).toHaveClass("message-link", "message-conversation-link");
+    expect(link.querySelector(".message-conversation-link-icon")).toHaveAttribute("aria-hidden", "true");
+    expect(link.querySelector(".message-conversation-link-label")).toHaveTextContent("查看原消息");
+    expect(link.querySelector(".message-conversation-link-arrow")).toHaveAttribute("aria-hidden", "true");
     fireEvent.click(link);
     expect(screen.getByTestId("link-location")).toHaveTextContent("/w/workspace/chat/destination?message=original");
     expect(screen.queryByRole("button", { name: /预览链接/ })).not.toBeInTheDocument();
@@ -91,7 +95,9 @@ describe("message links", () => {
     expect(card.querySelector("img")).toBeNull();
     expect(card.querySelector(".message-link-site-icon svg")).toBeInTheDocument();
     rerender(<MessageLink href="/w/workspace/documents/file">本地文档</MessageLink>);
-    expect(screen.getByRole("link")).not.toHaveAttribute("target");
+    const localDocLink = screen.getByRole("link");
+    expect(localDocLink).not.toHaveAttribute("target");
+    expect(localDocLink).not.toHaveClass("message-conversation-link");
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     for (const href of ["javascript:alert(1)", "data:text/html,unsafe", "//evil.example/path", "streamdown:incomplete-link"]) {
       rerender(<MessageLink href={href}>不可跳转</MessageLink>);

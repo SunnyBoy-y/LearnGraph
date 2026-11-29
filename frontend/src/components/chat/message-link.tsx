@@ -2,7 +2,7 @@ import {
   Children, isValidElement, useEffect, useRef, useState,
   type ComponentProps, type ReactNode,
 } from "react";
-import { ArrowUpRight, Check, Copy, Eye, Globe } from "lucide-react";
+import { ArrowUpRight, Check, Copy, Eye, Globe, MessageCircle } from "lucide-react";
 import { Link, useInRouterContext } from "react-router-dom";
 import { toast } from '@/lib/notifications';
 import {
@@ -62,9 +62,29 @@ export function MessageLink({
   const label = text && /%[0-9a-f]{2}/i.test(text) ? decodeUrlForDisplay(text) : children;
   if (!external) {
     if (!internal) return <span>{label}</span>;
-    if (inRouter && /^\/w\/[^/]+\/chat\/[^/?#]+(?:[?#]|$)/.test(internal)) {
-      // Streamdown's external-link handler must not intercept local navigation.
-      return <Link {...props} to={internal} onClick={undefined} target={undefined} className={className}>{label}</Link>;
+    const isConversationLink = /^\/w\/[^/]+\/chat\/[^/?#]+(?:[?#]|$)/.test(internal);
+    if (isConversationLink) {
+      const conversationClassName = cn("message-link message-conversation-link", className);
+      const content = (
+        <>
+          <MessageCircle aria-hidden="true" className="message-conversation-link-icon" />
+          <span className="message-conversation-link-label">{label}</span>
+          <ArrowUpRight aria-hidden="true" className="message-conversation-link-arrow" />
+        </>
+      );
+      if (inRouter) {
+        // Streamdown's external-link handler must not intercept local navigation.
+        return (
+          <Link {...props} to={internal} onClick={undefined} target={undefined} className={conversationClassName}>
+            {content}
+          </Link>
+        );
+      }
+      return (
+        <a {...props} href={internal} className={conversationClassName}>
+          {content}
+        </a>
+      );
     }
     return <a {...props} href={internal} className={className}>{label}</a>;
   }

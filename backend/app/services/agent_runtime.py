@@ -229,8 +229,16 @@ class AgentToolRuntime:
         definitions.extend(self._chart_tool_definitions())
         from app.services.stream_ui import tool_definitions as stream_ui_tools
         definitions.extend(stream_ui_tools())
+        from app.services.native_widgets import tool_definition as native_widget_tool
+        definitions.append(native_widget_tool())
+        from app.services.card_protocol import tool_definition as interactive_card_tool
+        definitions.append(interactive_card_tool())
+        from app.services.native_settings import tool_definitions as settings_tools
+        definitions.extend(settings_tools())
         from app.services.stickers import tool_definitions as sticker_tools
         definitions.extend(sticker_tools())
+        from app.services.im_tools import tool_definitions as im_tool_definitions
+        definitions.extend(im_tool_definitions())
         definitions.extend(self._learning_orchestration_tool_definitions())
         definitions.extend(self._voice_practice_tool_definitions())
         # Read-only observation of interactive sub-application events (T1.4).
@@ -244,6 +252,9 @@ class AgentToolRuntime:
         # addressable in Agent mode; without these tools the model cannot see
         # or reference an image from an earlier turn.
         definitions.extend(self._session_file_tool_definitions())
+        from app.services.document_harness_tools import document_harness_tool_definitions
+
+        definitions.extend(document_harness_tool_definitions())
         # Trusted host-side acquisition bridges public search results and the
         # durable session workspace without granting network access to sandbox
         # commands. Every remote host still passes generic egress approval.
@@ -281,8 +292,11 @@ class AgentToolRuntime:
         # Qwen companion with .fetch) makes it available even when "联网" is
         # off, since fetching a single authorized URL is not a blanket
         # web-search action and the URL is always SSRF/allow-list gated.
+        from app.providers.realtime_information import information_tool_definitions, location_tool_definition
+        definitions.append(location_tool_definition())
+        from app.services.learning_resource_tools import tool_definitions as resource_tool_definitions
+        definitions.extend(resource_tool_definitions())
         if web_search_enabled:
-            from app.providers.realtime_information import information_tool_definitions
             definitions.extend(information_tool_definitions())
             # Independent of AnySearch; the existing route gate still applies.
             # No change to hosted search or general search-provider selection.
@@ -313,10 +327,12 @@ class AgentToolRuntime:
         if self.memory_tools is not None and memory_enabled:
             definitions.extend(self._memory_tool_definitions())
         from app.services.runtime_tool_catalog import compact_definitions
+        from app.services.settings_card_policy import CARD_FOR_TOOL
 
         from app.services.web_tool_policy import web_tool_allowed
         definitions = list({d["function"]["name"]: d for d in definitions
-                            if d["function"]["name"] not in (excluded_tool_names or set())
+                            if d["function"]["name"] not in CARD_FOR_TOOL
+                            and d["function"]["name"] not in (excluded_tool_names or set())
                             and web_tool_allowed(self, d["function"]["name"], search_route=getattr(self, "search_route", "auto") if web_search_enabled else "disabled")}.values())
         definitions, catalog = compact_definitions(
             definitions, management_names={d["function"]["name"] for d in management},
@@ -1202,8 +1218,8 @@ class AgentToolRuntime:
                     "name": "propose_memory_draft",
                     "description": (
                         "Propose a MemoryDraft (CREATE/UPDATE/…); does not write active "
-                        "memory unless auto_commit is allowed by policy. Prefer drafts "
-                        "over direct long-term writes."
+                        "memory unless auto_commit is allowed by policy. For an interactive review in chat, "
+                        "keep auto_commit=false and omit session_id to use the current session."
                     ),
                     "parameters": {
                         "type": "object",
@@ -1381,7 +1397,9 @@ class AgentToolRuntime:
                         "assistant message stream (weather_card, metric_card, "
                         "option_group, single_choice, multiple_choice, fill_blank, "
                         "short_answer_table, image_frame, code_trainer). Prefer this over free-form "
-                        "HTML/React for forms, metrics, and weather. "
+                        "HTML/React for forms and metrics. For real-time weather, call get_weather "
+                        "which automatically renders the official native WeatherCard; never emit a "
+                        "duplicate weather_card after get_weather. "
                         "CRITICAL: never pass JSON null for optional fields — omit them. "
                         "Option cards need non-empty options[{id,label}]; "
                         "single/multiple choice need title or prompt; "
@@ -1451,11 +1469,16 @@ class AgentToolRuntime:
                     "description": (
                         "Publish a channel-B magic_card Message Part from a complete, "
                         "self-contained preview_html document or fragment. Inline HTML, "
-                        "CSS, and JavaScript run inside an opaque-origin sandboxed iframe, "
-                        "not the host DOM. Include all executable source in this call; do "
-                        "not depend on sandbox files or a React build. Do not use CDN or "
-                        "remote scripts, images, fonts, module imports, fetch, WebSocket, "
-                        "or other network resources. Do not use this for ordinary forms."
+                        "CSS, and JavaScript run inside an opaque-origin sandboxed iframe "
+                        "(with WebGL, Canvas, Pointer Lock, fullscreen, and host-injected "
+                        "offline ES Module Import Map), not the host DOM. Preinstalled local "
+                        "libraries available via `<script type=\"module\">` without network: "
+                        "`three` (and `three/addons/*` such as `PointerLockControls.js`, "
+                        "`OrbitControls.js`), `echarts`, `d3`, `matter-js`, `p5`. "
+                        "Include all executable source in this call; do not depend on "
+                        "sandbox files or a React build. Do not use external CDN or "
+                        "remote scripts, images, fonts, fetch, WebSocket, or other "
+                        "network resources. Do not use this for ordinary forms."
                     ),
                     "parameters": {
                         "type": "object",
@@ -1494,8 +1517,11 @@ class AgentToolRuntime:
                                 "minLength": 1,
                                 "maxLength": MAX_MAGIC_CARD_PREVIEW_CHARS,
                                 "description": (
-                                    "Complete self-contained inline HTML/CSS/JavaScript; "
-                                    "all network access is blocked by the host sandbox."
+                                    "Complete self-contained inline HTML/CSS/JavaScript. "
+                                    "Local ES Module imports (`three`, `three/addons/*`, "
+                                    "`echarts`, `d3`, `matter-js`, `p5`) resolve offline "
+                                    "through the host Import Map; external network access "
+                                    "is blocked by the host sandbox."
                                 ),
                             },
                             "display_mode": {
@@ -2374,15 +2400,6 @@ class AgentToolRuntime:
         definitions.extend(
             [
                 self._function_definition(
-                    "update_setting",
-                    "Update an Agent-visible workspace setting. Account deletion, storage migration, audit deletion, and security-confirmation settings are forbidden.",
-                    {
-                        "key": {"type": "string", "minLength": 1, "maxLength": 120},
-                        "value": {},
-                    },
-                    required=["key", "value"],
-                ),
-                self._function_definition(
                     "set_model_enabled",
                     "Enable or disable one configured Provider model.",
                     {
@@ -2445,12 +2462,11 @@ class AgentToolRuntime:
                 ),
                 self._function_definition(
                     "set_functional_model_default",
-                    "Set or clear the default Provider/model for one functional capability.",
+                    "Set or clear the default Provider/model for a non-chat functional capability. Use settings_present for the workspace default chat model.",
                     {
                         "capability": {
                             "type": "string",
                             "enum": [
-                                "chat",
                                 "vision",
                                 "transcription",
                                 "image_generation",
@@ -2479,12 +2495,6 @@ class AgentToolRuntime:
                     "test_alert_email",
                     "Send a test email through the configured SMTP alert configuration. Requires workspace.manage.",
                     {},
-                ),
-                self._function_definition(
-                    "delete_budget_policy",
-                    "Disable a workspace budget policy by id while retaining alert history. Requires workspace.manage.",
-                    {"policy_id": {"type": "string", "minLength": 1, "maxLength": 36}},
-                    required=["policy_id"],
                 ),
                 self._function_definition(
                     "acknowledge_budget_alert",
@@ -2530,6 +2540,7 @@ class AgentToolRuntime:
                         "workspace_enabled": {"type": "boolean"},
                         "workspace_recall_enabled": {"type": "boolean"},
                         "workspace_learning_enabled": {"type": "boolean"},
+                        "auto_confirm_all": {"type": "boolean"},
                         "session_id": {"type": "string", "minLength": 1, "maxLength": 36},
                         "session_enabled": {"type": "boolean"},
                         "session_recall_enabled": {"type": "boolean"},
@@ -3263,6 +3274,7 @@ class AgentToolRuntime:
         model_supports_image_input: bool = False,
         disclosed_tool_names: set[str] | None = None,
         information_context: dict[str, Any] | None = None,
+        location_resolver: Any = None,
     ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
         self._result_session_id = chat_session_id
         # P1: never carry a write transaction across the tool-call boundary.
@@ -3291,6 +3303,13 @@ class AgentToolRuntime:
                 "web_search_route_denied",
                 "This tool is not authorized by this turn's search route; activating a capability cannot widen that route",
             )
+        from app.services.settings_card_policy import CARD_FOR_TOOL
+
+        if name in CARD_FOR_TOOL:
+            return self._failure(
+                "settings_card_required",
+                f"Use show_native_widget with {CARD_FOR_TOOL[name]}; only the user can apply changes",
+            )
         if disclosed_tool_names is not None and name not in disclosed_tool_names:
             return self._failure(
                 "agent_tool_not_disclosed",
@@ -3299,10 +3318,23 @@ class AgentToolRuntime:
             )
         try:
             arguments = self._parse_arguments(function.get("arguments"), tool_name=name)
+            from app.services.learning_resource_tools import RESOURCE_TOOL_NAMES, execute_resource_tool
+            if name in RESOURCE_TOOL_NAMES:
+                result = execute_resource_tool(
+                    db=self.extensions.db,
+                    workspace_id=self.workspace_id,
+                    user_id=self.actor_id,
+                    name=name,
+                    arguments=arguments,
+                )
+                return self._success(result, {"tool": name}, [])
             if name in {"search_papers", "read_paper"}:
                 from app.services.paper_tools import execute as execute_paper_tool
                 return execute_paper_tool(self, name, arguments, tool_call=tool_call,
                     allowed_domains=allowed_domains, chat_session_id=chat_session_id)
+            if name in {"im_channel_status", "send_im_message"}:
+                from app.services.im_tools import execute as execute_im_tool
+                return execute_im_tool(self, name, arguments, chat_session_id=chat_session_id)
             if name in {"search_stickers", "send_sticker"}:
                 from app.services.stickers import StickerService
                 from app.domain.models import MessagePartRecord, WorkspaceSetting
@@ -3326,6 +3358,29 @@ class AgentToolRuntime:
                 return self._success({"selected": True, "sticker_id": data["sticker_id"], "meaning": data["meaning"], "instruction": "这是已选择的回复内容；若贴纸已足够，无需重复解释。"}, {"tool": name, "artifact": {"type": "sticker", "status": "completed", "data": data}}, [])
             default_budget = 4000 if name in {"sandbox_exec", "sandbox_bash", "sandbox_get_job"} else AGENT_TOOL_RESULT_MAX_BYTES // 4
             self._result_max_bytes = min(AGENT_TOOL_RESULT_MAX_BYTES, max(4096, int(arguments.get("max_output_tokens", default_budget)) * 4))
+            if name in {"settings_search", "settings_read", "settings_present"}:
+                from app.services.native_settings import NativeSettings
+
+                if name == "settings_present" and not (chat_session_id and assistant_message_id and assistant_version_id):
+                    raise AppError(422, "widget_message_required", "A native widget requires a chat reply")
+                output, meta = NativeSettings(self.extensions.db, self.workspace_id, self.actor_id, self.can_manage_providers).run_tool(name, arguments)
+                return self._success(output, {"tool": name, **meta}, [])
+            if name == "show_native_widget":
+                from app.services.native_widgets import show
+
+                if not chat_session_id or not assistant_message_id or not assistant_version_id:
+                    raise AppError(422, "widget_message_required", "A native widget requires a chat reply")
+                output, meta = show(self.extensions.db, self.settings or get_settings(), self.workspace_id, self.actor_id,
+                                    arguments, session_id=chat_session_id)
+                return self._success(output, {"tool": name, **meta}, [])
+            if name == "show_interactive_card":
+                from app.services.card_protocol import show
+
+                if not (chat_session_id and assistant_message_id and assistant_version_id):
+                    raise AppError(422, "widget_message_required", "A native widget requires a chat reply")
+                output, meta = show(self.extensions.db, self.workspace_id, chat_session_id, self.actor_id, arguments,
+                                    message_id=assistant_message_id)
+                return self._success(output, {"tool": name, **meta}, [])
             if name == "ui_stream":
                 from app.services.stream_ui import run_ui_tool
                 if not assistant_message_id or not assistant_version_id:
@@ -3373,11 +3428,42 @@ class AgentToolRuntime:
                 "get_memory_evidence",
                 "propose_memory_draft",
             }:
-                return self._execute_memory_tool(name, arguments, chat_session_id=chat_session_id)
-            if name in {"get_weather", "get_news"}:
+                return self._execute_memory_tool(
+                    name, arguments, chat_session_id=chat_session_id,
+                    render_widget=bool(assistant_message_id and assistant_version_id),
+                )
+            if name in {"get_weather", "get_news", "get_user_location"}:
                 from app.providers.realtime_information import execute_information_tool
-                result = execute_information_tool(name, arguments, information_context)
-                return self._success(result, {"provider": result["provider"]}, result["sources"])
+
+                render_widget = bool(chat_session_id and assistant_message_id and assistant_version_id)
+                try:
+                    result = execute_information_tool(name, arguments, information_context, resolver=location_resolver)
+                except AppError as exc:
+                    if exc.code not in {"location_required", "location_not_found", "location_ambiguous"} or not render_widget or (name == "get_weather" and arguments.get("city")):
+                        raise
+                    from app.services.native_widgets import describe
+
+                    content, meta, sources = self._failure(exc.code, exc.message)
+                    meta["native_widget"] = describe("location.request", "live", resource={
+                        "session_id": chat_session_id, "purpose": "weather" if name == "get_weather" else "location",
+                    })
+                    return content, meta, sources
+                if name == "get_user_location":
+                    return self._success(result, {}, [])
+                meta = {"provider": result["provider"]}
+                if render_widget and name == "get_weather":
+                    from app.services.card_protocol import external_result
+                    meta["native_widget"] = external_result(name, result, session_id=chat_session_id)
+                payload = (
+                    {
+                        **result,
+                        "native_card_rendered": True,
+                        "ui_hint": "原生天气卡片已自动展示，请直接用简洁文字回答，不要再用 ui_stream 或 canvas_emit_trusted_component 重复生成天气卡片，也不要编造缺失数据。",
+                    }
+                    if render_widget and name == "get_weather"
+                    else result
+                )
+                return self._success(payload, meta, result["sources"])
             if name == "get_current_time":
                 if not arguments.get("timezone") and information_context and information_context.get("timezone"):
                     arguments = {**arguments, "timezone": information_context["timezone"]}
@@ -3396,7 +3482,12 @@ class AgentToolRuntime:
                 "canvas_emit_magic_card",
                 "artifact_publish_card",
             }:
-                return self._execute_canvas_tool(name, arguments, chat_session_id=chat_session_id)
+                return self._execute_canvas_tool(
+                    name,
+                    arguments,
+                    chat_session_id=chat_session_id,
+                    assistant_version_id=assistant_version_id,
+                )
             if name in {
                 "component_register_manifest",
                 "component_authorize",
@@ -3459,7 +3550,6 @@ class AgentToolRuntime:
             if name in {
                 "list_settings",
                 "get_setting",
-                "update_setting",
                 "rename_conversation",
                 "get_provider_balance",
                 "get_provider_balance_query_config",
@@ -3474,7 +3564,6 @@ class AgentToolRuntime:
                 "list_secret_labels",
                 # Billing / usage settings.
                 "list_budget_policies",
-                "delete_budget_policy",
                 "get_budget_status",
                 "list_budget_alerts",
                 "acknowledge_budget_alert",
@@ -3608,6 +3697,19 @@ class AgentToolRuntime:
                 )
             if name == "read_session_file":
                 return self._read_session_file(
+                    arguments,
+                    chat_session_id=chat_session_id,
+                    model_supports_image_input=model_supports_image_input,
+                )
+            from app.services.document_harness_tools import (
+                DOCUMENT_HARNESS_TOOL_NAMES,
+                execute_document_harness_tool,
+            )
+
+            if name in DOCUMENT_HARNESS_TOOL_NAMES:
+                return execute_document_harness_tool(
+                    self,
+                    name,
                     arguments,
                     chat_session_id=chat_session_id,
                     model_supports_image_input=model_supports_image_input,
@@ -5970,26 +6072,6 @@ class AgentToolRuntime:
             )
 
         self._require_provider_manage()
-        if name == "update_setting":
-            key = str(arguments.get("key") or "").strip()
-            if not key:
-                raise AppError(422, "invalid_tool_arguments", "key is required")
-            settings_service.require_agent_writable(key)
-            if key == FUNCTIONAL_MODEL_DEFAULTS_SETTING_KEY:
-                raise AppError(
-                    409,
-                    "dedicated_setting_tool_required",
-                    "Use set_functional_model_default so the Provider and model are validated",
-                )
-            item = settings_service.update(
-                key,
-                SettingUpdateRequest(value=arguments.get("value")),
-            )
-            return self._success(
-                {"key": item.key, "value": item.value},
-                {"tool": name, "setting_key": key, "mutated": True},
-                [],
-            )
         if name == "update_provider_balance_query_config":
             from app.domain.schemas.management import ProviderBalanceQueryConfig
 
@@ -6132,6 +6214,8 @@ class AgentToolRuntime:
             )
         if name == "set_functional_model_default":
             capability = str(arguments.get("capability") or "").strip()
+            if capability == "chat":
+                raise AppError(403, "agent_setting_forbidden", "Use settings_present for the default chat model")
             provider_id = arguments.get("provider_id")
             model_id = arguments.get("model_id")
             if (provider_id is None) != (model_id is None):
@@ -6225,19 +6309,6 @@ class AgentToolRuntime:
             return self._success(
                 {"items": items, "count": len(items)},
                 {"tool": name, "count": len(items)},
-                [],
-            )
-        if name == "delete_budget_policy":
-            self._require_provider_manage()
-            policy_id = str(arguments.get("policy_id") or "").strip()
-            if not policy_id:
-                raise AppError(422, "invalid_tool_arguments", "policy_id is required")
-            BillingService(db, self.workspace_id, self.actor_id).delete_budget_policy(
-                policy_id
-            )
-            return self._success(
-                {"policy_id": policy_id, "deleted": True},
-                {"tool": name, "policy_id": policy_id, "mutated": True},
                 [],
             )
         if name == "acknowledge_budget_alert":
@@ -7040,6 +7111,7 @@ class AgentToolRuntime:
         arguments: dict[str, Any],
         *,
         chat_session_id: str,
+        assistant_version_id: str | None = None,
     ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
         from app.services.canvas_cards import (
             build_magic_card_part,
@@ -7069,6 +7141,36 @@ class AgentToolRuntime:
                 raise AppError(422, "invalid_tool_arguments", "component_type is required")
             if not isinstance(props, dict):
                 raise AppError(422, "invalid_tool_arguments", "props must be an object")
+            if (
+                component_type == "weather_card"
+                and assistant_version_id
+                and getattr(self, "db", None) is not None
+            ):
+                from sqlalchemy import select
+                from app.domain.models import MessagePartRecord
+
+                existing_widgets = self.db.scalars(
+                    select(MessagePartRecord).where(
+                        MessagePartRecord.message_version_id == assistant_version_id,
+                        MessagePartRecord.part_type == "widget",
+                    )
+                ).all()
+                if any(
+                    isinstance(item.data, dict)
+                    and item.data.get("widget") == "card.service"
+                    and isinstance(item.data.get("snapshot"), dict)
+                    and item.data["snapshot"].get("kind") == "weather"
+                    for item in existing_widgets
+                ):
+                    return self._success(
+                        {
+                            "shown": True,
+                            "deduplicated": True,
+                            "reason": "native_weather_card_already_rendered",
+                        },
+                        {"canvas": True, "tool": name, "deduplicated": True},
+                        [],
+                    )
             allowed_events = arguments.get("allowed_events")
             if allowed_events is not None and not isinstance(allowed_events, list):
                 raise AppError(422, "invalid_tool_arguments", "allowed_events must be an array")
@@ -7270,6 +7372,7 @@ class AgentToolRuntime:
         arguments: dict[str, Any],
         *,
         chat_session_id: str,
+        render_widget: bool = False,
     ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
         if self.memory_tools is None:
             return self._failure("memory_tools_unavailable", "Memory tools are unavailable")
@@ -7376,7 +7479,13 @@ class AgentToolRuntime:
             )
             draft = self.memory_tools.create_draft(payload)
             data = draft.model_dump(mode="json") if hasattr(draft, "model_dump") else dict(draft)
-            return self._success(data, {"draft_id": data.get("id"), "status": data.get("status")}, [])
+            meta = {"draft_id": data.get("id"), "status": data.get("status")}
+            if (render_widget and data.get("status") == "PENDING" and data.get("id")
+                    and data.get("session_id") == chat_session_id):
+                from app.services.native_widgets import describe
+
+                meta["native_widget"] = describe("memory.diff", "transaction", draft_id=data["id"])
+            return self._success(data, meta, [])
         return self._failure("unknown_memory_tool", f"Unknown memory tool {name}")
 
     @staticmethod

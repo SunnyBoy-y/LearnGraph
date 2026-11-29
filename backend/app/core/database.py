@@ -30,6 +30,9 @@ class Base(DeclarativeBase):
 from app.domain import task_reliability_models as _task_reliability_models  # noqa: E402, F401
 from app.domain import queued_turn_models as _queued_turn_models  # noqa: E402, F401
 from app.domain import sandbox_checkpoint_models as _sandbox_checkpoint_models  # noqa: E402, F401
+from app.domain import reflection_models as _reflection_models  # noqa: E402, F401
+from app.domain import living_agent_models as _living_agent_models  # noqa: E402, F401
+from app.domain import rsi_models as _rsi_models  # noqa: E402, F401
 
 
 settings = get_settings()
@@ -2074,6 +2077,54 @@ def _apply_sqlite_additive_migrations(connection: Any = None) -> None:
         "im_bindings": {
             "preferred_provider_id": "VARCHAR(36)",
             "preferred_model_id": "VARCHAR(160)",
+            "agent_identity_id": "VARCHAR(64)",
+        },
+        "channel_conversations": {
+            "agent_identity_id": "VARCHAR(64)",
+        },
+        "channel_messages": {
+            "sender_agent_identity_id": "VARCHAR(64)",
+            "delivery_mode": "VARCHAR(24) NOT NULL DEFAULT 'relay'",
+        },
+        "agent_self_states": {
+            "is_default": "BOOLEAN NOT NULL DEFAULT 0",
+            "avatar_color": "VARCHAR(32) NOT NULL DEFAULT 'amber'",
+            "user_callname": "VARCHAR(64) NOT NULL DEFAULT '主人'",
+            "relationship_mode": "VARCHAR(32) NOT NULL DEFAULT 'pet'",
+            "born_at": "DATETIME",
+            "onboarding_completed": "BOOLEAN NOT NULL DEFAULT 0",
+            "bio_text": "TEXT NOT NULL DEFAULT ''",
+            "active_intention_ids_json": "JSON NOT NULL DEFAULT '[]'",
+            "behavior_policies_json": "JSON NOT NULL DEFAULT '[]'",
+            "state_version": "INTEGER NOT NULL DEFAULT 1",
+        },
+        "agent_intentions": {
+            "agent_identity_id": "VARCHAR(64)",
+            "origin": "VARCHAR(32) NOT NULL DEFAULT 'self_initiated'",
+            "motivation_note": "TEXT NOT NULL DEFAULT ''",
+            "evidence_refs_json": "JSON NOT NULL DEFAULT '[]'",
+            "checkpoint_json": "JSON NOT NULL DEFAULT '{}'",
+            "artifact_refs_json": "JSON NOT NULL DEFAULT '[]'",
+            "delivery_policy": "VARCHAR(32) NOT NULL DEFAULT 'decide_after_completion'",
+            "expires_at": "DATETIME",
+        },
+        "agent_activity_logs": {
+            "agent_identity_id": "VARCHAR(64)",
+        },
+        "agent_autobiographical_memories": {
+            "agent_identity_id": "VARCHAR(64)",
+        },
+        "agent_activity_events": {
+            "agent_identity_id": "VARCHAR(64)",
+        },
+        "agent_delivery_outbox": {
+            "agent_identity_id": "VARCHAR(64)",
+        },
+        "agent_diary_entries": {
+            "agent_identity_id": "VARCHAR(64)",
+        },
+        "agent_emotion_events": {
+            "agent_identity_id": "VARCHAR(64)",
         },
     }
     with (nullcontext(connection) if connection is not None else engine.begin()) as connection:
@@ -2087,6 +2138,57 @@ def _apply_sqlite_additive_migrations(connection: Any = None) -> None:
                     connection.exec_driver_sql(
                         f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}"
                     )
+        state_sql = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='agent_self_states'"
+        ).scalar()
+        if isinstance(state_sql, str) and "uq_agent_self_state_workspace_user" in state_sql:
+            cols = [
+                str(row[1])
+                for row in connection.exec_driver_sql("PRAGMA table_info(agent_self_states)")
+            ]
+            col_list = ", ".join(f'"{c}"' for c in cols)
+            rebuilt_sql = re.sub(
+                r",\s*CONSTRAINT\s+uq_agent_self_state_workspace_user\s+UNIQUE\s*\([^)]+\)",
+                "",
+                state_sql,
+                flags=re.IGNORECASE,
+            )
+            rebuilt_sql = rebuilt_sql.replace(
+                "CREATE TABLE agent_self_states",
+                "CREATE TABLE agent_self_states__multi_tmp",
+                1,
+            )
+            connection.exec_driver_sql("DROP TABLE IF EXISTS agent_self_states__multi_tmp")
+            connection.exec_driver_sql(rebuilt_sql)
+            connection.exec_driver_sql(
+                f"INSERT INTO agent_self_states__multi_tmp ({col_list}) "
+                f"SELECT {col_list} FROM agent_self_states"
+            )
+            connection.exec_driver_sql("DROP TABLE agent_self_states")
+            connection.exec_driver_sql(
+                "ALTER TABLE agent_self_states__multi_tmp RENAME TO agent_self_states"
+            )
+            connection.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_agent_self_states_ws_user "
+                "ON agent_self_states(workspace_id, user_id)"
+            )
+        for child_table in (
+            "agent_intentions",
+            "agent_activity_logs",
+            "agent_autobiographical_memories",
+            "agent_activity_events",
+            "agent_delivery_outbox",
+            "agent_diary_entries",
+            "agent_emotion_events",
+        ):
+            connection.exec_driver_sql(
+                f"UPDATE {child_table} SET agent_identity_id = ("
+                "SELECT s.id FROM agent_self_states s "
+                f"WHERE s.workspace_id = {child_table}.workspace_id "
+                f"AND s.user_id = {child_table}.user_id "
+                "ORDER BY s.is_default DESC, s.created_at ASC LIMIT 1"
+                ") WHERE agent_identity_id IS NULL"
+            )
         connection.exec_driver_sql(
             "CREATE INDEX IF NOT EXISTS ix_sandbox_destructive_grant_intent "
             "ON sandbox_destructive_grants(command_intent_digest)"

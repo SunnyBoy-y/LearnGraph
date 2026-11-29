@@ -28,6 +28,8 @@ import "./mobile-chat-layout.css";
 import { useLiveChatMessages } from "./use-live-chat-messages";
 import { useComposerField, promoteComposerScope } from "./composer-session-state";
 import { requestConfirmedStop, type StopState } from "./confirmed-cancellation";
+import { workspaceContextBridge } from "./workspace-context-bridge";
+import { WorkspaceContextBar } from "./workspace-context-bar";
 import {
   useMutation,
   useQueries,
@@ -50,6 +52,7 @@ import {
   History,
   LayoutDashboard,
   ImageIcon,
+  ListChecks,
   LoaderCircle,
   Maximize2,
   Minimize2,
@@ -995,6 +998,16 @@ function ImChannelSessionBanner({
                   重试
                 </Button>
               ) : null}
+              <Button
+                onClick={() =>
+                  navigate(`/w/${workspaceId}/channels`)
+                }
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                打开渠道中心
+              </Button>
               <Button
                 onClick={() =>
                   navigate(`/w/${workspaceId}/settings/extensions?tab=im`)
@@ -2709,7 +2722,7 @@ function ConversationQuickActions({
       title: searchActive
         ? "关闭本轮联网搜索"
         : searchDisabled
-          ? "请先启用 SearchProvider，或确认模型托管联网能力"
+          ? "请先在「设置 → 工具与扩展 → 搜索与网页抓取」启用搜索服务，或切换支持联网的模型"
           : "下一条消息使用已授权的联网搜索",
       onClick: onSearch,
       disabled: searchDisabled,
@@ -2833,6 +2846,29 @@ export function ChatCanvasPage() {
   const isPhoneLayout = usePhoneLayout();
   const chatCanvasRef = useRef<HTMLDivElement>(null);
   useMobileChatViewport(chatCanvasRef, isPhoneLayout);
+  const [chatPaneTier, setChatPaneTier] = useState<"wide" | "compact" | "narrow" | "minimal">("wide");
+  const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  useEffect(() => {
+    const node = chatCanvasRef.current;
+    if (!node) return;
+    const resolveTier = (width: number): "wide" | "compact" | "narrow" | "minimal" => {
+      if (width <= 0 || width >= 500) return "wide";
+      if (width >= 400) return "compact";
+      if (width >= 340) return "narrow";
+      return "minimal";
+    };
+    const syncWidth = (width: number) => {
+      const next = resolveTier(width);
+      setChatPaneTier((current) => (current === next ? current : next));
+    };
+    syncWidth(node.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      syncWidth(entry?.contentRect.width ?? node.getBoundingClientRect().width);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   // On phones the model picker renders inside the top bar (slot owned by the
   // workspace shell) instead of the cramped composer end addon.
   const [topbarModelSlot, setTopbarModelSlot] = useState<HTMLElement | null>(
@@ -3435,16 +3471,31 @@ export function ChatCanvasPage() {
     window.addEventListener("resize", scheduleSync);
     // Re-sync when the pill chrome width changes (model chip, mode switches…).
     const group = el.closest("[data-slot='input-group']");
-    let lastWidth = group ? group.getBoundingClientRect().width : -1;
+    let lastGroupWidth = group ? group.getBoundingClientRect().width : -1;
+    let lastTextareaWidth = el.getBoundingClientRect().width;
     let observer: ResizeObserver | undefined;
-    if (group && typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(([entry]) => {
-        const nextWidth = entry?.contentRect.width ?? group.getBoundingClientRect().width;
-        if (Math.abs(nextWidth - lastWidth) <= 0.5) return;
-        lastWidth = nextWidth;
-        scheduleSync();
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver((entries) => {
+        let widthChanged = false;
+        for (const entry of entries) {
+          if (entry.target === group) {
+            const nextWidth = entry.contentRect.width;
+            if (Math.abs(nextWidth - lastGroupWidth) > 0.5) {
+              lastGroupWidth = nextWidth;
+              widthChanged = true;
+            }
+          } else if (entry.target === el) {
+            const nextWidth = entry.contentRect.width;
+            if (Math.abs(nextWidth - lastTextareaWidth) > 0.5) {
+              lastTextareaWidth = nextWidth;
+              widthChanged = true;
+            }
+          }
+        }
+        if (widthChanged) scheduleSync();
       });
-      observer.observe(group);
+      if (group) observer.observe(group);
+      observer.observe(el);
     }
     return () => {
       window.removeEventListener("resize", scheduleSync);
@@ -5977,6 +6028,20 @@ export function ChatCanvasPage() {
     if (draft) setComposerText(draft);
   }, [composerText, goalFlow.stage, persistedGoalMode, sessionId, workspaceId, setComposerText]);
 
+  // Subscribe to right-rail reader selection actions (解释 / 提问 / 引用到对话).
+  useEffect(() => {
+    return workspaceContextBridge.subscribeQuickAsk((req) => {
+      const page = typeof req.location?.page === "number" ? `（第 ${req.location.page} 页）` : "";
+      if (req.action === "explain") {
+        setComposerText(`请结合上下文解释「${req.title}」${page}中的这段内容：\n> ${req.selectedText}`);
+      } else if (req.action === "ask") {
+        setComposerText(`关于「${req.title}」${page}选中的内容，我想问：`);
+      }
+      const textarea = document.querySelector<HTMLTextAreaElement>(".chat-composer__textarea");
+      textarea?.focus();
+    });
+  }, [setComposerText]);
+
   // 智能体模式：把会话消息里的 create 图谱提案实时同步到右侧「目标图谱预览」，
   // 提案待审核 → reviewing；确认后（状态为 confirmed）→ approved（通过审核）。
   useEffect(() => {
@@ -6598,6 +6663,10 @@ export function ChatCanvasPage() {
             ? activeLearningNode?.nodeIds?.slice(0, 8) ??
               (activeLearningNode?.nodeId ? [activeLearningNode.nodeId] : [])
             : [],
+        workspace_context:
+          requestedGenerationMode === "text"
+            ? workspaceContextBridge.buildFrozenSnapshot()
+            : undefined,
         provider_id: requestProvider.id,
         model_id: requestModelId,
         thinking_mode:
@@ -9713,7 +9782,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     if (!canUseNetworkSearch) {
       toast.message("无法开启联网搜索", {
         description:
-          "当前没有已启用的 SearchProvider，且模型不托管联网能力。请到 Provider 管理中启用搜索服务后重试。",
+          "当前未启用搜索服务，且所选模型不自带联网能力。请前往「设置 → 工具与扩展 → 搜索与网页抓取」开启搜索服务后重试。",
       });
     }
     focusComposer();
@@ -9746,15 +9815,15 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     {
       id: "long-goal" as const,
       label: "长程任务",
-      description: "围绕可验收的目标持续执行",
+      description: "在当前对话中自动多步推进，直到达成验收条件",
       keywords: "goal 长程 自动任务",
       disabled: sessionIsClosed || !supportsAgentMode || goalMode || voiceBlocksComposer,
-      Icon: Target,
+      Icon: ListChecks,
     },
     {
       id: "goal" as const,
       label: "设定学习目标",
-      description: "进入 Goal 澄清流程",
+      description: "通过对话明确想学的内容，并生成学习图谱",
       keywords: "目标 goal",
       disabled: sessionIsClosed && !goalMode,
       Icon: Target,
@@ -9764,7 +9833,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       label: "绘图",
       description: activeImageProvider
         ? `使用 ${selectedImageModel?.id ?? defaultImageModelId}`
-        : "需启用绘图 Provider 与默认模型",
+        : "请先在「设置 → 模型与服务」启用绘图模型",
       keywords: "绘图 图片 image",
       disabled:
         sessionIsClosed || !activeImageProvider || !selectedImageModel,
@@ -9775,9 +9844,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       label: "网络搜索",
       description: canUseNetworkSearch
         ? hasAuthorizedAgentSearchProvider
-          ? "通过已启用的 SearchProvider 检索公开网页"
+          ? "通过已启用的搜索服务检索公开网页"
           : "使用模型托管网页搜索"
-        : "请先在 Provider 管理中点「启用」SearchProvider，或确认模型托管联网能力",
+        : "请先在「设置 → 工具与扩展 → 搜索与网页抓取」启用搜索服务，或切换支持联网的模型",
       keywords: "网络 搜索 search",
       disabled: sessionIsClosed || !canUseNetworkSearch,
       Icon: Search,
@@ -9788,7 +9857,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       description: supportsAgentMode
         ? hasAuthorizedAgentSearchProvider
           ? "启用工具循环；联网需打开「联网」开关"
-          : "启用工具循环；SearchProvider 探测通过后仍须「启用」才能联网"
+          : "启用工具循环；如需联网，请先在「工具与扩展 → 搜索与网页抓取」启用搜索服务"
         : "需支持结构化工具调用的远程模型",
       keywords: "智能体 agent",
       disabled: sessionIsClosed || !supportsAgentMode,
@@ -9806,16 +9875,16 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     },
     {
       id: "roadmap" as const,
-      label: "学习路线",
-      description: "由智能体读取路线或创建待审核的重规划草稿",
+      label: "学习计划",
+      description: "查看当前图谱的学习计划与下一步安排",
       keywords: "路线 计划 roadmap action",
       disabled: sessionIsClosed || !supportsAgentMode,
       Icon: GitBranch,
     },
     {
       id: "schedule" as const,
-      label: "日程规划",
-      description: "由智能体读取、创建或调整带时间的学习行动",
+      label: "日程安排",
+      description: "按日期和可用时间安排或调整学习任务",
       keywords: "日程 计划 安排 calendar schedule action",
       disabled: sessionIsClosed || !supportsAgentMode,
       Icon: CalendarDays,
@@ -9994,34 +10063,34 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       }
       if (action === "roadmap") {
         prepareTaskPrompt(
-          "请读取当前学习目标的路线，说明下一步行动、前置阻塞和可执行建议；如需调整，只创建待审核的路线草稿。",
+          "帮我查看当前学习计划的下一步安排、前置依赖和学习建议。",
           { agent: true },
         );
         return;
       }
       if (action === "schedule") {
         prepareTaskPrompt(
-          "请使用日程规划工具读取当前学习行动，并结合目标期限和可用时间创建或调整具体日程；任何路线重规划只生成待审核草稿。",
+          "帮我结合目标期限和近期可用时间，查看并整理接下来的学习日程。",
           { agent: true },
         );
         return;
       }
       if (action === "progress") {
         prepareTaskPrompt(
-          "请读取当前学习节点的掌握度、证据与复习状态，并给出下一步学习建议。",
+          "帮我看看当前学习节点的掌握进度和接下来的复习建议。",
           { agent: true },
         );
         return;
       }
       if (action === "usage") {
         prepareTaskPrompt(
-          "请读取当前工作区的模型用量与预算，分别用 currency=USD 和 currency=CNY 读取原币费用、预算占用和剩余额度；缺少金额明确说待核实，不使用汇率，不合计两个币种。",
+          "帮我查看当前工作区的模型用量、费用和预算剩余情况。",
           { agent: true },
         );
         return;
       }
       prepareTaskPrompt(
-        "请基于当前学习目标、节点和已附资料生成一道可验证的练习，并先说明覆盖的知识点。",
+        "帮我基于当前学习内容出一道练习题，并说明考查的知识点。",
       );
     },
     [
@@ -10344,7 +10413,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
   const showNewChatWelcome = isEmptySession && !roundTasks.length && !longGoal.data && !voiceModeOpen && !goalSetupStarted;
 
   return (
-    <div ref={chatCanvasRef} className={cn("chat-canvas-page relative flex h-full min-h-0 flex-col bg-background", isPhoneLayout && "is-phone-chat", showNewChatWelcome && "is-new-chat-welcome")} data-session-id={sessionId}>
+    <div ref={chatCanvasRef} className={cn("chat-canvas-page relative flex h-full min-h-0 flex-col bg-background", isPhoneLayout && "is-phone-chat", showNewChatWelcome && "is-new-chat-welcome")} data-chat-pane-tier={chatPaneTier} data-session-id={sessionId}>
       {currentSession?.session_kind === "agent" && currentSession.parent_session_id ? <ManagedChildSessionControls sessionId={sessionId} parentId={currentSession.parent_session_id} /> : null}
       {imChannel ? (
         <ImChannelSessionBanner
@@ -10945,7 +11014,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             <Network className="size-3.5" />
             <span>
               {graphAction === "propose_create"
-                ? "下一条消息将由真实模型生成新图谱提案"
+                ? "下一条消息将生成新图谱提案，确认后再应用"
                 : "图谱变更已开启：将围绕当前节点细化/增补子节点，并与现有概念去重"}
             </span>
             <Button
@@ -11028,7 +11097,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           <button
             className="chat-dictation-polish"
             onClick={saveDictatedHotwords}
-            title="把本次听写文本中的关键词加入热词表（paraformer-realtime-v2 生效）"
+            title="把本次听写文本中的关键词加入热词表，提升后续语音识别准确度"
             type="button"
           >
             <span>存入热词表</span>
@@ -11487,6 +11556,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             </ComposerActionMenu>
           </InputGroupAddon>
           <PromptInputBody>
+            <WorkspaceContextBar />
             <PromptInputTextarea
               aria-activedescendant={
                 showMentionMenu
@@ -11605,6 +11675,12 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           </PromptInputBody>
            <InputGroupAddon align="inline-end" className="chat-composer__end">
              {(() => {
+               const foldStickerIntoMore =
+                 !isPhoneLayout && (chatPaneTier === "narrow" || chatPaneTier === "minimal");
+               const foldModelIntoMore = !isPhoneLayout && chatPaneTier === "minimal";
+               const canShowSticker = !voiceModeOpen && generationMode === "text";
+               const showMoreMenu =
+                 foldModelIntoMore || (foldStickerIntoMore && canShowSticker);
                const modelTriggerAriaLabel =
                  generationMode === "image"
                    ? "选择绘图模型"
@@ -11644,11 +11720,15 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                  </Button>
                ) : (
                  <PromptInputButton
+                   aria-hidden={foldModelIntoMore || undefined}
                    aria-label={modelTriggerAriaLabel}
-                   className="chat-composer__mode"
+                   className={foldModelIntoMore ? "chat-composer__hidden-anchor" : "chat-composer__mode"}
                    disabled={modelTriggerDisabled}
+                   tabIndex={foldModelIntoMore ? -1 : undefined}
                    tooltip={
-                     generationMode === "image"
+                     foldModelIntoMore
+                       ? undefined
+                       : generationMode === "image"
                        ? "绘图模型"
                        : {
                            content: "生成配置",
@@ -11752,11 +11832,80 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                );
                // Portal keeps composer state/context while the trigger lives
                // in the top bar on phone widths.
-               return isPhoneLayout && topbarModelSlot
+               const renderedModelMenu = isPhoneLayout && topbarModelSlot
                  ? createPortal(modelMenu, topbarModelSlot)
                  : modelMenu;
+               return (
+                 <>
+                   {renderedModelMenu}
+                   {canShowSticker ? (
+                     <StickerPicker
+                       disabled={
+                         sessionIsClosed ||
+                         closeSessionMutation.isPending ||
+                         goalFlow.busy ||
+                         (goalMode && !effectiveAgentMode)
+                       }
+                       hideTrigger={foldStickerIntoMore}
+                       onInsertText={insertComposerExpression}
+                       onOpenChange={setStickerPickerOpen}
+                       onSelect={addStickerToDraft}
+                       open={stickerPickerOpen}
+                     />
+                   ) : null}
+                   {showMoreMenu ? (
+                     <DropdownMenu>
+                       <DropdownMenuTrigger asChild>
+                         <PromptInputButton
+                           aria-label="更多输入工具"
+                           className="chat-composer__more"
+                           tooltip="更多工具"
+                         >
+                           <MoreHorizontal aria-hidden="true" className="size-[18px]" />
+                         </PromptInputButton>
+                       </DropdownMenuTrigger>
+                       <DropdownMenuContent align="end" side="top" sideOffset={6}>
+                         {foldModelIntoMore ? (
+                           <DropdownMenuItem
+                             disabled={modelTriggerDisabled}
+                            onSelect={() => {
+                              window.requestAnimationFrame(() => setModelMenuOpen(true));
+                            }}
+                           >
+                             {generationMode === "image" ? (
+                               <ImageIcon className="size-4" />
+                             ) : (
+                               <Settings2 className="size-4" />
+                             )}
+                             <span>
+                               {generationMode === "image"
+                                 ? "绘图模型"
+                                 : `生成配置（${modelTriggerChipLabel}）`}
+                             </span>
+                           </DropdownMenuItem>
+                         ) : null}
+                         {foldStickerIntoMore && canShowSticker ? (
+                           <DropdownMenuItem
+                             disabled={
+                               sessionIsClosed ||
+                               closeSessionMutation.isPending ||
+                               goalFlow.busy ||
+                               (goalMode && !effectiveAgentMode)
+                             }
+                            onSelect={() => {
+                              window.requestAnimationFrame(() => setStickerPickerOpen(true));
+                            }}
+                           >
+                             <Smile className="size-4" />
+                             <span>表情与颜文字</span>
+                           </DropdownMenuItem>
+                         ) : null}
+                       </DropdownMenuContent>
+                     </DropdownMenu>
+                   ) : null}
+                 </>
+               );
              })()}
-              {!voiceModeOpen && generationMode === "text" ? <StickerPicker disabled={sessionIsClosed || closeSessionMutation.isPending || goalFlow.busy || (goalMode && !effectiveAgentMode)} onSelect={addStickerToDraft} onInsertText={insertComposerExpression} /> : null}
               {!voiceModeOpen ? <PromptInputButton
                 aria-label={isListening ? "停止语音输入" : "开始语音输入"}
                 aria-pressed={isListening}

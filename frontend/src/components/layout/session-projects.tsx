@@ -596,11 +596,11 @@ function SessionProjectsContent({
       { id: "rename", label: "重命名", icon: <Pencil className="size-3.5" />, run: () => beginSessionRename(session) },
       { id: "pin", label: session.pinned ? "取消置顶" : "置顶聊天", icon: <Pin className={cn("size-3.5", session.pinned && "sidebar-project__pin-icon--pinned")} />, run: () => onToggleSessionPin(session) },
       { id: "archive", label: session.status === "archived" ? "恢复" : "归档", icon: <Archive className="size-3.5" />, run: () => onToggleSessionArchive(session) },
-      { id: "move", label: "移动到", icon: <Folder className="size-3.5" />, separatorBefore: true, disabled: !options.project && projects.length === 0, children: [
+      { id: "move", label: "移动到", icon: <Folder className="size-3.5" />, disabled: !options.project && projects.length === 0, children: [
         ...(options.project ? [{ id: "out", label: "移出项目", icon: <Folder className="size-3.5" />, run: () => onMoveSession(session.id) }] : []),
-        ...projects.filter(entry => entry.id !== options.project?.id).map((project, index) => ({ id: project.id, label: project.title, separatorBefore: Boolean(options.project && index === 0), icon: <Folder className="size-3.5" />, run: () => onMoveSession(session.id, project.id) })),
+        ...projects.filter(entry => entry.id !== options.project?.id).map(project => ({ id: project.id, label: project.title, icon: <Folder className="size-3.5" />, run: () => onMoveSession(session.id, project.id) })),
       ] },
-      { id: "delete", label: "删除会话", icon: <Trash2 className="size-3.5" />, destructive: true, separatorBefore: true, run: () => onRequestSessionDeletion(session) },
+      { id: "delete", label: "删除会话", icon: <Trash2 className="size-3.5" />, destructive: true, run: () => onRequestSessionDeletion(session) },
     ] };
 
     return (
@@ -840,10 +840,10 @@ function SessionProjectsContent({
         icon: <ArrowDown className="size-3.5" />,
         run: () => movePinnedProject(project.id, 1),
       }] : []),
-      ...(project.status !== "archived" ? [{ id: "rename", label: "重命名", icon: <Pencil className="size-3.5" />, separatorBefore: true, run: () => onRenameProject(project) }] : []),
+      ...(project.status !== "archived" ? [{ id: "rename", label: "重命名", icon: <Pencil className="size-3.5" />, run: () => onRenameProject(project) }] : []),
       { id: "archive", label: project.status === "archived" ? "恢复项目" : "归档项目", icon: <Archive className="size-3.5" />, run: () => onToggleProjectArchive(project) },
-      { id: "select", label: "批量管理", icon: <ListChecks className="size-3.5" />, separatorBefore: true, run: () => beginSelection(project) },
-      { id: "delete", label: "永久删除", icon: <Trash2 className="size-3.5" />, separatorBefore: true, destructive: true, run: () => onRequestProjectDeletion(project) },
+      { id: "select", label: "批量管理", icon: <ListChecks className="size-3.5" />, run: () => beginSelection(project) },
+      { id: "delete", label: "永久删除", icon: <Trash2 className="size-3.5" />, destructive: true, run: () => onRequestProjectDeletion(project) },
     ] };
     return <section className="sidebar-project"><div
       {...contextMenu.bind(!selectionMode ? target : undefined)}

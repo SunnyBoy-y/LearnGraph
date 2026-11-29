@@ -36,6 +36,20 @@ describe('composer usage status', () => {
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
+  it('updates the mobile sheet from new estimates without rendering a footer', async () => {
+    const user = userEvent.setup()
+    const onSheetOpenChange = vi.fn()
+    const props = { sessionId: 'one', messages: [], presentation: 'sheet' as const, sheetOpen: true, onSheetOpenChange }
+    const { rerender } = render(<ContextUsageStatus {...props} usage={usage} />)
+    const sheet = await screen.findByRole('dialog', { name: '运行统计' })
+    expect(sheet).toHaveAttribute('data-side', 'bottom')
+    expect(screen.queryByRole('button', { name: '上下文用量与会话统计' })).not.toBeInTheDocument()
+    expect(sheet).toHaveTextContent('窗口占用17%')
+    rerender(<ContextUsageStatus {...props} usage={{ ...usage, estimated_tokens: 19000 }} />)
+    expect(sheet).toHaveTextContent('窗口占用19%')
+    await user.keyboard('{Escape}')
+    expect(onSheetOpenChange).toHaveBeenCalledWith(false)
+  })
   it('keeps manual compaction disabled below its threshold and opens by keyboard focus', async () => {
     const user = userEvent.setup()
     render(<ContextUsageStatus usage={{ ...usage, used_ratio: .2 }} sessionId="one" messages={[]} hasMoreHistory />)

@@ -1,5 +1,6 @@
 import type { IsoDateTime, UnknownRecord } from './common'
 import type { DeleteImpact } from './workflow'
+import type { WorkspaceContextSnapshot } from './node-resources'
 
 export type MessagePartType =
   | 'acknowledgement'
@@ -19,6 +20,7 @@ export type MessagePartType =
   | 'chart'
   | 'svg'
   | 'ui'
+  | 'widget'
   | 'sandbox'
   | 'sandbox_artifact'
   | 'subapp_artifact'
@@ -230,6 +232,7 @@ export interface MessageCreateRequest {
   node_ids?: string[]
   file_ids?: string[]
   document_selection?: DocumentSelectionContext
+  workspace_context?: WorkspaceContextSnapshot | null
   /** Exact workspace-scoped provider selected in the chat composer. */
   provider_id?: string
   model_id?: string

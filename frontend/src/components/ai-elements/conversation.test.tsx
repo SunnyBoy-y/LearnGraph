@@ -20,10 +20,11 @@ vi.mock("@/features/chat/use-conversation-scroll-controller", () => ({
 // JSDOM cannot lay out the viewport, but can check the real positioning rules
 // and portal ownership. Load only these rules, without Tailwind's CSS imports.
 const css = readFileSync(resolve(import.meta.dirname, "../../index.css"), "utf8");
-function rule(selector: string) {
-  const start = css.indexOf(`${selector} {`);
+const alignmentCss = readFileSync(resolve(import.meta.dirname, "../../styles/chat-answer-alignment.css"), "utf8");
+function rule(selector: string, source = css) {
+  const start = source.indexOf(`${selector} {`);
   if (start < 0) throw new Error(`Missing positioning rule: ${selector}`);
-  return css.slice(start, css.indexOf("}", start) + 1);
+  return source.slice(start, source.indexOf("}", start) + 1);
 }
 let style: HTMLStyleElement;
 let controller: ConversationScrollController;
@@ -46,7 +47,8 @@ beforeEach(() => {
     rule(".chat-composer-dock"),
     rule(".chat-composer-dock > *"),
     rule(".chat-scroll-to-bottom"),
-    rule(".chat-composer-dock > .chat-scroll-to-bottom"),
+    rule(".chat-composer-dock > .chat-scroll-button-slot", alignmentCss),
+    rule(".chat-scroll-button-slot > .chat-scroll-to-bottom", alignmentCss),
   ].join("\n");
   document.head.append(style);
 });
@@ -66,7 +68,8 @@ function MainChat({ dockHeight = 112, reservedHeight = 360 }) {
         </ConversationContent>
         <ConversationScrollButton portalTarget={dock} />
       </Conversation>
-      <div className="chat-composer-dock" ref={setDock} style={{ height: dockHeight }}>
+      <div className="chat-composer-dock" style={{ height: dockHeight }}>
+        <div className="chat-scroll-button-slot" ref={setDock} />
         <textarea aria-label="输入消息" />
       </div>
     </div>
@@ -77,15 +80,16 @@ describe("conversation return-to-latest button", () => {
   it("anchors the thinking-state button above the live composer, outside scrolling messages", () => {
     const view = render(<MainChat />);
     const button = screen.getByRole("button", { name: "还有新内容" });
-    const dock = view.container.querySelector(".chat-composer-dock");
-    expect(button.parentElement).toBe(dock);
+    const slot = view.container.querySelector<HTMLElement>(".chat-composer-dock > .chat-scroll-button-slot")!;
+    expect(button.parentElement).toBe(slot);
     expect(screen.getByRole("log")).not.toContainElement(button);
     expect(view.container.querySelector("[data-conversation-scroll]")).not.toContainElement(button);
-    expect(getComputedStyle(button).position).toBe("absolute");
-    expect(getComputedStyle(button).bottom).toBe("calc(100% + 8px)");
-    // The dock normally makes its children relative, so this override is vital.
+    expect(getComputedStyle(slot).position).toBe("absolute");
+    expect(getComputedStyle(slot).blockSize).toBe("0px");
+    expect(getComputedStyle(slot).bottom).toBe("100%");
+    expect(getComputedStyle(slot).pointerEvents).toBe("none");
+    expect(getComputedStyle(button).bottom).toBe("8px");
     expect(getComputedStyle(button).pointerEvents).toBe("auto");
-    expect(getComputedStyle(button).zIndex).toBe("30");
     fireEvent.click(button);
     expect(controller.returnToLatest).toHaveBeenCalledOnce();
   });
@@ -96,13 +100,14 @@ describe("conversation return-to-latest button", () => {
     scroller.scrollTop = 240;
     view.rerender(<MainChat dockHeight={112} reservedHeight={360} />);
     const button = screen.getByRole("button", { name: "还有新内容" });
-    expect(button.parentElement).toHaveStyle({ height: "112px" });
-    expect(getComputedStyle(button).bottom).toBe("calc(100% + 8px)");
+    const slot = button.parentElement!;
+    expect(slot.parentElement).toHaveStyle({ height: "112px" });
+    expect(getComputedStyle(slot).bottom).toBe("100%");
     expect(scroller.scrollTop).toBe(240);
     // Growing toolbars/attachments also follows the same actual dock, not messages.
     view.rerender(<MainChat dockHeight={180} reservedHeight={500} />);
-    expect(button.parentElement).toHaveStyle({ height: "180px" });
-    expect(getComputedStyle(button).bottom).toBe("calc(100% + 8px)");
+    expect(slot.parentElement).toHaveStyle({ height: "180px" });
+    expect(getComputedStyle(slot).bottom).toBe("100%");
     expect(scroller.scrollTop).toBe(240);
   });
 

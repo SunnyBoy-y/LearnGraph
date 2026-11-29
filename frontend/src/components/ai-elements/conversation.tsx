@@ -132,7 +132,7 @@ export const ConversationContent = ({
         overflow: "auto",
         overflowAnchor: "none",
         scrollBehavior: "auto",
-        scrollbarGutter: "stable both-edges",
+        scrollbarGutter: "var(--conversation-scrollbar-gutter, stable both-edges)",
         width: "100%",
       }}
     >

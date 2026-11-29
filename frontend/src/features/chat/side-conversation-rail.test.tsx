@@ -10,6 +10,7 @@ import {
   createSession,
   listSessionMessages,
   listSessions,
+  retrySessionMessage,
   streamSessionMessage,
 } from "@/api/sessions";
 import { discoverProviderModels, listProviders } from "@/api/providers";
@@ -28,6 +29,7 @@ vi.mock("@/api/sessions", () => ({
   createSession: vi.fn(),
   listSessions: vi.fn(),
   listSessionMessages: vi.fn(),
+  retrySessionMessage: vi.fn(),
   cancelSessionMessage: vi.fn(),
 }));
 
@@ -340,6 +342,93 @@ describe("SideConversationRail selection entry", () => {
     expect(createSession).not.toHaveBeenCalled();
     expect(screen.queryByText("选中内容")).not.toBeInTheDocument();
     expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  });
+
+  it("uses the shared Content Rail layout, omits duplicate tab headers, and provides retry recovery on failed messages", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listSessions).mockResolvedValue([
+      { ...sideSession, id: "side-1", title: "学习规划" },
+    ]);
+    vi.mocked(listSessionMessages).mockResolvedValue([
+      {
+        id: "user-1",
+        workspace_id: WORKSPACE_ID,
+        session_id: "side-1",
+        parent_message_id: null,
+        role: "user",
+        version: 1,
+        status: "completed",
+        content: "我要学习这个",
+        parts: [{ id: "u1-text", type: "text", status: "completed", content: "我要学习这个" }],
+        provider_trace: {},
+        created_at: "2026-11-29T00:00:00.000Z",
+      },
+      {
+        id: "assistant-1",
+        workspace_id: WORKSPACE_ID,
+        session_id: "side-1",
+        parent_message_id: "user-1",
+        role: "assistant",
+        version: 1,
+        status: "failed",
+        content: "已保留的部分分析内容",
+        parts: [
+          { id: "a1-text", type: "text", status: "completed", content: "已保留的部分分析内容" },
+          { id: "a1-err", type: "error", status: "failed", content: "上游模型超时" },
+        ],
+        provider_trace: {},
+        created_at: "2026-11-29T00:00:01.000Z",
+      },
+    ]);
+    vi.mocked(retrySessionMessage).mockImplementation(() =>
+      (async function* () {
+        yield {
+          id: "evt-retry",
+          event: "message",
+          rawData: "",
+          data: { type: "message.completed" },
+        };
+      })(),
+    );
+
+    const { container } = renderWithProviders(
+      <SideConversationRail
+        currentSessionId="main-1"
+        focusSessionId="side-1"
+        workspaceId={WORKSPACE_ID}
+        workspaceTab={{
+          title: "学习规划",
+          visible: true,
+          mainSessionId: "main-1",
+          onTitle: vi.fn(),
+          onRunning: vi.fn(),
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("已保留的部分分析内容")).toBeInTheDocument();
+    });
+    // Duplicate header and redundant session-kind label are not rendered in tab mode.
+    expect(container.querySelector(".workspace-chat__heading")).toBeNull();
+    expect(screen.queryByText("主会话")).not.toBeInTheDocument();
+    // Shared Content Rail classes are applied to messages and composer.
+    expect(container.querySelector(".right-rail-conversation__active.chat-canvas-page")).not.toBeNull();
+    expect(container.querySelector(".chat-messages-content.right-rail-conversation__messages")).not.toBeNull();
+    expect(container.querySelector(".chat-composer-dock .chat-composer")).not.toBeNull();
+    // Failure retains generated text and exposes retry action.
+    const turnError = container.querySelector("[data-turn-error-kind]");
+    expect(turnError).not.toBeNull();
+    expect(turnError).toHaveTextContent("模型服务响应超时");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => {
+      expect(retrySessionMessage).toHaveBeenCalledWith(
+        "side-1",
+        "assistant-1",
+        expect.objectContaining({ provider_id: modelProvider.id, model_id: "model-x" }),
+        expect.any(Object),
+      );
+    });
   });
 
 });

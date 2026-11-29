@@ -18,6 +18,12 @@ export interface ResponseModeSelectorProps {
   variant?: "menu" | "inline";
 }
 
+const RESPONSE_MODE_HINT: Record<ResponseMode, string> = {
+  fast: "直接快速回答，不调用联网搜索、沙箱或大文件分段读取。",
+  thinking: "先深度推理再回答，不调用外部工具或沙箱。",
+  agentic: "可调用搜索、沙箱、图谱与文件工具完成复杂任务。",
+};
+
 export function ResponseModeSelector({
   value,
   onChange,
@@ -69,9 +75,17 @@ export function ResponseModeSelector({
             );
           })}
         </div>
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          {RESPONSE_MODE_HINT[value]}
+        </p>
         {!supportsAgent ? (
           <p className="text-[11px] leading-relaxed text-muted-foreground">
             当前模型不支持智能体工具
+          </p>
+        ) : null}
+        {thinkingRequired ? (
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            当前模型要求开启思考，不支持极速模式
           </p>
         ) : null}
       </div>
@@ -110,6 +124,9 @@ export function ResponseModeSelector({
           智能体
         </DropdownMenuRadioItem>
       </DropdownMenuRadioGroup>
+      <p className="px-2.5 py-1 text-[11px] leading-relaxed text-muted-foreground">
+        {RESPONSE_MODE_HINT[value]}
+      </p>
       {!supportsAgent ? (
         <p className="px-2.5 py-1 text-[11px] leading-relaxed text-muted-foreground">
           当前模型不支持智能体工具

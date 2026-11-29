@@ -291,6 +291,9 @@ class Settings(BaseSettings):
     # Production SPA directory served by the API process. Empty keeps the
     # API-only layout used by `npm run dev` (Vite owns the frontend origin).
     frontend_dist: str | None = None
+    # Local offline Runtime Library Registry directory (three, echarts, d3,
+    # matter-js, p5) served to Magic Cards and preview sandboxes.
+    runtime_libs_root: str | None = None
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173", "http://127.0.0.1:5173"]
     demo_username: str = "demo"
     demo_password: str = "learn-graph-local"
@@ -336,6 +339,11 @@ class Settings(BaseSettings):
     # the text-index pipeline (independent from max_upload_bytes) keeps typical
     # learning decks and media-heavy PPTX (100-200 MB) indexable.
     max_document_parse_bytes: int = 200 * 1024 * 1024
+    max_concurrent_document_jobs: int = 4
+    file_preview_zip_bytes: int = Field(default=100 * 1024 * 1024, ge=1, le=100 * 1024 * 1024)
+    file_preview_zip_entries: int = Field(default=10_000, ge=1, le=10_000)
+    file_preview_zip_member_bytes: int = Field(default=10 * 1024 * 1024, ge=1, le=10 * 1024 * 1024)
+    file_preview_zip_seconds: float = Field(default=10, gt=0, le=10)
     # Trusted host-side acquisition. Remote bytes are verified and persisted
     # before they are linked into a sandbox session; the sandbox stays offline.
     external_download_timeout_seconds: float = 20.0
@@ -708,6 +716,8 @@ class Settings(BaseSettings):
     # marks it terminated). Offline deny-by-default posture is unchanged.
     mcp_stdio_cleanup_scheduler_enabled: bool = True
     mcp_stdio_cleanup_interval_seconds: int = 120
+    living_agent_scheduler_enabled: bool = True
+    living_agent_heartbeat_interval_seconds: int = 1800
     # --- Skills & extension marketplace -------------------------------------
     # Same-host local skill discovery. Empty string keeps the legacy behavior
     # (also honours the raw LEARNGRAPH_SKILL_LOCAL_PROBE env var); explicit
@@ -875,6 +885,28 @@ class Settings(BaseSettings):
             return None
         if configured.is_dir() and (configured / "index.html").is_file():
             return configured
+        return None
+
+    @property
+    def resolved_runtime_libs_root(self) -> Path | None:
+        """Return the local offline Runtime Library directory when present."""
+
+        candidates: list[Path] = []
+        raw = (self.runtime_libs_root or "").strip()
+        if raw:
+            configured = Path(raw).expanduser()
+            if not configured.is_absolute():
+                configured = Path(__file__).resolve().parents[2] / configured
+            candidates.append(configured)
+        candidates.append(Path("/opt/learngraph/runtime-libs"))
+        candidates.append(Path(__file__).resolve().parents[3] / "runtime-libs")
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved.is_dir() and (resolved / "manifest.json").is_file():
+                return resolved
         return None
 
     @field_validator("cors_origins", mode="before")

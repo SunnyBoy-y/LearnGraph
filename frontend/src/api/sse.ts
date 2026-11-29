@@ -163,7 +163,14 @@ export async function* parseSseResponse<TData = unknown>(
       // would keep every id resident for the whole session. Event sequences
       // are monotonic, so older ids are never seen again after the cursor
       // passes them; clearing at the cap loses nothing but the Set memory.
-      if (seenEventIds.size >= MAX_SEEN_EVENT_IDS) seenEventIds.clear()
+      if (seenEventIds.size >= MAX_SEEN_EVENT_IDS) {
+        let dropCount = Math.floor(MAX_SEEN_EVENT_IDS / 2)
+        for (const oldId of seenEventIds) {
+          seenEventIds.delete(oldId)
+          dropCount -= 1
+          if (dropCount <= 0) break
+        }
+      }
       seenEventIds.add(id)
     }
 

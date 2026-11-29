@@ -404,3 +404,29 @@ class _BatchContext:
     """Reserved for a future resource-key scheduler stage (DAG + locks)."""
 
     resource_keys: tuple[str, ...] = field(default_factory=tuple)
+
+
+def resolve_rsi_parallel_workers(
+    db: Any,
+    *,
+    workspace_id: str,
+    user_id: str,
+    context: dict[str, Any],
+    default_workers: int = 4,
+) -> int:
+    """Tool Policy executor helper: tunes worker count strictly inside PARALLEL_SAFE_TOOL_NAMES."""
+    try:
+        from app.services.rsi_policy_resolver import resolve_tool_policy_preferences
+
+        prefs = resolve_tool_policy_preferences(
+            db,
+            workspace_id=workspace_id,
+            user_id=user_id,
+            context=context,
+            parallel_safe_whitelist=PARALLEL_SAFE_TOOL_NAMES,
+        )
+        if prefs.get("prefer_parallel_safe_tools"):
+            return max(1, min(6, int(prefs.get("max_parallel_workers") or default_workers)))
+    except Exception:
+        pass
+    return default_workers

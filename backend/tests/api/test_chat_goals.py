@@ -1,6 +1,7 @@
 """Goal HTTP, durable dispatch, chat persistence, and evaluator lifecycle."""
 from datetime import timedelta
 import hashlib
+import json
 
 import pytest
 from sqlalchemy import select
@@ -34,6 +35,12 @@ def goal_session(client, register_user, auth_headers, monkeypatch):
             calls["work"].append(messages[-1].content)
             if callback := calls.get("on_work"):
                 callback()
+            if calls.get("card") and len(calls["work"]) == 1:
+                yield ProviderStreamEvent("tool_calls", tool_calls=[{
+                    "id": "review-wait", "type": "function", "function": {"name": "show_interactive_card", "arguments": json.dumps(calls["card"])},
+                }])
+                yield ProviderStreamEvent("completed", finish_reason="tool_calls")
+                return
             yield ProviderStreamEvent("text_delta", content="已产出示例文档，包含来源和结论。")
             yield ProviderStreamEvent("completed", finish_reason="stop")
 
@@ -47,6 +54,9 @@ def goal_session(client, register_user, auth_headers, monkeypatch):
             assert kwargs["search_route"] == "disabled"
         service = ChatService(db, workspace_context.workspace_id, workspace_context.principal.user_id, Provider(), settings=settings)
         service._build_fast_preface_provider = lambda: None
+        if calls.get("card"):
+            from app.services.chat_service_factory import build_agent_tool_runtime
+            service.agent_tool_runtime = build_agent_tool_runtime(db, workspace_context, settings)
         return service
 
     monkeypatch.setattr(chat_goals, "build_chat_service", factory)
@@ -154,3 +164,39 @@ def test_goal_reclaims_lease_without_replaying_a_persisted_turn(client, goal_ses
     assert status["rounds_used"] == 1 and status["last_message_id"]
     assert not calls["work"]
     assert bool(calls["verify"]) == (turn_status == "completed")
+
+
+def test_card_review_waits_and_resumes_without_replaying(client, goal_session, auth_headers, register_user):
+    url, headers, sid, calls = goal_session
+    calls["card"] = {"kind": "review", "title": "审核报告", "description": "审核报告的标题。", "resume_goal": True,
+                     "fields": [{"key": "name", "label": "名称", "kind": "text", "default": "原名称", "max_length": 30}]}
+    goal = client.post(url, headers=headers, json={"objective": "等待审核后继续", "max_rounds": 3}).json()
+    assert run_one_durable_job("card-worker")
+    state = client.get(url, headers=headers).json()
+    assert state["status"] == "blocked", (state, calls)
+    assert len(calls["work"]) == 1 and not calls["verify"]
+    assert client.post(url + "/control", headers=headers, json={"goal_id": goal["id"], "action": "resume"}).status_code == 409
+    messages = client.get(f"/api/v1/sessions/{sid}/messages", headers=headers).json()["items"]
+    reply = next(item for item in messages if item["id"] == state["last_message_id"])
+    part = next(p for p in reply["parts"] if p["type"] == "widget" and p["data"]["widget"] == "card.review")
+    action_url = f"/api/v1/sessions/widgets/{part['id']}"
+    assert client.get(action_url, headers=headers).json() == {"revision": 1, "status": "pending"}
+    token, workspace, *_ = register_user("card_outsider")
+    assert client.get(action_url, headers=auth_headers(token, workspace)).status_code == 404
+    body = {"revision": 1, "action": "edit", "request_id": "card-review-1", "values": {"name": "新名称"}}
+    assert client.post(action_url + "/action", headers=headers, json={**body, "values": {"other": "unexpected"}}).status_code == 422
+    applied = client.post(action_url + "/action", headers=headers, json=body)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["resumed"] is True
+    assert client.post(action_url + "/action", headers=headers, json=body).json() == applied.json()
+    assert client.post(action_url + "/action", headers=headers, json={**body, "request_id": "card-review-2"}).status_code == 409
+    assert client.get(action_url, headers=headers).json() == applied.json()
+    assert client.get(url, headers=headers).json()["status"] == "queued"
+    calls["answer"] = {"verdict": "completed", "summary": "已结束", "evidence": "已处理审核结果"}
+    assert run_one_durable_job("another-card-worker")
+    assert client.get(url, headers=headers).json()["status"] == "completed"
+    assert "新名称" in calls["work"][1] and len(calls["work"]) == 2
+    from app.domain.models import AuditEvent
+    with SessionLocal() as db:
+        events = db.scalars(select(AuditEvent).where(AuditEvent.resource_id == part["id"], AuditEvent.action == "native_card.edit")).all()
+        assert len(events) == 1 and events[0].details["goal_resumed"] is True

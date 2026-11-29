@@ -124,7 +124,8 @@ describe("unified GenerationConfigMenu & ModelSelector", () => {
 
     await user.click(screen.getByRole("button", { name: "生成配置触发器" }));
     expect(screen.getByText("生成配置")).toBeVisible();
-    expect(screen.getByText("应用于后续消息")).toBeVisible();
+    expect(screen.queryByText("应用于后续消息")).not.toBeInTheDocument();
+    expect(screen.queryByRole("separator")).not.toBeInTheDocument();
     expect(screen.queryByText("响应与思考力度")).not.toBeInTheDocument();
 
     // Open ModelSelector submenu
@@ -192,6 +193,7 @@ describe("unified GenerationConfigMenu & ModelSelector", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "生成配置触发器" }));
+    expect(screen.queryByText("应用于后续消息")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "极速" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "最高" }));
@@ -284,5 +286,13 @@ describe("3-state retry configuration resolution", () => {
     expect(resolved.draftInitialConfig.modelId).toBe("deepseek-flash");
     expect(resolved.draftInitialConfig.responseMode).toBe("fast");
     expect(resolved.draftInitialConfig.webSearch).toBe(true);
+  });
+
+  it("shows mode boundary hint and thinkingRequired explanation in inline layout", async () => {
+    const user = userEvent.setup();
+    render(<MenuHarness layout="inline" thinkingRequired />);
+    await user.click(screen.getByRole("button", { name: "生成配置触发器" }));
+    expect(await screen.findByText(/可调用搜索、沙箱、图谱与文件工具/)).toBeInTheDocument();
+    expect(screen.getByText("当前模型要求开启思考，不支持极速模式")).toBeInTheDocument();
   });
 });

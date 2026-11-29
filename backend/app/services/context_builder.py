@@ -55,7 +55,21 @@ class ContextBuilder:
         if window and topic:
             episodes = [item for item in episodes if lexical_relevance(topic, f"{item['title']} {item['summary']}") >= 0.12]
         learning = [] if window else self._learning(scope)
-        strategies = [] if window else self._strategies(scope)
+        strategy_limit = 2
+        if not window and scope.principal_user_id:
+            try:
+                from app.services.rsi_policy_resolver import resolve_context_policy_directives
+
+                directives = resolve_context_policy_directives(
+                    self.db,
+                    workspace_id=scope.workspace_id,
+                    user_id=scope.principal_user_id,
+                    query=request.query,
+                )
+                strategy_limit = int(directives.get("strategy_limit") or 2)
+            except Exception:
+                strategy_limit = 2
+        strategies = [] if window else self._strategies(scope, limit=strategy_limit)
         # Auxiliary sections must pass the same applicability boundary as
         # retrieved atoms; otherwise an old episode bypasses the retriever.
         episodes = [item for item in episodes if memory_usage(
@@ -406,7 +420,7 @@ class ContextBuilder:
             for row in rows
         ]
 
-    def _strategies(self, scope: MemoryScopeContext) -> list[dict[str, Any]]:
+    def _strategies(self, scope: MemoryScopeContext, *, limit: int = 2) -> list[dict[str, Any]]:
         rows = self.db.scalars(
             select(StrategyMemory)
             .where(
@@ -416,7 +430,7 @@ class ContextBuilder:
                 (StrategyMemory.subject_user_id.is_(None)) | (StrategyMemory.subject_user_id == scope.principal_user_id),
             )
             .order_by(StrategyMemory.confidence.desc())
-            .limit(2)
+            .limit(max(1, min(limit, 5)))
         ).all()
         return [
             {

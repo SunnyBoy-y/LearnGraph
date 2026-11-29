@@ -187,16 +187,20 @@ describe("chat rail keeps the conversation binding while browsing", () => {
   });
   it("uses real keyboard tabs and keeps secondary actions outside the tablist", async () => {
     setup();
-    const learning = await screen.findByRole("tab", { name: "当前学习" });
-    const conversation = screen.getByRole("tab", { name: "侧边对话" });
+    const learning = await screen.findByRole("tab", { name: "图谱" });
+    const add = screen.getByRole("button", { name: "打开工作台标签" });
+    expect(add.closest('[role="tablist"]')).toBeNull();
+    expect(screen.queryByRole("tab", { name: "侧边对话" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "语音延迟" })).toBeNull();
-    expect(screen.queryByRole("tab", { name: "能力成长" })).toBeNull();
-    expect(screen.getByRole("button", { name: "新建侧边对话" }).closest('[role="tablist"]')).toBeNull();
+    fireEvent.click(add);
+    fireEvent.click(await screen.findByRole("button", { name: "资料" }));
+    fireEvent.click(await screen.findByRole("button", { name: /当前会话文件/ }));
+    const files = await screen.findByRole("tab", { name: "会话文件" });
     learning.focus();
     fireEvent.keyDown(learning, { key: "ArrowRight" });
-    await waitFor(() => expect(conversation).toHaveFocus());
-    await waitFor(() => expect(conversation).toHaveAttribute("aria-selected", "true"));
-    expect(document.getElementById(conversation.getAttribute("aria-controls")!)).toHaveAttribute("role", "tabpanel");
+    await waitFor(() => expect(files).toHaveFocus());
+    expect(files).toHaveAttribute("aria-selected", "true");
+    expect(document.getElementById(files.getAttribute("aria-controls")!)).toHaveAttribute("role", "tabpanel");
   });
   it("keeps the bound marker and saved binding when clicking another card, and resets preview for another session", async () => {
     const view = setup();

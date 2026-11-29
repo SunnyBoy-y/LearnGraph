@@ -69,13 +69,13 @@ describe("shared rail composer", () => {
     return { input: screen.getByLabelText("追问输入"), onSubmit, onStop };
   }
 
-  it("sends on Enter while preserving Shift+Enter and IME composition", () => {
+  it("sends on Enter while preserving Shift+Enter and IME composition", async () => {
     const { input, onSubmit } = renderComposer();
     fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     expect(onSubmit).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(onSubmit).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   });
 
   it("stops an active response without sending another message", async () => {

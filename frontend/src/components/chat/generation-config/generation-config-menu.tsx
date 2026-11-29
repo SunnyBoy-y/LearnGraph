@@ -176,7 +176,6 @@ export interface GenerationConfigMenuProps extends GenerationConfigRowsProps {
    */
   layout?: "submenu" | "inline";
   title?: string;
-  footerText?: string;
   extraContent?: ReactNode;
   contentClassName?: string;
 }
@@ -189,7 +188,6 @@ export function GenerationConfigMenu({
   side = "top",
   layout = "submenu",
   title = "生成配置",
-  footerText = "应用于后续消息",
   extraContent,
   contentClassName,
   groups,
@@ -308,15 +306,6 @@ export function GenerationConfigMenu({
           <>
             <DropdownMenuSeparator className="mx-1 my-1.5" />
             {extraContent}
-          </>
-        ) : null}
-
-        {footerText ? (
-          <>
-            <DropdownMenuSeparator className="mx-1 my-1.5" />
-            <p className="px-2.5 pb-1.5 pt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-              {footerText}
-            </p>
           </>
         ) : null}
       </FloatingMenuContent>

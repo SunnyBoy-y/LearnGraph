@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { compactSessionContext } from '@/api/sessions'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Spinner } from '@/components/ui/spinner'
 import { conversationUsage, shortDuration, shortTokens } from '@/lib/conversation-usage'
 import type { CompactContextResult, Message, SessionContextUsage } from '@/types/sessions'
@@ -14,8 +15,8 @@ function StatGroup({ title, rows }: { title: string; rows: [string, string][] })
   </section>
 }
 
-/** Composer footer: hover/focus for details; tap/click also works on touch devices. */
-export function ContextUsageStatus({ usage, messages, sessionId, providerId, modelId, agentMode = false, hasMoreHistory = false, onCompacted }: {
+/** The desktop footer and mobile sheet share the live statistics and compaction state. */
+export function ContextUsageStatus({ usage, messages, sessionId, providerId, modelId, agentMode = false, hasMoreHistory = false, onCompacted, presentation = 'footer', sheetOpen, onSheetOpenChange }: {
   usage: SessionContextUsage
   messages: readonly Message[]
   sessionId: string
@@ -24,6 +25,9 @@ export function ContextUsageStatus({ usage, messages, sessionId, providerId, mod
   agentMode?: boolean
   hasMoreHistory?: boolean
   onCompacted?: () => void
+  presentation?: 'footer' | 'sheet'
+  sheetOpen?: boolean
+  onSheetOpenChange?: (open: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   const [compacting, setCompacting] = useState(false)
@@ -68,23 +72,7 @@ export function ContextUsageStatus({ usage, messages, sessionId, providerId, mod
     } finally { setCompacting(false) }
   }
 
-  return <div className="context-usage-status">
-    <Popover open={open} onOpenChange={changeOpen}>
-      <PopoverTrigger asChild>
-        <button type="button" className="context-usage-status__trigger" aria-label="上下文用量与会话统计"
-          onFocus={event => { if (event.target.matches(':focus-visible')) changeOpen(true) }}
-          onPointerEnter={event => {
-            if (event.pointerType === 'touch') return
-            cancelTimer(); timer.current = setTimeout(() => changeOpen(true), 180)
-          }} onPointerLeave={scheduleClose}>
-          {segments.map(segment => <span key={segment}>{segment}</span>)}
-        </button>
-      </PopoverTrigger>
-      <PopoverContent className="context-usage-detail" align="center" side="top" sideOffset={8}
-        aria-label="上下文用量详情"
-        onOpenAutoFocus={event => event.preventDefault()}
-        onCloseAutoFocus={event => event.preventDefault()}
-        onPointerEnter={cancelTimer} onPointerLeave={scheduleClose}>
+  const details = <>
         <StatGroup title="会话规模" rows={[
           ['对话轮次', String(stats.rounds)], ['推理步数', String(stats.steps)],
         ]} />
@@ -119,6 +107,43 @@ export function ContextUsageStatus({ usage, messages, sessionId, providerId, mod
           {result && <p role="status">{result.skipped ? (result.reason === 'context_too_small' ? '上下文还小，暂无需压缩' : '没有可压缩的早期消息') : `已压缩：${shortTokens(result.estimated_tokens_before)} → ${shortTokens(result.estimated_tokens_after)} tok`}</p>}
           {error && <p role="alert">{error}</p>}
         </div>
+  </>
+
+  if (presentation === 'sheet') {
+    return <Sheet open={sheetOpen} onOpenChange={next => { changeOpen(next); onSheetOpenChange?.(next) }}>
+      <SheetContent side="bottom" showCloseButton={false} className="context-usage-sheet" data-drawer-swipe="ignore"
+        onCloseAutoFocus={event => {
+          const trigger = document.getElementById('chat-page-tools-trigger')
+          if (trigger) { event.preventDefault(); trigger.focus({ preventScroll: true }) }
+        }}>
+        <header className="context-usage-sheet__header">
+          <SheetTitle>运行统计</SheetTitle>
+          <SheetDescription className="sr-only">当前会话的用量及响应性能</SheetDescription>
+          <SheetClose asChild><Button variant="ghost">关闭</Button></SheetClose>
+        </header>
+        <div className="context-usage-sheet__body">{details}</div>
+      </SheetContent>
+    </Sheet>
+  }
+
+  return <div className="context-usage-status">
+    <Popover open={open} onOpenChange={changeOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" className="context-usage-status__trigger" aria-label="上下文用量与会话统计"
+          onFocus={event => { if (event.target.matches(':focus-visible')) changeOpen(true) }}
+          onPointerEnter={event => {
+            if (event.pointerType === 'touch') return
+            cancelTimer(); timer.current = setTimeout(() => changeOpen(true), 180)
+          }} onPointerLeave={scheduleClose}>
+          {segments.map(segment => <span key={segment}>{segment}</span>)}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="context-usage-detail" align="center" side="top" sideOffset={8}
+        aria-label="上下文用量详情"
+        onOpenAutoFocus={event => event.preventDefault()}
+        onCloseAutoFocus={event => event.preventDefault()}
+        onPointerEnter={cancelTimer} onPointerLeave={scheduleClose}>
+        {details}
       </PopoverContent>
     </Popover>
   </div>

@@ -25,12 +25,12 @@ import {
   useParams,
 } from "react-router-dom";
 import {
-  Activity,
   Archive,
   BadgeCheck,
-  Bot,
+  BookOpenText,
   Brain,
   CalendarDays,
+  Cat,
   ChevronDown,
   ChevronRight,
   CircleDot,
@@ -42,9 +42,11 @@ import {
   LogOut,
   Menu,
   MessageSquareText,
+  MessagesSquare,
   MoreHorizontal,
   Network,
   PanelLeftClose,
+  PanelRight,
   Pause,
   Package,
   Pencil,
@@ -53,9 +55,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
-  SlidersHorizontal,
   Split,
-  Target,
   X,
 } from "lucide-react";
 import { toast } from '@/lib/notifications';
@@ -86,11 +86,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  Sheet,
-  SheetContent,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -98,7 +93,6 @@ import {
 import { cn } from "@/lib/utils";
 import { defaultUserAvatar } from "@/lib/user-avatar";
 import { workspaceQueryKey } from "@/lib/query-keys";
-import { SessionGraphBindingMenu } from "@/components/layout/session-graph-binding";
 import {
   useSessionGraphBinding,
   publishLearningNodeContext,
@@ -151,7 +145,6 @@ import {
   deleteSession as deleteSessionRecord,
   deleteSessionsBatch,
   getGraph,
-  getDashboard,
   getMastery,
   getProjectDeleteImpact,
   getSessionDeleteImpact,
@@ -166,8 +159,9 @@ import {
   updateGraphNode,
   updateProject as updateProjectRecord,
   updateSession,
-  updateSetting,
 } from "@/api";
+import { patchUiPreferences } from '@/api/settings';
+import { preferenceScope } from '@/lib/user-preferences';
 import { createSession } from "@/api/sessions";
 import {
   clearDraftSessionId,
@@ -188,8 +182,6 @@ import {
 import { readChatDefaultResponseMode } from "@/lib/workspace-settings";
 import {
   readProjectSortMode,
-  withProjectSortMode,
-  writeLocalProjectSortMode,
 } from "@/lib/project-sorting";
 import type { ProjectSortMode } from "@/types/workflow";
 import { isVoiceDebugPanelEnabled } from "@/lib/workspace-settings";
@@ -235,6 +227,8 @@ const primaryNav: NavItem[] = [
   // 会重定向到对应图谱的 ?panel=plan。
   { label: "资料", icon: Files, path: "sources" },
   { label: "产物", icon: Package, path: "artifacts", aliases: ["/artifacts"] },
+  { label: "渠道", icon: MessagesSquare, path: "channels", aliases: ["/channels/"] },
+  { label: "TA 的日常", icon: Cat, path: "companion", aliases: ["/companion"] },
   { label: "定时任务", icon: CalendarDays, path: "schedules" },
 ];
 
@@ -247,6 +241,12 @@ const primaryMoreNav: NavItem[] = [
     icon: GraduationCap,
     path: "practice",
     aliases: ["/practice"],
+  },
+  {
+    label: "回顾",
+    icon: BookOpenText,
+    path: "reflections",
+    aliases: ["/reflections"],
   },
   { label: "记忆", icon: Brain, path: "memory" },
 ];
@@ -563,7 +563,7 @@ function SidebarNav({
   const [deleteConfirming, setDeleteConfirming] = useState(false);
   const base = `/w/${workspaceId}`;
   const nav = primaryNav.slice(0, 5);
-  const moreNav = primaryMoreNav;
+  const moreNav = [...primaryNav.slice(5), ...primaryMoreNav];
   const moreActive = moreNav.some((item) => isNavActive(pathname, item));
   const publishProjectContext = useCallback(
     (project: SidebarProject | undefined, sessionId?: string) => {
@@ -1616,24 +1616,24 @@ function SidebarNav({
     }
   }
 
+  const savingProjectSort = useRef(false);
   async function changeProjectSortMode(mode: ProjectSortMode) {
-    writeLocalProjectSortMode(workspaceId, mode);
-    const currentPrefs = (settingsQuery.data as WorkspaceSetting[] | undefined)?.find(
-      (item) => item.key === "ui.preferences",
-    )?.value;
-    const nextPrefs = withProjectSortMode(currentPrefs, mode);
-    queryClient.setQueryData<WorkspaceSetting[]>(settingsQueryKey, (current) => {
-      const rest = (current ?? []).filter((item) => item.key !== "ui.preferences");
-      return [...rest, { key: "ui.preferences", value: nextPrefs, updated_at: new Date().toISOString() }];
-    });
+    const scope = preferenceScope(workspaceId);
+    if (!scope.enabled || savingProjectSort.current) return;
+    savingProjectSort.current = true;
     try {
-      const saved = await updateSetting("ui.preferences", nextPrefs);
-      queryClient.setQueryData<WorkspaceSetting[]>(settingsQueryKey, (current) => [
-        ...(current ?? []).filter((item) => item.key !== "ui.preferences"),
-        saved,
-      ]);
+      await queryClient.cancelQueries({ queryKey: settingsQueryKey });
+      const saved = await patchUiPreferences({ sidebar_project_sort: mode }, { headers: scope.headers });
+      queryClient.setQueryData<WorkspaceSetting[]>(settingsQueryKey, (current) => {
+        const existing = current?.find((item) => item.key === saved.key);
+        if (existing && Date.parse(existing.updated_at) > Date.parse(saved.updated_at)) return current;
+        return [...(current ?? []).filter((item) => item.key !== saved.key), saved];
+      });
+      void queryClient.invalidateQueries({ queryKey: settingsQueryKey });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "排序偏好保存失败");
+    } finally {
+      savingProjectSort.current = false;
     }
   }
 
@@ -2298,139 +2298,30 @@ function MobileNavDrawer({
   );
 }
 
-const topbarStatusLabels: Record<string, string> = {
-  database: "数据库",
-  local_storage: "本地存储",
-  model_provider: "模型服务",
-  search_provider: "搜索服务",
-};
-
-function statusIsHealthy(status: string) {
-  return ["healthy", "healthy_local", "enabled"].includes(status);
-}
-
-/** Bound goal/graph/node info for the active chat session, bridged from the
- *  chat page via the `learngraph:chat-header` window event. */
-type ChatHeaderInfo = {
-  goalBound?: boolean;
-  graphTitle?: string;
-  learningNodeActive?: boolean;
-  learningNodeLabel?: string;
-  modelConnected: boolean;
-};
-
-/** Shared body of the merged status + conversation-context menu. Both the
- *  desktop dot trigger and the mobile page-tools menu render this so the two
- *  former menus (系统状态 / 上下文) stay consistent across breakpoints. */
-function TopBarStatusMenuBody({
-  chatHeader,
-  contextActive,
-  isChat,
-  systemStatuses,
-  workspaceName,
-}: {
-  chatHeader?: ChatHeaderInfo;
-  contextActive: boolean;
-  isChat: boolean;
-  systemStatuses: [string, string][];
-  workspaceName: string;
-}) {
-  return (
-    <>
-      <DropdownMenuLabel>{workspaceName || "当前工作区"}</DropdownMenuLabel>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem disabled>
-        <Activity className="size-4" />
-        API 会话有效
-      </DropdownMenuItem>
-      {isChat ? (
-        <>
-          <DropdownMenuItem disabled>
-            <Bot className="size-4" />
-            {chatHeader?.modelConnected ? "模型已连接" : "模型不可用"}
-          </DropdownMenuItem>
-          {contextActive ? (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>本轮对话上下文</DropdownMenuLabel>
-              {chatHeader?.goalBound ? (
-                <div className="chat-context-menu__row">
-                  <Target className="size-3.5" />
-                  <span className="min-w-0 flex-1 truncate">已绑定目标</span>
-                </div>
-              ) : null}
-            </>
-          ) : null}
-        </>
-      ) : systemStatuses.length ? (
-        systemStatuses.map(([key, value]) => (
-          <DropdownMenuItem disabled key={key}>
-            <CircleDot className="size-4" />
-            <span className="flex-1">{topbarStatusLabels[key] ?? key}</span>
-            <span className="text-xs text-muted-foreground">
-              {statusIsHealthy(value) ? "正常" : "不可用"}
-            </span>
-          </DropdownMenuItem>
-        ))
-      ) : (
-        <DropdownMenuItem disabled>正在读取运行状态…</DropdownMenuItem>
-      )}
-    </>
-  );
-}
-
 function TopBar({
   graphOpen,
-  onOpenActivity,
   onOpenNav,
   onToggleGraph,
   railCollapsed,
   onToggleRail,
 }: {
   graphOpen?: boolean;
-  onOpenActivity: () => void;
   onOpenNav: () => void;
   onToggleGraph?: () => void;
   railCollapsed?: boolean;
   onToggleRail?: () => void;
 }) {
-  const { pathname, search } = useLocation();
-  const { workspaceId = "" } = useParams();
-  const sessionId = new URLSearchParams(search).get("sidebarSession") ?? pathname.match(/\/chat\/([^/]+)/)?.[1];
-  const auth = useAuth();
+  const { pathname } = useLocation();
   const isChat = pathname.includes("/chat/");
   const isMemory = pathname.includes("/memory");
   // 页面预览的全局暂停只属于「产物」页，其它页面顶栏不再常驻该按钮。
   const isArtifacts = pathname.includes("/artifacts");
   const previewsPaused = useAllPreviewsPaused();
-  const dashboard = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "dashboard"),
-    queryFn: getDashboard,
-    staleTime: 30_000,
-    enabled: !isChat,
-  });
-  const [chatHeader, setChatHeader] = useState<ChatHeaderInfo>();
   useEffect(() => {
     // 信息密度固定为「舒适」，不再提供切换：清掉旧偏好与残留样式。
     delete document.documentElement.dataset.density;
     window.localStorage.removeItem("lg-information-density");
   }, []);
-  useEffect(() => {
-    const updateHeader = (event: Event) => {
-      const detail = (event as CustomEvent<ChatHeaderInfo>).detail;
-      if (detail) setChatHeader(detail);
-    };
-    window.addEventListener("learngraph:chat-header", updateHeader);
-    return () =>
-      window.removeEventListener("learngraph:chat-header", updateHeader);
-  }, []);
-  const systemStatuses = Object.entries(dashboard.data?.system_status ?? {});
-  const systemHealthy = isChat
-    ? Boolean(chatHeader?.modelConnected)
-    : systemStatuses.length > 0 && systemStatuses.every(([, value]) => statusIsHealthy(value));
-  // Graph and node bindings live in the menu's binding card; goal context
-  // remains beside the connection status.
-  const contextActive = isChat && Boolean(chatHeader?.goalBound);
   return (
     <header className="workspace-topbar">
       <div className="workspace-topbar__left">
@@ -2468,17 +2359,17 @@ function TopBar({
               graphOpen
                 ? isMemory
                   ? "收起 AI 导师过程面板"
-                  : "收起图谱面板"
+                  : "收起右侧工作台"
                 : isMemory
                   ? "展开 AI 导师过程面板"
-                  : "展开图谱面板"
+                  : "展开右侧工作台（图谱、文件与副会话）"
             }
             className="topbar-graph-toggle shrink-0"
             onClick={onToggleGraph}
             size="icon-sm"
             variant="ghost"
           >
-            {isMemory ? <Brain className="size-4" /> : <Network className="size-4" />}
+            {isMemory ? <Brain className="size-4" /> : <PanelRight className="size-4" />}
           </Button>
         ) : null}
         <div className="hidden items-center gap-0.5 md:flex">
@@ -2491,10 +2382,10 @@ function TopBar({
                     railCollapsed
                       ? isMemory
                         ? "展开 AI 导师过程"
-                        : "展开图谱书架"
+                        : "展开右侧工作台（图谱、文件与副会话）"
                       : isMemory
                         ? "折叠 AI 导师过程"
-                        : "折叠图谱书架"
+                        : "收起右侧工作台"
                   }
                   className="topbar-rail-toggle shrink-0"
                   data-rail-toggle={railCollapsed ? "expand" : "collapse"}
@@ -2504,66 +2395,28 @@ function TopBar({
                     railCollapsed
                       ? isMemory
                         ? "展开 AI 导师过程"
-                        : "展开图谱书架"
+                        : "展开右侧工作台（图谱、文件与副会话）"
                       : isMemory
                         ? "折叠 AI 导师过程"
-                        : "折叠图谱书架"
+                        : "收起右侧工作台"
                   }
                   variant="ghost"
                 >
-                  {isMemory ? <Brain className="size-4" /> : <Network className="size-4" />}
+                  {isMemory ? <Brain className="size-4" /> : <PanelRight className="size-4" />}
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom">
                 {railCollapsed
                   ? isMemory
                     ? "展开 AI 导师过程"
-                    : "展开图谱书架"
+                    : "展开右侧工作台（图谱、文件与副会话）"
                   : isMemory
                     ? "折叠 AI 导师过程"
-                    : "折叠图谱书架"}
+                    : "收起右侧工作台"}
               </TooltipContent>
             </Tooltip>
           ) : null}
         </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              aria-label="打开页面工具"
-              className="topbar-status relative shrink-0"
-              size="icon-sm"
-              title="图谱绑定、系统状态与学习活动"
-              variant="ghost"
-            >
-              <SlidersHorizontal className="size-4" />
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "topbar-status__dot topbar-status__dot--badge",
-                  systemHealthy && "is-healthy",
-                )}
-              />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="chat-context-menu w-72">
-            {isChat ? <>
-              <SessionGraphBindingMenu key={sessionId} workspaceId={workspaceId} sessionId={sessionId} />
-              <DropdownMenuSeparator />
-            </> : null}
-            <DropdownMenuItem onSelect={onOpenActivity}>
-              <CalendarDays className="size-4" />
-              学习活动
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <TopBarStatusMenuBody
-              chatHeader={chatHeader}
-              contextActive={contextActive}
-              isChat={isChat}
-              systemStatuses={systemStatuses}
-              workspaceName={auth.workspaceName}
-            />
-          </DropdownMenuContent>
-        </DropdownMenu>
       </div>
     </header>
   );
@@ -3918,7 +3771,6 @@ function WorkspaceShellContent() {
     () => window.localStorage.getItem("lg-rail-collapsed") === "true",
   );
   const [railWidth, setRailWidth] = useState(360);
-  const [activityOpen, setActivityOpen] = useState(false);
   // Narrow screens hide the context rail; this re-opens it as a right drawer.
   const [graphDrawerOpen, setGraphDrawerOpen] = useState(false);
   // 窄屏左侧导航抽屉：常驻 DOM，位移由 CSS 进度变量驱动。
@@ -3927,6 +3779,7 @@ function WorkspaceShellContent() {
   // was folded — otherwise the independent canvas cannot appear.
   const [selectionExplanationOpen, setSelectionExplanationOpen] = useState(false);
   const isChat = pathname.includes("/chat/");
+  const isChannels = pathname.includes("/channels");
   const isDocumentReader = pathname.includes("/documents/");
   const isSettings = pathname.includes("/settings/");
   const isMemory = pathname.includes("/memory");
@@ -3966,7 +3819,8 @@ function WorkspaceShellContent() {
   // same shell column as chat so it can be opened/collapsed consistently.
   const showContextRail = isChat || isGoalClarify || isMemory;
   const showRailToggle = (isChat || isMemory) && !isGoalClarify;
-  const previewFileRequested = isChat && new URLSearchParams(search).has("previewFile");
+  const previewParams = new URLSearchParams(search);
+  const previewFileRequested = isChat && (previewParams.has("previewFile") || previewParams.has("previewArtifact"));
   useEffect(() => {
     setGraphDrawerOpen(false);
     setSelectionExplanationOpen(false);
@@ -4062,6 +3916,11 @@ function WorkspaceShellContent() {
     }
   }, []);
   const openNavDrawer = useCallback(() => setNavOpen(true), []);
+  useEffect(() => {
+    const onOpenMobileNav = () => openNavDrawer();
+    window.addEventListener("learngraph:open-mobile-nav", onOpenMobileNav);
+    return () => window.removeEventListener("learngraph:open-mobile-nav", onOpenMobileNav);
+  }, [openNavDrawer]);
   // 抽屉位移统一由 CSS 变量承载：展开/收起补间、跟手拖拽、遮罩浓度共用一个进度。
   useEffect(() => {
     setDrawerProgress("left", navOpen ? 1 : 0);
@@ -4128,6 +3987,7 @@ function WorkspaceShellContent() {
           "workspace-main relative min-h-svh",
           isChat && "workspace-main--chat",
           isGoalClarify && "workspace-main--goal",
+          isChannels && "workspace-main--channels",
         )}
       >
         {isSettings ? (
@@ -4148,10 +4008,9 @@ function WorkspaceShellContent() {
                 <MobileNavTrigger onOpen={openNavDrawer} />
                 <span className="text-sm font-semibold">LearnGraph</span>
               </header>
-            ) : (
+            ) : isChannels ? null : (
               <TopBar
                 graphOpen={graphDrawerOpen}
-                onOpenActivity={() => setActivityOpen(true)}
                 onOpenNav={openNavDrawer}
                 onToggleGraph={
                   showContextRail
@@ -4215,14 +4074,6 @@ function WorkspaceShellContent() {
           </Button>
         </>
       ) : null}
-      <Sheet onOpenChange={setActivityOpen} open={activityOpen}>
-        <SheetContent className="activity-drawer !w-[min(360px,92vw)] !max-w-[360px]">
-          <SheetTitle className="sr-only">学习活动</SheetTitle>
-          <div className="min-h-0 flex-1 overflow-y-auto p-5 pt-12">
-            <ActivityRail />
-          </div>
-        </SheetContent>
-      </Sheet>
       <PendingShareConsumer />
       <NativeActions />
     </div>
