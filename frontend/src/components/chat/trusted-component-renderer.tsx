@@ -5,14 +5,12 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  CloudSun,
   GitBranch,
   ImageIcon,
   Network,
   Save,
   Send,
   ShieldCheck,
-  Thermometer,
   Undo2,
   X,
 } from "lucide-react";
@@ -33,6 +31,7 @@ import { SandboxArtifact } from "@/components/chat/sandbox-artifact";
 import { DateScheduleCalendar } from "@/components/chat/date-schedule-calendar";
 import { StepperCard, type StepperProps } from "@/components/chat/stepper-renderer";
 import { CodeTrainer } from "@/components/chat/code-trainer";
+import { WeatherCard } from "@/features/chat/weather-card";
 import { trainerComponentSchema } from "@/lib/code-trainer";
 import {
   readQuestionChoiceState,
@@ -648,71 +647,37 @@ export function TrustedComponentRenderer({
   }
 
   if (component.component_type === "weather_card") {
-    const unit = component.props.unit === "F" ? "°F" : "°C";
     const title = component.props.title ?? `${component.props.location} 天气`;
     return (
-      <section aria-label={title} className="message-component weather-card">
-        <div className="message-component__heading">
-          <CloudSun className="size-4" />
-          <div>
-            <strong>{title}</strong>
-            <span>{component.props.location}</span>
-          </div>
-        </div>
-        <div className="weather-card__body">
-          <div className="weather-card__temp">
-            <Thermometer className="size-4" />
-            <strong>
-              {component.props.temperature_c}
-              {unit}
-            </strong>
-            <span>{component.props.condition}</span>
-          </div>
-          {(component.props.high_c != null || component.props.low_c != null) && (
-            <div className="weather-card__range">
-              {component.props.high_c != null ? (
-                <span>
-                  最高 {component.props.high_c}
-                  {unit}
-                </span>
-              ) : null}
-              {component.props.low_c != null ? (
-                <span>
-                  最低 {component.props.low_c}
-                  {unit}
-                </span>
-              ) : null}
-            </div>
-          )}
-          {component.props.summary ? (
-            <p className="weather-card__summary">{component.props.summary}</p>
-          ) : null}
-        </div>
-        {component.props.actions.length ? (
-          <div className="message-component__actions">
-            {component.props.actions.map((action) => {
-              const eventName = action.event ?? action.id;
-              return (
-                <Button
-                  disabled={!interactive || !component.allowed_events.includes(eventName)}
-                  key={action.id}
-                  onClick={() =>
-                    emit(eventName, {
-                      action_id: action.id,
-                      location: component.props.location,
-                      temperature_c: component.props.temperature_c,
-                      condition: component.props.condition,
-                    })
-                  }
-                  size="sm"
-                >
-                  {action.label}
-                </Button>
-              );
-            })}
-          </div>
-        ) : null}
-      </section>
+      <WeatherCard
+        ariaLabel={title}
+        data={component.props}
+        interactive={interactive}
+        actions={
+          component.props.actions.length
+            ? component.props.actions.map((action) => {
+                const eventName = action.event ?? action.id;
+                return (
+                  <Button
+                    disabled={!interactive || !component.allowed_events.includes(eventName)}
+                    key={action.id}
+                    onClick={() =>
+                      emit(eventName, {
+                        action_id: action.id,
+                        location: component.props.location,
+                        temperature_c: component.props.temperature_c,
+                        condition: component.props.condition,
+                      })
+                    }
+                    size="sm"
+                  >
+                    {action.label}
+                  </Button>
+                );
+              })
+            : null
+        }
+      />
     );
   }
 

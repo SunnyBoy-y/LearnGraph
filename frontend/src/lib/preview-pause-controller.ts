@@ -27,6 +27,8 @@ export type PreviewPauseReason =
   | "global"
   /** The document went hidden. */
   | "visibility"
+  /** The preview scrolled outside the visible viewport. */
+  | "offscreen"
   /** The owning group (the artifact card wall) keeps this preview paused. */
   | "scope";
 

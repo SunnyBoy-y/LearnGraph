@@ -49,6 +49,9 @@ describe("stream UI", () => {
       );
     }
     const { rerender } = render(<Answer settled={false} />);
+    expect(screen.queryByRole("button", { name: "柱状" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "更多操作：项目活跃度" }));
+    await user.click(screen.getByRole("menuitem", { name: "探索图表" }));
     await user.click(screen.getByRole("button", { name: "柱状" }));
     await user.click(
       screen.getByRole("button", { name: "Issue", exact: true }),
@@ -83,6 +86,9 @@ describe("stream UI", () => {
     const first = snapshot();
     const { rerender } = render(<StreamUI data={first} partId="part1" />);
     expect(screen.getByText("等待数据填充…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "柱状" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "更多操作：项目活跃度" }));
+    await user.click(screen.getByRole("menuitem", { name: "探索图表" }));
     await user.click(screen.getByRole("button", { name: "柱状" }));
     await user.click(
       screen.getByRole("button", { name: "Issue", exact: true }),
@@ -106,8 +112,8 @@ describe("stream UI", () => {
     expect(
       screen.getByRole("button", { name: "Issue", exact: true }),
     ).toHaveAttribute("aria-pressed", "false");
-    fireEvent.focus(screen.getByRole("button", { name: "1月: 提交量 38" }));
-    expect(screen.getByText("1月 · 提交量 38")).toBeInTheDocument();
+    fireEvent.focus(screen.getByRole("img", { name: "1月: 提交量 38" }));
+    expect(screen.getByText("38", { selector: ".chart-tooltip b" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "让 AI 解释" })).toBeNull();
   });
 
@@ -166,7 +172,9 @@ describe("stream UI", () => {
     expect(screen.queryByText("示例数据")).not.toBeInTheDocument();
     expect(screen.queryByText("高一入门")).not.toBeInTheDocument();
     expect(container.querySelector(".stream-ui__footer > span")).toBeNull();
-    await userEvent.setup().click(screen.getByRole("button", { name: "让 AI 解释", exact: true }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "更多操作：高中函数知识图谱" }));
+    await user.click(screen.getByRole("menuitem", { name: "让 AI 解释", exact: true }));
     expect(onAction).toHaveBeenCalledWith({
       componentId: `graph-footer-${embedded}`,
       componentType: "stream_ui",
@@ -200,6 +208,9 @@ describe("stream UI", () => {
         }}
       />,
     );
+    expect(screen.queryByRole("textbox", { name: "筛选表格" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "更多操作：项目活跃度" }));
+    await user.click(screen.getByRole("menuitem", { name: "筛选和排序" }));
     await user.click(screen.getByRole("button", { name: /提交量/ }));
     expect(screen.getAllByRole("row")[1]).toHaveTextContent("Beta");
     await user.type(screen.getByRole("textbox", { name: "筛选表格" }), "Alpha");

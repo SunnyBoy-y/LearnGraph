@@ -1,0 +1,40 @@
+.native-svg { min-inline-size: 0; }
+
+.native-svg__viewport {
+  position: relative;
+  border-radius: 12px;
+}
+
+.native-svg__viewport svg {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  block-size: auto;
+}
+
+.native-svg[data-collapsed] .native-svg__viewport .svg-responsive__scroll::after {
+  position: absolute;
+  inset: auto 0 0;
+  block-size: 72px;
+  background: linear-gradient(transparent, var(--background));
+  pointer-events: none;
+  content: "";
+}
+
+.native-svg__footer {
+  display: flex;
+  justify-content: center;
+  padding-block: .5rem;
+}
+
+.native-svg__toggle {
+  min-block-size: 36px;
+  padding: .25rem .75rem;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  background: var(--background);
+  font-size: .8125rem;
+  cursor: pointer;
+}
+
+.native-svg__toggle:hover { background: var(--muted); }

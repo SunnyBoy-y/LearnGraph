@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -64,6 +64,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ContextMenuProvider, useContextMenu } from "@/components/shared/context-menu";
+import type { ContextTarget } from "@/components/shared/context-actions";
 import {
   Dialog,
   DialogContent,
@@ -72,13 +74,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -99,6 +94,11 @@ import {
   resolveArtifactGalleryKind,
   type ArtifactGalleryKind,
 } from "@/features/artifacts/card-types";
+import {
+  clampArtifactDialogWidth,
+  resolveArtifactDialogLayout,
+  tierForWidth,
+} from "@/lib/artifact-frame-size";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import { sandboxedHtmlPreviewDocument } from "@/lib/sandboxed-html-preview";
 import type {
@@ -145,7 +145,12 @@ export function useGalleryCards(workspaceId: string, status = "all", sort = "upd
   return useQuery({ queryKey: cardQueryKey(workspaceId, params), queryFn: () => listArtifactCards(params) });
 }
 
-export function CardArtifactsPanel({ workspaceId }: { workspaceId: string }) {
+export function CardArtifactsPanel(props: { workspaceId: string }) {
+  return <ContextMenuProvider><CardArtifactsContent {...props} /></ContextMenuProvider>;
+}
+
+function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
+  const contextMenu = useContextMenu();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -352,46 +357,20 @@ export function CardArtifactsPanel({ workspaceId }: { workspaceId: string }) {
   const totalCount = cards.data?.length ?? 0;
   const hasActiveFilter = Boolean(searchQuery.trim()) || typeFilter !== "all" || statusFilter !== "all";
 
+  const artifactTarget = (card: ArtifactCard): ContextTarget => ({ kind: "artifact", id: card.id, title: card.title, actions: () => [
+    { id: "preview", label: "预览", run: () => openRuntimeOrViewer(card) },
+    { id: "workbench-preview", label: "在工作台预览", run: () => navigate(`/w/${encodeURIComponent(workspaceId)}/chat/${encodeURIComponent(card.chat_session_id || 'new')}?${new URLSearchParams({ previewArtifact: card.card_id })}`) },
+    { id: "details", label: "详情与版本", icon: <History className="size-4" />, run: () => setDetailTarget(card) },
+    { id: "rename", label: "重命名", icon: <Pencil className="size-4" />, run: () => setRenameTarget(card) },
+    { id: "session", label: "跳转到来源会话", icon: <MessageSquare className="size-4" />, disabled: !card.chat_session_id, run: () => openSession(card) },
+    { id: "delete", label: "删除", icon: <Trash2 className="size-4" />, destructive: true, run: () => setDeleteTarget(card) },
+  ] });
   const renderMoreMenu = (card: ArtifactCard) => (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          aria-label={`更多操作 ${card.title}`}
-          className="size-7 text-muted-foreground hover:text-foreground"
-          size="icon-xs"
-          title="更多操作"
-          type="button"
-          variant="ghost"
-        >
-          <MoreHorizontal className="size-4" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-44">
-        <DropdownMenuItem onSelect={() => setDetailTarget(card)}>
-          <History className="size-4" />
-          详情与版本
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => setRenameTarget(card)}>
-          <Pencil className="size-4" />
-          重命名
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={!card.chat_session_id}
-          onSelect={() => openSession(card)}
-        >
-          <MessageSquare className="size-4" />
-          跳转到来源会话
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onSelect={() => setDeleteTarget(card)}
-          variant="destructive"
-        >
-          <Trash2 className="size-4" />
-          删除
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <Button {...contextMenu.trigger(artifactTarget(card))}
+      aria-label={`更多操作 ${card.title}`} className="size-7 text-muted-foreground hover:text-foreground"
+      size="icon-xs" title="更多操作" type="button" variant="ghost">
+      <MoreHorizontal className="size-4" />
+    </Button>
   );
 
   return (
@@ -577,6 +556,7 @@ export function CardArtifactsPanel({ workspaceId }: { workspaceId: string }) {
               return (
                 <ArtifactCardShell
                   card={card}
+                  contextTarget={artifactTarget(card)}
                   compact
                   selection={selecting ? { checked: selectedIds.has(card.card_id), disabled: batchBusy, toggle: (shiftKey?: boolean) => toggleCard(card, shiftKey) } : undefined}
                   footer={selecting ? null : (
@@ -624,6 +604,7 @@ export function CardArtifactsPanel({ workspaceId }: { workspaceId: string }) {
 
               return (
                 <article
+                  {...contextMenu.bind(artifactTarget(card))}
                   aria-label={card.title}
                   className="artifact-gallery-row relative grid min-w-0 items-center gap-3 rounded-xl border bg-card p-3"
                   data-selected={selecting && selectedIds.has(card.card_id)}
@@ -817,11 +798,24 @@ function ArtifactRuntimeDialog({
   const [showSource, setShowSource] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280,
+  );
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
+  const widthAdjustCountRef = useRef(0);
   const dialogRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const sync = () => setFullscreen(document.fullscreenElement === dialogRef.current && Boolean(dialogRef.current));
     document.addEventListener("fullscreenchange", sync);
     return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+  useEffect(() => {
+    const onResize = () => {
+      setViewportWidth(window.innerWidth);
+      widthAdjustCountRef.current = 0;
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, []);
   const toggleFullscreen = async () => {
     try {
@@ -850,9 +844,14 @@ function ArtifactRuntimeDialog({
     setZoom(1);
     setShowSource(false);
     setMaximized(false);
-  }, [target?.card_id]);
+    setMeasuredWidth(null);
+    widthAdjustCountRef.current = 0;
+  }, [target?.card_id, target?.updated_at]);
 
-  const snapshot = preview.data?.preview_snapshot ?? {};
+  const snapshot = useMemo(
+    () => preview.data?.preview_snapshot ?? {},
+    [preview.data?.preview_snapshot],
+  );
   const previewHtml = typeof snapshot.preview_html === "string" ? snapshot.preview_html : "";
   const effectiveKind = target ? resolveArtifactGalleryKind(target, snapshot) : kind;
   const { svgMarkup, pureSvgDataUrl } = useMemo(
@@ -863,9 +862,44 @@ function ArtifactRuntimeDialog({
     [effectiveKind, previewHtml],
   );
 
+  const dialogLayout = useMemo(
+    () =>
+      resolveArtifactDialogLayout({
+        data: snapshot,
+        kind: effectiveKind,
+        isDeclarativeComponent: target?.card_type === DECLARATIVE_COMPONENT_CARD_TYPE,
+        svgMarkup,
+        viewportWidth,
+      }),
+    [effectiveKind, snapshot, svgMarkup, target?.card_type, viewportWidth],
+  );
+
+  const handleContentSize = useCallback(
+    ({ contentWidth }: { height: number; contentWidth?: number }) => {
+      if (maximized || fullscreen || !contentWidth || dialogLayout.declaredWidth !== undefined) {
+        return;
+      }
+      if (widthAdjustCountRef.current >= 2) return;
+      const candidate = clampArtifactDialogWidth(contentWidth, dialogLayout, viewportWidth);
+      const current = measuredWidth ?? dialogLayout.defaultWidth;
+      if (Math.abs(candidate - current) > 24) {
+        widthAdjustCountRef.current += 1;
+        setMeasuredWidth(candidate);
+      }
+    },
+    [dialogLayout, fullscreen, maximized, measuredWidth, viewportWidth],
+  );
+
+  const resolvedDialogWidth =
+    measuredWidth !== null
+      ? clampArtifactDialogWidth(measuredWidth, dialogLayout, viewportWidth)
+      : dialogLayout.defaultWidth;
+  const effectiveTier =
+    measuredWidth !== null ? tierForWidth(resolvedDialogWidth) : dialogLayout.tier;
+
   const download = target && artifactDownload(target, snapshot);
   const runtimeFooter = (
-    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t px-3 py-2 sm:px-4">
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1.5 border-t px-3 py-1.5 sm:px-4">
             {effectiveKind === "svg" ? (
               <>
                 <Button
@@ -948,12 +982,17 @@ function ArtifactRuntimeDialog({
   return (
     <Dialog onOpenChange={(next) => { if (!next) onClose(); }} open={Boolean(target)}>
       <DialogContent
-        className="artifact-runtime-dialog flex flex-col gap-0 p-0 sm:max-w-none"
+        className="artifact-runtime-dialog flex flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
         data-maximized={maximized}
-        data-wide={Boolean(snapshot.bundle_id || snapshot.artifact_url || Number(snapshot.preferred_height) > 580)}
+        data-size-tier={effectiveTier}
         data-kind={effectiveKind}
         ref={dialogRef}
         showCloseButton={false}
+        style={
+          !maximized && !fullscreen
+            ? ({ "--artifact-dialog-width": `${resolvedDialogWidth}px` } as CSSProperties)
+            : undefined
+        }
         onEscapeKeyDown={(event) => {
           if (maximized || fullscreen) {
             event.preventDefault();
@@ -962,10 +1001,10 @@ function ArtifactRuntimeDialog({
           }
         }}
       >
-        <DialogHeader className="flex shrink-0 flex-row items-center justify-between gap-2 border-b px-3 py-2.5 text-left sm:px-4">
-          <div className="min-w-0">
-            <DialogTitle className="line-clamp-2 break-words text-base font-semibold">{target?.title ?? "产物运行"}</DialogTitle>
-            <ArtifactKindBadge kind={effectiveKind} />
+        <DialogHeader className="flex min-h-14 shrink-0 flex-row items-center justify-between gap-2 border-b px-3.5 py-2 text-left sm:px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <DialogTitle className="truncate text-sm font-semibold sm:text-base">{target?.title ?? "产物运行"}</DialogTitle>
+            <ArtifactKindBadge className="shrink-0" kind={effectiveKind} />
           </div>
           <DialogDescription className="sr-only">产物运行与完整预览窗口</DialogDescription>
           <div className="flex shrink-0 items-center gap-1">
@@ -1022,6 +1061,7 @@ function ArtifactRuntimeDialog({
               expandedArtifact={maximized || fullscreen}
               hideHeader
               key={`runtime-${target?.card_id}-${target?.updated_at}`}
+              onContentSize={handleContentSize}
             />
           )}
         </div>

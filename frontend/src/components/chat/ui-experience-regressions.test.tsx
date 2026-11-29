@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -395,22 +396,23 @@ describe("UI & Magic Card experience regressions", () => {
       const plainWheel = new WheelEvent("wheel", { deltaY: -100, cancelable: true });
       svg.dispatchEvent(plainWheel);
       expect(plainWheel.defaultPrevented).toBe(false);
-      expect(screen.getByLabelText("图谱缩放")).toHaveValue("1");
+      expect(svg.querySelector('[data-graph-camera]')).toHaveAttribute('transform', 'translate(0 0) scale(1)');
+      expect(screen.queryByLabelText("图谱缩放")).toBeNull();
 
       const ctrlWheel = new WheelEvent("wheel", { deltaY: -100, ctrlKey: true, cancelable: true });
       act(() => {
         svg.dispatchEvent(ctrlWheel);
       });
       expect(ctrlWheel.defaultPrevented).toBe(true);
-      expect(Number((screen.getByLabelText("图谱缩放") as HTMLInputElement).value)).toBeGreaterThan(1);
-
-      const zoomedValue = (screen.getByLabelText("图谱缩放") as HTMLInputElement).value;
+      const camera = container.querySelector('[data-graph-camera]');
+      const zoomedValue = camera?.getAttribute('transform');
+      expect(Number(zoomedValue?.match(/scale\(([^)]+)/)?.[1])).toBeGreaterThan(1);
       const graphRoot = container.querySelector(".stream-ui__graph") as HTMLElement;
       Object.defineProperty(graphRoot, "clientWidth", { value: 0, configurable: true });
       act(() => {
         callbacks.forEach((cb) => cb([], {} as ResizeObserver));
       });
-      expect(screen.getByLabelText("图谱缩放")).toHaveValue(zoomedValue);
+      expect(camera?.getAttribute('transform')).toBe(zoomedValue);
 
       // Keyboard toggle selection on node.
       const nodeBtn = screen.getByRole("button", { name: "概念A" });
@@ -457,6 +459,7 @@ describe("UI & Magic Card experience regressions", () => {
           state: "completed",
           props: {
             title: "@/chartTitle",
+            time_range: "第 1–5 周",
             columns: [{ key: "rate", label: "转化率" }],
           },
           data_model: { chartTitle: "周转化率" },
@@ -477,7 +480,7 @@ describe("UI & Magic Card experience regressions", () => {
     const circles = Array.from(container.querySelectorAll("svg circle"));
     expect(circles.some((c) => Number(c.getAttribute("r")) > 0 && c.textContent?.includes("第3周"))).toBe(true);
     // Equal start/end values say 持平 instead of 增加 0.
-    expect(container.querySelector(".stream-ui__tooltip")).toHaveTextContent("与第1周持平");
+    expect(container.querySelector(".stream-ui__chart-context")).toHaveTextContent("与第1周持平");
     // Explain resolves data-bound title.
     fireEvent.click(screen.getByRole("button", { name: "让 AI 解释" }));
     expect(onAction).toHaveBeenCalledWith(
@@ -506,6 +509,9 @@ describe("UI & Magic Card experience regressions", () => {
         }}
       />,
     );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "更多操作：数据表" }));
+    await user.click(screen.getByRole("menuitem", { name: "筛选和排序" }));
     fireEvent.change(screen.getByRole("textbox", { name: "筛选表格" }), {
       target: { value: "不存在" },
     });

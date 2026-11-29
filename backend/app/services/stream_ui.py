@@ -655,6 +655,7 @@ def tool_definitions() -> list[dict]:
             "Check resources in mount/patch/inspect results. If a photo is pending, keep writing without drawing a backup. "
             "If state=unavailable, reason explains why (e.g. disabled or no_results). Add an SVG only if an illustration helps. "
             "Use ordinary Markdown for simple answers; compose only when it helps explain. "
+            "Do not recreate weather cards with ui_stream when get_weather was called: get_weather already renders the official native WeatherCard, and never fabricate missing weather fields. "
             "Start writing useful content immediately in a mount; its arguments are previewed as they arrive. Do not plan or rehearse the entire page or SVG coordinates before calling. "
             "Emit blocks in reading order, parent before child, using short stable ids. Prefer a small useful first section to a fully planned page. "
             "Use patch with base_revision from the last result for later additions, then complete. No empty mount is required. "

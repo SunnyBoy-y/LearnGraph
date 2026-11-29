@@ -192,6 +192,12 @@
 }
 
 .stream-ui--visualization { min-inline-size: 0; max-inline-size: 100%; margin-block: 16px; }
+/* The contained canvas has no intrinsic width when reading-mode flex margins are auto. */
+.stream-ui--visualization[data-ui-component="graph"] { inline-size: 100%; }
+.share-part--ui:has(.stream-ui--visualization[data-ui-component="graph"]) {
+  justify-self: stretch;
+  min-inline-size: 0;
+}
 .stream-ui--visualization :is(.stream-ui__events, .stream-ui__metrics) { list-style: none; margin: 0; padding: 0; }
 .stream-ui--visualization :is(.stream-ui__events, .stream-ui__metrics) > li { margin: 0; }
 

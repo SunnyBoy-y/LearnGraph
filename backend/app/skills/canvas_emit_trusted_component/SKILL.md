@@ -10,6 +10,7 @@ description: Teach the Agent how to call canvas_emit_trusted_component with vali
 - 用户要在对话里看到**可交互表单 / 选择题 / 填空 / 天气卡 / 指标卡 / 图片框**
 - 你需要把结构化 UI 写入助手消息流（而不是用 Markdown 伪表单或 HTML）
 - 工具 `canvas_emit_trusted_component` 已出现在本回合 tool 列表中
+- **实时天气请直接调用 `get_weather`**（系统会自动渲染正式原生 `WeatherCard`），不要在 `get_weather` 之后重复调用 `weather_card`。
 
 不要用本 skill 去写任意 React/HTML；那是 `canvas_emit_magic_card`（通道 B，需在同一次调用里给出完整自包含的 `preview_html`）。
 

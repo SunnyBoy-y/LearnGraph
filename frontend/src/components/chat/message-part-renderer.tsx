@@ -27,6 +27,8 @@ import {
 } from "lucide-react";
 
 import { Citation, type CitationSource } from "@/components/chat/citation";
+import { DocumentScanProgress } from "@/components/chat/document-scan-progress";
+import type { DocumentScanState } from "@/api/files";
 import { MessageLink } from "@/components/chat/message-link";
 import { MarkdownOrderedList, MarkdownUnorderedList } from "@/components/chat/markdown-search-results";
 import { MarkdownTaskCheckbox, MarkdownTaskListItem } from "@/components/chat/interactive-control-list";
@@ -70,6 +72,7 @@ import { SandboxArtifact } from "@/components/chat/sandbox-artifact";
 import { SandboxFileArtifact } from "@/components/chat/sandbox-file-artifact";
 import { UnifiedArtifactCard } from "@/components/chat/unified-artifact-card";
 import { resolveArtifactMeta } from "@/features/chat/response-composer";
+import { WorkspaceFileLink } from "@/components/resources/workspace-file-link";
 import { FilePreviewDialog } from "@/components/resources/file-preview-dialog";
 import { fileStreamUrl } from "@/api/files";
 import { useFileStreamUrl } from "@/hooks/use-file-stream-url";
@@ -120,6 +123,7 @@ type PartData = Record<string, unknown> | undefined;
 
 // recharts 的循环 ESM 导入会被 rolldown 静态合并时求值顺序破坏（module-eval
 // TDZ crash，同 streamdown 问题）；ChartPart 独立成按需加载 chunk。
+const NativeWidget = lazy(() => import("@/features/chat/native-widget").then((module) => ({ default: module.NativeWidget })));
 const ChartPart = lazy(() =>
   import("@/components/chat/chart-part").then((module) => ({
     default: module.ChartPart,
@@ -1454,6 +1458,7 @@ function AttachmentPart({ data, status }: { data: PartData; status: string }) {
             <strong title={filename}>{filename}</strong>
             <small>{kind}{status !== "completed" ? ` · ${status}` : ""}</small>
           </span>
+          <WorkspaceFileLink fileId={fileId} iconOnly />
           <Button
             aria-label={`下载 ${filename}`}
             disabled={downloading || (!fileId && !href)}
@@ -1496,6 +1501,7 @@ function AttachmentPart({ data, status }: { data: PartData; status: string }) {
             <Eye className="size-4" />
           </Button>
         ) : null}
+        <WorkspaceFileLink fileId={fileId} iconOnly />
         <Button
           aria-label={`下载 ${filename}`}
           disabled={downloading || (!fileId && !href)}
@@ -1627,6 +1633,20 @@ function toolDisplayTitle(
 ) {
   const explicit = stringField(data, "title");
   if (explicit) return explicit;
+  const documentToolTitles: Record<string, string> = {
+    file_inspect: "查看文档元数据",
+    file_outline: "读取文档目录",
+    file_search: "检索文档片段",
+    file_read: "分段阅读文档",
+    file_read_table: "读取文档表格",
+    file_read_image: "查看文档页面与插图",
+    file_scan: "全量扫描文档",
+    file_summary: "读取文档摘要",
+    read_tool_result: "恢复工具结果",
+  };
+  if (toolName && toolName in documentToolTitles) {
+    return documentToolTitles[toolName];
+  }
   if (toolName === "resolve_learning_context" && selectedNodeLabels.length) {
     return `已读取学习节点 · ${selectedNodeLabels.join("、")}`;
   }
@@ -1744,6 +1764,28 @@ function ToolCallPart({
     : null;
   const liveOutputText = normalizedLiveOutput?.text ?? "";
   const liveOutputRef = useRef<HTMLPreElement | null>(null);
+  const documentScanState = ((): DocumentScanState | null => {
+    if (toolName !== "file_scan") return null;
+    const direct = part.data?.document_scan;
+    if (direct && typeof direct === "object" && "scan_id" in direct && "batches" in direct) {
+      return direct as DocumentScanState;
+    }
+    const rawOut = part.data?.output;
+    if (rawOut && typeof rawOut === "object" && "scan_id" in rawOut && "batches" in rawOut) {
+      return rawOut as DocumentScanState;
+    }
+    if (typeof rawOut === "string" && rawOut.trim().startsWith("{")) {
+      try {
+        const parsed = JSON.parse(rawOut);
+        if (parsed && typeof parsed === "object" && "scan_id" in parsed && "batches" in parsed) {
+          return parsed as DocumentScanState;
+        }
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  })();
 
   useEffect(() => {
     const el = liveOutputRef.current;
@@ -1790,6 +1832,7 @@ function ToolCallPart({
           </pre>
         </div>
       ) : null}
+      {documentScanState ? <DocumentScanProgress initialScan={documentScanState} /> : null}
       <ToolContent>
         {/*
           Only mount I/O bodies while expanded. Collapsed tools used to keep
@@ -2202,11 +2245,36 @@ export function MessagePartRenderer({
           <ChartPart data={part.data} />
         </Suspense>
       );
+    case "widget":
+      if (
+        part.data?.widget === "card.service" &&
+        !(
+          typeof part.data?.snapshot === "object" &&
+          part.data?.snapshot !== null &&
+          (part.data.snapshot as Record<string, unknown>).kind === "weather"
+        )
+      ) {
+        return null;
+      }
+      return <Suspense fallback={<p className="text-sm text-muted-foreground">正在加载控件…</p>}><NativeWidget partId={part.id} data={part.data} interactive={interactive && (settled ?? !streaming) && part.status === "completed"} /></Suspense>;
     case "ui":
       return <StreamUI data={part.data} partId={part.id} siblingParts={siblingParts} interactive={interactive && !streaming} settled={settled ?? !streaming} failed={part.status === "failed"} onAction={onAction} />;
     case "user_confirmation":
       return <UserConfirmationPart data={part.data} />;
     case "component":
+      if (
+        part.data?.component_type === "weather_card" &&
+        siblingParts?.some(
+          (sibling) =>
+            sibling.type === "widget" &&
+            sibling.data?.widget === "card.service" &&
+            typeof sibling.data?.snapshot === "object" &&
+            sibling.data?.snapshot !== null &&
+            (sibling.data.snapshot as Record<string, unknown>).kind === "weather",
+        )
+      ) {
+        return null;
+      }
       return (
         <TrustedComponentRenderer
           data={part.data ?? {}}
@@ -2222,7 +2290,7 @@ export function MessagePartRenderer({
       if (meta.artifactType === "svg") {
         return <UnifiedArtifactCard part={part} meta={meta} siblingParts={siblingParts} streaming={streaming} />;
       }
-      return <MagicCardHost data={part.data ?? {}} streaming={streaming} />;
+      return <MagicCardHost data={part.data ?? {}} displayMode={meta.explicitDisplayMode ? meta.displayMode : "inline"} streaming={streaming} />;
     }
     case "sandbox": {
       // Published image files render as inline embedded previews (no manual
@@ -2246,7 +2314,7 @@ export function MessagePartRenderer({
         part.data?.runtime === "react-sandbox-v1" ||
         typeof part.data?.card_instance_id === "string"
       ) {
-        return <MagicCardHost data={part.data ?? {}} streaming={streaming} />;
+        return <MagicCardHost data={part.data ?? {}} displayMode={meta.explicitDisplayMode ? meta.displayMode : "inline"} streaming={streaming} />;
       }
       return <SandboxArtifact data={part.data ?? {}} streaming={streaming} />;
     }

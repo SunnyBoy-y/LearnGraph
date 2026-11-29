@@ -1,0 +1,61 @@
+.visualization-frame {
+  --viz-series-1: light-dark(#4e76ac, #8eadd8);
+  --viz-series-2: light-dark(#468169, #8dbca2);
+  --viz-series-3: light-dark(#a37b37, #d7b67d);
+  --viz-series-4: light-dark(#8066a5, #b5a0d5);
+  --viz-series-5: light-dark(#45828c, #88bbc3);
+  --viz-series-6: light-dark(#747988, #a8afbf);
+  --viz-grid: var(--border);
+  --viz-canvas: var(--muted);
+  --viz-radius: 10px;
+  --viz-plot-height: clamp(200px, 35cqi, 260px);
+  container-type: inline-size;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  color: var(--foreground);
+}
+.visualization-frame > .inline-content__stage > .inline-content__actions--floating,
+.visualization-frame [data-artifact-type="visualization"] > .inline-content__stage > .inline-content__actions--floating {
+  inset-block: 0 auto;
+  flex-wrap: nowrap;
+}
+.visualization-frame .inline-content__primary > span { display: none; }
+.visualization-frame .visualization-frame__heading { margin: 0 0 10px; background: none; }
+.visualization-frame__heading[data-actions] { padding-inline-end: 72px; }
+.visualization-frame .visualization-frame__title,
+.is-assistant [data-message-content] .message-answer-segment .visualization-frame h3.visualization-frame__title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.visualization-frame .visualization-frame__description,
+.visualization-frame .visualization-frame__caption { margin: 4px 0 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.visualization-frame .visualization-frame__caption { margin-top: 8px; }
+.visualization-frame__caption :is(ul, li) { margin: 0; padding: 0; list-style: none; }
+.visualization-frame__caption a { color: inherit; text-decoration: underline; }
+.visualization-frame__workspace:is(.fullscreen-preview--expanded, :fullscreen) { padding: 12px; overflow: auto; }
+.visualization-frame__workspace:is(.fullscreen-preview--expanded, :fullscreen) .visualization-frame__heading { padding-inline-end: 0; }
+.visualization-frame__plot { position: relative; block-size: var(--viz-plot-height); min-inline-size: 0; }
+.visualization-frame__pie { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: center; gap: 12px; }
+.visualization-frame__pie[data-legend="false"] { grid-template-columns: minmax(0, 1fr); }
+.visualization-frame__plot :is(svg, [role="application"]):focus:not(:focus-visible) { outline: none; }
+.visualization-frame__plot :is(svg, [role="application"]):focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.visualization-frame .chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; list-style: none; margin: 0; padding: 0; color: var(--muted-foreground); font-size: 12px; }
+.visualization-frame .chart-legend li, .chart-tooltip > div { display: flex; align-items: baseline; gap: 6px; padding: 0; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.chart-legend [data-hidden] { opacity: .55; text-decoration: line-through; }
+.chart-legend i, .chart-tooltip i { display: inline-block; flex: 0 0 8px; height: 8px; border-radius: 50%; }
+.chart-legend li strong, .chart-tooltip b { color: var(--foreground); font-weight: 500; font-variant-numeric: tabular-nums; margin-inline-start: auto; }
+.visualization-frame__pie .chart-legend { flex-direction: column; gap: 8px; }
+.chart-tooltip { display: grid; gap: 4px; max-inline-size: min(248px, 70cqi); padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--viz-radius); background: var(--popover); color: var(--popover-foreground); box-shadow: 0 2px 10px rgb(0 0 0 / 9%); font-size: 12px; pointer-events: none; overflow-wrap: anywhere; }
+@container (max-width: 360px) {
+  .visualization-frame__pie { grid-template-columns: minmax(0, 1fr); }
+}
+@media (hover: none), (pointer: coarse), (max-width: 420px) {
+  .visualization-frame__heading[data-actions] { padding-inline-end: 40px; }
+}

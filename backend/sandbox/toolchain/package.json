@@ -5,6 +5,10 @@
   "dependencies": {
     "@vitejs/plugin-react": "4.3.4",
     "@vitejs/plugin-vue": "5.2.1",
+    "d3": "7.9.0",
+    "echarts": "5.6.0",
+    "matter-js": "0.20.0",
+    "p5": "1.11.3",
     "playwright-core": "1.62.0",
     "pptxgenjs": "4.0.1",
     "react": "19.0.0",

@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { WorkspaceFileLink } from "@/components/resources/workspace-file-link";
 import { useNavigate } from "react-router-dom";
 import {
   Check,
@@ -969,6 +970,7 @@ function ArtifactRow({
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    <WorkspaceFileLink fileId={version.file_id} />
                     <Button onClick={() => onShare(version)} size="sm" type="button" variant="outline">
                       <Link2 className="size-4" />
                       分享

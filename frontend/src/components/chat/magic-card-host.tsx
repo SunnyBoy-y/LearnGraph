@@ -1,11 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Box, LoaderCircle, Sparkles } from "lucide-react";
+import { AlertTriangle, Box, Code2, Download, LoaderCircle, Sparkles } from "lucide-react";
+import { ContentTextDialog, downloadContentSource } from "@/components/chat/content-source";
+import { InlineContent, type ContentAction } from "@/components/chat/inline-content";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FullscreenPreview } from "@/components/chat/fullscreen-preview";
 import { apiClient } from "@/api/client";
 import { sandboxedHtmlPreviewDocument } from "@/lib/sandboxed-html-preview";
+import { isAnimatedPreviewHtml, isHeavy3DPreviewHtml } from "@/lib/runtime-libs";
+import {
+  extractCommitPayloadFromHtml,
+  readHostThemeTokens,
+  streamingHtmlShellDocument,
+  type StreamHtmlLifecycleState,
+  type StreamHtmlPatchOp,
+} from "@/lib/streaming-html-runtime";
 import {
   resolveArtifactFramePolicy,
   useArtifactFrameHeight,
@@ -32,6 +42,13 @@ type MagicCardData = {
   artifact_url?: string;
   bundle_id?: string;
   preview_html?: string;
+  stream_state?: string;
+  stream_preview_id?: string;
+  stream_sequence?: number;
+  stream_styles?: string;
+  stream_body_html?: string;
+  stream_patches?: StreamHtmlPatchOp[];
+  has_pending_script?: boolean;
   preferred_height?: number;
   max_height?: number;
   height_mode?: string;
@@ -58,6 +75,7 @@ const CARD_REASON_TEXT: Record<string, string> = {
   magic_card_preview_required:
     "这张卡片没有随消息保存可执行的隔离预览内容，无法重新运行。",
 };
+const EMPTY_STREAM_PATCHES: StreamHtmlPatchOp[] = [];
 
 function MagicCardFallback({
   title,
@@ -100,6 +118,8 @@ export function MagicCardHost({
   fitArtifact = false,
   expandedArtifact = false,
   streaming = false,
+  displayMode = "artifact",
+  onContentSize,
 }: {
   data: Record<string, unknown>;
   hideHeader?: boolean;
@@ -107,22 +127,35 @@ export function MagicCardHost({
   fitArtifact?: boolean;
   expandedArtifact?: boolean;
   streaming?: boolean;
+  displayMode?: "inline" | "artifact";
+  onContentSize?: (size: { height: number; contentWidth?: number }) => void;
 }) {
   const card = useMemo(() => asRecord(data), [data]);
+  const contentFirst = !hideHeader && !fillContainer && !fitArtifact;
   const title =
     (typeof card.title === "string" && card.title) ||
     (typeof card.fallback_text === "string" && card.fallback_text) ||
     (typeof card.card_id === "string" && card.card_id) ||
     "交互卡片";
   const framePolicy = useMemo(
-    () => resolveArtifactFramePolicy(data, { defaultMode: "auto" }),
-    [data],
+    () => resolveArtifactFramePolicy(data, { defaultMode: "auto", minContentHeight: fillContainer || hideHeader ? undefined : 1 }),
+    [data, fillContainer, hideHeader],
   );
   const artifactUrl =
     typeof card.artifact_url === "string" ? card.artifact_url : "";
   const bundleId = typeof card.bundle_id === "string" ? card.bundle_id : "";
   const previewHtml =
     typeof card.preview_html === "string" ? card.preview_html : "";
+  const streamStyles =
+    typeof card.stream_styles === "string" ? card.stream_styles : "";
+  const streamBodyHtml =
+    typeof card.stream_body_html === "string" ? card.stream_body_html : "";
+  const streamSequence =
+    typeof card.stream_sequence === "number" ? card.stream_sequence : 0;
+  const streamPatches = useMemo(
+    () => (Array.isArray(card.stream_patches) ? card.stream_patches : EMPTY_STREAM_PATCHES),
+    [card.stream_patches],
+  );
   const originVerified = card.origin_verified === true;
   const canRenderRemote =
     originVerified && /^https:\/\//i.test(artifactUrl.trim());
@@ -138,6 +171,31 @@ export function MagicCardHost({
   // static card host below. Absent the marker, the existing card paths are
   // untouched.
   const subappTrigger = useMemo(() => subappSessionTrigger(data), [data]);
+  const isIncomingStreamingHtml =
+    !subappTrigger &&
+    !canRenderRemote &&
+    !bundleId &&
+    (card.stream_state === "streaming" ||
+      card.status === "streaming" ||
+      (Boolean(streamBodyHtml || streamStyles || streamPatches.length) && !previewHtml));
+  const isStreamError =
+    card.stream_state === "error" || card.status === "error";
+  // Latch persistent streaming iframe mode for this mounted instance so the
+  // iframe stays alive from mount -> streaming -> patch -> commit -> ready
+  // without ever reloading srcDoc. History restore (mounted already completed
+  // with preview_html) skips this path and renders the final snapshot directly.
+  const persistentStreamRef = useRef(isIncomingStreamingHtml);
+  if (isIncomingStreamingHtml) {
+    persistentStreamRef.current = true;
+  }
+  const usePersistentStream =
+    persistentStreamRef.current && !subappTrigger && !canRenderRemote && !bundleId;
+  const streamMountedRef = useRef(false);
+  const committedHtmlRef = useRef<string | null>(null);
+  const sentPatchCountRef = useRef(0);
+  const [streamLifecycle, setStreamLifecycle] = useState<StreamHtmlLifecycleState>(
+    () => (isIncomingStreamingHtml ? "streaming" : "restore"),
+  );
   const chatSessionId = useMemo(
     () => (typeof data.chat_session_id === "string" ? data.chat_session_id : null),
     [data],
@@ -157,24 +215,44 @@ export function MagicCardHost({
   const [bundleLoading, setBundleLoading] = useState(Boolean(bundleId));
   const runtimeIframeRef = useRef<HTMLIFrameElement | null>(null);
   const runtimeBridgeRef = useRef<SandboxRuntimeBridge | null>(null);
+  const cardContainerRef = useRef<HTMLElement | null>(null);
   const isExpanded = expandedArtifact || previewExpanded;
+  const isHeavy3D = useMemo(() => isHeavy3DPreviewHtml(previewHtml), [previewHtml]);
+  const isAnimatedCard = useMemo(() => isAnimatedPreviewHtml(previewHtml), [previewHtml]);
+  // Avoid initializing every historical 3D/WebGL card simultaneously in long
+  // chat histories: defer heavy 3D iframes until they approach the viewport.
+  const [heavy3DActivated, setHeavy3DActivated] = useState(
+    () => !isHeavy3D || usePersistentStream || fillContainer || typeof IntersectionObserver === "undefined",
+  );
   const canMeasureSrcDoc =
-    Boolean(previewHtml) &&
+    (Boolean(previewHtml) || usePersistentStream) &&
     (Boolean(subappTrigger) || (!canRenderRemote && !bundleId));
   const autoSizeEnabled =
     canMeasureSrcDoc &&
     (!fillContainer || fitArtifact) &&
     (framePolicy.mode === "auto" || framePolicy.mode === "bounded");
+  const initialStreamShellDocRef = useRef<string | null>(null);
+  if (usePersistentStream && initialStreamShellDocRef.current === null) {
+    initialStreamShellDocRef.current = streamingHtmlShellDocument({
+      runtimeShim: true,
+      measureArtifact: autoSizeEnabled,
+      transparentBackground: contentFirst && displayMode === "inline",
+      boundedScroll: contentFirst && framePolicy.mode === "bounded",
+      initialTheme: readHostThemeTokens(),
+    });
+  }
   const srcDoc = useMemo(
     () =>
-      previewHtml
+      !usePersistentStream && previewHtml
         ? sandboxedHtmlPreviewDocument(previewHtml, {
             runtimeShim: !subappTrigger,
             subappClient: Boolean(subappTrigger),
             measureArtifact: autoSizeEnabled,
+            transparentBackground: contentFirst && displayMode === "inline",
+            boundedScroll: contentFirst && framePolicy.mode === "bounded",
           })
         : "",
-    [previewHtml, subappTrigger, autoSizeEnabled],
+    [usePersistentStream, previewHtml, subappTrigger, autoSizeEnabled, contentFirst, displayMode, framePolicy.mode],
   );
   const adaptiveHeight = useArtifactFrameHeight(
     autoSizeEnabled,
@@ -184,7 +262,12 @@ export function MagicCardHost({
       mode: framePolicy.mode,
       minHeight: framePolicy.minHeight,
       maxHeight: framePolicy.maxHeight,
-      measureKey: streaming ? "streaming" : srcDoc.length,
+      measureKey: usePersistentStream
+        ? `${streamLifecycle}:${streamSequence}:${previewHtml.length}`
+        : streaming
+          ? "streaming"
+          : srcDoc.length,
+      onMeasure: onContentSize,
     },
   );
   const subappFrameSourceKey = subappTrigger
@@ -195,7 +278,34 @@ export function MagicCardHost({
     prevSubappSourceKeyRef.current = subappFrameSourceKey;
     subappLoadedRef.current = false;
   }
-  const sectionClass = fitArtifact
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const canShowSource = contentFirst && Boolean(previewHtml) && !bundleId && !canRenderRemote;
+  const capabilities = data.capabilities as { pause?: boolean; fullscreen?: boolean; source?: boolean; download?: boolean } | undefined;
+  const inlineActions: ContentAction[] = [];
+  if (canShowSource && capabilities?.source !== false) {
+    inlineActions.push({ id: "source", label: "源码", icon: <Code2 />, onSelect: () => setSourceOpen(true) });
+  }
+  if (canShowSource && capabilities?.download !== false) {
+    inlineActions.push({ id: "download", label: "下载", icon: <Download />, onSelect: () => downloadContentSource(previewHtml, title, "html") });
+  }
+  const canPause = !contentFirst || (Boolean(previewHtml || bundlePreviewUrl) && (Boolean(subappTrigger) || !canRenderRemote) && (
+    capabilities?.pause === true ||
+    (capabilities?.pause !== false && (/<(?:audio|video)\b/i.test(previewHtml) || isAnimatedCard))
+  ));
+  const inlinePresentation = contentFirst ? { actions: inlineActions, contentType: "magic-card" } : undefined;
+  const hideExpand = fitArtifact || (contentFirst && capabilities?.fullscreen === false);
+  const inlineLoading = (message: string) => (
+    <InlineContent as="div" title={title}>
+      <div className="unified-artifact-card__state" role="status" style={framePolicy.mode === "aspect-ratio" ? { aspectRatio: framePolicy.aspectRatio } : { minHeight: framePolicy.initialHeight }}>
+        <LoaderCircle className="size-4 animate-spin" />
+        <span>{message}</span>
+      </div>
+    </InlineContent>
+  );
+  const sourceDialog = canShowSource && capabilities?.source !== false ? <ContentTextDialog title={`${title} · 源码`} text={previewHtml} open={sourceOpen} onOpenChange={setSourceOpen} /> : null;
+  const sectionClass = contentFirst
+    ? "magic-card magic-card--content-first"
+    : fitArtifact
     ? "magic-card magic-card--fill magic-card--fit"
     : fillContainer
       ? "magic-card magic-card--fill flex h-full min-h-0 flex-1 flex-col"
@@ -220,6 +330,62 @@ export function MagicCardHost({
               (autoSizeEnabled ? adaptiveHeight : undefined) ??
               framePolicy.initialHeight,
           };
+
+  useEffect(() => {
+    if (!isHeavy3D || usePersistentStream || fillContainer || isExpanded) {
+      setHeavy3DActivated(true);
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") {
+      setHeavy3DActivated(true);
+      return;
+    }
+    const target = cardContainerRef.current;
+    if (!target) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        if (entry.isIntersecting) {
+          setHeavy3DActivated(true);
+        }
+        const frame = runtimeIframeRef.current ?? subappIframeRef.current;
+        if (!frame || frame.dataset.previewPaused === "true") return;
+        try {
+          frame.contentWindow?.postMessage(
+            {
+              lg: 1,
+              kind: "preview.control",
+              action: entry.isIntersecting ? "resume" : "pause",
+              requestId: Date.now(),
+            },
+            "*",
+          );
+        } catch {
+          // Ignore detached frames during route transitions.
+        }
+      },
+      { rootMargin: "200px 0px", threshold: 0.01 },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [isHeavy3D, usePersistentStream, fillContainer, isExpanded]);
+
+  useEffect(() => {
+    return () => {
+      const frames = [runtimeIframeRef.current, subappIframeRef.current, iframeRef.current];
+      for (const frame of frames) {
+        try {
+          frame?.contentWindow?.postMessage(
+            { lg: 1, kind: "preview.dispose", requestId: Date.now() },
+            "*",
+          );
+        } catch {
+          // Ignore already-unloaded frames.
+        }
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!subappTrigger) return;
@@ -300,7 +466,8 @@ export function MagicCardHost({
   // Browser-sandbox runtime bridge: relays vfs.read (multi-file) and
   // net.fetch (approval-free networking) between the sandbox shim and the
   // backend. Mounted for every non-subapp preview (srcDoc or bundle URL).
-  const runtimePreviewActive = !subappTrigger && Boolean(previewHtml || bundlePreviewUrl);
+  const runtimePreviewActive =
+    !subappTrigger && Boolean(previewHtml || bundlePreviewUrl || usePersistentStream);
   useEffect(() => {
     if (!runtimePreviewActive) return;
     const bridge = createSandboxRuntimeBridge(runtimeIframeRef.current, {
@@ -313,6 +480,102 @@ export function MagicCardHost({
       runtimeBridgeRef.current = null;
     };
   }, [runtimePreviewActive, bundleId, bundlePreviewUrl, subappTrigger]);
+
+  // Persistent Streaming HTML bridge: delivers theme tokens, incremental HTML
+  // chunks, DOM patch ops, and final JS commit over `lg:1` postMessage without
+  // ever reloading the iframe's srcDoc.
+  useEffect(() => {
+    if (!usePersistentStream) return;
+
+    const postToStreamFrame = (payload: Record<string, unknown>) => {
+      const win = runtimeIframeRef.current?.contentWindow;
+      if (!win) return;
+      try {
+        win.postMessage({ lg: 1, ...payload }, "*");
+      } catch {
+        // Ignore transient detached iframe windows.
+      }
+    };
+
+    const syncTheme = () => {
+      const theme = readHostThemeTokens();
+      postToStreamFrame({ kind: "html.theme", dark: theme.dark, vars: theme.vars });
+    };
+
+    const flushLatest = () => {
+      if (!streamMountedRef.current) return;
+      syncTheme();
+      if (isStreamError) {
+        postToStreamFrame({ kind: "html.stream.error" });
+        setStreamLifecycle("error");
+        return;
+      }
+      if (previewHtml) {
+        if (committedHtmlRef.current !== previewHtml) {
+          committedHtmlRef.current = previewHtml;
+          const commitPayload = extractCommitPayloadFromHtml(previewHtml);
+          setStreamLifecycle("commit");
+          postToStreamFrame({ kind: "html.stream.commit", ...commitPayload });
+        }
+      } else if (streamStyles || streamBodyHtml) {
+        setStreamLifecycle("streaming");
+        postToStreamFrame({
+          kind: "html.stream.update",
+          styles: streamStyles,
+          bodyHtml: streamBodyHtml,
+          sequence: streamSequence,
+        });
+      }
+      if (streamPatches.length > sentPatchCountRef.current) {
+        const deltaOps = streamPatches.slice(sentPatchCountRef.current);
+        sentPatchCountRef.current = streamPatches.length;
+        postToStreamFrame({ kind: "html.stream.patch", ops: deltaOps });
+      }
+    };
+
+    const onMessage = (event: MessageEvent) => {
+      const frame = runtimeIframeRef.current;
+      if (!frame || event.source !== frame.contentWindow) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== "object" || (msg as { lg?: unknown }).lg !== 1) return;
+      const kind = (msg as { kind?: unknown }).kind;
+      if (kind === "html.stream.mounted") {
+        streamMountedRef.current = true;
+        flushLatest();
+      } else if (kind === "html.stream.ready") {
+        setStreamLifecycle("ready");
+      }
+    };
+
+    window.addEventListener("message", onMessage);
+    const observer =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            if (streamMountedRef.current) syncTheme();
+          })
+        : null;
+    observer?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-color-mode", "style"],
+    });
+
+    if (streamMountedRef.current) {
+      flushLatest();
+    }
+
+    return () => {
+      window.removeEventListener("message", onMessage);
+      observer?.disconnect();
+    };
+  }, [
+    usePersistentStream,
+    streamStyles,
+    streamBodyHtml,
+    streamSequence,
+    streamPatches,
+    previewHtml,
+    isStreamError,
+  ]);
 
   useEffect(() => {
     setFailed(false);
@@ -380,7 +643,7 @@ export function MagicCardHost({
 
   if (subappTrigger) {
     const hasSubappContent = Boolean(previewHtml || bundlePreviewUrl || canRenderRemote);
-    const subappHeader = !hideHeader ? (
+    const subappHeader = !hideHeader && !contentFirst ? (
       <div className="magic-card__heading">
         <Sparkles className="size-4 shrink-0" />
         <div>
@@ -391,22 +654,24 @@ export function MagicCardHost({
       </div>
     ) : undefined;
     return (
-      <section aria-label={title} className={sectionClass} data-height-mode={framePolicy.mode}>
+      <section aria-label={title} className={sectionClass} data-display-mode={displayMode} data-height-mode={framePolicy.mode}>
         {hasSubappContent ? (
           <FullscreenPreview
             className={wrapClass}
             header={subappHeader}
-            hideExpand={fitArtifact}
+            hideExpand={hideExpand} hidePause={!canPause}
             label={title}
             onExpandedChange={setPreviewExpanded}
+            inline={inlinePresentation}
+            contextType="magic-card"
           >
             <iframe loading="lazy"
-            allow=""
+              allow="fullscreen"
               className={frameClass}
               onLoad={handleSubappLoad}
               ref={subappIframeRef}
               referrerPolicy="no-referrer"
-              sandbox="allow-scripts"
+              sandbox="allow-scripts allow-pointer-lock"
               srcDoc={srcDoc || undefined}
               src={
                 !previewHtml
@@ -417,7 +682,7 @@ export function MagicCardHost({
               title={`${title} 子应用`}
             />
           </FullscreenPreview>
-        ) : bundleLoading ? (
+        ) : bundleLoading && contentFirst ? inlineLoading("正在加载子应用预览…") : bundleLoading ? (
           <>
             {subappHeader ? <div className="magic-card__header-bar">{subappHeader}</div> : null}
             <div className="magic-card__loading flex items-center gap-2 p-4 text-sm text-muted-foreground" role="status">
@@ -431,6 +696,7 @@ export function MagicCardHost({
             title={title}
           />
         )}
+        {sourceDialog}
         {consentRequest ? (
           <div className="magic-card__consent" role="region" aria-label="Agent 协同模式授权">
             <p>AI建议采用Agent协同模式，是否开启？</p>
@@ -506,7 +772,7 @@ export function MagicCardHost({
   }
 
   if (canRenderRemote) {
-    const remoteHeader = !hideHeader ? (
+    const remoteHeader = !hideHeader && !contentFirst ? (
       <div className="magic-card__heading">
         <Sparkles className="size-4 shrink-0" />
         <div>
@@ -527,15 +793,17 @@ export function MagicCardHost({
       <section
         aria-label={title}
         className={sectionClass}
-        data-height-mode={framePolicy.mode}
+        data-display-mode={displayMode} data-height-mode={framePolicy.mode}
         style={fillContainer || framePolicy.mode === "auto" ? undefined : { maxHeight: framePolicy.maxHeight }}
       >
         <FullscreenPreview
           className={wrapClass}
           header={remoteHeader}
-          hideExpand={fitArtifact}
+          hideExpand={hideExpand} hidePause={!canPause}
           label={title}
           onExpandedChange={setPreviewExpanded}
+          inline={inlinePresentation}
+            contextType="magic-card"
         >
           <iframe loading="lazy"
             allow=""
@@ -552,6 +820,7 @@ export function MagicCardHost({
             title={`${title} 隔离运行时`}
           />
         </FullscreenPreview>
+        {sourceDialog}
       </section>
     );
   }
@@ -561,7 +830,7 @@ export function MagicCardHost({
     // the capability-gated preview gateway; relative-path resources resolve
     // natively. The gateway injects the runtime shim, and the host bridge
     // relays vfs.read / net.fetch for dynamic access.
-    const bundleHeader = !hideHeader ? (
+    const bundleHeader = !hideHeader && !contentFirst ? (
       <div className="magic-card__heading">
         <Box className="size-4 shrink-0" />
         <div>
@@ -570,37 +839,49 @@ export function MagicCardHost({
       </div>
     ) : undefined;
     return (
-      <section aria-label={title} className={sectionClass} data-height-mode={framePolicy.mode}>
+      <section aria-label={title} className={sectionClass} data-display-mode={displayMode} data-height-mode={framePolicy.mode}>
         <FullscreenPreview
           className={wrapClass}
           header={bundleHeader}
-          hideExpand={fitArtifact}
+          hideExpand={hideExpand} hidePause={!canPause}
           label={title}
           onExpandedChange={setPreviewExpanded}
+          inline={inlinePresentation}
+            contextType="magic-card"
         >
           <iframe loading="lazy"
-            allow=""
+            allow="fullscreen"
             className={frameClass}
             ref={runtimeIframeRef}
             referrerPolicy="no-referrer"
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-pointer-lock"
             src={bundlePreviewUrl}
             style={frameStyle}
             title={`${title} 多文件沙箱`}
           />
         </FullscreenPreview>
+        {sourceDialog}
       </section>
     );
   }
 
-  if (previewHtml) {
+  if (usePersistentStream || previewHtml) {
     // Dynamic preview: allow scripts inside an opaque-origin sandbox (no
     // allow-same-origin) so agent HTML/canvas/animation can run without
     // host-DOM access. The host owns the CSP; network, frames, and forms stay
     // blocked even if the card ships its own policy. The runtime shim is
     // inlined so sandbox code can still reach multi-file VFS reads and the
     // approval-free network relay through the host bridge.
-    const dynamicHeader = !hideHeader ? (
+    const frameSrcDoc = usePersistentStream
+      ? (initialStreamShellDocRef.current ?? "")
+      : srcDoc;
+    const showStreamBar =
+      usePersistentStream &&
+      (streamLifecycle === "mount" ||
+        streamLifecycle === "streaming" ||
+        streamLifecycle === "commit" ||
+        streamLifecycle === "error");
+    const dynamicHeader = !hideHeader && !contentFirst ? (
       <div className="magic-card__heading">
         <Box className="size-4 shrink-0" />
         <div>
@@ -609,33 +890,82 @@ export function MagicCardHost({
       </div>
     ) : undefined;
     return (
-      <section aria-label={title} className={sectionClass} data-height-mode={framePolicy.mode}>
+      <section
+        ref={cardContainerRef}
+        aria-busy={usePersistentStream && streamLifecycle !== "ready" && streamLifecycle !== "error" ? "true" : undefined}
+        aria-label={title}
+        className={sectionClass}
+        data-display-mode={displayMode}
+        data-height-mode={framePolicy.mode}
+        data-stream-state={usePersistentStream ? streamLifecycle : undefined}
+      >
+        {showStreamBar ? (
+          <div className="magic-card__stream-bar" role="status">
+            <span
+              className={
+                streamLifecycle === "error"
+                  ? "magic-card__stream-dot magic-card__stream-dot--error"
+                  : "magic-card__stream-dot"
+              }
+            />
+            <span>
+              {streamLifecycle === "error"
+                ? "流式生成已中断，保留当前已渲染内容"
+                : streamLifecycle === "commit"
+                  ? "正在初始化交互…"
+                  : "正在流式构建界面…"}
+            </span>
+          </div>
+        ) : null}
         <FullscreenPreview
           className={wrapClass}
           header={dynamicHeader}
-          hideExpand={fitArtifact}
+          hideExpand={hideExpand} hidePause={!canPause}
           label={title}
           onExpandedChange={setPreviewExpanded}
+          inline={inlinePresentation}
+            contextType="magic-card"
         >
-          <iframe loading="lazy"
-            allow=""
-            className={frameClass}
-            ref={runtimeIframeRef}
-            referrerPolicy="no-referrer"
-            sandbox="allow-scripts"
-            srcDoc={srcDoc}
-            style={frameStyle}
-            title={`${title} 动态预览`}
-          />
+          {isHeavy3D && !heavy3DActivated ? (
+            <div
+              className="magic-card__loading flex flex-col items-center justify-center gap-2 p-6 text-sm text-muted-foreground"
+              role="status"
+              style={frameStyle}
+            >
+              <Box className="size-5 opacity-70" />
+              <span>3D 交互场景已按需休眠，进入视口后自动启动</span>
+              <Button
+                size="sm"
+                type="button"
+                variant="outline"
+                onClick={() => setHeavy3DActivated(true)}
+              >
+                立即启动 3D 场景
+              </Button>
+            </div>
+          ) : (
+            <iframe loading="lazy"
+              allow="fullscreen"
+              className={frameClass}
+              ref={runtimeIframeRef}
+              referrerPolicy="no-referrer"
+              sandbox="allow-scripts allow-pointer-lock"
+              srcDoc={frameSrcDoc}
+              style={frameStyle}
+              title={`${title} 动态预览`}
+            />
+          )}
         </FullscreenPreview>
+        {sourceDialog}
       </section>
     );
   }
 
   if (bundleLoading && !previewHtml) {
+    if (contentFirst) return inlineLoading("正在加载沙箱预览…");
     return (
-      <section aria-label={title} className={sectionClass} data-height-mode={framePolicy.mode}>
-        {!hideHeader ? (
+      <section aria-label={title} className={sectionClass} data-display-mode={displayMode} data-height-mode={framePolicy.mode}>
+        {!hideHeader && !contentFirst ? (
           <div className="magic-card__header-bar">
             <div className="magic-card__heading">
               <Box className="size-4 shrink-0" />

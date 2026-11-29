@@ -5,7 +5,7 @@ import json
 import re
 from xml.etree import ElementTree as ET
 
-from app.domain.safe_svg import SVG_NS, TAGS, validate_illustration_svg
+from app.domain.safe_svg import NATIVE_MAX_NODES, NATIVE_MAX_SOURCE_BYTES, SVG_NS, TAGS, validate_illustration_svg
 
 ID = re.compile(r"[a-zA-Z0-9_-]{1,70}\Z")
 DRAWABLE = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text"}
@@ -20,7 +20,7 @@ class SvgDeclaration:
         self.title = ""
         self.display_mode = "inline"
         self.nodes: dict[str, tuple[str, int, ET.Element]] = {}
-        self.bytes = 256
+        self.bytes = 0
         self.text_size = 0
         self.attempted_header = False
         self.has_content = False
@@ -46,7 +46,8 @@ class SvgDeclaration:
                     or display_mode not in {"inline", "artifact"}):
                     raise ValueError("Invalid SVG header")
                 view_box = " ".join(str(n) for n in box)
-                validate_illustration_svg(f'<svg viewBox="{view_box}"><rect/></svg>')
+                validate_illustration_svg(f'<svg viewBox="{view_box}"><rect/></svg>', native=True)
+                self.bytes = len(_serialize(_root(view_box)).encode("utf-8"))
                 self.view_box, self.title, self.display_mode = view_box, title.strip(), display_mode
                 return [{"op": "start", "block_id": self.block_id, "view_box": self.view_box,
                          "title": self.title, "display_mode": self.display_mode}]
@@ -67,7 +68,7 @@ class SvgDeclaration:
             or not isinstance(tag, str) or tag not in TAGS or tag == "svg"
             or not isinstance(attrs, dict) or len(attrs) > 24
             or not isinstance(text, str) or self.text_size + len(text) > 4000
-            or len(self.nodes) >= 95):
+            or len(self.nodes) >= NATIVE_MAX_NODES):
             raise ValueError("Invalid SVG node")
         parent_entry = None
         if parent is not None:
@@ -83,13 +84,13 @@ class SvgDeclaration:
         node_attrs = {k: str(v).strip() for k, v in attrs.items()}
         element = ET.Element(tag, node_attrs)
         element.text = text
-        markup = ET.tostring(element, encoding="unicode")
-        cost = len(markup.encode("utf-8")) + len(tag) + 3
-        if self.bytes + cost > 24000:
+        markup = _serialize(element)
+        cost = len(markup.encode("utf-8"))
+        if self.bytes + cost > NATIVE_MAX_SOURCE_BYTES:
             raise ValueError("SVG budget exceeded")
         # Reuse the static allowlist; the sentinel only makes isolated groups
         # and labels valid during validation and is never emitted or stored.
-        validate_illustration_svg(f'<svg viewBox="{self.view_box}"><rect/>{markup}</svg>')
+        validate_illustration_svg(f'<svg viewBox="{self.view_box}"><rect/>{markup}</svg>', native=True)
         self.nodes[node_id] = (tag, depth, element)
         self.bytes += cost
         self.text_size += len(text)
@@ -102,12 +103,21 @@ class SvgDeclaration:
                           "partial" if interrupted or self.skipped else "complete")}
 
 
+def _root(view_box: str) -> ET.Element:
+    return ET.Element("svg", {"xmlns": SVG_NS, "viewBox": view_box})
+
+
+def _serialize(element: ET.Element) -> str:
+    # Explicit closing tags keep byte accounting exact when children arrive later.
+    return ET.tostring(element, encoding="unicode", short_empty_elements=False)
+
+
 def render_svg_markup(data: dict) -> str:
-    """Serialize validated nodes for content-based artifact comparison only."""
-    root = ET.Element("svg", {"xmlns": SVG_NS, "viewBox": data["view_box"]})
+    """Serialize validated nodes for preview, export and artifact comparison."""
+    root = _root(data["view_box"])
     elements = {None: root}
     for node in data["nodes"]:
         element = ET.SubElement(elements[node["parent_id"]], node["tag"], node["attrs"])
         element.text = node["text"]
         elements[node["id"]] = element
-    return ET.tostring(root, encoding="unicode")
+    return _serialize(root)

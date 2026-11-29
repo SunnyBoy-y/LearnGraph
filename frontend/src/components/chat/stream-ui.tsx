@@ -1,4 +1,4 @@
-import { Component, lazy, memo, Suspense, useEffect, useMemo, useState } from "react";
+import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ComponentType,
   CSSProperties,
@@ -40,6 +40,8 @@ import {
 import { GraphCanvas } from "./graph-canvas";
 import { AnswerIcon } from "./answer-icon";
 import { presentation } from "@/genui/presentation-simplifier";
+import { ChartLegend, ChartTheme, ChartTooltip, VisualizationFrame } from "./visualization-frame";
+import type { ContentAction } from "./inline-content";
 import "./stream-ui.css";
 import "@/genui/layout-tokens.css";
 
@@ -50,14 +52,9 @@ type ViewProps = {
   settled?: boolean;
   onExplain?: (nodeId?: string) => void;
   onBlockExplain?: (blockId: string, payload: Record<string, unknown>) => void;
+  toolsOpen?: boolean;
+  expanded?: boolean;
 };
-const COLORS = [
-  "var(--genui-accent)",
-  "var(--chart-2)",
-  "var(--chart-3)",
-  "var(--chart-4)",
-  "var(--chart-5)",
-];
 const format = (value: unknown) =>
   value == null
     ? "—"
@@ -65,7 +62,7 @@ const format = (value: unknown) =>
       ? value.toLocaleString()
       : String(value);
 
-function ChartView({ snapshot: s }: ViewProps) {
+function ChartView({ snapshot: s, toolsOpen }: ViewProps) {
   const store = useDataModelStore();
   const bindingPaths = useMemo(() => {
     const paths = new Set<string>();
@@ -115,8 +112,23 @@ function ChartView({ snapshot: s }: ViewProps) {
   const min = Math.min(0, ...values);
   const rawMax = Math.max(0, ...values);
   const max = rawMax > min ? rawMax : min + 1;
-  const x = (index: number) =>
-    64 + ((index + 0.5) / Math.max(1, rows.length)) * 608;
+  const plotRef = useRef<HTMLDivElement>(null);
+  const [plotWidth, setPlotWidth] = useState(700);
+  const hasRows = rows.length > 0;
+  useLayoutEffect(() => {
+    const plot = plotRef.current;
+    if (!plot) return;
+    const measure = () => { if (plot.clientWidth > 0) setPlotWidth(plot.clientWidth); };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(plot);
+    return () => observer.disconnect();
+  }, [hasRows]);
+  const left = 44, right = Math.max(64, plotWidth - 10), plotSpan = right - left;
+  const slot = plotSpan / Math.max(1, rows.length);
+  const x = (index: number) => left + (index + 0.5) * slot;
+  const labelEvery = Math.max(1, Math.ceil(52 / slot));
   const y = (value: number) => 236 - ((value - min) / (max - min)) * 202;
   const formatTick = (value: number) => {
     const span = Math.abs(max - min);
@@ -129,22 +141,15 @@ function ChartView({ snapshot: s }: ViewProps) {
   const chartType = staticChart ? s.props.chart_type : mode ?? s.props.chart_type;
   const first = rows[0], last = rows.at(-1), single = columns.length === 1 ? columns[0] : null;
   const start = single && first?.values[single.key], end = single && last?.values[single.key];
-  const change = typeof start === "number" && typeof end === "number" && start > 0 ? (end - start) / start * 100 : null;
-  const deltaText =
-    change != null && rows.length > 1
-      ? end === start
-        ? `，与${first.label}持平`
-        : `，较${first.label}${change > 0 ? "增加" : "减少"} ${format(Math.abs((end as number) - (start as number)))}${s.props.unit}`
-      : "";
-  const insight = single && typeof end === "number" ? `${last!.label} · ${single.label} ${format(end)}${s.props.unit}${deltaText}` : "";
+  const change = !!s.props.time_range.trim() && chartType === "line" && rows.length > 1 && typeof start === "number" && typeof end === "number" && start > 0 ? (end - start) / start * 100 : null;
+  const insight = chartType === "line" && single && typeof end === "number" ? `${last!.label} · ${single.label} ${format(end)}${s.props.unit}` : "";
   return (
     <>
-      <div className="stream-ui__chart-context">
+      {(s.props.time_range || s.props.unit || insight) && <div className="stream-ui__chart-context">
+        {insight && <span>{insight}{change != null && <small> · {change === 0 ? `与${first.label}持平` : `${change > 0 ? "+" : ""}${Number(change.toFixed(1))}% 较${first.label}`}</small>}</span>}
         <span>{[s.props.time_range, s.props.unit && `单位：${s.props.unit}`].filter(Boolean).join(" · ")}</span>
-        {change != null && rows.length > 1 && <strong>{change > 0 ? "+" : ""}{Number(change.toFixed(1))}%</strong>}
-      </div>
-      {s.props.interaction !== "static" && <details className="stream-ui__explore" open={s.props.interaction === "explore" || undefined}>
-      <summary>探索图表</summary>
+      </div>}
+      {!staticChart && toolsOpen && <>
       <div className="stream-ui__toolbar">
         <div className="stream-ui__segmented" aria-label="图表类型">
           {(["line", "bar"] as const).map((type) => (
@@ -194,21 +199,22 @@ function ChartView({ snapshot: s }: ViewProps) {
               )
             }
           >
-            <i style={{ background: COLORS[index % 5] }} />
+            <i style={{ background: ChartTheme.series(index) }} />
             {column.label}
           </Button>
         ))}
       </div>
-      </details>}
-      {s.props.columns.length > 1 && <div className="stream-ui__series" aria-label="数据系列">{s.props.columns.map((column,index)=><span key={column.key} data-hidden={!staticChart && hidden.includes(column.key)}><i style={{background:COLORS[index % COLORS.length]}} />{column.label}</span>)}</div>}
+      </>}
+      {s.props.columns.length > 1 && <ChartLegend items={s.props.columns.map((column, index) => ({ id: column.key, label: column.label, color: ChartTheme.series(index), hidden: !staticChart && hidden.includes(column.key) }))} />}
       {!rows.length ? (
         <Empty settled={s.state === "completed"} />
       ) : (
-        <>
+        <div className="visualization-frame__plot stream-ui__plot" ref={plotRef}>
           <svg
             className="stream-ui__chart"
-            viewBox="0 0 700 280"
-            role="img"
+            viewBox={`0 0 ${plotWidth} 280`}
+            preserveAspectRatio="none"
+            role="group"
             aria-label={s.props.title}
           >
             {[0, 1, 2].map((tick) => {
@@ -216,24 +222,21 @@ function ChartView({ snapshot: s }: ViewProps) {
               return (
                 <g key={tick}>
                   <line
-                    x1={64}
-                    x2={680}
+                    x1={left}
+                    x2={right}
                     y1={y(value)}
                     y2={y(value)}
                     className="stream-ui__grid"
                   />
-                  <text x={58} y={y(value) + 4} textAnchor="end">
+                  <text x={left - 6} y={y(value) + 4} textAnchor="end">
                     {formatTick(value)}
                   </text>
                 </g>
               );
             })}
+            {active && chartType === "line" && <line className="stream-ui__guide" x1={x(rows.indexOf(active))} x2={x(rows.indexOf(active))} y1={34} y2={236} />}
             {columns.map((column) => {
-              const color =
-                COLORS[
-                  s.props.columns.findIndex((item) => item.key === column.key) %
-                    5
-                ];
+              const color = ChartTheme.series(s.props.columns.findIndex((item) => item.key === column.key));
               // Missing values break the line rather than inventing zeroes.
               let penDown = false;
               const path = rows
@@ -263,7 +266,7 @@ function ChartView({ snapshot: s }: ViewProps) {
                     if (typeof value !== "number") return null;
                     const width = Math.min(
                       36,
-                      480 / rows.length / Math.max(1, columns.length),
+                      slot / Math.max(1, columns.length),
                     );
                     const isolated =
                       typeof rows[index - 1]?.values[column.key] !== "number" &&
@@ -315,42 +318,41 @@ function ChartView({ snapshot: s }: ViewProps) {
             {rows.map((row, index) => (
               <g
                 key={row.id}
+                className="stream-ui__data-point"
                 onPointerEnter={() => setHovered(row.id)}
                 onPointerLeave={() => setHovered(null)}
                 onBlur={() => setFocused(null)}
                 onFocus={() => setFocused(row.id)}
+                onClick={() => setHovered(row.id)}
+                role="img"
                 tabIndex={0}
-                role="button"
                 aria-label={`${row.label}: ${columns.map((c) => `${c.label} ${format(row.values[c.key])}`).join(", ")}`}
               >
                 <rect
-                  x={64 + (index / rows.length) * 608}
+                  x={left + index * slot}
                   y={28}
-                  width={608 / rows.length}
+                  width={slot}
                   height={212}
                   fill="transparent"
                 />
-                {(rows.length <= 12 ||
-                  index % Math.ceil(rows.length / 10) === 0) && (
+                {index % labelEvery === 0 && (
                   <text x={x(index)} y={263} textAnchor="middle">
-                    {row.label.slice(0, 9)}
+                    {row.label.length > 8 ? `${row.label.slice(0, 7)}…` : row.label}
                   </text>
                 )}
               </g>
             ))}
           </svg>
-          <div className="stream-ui__tooltip" role="status">
-            {active
-              ? `${active.label} · ${columns.map((c) => `${c.label} ${format(active.values[c.key])}${s.props.unit}`).join(" · ")}`
-              : insight}
-          </div>
-        </>
+          {active && <div className="stream-ui__tooltip-anchor" data-side={x(rows.indexOf(active)) < plotWidth / 2 ? "right" : "left"} style={{ insetInlineStart: `${x(rows.indexOf(active)) / plotWidth * 100}%` }}>
+            <ChartTooltip announce label={active.label} items={columns.map(column => ({ id: column.key, color: ChartTheme.series(s.props.columns.indexOf(column)), label: column.label, value: `${format(active.values[column.key])}${s.props.unit}` }))} />
+          </div>}
+        </div>
       )}
     </>
   );
 }
 
-function GraphView({ snapshot: rawSnapshot, onExplain }: ViewProps) {
+function GraphView({ snapshot: rawSnapshot, onExplain, expanded }: ViewProps) {
   const store = useDataModelStore();
   const bindingPaths = useMemo(() => {
     const paths = new Set<string>();
@@ -384,25 +386,10 @@ function GraphView({ snapshot: rawSnapshot, onExplain }: ViewProps) {
     "selected",
     null,
   );
-  const [canvasCustomized] = useStreamUIState<boolean>(
-    "canvas_customized",
-    false,
-  );
   const selectedNode = s.nodes.find((node) => node.id === selected);
-  const chain = canvasCustomized ? null : presentation(s).chain;
-  const toggleSelected = (nodeId: string) =>
-    setSelected((current) => (current === nodeId ? null : nodeId));
-  if (chain) return <div className="stream-ui__linear" data-presentation="linear">
-    <ol aria-label={s.props.title}>{chain.map((node, i) => <li key={node.id}>
-      {i > 0 && <span className="stream-ui__flow-arrow" aria-hidden="true">→</span>}
-      <button type="button" aria-pressed={selected === node.id} onClick={() => toggleSelected(node.id)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") {event.preventDefault(); toggleSelected(node.id);} else if (event.key === "Escape") {setSelected(null);} }}>{node.label}</button>
-      {i > 0 && s.edges.find(e => e.target === node.id)?.label && <small>{s.edges.find(e => e.target === node.id)?.label}</small>}
-    </li>)}</ol>
-    {selectedNode && <div className="stream-ui__flow-detail"><strong>{selectedNode.label}</strong><p>{selectedNode.description || selectedNode.group}</p>{onExplain && <Button size="sm" variant="ghost" onClick={() => onExplain(selectedNode.id)}>让 AI 解释此节点</Button>}</div>}
-  </div>;
   return (
     <>
-      <GraphCanvas snapshot={s} selected={selected} onSelect={setSelected} />
+      <GraphCanvas snapshot={s} selected={selected} onSelect={setSelected} expanded={expanded} />
       {selectedNode && (
         <aside className="stream-ui__detail">
           <strong>{selectedNode.label}</strong>
@@ -455,14 +442,14 @@ const TableRowView = memo(function TableRowView({
   );
 });
 
-function TableView({ snapshot: s }: ViewProps) {
+function TableView({ snapshot: s, toolsOpen }: ViewProps) {
   const store = useDataModelStore();
   const [query, setQuery] = useStreamUIState("query", "");
   const [sort, setSort] = useStreamUIState<{
     key: string;
     descending: boolean;
   } | null>("sort", null);
-  const explore = presentation(s).tableExplore;
+  const explore = !!toolsOpen;
   const bindingPaths = useMemo(() => {
     if (!explore) return [];
     const paths = new Set<string>();
@@ -506,8 +493,8 @@ function TableView({ snapshot: s }: ViewProps) {
         />
         <span>{rows.length} 项</span>
       </div>}
-      <div className="stream-ui__table-scroll">
-        <table>
+      <div className="stream-ui__table-scroll" tabIndex={0} role="region" aria-label={s.props.title}>
+        <table className="visualization-table">
           <thead>
             <tr>
               <th scope="col">项目</th>
@@ -721,7 +708,11 @@ function ValidatedUI({
   const boundTitle = useBoundText(snapshot.props.title);
   const boundDescription = useBoundText(snapshot.props.description);
   const View = UI_REGISTRY[snapshot.component];
-  const showFooterNote = snapshot.component !== "graph";
+  const isDocument = snapshot.component === "document";
+  const isGraph = snapshot.component === "graph";
+  const [toolsOpen, setToolsOpen] = useStreamUIState("tools_open", false);
+  const toolLabel = snapshot.component === "chart" && snapshot.props.interaction !== "static" ? "探索图表" : snapshot.component === "table" && presentation(snapshot).tableExplore ? "筛选和排序" : "";
+  const caption = isGraph ? "" : [snapshot.props.data_kind === "example" ? "示例数据" : "", snapshot.props.source_note, snapshot.component !== "chart" ? snapshot.props.time_range : ""].filter(Boolean).join(" · ");
 
   const canExplain =
     interactive &&
@@ -767,37 +758,11 @@ function ValidatedUI({
       setBusy(false);
     }
   }
-  return (
-    <section
-      className={`message-component stream-ui${snapshot.component === "document" ? " stream-ui--document" : ""}${embedded ? " stream-ui--embedded" : ""}`}
-      data-ui-component={snapshot.component}
-      data-presentation={presentation(snapshot).form}
-      data-density={snapshot.props.density}
-      data-width={snapshot.props.width}
-      aria-label={snapshot.props.title}
-      aria-busy={snapshot.state === "streaming" && !failed}
-    >
-      {snapshot.preview && <p className="stream-ui__status" role="status">
-        {failed || settled ? "内容生成中断，显示已接收部分" : "内容正在生成…"}
-      </p>}
-      {snapshot.component !== "document" && <header className="stream-ui__heading">
-        <div className="stream-ui__heading-copy">
-          <h3 className="stream-ui__title">{snapshot.props.icon && <AnswerIcon name={snapshot.props.icon} />}{boundTitle}</h3>
-          {snapshot.component !== "graph" && boundDescription && <p>{boundDescription}</p>}
-        </div>
-        {(snapshot.state === "streaming" || failed) && (
-          <Badge
-            variant="secondary"
-            className="stream-ui__status"
-            role="status"
-          >
-            {failed
-              ? "生成中断"
-              : "正在填充"}
-          </Badge>
-        )}
-      </header>}
-      <Suspense fallback={<Empty />}><View
+  const explainAction: ContentAction[] = onAction && (canExplain || busy) ? [{ id: "explain", label: busy ? "正在提交…" : "让 AI 解释", icon: <Sparkles aria-hidden="true" />, disabled: busy, onSelect: () => void explain() }] : [];
+  const tools: ContentAction[] = toolLabel ? [{ id: "explore", label: toolsOpen ? "收起探索工具" : toolLabel, onSelect: () => setToolsOpen(!toolsOpen) }] : [];
+  const renderView = (expanded = false) => <Suspense fallback={<Empty />}><View
+        toolsOpen={toolsOpen}
+        expanded={expanded}
         snapshot={snapshot}
         siblingParts={siblingParts}
         failed={failed}
@@ -815,23 +780,29 @@ function ValidatedUI({
           payload.view_state && typeof payload.view_state === "object" ? payload.view_state as Record<string, unknown> : undefined,
           typeof payload.userMessage === "string" ? payload.userMessage : undefined,
         ); } : undefined}
-      /></Suspense>
-      {failed && snapshot.component === "document" && <p className="rich-doc__caption" role="status">生成已中断，已生成内容仍可操作。</p>}
-      {snapshot.component !== "document" && (onAction || (showFooterNote && (!embedded || snapshot.props.source_note || snapshot.props.data_kind === "example"))) && <footer className="stream-ui__footer">
-        {showFooterNote && <span>{[snapshot.props.data_kind === "example" ? "示例数据" : "", snapshot.props.source_note, snapshot.component !== "chart" ? snapshot.props.time_range : ""].filter(Boolean).join(" · ")}</span>}
-        {onAction && <Button
-          size="sm"
-          variant="ghost"
-          type="button"
-          disabled={!canExplain}
-          onClick={() => {
-            void explain();
-          }}
-        >
-          <Sparkles aria-hidden="true" />
-          {busy ? "正在提交…" : "让 AI 解释"}
-        </Button>}
-      </footer>}
+      /></Suspense>;
+  return (
+    <section
+      className={isDocument ? `message-component stream-ui stream-ui--document${embedded ? " stream-ui--embedded" : ""}` : "stream-ui stream-ui--visualization"}
+      data-ui-component={snapshot.component}
+      data-presentation={isGraph ? "canvas" : presentation(snapshot).form}
+      data-density={snapshot.props.density}
+      data-width={snapshot.props.width}
+      aria-label={boundTitle || snapshot.props.title}
+      aria-busy={snapshot.state === "streaming" && !failed}
+    >
+      {snapshot.preview && <p className="stream-ui__status" role="status">{failed || settled ? "内容生成中断，显示已接收部分" : "内容正在生成…"}</p>}
+      {isDocument ? renderView() : <VisualizationFrame
+        title={boundTitle || snapshot.props.title}
+        description={isGraph ? undefined : boundDescription}
+        icon={snapshot.props.icon && <AnswerIcon name={snapshot.props.icon} />}
+        status={(snapshot.state === "streaming" || failed) && !snapshot.preview ? <Badge variant="secondary" className="stream-ui__status" role="status">{failed ? "生成中断" : "正在填充"}</Badge> : undefined}
+        caption={caption}
+        expandable={isGraph}
+        actions={isGraph ? undefined : explainAction}
+        more={isGraph ? explainAction : tools}
+      >{renderView}</VisualizationFrame>}
+      {failed && isDocument && <p className="rich-doc__caption" role="status">生成已中断，已生成内容仍可操作。</p>}
       {failedChecks.length > 0 && (
         <ul className="stream-ui__checks" aria-label="数据校验提示">
           {failedChecks.map((check) => (

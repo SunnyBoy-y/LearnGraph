@@ -3,7 +3,11 @@ import { describe, expect, it } from 'vitest'
 import {
   artifactAutoSizeStyle,
   artifactSizeShim,
+  clampArtifactDialogWidth,
+  parseSvgIntrinsicSize,
+  readArtifactFrameDimensions,
   readArtifactFrameSize,
+  resolveArtifactDialogLayout,
   resolveArtifactFramePolicy,
 } from './artifact-frame-size'
 import { sandboxedHtmlPreviewDocument } from './sandboxed-html-preview'
@@ -53,5 +57,71 @@ describe('artifact frame sizing', () => {
 
     const ratio = resolveArtifactFramePolicy({ height_mode: 'aspect-ratio', aspect_ratio: '4 / 3' })
     expect(ratio).toMatchObject({ mode: 'aspect-ratio', aspectRatio: '4 / 3' })
+  })
+
+  it('reads optional contentWidth alongside height from lg.artifact-size messages', () => {
+    const frame = document.createElement('iframe')
+    document.body.append(frame)
+    Object.defineProperty(frame, 'clientWidth', { value: 860 })
+    const dims = readArtifactFrameDimensions(
+      new MessageEvent('message', {
+        data: { kind: 'lg.artifact-size', width: 860, height: 420, contentWidth: 640 },
+        source: frame.contentWindow,
+        origin: 'null',
+      }),
+      frame,
+    )
+    expect(dims).toEqual({ height: 420, contentWidth: 640 })
+    expect(artifactSizeShim).toContain('contentWidth')
+    frame.remove()
+  })
+
+  it('resolves compact, standard, and wide dialog layout tiers from metadata, kind, and SVG size', () => {
+    expect(
+      resolveArtifactDialogLayout({
+        kind: 'interactive',
+        isDeclarativeComponent: true,
+        viewportWidth: 1440,
+      }),
+    ).toMatchObject({ tier: 'compact', defaultWidth: 600 })
+
+    expect(
+      resolveArtifactDialogLayout({
+        data: { preferred_height: 760 },
+        kind: 'interactive',
+        viewportWidth: 1440,
+      }),
+    ).toMatchObject({ tier: 'standard', defaultWidth: 860 })
+
+    expect(
+      resolveArtifactDialogLayout({
+        data: { preferred_width: 560 },
+        kind: 'html',
+        viewportWidth: 1440,
+      }),
+    ).toMatchObject({ tier: 'compact', defaultWidth: 560, declaredWidth: 560 })
+
+    expect(
+      resolveArtifactDialogLayout({
+        data: { bundle_id: 'bundle-1' },
+        kind: 'interactive',
+        viewportWidth: 1440,
+      }),
+    ).toMatchObject({ tier: 'wide', defaultWidth: 1354 })
+
+    expect(parseSvgIntrinsicSize('<svg viewBox="0 0 360 200"><rect/></svg>')).toEqual({
+      width: 360,
+      height: 200,
+    })
+
+    const svgCompact = resolveArtifactDialogLayout({
+      kind: 'svg',
+      svgMarkup: '<svg viewBox="0 0 360 200"><rect/></svg>',
+      viewportWidth: 1440,
+    })
+    expect(svgCompact).toMatchObject({ tier: 'compact', defaultWidth: 480 })
+
+    const clamped = clampArtifactDialogWidth(1200, svgCompact, 1000)
+    expect(clamped).toBe(960)
   })
 })

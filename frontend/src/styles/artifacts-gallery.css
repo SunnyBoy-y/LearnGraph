@@ -47,14 +47,15 @@
 }
 
 .artifact-runtime-dialog {
-  --artifact-dialog-width: 960px;
-  --artifact-svg-height: min(65dvh, 700px);
+  --artifact-dialog-width: 860px;
+  --artifact-svg-height: calc(90dvh - 112px);
   width: min(calc(100vw - 24px), var(--artifact-dialog-width));
   max-width: none;
   max-height: 90dvh;
 }
-.artifact-runtime-dialog[data-kind='html'] { --artifact-dialog-width: 860px; }
-.artifact-runtime-dialog[data-wide='true'] { --artifact-dialog-width: 1200px; }
+.artifact-runtime-dialog[data-size-tier='compact'] { --artifact-dialog-width: 600px; }
+.artifact-runtime-dialog[data-size-tier='standard'] { --artifact-dialog-width: 860px; }
+.artifact-runtime-dialog[data-size-tier='wide'] { --artifact-dialog-width: min(94vw, 1440px); }
 .artifact-runtime-dialog[data-maximized='true'],
 .artifact-runtime-dialog:fullscreen {
   inset: 0;
@@ -63,7 +64,22 @@
   height: 100%;
   max-height: none;
   border-radius: 0;
-  --artifact-svg-height: calc(100dvh - 120px);
+  --artifact-svg-height: calc(100dvh - 112px);
+}
+@media (max-width: 639px) {
+  .artifact-runtime-dialog:not([data-maximized='true']):not(:fullscreen) {
+    width: calc(100vw - 12px);
+    height: calc(100dvh - 12px);
+    max-height: calc(100dvh - 12px);
+    border-radius: 16px;
+    --artifact-svg-height: calc(100dvh - 124px);
+  }
+  .artifact-runtime-dialog:not([data-maximized='true']):not(:fullscreen) .artifact-runtime-stage {
+    flex: 1 1 0;
+  }
+  .artifact-runtime-dialog:not([data-maximized='true']):not(:fullscreen) :is(.magic-card--fit, .magic-card__frame-wrap--fit, .magic-card__frame--fit) {
+    flex: 1 1 0;
+  }
 }
 .artifact-runtime-stage { min-height: 0; min-width: 0; overflow: auto; }
 .artifact-runtime-stage:has(.magic-card--fit) { display: flex; flex-direction: column; overflow: hidden; }
@@ -75,4 +91,4 @@
 .artifact-runtime-dialog[data-maximized='true'] .artifact-runtime-stage,
 .artifact-runtime-dialog:fullscreen .artifact-runtime-stage,
 :is(.artifact-runtime-dialog[data-maximized='true'], .artifact-runtime-dialog:fullscreen) :is(.magic-card--fit, .magic-card__frame-wrap--fit, .magic-card__frame--fit) { flex: 1 1 0; }
-.artifact-runtime-static-frame { display: block; width: 100%; height: min(65dvh, 560px); border: 0; background: #fff; }
+.artifact-runtime-static-frame { display: block; width: 100%; height: min(calc(90dvh - 112px), 680px); border: 0; background: #fff; }

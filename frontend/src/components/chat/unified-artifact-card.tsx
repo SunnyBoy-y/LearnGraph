@@ -12,11 +12,15 @@ import {
 
 import { fileStreamUrl } from "@/api/files";
 import { FullscreenPreview } from "@/components/chat/fullscreen-preview";
-import { parseViewBoxAspectRatio, SVGBlock } from "@/components/chat/svg-block";
-import { parseIllustrationSvg } from "@/lib/safe-illustration";
+import { nativeSvgSource, parseViewBoxAspectRatio, SVGBlock } from "@/components/chat/svg-block";
+import { extractSvgMetricsFromMarkup, type SvgMetrics } from "@/components/chat/svg-readability";
+import { SvgResponsiveStage } from "@/components/chat/svg-responsive-stage";
+import { parseNativeSvg } from "@/lib/safe-illustration";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
+import { downloadSvgImageBlob, svgImageActions, SvgDownloadButtons } from "@/components/chat/svg-image-actions";
 import { FilePreviewContent } from "@/components/resources/file-preview-content";
-import { Button } from "@/components/ui/button";
+import { InlineContent, type ContentAction } from "@/components/chat/inline-content";
+import { ContentTextDialog } from "@/components/chat/content-source";
 import {
   resolveArtifactMeta,
   type RichContentDisplayMode,
@@ -81,6 +85,10 @@ export function UnifiedArtifactCard({
   const [downloading, setDownloading] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [showSource, setShowSource] = useState(false);
+  const [fileSource, setFileSource] = useState<{ id: string; text: string }>();
+  const [fileSourceOpen, setFileSourceOpen] = useState(false);
+  const [loadingFileSource, setLoadingFileSource] = useState(false);
+  const [naturalSvgSize, setNaturalSvgSize] = useState<{ width: number; height: number } | null>(null);
 
   const fileId = meta.fileId ?? "";
   const needsStream =
@@ -95,8 +103,11 @@ export function UnifiedArtifactCard({
   const isSvg = meta.artifactType === "svg";
   const svgMarkup = useMemo(() => {
     const source = meta.svgMarkup;
-    return source && (!isNativeSvg || parseIllustrationSvg(source, true)) ? source : undefined;
-  }, [isNativeSvg, meta.svgMarkup]);
+    if (!isNativeSvg) return source;
+    if (source && parseNativeSvg(source)) return source;
+    if (part.status === "completed") return nativeSvgSource(part.data?.view_box, part.data?.nodes);
+    return undefined;
+  }, [isNativeSvg, meta.svgMarkup, part.status, part.data?.view_box, part.data?.nodes]);
   const svgDataUrl = useMemo(() => {
     if (!svgMarkup) return "";
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
@@ -107,6 +118,19 @@ export function UnifiedArtifactCard({
     () => parseSvgAspectRatio(meta.svgMarkup) ?? parseViewBoxAspectRatio(part.data?.view_box),
     [meta.svgMarkup, part.data?.view_box],
   );
+  const fileSvgMetrics = useMemo<SvgMetrics | null>(() => {
+    if (!isSvg || isNativeSvg) return null;
+    const parsed = extractSvgMetricsFromMarkup(svgMarkup);
+    if (parsed) return parsed;
+    if (naturalSvgSize && naturalSvgSize.width > 0 && naturalSvgSize.height > 0) {
+      return {
+        viewBox: { x: 0, y: 0, width: naturalSvgSize.width, height: naturalSvgSize.height },
+        fontSizes: naturalSvgSize.width >= 480 ? [14] : [],
+        hasText: naturalSvgSize.width >= 480,
+      };
+    }
+    return null;
+  }, [isNativeSvg, isSvg, naturalSvgSize, svgMarkup]);
 
   const sizeLabel = formatSize(meta.sizeBytes);
   const metaLine = [
@@ -156,11 +180,11 @@ export function UnifiedArtifactCard({
 
       const inlinePayload = isSvg ? svgMarkup : meta.previewHtml;
       if (!inlinePayload) return;
-      const mime =
-        meta.artifactType === "svg"
-          ? "image/svg+xml;charset=utf-8"
-          : "text/html;charset=utf-8";
-      const blobUrl = URL.createObjectURL(new Blob([inlinePayload], { type: mime }));
+      if (isSvg) {
+        await downloadSvgImageBlob(new Blob([inlinePayload], { type: "image/svg+xml;charset=utf-8" }), downloadFilename);
+        return;
+      }
+      const blobUrl = URL.createObjectURL(new Blob([inlinePayload], { type: "text/html;charset=utf-8" }));
       const anchor = document.createElement("a");
       anchor.href = blobUrl;
       anchor.download = downloadFilename;
@@ -175,8 +199,23 @@ export function UnifiedArtifactCard({
 
   const canDownload = Boolean(fileId || (isSvg ? svgMarkup : meta.previewHtml));
   const canToggleSource = Boolean(svgMarkup);
+  const canReadFileSource = Boolean(fileId && (isSvg || meta.artifactType === "html"));
+  async function openFileSource() {
+    setFileSourceOpen(true);
+    if (fileSource?.id === fileId || loadingFileSource) return;
+    setLoadingFileSource(true);
+    try {
+      const response = await fetch(await fileStreamUrl(fileId));
+      if (!response.ok) throw new Error("file source unavailable");
+      setFileSource({ id: fileId, text: await response.text() });
+    } catch {
+      setFileSource(undefined);
+    } finally {
+      setLoadingFileSource(false);
+    }
+  }
+  const fileSourceAction: ContentAction = { id: "source", label: "源码", ariaLabel: `查看源码 ${meta.title}`, icon: <Code2 />, onSelect: () => void openFileSource() };
   const canFullscreenSvg = Boolean(isSvg && svgSrc);
-  const hasActions = canToggleSource || canFullscreenSvg || canDownload;
   const isHtml = meta.artifactType === "html";
   const framePolicy = useMemo(
     () =>
@@ -189,20 +228,20 @@ export function UnifiedArtifactCard({
   const [htmlExpanded, setHtmlExpanded] = useState(false);
   const autoSizeHtml =
     isHtml &&
-    Boolean(meta.previewHtml) &&
     (framePolicy.mode === "auto" || framePolicy.mode === "bounded");
   const htmlSrcDoc = useMemo(
     () =>
       isHtml && meta.previewHtml
         ? sandboxedHtmlPreviewDocument(meta.previewHtml, {
             runtimeShim: true,
+            contextMenuBridge: true,
             measureArtifact: autoSizeHtml,
           })
         : undefined,
     [isHtml, meta.previewHtml, autoSizeHtml],
   );
   const adaptiveHtmlHeight = useArtifactFrameHeight(
-    autoSizeHtml && !showSource,
+    autoSizeHtml && Boolean(htmlSrcDoc) && !showSource,
     htmlExpanded,
     htmlIframeRef,
     {
@@ -235,100 +274,44 @@ export function UnifiedArtifactCard({
     return () => bridge.destroy();
   }, [htmlSrcDoc, showSource, bundleId]);
 
-  const actionButtons = (
-    <>
-      {canToggleSource ? (
-        <Button
-          aria-label={showSource ? `预览 ${meta.title}` : `查看源码 ${meta.title}`}
-          onClick={() => setShowSource((prev) => !prev)}
-          size="xs"
-          type="button"
-          variant="ghost"
-        >
-          {showSource ? <Eye className="size-3.5" /> : <Code2 className="size-3.5" />}
-          <span>{showSource ? "预览" : "源码"}</span>
-        </Button>
-      ) : null}
-      {canFullscreenSvg ? (
-        <Button
-          aria-label={`全屏查看 ${meta.title}`}
-          onClick={() => setLightboxOpen(true)}
-          size="xs"
-          type="button"
-          variant="ghost"
-        >
-          <Maximize2 className="size-3.5" />
-          <span>全屏</span>
-        </Button>
-      ) : null}
-      {canDownload ? (
-        <Button
-          aria-label={`下载 ${meta.title}`}
-          disabled={downloading}
-          onClick={() => void handleDownload()}
-          size="xs"
-          type="button"
-          variant={isInline ? "ghost" : "outline"}
-        >
-          {downloading ? (
-            <LoaderCircle className="size-3.5 animate-spin" />
-          ) : (
-            <Download className="size-3.5" />
-          )}
-          <span>下载</span>
-        </Button>
-      ) : null}
-    </>
-  );
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [htmlSourceOpen, setHtmlSourceOpen] = useState(false);
+  const downloadAction: ContentAction = {
+    id: "download", label: "下载", ariaLabel: `下载 ${meta.title}`, disabled: downloading,
+    icon: downloading ? <LoaderCircle className="animate-spin" /> : <Download />,
+    onSelect: () => void handleDownload(),
+  };
+  const svgActions = canFullscreenSvg ? svgImageActions({
+    source: svgSrc, title: meta.title, filename: downloadFilename, downloadOriginal: handleDownload, downloading,
+  }) : undefined;
+  const actions: ContentAction[] = [
+    ...(canToggleSource ? [{ id: "source", label: showSource ? "预览" : "源码", ariaLabel: showSource ? `预览 ${meta.title}` : `查看源码 ${meta.title}`, icon: showSource ? <Eye /> : <Code2 />, onSelect: () => setShowSource((prev) => !prev) }] : canReadFileSource ? [fileSourceAction] : []),
+    ...(svgActions ? [{ id: "fullscreen", label: "全屏", ariaLabel: `全屏查看 ${meta.title}`, icon: <Maximize2 />, onSelect: () => setLightboxOpen(true) }, svgActions.copy] : []),
+    ...(canDownload ? [svgActions?.download ?? downloadAction] : []),
+  ];
+  const details = metaLine ? [{ id: "details", label: "文件详情", onSelect: () => setDetailsOpen(true) }] : [];
+  const htmlActions: ContentAction[] = [
+    ...(meta.previewHtml ? [{ id: "source", label: "源码", icon: <Code2 />, onSelect: () => setHtmlSourceOpen(true) }] : canReadFileSource ? [fileSourceAction] : []),
+    ...(canDownload ? [downloadAction] : []),
+  ];
+  const framePresentation = isInline ? { actions: isHtml ? htmlActions : actions, more: details } : undefined;
+  const embeddedFrame = Boolean(isHtml || svgPreviewSrcDoc);
 
   return (
-    <section
-      aria-label={meta.title}
-      className={cn(
-        "unified-artifact-card",
-        isInline ? "unified-artifact-card--inline" : "unified-artifact-card--artifact",
-        !isInline && meta.capabilities.wideLayout && "unified-artifact-card--wide",
-      )}
+    <InlineContent
+      title={meta.title}
+      mode={displayMode}
+      className={!isInline && meta.capabilities.wideLayout ? "unified-artifact-card--wide" : undefined}
+      icon={isSvg ? <ImageIcon className="size-4" /> : <FileCode2 className="size-4" />}
+      metadata={metaLine}
+      actions={isInline && embeddedFrame ? undefined : isHtml ? htmlActions : actions}
+      more={isInline && !embeddedFrame ? details : undefined}
       data-artifact-canonical-id={meta.canonicalId}
       data-artifact-type={meta.artifactType}
-      data-display-mode={displayMode}
       data-height-mode={framePolicy.mode}
-      data-source-open={showSource ? "true" : undefined}
+      sourceOpen={showSource}
+      observeSize={!isInline || !embeddedFrame}
     >
-      {!isInline ? (
-        <header className="unified-artifact-card__header">
-          <div className="unified-artifact-card__identity">
-            <span className="unified-artifact-card__icon" aria-hidden="true">
-              {isSvg ? (
-                <ImageIcon className="size-4" />
-              ) : (
-                <FileCode2 className="size-4" />
-              )}
-            </span>
-            <div className="unified-artifact-card__titles">
-              <strong className="unified-artifact-card__title">{meta.title}</strong>
-              {metaLine ? (
-                <span className="unified-artifact-card__meta" title={metaLine}>
-                  {metaLine}
-                </span>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="unified-artifact-card__actions">{actionButtons}</div>
-        </header>
-      ) : null}
-
-      <div className="unified-artifact-card__stage">
-        {isInline && hasActions ? (
-          <div
-            aria-label={`${meta.title} 操作`}
-            className="unified-artifact-card__floating-actions"
-            role="toolbar"
-          >
-            {actionButtons}
-          </div>
-        ) : null}
         {showSource && svgMarkup ? (
           <pre
             className={cn(
@@ -339,7 +322,13 @@ export function UnifiedArtifactCard({
             <code>{svgMarkup}</code>
           </pre>
         ) : isNativeSvg ? (
-          <SVGBlock label={meta.title} nodes={part.data?.nodes} viewBox={part.data?.view_box} />
+          <SVGBlock
+            label={meta.title}
+            nodes={part.data?.nodes}
+            onOpenViewer={canFullscreenSvg ? () => setLightboxOpen(true) : undefined}
+            streaming={streaming || part.status === "streaming"}
+            viewBox={part.data?.view_box}
+          />
         ) : isSvg ? (
           needsStream && streamLoading ? (
             <div className="unified-artifact-card__state" role="status">
@@ -347,21 +336,31 @@ export function UnifiedArtifactCard({
               <span>正在加载预览…</span>
             </div>
           ) : svgSrc && !streamFailed ? (
-            <button
-              aria-label={`放大查看 ${meta.title}`}
-              className="unified-artifact-card__svg-button"
-              onClick={() => setLightboxOpen(true)}
-              type="button"
+            <SvgResponsiveStage
+              label={meta.title}
+              metrics={fileSvgMetrics}
+              onOpenViewer={() => setLightboxOpen(true)}
+              streaming={streaming}
             >
               <img
                 alt={meta.title}
                 className="unified-artifact-card__svg-img"
+                onLoad={(event) => {
+                  const { naturalWidth, naturalHeight } = event.currentTarget;
+                  if (naturalWidth > 0 && naturalHeight > 0) {
+                    setNaturalSvgSize((prev) =>
+                      prev?.width === naturalWidth && prev?.height === naturalHeight
+                        ? prev
+                        : { width: naturalWidth, height: naturalHeight },
+                    );
+                  }
+                }}
                 src={svgSrc}
                 style={svgAspectRatio ? { aspectRatio: svgAspectRatio } : undefined}
               />
-            </button>
+            </SvgResponsiveStage>
           ) : svgPreviewSrcDoc ? (
-            <FullscreenPreview className="unified-artifact-card__frame-wrap" label={meta.title}>
+            <FullscreenPreview className="unified-artifact-card__frame-wrap" label={meta.title} inline={framePresentation} hidePause={!isHtml}>
               <iframe
                 allow=""
                 className="unified-artifact-card__frame"
@@ -384,6 +383,9 @@ export function UnifiedArtifactCard({
               className="unified-artifact-card__frame-wrap"
               label={meta.title}
               onExpandedChange={setHtmlExpanded}
+              contextType="artifact"
+              contextFrame={htmlIframeRef}
+              inline={framePresentation}
             >
               <iframe
                 allow=""
@@ -398,37 +400,50 @@ export function UnifiedArtifactCard({
               />
             </FullscreenPreview>
           ) : fileId ? (
-            <FullscreenPreview className="unified-artifact-card__frame-wrap" label={meta.title}>
+            <FullscreenPreview
+              className="unified-artifact-card__frame-wrap"
+              label={meta.title}
+              onExpandedChange={setHtmlExpanded}
+              inline={framePresentation}
+              hidePause={!isHtml}
+            >
               <FilePreviewContent
-                className="min-h-[380px]"
+                className={
+                  htmlExpanded
+                    ? "flex min-h-0 flex-1 flex-col"
+                    : autoSizeHtml
+                      ? "min-h-0"
+                      : "min-h-[380px]"
+                }
                 enabled
                 fileId={fileId}
                 fileSize={meta.sizeBytes}
                 filename={meta.path || meta.title}
+                hideHtmlHeader
+                htmlAutoHeight={autoSizeHtml}
+                htmlExpanded={htmlExpanded}
+                htmlHeightMode={framePolicy.mode}
+                htmlInitialHeight={framePolicy.initialHeight}
+                htmlMaxHeight={framePolicy.maxHeight}
                 mimeType={meta.mimeType}
               />
             </FullscreenPreview>
           ) : null
         ) : null}
-      </div>
-
-      {isSvg && svgSrc ? (
+      {canReadFileSource && <ContentTextDialog title={`${meta.title} · 源码`} text={loadingFileSource ? "正在加载源码…" : fileSource?.id === fileId ? fileSource.text : "源码暂不可用。"} open={fileSourceOpen} onOpenChange={setFileSourceOpen} />}
+      {metaLine && isInline && <ContentTextDialog title={`${meta.title} · 文件详情`} text={metaLine} open={detailsOpen} onOpenChange={setDetailsOpen} />}
+      {isHtml && meta.previewHtml && <ContentTextDialog title={`${meta.title} · 源码`} text={meta.previewHtml} open={htmlSourceOpen} onOpenChange={setHtmlSourceOpen} />}
+      {svgActions ? (
         <ImageLightbox
-          actions={
-            canDownload ? (
-              <button onClick={() => void handleDownload()} type="button">
-                <Download className="size-4" />
-                下载 SVG
-              </button>
-            ) : undefined
-          }
+          actions={<SvgDownloadButtons action={svgActions.download} />}
           alt={meta.title}
           dialogTitle={meta.title}
           onOpenChange={setLightboxOpen}
           open={lightboxOpen}
           src={svgSrc}
+          surfaceTone="canvas"
         />
       ) : null}
-    </section>
+    </InlineContent>
   );
 }

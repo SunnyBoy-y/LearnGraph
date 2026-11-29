@@ -14,8 +14,19 @@ function numbers(value: string): number[] {
 const color = /^(?:none|transparent|currentColor|#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,24}|(?:rgb|rgba|hsl|hsla)\([0-9.,%\s+-]+\))$/;
 const attrNames: Record<string, string> = {"stroke-width":"strokeWidth","font-size":"fontSize","font-family":"fontFamily","font-weight":"fontWeight","text-anchor":"textAnchor","dominant-baseline":"dominantBaseline","stroke-linecap":"strokeLinecap","stroke-linejoin":"strokeLinejoin","stroke-dasharray":"strokeDasharray","fill-opacity":"fillOpacity","stroke-opacity":"strokeOpacity","fill-rule":"fillRule","vector-effect":"vectorEffect","letter-spacing":"letterSpacing"};
 
+const ILLUSTRATION_LIMITS = { maxWidth: 1600, maxHeight: 1200, minRatio: .4, maxRatio: 4, maxNodes: 95, maxBytes: 24000 };
+export const NATIVE_SVG_LIMITS = { maxWidth: 1920, maxHeight: 3200, minRatio: .15, maxRatio: 6, maxNodes: 300, maxBytes: 128 * 1024, maxInlineHeight: 1800 };
+
 export function parseIllustrationSvg(value: string, allowTextOnly = false): IllustrationNode | null {
-  if (!value || new TextEncoder().encode(value).length > 24000 || /<!|<\?/.test(value)) return null;
+  return parseSvg(value, allowTextOnly, ILLUSTRATION_LIMITS);
+}
+
+export function parseNativeSvg(value: string): IllustrationNode | null {
+  return parseSvg(value, true, NATIVE_SVG_LIMITS);
+}
+
+function parseSvg(value: string, allowTextOnly: boolean, limits: typeof ILLUSTRATION_LIMITS): IllustrationNode | null {
+  if (!value || value.length > limits.maxBytes || new TextEncoder().encode(value).length > limits.maxBytes || /<!|<\?/.test(value)) return null;
   try {
     const doc = new DOMParser().parseFromString(value, "image/svg+xml");
     const root = doc.documentElement;
@@ -23,7 +34,7 @@ export function parseIllustrationSvg(value: string, allowTextOnly = false): Illu
     let count = 0, drawable = false;
     const visit = (node: Element, depth: number): IllustrationNode => {
       const tag = node.localName;
-      if (++count > 96 || depth > 8 || !tags.has(tag) || (tag === "svg" && depth !== 0)
+      if (++count > limits.maxNodes + 1 || depth > 8 || !tags.has(tag) || (tag === "svg" && depth !== 0)
         || (node.namespaceURI && node.namespaceURI !== "http://www.w3.org/2000/svg")) throw Error("Unsupported SVG element");
       drawable ||= (allowTextOnly && tag === "text") || ["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"].includes(tag);
       if (node.attributes.length > 25) throw Error("Too many SVG attributes");
@@ -38,7 +49,8 @@ export function parseIllustrationSvg(value: string, allowTextOnly = false): Illu
           if (key.endsWith("opacity") && (n[0] < 0 || n[0] > 1)) throw Error("Invalid opacity");
         } else if (key === "viewBox" && depth === 0) {
           const b = numbers(v);
-          if (b.length !== 4 || b[2] < 80 || b[2] > 1600 || b[3] < 80 || b[3] > 1200 || b[2]/b[3] < .4 || b[2]/b[3] > 4) throw Error("Invalid viewBox");
+          if (b.length !== 4 || b[2] < 80 || b[2] > limits.maxWidth || b[3] < 80 || b[3] > limits.maxHeight
+            || b[2] / b[3] < limits.minRatio || b[2] / b[3] > limits.maxRatio) throw Error("Invalid viewBox");
         } else if (key === "fill" || key === "stroke") {
           if (v.length > 100 || !color.test(v)) throw Error("Unsupported paint");
         } else if (enums[key]) {
@@ -77,6 +89,7 @@ export function parseIllustrationSvg(value: string, allowTextOnly = false): Illu
       return {tag, attrs, children};
     };
     const result = visit(root, 0);
-    return drawable && (root.textContent?.length ?? 0) <= 4000 ? result : null;
+    const text = root.textContent ?? "";
+    return drawable && (limits === NATIVE_SVG_LIMITS ? Array.from(text).length : text.length) <= 4000 ? result : null;
   } catch { return null; }
 }

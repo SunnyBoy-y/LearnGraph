@@ -106,6 +106,7 @@ export function ImageLightbox({
   onOpenChange,
   open,
   src,
+  surfaceTone = "dark",
 }: {
   /** 工具条里的额外动作（如「下载图片」），排在「关闭」之前。 */
   actions?: ReactNode;
@@ -116,6 +117,8 @@ export function ImageLightbox({
   onOpenChange: (open: boolean) => void;
   open: boolean;
   src: string;
+  /** 舞台底色：普通位图用深色底，透明 SVG 用跟随主题的画布底色。 */
+  surfaceTone?: "dark" | "canvas";
 }) {
   const imageRef = useRef<HTMLImageElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -134,6 +137,7 @@ export function ImageLightbox({
   const [dragging, setDragging] = useState(false);
   /** 适配尺寸（100% 时的显示像素）；图片加载完才知道原图多大。 */
   const [fit, setFit] = useState<{ width: number; height: number } | null>(null);
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
 
   // 指针事件里必须读到最新变换，但不能把监听绑在每次 state 变化上：state 与 ref 同步写。
   const scaleRef = useRef(1);
@@ -211,6 +215,7 @@ export function ImageLightbox({
       frame.height / naturalHeight,
       FIT_MAX_UPSCALE,
     );
+    setNaturalSize({ width: naturalWidth, height: naturalHeight });
     setFit({ width: naturalWidth * ratio, height: naturalHeight * ratio });
   }, []);
 
@@ -416,6 +421,12 @@ export function ImageLightbox({
   const zoomsOut = scale > MIN_SCALE + 1e-6;
   const hasTransform =
     scale !== 1 || Math.round(offset.x) !== 0 || Math.round(offset.y) !== 0;
+  const nativeScale =
+    surfaceTone === "canvas" && fit && naturalSize && fit.width > 0
+      ? clampScale(naturalSize.width / fit.width)
+      : null;
+  const showNativeScaleAction =
+    nativeScale != null && Math.abs(nativeScale - 1) > 0.08;
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -437,6 +448,7 @@ export function ImageLightbox({
             className={`chat-image-lightbox__stage${scale > 1 ? " is-zoomed" : ""}${
               dragging ? " is-dragging" : ""
             }`}
+            data-surface-tone={surfaceTone}
             ref={stageRef}
             style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
           >
@@ -485,8 +497,19 @@ export function ImageLightbox({
               type="button"
             >
               <RotateCcw className="size-4" />
-              重置
+              {surfaceTone === "canvas" ? "适应容器" : "重置"}
             </button>
+            {showNativeScaleAction && nativeScale != null && (
+              <button
+                aria-label="原始比例"
+                disabled={Math.abs(scale - nativeScale) < 0.02}
+                onClick={() => apply(nativeScale, { x: 0, y: 0 })}
+                title="按 SVG 原始尺寸查看（1:1）"
+                type="button"
+              >
+                1:1
+              </button>
+            )}
             {actions}
             <DialogClose asChild>
               <button type="button">

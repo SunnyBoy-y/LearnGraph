@@ -1,0 +1,161 @@
+.svg-responsive {
+  position: relative;
+  container-type: inline-size;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.svg-responsive__scroll {
+  position: relative;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 12px;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+
+.svg-responsive[data-zoomable="true"] .svg-responsive__scroll {
+  cursor: zoom-in;
+}
+
+.svg-responsive[data-scrollable="true"] .svg-responsive__scroll {
+  cursor: grab;
+}
+
+.svg-responsive[data-dragging="true"] .svg-responsive__scroll {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.svg-responsive__scroll:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.svg-responsive__canvas {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.svg-responsive__canvas > svg,
+.svg-responsive__canvas > img {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  block-size: auto;
+}
+
+.svg-responsive[data-scrollable="true"] .svg-responsive__canvas > svg,
+.svg-responsive[data-scrollable="true"] .svg-responsive__canvas > img {
+  max-block-size: none;
+}
+
+/* Subtle scroll edge fades so narrow containers hint horizontal pan without bulky chrome. */
+.svg-responsive[data-scroll-left="true"]::before,
+.svg-responsive[data-scroll-right="true"]::after {
+  position: absolute;
+  inset-block: 0;
+  inline-size: 24px;
+  pointer-events: none;
+  z-index: 1;
+  content: "";
+}
+
+.svg-responsive[data-scroll-left="true"]::before {
+  inset-inline-start: 0;
+  border-start-start-radius: 12px;
+  border-end-start-radius: 12px;
+  background: linear-gradient(to right, color-mix(in oklab, var(--background) 85%, transparent), transparent);
+}
+
+.svg-responsive[data-scroll-right="true"]::after {
+  inset-inline-end: 0;
+  border-start-end-radius: 12px;
+  border-end-end-radius: 12px;
+  background: linear-gradient(to left, color-mix(in oklab, var(--background) 85%, transparent), transparent);
+}
+
+.svg-responsive__controls {
+  position: absolute;
+  inset-block-end: 8px;
+  inset-inline-end: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--popover) 92%, transparent);
+  color: var(--popover-foreground);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 8%);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.svg-responsive:hover > .svg-responsive__controls,
+.svg-responsive:focus-within > .svg-responsive__controls {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.svg-responsive__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 26px;
+  block-size: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.svg-responsive__btn:hover:not(:disabled) {
+  background: var(--muted);
+}
+
+.svg-responsive__btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.svg-responsive__btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.svg-responsive__status {
+  padding-inline: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .svg-responsive__controls {
+    opacity: 0.92;
+    pointer-events: auto;
+  }
+  .svg-responsive__btn {
+    inline-size: 30px;
+    block-size: 30px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .svg-responsive__controls {
+    transition: none;
+  }
+}

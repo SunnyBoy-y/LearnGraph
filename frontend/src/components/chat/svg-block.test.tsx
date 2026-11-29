@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { SVGBlock } from "./svg-block";
 import { UnifiedArtifactCard } from "./unified-artifact-card";
@@ -75,18 +75,25 @@ describe("inline vs artifact rich content rendering", () => {
       state: "complete",
     });
     const { container } = render(<UnifiedArtifactCard part={svgPart} />);
-    const root = container.querySelector("section.unified-artifact-card");
+    const root = container.querySelector("section.inline-content");
     expect(root).toHaveAttribute("data-display-mode", "inline");
-    expect(root).toHaveClass("unified-artifact-card--inline");
+    expect(root).toHaveClass("inline-content--inline");
     expect(container.querySelector(".unified-artifact-card__header")).toBeNull();
-    expect(container.querySelector(".unified-artifact-card__floating-actions")).toBeInTheDocument();
+    expect(container.querySelector(".inline-content__actions--floating")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "查看源码 架构示意图" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "全屏查看 架构示意图" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "下载 架构示意图" })).toBeInTheDocument();
+    const download = screen.getByRole("button", { name: "下载 架构示意图" });
+    expect(screen.getByRole("button", { name: "复制图片 架构示意图" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /复制源码/ })).not.toBeInTheDocument();
+    fireEvent.keyDown(download, { key: "Enter" });
+    const menu = screen.getByRole("menu", { name: "下载 架构示意图" });
+    expect(within(menu).getByRole("menuitem", { name: "下载 SVG" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "下载 PNG" })).toBeInTheDocument();
+    fireEvent.keyDown(menu, { key: "Escape" });
 
     // Toggling source view reveals raw SVG and switches action button to 预览.
     fireEvent.click(screen.getByRole("button", { name: "查看源码 架构示意图" }));
-    expect(container.querySelector("pre.unified-artifact-card__source--inline")).toBeInTheDocument();
+    expect(container.querySelector("pre.unified-artifact-card__source")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "预览 架构示意图" })).toBeInTheDocument();
   });
 
@@ -100,7 +107,7 @@ describe("inline vs artifact rich content rendering", () => {
       data: { block_id: "s_live", title: "流式图", view_box: viewBox, nodes: [group, box], state: "streaming" },
     };
     const { container, rerender } = render(<UnifiedArtifactCard part={streamingPart} />);
-    const outerBefore = container.querySelector("section.unified-artifact-card");
+    const outerBefore = container.querySelector("section.inline-content");
     const svgBefore = container.querySelector("svg.unified-artifact-card__native-svg") as SVGSVGElement | null;
     expect(outerBefore).toHaveAttribute("data-display-mode", "inline");
     expect(svgBefore?.style.aspectRatio).toBe("320 / 180");
@@ -111,11 +118,11 @@ describe("inline vs artifact rich content rendering", () => {
       data: { ...streamingPart.data, state: "complete", svg_markup: safeSvg },
     };
     rerender(<UnifiedArtifactCard part={completedPart} />);
-    expect(container.querySelector("section.unified-artifact-card")).toBe(outerBefore);
+    expect(container.querySelector("section.inline-content")).toBe(outerBefore);
     expect(container.querySelector("svg.unified-artifact-card__native-svg")).toBe(svgBefore);
   });
 
-  it("preserves artifact mode for file deliverables and honors explicit display_mode overrides regardless of MIME type", () => {
+  it("defaults sandbox SVG files to inline and preserves explicit Workspace Mode", () => {
     const fileSvg = part("file-svg", "sandbox_artifact", 1, {
       title: "deliverable.svg",
       path: "outputs/deliverable.svg",
@@ -123,11 +130,13 @@ describe("inline vs artifact rich content rendering", () => {
       mime_type: "image/svg+xml",
       size_bytes: 512,
       svg_markup: safeSvg,
+      artifact_registry: { display_mode: "artifact" },
     });
     const { container: artContainer } = render(<UnifiedArtifactCard part={fileSvg} />);
-    expect(artContainer.querySelector("section.unified-artifact-card")).toHaveAttribute("data-display-mode", "artifact");
-    expect(artContainer.querySelector(".unified-artifact-card__header")).toBeInTheDocument();
-    expect(artContainer.querySelector(".unified-artifact-card__floating-actions")).toBeNull();
+    expect(artContainer.querySelector("section.inline-content")).toHaveAttribute("data-display-mode", "inline");
+    expect(artContainer.querySelector(".unified-artifact-card__header")).toBeNull();
+    expect(artContainer.querySelector(".inline-content__actions--floating")).toBeInTheDocument();
+    expect(artContainer).not.toHaveTextContent("outputs/deliverable.svg");
 
     // Explicit inline override on a file-backed SVG switches to inline presentation.
     const inlineFileSvg = part("file-svg-inline", "sandbox_artifact", 2, {
@@ -136,7 +145,7 @@ describe("inline vs artifact rich content rendering", () => {
     });
     expect(resolveArtifactMeta(inlineFileSvg).displayMode).toBe("inline");
     const { container: inlineContainer } = render(<UnifiedArtifactCard part={inlineFileSvg} />);
-    expect(inlineContainer.querySelector("section.unified-artifact-card")).toHaveAttribute("data-display-mode", "inline");
+    expect(inlineContainer.querySelector("section.inline-content")).toHaveAttribute("data-display-mode", "inline");
     expect(inlineContainer.querySelector(".unified-artifact-card__header")).toBeNull();
 
     // Explicit artifact override on a native :::svg renders the full artifact viewer header.
@@ -151,7 +160,7 @@ describe("inline vs artifact rich content rendering", () => {
     });
     expect(resolveArtifactMeta(artifactNativeSvg).displayMode).toBe("artifact");
     const { container: nativeArtContainer } = render(<UnifiedArtifactCard part={artifactNativeSvg} />);
-    expect(nativeArtContainer.querySelector("section.unified-artifact-card")).toHaveAttribute("data-display-mode", "artifact");
+    expect(nativeArtContainer.querySelector("section.inline-content")).toHaveAttribute("data-display-mode", "artifact");
     expect(nativeArtContainer.querySelector(".unified-artifact-card__header")).toBeInTheDocument();
   });
 });

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useQuery } from "@tanstack/react-query";
 import { Code2, FileText, Sparkles } from "lucide-react";
 
+import type { ContextTarget } from "@/components/shared/context-actions";
+import { useContextMenu } from "@/components/shared/context-menu";
 import { getArtifactCardPreview } from "@/api/artifacts";
 import { TrustedComponentRenderer } from "@/components/chat/trusted-component-renderer";
 import { Button } from "@/components/ui/button";
@@ -49,8 +51,9 @@ export function ArtifactKindBadge({ kind, className }: { kind: ArtifactGalleryKi
 
 export function ArtifactCardShell({
   activationLabel, ariaLabel, card, footer, headerAction, meta, metaAriaLabel, onActivate, onResolvedKind,
-  selected = false, subtitle, updated, version, workspaceId, expandedContent, selection, compact,
+  selected = false, subtitle, updated, version, workspaceId, expandedContent, selection, compact, contextTarget,
 }: {
+  contextTarget?: ContextTarget;
   compact?: boolean;
   selection?: { checked: boolean; disabled: boolean; toggle: (shiftKey?: boolean) => void };
   activationLabel?: string;
@@ -69,6 +72,7 @@ export function ArtifactCardShell({
   version?: number;
   workspaceId: string;
 }) {
+  const contextMenu = useContextMenu();
   const [kind, setKind] = useState(() => resolveArtifactGalleryKind(card));
   const handleKindResolved = useCallback((next: ArtifactGalleryKind) => {
     setKind(next);
@@ -76,7 +80,7 @@ export function ArtifactCardShell({
   }, [card.card_id, onResolvedKind]);
 
   return (
-    <article aria-label={ariaLabel ?? card.title} className={cn(
+    <article {...contextMenu.bind(contextTarget)} aria-label={ariaLabel ?? card.title} className={cn(
       "artifact-card group relative flex min-w-0 flex-col rounded-[24px] border border-border/70 bg-card p-3 text-card-foreground shadow-xs motion-safe:transition-[transform,box-shadow] motion-safe:duration-200 motion-safe:hover:-translate-y-0.5 hover:shadow-sm",
       compact && "motion-safe:hover:translate-y-0",
       (selected || selection?.checked) && "border-ring ring-1 ring-ring/40",

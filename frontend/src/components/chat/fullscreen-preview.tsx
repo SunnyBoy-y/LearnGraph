@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import type { ContextTarget } from "@/components/shared/context-actions";
+import { previewContextMenuPoint } from "@/lib/preview-context-menu-bridge";
 import { Maximize2, Minimize2, Pause, Play } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { ContentActions, InlineContent, toMenuAction, type ContentAction } from "@/components/chat/inline-content";
+import { useContextMenu } from "@/components/shared/context-menu";
 import { usePreviewPause, usePreviewPauseScope } from "@/lib/preview-pause-controller";
 
 /**
@@ -122,6 +126,9 @@ export function FullscreenPreview({
   hideExpand = false,
   hidePause = false,
   header,
+  inline,
+  contextType,
+  contextFrame,
   onExpandedChange,
 }: {
   children: ReactNode;
@@ -131,8 +138,14 @@ export function FullscreenPreview({
   hidePause?: boolean;
   /** Optional header slot rendered flush above the frame with runtime controls on the right. */
   header?: ReactNode;
+  inline?: { actions?: ContentAction[]; more?: ContentAction[]; contentType?: string };
+  contextType?: "magic-card" | "artifact";
+  contextFrame?: RefObject<HTMLIFrameElement | null>;
   onExpandedChange?: (expanded: boolean) => void;
 }) {
+  const contextMenu = useContextMenu();
+  const inlineHostRef = useRef<HTMLDivElement>(null);
+  const reservedHeight = useRef(0);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -179,11 +192,11 @@ export function FullscreenPreview({
     };
     if (canvas && supportsTopLayer(wrapper)) {
       try {
+        wrapper.setAttribute("popover", "manual");
         wrapper.showPopover();
         inTopLayer = true;
       } catch {
-        // Not a popover (attribute not committed) or already open: keep the
-        // plain fixed-position path below.
+        wrapper.removeAttribute("popover");
       }
     }
     apply();
@@ -214,12 +227,9 @@ export function FullscreenPreview({
       window.removeEventListener("resize", apply);
       window.removeEventListener("scroll", apply, true);
       window.removeEventListener("keydown", onKeyDown);
-      if (typeof wrapper.hidePopover === "function") {
-        try {
-          wrapper.hidePopover();
-        } catch {
-          // Already closed (e.g. the attribute was removed with the state flag).
-        }
+      if (inTopLayer) {
+        try { wrapper.hidePopover(); } catch { /* Already closed. */ }
+        wrapper.removeAttribute("popover");
       }
       wrapper.style.removeProperty("left");
       wrapper.style.removeProperty("top");
@@ -242,6 +252,7 @@ export function FullscreenPreview({
       setExpanded(false);
       return;
     }
+    if (inline) reservedHeight.current = wrapper.offsetHeight;
     // The top layer escapes both containment and transformed ancestors, so the
     // in-canvas expansion is preferred whenever a middle canvas exists.
     if (findMiddleCanvas(wrapper) && supportsTopLayer(wrapper)) {
@@ -266,6 +277,18 @@ export function FullscreenPreview({
   }
 
   const active = expanded || isFullscreen;
+  const restoreInlineFocus = useRef(false);
+  useEffect(() => {
+    if (!inlineHostRef.current) return;
+    if (active) {
+      restoreInlineFocus.current = true;
+      wrapperRef.current?.querySelector<HTMLElement>("[data-preview-exit]")?.focus({ preventScroll: true });
+    } else if (restoreInlineFocus.current) {
+      restoreInlineFocus.current = false;
+      const triggers = inlineHostRef.current.querySelectorAll<HTMLElement>("[data-expand-trigger], .inline-content__more");
+      Array.from(triggers).find((trigger) => trigger.getClientRects().length)?.focus({ preventScroll: true });
+    }
+  }, [active]);
   const onExpandedChangeRef = useRef(onExpandedChange);
   useEffect(() => {
     onExpandedChangeRef.current = onExpandedChange;
@@ -306,7 +329,39 @@ export function FullscreenPreview({
     ? "恢复整个沙箱运行环境（动画、计时器与音频）"
     : "暂停整个沙箱运行环境（动画、计时器与音频），区别于应用内部控制";
 
-  return (
+  const workspaceHeader = inline ? (active ? <strong>{label}</strong> : undefined) : header;
+  const expandAction: ContentAction = { id: "fullscreen", label: "全屏", ariaLabel: `放大预览 ${label}`, icon: <Maximize2 />, onSelect: () => void toggleExpand() };
+  const pauseAction: ContentAction = { id: "pause", label: paused ? "恢复运行" : "暂停运行", icon: paused ? <Play /> : <Pause />, onSelect: handleTogglePause };
+
+  const outerActions = [...(!hideExpand ? [expandAction] : []), ...(!hidePause ? [pauseAction] : [])];
+  const contextTarget: ContextTarget = {
+    kind: contextType ?? "artifact", id: label, title: label,
+    actions: () => [...(inline?.actions ?? []), ...outerActions, ...(inline?.more ?? [])]
+      .map(toMenuAction),
+  };
+  const outerMenu = contextMenu.bind(contextType && !inline && !active && outerActions.length ? contextTarget : undefined);
+  const frameTarget = useRef(contextTarget);
+  useEffect(() => { frameTarget.current = contextTarget; });
+  const openFrameMenu = contextMenu.open;
+  useEffect(() => {
+    const frame = contextFrame?.current;
+    if (!frame || !openFrameMenu || active || !frame.srcdoc) return;
+    const setEnabled = (enabled: boolean) => frame.contentWindow?.postMessage({ kind: "preview.context-menu.enabled", enabled }, "*");
+    const onLoad = () => setEnabled(true);
+    const onMessage = (event: MessageEvent) => {
+      const point = previewContextMenuPoint(frame, event);
+      if (point) openFrameMenu(frameTarget.current, frame, point);
+    };
+    onLoad();
+    frame.addEventListener("load", onLoad);
+    window.addEventListener("message", onMessage);
+    return () => {
+      setEnabled(false);
+      frame.removeEventListener("load", onLoad);
+      window.removeEventListener("message", onMessage);
+    };
+  }, [active, contextFrame, openFrameMenu]);
+  const preview = (
     <>
       <style>{`
         .fullscreen-preview:fullscreen { display: flex; flex-direction: column; background: var(--background); }
@@ -377,14 +432,15 @@ export function FullscreenPreview({
         }
       `}</style>
       <div
+        {...outerMenu}
         className={`fullscreen-preview ${expanded ? "fullscreen-preview--expanded" : "relative"} ${className ?? ""}`}
-        popover={expanded ? "manual" : undefined}
         ref={wrapperRef}
       >
-        {header ? (
+        {workspaceHeader ? (
           <div className="fullscreen-preview__header" data-preview-header="">
-            <div className="fullscreen-preview__header-lead">{header}</div>
+            <div className="fullscreen-preview__header-lead">{workspaceHeader}</div>
             <div className="fullscreen-preview__header-controls">
+              {inline && <ContentActions title={label} actions={inline.actions?.filter((action) => action.id === "download")} />}
               {!hidePause && (
                 <Button
                   aria-label={paused ? `继续播放 ${label}` : `暂停播放 ${label}`}
@@ -405,6 +461,7 @@ export function FullscreenPreview({
                 <Button
                   aria-label={active ? `退出 ${label} 放大预览` : `放大预览 ${label}`}
                   data-preview-control=""
+                  data-preview-exit={active ? "" : undefined}
                   onClick={() => void toggleExpand()}
                   size="icon-xs"
                   title={active ? "退出放大预览" : "放大预览"}
@@ -418,7 +475,7 @@ export function FullscreenPreview({
           </div>
         ) : null}
         {children}
-        {!header && !hideExpand && <Button
+        {!inline && !header && !hideExpand && <Button
           aria-label={active ? `退出 ${label} 放大预览` : `放大预览 ${label}`}
           className="absolute right-2 top-2 z-20"
           data-preview-control=""
@@ -430,7 +487,7 @@ export function FullscreenPreview({
         >
           {active ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
         </Button>}
-        {!header && !hidePause && <Button
+        {!inline && !header && !hidePause && <Button
           aria-label={paused ? `继续播放 ${label}` : `暂停播放 ${label}`}
           className={hideExpand ? "absolute right-2 top-2 z-20" : "absolute right-11 top-2 z-20"}
           data-preview-control=""
@@ -444,5 +501,17 @@ export function FullscreenPreview({
         </Button>}
       </div>
     </>
+  );
+  if (!inline) return preview;
+  return (
+    <div ref={inlineHostRef}>
+      <InlineContent as="div" title={label} data-artifact-type={inline.contentType ?? "html"}
+        actions={active ? [] : [...(inline.actions ?? []).filter((action) => action.id !== "download"), ...(!hideExpand ? [expandAction] : []), ...(inline.actions ?? []).filter((action) => action.id === "download")]}
+        more={active ? [] : [...(!hidePause ? [pauseAction] : []), ...(inline.more ?? [])]}
+      >
+        {preview}
+        {active && <div aria-hidden="true" style={{ height: reservedHeight.current }} />}
+      </InlineContent>
+    </div>
   );
 }

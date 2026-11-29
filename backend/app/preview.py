@@ -35,10 +35,12 @@ from fastapi import APIRouter, FastAPI, Path
 from fastapi.responses import Response, StreamingResponse
 
 from app.api.deps import AppSettings, DB
+from app.api.routers import runtime_libs as runtime_libs_router
 from app.core.config import get_settings
 from app.core.database import init_database
 from app.core.errors import install_error_handlers
 from app.providers.storage_factory import object_storage_provider
+from app.services.runtime_libs import runtime_libs_import_map
 from app.services.subapp_bundles import SubAppBundleService
 
 router = APIRouter(prefix="/api/v1/subapps", tags=["subapp-preview"])
@@ -335,7 +337,12 @@ def serve_runtime_shim() -> Response:
     )
 
 
-def _inject_runtime_shim(html: bytes, *, subapp_mode: bool = False) -> bytes:
+def _inject_runtime_shim(
+    html: bytes,
+    *,
+    subapp_mode: bool = False,
+    import_map_json: str | None = None,
+) -> bytes:
     """Insert the runtime-shim (and subapp client when bidirectional) script
     tags into a bundle HTML response.
 
@@ -346,10 +353,22 @@ def _inject_runtime_shim(html: bytes, *, subapp_mode: bool = False) -> bytes:
         text = html.decode("utf-8")
     except UnicodeDecodeError:
         text = html.decode("utf-8", errors="replace")
+    import_map_tag = (
+        f'<script type="importmap">{import_map_json}</script>'
+        if import_map_json
+        else ""
+    )
     marker = "</head>"
     tags = PREVIEW_CONTROL_SHIM_SCRIPT_TAG + RUNTIME_SHIM_SCRIPT_TAG
     if subapp_mode:
         tags += SUBAPP_CLIENT_SCRIPT_TAG
+    if import_map_tag:
+        if "<head>" in text:
+            text = text.replace("<head>", "<head>" + import_map_tag, 1)
+        elif marker in text:
+            text = text.replace(marker, import_map_tag + marker, 1)
+        else:
+            text = import_map_tag + text
     if marker in text:
         text = text.replace(marker, tags + marker, 1)
     else:
@@ -403,9 +422,23 @@ def serve_bundle_preview(
         # Inject the runtime shim so sandbox code can use window.__lg / fetch
         # relay (multi-file VFS + approval-free networking via the host bridge),
         # plus the bidirectional subapp client SDK for subapp_mode bundles.
+        import_map = runtime_libs_import_map(settings)
+        import_map_json = None
+        if import_map["imports"]:
+            import base64
+            import hashlib
+            import json
+            import_map_json = json.dumps(import_map, separators=(",", ":"))
+            digest = base64.b64encode(hashlib.sha256(import_map_json.encode("utf-8")).digest()).decode("ascii")
+            headers["Content-Security-Policy"] = headers["Content-Security-Policy"].replace(
+                "script-src 'self' https: http:;",
+                f"script-src 'self' 'sha256-{digest}' https: http:;",
+                1,
+            )
         payload = _inject_runtime_shim(
             b"".join(storage.iter_bytes(blob.object_key, offset=0, length=item.size_bytes)),
             subapp_mode=bundle.component_manifest_id is not None,
+            import_map_json=import_map_json,
         )
         return Response(content=payload, media_type="text/html", headers=headers)
     return StreamingResponse(
@@ -430,3 +463,4 @@ preview_app = FastAPI(title="LearnGraph subapp preview", lifespan=lifespan)
 install_error_handlers(preview_app)
 preview_app.include_router(router)
 preview_app.include_router(health_router)
+preview_app.include_router(runtime_libs_router.router, prefix="/api/v1")

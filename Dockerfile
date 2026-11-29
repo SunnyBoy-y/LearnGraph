@@ -29,6 +29,17 @@ ARG SOURCE_CACHE_BUST=dev
 RUN echo "LearnGraph source cache: ${SOURCE_CACHE_BUST}"
 RUN npm run build
 
+FROM ${NODE_IMAGE} AS runtime-libs
+
+WORKDIR /opt/learngraph/runtime-libs-build
+COPY runtime-libs/package.json runtime-libs/package-lock.json ./
+COPY scripts/sync-runtime-libs.mjs /tmp/sync-runtime-libs.mjs
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund \
+    && LEARNGRAPH_RUNTIME_LIBS_OUT=/opt/learngraph/runtime-libs \
+       LEARNGRAPH_RUNTIME_LIBS_NODE_MODULES=/opt/learngraph/runtime-libs-build/node_modules \
+       node /tmp/sync-runtime-libs.mjs
+
 FROM ${PYTHON_IMAGE} AS backend
 
 COPY --from=ghcr.io/astral-sh/uv:0.12@sha256:e85be844203885286c60ffad8a858d48afb6c5a5c237ca0e67f12e74b8f174b1 /uv /bin/uv
@@ -145,6 +156,7 @@ COPY --from=backend --chown=learngraph:learngraph /app/.venv /app/.venv
 COPY --from=backend --chown=learngraph:learngraph /app/app /app/app
 COPY --from=backend --chown=learngraph:learngraph /app/sandbox /app/sandbox
 COPY --from=frontend --chown=learngraph:learngraph /frontend/dist /app/frontend-dist
+COPY --from=runtime-libs --chown=learngraph:learngraph /opt/learngraph/runtime-libs /opt/learngraph/runtime-libs
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/learngraph-entrypoint
 
 # Pipecat 的句级切分（pipecat.utils.string.match_endofsentence → NLTK
@@ -160,6 +172,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app \
     LEARNGRAPH_FRONTEND_DIST=/app/frontend-dist \
+    LEARNGRAPH_RUNTIME_LIBS_ROOT=/opt/learngraph/runtime-libs \
     LEARNGRAPH_DATA_ROOT=/data \
     LEARNGRAPH_DATABASE_URL=sqlite:////data/learngraph.db \
     LEARNGRAPH_STORAGE_ROOT=/data/storage \

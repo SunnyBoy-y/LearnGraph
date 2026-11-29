@@ -16,11 +16,23 @@ from app.services.stream_ui import MAX_UI_BYTES, compile_command
 from app.services.genui_catalog import presentation_catalog_prompt
 from app.services.genui_express import ExpressUIParser
 from app.services.genui_inline import canonical_inline_document
+from app.domain.safe_svg import (
+    NATIVE_MAX_ASPECT_RATIO,
+    NATIVE_MAX_HEIGHT,
+    NATIVE_MAX_NODES,
+    NATIVE_MAX_SOURCE_BYTES,
+    NATIVE_MAX_WIDTH,
+    NATIVE_MIN_ASPECT_RATIO,
+    NATIVE_RECOMMENDED_NODES,
+    NATIVE_RECOMMENDED_SOURCE_BYTES,
+)
 from app.services.stream_svg import MAX_LINE, SvgDeclaration
 
-_SVG_CATALOG = """轻量流程图、架构图、关系图可直接用原生 SVG，不需要沙箱、文件或 HTML 卡片。同一张图只交付一次；只有用户要求文件或确实需要持久化时才另走文件流程。
+_SVG_CATALOG = """流程图、架构图、知识结构图和信息长图可直接用原生 SVG，不需要沙箱、文件或 HTML 卡片。同一张图只交付一次；只有用户要求文件或确实需要持久化时才另走文件流程。
 在独立行写 :::svg 唯一ID；下一行写 {"viewBox":[0,0,640,320],"title":"图的简短名称"}；然后每行一个完整节点 JSON，最后独立行 :::。可继续普通 Markdown。
-节点示例：{"id":"box","tag":"rect","attrs":{"x":20,"y":40,"width":120,"height":60,"rx":8,"fill":"#dbeafe"}}；节点可写 parent_id（先父后子）、text（仅 text/tspan/title/desc）。标签仅 g/path/rect/circle/ellipse/line/polyline/polygon/text/tspan/title/desc；属性仅坐标、几何、纯颜色、字体和基本变换，不得使用 style、事件、href、url()、外链。画布宽 80..1600、高 80..1200、宽高比 0.4..4，最多 95 节点、8 层。不要用 Markdown 代码围栏包裹声明。
+节点示例：{"id":"box","tag":"rect","attrs":{"x":20,"y":40,"width":120,"height":60,"rx":8,"fill":"#dbeafe"}}；节点可写 parent_id（先父后子）、text（仅 text/tspan/title/desc）。标签仅 g/path/rect/circle/ellipse/line/polyline/polygon/text/tspan/title/desc；严禁脚本、事件属性、foreignObject、style、href、url()、图片、外链、滤镜和动画。不要用 Markdown 代码围栏包裹声明。
+""" + f"""逻辑画布宽 80..{NATIVE_MAX_WIDTH}、高 80..{NATIVE_MAX_HEIGHT}，宽/高 {NATIVE_MIN_ASPECT_RATIO}..{NATIVE_MAX_ASPECT_RATIO}；最多 {NATIVE_MAX_NODES} 个节点、8 层，序列化 SVG 源码 UTF-8 硬上限 {NATIVE_MAX_SOURCE_BYTES // 1024} KiB。
+按内容选最轻的档：轻量（数学物理、简单概念）≤80 节点、建议 2–8 KiB；标准（流程、普通架构）≤180 节点、建议 8–24 KiB；复杂（大型架构、知识结构、信息长图）≤{NATIVE_MAX_NODES} 节点、建议 24–64 KiB。默认生成轻量或标准图，通常不超过 {NATIVE_RECOMMENDED_NODES} 节点、{NATIVE_RECOMMENDED_SOURCE_BYTES // 1024} KiB；这是建议，不是拒绝阈值。优先拉长画布并保留标签字号，不要为压进矮画布而缩小文字。
 """
 
 _PRESENTATION_POLICY = presentation_catalog_prompt() + """回答可以自然混排 Markdown 和原生交互内容；简单问答直接用 Markdown，不强制可视化，不额外分类。
@@ -297,7 +309,10 @@ def rich_events(events, *, tool_names=(), allow_tool_calls=True):
     revisions: dict[str, int] = {}
     inputs = {}
     preview_commands = {}
+    magic_card_inputs = {}
+    magic_card_previews = {}
     from app.services.streamed_ui import UIArgumentStream
+    from app.services.streamed_magic_card import MagicCardArgumentStream
     turn_id = uuid4().hex[:12]
 
     def record(emitted):
@@ -305,7 +320,7 @@ def rich_events(events, *, tool_names=(), allow_tool_calls=True):
         for item in emitted:
             if isinstance(item, UICommandEvent):
                 command = item.command
-                if "_svg" in command:
+                if "_svg" in command or "_magic_card_preview" in command:
                     yield item
                     continue
                 revisions[command["block_id"]] = 0 if command["op"] == "mount" else command.get("base_revision", 0) + 1
@@ -328,22 +343,35 @@ def rich_events(events, *, tool_names=(), allow_tool_calls=True):
             if guard is not None and event.type in {"tool_call_delta", "tool_calls"}:
                 guard.reject()
                 continue
-            if event.type == "tool_call_delta" and "ui_stream" in tool_names:
+            if event.type == "tool_call_delta" and (
+                "ui_stream" in tool_names or "canvas_emit_magic_card" in tool_names
+            ):
                 for call in event.tool_calls:
                     function = call.get("function") or {}
-                    if function.get("name") != "ui_stream":
-                        continue
+                    fn_name = function.get("name")
                     key = str(call.get("index", call.get("id", "0")))
-                    if key not in inputs and len(inputs) >= 20:
-                        continue
-                    stream = inputs.setdefault(key, UIArgumentStream())
-                    command = stream.feed(function.get("arguments") or "")
-                    if command:
-                        envelope = {"_preview": turn_id + ":" + key, "command": command}
-                        preview_commands[key] = envelope
-                        yield UICommandEvent(envelope)
-                    if stream.disabled and key in preview_commands:
-                        yield UICommandEvent({**preview_commands.pop(key), "rollback": True})
+                    if fn_name == "ui_stream" and "ui_stream" in tool_names:
+                        if key not in inputs and len(inputs) >= 20:
+                            continue
+                        stream = inputs.setdefault(key, UIArgumentStream())
+                        command = stream.feed(function.get("arguments") or "")
+                        if command:
+                            envelope = {"_preview": turn_id + ":" + key, "command": command}
+                            preview_commands[key] = envelope
+                            yield UICommandEvent(envelope)
+                        if stream.disabled and key in preview_commands:
+                            yield UICommandEvent({**preview_commands.pop(key), "rollback": True})
+                    elif fn_name == "canvas_emit_magic_card" and "canvas_emit_magic_card" in tool_names:
+                        if key not in magic_card_inputs and len(magic_card_inputs) >= 10:
+                            continue
+                        mc_stream = magic_card_inputs.setdefault(key, MagicCardArgumentStream())
+                        card_preview = mc_stream.feed(function.get("arguments") or "")
+                        if card_preview:
+                            mc_envelope = {"_magic_card_preview": turn_id + ":" + key, "card": card_preview}
+                            magic_card_previews[key] = mc_envelope
+                            yield UICommandEvent(mc_envelope)
+                        if mc_stream.disabled and key in magic_card_previews:
+                            yield UICommandEvent({**magic_card_previews.pop(key), "rollback": True})
                 yield event
             elif event.type == "text_delta" and event.content:
                 content = guard.feed(event.content) if guard is not None else event.content
@@ -358,6 +386,8 @@ def rich_events(events, *, tool_names=(), allow_tool_calls=True):
     except Exception:
         for envelope in preview_commands.values():
             yield UICommandEvent({**envelope, "rollback": True})
+        for mc_envelope in magic_card_previews.values():
+            yield UICommandEvent({**mc_envelope, "rollback": True})
         # Retry rollback removes the attempt's UI along with its text. A later
         # attempt gets fresh IDs and can never overwrite an earlier snapshot.
         for block_id in parser.svg_ids:

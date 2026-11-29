@@ -1,5 +1,7 @@
 import { artifactAutoSizeStyle, artifactSizeShim } from "./artifact-frame-size";
 import { sandboxRuntimeShimInlineTag } from "./sandbox-runtime-shim";
+import { previewContextMenuShim } from "./preview-context-menu-bridge";
+import { resolveRuntimeLibsOrigin, runtimeImportMapInlineTag } from "./runtime-libs";
 import { subappClientInlineTag } from "./subapp-client-shim";
 
 export const SANDBOXED_HTML_PREVIEW_CSP = [
@@ -23,25 +25,48 @@ const DEFAULT_AUTO_SIZE_PREVIEW_STYLE =
   "html,body{margin:0;height:auto;min-height:0;font-family:system-ui,sans-serif;color:#171717;background:#fff}*{box-sizing:border-box}";
 
 /** Inline control channel used by the host preview pause controller. */
-const PREVIEW_CONTROL_SHIM = `<script>(function(){
+export const PREVIEW_CONTROL_SHIM = `<script>(function(){
 'use strict';
-var paused=false, nextId=1, timers=new Map(), frames=new Map(), contexts=new Set(), animations=[], playing=new Set();
+var paused=false, disposed=false, nextId=1, timers=new Map(), frames=new Map(), contexts=new Set(), webglContexts=new Set(), animations=[], playing=new Set();
+var isMobile=/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent||'')||(window.innerWidth>0&&window.innerWidth<=768);
+window.__lgRuntime=Object.freeze({isMobile:isMobile,maxPixelRatio:isMobile?1.25:Math.min(window.devicePixelRatio||1,2),capabilities:Object.freeze({webgl:true,canvas:true,pointerLock:true,fullscreen:true,esModules:true})});
+if(typeof HTMLCanvasElement!=='undefined'&&HTMLCanvasElement.prototype&&HTMLCanvasElement.prototype.getContext){
+  var nativeGetContext=HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext=function(type){
+    var ctx=nativeGetContext.apply(this,arguments);
+    if(ctx&&typeof type==='string'&&type.toLowerCase().indexOf('webgl')===0){webglContexts.add(ctx);}
+    return ctx;
+  };
+}
 var nativeTimeout=window.setTimeout.bind(window), nativeClear=window.clearTimeout.bind(window);
 var nativeFrame=window.requestAnimationFrame.bind(window), nativeCancel=window.cancelAnimationFrame.bind(window);
 function invoke(callback,args){if(typeof callback==='function')callback.apply(window,args);else (0,eval)(String(callback));}
-function scheduleTimer(id,entry){entry.due=performance.now()+entry.remaining;entry.native=nativeTimeout(function(){if(paused)return;entry.remaining=entry.delay;if(!entry.repeat)timers.delete(id);invoke(entry.callback,entry.args);if(entry.repeat&&timers.has(id)&&!paused)scheduleTimer(id,entry);},entry.remaining);}
-function addTimer(callback,delay,repeat,args){var id=nextId++,entry={callback:callback,args:args,delay:Math.max(0,Number(delay)||0),remaining:Math.max(0,Number(delay)||0),repeat:repeat,native:null,due:0};timers.set(id,entry);if(!paused)scheduleTimer(id,entry);return id;}
+function scheduleTimer(id,entry){if(disposed)return;entry.due=performance.now()+entry.remaining;entry.native=nativeTimeout(function(){if(paused||disposed)return;entry.remaining=entry.delay;if(!entry.repeat)timers.delete(id);invoke(entry.callback,entry.args);if(entry.repeat&&timers.has(id)&&!paused&&!disposed)scheduleTimer(id,entry);},entry.remaining);}
+function addTimer(callback,delay,repeat,args){if(disposed)return 0;var id=nextId++,entry={callback:callback,args:args,delay:Math.max(0,Number(delay)||0),remaining:Math.max(0,Number(delay)||0),repeat:repeat,native:null,due:0};timers.set(id,entry);if(!paused)scheduleTimer(id,entry);return id;}
 window.setTimeout=function(callback,delay){return addTimer(callback,delay,false,Array.prototype.slice.call(arguments,2));};
 window.setInterval=function(callback,delay){return addTimer(callback,delay,true,Array.prototype.slice.call(arguments,2));};
 window.clearTimeout=window.clearInterval=function(id){var entry=timers.get(id);if(entry){nativeClear(entry.native);timers.delete(id);}else nativeClear(id);};
-function scheduleFrame(id,callback){var nativeId=nativeFrame(function(time){if(paused)return;frames.delete(id);callback(time);});frames.set(id,{callback:callback,native:nativeId});}
-window.requestAnimationFrame=function(callback){var id=nextId++;frames.set(id,{callback:callback,native:null});if(!paused)scheduleFrame(id,callback);return id;};
+function scheduleFrame(id,callback){if(disposed)return;var nativeId=nativeFrame(function(time){if(paused||disposed)return;frames.delete(id);callback(time);});frames.set(id,{callback:callback,native:nativeId});}
+window.requestAnimationFrame=function(callback){if(disposed)return 0;var id=nextId++;frames.set(id,{callback:callback,native:null});if(!paused)scheduleFrame(id,callback);return id;};
 window.cancelAnimationFrame=function(id){var entry=frames.get(id);if(entry){nativeCancel(entry.native);frames.delete(id);}};
 ['AudioContext','webkitAudioContext'].forEach(function(name){var Original=window[name];if(!Original)return;window[name]=new Proxy(Original,{construct:function(target,args){var context=Reflect.construct(target,args);contexts.add(context);if(paused)void context.suspend().catch(function(){});return context;}});});
 function holdMedia(){document.querySelectorAll('audio,video').forEach(function(media){if(!media.paused&&!media.ended){playing.add(media);media.pause();}});}
 document.addEventListener('play',function(event){if(paused&&event.target&&event.target.pause){playing.add(event.target);event.target.pause();}},true);
+function disposePreview(){
+  if(disposed)return;
+  disposed=true;paused=true;
+  timers.forEach(function(entry){nativeClear(entry.native);});timers.clear();
+  frames.forEach(function(entry){nativeCancel(entry.native);});frames.clear();
+  holdMedia();playing.clear();
+  contexts.forEach(function(context){try{void context.close();}catch(e){}});contexts.clear();
+  try{if(document.pointerLockElement&&document.exitPointerLock)document.exitPointerLock();}catch(e){}
+  try{window.dispatchEvent(new CustomEvent('learngraph:preview-dispose'));}catch(e){}
+  webglContexts.forEach(function(ctx){try{var ext=ctx.getExtension('WEBGL_lose_context');if(ext)ext.loseContext();}catch(e){}});
+  webglContexts.clear();
+  document.documentElement.dataset.lgDisposed='true';
+}
 function setPaused(next){
-  if(paused===next)return;paused=next;
+  if(disposed||paused===next)return;paused=next;
   if(next){
     timers.forEach(function(entry){nativeClear(entry.native);entry.remaining=Math.max(0,entry.due-performance.now());});
     frames.forEach(function(entry){nativeCancel(entry.native);});
@@ -56,7 +81,8 @@ function setPaused(next){
   document.documentElement.dataset.lgPaused=next?'true':'false';
   window.dispatchEvent(new CustomEvent('learngraph:preview-control',{detail:{action:next?'pause':'resume'}}));
 }
-window.addEventListener('message',function(event){var data=event.data;if(event.source!==parent||!data||data.lg!==1||data.kind!=='preview.control')return;if(data.action==='pause'||data.action==='resume'){setPaused(data.action==='pause');parent.postMessage({lg:1,kind:'preview.control.ack',action:data.action,requestId:data.requestId},'*');}});
+window.addEventListener('pagehide',disposePreview);
+window.addEventListener('message',function(event){var data=event.data;if(event.source!==parent||!data||data.lg!==1)return;if(data.kind==='preview.control'&&(data.action==='pause'||data.action==='resume')){setPaused(data.action==='pause');parent.postMessage({lg:1,kind:'preview.control.ack',action:data.action,requestId:data.requestId},'*');}else if(data.kind==='preview.dispose'){disposePreview();parent.postMessage({lg:1,kind:'preview.dispose.ack',requestId:data.requestId},'*');}});
 })();</script>`;
 
 function isAllowedEmbeddedUrl(value: string) {
@@ -88,6 +114,10 @@ export interface SandboxedHtmlPreviewOptions {
   scripts?: boolean
   /** Report layout size to the artifact gallery, never to embedded covers. */
   measureArtifact?: boolean
+  /** Use the conversation surface unless the document specifies its own background. */
+  transparentBackground?: boolean
+  /** Keep overflow scrolling inside the iframe for capped previews. */
+  boundedScroll?: boolean
   /**
    * Inject the browser-sandbox runtime shim (`window.__lg` + `fetch` relay).
    * The shim talks to the host bridge over postMessage (`lg:1` protocol) so
@@ -102,6 +132,15 @@ export interface SandboxedHtmlPreviewOptions {
    * path; on the gateway path the SDK is a same-origin static file instead.
    */
   subappClient?: boolean
+  contextMenuBridge?: boolean
+  /**
+   * Inject the host-owned ES Module Import Map pointing at LearnGraph's local
+   * `/api/v1/runtime-libs/` registry (Three.js, ECharts, D3, Matter.js, p5).
+   * Defaults to true when `scripts` is enabled.
+   */
+  runtimeLibs?: boolean
+  /** Optional explicit HTTP(S) origin for local runtime library URLs. */
+  runtimeLibsOrigin?: string
 }
 
 /**
@@ -109,7 +148,7 @@ export interface SandboxedHtmlPreviewOptions {
  * otherwise it closes <head> early and foster-parents text out of tables.
  * Keep markup, raw-text elements and literal/code content byte-for-byte intact.
  */
-function normalizePreviewLayoutWhitespace(html: string): string {
+export function normalizePreviewLayoutWhitespace(html: string): string {
   const tokens = /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/\1\s*>|$)|<plaintext(?=[\s/>])[^>]*>[\s\S]*$|<\/?[a-z][\w:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>|<![^>]*>|[^<]+|</giu;
   const literalElements: string[] = [];
   return html.replace(tokens, (token: string) => {
@@ -178,6 +217,13 @@ export function sandboxedHtmlPreviewDocument(
       script.removeAttribute("src");
     }
   });
+  // Host owns the ES Module Import Map exclusively so cards cannot redirect
+  // local library specifiers to arbitrary origins.
+  doc.querySelectorAll<HTMLScriptElement>("script[type]").forEach((script) => {
+    if (script.getAttribute("type")?.trim().toLowerCase() === "importmap") {
+      script.remove();
+    }
+  });
   doc.querySelectorAll("style").forEach((style) => {
     style.textContent = (style.textContent ?? "")
       // Keep network @imports (https://...), drop every other one.
@@ -196,12 +242,20 @@ export function sandboxedHtmlPreviewDocument(
   const scripts = options.scripts !== false;
   if (!scripts) doc.querySelectorAll("script").forEach((node) => node.remove());
   const autoMeasure = scripts && Boolean(options.measureArtifact);
+  const enableRuntimeLibs = scripts && (options.runtimeLibs ?? !options.offline);
+  const importMapTag = enableRuntimeLibs ? runtimeImportMapInlineTag(options.runtimeLibsOrigin) : "";
   const shimTag = scripts && options.runtimeShim ? sandboxRuntimeShimInlineTag() : "";
   const clientTag = scripts && options.subappClient ? subappClientInlineTag() : "";
-  let policy = options.offline ? "default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" : SANDBOXED_HTML_PREVIEW_CSP;
+  const localOrigin = enableRuntimeLibs ? resolveRuntimeLibsOrigin(options.runtimeLibsOrigin) : "";
+  const offlineScriptSrc = localOrigin ? `script-src 'unsafe-inline' ${localOrigin}` : "script-src 'unsafe-inline'";
+  let policy = options.offline
+    ? `default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data: blob:; style-src 'unsafe-inline'; ${offlineScriptSrc}; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`
+    : SANDBOXED_HTML_PREVIEW_CSP;
   if (!scripts) policy = policy.replace(/script-src[^;]*/u, "script-src 'none'");
-  const baseStyle = autoMeasure ? DEFAULT_AUTO_SIZE_PREVIEW_STYLE : DEFAULT_PREVIEW_STYLE;
-  const hostHead = parser.parseFromString(`<head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${baseStyle}</style>${scripts ? PREVIEW_CONTROL_SHIM : ""}${shimTag}${clientTag}${autoMeasure ? artifactSizeShim : ""}</head>`, "text/html").head;
+  const base = autoMeasure ? DEFAULT_AUTO_SIZE_PREVIEW_STYLE : DEFAULT_PREVIEW_STYLE;
+  const baseStyle = (options.transparentBackground ? base.replace("background:#fff", "background:transparent") : base)
+    + (options.boundedScroll ? "html{scrollbar-width:thin;overscroll-behavior-y:auto}" : "");
+  const hostHead = parser.parseFromString(`<head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${baseStyle}</style>${importMapTag}${scripts ? PREVIEW_CONTROL_SHIM : ""}${shimTag}${clientTag}${scripts && options.contextMenuBridge ? previewContextMenuShim : ""}${autoMeasure ? artifactSizeShim : ""}</head>`, "text/html").head;
   doc.head.prepend(...hostHead.childNodes);
   if (autoMeasure) {
     // Appended after author styles so inline auto-height can shrink even when

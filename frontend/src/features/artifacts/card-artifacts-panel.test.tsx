@@ -178,8 +178,7 @@ describe('Artifact Gallery CardArtifactsPanel', () => {
     fireEvent.click(launchBtn)
 
     const dialog = await screen.findByRole('dialog')
-    const section = dialog.querySelector('section.magic-card--fill')
-    expect(section).toBeTruthy()
+    await waitFor(() => expect(dialog.querySelector('section.magic-card--fill')).toBeTruthy())
   })
 
   it('keeps animation covers static and puts the type outside the preview', async () => {
@@ -260,5 +259,46 @@ describe('Artifact Gallery CardArtifactsPanel', () => {
     await user.click(screen.getByRole('button', { name: '重置筛选' }))
     expect(screen.getByText('矩阵乘法图解')).toBeInTheDocument()
     expect(screen.queryByText(/匹配产物/)).not.toBeInTheDocument()
+  })
+
+  it('uses standard tier instead of wide for tall interactive demos and adapts to reported contentWidth', async () => {
+    const card = cardFixture(10, {
+      artifact_kind: 'interactive',
+      interactive: true,
+      title: 'HashMap 树化条件分步演示',
+    })
+    listArtifactCards.mockResolvedValue([card])
+    getArtifactCardPreview.mockResolvedValue(
+      previewFixture(card, {
+        preferred_height: 700,
+        preview_html: '<div class="demo" style="max-width:640px;margin:0 auto">Demo</div>',
+      }),
+    )
+
+    renderWithProviders(<CardArtifactsPanel workspaceId="ws-1" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '运行应用' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.getAttribute('data-size-tier')).toBe('standard')
+    expect(dialog.style.getPropertyValue('--artifact-dialog-width')).toBe('860px')
+
+    await waitFor(() => expect(dialog.querySelector('iframe')).toBeTruthy())
+    const frame = dialog.querySelector('iframe') as HTMLIFrameElement
+    Object.defineProperty(frame, 'clientWidth', { value: 860, configurable: true })
+
+    fireEvent(
+      window,
+      new MessageEvent('message', {
+        data: { kind: 'lg.artifact-size', width: 860, height: 520, contentWidth: 640 },
+        source: frame.contentWindow,
+        origin: 'null',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(dialog.style.getPropertyValue('--artifact-dialog-width')).toBe('640px')
+      expect(dialog.getAttribute('data-size-tier')).toBe('compact')
+    })
   })
 })

@@ -1,0 +1,110 @@
+.inline-content,
+.inline-content__stage {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.inline-content__stage { position: relative; }
+.inline-content--inline { margin-block: 0; }
+.inline-content--inline > .inline-content__stage > :is(svg, img, iframe, .unified-artifact-card__svg-button),
+.inline-content--inline > .inline-content__stage > .fullscreen-preview:not(.fullscreen-preview--expanded):not(:fullscreen) iframe {
+  border-radius: 12px;
+}
+.inline-content--inline .unified-artifact-card__svg-img { border-radius: 12px; }
+
+.inline-content__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+/* Arbitrary sandbox documents cannot advertise a safe overlay area. Dock at
+   the top edge, outside the rendered surface, without resizing the content. */
+.inline-content__actions--floating {
+  position: absolute;
+  inset-block-end: 100%;
+  inset-inline-end: 0;
+  max-inline-size: 100%;
+  z-index: 3;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 8%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+.inline-content__stage:hover > .inline-content__actions--floating,
+.inline-content__stage:focus-within > .inline-content__actions--floating,
+.inline-content__actions--floating:has([aria-expanded="true"]),
+.inline-content__actions--floating[data-visible="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+.inline-content__more--touch,
+.inline-content__touch-item { display: none; }
+
+@media (hover: none), (pointer: coarse), (max-width: 420px) {
+  .inline-content__actions--floating { opacity: 1; pointer-events: auto; padding: 0; }
+  .inline-content__actions--floating .inline-content__primary { display: none; }
+  .inline-content__actions--floating .inline-content__more { display: inline-flex; min-inline-size: 32px; min-block-size: 32px; }
+  .inline-content__touch-item { display: flex; }
+  /* A rich-document container can clip a toolbar placed above its first SVG. */
+  .rich-doc__illustration .inline-content__actions--floating {
+    position: relative;
+    inset: auto;
+    width: max-content;
+    margin-inline-start: auto;
+  }
+}
+.magic-card.magic-card--content-first {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  background: transparent;
+}
+.magic-card.magic-card--content-first[data-display-mode="inline"] .magic-card__frame { background: transparent; border-radius: 0; }
+.magic-card--content-first[data-display-mode="artifact"][data-height-mode="bounded"] .fullscreen-preview:not(.fullscreen-preview--expanded):not(:fullscreen) > iframe {
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
+}
+.inline-content--inline .unified-artifact-card__source {
+  border-radius: 12px;
+  background: var(--muted);
+}
+.magic-card__stream-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+.magic-card__stream-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--primary);
+  animation: lgMagicStreamPulse 1.5s infinite;
+}
+.magic-card__stream-dot--error {
+  background: var(--destructive);
+  animation: none;
+}
+@keyframes lgMagicStreamPulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .inline-content__actions--floating { transition: none; }
+  .magic-card__stream-dot { animation: none; }
+}

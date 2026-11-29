@@ -6,6 +6,14 @@ import re
 from xml.etree import ElementTree as ET
 
 SVG_NS = "http://www.w3.org/2000/svg"
+NATIVE_MAX_WIDTH = 1920
+NATIVE_MAX_HEIGHT = 3200
+NATIVE_MIN_ASPECT_RATIO = 0.15
+NATIVE_MAX_ASPECT_RATIO = 6
+NATIVE_MAX_NODES = 300
+NATIVE_RECOMMENDED_NODES = 120
+NATIVE_RECOMMENDED_SOURCE_BYTES = 32 * 1024
+NATIVE_MAX_SOURCE_BYTES = 128 * 1024
 TAGS = {"svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "tspan", "title", "desc"}
 NUMBERS = {"x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "width", "height", "stroke-width", "font-size", "dx", "dy", "letter-spacing", "opacity", "fill-opacity", "stroke-opacity"}
 ENUMS = {"text-anchor": {"start", "middle", "end"}, "dominant-baseline": {"auto", "middle", "hanging", "alphabetic", "central"},
@@ -25,10 +33,14 @@ def _numbers(value: str) -> list[float]:
     return values
 
 
-def validate_illustration_svg(value: str) -> str:
+def validate_illustration_svg(value: str, *, native: bool = False) -> str:
     if not value:
         return value
-    if len(value.encode("utf-8")) > 24000 or "<!" in value or "<?" in value:
+    max_source_bytes = NATIVE_MAX_SOURCE_BYTES if native else 24000
+    max_nodes = NATIVE_MAX_NODES if native else 95
+    max_width, max_height = (NATIVE_MAX_WIDTH, NATIVE_MAX_HEIGHT) if native else (1600, 1200)
+    min_ratio, max_ratio = (NATIVE_MIN_ASPECT_RATIO, NATIVE_MAX_ASPECT_RATIO) if native else (.4, 4)
+    if len(value.encode("utf-8")) > max_source_bytes or "<!" in value or "<?" in value:
         raise ValueError("SVG must be a small static illustration without declarations")
     try:
         root = ET.fromstring(value)
@@ -41,9 +53,9 @@ def validate_illustration_svg(value: str) -> str:
         nonlocal count, drawable
         count += 1
         tag = node.tag.removeprefix("{" + SVG_NS + "}")
-        if count > 96 or depth > 8 or tag not in TAGS or (tag == "svg" and depth != 0):
+        if count > max_nodes + 1 or depth > 8 or tag not in TAGS or (tag == "svg" and depth != 0):
             raise ValueError("Unsupported SVG element or complexity")
-        drawable |= tag in {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"}
+        drawable |= (native and tag == "text") or tag in {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"}
         if len(node.attrib) > 24:
             raise ValueError("Too many SVG attributes")
         for key, raw in node.attrib.items():
@@ -58,7 +70,8 @@ def validate_illustration_svg(value: str) -> str:
                     raise ValueError("Invalid SVG opacity")
             elif key == "viewBox" and depth == 0:
                 box = _numbers(v)
-                if len(box) != 4 or not (80 <= box[2] <= 1600 and 80 <= box[3] <= 1200 and .4 <= box[2] / box[3] <= 4):
+                if len(box) != 4 or not (80 <= box[2] <= max_width and 80 <= box[3] <= max_height
+                                         and min_ratio <= box[2] / box[3] <= max_ratio):
                     raise ValueError("Invalid SVG viewBox")
             elif key in {"fill", "stroke"}:
                 if len(v) > 100 or not re.fullmatch(COLOR, v):

@@ -301,3 +301,8 @@ backend/sandbox/.spec-test.json
 /docs/*.jpeg
 /docs/*.webp
 /frontend/tests-orphaned/
+
+# Generated offline runtime library static assets (built from runtime-libs/package-lock.json).
+/runtime-libs/*
+!/runtime-libs/package.json
+!/runtime-libs/package-lock.json

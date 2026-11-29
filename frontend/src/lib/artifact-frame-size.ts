@@ -16,6 +16,22 @@ export interface ArtifactFrameSizeOptions {
   maxHeight?: number;
   /** Changes when streaming finishes or document content updates, triggering re-measure. */
   measureKey?: string | number | boolean;
+  /** Called whenever a valid size measurement arrives from the iframe. */
+  onMeasure?: (size: { height: number; contentWidth?: number }) => void;
+}
+
+export type ArtifactPreviewSizeTier = "compact" | "standard" | "wide";
+
+export interface ArtifactDialogLayout {
+  tier: ArtifactPreviewSizeTier;
+  /** Default width in px when content width is not yet measured. */
+  defaultWidth: number;
+  /** Minimum width in px for this dialog. */
+  minWidth: number;
+  /** Maximum width in px for this dialog (before viewport clamping). */
+  maxWidth: number;
+  /** Explicit width in px if declared by artifact metadata or intrinsic SVG size. */
+  declaredWidth?: number;
 }
 
 const VALID_HEIGHT_MODES = new Set<HeightMode>([
@@ -79,6 +95,7 @@ export function resolveArtifactFramePolicy(
     defaultInitialHeight?: number;
     defaultBoundedMaxHeight?: number;
     defaultAspectRatio?: string;
+    minContentHeight?: number;
   } = {},
 ): ArtifactFramePolicy {
   const viewport =
@@ -131,7 +148,7 @@ export function resolveArtifactFramePolicy(
     return {
       mode,
       initialHeight: Math.min(initialHeight, boundedMax),
-      minHeight: DEFAULT_MIN_HEIGHT,
+      minHeight: defaults.minContentHeight ?? DEFAULT_MIN_HEIGHT,
       maxHeight: boundedMax,
     };
   }
@@ -139,7 +156,7 @@ export function resolveArtifactFramePolicy(
   return {
     mode: "auto",
     initialHeight,
-    minHeight: DEFAULT_MIN_HEIGHT,
+    minHeight: defaults.minContentHeight ?? DEFAULT_MIN_HEIGHT,
     maxHeight: DEFAULT_MAX_HEIGHT,
   };
 }
@@ -238,8 +255,8 @@ export const artifactSizeShim = `<script>(function(){
     var mBottom=num(bSt.marginBottom);
     var mTop=num(bSt.marginTop);
     var measured=measureContainer(body,viewport,0);
-    // Pure fixed-position/full-viewport canvas apps with zero flow height keep initialHeight.
-    if(measured.height<24&&measured.bottom<24)return 0;
+    // No in-flow content: retain the initial viewport for fixed-position apps.
+    if(measured.height<1&&measured.bottom<1)return 0;
     var candidate=measured.stretched?measured.height+mTop+mBottom:Math.max(measured.bottom+mBottom,measured.height+mTop+mBottom);
     // Include genuine document overflow beyond the viewport, except when unwrapping a 100vh shell.
     if(!measured.stretched){
@@ -248,15 +265,43 @@ export const artifactSizeShim = `<script>(function(){
     }
     return Math.ceil(candidate);
   }
+  function measureContentWidth(){
+    if(!body||!window.innerWidth)return 0;
+    var vw=window.innerWidth;
+    var docScroll=document.documentElement.scrollWidth||0;
+    var bSt=getComputedStyle(body);
+    var bRect=body.getBoundingClientRect();
+    var padX=num(bSt.paddingLeft)+num(bSt.paddingRight)+num(bSt.borderLeftWidth)+num(bSt.borderRightWidth);
+    var bodyMax=parseFloat(bSt.maxWidth);
+    if(docScroll<=vw+2&&bRect.width>0&&bRect.width<vw-8){
+      return Math.ceil(bRect.width+num(bSt.marginLeft)+num(bSt.marginRight));
+    }
+    if(docScroll<=vw+2&&isFinite(bodyMax)&&bodyMax>0&&bodyMax<vw-8){
+      return Math.ceil(bodyMax+(bSt.boxSizing==='border-box'?0:padX));
+    }
+    var children=visibleFlowChildren(body);
+    if(children.length){
+      var maxChildW=0;
+      for(var i=0;i<children.length;i++){
+        var cRect=children[i].el.getBoundingClientRect();
+        if(cRect.width>maxChildW)maxChildW=cRect.width;
+      }
+      if(docScroll<=vw+2&&maxChildW>0&&maxChildW<bRect.width-padX-16){
+        return Math.ceil(maxChildW+padX);
+      }
+    }
+    return Math.ceil(Math.max(vw,docScroll));
+  }
   function report(force){
     var height=measureHeight();
     if(height<1)return;
     var viewport=document.documentElement.clientHeight||0;
     if(!force&&Math.abs(height-viewport)<=2)return;
-    var key=window.innerWidth+':'+height;
+    var contentWidth=measureContentWidth();
+    var key=window.innerWidth+':'+height+':'+contentWidth;
     if(!force&&last===key)return;
     last=key;
-    send({kind:'lg.artifact-size',width:window.innerWidth,height:height},'*');
+    send({kind:'lg.artifact-size',width:window.innerWidth,height:height,contentWidth:contentWidth},'*');
   }
   function runReport(){
     cancel(timer);timer=0;
@@ -316,11 +361,11 @@ export const artifactSizeShim = `<script>(function(){
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
 })();</script>`;
 
-export function readArtifactFrameSize(
+export function readArtifactFrameDimensions(
   event: MessageEvent,
   frame: HTMLIFrameElement | null,
   bounds?: { minHeight?: number; maxHeight?: number },
-): number | null {
+): { height: number; contentWidth?: number } | null {
   if (!frame?.contentWindow || event.source !== frame.contentWindow || event.origin !== "null") {
     return null;
   }
@@ -338,7 +383,203 @@ export function readArtifactFrameSize(
   }
   const minHeight = bounds?.minHeight ?? DEFAULT_MIN_HEIGHT;
   const maxHeight = bounds?.maxHeight ?? DEFAULT_MAX_HEIGHT;
-  return Math.min(maxHeight, Math.max(minHeight, Math.ceil(data.height)));
+  const height = Math.min(maxHeight, Math.max(minHeight, Math.ceil(data.height)));
+  const rawContentWidth = data.contentWidth;
+  const contentWidth =
+    typeof rawContentWidth === "number" && Number.isFinite(rawContentWidth) && rawContentWidth > 0
+      ? Math.ceil(rawContentWidth)
+      : undefined;
+  return { height, contentWidth };
+}
+
+export function readArtifactFrameSize(
+  event: MessageEvent,
+  frame: HTMLIFrameElement | null,
+  bounds?: { minHeight?: number; maxHeight?: number },
+): number | null {
+  return readArtifactFrameDimensions(event, frame, bounds)?.height ?? null;
+}
+
+const COMPACT_MIN_WIDTH = 480;
+const COMPACT_DEFAULT_WIDTH = 600;
+const COMPACT_MAX_WIDTH = 680;
+const STANDARD_DEFAULT_WIDTH = 860;
+const STANDARD_MAX_WIDTH = 1080;
+const WIDE_MAX_WIDTH = 1440;
+
+function normalizeSizeTier(value: unknown): ArtifactPreviewSizeTier | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "compact" || normalized === "standard" || normalized === "wide") {
+    return normalized;
+  }
+  return undefined;
+}
+
+function readPositiveWidth(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 120 && value <= 4096
+    ? Math.round(value)
+    : undefined;
+}
+
+export function parseSvgIntrinsicSize(svgMarkup: string | undefined): { width: number; height: number } | null {
+  if (!svgMarkup) return null;
+  const openTagMatch = /<svg\b([^>]*)>/i.exec(svgMarkup);
+  if (!openTagMatch) return null;
+  const attrs = openTagMatch[1];
+
+  const viewBoxMatch = /\bviewBox\s*=\s*["']\s*([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*["']/i.exec(attrs);
+  const vbWidth = viewBoxMatch ? Number(viewBoxMatch[3]) : undefined;
+  const vbHeight = viewBoxMatch ? Number(viewBoxMatch[4]) : undefined;
+
+  const widthAttrMatch = /\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)(?:px)?\s*["']/i.exec(attrs);
+  const heightAttrMatch = /\bheight\s*=\s*["']\s*(\d+(?:\.\d+)?)(?:px)?\s*["']/i.exec(attrs);
+  const attrWidth = widthAttrMatch ? Number(widthAttrMatch[1]) : undefined;
+  const attrHeight = heightAttrMatch ? Number(heightAttrMatch[1]) : undefined;
+
+  const width = attrWidth && Number.isFinite(attrWidth) && attrWidth > 0 ? attrWidth : vbWidth;
+  const height = attrHeight && Number.isFinite(attrHeight) && attrHeight > 0 ? attrHeight : vbHeight;
+  if (!width || !height || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
+  return { width: Math.ceil(width), height: Math.ceil(height) };
+}
+
+export function tierForWidth(width: number): ArtifactPreviewSizeTier {
+  if (width <= COMPACT_MAX_WIDTH) return "compact";
+  if (width <= STANDARD_MAX_WIDTH) return "standard";
+  return "wide";
+}
+
+export function clampArtifactDialogWidth(
+  width: number,
+  layout: ArtifactDialogLayout,
+  viewportWidth: number,
+): number {
+  const safeViewportMax = Math.max(COMPACT_MIN_WIDTH, Math.floor(viewportWidth * 0.96));
+  const maxAllowed = Math.min(layout.maxWidth, safeViewportMax);
+  const minAllowed = Math.min(layout.minWidth, maxAllowed);
+  return Math.round(Math.min(maxAllowed, Math.max(minAllowed, width)));
+}
+
+export function resolveArtifactDialogLayout(options: {
+  data?: Record<string, unknown>;
+  kind: "interactive" | "svg" | "html" | "animation";
+  isDeclarativeComponent?: boolean;
+  svgMarkup?: string;
+  viewportWidth?: number;
+}): ArtifactDialogLayout {
+  const { data, kind, isDeclarativeComponent = false, svgMarkup, viewportWidth = 1280 } = options;
+  const viewport =
+    data?.viewport && typeof data.viewport === "object" && !Array.isArray(data.viewport)
+      ? (data.viewport as Record<string, unknown>)
+      : undefined;
+
+  const wideViewportWidth = Math.max(
+    STANDARD_MAX_WIDTH,
+    Math.min(WIDE_MAX_WIDTH, Math.round(viewportWidth * 0.94)),
+  );
+
+  // 1. Explicit width declared by artifact metadata
+  const declaredWidth =
+    readPositiveWidth(data?.preferred_width) ??
+    readPositiveWidth(viewport?.preferred_width) ??
+    readPositiveWidth(data?.width) ??
+    readPositiveWidth(viewport?.width);
+  if (declaredWidth !== undefined) {
+    const tier = tierForWidth(declaredWidth);
+    return {
+      tier,
+      defaultWidth: clampArtifactDialogWidth(
+        declaredWidth,
+        {
+          tier,
+          defaultWidth: declaredWidth,
+          minWidth: COMPACT_MIN_WIDTH,
+          maxWidth: Math.max(WIDE_MAX_WIDTH, declaredWidth),
+        },
+        viewportWidth,
+      ),
+      minWidth: COMPACT_MIN_WIDTH,
+      maxWidth: WIDE_MAX_WIDTH,
+      declaredWidth,
+    };
+  }
+
+  // 2. Explicit size tier declared by artifact metadata
+  const declaredTier =
+    normalizeSizeTier(data?.size_tier) ?? normalizeSizeTier(viewport?.size_tier);
+  if (declaredTier === "compact") {
+    return {
+      tier: "compact",
+      defaultWidth: COMPACT_DEFAULT_WIDTH,
+      minWidth: COMPACT_MIN_WIDTH,
+      maxWidth: COMPACT_MAX_WIDTH,
+    };
+  }
+  if (declaredTier === "wide") {
+    return {
+      tier: "wide",
+      defaultWidth: wideViewportWidth,
+      minWidth: COMPACT_MIN_WIDTH,
+      maxWidth: WIDE_MAX_WIDTH,
+    };
+  }
+  if (declaredTier === "standard") {
+    return {
+      tier: "standard",
+      defaultWidth: STANDARD_DEFAULT_WIDTH,
+      minWidth: COMPACT_MIN_WIDTH,
+      maxWidth: WIDE_MAX_WIDTH,
+    };
+  }
+
+  // 3. Declarative components (quizzes, choices, short answers) -> compact
+  if (isDeclarativeComponent) {
+    return {
+      tier: "compact",
+      defaultWidth: COMPACT_DEFAULT_WIDTH,
+      minWidth: COMPACT_MIN_WIDTH,
+      maxWidth: COMPACT_MAX_WIDTH,
+    };
+  }
+
+  // 4. Multi-file bundles, remote runtime apps, or fixed-canvas apps -> wide
+  const hasBundleOrRemote = Boolean(data?.bundle_id || data?.artifact_url);
+  const framePolicy = resolveArtifactFramePolicy(data, { defaultMode: "auto" });
+  if (hasBundleOrRemote || framePolicy.mode === "fixed") {
+    return {
+      tier: "wide",
+      defaultWidth: wideViewportWidth,
+      minWidth: COMPACT_MIN_WIDTH,
+      maxWidth: WIDE_MAX_WIDTH,
+    };
+  }
+
+  // 5. Pure SVG -> derive from intrinsic SVG dimensions
+  if (kind === "svg") {
+    const svgSize = parseSvgIntrinsicSize(svgMarkup);
+    if (svgSize) {
+      const padded = svgSize.width + 24;
+      const tier = tierForWidth(padded);
+      const clamped = Math.max(COMPACT_MIN_WIDTH, Math.min(WIDE_MAX_WIDTH, padded));
+      return {
+        tier,
+        defaultWidth: clamped,
+        minWidth: COMPACT_MIN_WIDTH,
+        maxWidth: WIDE_MAX_WIDTH,
+        declaredWidth: clamped,
+      };
+    }
+  }
+
+  // 6. Standard interactive / html / animation fallback (adapts via postMessage contentWidth)
+  return {
+    tier: "standard",
+    defaultWidth: STANDARD_DEFAULT_WIDTH,
+    minWidth: COMPACT_MIN_WIDTH,
+    maxWidth: WIDE_MAX_WIDTH,
+  };
 }
 
 function postFrameMessage(
@@ -369,6 +610,10 @@ export function useArtifactFrameHeight(
   const [height, setHeight] = useState<number>();
   const currentHeightRef = useRef<number | undefined>(undefined);
   const prevExpandedRef = useRef<boolean>(expanded);
+  const onMeasureRef = useRef(options.onMeasure);
+  useEffect(() => {
+    onMeasureRef.current = options.onMeasure;
+  }, [options.onMeasure]);
 
   useEffect(() => {
     currentHeightRef.current = height;
@@ -403,7 +648,7 @@ export function useArtifactFrameHeight(
     let commitTimer = 0;
     let maxCommitTimer = 0;
     let resizeTimer = 0;
-    let pending: { next: number; width: number } | null = null;
+    let pending: { next: number; contentWidth?: number; width: number } | null = null;
     let trackedWidth = -1;
     let history: number[] = [];
     let consecutiveGrowths = 0;
@@ -439,6 +684,7 @@ export function useArtifactFrameHeight(
 
       const current = currentHeightRef.current;
       if (current !== undefined && Math.abs(current - item.next) <= 2) {
+        onMeasureRef.current?.({ height: current, contentWidth: item.contentWidth });
         return;
       }
 
@@ -450,6 +696,7 @@ export function useArtifactFrameHeight(
           currentHeightRef.current = stable;
           setHeight(stable);
         }
+        onMeasureRef.current?.({ height: stable, contentWidth: item.contentWidth });
         return;
       }
 
@@ -467,13 +714,14 @@ export function useArtifactFrameHeight(
       lastCommitAt = now;
       currentHeightRef.current = item.next;
       setHeight(item.next);
+      onMeasureRef.current?.({ height: item.next, contentWidth: item.contentWidth });
     };
 
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current;
-      const next = readArtifactFrameSize(event, frame, { minHeight, maxHeight });
-      if (!frame || next === null) return;
-      pending = { next, width: frame.clientWidth };
+      const parsed = readArtifactFrameDimensions(event, frame, { minHeight, maxHeight });
+      if (!frame || parsed === null) return;
+      pending = { next: parsed.height, contentWidth: parsed.contentWidth, width: frame.clientWidth };
       window.clearTimeout(commitTimer);
       commitTimer = window.setTimeout(flush, 45);
       if (!maxCommitTimer) {
