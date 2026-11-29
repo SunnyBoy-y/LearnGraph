@@ -1,8 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getFile } from '@/api/files'
+import { getSession } from '@/api/session-browser'
+import { apiClient, ApiError } from '@/api/client'
+import { preferenceScope, useUserPreference, type Preference } from '@/lib/user-preferences'
 import { getArtifactCardPreview } from '@/api/artifacts'
 import { WORKSPACE_ARTIFACT_PARAM, WORKSPACE_FILE_PARAM } from '@/components/resources/workspace-file-link'
-import { ArrowLeft, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Files, FileText, GitFork, LoaderCircle, MessageCircle, MoreHorizontal, Pin, Plus, X } from 'lucide-react'
+import { ArrowLeft, Box, Check, ChevronLeft, ChevronRight, Files, FileText, GitFork, LoaderCircle, MessageCircle, MoreHorizontal, Pin, Plus, X } from 'lucide-react'
 import { LayoutGroup, motion } from 'motion/react'
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -14,6 +17,7 @@ import { Input } from '@/components/ui/input'
 import { toast } from '@/lib/notifications'
 import { cacheCreatedSession } from '@/lib/session-queries'
 import { ensureSelectionExplanationRecord, type SelectionExplanationOpenDetail } from './selection-explanation'
+import { workspaceContextBridge } from './workspace-context-bridge'
 import { sessionFileKey } from '@/lib/session-files'
 import type { SessionFile } from '@/types/files'
 import type { Session } from '@/types/sessions'
@@ -29,6 +33,11 @@ import {
   removeWorkspaceTabs,
   replaceWorkspaceLauncher,
   workspaceTabsKey,
+  serializeWorkbenchTabs,
+  workspaceToolLabels,
+  toolTab,
+  type SavedWorkbenchTab,
+  type WorkspaceTabsState,
   type WorkspaceTab,
   type WorkspaceTool,
 } from './workspace-tabs-state'
@@ -66,12 +75,94 @@ type Props = {
 }
 
 export function WorkspaceTabs(props: Props) {
-  return <ContextMenuProvider><WorkspaceTabsContent {...props} /></ContextMenuProvider>
+  const { userId } = preferenceScope(props.workspaceId)
+  return <ContextMenuProvider><WorkspaceTabsContent key={`${props.workspaceId}:${userId ?? ''}`} {...props} /></ContextMenuProvider>
+}
+
+const WORKBENCH_TABS_PATH = '/user-preferences/workbench-tabs'
+
+async function restoreWorkbenchTab(saved: SavedWorkbenchTab, headers: HeadersInit | undefined, signal: AbortSignal): Promise<WorkspaceTab | null> {
+  let tab: WorkspaceTab | undefined
+  if (saved.kind === 'chat' && saved.session_id) {
+    tab = { ...chatTab(await getSession(saved.session_id, { headers, signal })), id: saved.id }
+  } else if (saved.kind === 'artifact' && saved.resource_id) {
+    const { preview_snapshot: _snapshot, ...artifact } = await apiClient.get<Awaited<ReturnType<typeof getArtifactCardPreview>>>(`/artifacts/cards/${encodeURIComponent(saved.resource_id)}/preview`, { headers, signal })
+    tab = { id: saved.id, kind: 'artifact', title: artifact.title, artifact }
+  } else if (saved.kind === 'file') {
+    if (saved.resource_id) {
+      const file = await getFile(saved.resource_id, { headers, signal })
+      const data: SessionFile = { file_id: file.id, filename: file.original_name, mime_type: file.mime_type, size_bytes: file.size_bytes, path: null, origin: file.origin ?? 'other', source: file.source ?? null, relation: null, message_id: null, is_image: file.mime_type.startsWith('image/'), storage_status: file.storage_status, prompt_summary: null, created_at: file.created_at }
+      tab = { id: saved.id, kind: 'file', title: data.filename, file: { sessionId: file.source_session_id ?? saved.session_id ?? '', data } }
+    } else if (saved.session_id && saved.file_path) {
+      const files = await apiClient.get<SessionFile[]>(`/sessions/${encodeURIComponent(saved.session_id)}/files`, { headers, signal });
+      const data = files.find(file => file.path === saved.file_path)
+      if (data) tab = { id: saved.id, kind: 'file', title: data.filename, file: { sessionId: saved.session_id, data } }
+    }
+  } else if (Object.hasOwn(workspaceToolLabels, saved.kind)) {
+    tab = toolTab(saved.kind as WorkspaceTool)
+  }
+  return tab ? { ...tab, alias: saved.alias, pinned: saved.pinned } : null
 }
 
 function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voiceEnabled, settingsReady, railVisible, onBack, selection, selectionParentId, onCloseSelection, renderTool }: Props) {
   const contextMenu = useContextMenu()
-  const [state, setState] = useState(() => readWorkspaceTabs(workspaceId))
+  const serverTabs = useUserPreference<SavedWorkbenchTab[]>(WORKBENCH_TABS_PATH, workspaceId)
+  const [state, setState] = useState(() => readWorkspaceTabs(workspaceId, serverTabs.scope.userId))
+  const [hydratedRevision, setHydratedRevision] = useState<number>()
+  const [savingTabs, setSavingTabs] = useState(false)
+  const saveLock = useRef(false)
+  const localCommit = useRef<number | undefined>(undefined)
+  const restoredIds = useRef(new Set<string>())
+  const tabSnapshot = serverTabs.data
+  const tabsReady = !serverTabs.scope.enabled || (tabSnapshot != null && hydratedRevision === tabSnapshot.revision && !savingTabs)
+  useEffect(() => {
+    if (!tabSnapshot || tabSnapshot.revision === hydratedRevision) return
+    if (tabSnapshot.revision === localCommit.current || tabSnapshot.revision === 0) {
+      setHydratedRevision(tabSnapshot.revision)
+      return
+    }
+    const controller = new AbortController()
+    void Promise.allSettled(tabSnapshot.value.map(tab => restoreWorkbenchTab(tab, serverTabs.scope.headers, controller.signal))).then(results => {
+      if (controller.signal.aborted) return
+      const restored = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : [])
+      const previousIds = restoredIds.current
+      const savedIds = new Set(tabSnapshot.value.map(tab => tab.id))
+      restoredIds.current = savedIds
+      setState(current => ensureWorkspaceTabs({ ...current, tabs: [
+        ...restored,
+        ...current.tabs.filter(tab => !savedIds.has(tab.id) && !previousIds.has(tab.id) && (tab.id !== 'learning' || tabSnapshot.revision === 0)),
+      ] }))
+      setHydratedRevision(tabSnapshot.revision)
+    })
+    return () => controller.abort()
+  }, [tabSnapshot, hydratedRevision, serverTabs.scope.userId])
+
+  function changeSavedTabs(transform: (current: WorkspaceTabsState) => WorkspaceTabsState) {
+    if (!serverTabs.scope.enabled) { setState(transform); return }
+    if (!tabsReady || saveLock.current || !tabSnapshot) return
+    const next = transform(state)
+    const tabs = serializeWorkbenchTabs(next.tabs)
+    const previous = new Map(tabSnapshot.value.map(tab => [tab.id, tab]))
+    // Missing or temporarily inaccessible resources are not silently dropped by another tab's edit.
+    const renderedIds = new Set(state.tabs.map(tab => tab.id))
+    tabs.push(...[...previous.values()].filter(tab => !renderedIds.has(tab.id)))
+    saveLock.current = true
+    setSavingTabs(true)
+    void apiClient.put<Preference<SavedWorkbenchTab[]>>(WORKBENCH_TABS_PATH, {
+      tabs, expected_revision: tabSnapshot.revision,
+    }, { headers: serverTabs.scope.headers }).then(saved => {
+      localCommit.current = saved.revision
+      restoredIds.current = new Set(saved.value.map(tab => tab.id))
+      serverTabs.accept(saved)
+      setState(transform)
+    }).catch(error => {
+      if (error instanceof ApiError && error.status === 409) void serverTabs.refetch()
+      toast.error(error instanceof ApiError && error.status === 409 ? '另一设备已更新工作台标签，请重试。' : '标签设置保存失败，请重试。')
+    }).finally(() => {
+      saveLock.current = false
+      setSavingTabs(false)
+    })
+  }
   const [resident, setResident] = useState<WorkspaceTab[]>([])
   const [selections, setSelections] = useState<Record<string, { detail: SelectionExplanationOpenDetail; parent?: string }>>({})
   const [runs, setRuns] = useState<Record<string, 'running' | 'done'>>({})
@@ -80,11 +171,9 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
   const [rename, setRename] = useState<{ id: string; text: string }>()
   const [dragOver, setDragOver] = useState<string>()
   const [overflow, setOverflow] = useState({ left: false, right: false })
-  const [allTabsOpen, setAllTabsOpen] = useState(false)
   const creatingRef = useRef(false)
   const dragged = useRef<string | undefined>(undefined)
   const strip = useRef<HTMLDivElement>(null)
-  const dropdownRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
   const location = useLocation()
   const requestedFile = new URLSearchParams(location.search).get(WORKSPACE_FILE_PARAM) || ''
@@ -143,26 +232,11 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
   }, [updateOverflow, visible.length, activeId, railVisible])
 
   useEffect(() => {
-    if (!allTabsOpen) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setAllTabsOpen(false)
-      }
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setAllTabsOpen(false)
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [allTabsOpen])
-
-  useEffect(() => {
-    try { localStorage.setItem(workspaceTabsKey(workspaceId), JSON.stringify({ ...state, tabs: state.tabs.filter(tab => tab.kind !== 'launcher' && tab.kind !== 'file' && tab.kind !== 'artifact' && (tab.kind !== 'chat' || tab.sessionId)) })) } catch { /* storage is optional */ }
-  }, [state, workspaceId])
+    const userId = serverTabs.scope.userId
+    const tabs = state.tabs.filter(tab => tab.kind !== 'launcher' && tab.kind !== 'file' && tab.kind !== 'artifact' && (tab.kind !== 'chat' || tab.sessionId))
+      .map(tab => userId ? { id: tab.id, kind: tab.kind, title: tab.title, sessionId: tab.sessionId } : tab)
+    try { localStorage.setItem(workspaceTabsKey(workspaceId, userId), JSON.stringify({ tabs, activeId: state.activeId })) } catch { /* storage is optional */ }
+  }, [state, workspaceId, serverTabs.scope.userId])
 
   useEffect(() => {
     setState(current => ensureWorkspaceTabs(
@@ -206,12 +280,83 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
     })
   }, [state.tabs, runs])
 
+  // Publish L1 open tabs & active resource into WorkspaceContextBridge.
+  useEffect(() => {
+    const openResources = state.tabs
+      .filter(tab => tab.kind !== 'launcher')
+      .map(tab => ({
+        kind: tab.kind,
+        id: tab.file?.data.file_id ?? tab.artifact?.card_id ?? tab.sessionId ?? tab.id,
+        title: tab.alias || tab.title,
+      }))
+    const activeResource = active && active.kind !== 'launcher'
+      ? {
+          kind: active.kind,
+          id: active.file?.data.file_id ?? active.artifact?.card_id ?? active.sessionId ?? active.id,
+          title: active.alias || active.title,
+          location: {},
+        }
+      : null
+    workspaceContextBridge.setOpenResources(active?.kind ?? '', openResources, activeResource)
+  }, [state.tabs, active])
+
+  // Subscribe to reverse navigation requests (citations, node resources, agent resource_open).
+  useEffect(() => {
+    return workspaceContextBridge.subscribeNavigateResource(req => {
+      const id = `file:${encodeURIComponent(req.fileId)}`
+      const existing = state.tabs.find(tab => tab.id === id)
+      if (existing) {
+        setState(current => ({ ...current, activeId: existing.id }))
+        return
+      }
+      void getFile(req.fileId)
+        .then(file => {
+          const data: SessionFile = {
+            file_id: file.id,
+            filename: req.filename || file.original_name,
+            mime_type: req.mimeType || file.mime_type,
+            size_bytes: file.size_bytes,
+            path: null,
+            origin: file.origin ?? 'other',
+            source: file.source ?? null,
+            relation: null,
+            message_id: null,
+            is_image: file.mime_type.startsWith('image/'),
+            storage_status: file.storage_status,
+            prompt_summary: null,
+            created_at: file.created_at,
+          }
+          setState(current =>
+            openWorkspaceTab(current, {
+              id,
+              kind: 'file',
+              title: data.filename,
+              file: { sessionId: req.sessionId ?? sessionId ?? '', data },
+            }),
+          )
+        })
+        .catch(() => {
+          toast.error('无法打开目标学习材料')
+        })
+    })
+  }, [state.tabs, sessionId])
+
+  // Subscribe to graph-node focus requests from the file reader footer.
+  useEffect(() => {
+    return workspaceContextBridge.subscribeFocusGraphNode(({ graphId, nodeId }) => {
+      setState(current => openWorkspaceTab(current, toolTab('learning')))
+      window.dispatchEvent(new CustomEvent('learngraph:focus-graph-node', { detail: { graphId, nodeId } }))
+    })
+  }, [])
+
   const activate = (id: string) => {
     setState(current => ({ ...current, activeId: id }))
     setRuns(current => current[id] === 'done' ? { ...current, [id]: undefined } as typeof current : current)
   }
   const close = (id: string) => {
-    setState(current => ensureWorkspaceTabs(removeWorkspaceTabs(current, tab => tab.id === id && !tab.pinned), nextLauncher))
+    const remove = (current: WorkspaceTabsState) => ensureWorkspaceTabs(removeWorkspaceTabs(current, tab => tab.id === id && !tab.pinned), nextLauncher)
+    if (tabSnapshot?.value.some(tab => tab.id === id)) changeSavedTabs(remove)
+    else setState(remove)
     if (selections[id]) onCloseSelection?.()
   }
   const openLauncher = () => {
@@ -288,8 +433,8 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
           const isActive = tab.id === activeId
           const target: ContextTarget = { kind: 'workspace-tab', id: tab.id, title, actions: () => [
             ...(tab.kind === 'launcher' ? [] : [
-              { id: 'pin', label: tab.pinned ? '取消固定' : '固定标签', run: () => setState(current => ({ ...current, tabs: current.tabs.map(item => item.id === tab.id ? { ...item, pinned: !item.pinned } : item) })) },
-              { id: 'rename', label: '重命名标签', run: () => setRename({ id: tab.id, text: title }) },
+              { id: 'pin', label: tab.pinned ? '取消固定' : '固定标签', disabled: !tabsReady, run: () => changeSavedTabs(current => ({ ...current, tabs: current.tabs.map(item => item.id === tab.id ? { ...item, pinned: !item.pinned } : item) })) },
+              { id: 'rename', label: '重命名标签', disabled: !tabsReady, run: () => setRename({ id: tab.id, text: title }) },
             ]),
             ...(tab.sessionId ? [
               { id: 'promote', label: '移至主区', disabled: runs[tab.id] === 'running', run: () => promote(tab, false) },
@@ -308,8 +453,8 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
             data-active={isActive}
             data-drop={tab.id === dragOver}
           >
-            <div {...contextMenu.bind(target)} className="workspace-tabs__item-surface" draggable={!rename} onDragStart={event => { dragged.current = tab.id; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', title) }} onDragEnd={() => { dragged.current = undefined; setDragOver(undefined) }} onDragOver={event => { if (dragged.current) { event.preventDefault(); setDragOver(tab.id) } }} onDrop={event => { if (!dragged.current) return; event.preventDefault(); const from = dragged.current; setState(current => moveWorkspaceTab(current, from, tab.id)); setDragOver(undefined) }}>
-            {rename?.id === tab.id ? <form onSubmit={event => { event.preventDefault(); const alias = rename.text.trim(); setState(current => ({ ...current, tabs: current.tabs.map(item => item.id === tab.id ? { ...item, alias: alias || undefined } : item) })); setRename(undefined) }}><Input autoFocus aria-label="标签名称" maxLength={80} value={rename.text} onChange={event => setRename({ id: tab.id, text: event.target.value })} onBlur={() => setRename(undefined)} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setRename(undefined) } }} /></form> : <button type="button" role="tab" id={`${domId}-tab-${tab.id}`} aria-controls={`${domId}-panel-${tab.id}`} aria-selected={isActive} tabIndex={isActive ? 0 : -1} title={title} onClick={() => activate(tab.id)} onKeyDown={event => {
+            <div {...contextMenu.bind(target)} className="workspace-tabs__item-surface" draggable={!rename && tabsReady} onDragStart={event => { dragged.current = tab.id; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', title) }} onDragEnd={() => { dragged.current = undefined; setDragOver(undefined) }} onDragOver={event => { if (dragged.current) { event.preventDefault(); setDragOver(tab.id) } }} onDrop={event => { if (!dragged.current) return; event.preventDefault(); const from = dragged.current; changeSavedTabs(current => moveWorkspaceTab(current, from, tab.id)); setDragOver(undefined) }}>
+            {rename?.id === tab.id ? <form onSubmit={event => { event.preventDefault(); const alias = rename.text.trim(); changeSavedTabs(current => ({ ...current, tabs: current.tabs.map(item => item.id === tab.id ? { ...item, alias: alias || undefined } : item) })); setRename(undefined) }}><Input autoFocus aria-label="标签名称" maxLength={80} value={rename.text} onChange={event => setRename({ id: tab.id, text: event.target.value })} onBlur={() => setRename(undefined)} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setRename(undefined) } }} /></form> : <button type="button" role="tab" id={`${domId}-tab-${tab.id}`} aria-controls={`${domId}-panel-${tab.id}`} aria-selected={isActive} tabIndex={isActive ? 0 : -1} title={title} onClick={() => activate(tab.id)} onKeyDown={event => {
               if (event.key === 'Delete' && !tab.pinned) { event.preventDefault(); close(tab.id); return }
               const next = event.key === 'ArrowRight' ? (index + 1) % visible.length : event.key === 'ArrowLeft' ? (index + visible.length - 1) % visible.length : event.key === 'Home' ? 0 : event.key === 'End' ? visible.length - 1 : -1
               if (next === -1) return
@@ -332,42 +477,6 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
             <ChevronRight size={15} />
           </Button>
         )}
-        <div className="workspace-tabs__dropdown-wrap" ref={dropdownRef}>
-          <Button
-            className="workspace-tabs__all-btn"
-            size="icon-xs"
-            variant="ghost"
-            aria-label="全部已打开标签"
-            aria-expanded={allTabsOpen}
-            title="全部已打开标签"
-            onClick={() => setAllTabsOpen(open => !open)}
-          >
-            <ChevronDown size={15} />
-          </Button>
-          {allTabsOpen && (
-            <div className="workspace-tabs__dropdown" role="menu" aria-label="已打开标签列表">
-              {visible.map(tab => {
-                const Icon = toolIcons[tab.kind]
-                const title = tab.alias || tab.title
-                const isSelected = tab.id === activeId
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="menuitem"
-                    className="workspace-tabs__dropdown-item"
-                    data-active={isSelected}
-                    onClick={() => { activate(tab.id); setAllTabsOpen(false) }}
-                  >
-                    <Icon size={14} />
-                    <span>{title}</span>
-                    {isSelected && <Check size={13} />}
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </div>
         <Button className="workspace-tabs__add" aria-label="打开工作台标签" size="icon-xs" variant="ghost" title="新标签页" onClick={openLauncher}><Plus size={17} /></Button>
       </div>
     </div>

@@ -31,10 +31,10 @@ import { toast } from '@/lib/notifications';
 import {
   cancelSessionMessage,
   createSession,
-  fileStreamUrl,
   listSessionFiles,
   listSessionMessages,
   listSettings,
+  retrySessionMessage,
   streamSessionMessage,
 } from "@/api";
 import {
@@ -42,11 +42,14 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
+import { useComposerField } from "./composer-session-state";
 import { RailConversationComposer, RailConversationMessage } from "./rail-conversation";
 import { SessionFileTree } from "./session-file-tree";
 import { sessionFileKey as fileKey, sessionFilePath } from "@/lib/session-files";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { FilePreviewContent } from "@/components/resources/file-preview-content";
+import { SessionFilePreview, downloadSessionFile } from "./session-file-preview";
+import { useContextMenu } from "@/components/shared/context-menu";
+import type { SessionFile } from "@/types/files";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -69,6 +72,9 @@ import { getSession } from "@/api/session-browser";
 import { ApiError } from "@/api/client";
 import { useSessionDetail, useSessionPicker, sessionDetailKey, cacheCreatedSession } from "@/lib/session-queries";
 import { PartUIStateProvider } from "@/lib/part-ui-state";
+import { PreviewPauseScopeContext } from "@/lib/preview-pause-controller";
+
+const ignorePreviewInteraction = () => {};
 import { readChatThinkingChainDefault } from "@/lib/workspace-settings";
 import { resolveFilePreviewKind, type FilePreviewKind } from "@/lib/file-preview";
 import type {
@@ -210,7 +216,9 @@ export function SideConversationRail({
   selectionDetail,
   creationParentSessionId,
   onCloseSelection,
+  workspaceTab,
 }: {
+  workspaceTab?: { title: string; visible: boolean; mainSessionId?: string; promote?: () => void; onTitle: (id: string, title: string) => void; onRunning: (running: boolean) => void };
   workspaceId: string;
   currentSessionId?: string;
   focusSessionId?: string;
@@ -223,9 +231,15 @@ export function SideConversationRail({
   const settings = useQuery({ queryKey: workspaceQueryKey(workspaceId, "settings"), queryFn: listSettings, staleTime: 30_000 });
   const thinkingChainDefaultOpen = readChatThinkingChainDefault(settings.data);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const [scrollButtonHost, setScrollButtonHost] = useState<HTMLDivElement | null>(null);
   const streamHandlesRef = useRef<Map<string, RailStreamHandle>>(new Map());
   const mountedRef = useRef(true);
-  const [draft, setDraft] = useState("");
+  const [legacyDraft, setLegacyDraft] = useState("");
+  const tabRef = useRef(workspaceTab);
+  tabRef.current = workspaceTab;
+  const [draft, setDraft] = useComposerField(`${workspaceId}:${focusSessionId || selectionDetail?.recordId || "side"}`, "text", "");
+  const inputDraft = workspaceTab ? draft : legacyDraft;
+  const updateDraft = workspaceTab ? setDraft : setLegacyDraft;
   const [selection, setSelection] = useState<SelectionExplanationRecord | null>(() =>
     selectionDetail ? ensureSelectionExplanationRecord(selectionDetail, currentSessionId ?? selectionDetail.parentSessionId) : null,
   );
@@ -240,10 +254,10 @@ export function SideConversationRail({
     selectionInputRef.current = { detail: selectionDetail, parent: currentSessionId };
     if (selectionDetail && (previous.detail !== selectionDetail || previous.parent !== currentSessionId)) {
       setSelection(ensureSelectionExplanationRecord(selectionDetail, currentSessionId ?? selectionDetail.parentSessionId));
-      setDraft("");
+      setLegacyDraft("");
     } else if (previous.parent !== currentSessionId) {
       setSelection(null);
-      setDraft("");
+      setLegacyDraft("");
     }
   }, [selectionDetail, currentSessionId]);
   const [streamingSessionIds, setStreamingSessionIds] = useState<Set<string>>(
@@ -288,7 +302,7 @@ export function SideConversationRail({
     if (focusSessionId) {
       setSelectedSessionId(focusSessionId);
       if (!selectionInputRef.current.detail) setSelection(null);
-      setDraft("");
+      setLegacyDraft("");
     }
   }, [focusSessionId]);
 
@@ -301,6 +315,9 @@ export function SideConversationRail({
   const activeSessionId = selection ? selection.explanationSessionId : selectedSessionId;
   const selectedSessionQuery = useSessionDetail(workspaceId, activeSessionId);
   const selectedSession = selectedSessionQuery.data;
+  useEffect(() => {
+    if (selectedSession) tabRef.current?.onTitle(selectedSession.id, selectedSession.title || "新会话");
+  }, [selectedSession?.id, selectedSession?.title]);
   const { canSend, pending: modelsPending, control: modelControl, persistComposerPrefs, requestPreferences } =
     useRailConversationModel(workspaceId, activeSessionId || currentSessionId || "", activeSessionId, (selectedSession ?? currentSession)?.model_snapshot);
   const messages = useQuery({
@@ -328,6 +345,7 @@ export function SideConversationRail({
     [messageKey, queryClient],
   );
   const setStreaming = useCallback((sessionId: string, active: boolean) => {
+    tabRef.current?.onRunning(active);
     setStreamingSessionIds((current) => {
       const next = new Set(current);
       if (active) next.add(sessionId);
@@ -356,7 +374,7 @@ export function SideConversationRail({
       setSelection(null);
       onCloseSelection?.();
       setSelectedSessionId(session.id);
-      setDraft("");
+      setLegacyDraft("");
       requestAnimationFrame(() => composerRef.current?.focus());
       toast.success("已创建侧边会话，可以直接问答");
     },
@@ -415,7 +433,7 @@ export function SideConversationRail({
       },
     ) => {
       event?.preventDefault();
-      const content = (contentOverride ?? draft).trim();
+      const content = (contentOverride ?? inputDraft).trim();
       if (!content || !canSend || selectedSession?.status === "closed") return;
       let targetSession = selectedSession;
       if (!targetSession && selection && !selection.explanationSessionId) {
@@ -484,7 +502,7 @@ export function SideConversationRail({
         user,
         assistant,
       ]);
-      if (contentOverride === undefined) setDraft("");
+      if (contentOverride === undefined) updateDraft("");
 
       const prefs = getSessionComposerPrefs(sessionId);
       const searchRoute = selection ? "disabled" : prefs.searchRoute;
@@ -631,7 +649,8 @@ export function SideConversationRail({
       }
     },
     [
-      draft,
+      inputDraft,
+      updateDraft,
       messageKey,
       patchMessages,
       queryClient,
@@ -675,6 +694,134 @@ export function SideConversationRail({
     handle.controller.abort();
   }, [patchMessages, activeSessionId]);
 
+  const retryMessage = useCallback(
+    async (target: Message) => {
+      const sessionId = target.session_id || activeSessionId;
+      if (!sessionId || !canSend || selectedSession?.status === "closed") return;
+      if (streamHandlesRef.current.has(sessionId)) return;
+      if (target.id.startsWith("rail-assistant-")) {
+        const list = messages.data ?? [];
+        const targetIndex = list.findIndex((item) => item.id === target.id);
+        const previousUser = targetIndex > 0
+          ? [...list.slice(0, targetIndex)].reverse().find((item) => item.role === "user")
+          : undefined;
+        const prompt = previousUser?.content?.trim();
+        if (!prompt) {
+          toast.error("未找到可重新发送的用户消息");
+          return;
+        }
+        patchMessages(sessionId, (current) =>
+          current.filter((item) => item.id !== target.id && item.id !== previousUser?.id),
+        );
+        await send(undefined, prompt);
+        return;
+      }
+
+      const controller = new AbortController();
+      const handle: RailStreamHandle = {
+        controller,
+        assistantId: target.id,
+        messageId: target.id,
+      };
+      streamHandlesRef.current.set(sessionId, handle);
+      setStreaming(sessionId, true);
+
+      const patchTarget = (update: (message: Message) => Message) => {
+        patchMessages(sessionId, (current) =>
+          current.map((item) => (item.id === target.id ? update(item) : item)),
+        );
+      };
+
+      patchTarget((item) => ({
+        ...item,
+        status: "streaming",
+        parts: item.parts.filter((part) => part.type !== "error"),
+      }));
+
+      try {
+        let completed = false;
+        let terminalFailure = "";
+        for await (const item of retrySessionMessage(
+          sessionId,
+          target.id,
+          { ...requestPreferences },
+          { signal: controller.signal },
+        )) {
+          const data = railStreamData(item.data);
+          const type = railStreamEventType(data);
+          if (type === "message.completed") {
+            completed = true;
+            patchTarget((message) => ({
+              ...message,
+              status: "completed",
+              provider_trace:
+                (data.provider_trace as Record<string, unknown> | undefined) ??
+                message.provider_trace,
+            }));
+          } else if (type === "message.failed") {
+            terminalFailure = railStreamError(data);
+            patchTarget((message) => ({ ...message, status: "failed" }));
+          } else if (type === "message.cancelled" || type === "message.interrupted") {
+            terminalFailure = "生成已取消";
+            patchTarget((message) => ({ ...message, status: "failed" }));
+          } else if (isRailMessagePart(data.part)) {
+            const part = data.part;
+            const replaceData = type === "part.replaced";
+            patchTarget((message) => {
+              const nextParts = appendRailPart(message.parts, part, replaceData);
+              return {
+                ...message,
+                parts: nextParts,
+                content: nextParts
+                  .filter((entry) => entry.type === "text")
+                  .map((entry) => entry.content ?? "")
+                  .join("\n"),
+              };
+            });
+          }
+        }
+        if (terminalFailure) throw new Error(terminalFailure);
+        if (!completed && !controller.signal.aborted) {
+          throw new Error("重试消息流结束但没有收到完成事件");
+        }
+        await queryClient.invalidateQueries({ queryKey: messageKey(sessionId) });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          const errorMessage = error instanceof Error ? error.message : "重新生成失败";
+          patchTarget((current) => ({
+            ...current,
+            status: "failed",
+            parts: [
+              ...current.parts,
+              {
+                id: `${target.id}-retry-error-${Date.now()}`,
+                type: "error",
+                status: "failed",
+                content: errorMessage,
+              },
+            ],
+          }));
+          toast.error(errorMessage);
+        }
+      } finally {
+        streamHandlesRef.current.delete(sessionId);
+        setStreaming(sessionId, false);
+      }
+    },
+    [
+      activeSessionId,
+      canSend,
+      messageKey,
+      messages.data,
+      patchMessages,
+      queryClient,
+      requestPreferences,
+      selectedSession?.status,
+      send,
+      setStreaming,
+    ],
+  );
+
   useEffect(() => {
     if (!selection || !canSend) return;
     if (selection.explanationSessionId && (messages.isPending || messages.isError)) return;
@@ -689,7 +836,7 @@ export function SideConversationRail({
     const record = listSelectionExplanations(currentSessionId).find((item) => item.explanationSessionId === sessionId);
     setSelectedSessionId(sessionId);
     setSelection(record ?? null);
-    setDraft("");
+    setLegacyDraft("");
     setPickerOpen(false);
     setQuery("");
     onCloseSelection?.();
@@ -842,7 +989,7 @@ export function SideConversationRail({
 
   return (
     <section aria-label="侧边对话" className="right-rail-panel right-rail-conversation">
-      <header className="right-rail-panel__header">
+      {workspaceTab ? null : <><header className="right-rail-panel__header">
         <div className="right-rail-panel__heading">
           <strong>侧边对话</strong>
         </div>
@@ -907,10 +1054,10 @@ export function SideConversationRail({
           size="icon-xs" title={selectedSession.id === currentSessionId ? "这就是当前主区会话" : "在主区打开这个会话"} variant="ghost">
           <ArrowUpRight className="size-3.5" />
         </Button> : null}
-      </div>
+      </div></>}
 
       {selectedSession || selection ? (
-        <div className="right-rail-conversation__active rail-chat-surface">
+        <div className="right-rail-conversation__active chat-canvas-page rail-chat-surface">
           {selection ? (
             <div className="rail-selection-context">
               <div className="flex items-center justify-between gap-2">
@@ -928,11 +1075,12 @@ export function SideConversationRail({
               <p>{selection.selectedText}</p>
             </div>
           ) : null}
+          <PreviewPauseScopeContext.Provider value={workspaceTab ? { suspended: !workspaceTab.visible, activate: ignorePreviewInteraction, pin: ignorePreviewInteraction } : null}>
           <Conversation className="right-rail-conversation__messages-shell">
             <PartUIStateProvider sessionId={activeSessionId} workspaceId={workspaceId}>
               <ConversationContent
                 aria-live="polite"
-                className="right-rail-conversation__messages"
+                className="chat-messages-content right-rail-conversation__messages"
               >
                 {messages.isPending && activeSessionId ? (
                   <div className="right-rail-empty"><LoaderCircle className="size-4 animate-spin" />正在读取对话…</div>
@@ -940,20 +1088,31 @@ export function SideConversationRail({
                   <div className="right-rail-empty is-error">对话读取失败，请稍后重试。</div>
                 ) : messages.data?.length ? (
                   messages.data.map((message) => (
-                    <RailConversationMessage key={message.id} message={message} onAction={handleRailAction} thinkingChainDefaultOpen={thinkingChainDefaultOpen} />
+                    <RailConversationMessage
+                      key={message.id}
+                      message={message}
+                      onAction={handleRailAction}
+                      onOpenProviderSettings={() => navigate(`/w/${workspaceId}/settings/providers`)}
+                      onRetry={(target) => void retryMessage(target)}
+                      retryDisabled={!canSend || selectedSession?.status === "closed"}
+                      retryPending={Boolean(activeSessionId && streamingSessionIds.has(activeSessionId))}
+                      thinkingChainDefaultOpen={thinkingChainDefaultOpen}
+                    />
                   ))
                 ) : (
                   <div className="right-rail-empty"><MessageCircle className="size-4" /><strong>这个会话还没有消息</strong><span>在下方输入问题即可开始侧边问答。</span></div>
                 )}
               </ConversationContent>
             </PartUIStateProvider>
-            <ConversationScrollButton />
+            <ConversationScrollButton portalTarget={scrollButtonHost} />
           </Conversation>
+          </PreviewPauseScopeContext.Provider>
           <RailConversationComposer
             busy={Boolean(activeSessionId && streamingSessionIds.has(activeSessionId))}
             disabled={!canSend || Boolean(activeSessionId && messages.isPending) || createSideSession.isPending || selectedSession?.status === "closed"}
             inputRef={composerRef} label="侧边会话输入" placeholder="输入消息…" sendLabel="发送侧边会话消息" stopLabel="停止侧边会话生成"
-            value={draft} onChange={setDraft} onSubmit={() => void send()} onStop={() => void stop()} controls={modelControl}
+            scrollButtonHostRef={setScrollButtonHost}
+            value={inputDraft} onChange={updateDraft} onSubmit={() => void send()} onStop={() => void stop()} controls={modelControl}
           >
             {!modelsPending && !canSend ? <div className="mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>没有可用的模型，请先配置。</span>
@@ -977,10 +1136,13 @@ export function SideConversationRail({
 export function SessionFilePreviewRail({
   workspaceId,
   sessionId,
+  onOpenFile,
 }: {
   workspaceId: string;
   sessionId?: string;
+  onOpenFile?: (sessionId: string, file: SessionFile) => void;
 }) {
+  const contextMenu = useContextMenu();
   const enabled = Boolean(sessionId && sessionId !== "new");
   const files = useQuery({
     queryKey: ["workspaces", workspaceId, "sessions", sessionId, "files"],
@@ -1014,14 +1176,10 @@ export function SessionFilePreviewRail({
   }
 
   async function downloadSelected() {
-    if (!selectedFile?.file_id || downloading) return;
+    if ((!selectedFile?.file_id && !selectedFile?.path) || downloading) return;
     setDownloading(true);
     try {
-      const url = await fileStreamUrl(selectedFile.file_id);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = selectedFile.filename;
-      anchor.click();
+      await downloadSessionFile(sessionId!, selectedFile);
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : "下载失败");
     } finally { setDownloading(false); }
@@ -1068,6 +1226,7 @@ export function SessionFilePreviewRail({
                   aria-label={`预览 ${sessionFilePath(file)}`}
                   className="right-rail-file-card"
                   onClick={(event) => {
+                    if (onOpenFile && sessionId) { onOpenFile(sessionId, file); return; }
                     selectedButton.current = event.currentTarget;
                     setSelection({ scope, key: fileKey(file) });
                   }}
@@ -1084,26 +1243,18 @@ export function SessionFilePreviewRail({
             <div className="right-rail-files__preview" onKeyDown={(event) => {
               if (event.key === "Escape" && !event.defaultPrevented) { event.stopPropagation(); closePreview(); }
             }}>
-              <header className="right-rail-files__preview-head">
+              <header {...contextMenu.bind({ kind: "file-preview", id: fileKey(selectedFile), title: selectedFile.filename, actions: () => [
+                { id: "download", label: "下载文件", icon: <Download />, disabled: (!selectedFile.file_id && !selectedFile.path) || downloading, run: () => void downloadSelected() },
+                { id: "close", label: "关闭预览", icon: <X />, run: closePreview },
+              ] })} className="right-rail-files__preview-head">
                 <div className="min-w-0"><strong title={sessionFilePath(selectedFile)}>{selectedFile.filename}</strong><span title={sessionFilePath(selectedFile)}>{sessionFilePath(selectedFile)}</span></div>
                 <div className="right-rail-files__preview-actions">
-                  <Button aria-label="下载文件" disabled={!selectedFile.file_id || downloading} onClick={() => void downloadSelected()} size="icon-xs" title="下载文件" variant="ghost"><Download className="size-3.5" /></Button>
+                  <Button aria-label="下载文件" disabled={(!selectedFile.file_id && !selectedFile.path) || downloading} onClick={() => void downloadSelected()} size="icon-xs" title="下载文件" variant="ghost"><Download className="size-3.5" /></Button>
                   <Button ref={closeButton} aria-label="关闭预览，返回文件列表" onClick={closePreview} size="icon-xs" title="关闭预览" variant="ghost"><X className="size-4" /></Button>
                 </div>
               </header>
               <div className="right-rail-files__preview-body">
-                {!selectedFile.file_id ? (
-                  <div className="right-rail-empty"><FolderOpen className="size-4" />该文件只存在于会话工作区，暂时没有可下载内容。</div>
-                ) : (
-                  <FilePreviewContent
-                    fileId={selectedFile.file_id}
-                    fileSize={selectedFile.size_bytes}
-                    className="right-rail-files__canvas"
-                    filename={selectedFile.filename}
-                    imageZoom
-                    mimeType={selectedFile.mime_type}
-                  />
-                )}
+                <SessionFilePreview key={fileKey(selectedFile)} workspaceId={workspaceId} sessionId={sessionId!} file={selectedFile} />
               </div>
             </div>
           ) : null}

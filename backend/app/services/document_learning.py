@@ -49,6 +49,7 @@ from app.services.document_parsers import (
     isolated_text_document,
     parse_document,
 )
+from app.services.token_estimate import estimate_tokens
 
 
 class _DocumentJobExecutionStopped(Exception):
@@ -584,6 +585,120 @@ class DocumentLearningService:
                 self._complete(job, reusable, reused=True, execution_token=execution_token)
                 return job
 
+            # Reuse an already-parsed revision from another file with identical
+            # content hash in the same workspace so duplicate uploads avoid re-parsing.
+            workspace_reusable = self.db.scalar(
+                select(DocumentRevision)
+                .where(
+                    DocumentRevision.workspace_id == self.workspace_id,
+                    DocumentRevision.file_id != record.id,
+                    DocumentRevision.source_sha256 == record.sha256,
+                    DocumentRevision.config_hash == _hash(CHUNKER_VERSION),
+                    DocumentRevision.status == "succeeded",
+                    DocumentRevision.lifecycle_status == "active",
+                )
+                .order_by(DocumentRevision.created_at.desc())
+            )
+            if workspace_reusable is not None:
+                source_chunks = list(
+                    self.db.scalars(
+                        select(FileTextChunk)
+                        .where(
+                            FileTextChunk.workspace_id == self.workspace_id,
+                            FileTextChunk.document_revision_id == workspace_reusable.id,
+                            FileTextChunk.lifecycle_status == "active",
+                        )
+                        .order_by(FileTextChunk.ordinal.asc())
+                    )
+                )
+                if source_chunks:
+                    if not self._execution_is_current(job, execution_token):
+                        raise _DocumentJobExecutionStopped
+                    revision_no = int(
+                        self.db.scalar(
+                            select(func.max(DocumentRevision.revision_no)).where(
+                                DocumentRevision.workspace_id == self.workspace_id,
+                                DocumentRevision.file_id == record.id,
+                            )
+                        )
+                        or 0
+                    ) + 1
+                    cloned = DocumentRevision(
+                        workspace_id=self.workspace_id,
+                        file_id=record.id,
+                        revision_no=revision_no,
+                        source_sha256=record.sha256,
+                        size_bytes=record.size_bytes,
+                        mime_detected=record.mime_type,
+                        processor_id=workspace_reusable.processor_id,
+                        processor_version=workspace_reusable.processor_version,
+                        config_hash=workspace_reusable.config_hash,
+                        status="running",
+                        created_by=self.actor_id,
+                    )
+                    self.db.add(cloned)
+                    self.db.flush()
+                    job.document_revision_id = cloned.id
+                    self._set_stage(job, "chunk", 60, execution_token)
+                    for src in source_chunks:
+                        cloned_chunk = FileTextChunk(
+                            workspace_id=self.workspace_id,
+                            file_id=record.id,
+                            document_revision_id=cloned.id,
+                            ordinal=src.ordinal,
+                            locator=src.locator,
+                            locator_json=dict(src.locator_json or {}),
+                            section_path=list(src.section_path or []),
+                            token_count=src.token_count or estimate_tokens(src.content),
+                            content=src.content,
+                            content_hash=src.content_hash,
+                        )
+                        self.db.add(cloned_chunk)
+                        self.db.flush()
+                        self.db.execute(
+                            text(
+                                "INSERT INTO document_chunks_fts"
+                                "(chunk_id, workspace_id, file_id, content) "
+                                "VALUES (:chunk_id, :workspace_id, :file_id, :content)"
+                            ),
+                            {
+                                "chunk_id": cloned_chunk.id,
+                                "workspace_id": self.workspace_id,
+                                "file_id": record.id,
+                                "content": "\n".join([*(src.section_path or []), src.content]),
+                            },
+                        )
+                    cloned.status = "succeeded"
+                    cloned.completed_at = utc_now()
+                    cloned.quality_report = dict(workspace_reusable.quality_report or {})
+                    manifest = dict(workspace_reusable.artifact_manifest or {})
+                    manifest["reused_from_revision_id"] = workspace_reusable.id
+                    cloned.artifact_manifest = manifest
+                    record.parse_status = "indexed"
+                    record.parser_name = workspace_reusable.processor_id
+                    record.parser_version = workspace_reusable.processor_version
+                    record.error_message = None
+                    from app.domain.memory_event_models import MemoryScopeContext
+                    from app.services.memory_event_ingestor import event_cipher_from_settings
+                    from app.services.memory_event_store import MemoryEventStore
+                    from app.services.memory_file_invalidation import MemoryFileInvalidationService
+
+                    MemoryFileInvalidationService(
+                        self.db,
+                        MemoryEventStore(self.db, event_cipher_from_settings(self.settings)),
+                    ).activate_revision(
+                        MemoryScopeContext(
+                            tenant_id="local-tenant",
+                            principal_user_id=self.actor_id,
+                            workspace_id=self.workspace_id,
+                        ),
+                        file_id=record.id,
+                        revision_id=cloned.id,
+                        actor_id=self.actor_id,
+                    )
+                    self._complete(job, cloned, reused=True, execution_token=execution_token)
+                    return job
+
             if not self._execution_is_current(job, execution_token):
                 raise _DocumentJobExecutionStopped
             revision_no = int(
@@ -666,7 +781,19 @@ class DocumentLearningService:
             )
             ordinal = 0
             headings: list[str] = []
-            for parsed_chunk in parsed.chunks:
+            total_estimated_tokens = 0
+            table_chunks = 0
+            outline_entries: list[dict[str, Any]] = []
+            last_section_key: tuple[str, ...] = ()
+            total_raw_chunks = max(1, len(parsed.chunks))
+            for raw_index, parsed_chunk in enumerate(parsed.chunks, start=1):
+                if raw_index % 25 == 0:
+                    if not self._execution_is_current(job, execution_token):
+                        raise _DocumentJobExecutionStopped
+                    chunk_progress = 50 + int((raw_index / total_raw_chunks) * 34)
+                    if chunk_progress > job.progress:
+                        job.progress = min(84, chunk_progress)
+                        self.db.commit()
                 headings = _section_path(parsed_chunk.content, headings)
                 parts = _split_text(parsed_chunk.content)
                 for part_index, content in enumerate(parts, start=1):
@@ -676,6 +803,23 @@ class DocumentLearningService:
                     if len(parts) > 1:
                         locator = f"{locator}#part:{part_index}"
                         locator_data["part"] = part_index
+                    tok_count = estimate_tokens(content)
+                    total_estimated_tokens += tok_count
+                    if locator.startswith("table:") or locator.startswith("sheet:"):
+                        table_chunks += 1
+                    section_key = tuple(headings)
+                    if section_key and section_key != last_section_key:
+                        outline_entries.append(
+                            {
+                                "section_id": f"sec_{len(outline_entries) + 1}",
+                                "title": headings[-1],
+                                "level": len(headings),
+                                "path": list(headings),
+                                "chunk_start": ordinal,
+                                "locator_start": locator,
+                            }
+                        )
+                        last_section_key = section_key
                     chunk = FileTextChunk(
                         workspace_id=self.workspace_id,
                         file_id=record.id,
@@ -684,7 +828,7 @@ class DocumentLearningService:
                         locator=locator,
                         locator_json=locator_data,
                         section_path=list(headings),
-                        token_count=max(1, (len(content) + 3) // 4),
+                        token_count=tok_count,
                         content=content,
                         content_hash=_hash(content),
                     )
@@ -713,11 +857,19 @@ class DocumentLearningService:
                 "text_complete": True,
                 "layout": "basic_locator_only",
                 "chunk_count": ordinal,
+                "estimated_tokens": total_estimated_tokens,
                 "warnings": [],
             }
+            parsed_meta = dict(getattr(parsed, "metadata", None) or {})
             revision.artifact_manifest = {
                 "chunker": CHUNKER_VERSION,
                 "chunk_count": ordinal,
+                "estimated_tokens": total_estimated_tokens,
+                "page_count": parsed_meta.get("page_count"),
+                "table_count": parsed_meta.get("table_count", table_chunks),
+                "image_count": parsed_meta.get("image_count", 0),
+                "outline": outline_entries[:500],
+                "pdf_outline": parsed_meta.get("pdf_outline", [])[:500],
                 "sparse_index": "fts5",
             }
             record.parse_status = "indexed"
@@ -1366,6 +1518,20 @@ class DocumentLearningService:
     ) -> DocumentJob | None:
         if not self._lock_execution_lease():
             return None
+        max_concurrent = max(1, int(getattr(self.settings, "max_concurrent_document_jobs", 4)))
+        if self._execution_lease is not None:
+            active_running = int(
+                self.db.scalar(
+                    select(func.count(DocumentJob.id)).where(
+                        DocumentJob.workspace_id == self.workspace_id,
+                        DocumentJob.status == "running",
+                        DocumentJob.id != job.id,
+                    )
+                )
+                or 0
+            )
+            if active_running >= max_concurrent:
+                return None
         statuses = ("queued", "running") if self._execution_lease is not None else ("queued",)
         statement = update(DocumentJob).where(
             DocumentJob.workspace_id == self.workspace_id,

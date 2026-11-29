@@ -1,0 +1,692 @@
+import { useQuery } from '@tanstack/react-query'
+import {
+  Archive,
+  ArrowDownWideNarrow,
+  Box,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Code2,
+  File,
+  FileText,
+  FolderOpen,
+  GitFork,
+  Image,
+  LoaderCircle,
+  MessageCircle,
+  MoreHorizontal,
+  Music,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { listArtifactCards } from '@/api/artifacts'
+import { listFiles } from '@/api/files'
+import { listGraphs } from '@/api/graphs'
+import { searchWorkspace } from '@/api/workspace-search'
+import { workspaceQueryKey } from '@/lib/query-keys'
+import { useSessionPicker } from '@/lib/session-queries'
+import type { ArtifactCard } from '@/types/artifacts'
+import type { FileRecord, SessionFile } from '@/types/files'
+import type { GraphSummary } from '@/types/graphs'
+import { chatTab, readRecentResources, toolTab, workspaceToolLabels, type WorkspaceTab, type WorkspaceTool } from './workspace-tabs-state'
+
+type ViewMode = 'home' | 'file' | 'artifact' | 'all'
+type FileCategory = 'all' | 'doc' | 'image' | 'other'
+type SortOrder = 'recent' | 'name'
+
+type ResourceEntry = {
+  key: string
+  kind: 'chat' | 'graph' | 'file' | 'artifact' | 'tool'
+  title: string
+  typeLabel: string
+  mimeType?: string
+  fileCategory?: Exclude<FileCategory, 'all'>
+  timestamp: number
+  opened: boolean
+  disabled?: boolean
+  hint?: string
+  onSelect: () => void
+}
+
+type Props = {
+  workspaceId: string
+  launcherId: string
+  mainSessionId?: string
+  projectId?: string
+  voiceEnabled: boolean
+  railVisible: boolean
+  openTabs: WorkspaceTab[]
+  creatingChat: boolean
+  onCreateChat: () => void
+  onSelectTab: (tab: WorkspaceTab) => void
+}
+
+function formatRelativeTime(timestamp: number): string {
+  if (!timestamp || Number.isNaN(timestamp)) return ''
+  const diffMs = Date.now() - timestamp
+  if (diffMs < 60_000) return '刚刚'
+  const minutes = Math.floor(diffMs / 60_000)
+  if (minutes < 60) return `${minutes} 分钟前`
+  const now = new Date()
+  const target = new Date(timestamp)
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const yesterdayStart = todayStart - 86_400_000
+  if (timestamp >= todayStart) return '今天'
+  if (timestamp >= yesterdayStart) return '昨天'
+  const days = Math.floor((todayStart - new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime()) / 86_400_000)
+  return `${Math.max(2, days)} 天前`
+}
+
+function getTimeGroupLabel(timestamp: number): '今天' | '昨天' | '更早' {
+  if (!timestamp || Number.isNaN(timestamp)) return '更早'
+  const now = new Date()
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const yesterdayStart = todayStart - 86_400_000
+  if (timestamp >= todayStart) return '今天'
+  if (timestamp >= yesterdayStart) return '昨天'
+  return '更早'
+}
+
+function classifyFile(filename: string, mimeType?: string): Exclude<FileCategory, 'all'> {
+  const mime = (mimeType ?? '').toLowerCase()
+  if (
+    mime.startsWith('image/')
+    || /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif|heic)$/i.test(filename)
+  ) {
+    return 'image'
+  }
+  if (
+    mime === 'application/pdf'
+    || mime.includes('officedocument')
+    || mime.includes('msword')
+    || mime.includes('ms-excel')
+    || mime.includes('ms-powerpoint')
+    || mime === 'text/plain'
+    || mime === 'text/markdown'
+    || mime === 'text/csv'
+    || /\.(pdf|docx?|pptx?|xlsx?|csv|md|markdown|txt|rtf|epub)$/i.test(filename)
+  ) {
+    return 'doc'
+  }
+  return 'other'
+}
+
+function toTimestamp(value?: string | null): number {
+  if (!value) return 0
+  const parsed = Date.parse(value)
+  return Number.isNaN(parsed) ? 0 : parsed
+}
+
+function toSessionFileTab(file: FileRecord): WorkspaceTab {
+  const sourceSessionId = file.source_session_id ?? ''
+  const data: SessionFile = {
+    file_id: file.id,
+    filename: file.original_name,
+    mime_type: file.mime_type,
+    size_bytes: file.size_bytes,
+    path: null,
+    origin: file.origin ?? 'other',
+    source: file.source ?? null,
+    relation: null,
+    message_id: null,
+    is_image: file.mime_type.startsWith('image/'),
+    storage_status: file.storage_status,
+    prompt_summary: null,
+    created_at: file.created_at,
+  }
+  return {
+    id: `file:${encodeURIComponent(file.id)}`,
+    kind: 'file',
+    title: data.filename,
+    file: { sessionId: sourceSessionId, data },
+  }
+}
+
+function toArtifactTab(card: ArtifactCard): WorkspaceTab {
+  return {
+    id: `artifact:${encodeURIComponent(card.card_id)}`,
+    kind: 'artifact',
+    title: card.title,
+    artifact: card,
+  }
+}
+
+function FileTypeIcon({ filename, mimeType }: { filename: string; mimeType?: string }) {
+  const mime = (mimeType ?? '').toLowerCase()
+  if (mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif|heic)$/i.test(filename)) return <Image size={15} />
+  if (mime.startsWith('audio/') || /\.(ogg|wav|mp3|m4a|flac|aac)$/i.test(filename)) return <Music size={15} />
+  if (/\.(html?|css|tsx?|jsx?|json|ya?ml|xml|py|sql|sh)$/i.test(filename)) return <Code2 size={15} />
+  if (/\.(zip|tar|gz|rar|7z)$/i.test(filename)) return <Archive size={15} />
+  if (classifyFile(filename, mimeType) === 'doc') return <FileText size={15} />
+  return <File size={15} />
+}
+
+function ResourceIcon({ entry }: { entry: Pick<ResourceEntry, 'kind' | 'title' | 'mimeType'> }) {
+  const { kind, title, mimeType } = entry
+  if (kind === 'graph') return <GitFork size={15} />
+  if (kind === 'file') return <FileTypeIcon filename={title} mimeType={mimeType} />
+  if (kind === 'artifact') return <Box size={15} />
+  return <MessageCircle size={15} />
+}
+
+export function NewTabPage({
+  workspaceId,
+  launcherId,
+  mainSessionId,
+  voiceEnabled,
+  railVisible,
+  openTabs,
+  creatingChat,
+  onCreateChat,
+  onSelectTab,
+}: Props) {
+  const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  const [composing, setComposing] = useState(false)
+  const [viewMode, setViewMode] = useState<ViewMode>('home')
+  const [fileCategory, setFileCategory] = useState<FileCategory>('all')
+  const [sortOrder, setSortOrder] = useState<SortOrder>('recent')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setQuery('')
+    setDebouncedQuery('')
+    setViewMode('home')
+    setFileCategory('all')
+    setSortOrder('recent')
+    setMenuOpen(false)
+  }, [launcherId])
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [menuOpen])
+
+  useEffect(() => {
+    if (composing) return
+    const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 200)
+    return () => window.clearTimeout(timer)
+  }, [query, composing])
+
+  useEffect(() => {
+    if (!railVisible) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        if (!inputRef.current) return
+        event.preventDefault()
+        inputRef.current.focus()
+        inputRef.current.select()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [railVisible])
+
+  const sessionsQuery = useSessionPicker(workspaceId, debouncedQuery, railVisible, composing)
+  const graphsQuery = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, 'graphs'),
+    queryFn: async () => (await listGraphs()) ?? [],
+    enabled: railVisible,
+    staleTime: 30_000,
+  })
+  const filesQuery = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, 'new-tab-files'),
+    queryFn: async () => (await listFiles({ limit: 40 })) ?? [],
+    enabled: railVisible,
+    staleTime: 30_000,
+  })
+  const artifactsQuery = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, 'new-tab-artifacts'),
+    queryFn: async () => (await listArtifactCards({ limit: 40 })) ?? [],
+    enabled: railVisible,
+    staleTime: 30_000,
+  })
+  const searchApiQuery = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, 'new-tab-search', debouncedQuery),
+    queryFn: async ({ signal }) => (await searchWorkspace(debouncedQuery, 'all', 0, signal)) ?? { items: [], has_more: false, next_offset: 0 },
+    enabled: railVisible && Boolean(debouncedQuery),
+    staleTime: 10_000,
+  })
+
+  const isTabOpen = (id: string, sessionId?: string) =>
+    openTabs.some(tab => tab.id === id || (sessionId && tab.sessionId === sessionId))
+
+  const allEntries = useMemo(() => {
+    const tabOpen = (id: string, sessionId?: string) =>
+      openTabs.some(tab => tab.id === id || (sessionId && tab.sessionId === sessionId))
+    const recentVisits = new Map(readRecentResources(workspaceId).map(item => [item.key, item.openedAt]))
+    const entries: ResourceEntry[] = []
+    const seen = new Set<string>()
+
+    const addEntry = (entry: ResourceEntry) => {
+      if (seen.has(entry.key)) return
+      seen.add(entry.key)
+      entries.push(entry)
+    }
+
+    for (const session of sessionsQuery.data) {
+      if (session.status === 'archived') continue
+      const key = `chat:${session.id}`
+      const isMain = session.id === mainSessionId
+      addEntry({
+        key,
+        kind: 'chat',
+        title: session.title || '新会话',
+        typeLabel: '会话',
+        timestamp: recentVisits.get(key) ?? toTimestamp(session.updated_at),
+        opened: tabOpen(`chat:${session.id}`, session.id),
+        disabled: isMain,
+        hint: isMain ? '当前主会话' : undefined,
+        onSelect: () => onSelectTab(chatTab(session)),
+      })
+    }
+
+    for (const graph of (graphsQuery.data ?? []) as GraphSummary[]) {
+      const key = `graph:${graph.id}`
+      addEntry({
+        key,
+        kind: 'graph',
+        title: graph.title,
+        typeLabel: '图谱',
+        timestamp: recentVisits.get(key) ?? toTimestamp(graph.updated_at ?? graph.created_at),
+        opened: tabOpen('learning'),
+        onSelect: () => {
+          window.dispatchEvent(new CustomEvent('learngraph:open-learning-project', { detail: { graphId: graph.id, title: graph.title } }))
+          onSelectTab(toolTab('learning'))
+        },
+      })
+    }
+
+    for (const file of filesQuery.data ?? []) {
+      const key = `file:${file.id}`
+      const tab = toSessionFileTab(file)
+      addEntry({
+        key,
+        kind: 'file',
+        title: file.original_name,
+        typeLabel: '资料',
+        mimeType: file.mime_type,
+        fileCategory: classifyFile(file.original_name, file.mime_type),
+        timestamp: recentVisits.get(key) ?? toTimestamp(file.created_at),
+        opened: tabOpen(tab.id),
+        onSelect: () => onSelectTab(tab),
+      })
+    }
+
+    for (const card of artifactsQuery.data ?? []) {
+      const key = `artifact:${card.card_id}`
+      const tab = toArtifactTab(card)
+      addEntry({
+        key,
+        kind: 'artifact',
+        title: card.title,
+        typeLabel: '产物',
+        timestamp: recentVisits.get(key) ?? toTimestamp(card.updated_at ?? card.created_at),
+        opened: tabOpen(tab.id),
+        onSelect: () => onSelectTab(tab),
+      })
+    }
+
+    if (debouncedQuery) {
+      for (const hit of searchApiQuery.data?.items ?? []) {
+        if (hit.kind === 'file') {
+          const matchedFile = (filesQuery.data ?? []).find(f => f.id === hit.id)
+          if (matchedFile) {
+            const tab = toSessionFileTab(matchedFile)
+            addEntry({
+              key: `file:${hit.id}`,
+              kind: 'file',
+              title: hit.title,
+              typeLabel: '资料',
+              mimeType: matchedFile.mime_type,
+              fileCategory: classifyFile(hit.title, matchedFile.mime_type),
+              timestamp: recentVisits.get(`file:${hit.id}`) ?? toTimestamp(hit.updated_at),
+              opened: tabOpen(tab.id),
+              onSelect: () => onSelectTab(tab),
+            })
+          }
+        } else {
+          const targetSessionId = hit.session_id ?? hit.id
+          const isMain = targetSessionId === mainSessionId
+          addEntry({
+            key: `chat:${targetSessionId}`,
+            kind: 'chat',
+            title: hit.title || '新会话',
+            typeLabel: '会话',
+            timestamp: recentVisits.get(`chat:${targetSessionId}`) ?? toTimestamp(hit.updated_at),
+            opened: tabOpen(`chat:${targetSessionId}`, targetSessionId),
+            disabled: isMain,
+            hint: isMain ? '当前主会话' : hit.snippet || undefined,
+            onSelect: () => onSelectTab(chatTab({ id: targetSessionId, title: hit.title || '新会话' })),
+          })
+        }
+      }
+
+      const qLower = debouncedQuery.toLowerCase()
+      const tools = (Object.keys(workspaceToolLabels) as WorkspaceTool[]).filter(kind => kind !== 'voice' || voiceEnabled)
+      for (const kind of tools) {
+        const label = workspaceToolLabels[kind]
+        if (`${label} ${kind}`.toLowerCase().includes(qLower)) {
+          addEntry({
+            key: `tool:${kind}`,
+            kind: kind === 'learning' ? 'graph' : 'tool',
+            title: label,
+            typeLabel: '功能',
+            timestamp: 0,
+            opened: tabOpen(kind),
+            onSelect: () => onSelectTab(toolTab(kind)),
+          })
+        }
+      }
+    }
+
+    return entries.sort((a, b) => b.timestamp - a.timestamp)
+  }, [artifactsQuery.data, debouncedQuery, filesQuery.data, graphsQuery.data, mainSessionId, onSelectTab, openTabs, searchApiQuery.data?.items, sessionsQuery.data, voiceEnabled, workspaceId])
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const baseEntries = useMemo(() => {
+    let list = allEntries
+    if (viewMode === 'file') list = list.filter(item => item.kind === 'file')
+    else if (viewMode === 'artifact') list = list.filter(item => item.kind === 'artifact')
+    if (normalizedQuery) {
+      list = list.filter(item =>
+        item.title.toLowerCase().includes(normalizedQuery)
+        || item.typeLabel.toLowerCase().includes(normalizedQuery)
+        || (item.hint && item.hint.toLowerCase().includes(normalizedQuery)),
+      )
+    }
+    return list
+  }, [allEntries, normalizedQuery, viewMode])
+
+  const fileCategoryCounts = useMemo(() => {
+    const counts = { all: 0, doc: 0, image: 0, other: 0 }
+    if (viewMode !== 'file') return counts
+    for (const item of baseEntries) {
+      counts.all += 1
+      if (item.fileCategory === 'doc') counts.doc += 1
+      else if (item.fileCategory === 'image') counts.image += 1
+      else counts.other += 1
+    }
+    return counts
+  }, [baseEntries, viewMode])
+
+  const filteredEntries = useMemo(() => {
+    let list = baseEntries
+    if (viewMode === 'file' && fileCategory !== 'all') {
+      list = list.filter(item => (item.fileCategory ?? 'other') === fileCategory)
+    }
+    if (sortOrder === 'name') {
+      return [...list].sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'))
+    }
+    return list
+  }, [baseEntries, fileCategory, sortOrder, viewMode])
+
+  const recentEntries = filteredEntries.slice(0, viewMode === 'home' && !normalizedQuery ? 6 : 30)
+  const showSearchOrCategory = Boolean(normalizedQuery) || viewMode !== 'home'
+  const isSubView = viewMode !== 'home' && !normalizedQuery
+  const isFileView = viewMode === 'file'
+  const categoryTitle = viewMode === 'file' ? '资料' : viewMode === 'artifact' ? '产物' : viewMode === 'all' ? '全部最近打开' : '搜索结果'
+  const loadingAny = (sessionsQuery.isPending || graphsQuery.isPending || filesQuery.isPending || artifactsQuery.isPending) && filteredEntries.length === 0
+  const showGroupedFileList = isFileView && sortOrder === 'recent'
+
+  const groupedFileEntries = useMemo(() => {
+    if (!showGroupedFileList) return []
+    const groups: Array<{ label: '今天' | '昨天' | '更早'; items: ResourceEntry[] }> = []
+    const byLabel = new Map<'今天' | '昨天' | '更早', ResourceEntry[]>()
+    for (const item of recentEntries) {
+      const label = getTimeGroupLabel(item.timestamp)
+      let bucket = byLabel.get(label)
+      if (!bucket) {
+        bucket = []
+        byLabel.set(label, bucket)
+        groups.push({ label, items: bucket })
+      }
+      bucket.push(item)
+    }
+    return groups
+  }, [recentEntries, showGroupedFileList])
+
+  const fileTabs: Array<{ id: FileCategory; label: string; count: number }> = [
+    { id: 'all', label: '全部', count: fileCategoryCounts.all },
+    { id: 'doc', label: '文档', count: fileCategoryCounts.doc },
+    { id: 'image', label: '图片', count: fileCategoryCounts.image },
+    { id: 'other', label: '其他', count: fileCategoryCounts.other },
+  ]
+
+  const renderRow = (item: ResourceEntry) => (
+    <button
+      key={item.key}
+      type="button"
+      className={`new-tab-page__row${isFileView ? ' new-tab-page__row--file' : ''}`}
+      disabled={item.disabled}
+      onClick={item.onSelect}
+    >
+      <span className="new-tab-page__thumb" aria-hidden="true">
+        <ResourceIcon entry={item} />
+      </span>
+      <span className="new-tab-page__row-title" title={item.title}>{item.title}</span>
+      {!isFileView && <span className="new-tab-page__row-type">{item.typeLabel}</span>}
+      <span className="new-tab-page__row-time">
+        {item.hint ? item.hint : item.opened ? <Check size={13} aria-label="已打开" /> : formatRelativeTime(item.timestamp)}
+      </span>
+    </button>
+  )
+
+  return (
+    <div className="new-tab-page">
+      <div className={`new-tab-page__inner${isSubView ? ' new-tab-page__inner--subview' : ''}`}>
+        {isSubView ? (
+          <div className="new-tab-page__subhead">
+            <button
+              type="button"
+              className="new-tab-page__icon-btn"
+              aria-label="返回"
+              title="返回"
+              onClick={() => { setViewMode('home'); setFileCategory('all'); setMenuOpen(false) }}
+            >
+              <ChevronLeft size={17} />
+            </button>
+            <div className="new-tab-page__subhead-titles">
+              <h2>{categoryTitle}</h2>
+              <span className="new-tab-page__count">{baseEntries.length}</span>
+            </div>
+            <div className="new-tab-page__subhead-actions">
+              <button
+                type="button"
+                className={`new-tab-page__icon-btn${sortOrder === 'name' ? ' is-active' : ''}`}
+                aria-label={sortOrder === 'recent' ? '按名称排序' : '按最近修改排序'}
+                aria-pressed={sortOrder === 'name'}
+                title={sortOrder === 'recent' ? '按最近修改排序（点击切换为按名称）' : '按名称排序（点击切换为按最近修改）'}
+                onClick={() => setSortOrder(prev => (prev === 'recent' ? 'name' : 'recent'))}
+              >
+                <ArrowDownWideNarrow size={16} />
+              </button>
+              <div className="new-tab-page__menu-wrap" ref={menuRef}>
+                <button
+                  type="button"
+                  className={`new-tab-page__icon-btn${menuOpen ? ' is-active' : ''}`}
+                  aria-label="更多操作"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  title="更多"
+                  onClick={() => setMenuOpen(prev => !prev)}
+                >
+                  <MoreHorizontal size={16} />
+                </button>
+                {menuOpen && (
+                  <div className="new-tab-page__menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="new-tab-page__menu-item"
+                      onClick={() => {
+                        setMenuOpen(false)
+                        if (viewMode === 'file') void filesQuery.refetch()
+                        else if (viewMode === 'artifact') void artifactsQuery.refetch()
+                        else {
+                          void filesQuery.refetch()
+                          void artifactsQuery.refetch()
+                          void graphsQuery.refetch()
+                        }
+                      }}
+                    >
+                      <RefreshCw size={14} />
+                      <span>刷新列表</span>
+                    </button>
+                    {isFileView && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="new-tab-page__menu-item"
+                        onClick={() => { setMenuOpen(false); onSelectTab(toolTab('files')) }}
+                      >
+                        <FolderOpen size={14} />
+                        <span>打开当前会话文件</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <h2 className="new-tab-page__title">打开一个工作空间</h2>
+        )}
+
+        <div className="new-tab-page__search">
+          <Search size={16} aria-hidden="true" />
+          <input
+            ref={inputRef}
+            type="text"
+            aria-label="搜索会话、图谱、文件或产物"
+            placeholder="搜索会话、图谱、文件或产物"
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+          />
+          {query ? (
+            <button
+              type="button"
+              className="new-tab-page__clear"
+              aria-label="清空搜索"
+              onClick={() => { setQuery(''); setDebouncedQuery(''); inputRef.current?.focus() }}
+            >
+              <X size={14} />
+            </button>
+          ) : (
+            <kbd className="new-tab-page__kbd" aria-hidden="true">⌘K</kbd>
+          )}
+        </div>
+
+        {!showSearchOrCategory && (
+          <div className="new-tab-page__shortcuts" aria-label="快捷入口">
+            <button type="button" className="new-tab-page__card" disabled={creatingChat} onClick={onCreateChat}>
+              {creatingChat ? <LoaderCircle size={20} className="animate-spin" /> : <MessageCircle size={20} />}
+              <span>{creatingChat ? '创建中…' : '新对话'}</span>
+            </button>
+            <button type="button" className="new-tab-page__card" onClick={() => onSelectTab(toolTab('learning'))}>
+              <GitFork size={20} />
+              <span>知识图谱</span>
+            </button>
+            <button type="button" className="new-tab-page__card" onClick={() => { setFileCategory('all'); setViewMode('file') }}>
+              <FileText size={20} />
+              <span>资料</span>
+            </button>
+            <button type="button" className="new-tab-page__card" onClick={() => setViewMode('artifact')}>
+              <Box size={20} />
+              <span>产物</span>
+            </button>
+          </div>
+        )}
+
+        {isFileView && (
+          <div className="new-tab-page__tabs" role="tablist" aria-label="资料分类筛选">
+            {fileTabs.map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                className="new-tab-page__tab"
+                aria-selected={fileCategory === tab.id}
+                onClick={() => setFileCategory(tab.id)}
+              >
+                <span>{tab.label}</span>
+                <span className="new-tab-page__tab-count">{tab.count}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <section className="new-tab-page__recent" aria-label={showSearchOrCategory ? categoryTitle : '最近打开'}>
+          {!isSubView && (
+            <div className="new-tab-page__section-head">
+              <h3>{normalizedQuery ? `${categoryTitle} (${filteredEntries.length})` : '最近打开'}</h3>
+              {!showSearchOrCategory && (
+                <button type="button" className="new-tab-page__more" onClick={() => setViewMode('all')}>
+                  查看全部 <ChevronRight size={14} />
+                </button>
+              )}
+            </div>
+          )}
+
+          {isFileView && !normalizedQuery && fileCategory === 'all' && (
+            <button
+              type="button"
+              className="new-tab-page__row new-tab-page__row--file new-tab-page__row--pinned"
+              onClick={() => onSelectTab(toolTab('files'))}
+            >
+              <span className="new-tab-page__thumb" aria-hidden="true">
+                <FolderOpen size={15} />
+              </span>
+              <span className="new-tab-page__row-title">当前会话文件</span>
+              <span className="new-tab-page__row-time">{isTabOpen('files') ? '已打开' : '面板'}</span>
+            </button>
+          )}
+
+          {loadingAny ? (
+            <p className="new-tab-page__status" role="status">正在读取资源…</p>
+          ) : recentEntries.length === 0 ? (
+            <p className="new-tab-page__status">
+              {normalizedQuery ? '没有找到匹配的资源' : isFileView && fileCategory !== 'all' ? '该分类下暂无资料' : '暂无最近打开记录'}
+            </p>
+          ) : showGroupedFileList ? (
+            <div className="new-tab-page__list">
+              {groupedFileEntries.map(group => (
+                <div key={group.label} className="new-tab-page__group-block">
+                  <div className="new-tab-page__group">{group.label}</div>
+                  {group.items.map(renderRow)}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="new-tab-page__list">
+              {recentEntries.map(renderRow)}
+            </div>
+          )}
+        </section>
+
+        {isSubView && !loadingAny && (
+          <div className="new-tab-page__foot">
+            <span>共 {filteredEntries.length} 项 · {sortOrder === 'recent' ? '按最近修改排序' : '按名称排序'}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

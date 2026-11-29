@@ -41,6 +41,10 @@ export function listFiles(options?: {
   return apiClient.get<FileRecord[]>(query ? `/files?${query}` : "/files");
 }
 
+export function renameFile(fileId: string, name: string): Promise<FileRecord> {
+  return apiClient.patch<FileRecord>(`/files/${encodeURIComponent(fileId)}`, { name });
+}
+
 export function getFile(fileId: string, options: ApiRequestOptions = {}): Promise<FileRecord> {
   return apiClient.get<FileRecord>(`/files/${encodeURIComponent(fileId)}`, options);
 }
@@ -570,9 +574,97 @@ export function deleteFilesBatch(
   });
 }
 
+export type ArchiveEntry = { index: number; path: string; size: number; directory: boolean };
+export type ArchiveDirectory = { revision: string; entries: ArchiveEntry[] };
+export type SessionArchiveLocation = { path: string } | { file_id: string };
+
+function sessionFileEndpoint(sessionId: string, endpoint: string, params: Record<string, string>) {
+  return `/sessions/${encodeURIComponent(sessionId)}/files/${endpoint}?${new URLSearchParams(params)}`;
+}
+
+export function readWorkspaceFile(sessionId: string, path: string, options: ApiRequestOptions = {}, download = false) {
+  return apiClient.getBlob(sessionFileEndpoint(sessionId, "workspace-content", { path, download: String(download) }), options, download ? undefined : 16 * 1024 * 1024);
+}
+
+function archiveEndpoint(sessionId: string, location: SessionArchiveLocation, params: Record<string, string> = {}) {
+  if ("file_id" in location) return `/files/${encodeURIComponent(location.file_id)}/archive?${new URLSearchParams(params)}`;
+  return sessionFileEndpoint(sessionId, "archive", { ...location, ...params });
+}
+
+export function listSessionArchive(sessionId: string, location: SessionArchiveLocation, options: ApiRequestOptions = {}) {
+  return apiClient.get<ArchiveDirectory>(archiveEndpoint(sessionId, location), options);
+}
+
+export function readSessionArchiveEntry(sessionId: string, location: SessionArchiveLocation, revision: string, index: number, options: ApiRequestOptions = {}) {
+  return apiClient.getBlob(archiveEndpoint(sessionId, location, { revision, entry: String(index) }), options, 10 * 1024 * 1024);
+}
+
 /** List every durable file tied to a chat session (unified file-area view). */
 export function listSessionFiles(sessionId: string): Promise<SessionFile[]> {
   return apiClient.get<SessionFile[]>(
     `/sessions/${encodeURIComponent(sessionId)}/files`,
+  );
+}
+
+export type DocumentScanBatch = {
+  batch_index: number;
+  label: string;
+  chunk_start: number;
+  chunk_end: number;
+  locator_start: string;
+  locator_end: string;
+  estimated_tokens: number;
+  status: 'pending' | 'in_progress' | 'completed' | 'failed';
+  summary?: string | null;
+  facts_ref?: string | null;
+  error?: string | null;
+  citations?: string[];
+};
+
+export type DocumentScanState = {
+  scan_id: string;
+  file_id: string;
+  filename: string;
+  task: string;
+  status: 'running' | 'paused' | 'completed' | 'cancelled' | 'incomplete';
+  max_workers: number;
+  total_chunks: number;
+  total_batches: number;
+  covered_chunks: number;
+  completed_batches: number;
+  failed_batches: number;
+  coverage_ratio: number;
+  progress_percent: number;
+  batches: DocumentScanBatch[];
+  artifact_ref?: string | null;
+};
+
+export function getLatestDocumentJob(fileId: string): Promise<DocumentJob | null> {
+  return apiClient.get<DocumentJob | null>(
+    `/files/${encodeURIComponent(fileId)}/document-jobs/latest`,
+  );
+}
+
+export function getDocumentScan(scanId: string): Promise<DocumentScanState> {
+  return apiClient.get<DocumentScanState>(
+    `/document-scans/${encodeURIComponent(scanId)}`,
+  );
+}
+
+export function pauseDocumentScan(scanId: string): Promise<DocumentScanState> {
+  return apiClient.post<DocumentScanState>(
+    `/document-scans/${encodeURIComponent(scanId)}/pause`,
+  );
+}
+
+export function resumeDocumentScan(scanId: string): Promise<DocumentScanState> {
+  return apiClient.post<DocumentScanState>(
+    `/document-scans/${encodeURIComponent(scanId)}/resume`,
+  );
+}
+
+export function cancelDocumentScan(scanId: string): Promise<DocumentScanState> {
+  return apiClient.post<DocumentScanState>(
+    `/document-scans/${encodeURIComponent(scanId)}/cancel`,
   );
 }

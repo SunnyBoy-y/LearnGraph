@@ -1,6 +1,12 @@
 import { useFileStreamUrl } from "@/hooks/use-file-stream-url";
+import { ContextMenuProvider, useContextMenu } from "@/components/shared/context-menu";
+import type { ContextTarget } from "@/components/shared/context-actions";
+import { renameFile } from "@/api/files";
+import { Pencil } from "lucide-react";
 import {
   useCallback,
+  lazy,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -39,6 +45,9 @@ import {
   Paperclip,
   BookOpen,
   Box,
+  Info,
+  Maximize2,
+  Sparkles,
 } from "lucide-react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from '@/lib/notifications';
@@ -92,7 +101,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -111,8 +119,13 @@ import type { SearchResponse } from "@/types/search";
 import type { SearchResult } from "@/types/search";
 import type { FileParserCapability, FileRecord } from "@/types/files";
 import type { SourceRecord } from "@/types/workflow";
+import { FileSessionPicker } from "./file-session-picker";
 import { FileGraphLinks } from "./file-graph-links";
 import "./file-library.css";
+
+const DocumentChatPanel = lazy(() => import("./document-chat-panel").then((module) => ({ default: module.DocumentChatPanel })));
+const clearDocumentSelection = () => {};
+const LIBRARY_FILE_DRAG_TYPE = "application/x-learngraph-library-files";
 
 const FILE_PAGE_SIZE = 20;
 const FILE_PAGE_SIZES = [20, 40, 60];
@@ -368,6 +381,11 @@ function uploadExtension(name: string) {
 let pendingLibraryReturn: { url: string; mainTop: number; documentTop: number } | undefined;
 
 export function SourcesPage() {
+  return <ContextMenuProvider><SourcesPageContent /></ContextMenuProvider>;
+}
+
+function SourcesPageContent() {
+  const contextMenu = useContextMenu();
   const { workspaceId = "" } = useParams();
   const { pathname, search } = useLocation();
   const libraryUrl = pathname + search;
@@ -407,9 +425,17 @@ export function SourcesPage() {
   const setFileSearch = (value: string) => updateParams({ q: value, page: "1" }, true);
   const setViewMode = (value: "list" | "grid") => updateParams({ view: value === "grid" ? "" : value });
   const [multiSelect, setMultiSelect] = useState(false);
-  const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const inspectedId = params.get("preview");
   const inspectorTrigger = useRef<HTMLElement | null>(null);
   const inspectorClose = useRef<HTMLButtonElement>(null);
+  const previewTimer = useRef<number | undefined>(undefined);
+  const [infoId, setInfoId] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ file: FileRecord; name: string } | null>(null);
+  const [chatFileIds, setChatFileIds] = useState<string[]>([]);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatSessionId, setChatSessionId] = useState("");
+  const [sessionPickerFiles, setSessionPickerFiles] = useState<string[]>([]);
+  useEffect(() => () => window.clearTimeout(previewTimer.current), [libraryUrl]);
 
   const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(
     () => new Set(),
@@ -649,28 +675,29 @@ export function SourcesPage() {
   }, [files.data, libraryUrl]);
 
   const openDocument = (fileId: string, panel?: "chat" | "graph") => {
+    const returnParams = new URLSearchParams(search);
+    if (panel !== "graph") returnParams.set("preview", fileId);
+    const returnSearch = returnParams.size ? `?${returnParams}` : "";
     pendingLibraryReturn = {
-      url: libraryUrl,
+      url: pathname + returnSearch,
       mainTop: listTop.current?.closest<HTMLElement>(".workspace-main")?.scrollTop ?? 0,
       documentTop: document.scrollingElement?.scrollTop ?? 0,
     };
-    const query = new URLSearchParams({ fromLibrary: search });
+    window.clearTimeout(previewTimer.current);
+    const query = new URLSearchParams({ fromLibrary: returnSearch });
     if (panel) query.set("panel", panel);
-    navigate(`../documents/${encodeURIComponent(fileId)}?${query}`);
+    navigate(`/w/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(fileId)}?${query}`);
   };
 
-  const closeInspector = useCallback(() => {
-    setInspectedId(null);
-    inspectorTrigger.current?.focus({ preventScroll: true });
-  }, []);
-  useEffect(() => {
-    if (!inspectedId) return;
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[data-state="open"][role="dialog"], [data-state="open"][role="menu"]')) closeInspector();
-    };
-    window.addEventListener("keydown", onEscape);
-    return () => window.removeEventListener("keydown", onEscape);
-  }, [closeInspector, inspectedId]);
+  const closeInspector = () => {
+    updateParams({ preview: "" }, true);
+    (inspectorTrigger.current ?? listTop.current?.querySelector<HTMLElement>('[aria-pressed="true"]'))?.focus({ preventScroll: true });
+  };
+  useEscapeKey(Boolean(inspectedId || chatOpen), () => {
+    window.clearTimeout(previewTimer.current);
+    if (chatOpen) setChatOpen(false);
+    else closeInspector();
+  });
 
   useEffect(() => {
     // 资料库整页接管拖入：dragover/drop 默认行为必须拦掉，否则浏览器会直接打开文件
@@ -726,6 +753,17 @@ export function SourcesPage() {
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [uploadFiles]);
+
+  const rename = useMutation({
+    mutationFn: ({ file, name }: NonNullable<typeof renameTarget>) => renameFile(file.id, name.trim()),
+    onSuccess: async (file) => {
+      setRenameTarget(null);
+      queryClient.setQueryData<FileRecord[]>(workspaceQueryKey(workspaceId, "files"), current => current?.map(item => item.id === file.id ? file : item));
+      await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
+      toast.success("文件已重命名");
+    },
+    onError: (error) => toast.error(error.message),
+  });
 
   if (files.isPending)
     return (
@@ -794,29 +832,67 @@ export function SourcesPage() {
   const selectedToRetry = selectedFiles.filter((file) => indexStatus(file) === "failed" && canIndex(file));
   const currentDiagnosticFile = files.data.find((file) => file.id === diagnosticFile?.id);
   const storageBytes = storageSummary.data?.total_bytes ?? files.data.reduce((sum, file) => sum + file.size_bytes, 0);
-  const fileActions = (file: FileRecord, labelled = false) => (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button aria-label={labelled ? undefined : `打开 ${file.original_name} 的更多操作`} size={labelled ? "sm" : "icon-sm"} variant={labelled ? "outline" : "ghost"}><MoreHorizontal className="size-4" />{labelled ? "更多操作" : null}</Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48">
-        <DropdownMenuItem onSelect={() => openDocument(file.id)}><FileText />打开学习</DropdownMenuItem>
-        <DropdownMenuItem disabled={download.isPending || batchDownload.isPending} onSelect={() => download.mutate(file)}><Download />下载文件</DropdownMenuItem>
-        {canIndex(file) ? <DropdownMenuItem disabled={indexBusy} onSelect={() => parse.mutate(file.id)}><RefreshCcw />{indexStatus(file) === "failed" ? "重新解析" : "建立索引"}</DropdownMenuItem> : null}
-        <DropdownMenuItem onSelect={() => setDiagnosticFile(file)}><Search />解析与引用诊断</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem disabled={remove.isPending || activeFileIds.has(file.id)} onSelect={() => setDeleteTarget(file)} variant="destructive"><Trash2 />删除文件</DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+  const inspectedFile = filteredFiles.find((file) => file.id === inspectedId);
+  const infoFile = files.data.find((file) => file.id === infoId);
+  const chatFiles = chatFileIds.flatMap((id) => files.data.find((file) => file.id === id) ?? []);
+  const openFileChat = (items: FileRecord[], targetSessionId?: string) => {
+    setChatFileIds(items.map((file) => file.id));
+    if (targetSessionId !== undefined) setChatSessionId(targetSessionId);
+    setChatOpen(true);
+  };
+  const pickSession = (items: FileRecord[]) => setSessionPickerFiles(items.map((file) => file.id));
+  const fileTarget = (file: FileRecord, preview = false): ContextTarget => ({
+    kind: preview ? "file-preview" : "file", id: file.id, title: file.original_name, description: bytes(file.size_bytes),
+    actions: () => {
+      window.clearTimeout(previewTimer.current);
+      if (!preview && selectedFileIds.has(file.id) && selectedFiles.length > 1) return [
+        { id: "ask", label: "联合提问", icon: <Sparkles />, run: () => openFileChat(selectedFiles) },
+        { id: "attach", label: "添加到会话", icon: <Paperclip />, run: () => pickSession(selectedFiles) },
+        { id: "download", label: "批量下载", icon: <Download />, disabled: download.isPending || batchDownload.isPending, run: () => batchDownload.mutate(selectedFiles) },
+        { id: "index", label: "批量建索引", icon: <RefreshCcw />, disabled: indexBusy || !selectedToIndex.length, run: () => batchParse.mutate(selectedToIndex.map(item => item.id)) },
+        { id: "retry", label: "批量重新解析", icon: <RefreshCcw />, disabled: indexBusy || !selectedToRetry.length, run: () => batchParse.mutate(selectedToRetry.map(item => item.id)) },
+        { id: "delete", label: "批量删除", icon: <Trash2 />, destructive: true,
+          disabled: removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some(item => activeFileIds.has(item.id)), run: () => setBatchDeleteOpen(true) },
+      ];
+      return [
+        { id: "preview", label: preview ? "完整阅读" : "预览", icon: <Maximize2 />, run: () => preview ? openDocument(file.id) : updateParams({ preview: file.id }, true) },
+        { id: "ask", label: "围绕此文件提问", icon: <Sparkles />, run: () => openFileChat([file]) },
+        { id: "attach", label: "添加到会话", icon: <Paperclip />, run: () => pickSession([file]) },
+        ...(!preview ? [{ id: "select", label: "选择多个文件", icon: <SquareCheck />, run: () => { setMultiSelect(true); toggleFileSelected(file.id, true, false); } }] : []),
+        { id: "download", label: "下载文件", icon: <Download />, disabled: download.isPending || batchDownload.isPending, run: () => download.mutate(file) },
+        { id: "rename", label: "重命名", icon: <Pencil />, run: () => setRenameTarget({ file, name: file.original_name }) },
+        { id: "details", label: "文件信息", icon: <Info />, run: () => setInfoId(file.id) },
+        ...(canIndex(file) ? [{ id: "index", label: indexStatus(file) === "failed" ? "重新解析" : "建立索引", icon: <RefreshCcw />, disabled: indexBusy, run: () => parse.mutate(file.id) }] : []),
+        { id: "diagnostic", label: "解析与引用诊断", icon: <Search />, run: () => setDiagnosticFile(file) },
+        { id: "delete", label: "删除文件", icon: <Trash2 />, destructive: true, disabled: remove.isPending || activeFileIds.has(file.id), run: () => setDeleteTarget(file) },
+      ];
+    },
+  });
+  const quickActions = (file: FileRecord) => (
+    <div className="file-library-quick-actions" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
+      <Button aria-label={`提问 ${file.original_name}`} title="提问" onClick={() => openFileChat([file])} size="icon-sm" variant="ghost"><Sparkles className="size-4" /></Button>
+      <Button {...contextMenu.trigger(fileTarget(file))} aria-label={`打开 ${file.original_name} 的更多操作`} size="icon-sm" variant="ghost"><MoreHorizontal className="size-4" /></Button>
+    </div>
   );
-  const inspectedFile = files.data.find((file) => file.id === inspectedId);
+  const filePointerHandlers = (file: FileRecord) => ({
+    draggable: true,
+    onDragStart: (event: React.DragEvent<HTMLElement>) => {
+      window.clearTimeout(previewTimer.current);
+      event.dataTransfer.effectAllowed = "copy";
+      event.dataTransfer.setData(LIBRARY_FILE_DRAG_TYPE, JSON.stringify(selectedFileIds.has(file.id) ? selectedFiles.map((item) => item.id) : [file.id]));
+    },
+    ...contextMenu.bind(fileTarget(file)),
+    onDoubleClick: (event: React.MouseEvent<HTMLElement>) => {
+      if (!multiSelect && !(event.target as HTMLElement).closest('[role="checkbox"]')) openDocument(file.id);
+    },
+  });
   const chooseFiles = () => inputRef.current?.click();
   const toggleMultiSelect = () => {
     setMultiSelect(!multiSelect);
     if (multiSelect) {
       setSelectedFileIds(new Set());
       fileAnchorRef.current = null;
-    } else setInspectedId(null);
+    } else updateParams({ preview: "" }, true);
   };
   const toggleFileSelected = (fileId: string, checked: boolean, shiftKey?: boolean) => {
     const useShift = shiftKey ?? fileShiftRef.current;
@@ -832,13 +908,22 @@ export function SourcesPage() {
     });
     fileAnchorRef.current = fileId;
   };
-  const activateFile = (file: FileRecord, trigger: HTMLElement, shiftKey = false) => {
-    if (multiSelect) toggleFileSelected(file.id, !selectedFileIds.has(file.id), shiftKey);
-    else {
-      inspectorTrigger.current = trigger;
-      setInspectedId(file.id);
-      requestAnimationFrame(() => inspectorClose.current?.focus({ preventScroll: true }));
+  const activateFile = (file: FileRecord, trigger: HTMLElement, shiftKey = false, clickCount = 0, toggleKey = false) => {
+    window.clearTimeout(previewTimer.current);
+    if (multiSelect || shiftKey || toggleKey) {
+      if (!multiSelect) setMultiSelect(true);
+      if (clickCount < 2) toggleFileSelected(file.id, shiftKey || !selectedFileIds.has(file.id), shiftKey);
+      return;
     }
+    if (clickCount > 1) return;
+    inspectorTrigger.current = trigger.matches("button") ? trigger : trigger.querySelector("button");
+    const show = () => {
+      updateParams({ preview: file.id }, true);
+      if (window.matchMedia?.("(max-width: 767px)").matches) requestAnimationFrame(() => inspectorClose.current?.focus());
+    };
+    // Enter and in-pane switching are immediate; the first pointer click can be a double click.
+    if (!inspectedFile && clickCount === 1) previewTimer.current = window.setTimeout(show, 260);
+    else show();
   };
   const togglePageSelection = (checked: boolean) => {
     setSelectedFileIds((current) => {
@@ -904,7 +989,7 @@ export function SourcesPage() {
         type="file"
       />
 
-      <div className="file-library-body">
+      <div className="file-library-body" data-preview={Boolean(inspectedFile)} data-chat={chatOpen && chatFiles.length > 0}>
       <div className="file-library-results min-w-0">
         {/* 文件来源是一级分类导航：只表达"这批文件从哪来"，不再叠加第二层状态导航。 */}
         <nav aria-label="文件来源" className="file-library-origin">
@@ -1069,6 +1154,8 @@ export function SourcesPage() {
             已选 {selectedFiles.length} 项
             {otherPageSelectedCount > 0 ? `（本页 ${selectedOnPageCount} 项，其他页 ${otherPageSelectedCount} 项）` : ""}
           </span>
+          <Button onClick={() => openFileChat(selectedFiles)} size="xs"><Sparkles /> 联合提问</Button>
+          <Button onClick={() => pickSession(selectedFiles)} size="xs" variant="outline"><Paperclip /> 添加到会话</Button>
           <Button disabled={download.isPending || batchDownload.isPending} onClick={() => batchDownload.mutate(selectedFiles)} size="xs" variant="outline">
             {batchDownload.isPending ? <LoaderCircle className="animate-spin" /> : <Download />} 批量下载
           </Button>
@@ -1092,18 +1179,12 @@ export function SourcesPage() {
             {pagedFiles.map((file) => {
               const isSelected = selectedFileIds.has(file.id);
               return (
-                <article key={file.id} className={`group relative flex min-w-0 flex-col rounded-xl border bg-card p-2 transition-colors ${isSelected || inspectedId === file.id ? "border-ring ring-1 ring-ring" : "hover:border-foreground/25"}`}>
+                <article {...filePointerHandlers(file)} key={file.id} className={`file-library-card group relative flex min-w-0 flex-col rounded-xl border bg-card p-2 transition-colors ${isSelected || inspectedId === file.id ? "border-ring ring-1 ring-ring" : "hover:border-foreground/25"}`}>
                   {multiSelect ? <Checkbox className="absolute left-4 top-4 z-10 bg-background" aria-label={`选择 ${file.original_name}`} checked={isSelected} onClickCapture={(event) => { fileShiftRef.current = event.shiftKey; }} onCheckedChange={(value) => toggleFileSelected(file.id, value === true)} /> : null}
-                  <button type="button" aria-label={`查看 ${file.original_name}`} aria-pressed={multiSelect ? isSelected : inspectedId === file.id} className="block w-full rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey)}><FileThumbnail file={file} /></button>
-                  <div className="flex min-w-0 items-start gap-1 px-1 pt-1.5">
-                    <button type="button" className="file-library-name line-clamp-2 min-h-10 min-w-0 flex-1 text-left text-sm leading-5 font-medium hover:underline" title={file.original_name} onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey)}>{file.original_name}</button>
-                    {fileActions(file)}
-                  </div>
-                  <p className="truncate px-1 text-xs text-muted-foreground">{uploadExtension(file.original_name).slice(1).toUpperCase() || fileType(file)} · {bytes(file.size_bytes)}</p>
-                  <div className="mx-1 mt-1 flex items-center justify-between gap-2">
-                    <time className="min-w-0 truncate text-xs text-muted-foreground" dateTime={file.created_at} title={file.created_at}>{formatUploadTime(file.created_at)}</time>
-                    <IndexStatusButton status={indexStatus(file)} onClick={() => setDiagnosticFile(file)} />
-                  </div>
+                  <button type="button" aria-label={`查看 ${file.original_name}`} aria-pressed={multiSelect ? isSelected : inspectedId === file.id} className="file-library-thumbnail block w-full rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey)}><FileThumbnail file={file} /></button>
+                  <button type="button" aria-pressed={multiSelect ? isSelected : inspectedId === file.id} className="file-library-name file-library-card-name line-clamp-2 min-h-10 min-w-0 px-1 pt-1.5 text-left text-sm leading-5 font-medium hover:underline" title={file.original_name} onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey)}>{file.original_name}</button>
+                  <p className="file-library-card-meta truncate px-1 text-xs text-muted-foreground">{uploadExtension(file.original_name).slice(1).toUpperCase() || fileType(file)} · {bytes(file.size_bytes)}</p>
+                  {quickActions(file)}
                 </article>
               );
             })}
@@ -1113,37 +1194,37 @@ export function SourcesPage() {
             <thead className="bg-muted/35 text-xs text-muted-foreground">
               <tr>
                 {multiSelect ? <th className="w-11 rounded-tl-xl px-3 py-2.5" scope="col"><span className="sr-only">选择</span></th> : null}
-                <th className={`${multiSelect ? "px-2" : "rounded-tl-xl pl-4 pr-2"} py-2.5 font-medium`} scope="col">文件名称</th>
+                <th data-file-col="name" className={`${multiSelect ? "px-2" : "rounded-tl-xl pl-4 pr-2"} py-2.5 font-medium`} scope="col">文件名称</th>
                 <th className="w-23 px-2 py-2.5 font-medium" scope="col">类型</th>
                 <th className="w-23 px-2 py-2.5 font-medium" scope="col">大小</th>
                 <th className="w-25 px-2 py-2.5 font-medium" scope="col">索引状态</th>
                 <th className="w-31 px-2 py-2.5 font-medium" scope="col">上传时间</th>
-                <th className="w-11 rounded-tr-xl" scope="col"><span className="sr-only">更多操作</span></th>
+                <th className="w-18 rounded-tr-xl" scope="col"><span className="sr-only">更多操作</span></th>
               </tr>
             </thead>
             <tbody className="divide-y">
               {pagedFiles.map((file) => {
                 const isSelected = selectedFileIds.has(file.id);
                 return (
-                  <tr className={`h-[52px] cursor-pointer transition-colors hover:bg-muted/40 ${isSelected || inspectedId === file.id ? "bg-muted/35" : ""}`} key={file.id} onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey)}>
+                  <tr {...filePointerHandlers(file)} className={`h-[52px] cursor-pointer transition-colors hover:bg-muted/40 ${isSelected || inspectedId === file.id ? "bg-muted/35" : ""}`} key={file.id} onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey)}>
                     {multiSelect ? (
-                      <td className="px-3 py-1" onClick={(event) => event.stopPropagation()}>
+                      <td data-file-col="select" className="px-3 py-1" onClick={(event) => event.stopPropagation()}>
                         <Checkbox aria-label={`选择 ${file.original_name}`} checked={isSelected} onClickCapture={(event) => { fileShiftRef.current = event.shiftKey; }} onCheckedChange={(value) => toggleFileSelected(file.id, value === true)} />
                       </td>
                     ) : null}
-                    <td className={multiSelect ? "px-2 py-1" : "pl-4 pr-2 py-1"}>
-                      <button className="flex w-full min-w-0 items-center gap-2 rounded-sm text-left font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={(event) => { event.stopPropagation(); activateFile(file, event.currentTarget, event.shiftKey); }} title={file.original_name} type="button">
+                    <td data-file-col="name" className={multiSelect ? "px-2 py-1" : "pl-4 pr-2 py-1"}>
+                      <button aria-pressed={multiSelect ? isSelected : inspectedId === file.id} className="flex w-full min-w-0 items-center gap-2 rounded-sm text-left font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={(event) => { event.stopPropagation(); activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey); }} title={file.original_name} type="button">
                         <FileIcon file={file} />
                         <span className="file-library-name line-clamp-2 min-w-0 leading-5">{file.original_name}</span>
                       </button>
                     </td>
-                    <td className="truncate px-2 py-1 text-xs text-muted-foreground" title={fileType(file)}>{fileType(file)}</td>
-                    <td className="whitespace-nowrap px-2 py-1 text-xs tabular-nums text-muted-foreground">{bytes(file.size_bytes)}</td>
-                    <td className="px-2 py-1" onClick={(event) => event.stopPropagation()}>
-                      <IndexStatusButton status={indexStatus(file)} onClick={() => setDiagnosticFile(file)} />
+                    <td data-file-col="type" className="truncate px-2 py-1 text-xs text-muted-foreground" title={fileType(file)}>{fileType(file)}</td>
+                    <td data-file-col="size" className="whitespace-nowrap px-2 py-1 text-xs tabular-nums text-muted-foreground">{bytes(file.size_bytes)}</td>
+                    <td data-file-col="status" className="px-2 py-1" onClick={(event) => event.stopPropagation()}>
+                      {indexStatus(file) !== "attachment" ? <IndexStatusButton status={indexStatus(file)} onClick={() => setDiagnosticFile(file)} /> : <span className="text-muted-foreground">—</span>}
                     </td>
-                    <td className="whitespace-nowrap px-2 py-1 text-xs tabular-nums text-muted-foreground"><time dateTime={file.created_at} title={file.created_at}>{formatUploadTime(file.created_at)}</time></td>
-                    <td className="px-1 py-1 text-right" onClick={(event) => event.stopPropagation()}>{fileActions(file)}</td>
+                    <td data-file-col="time" className="whitespace-nowrap px-2 py-1 text-xs tabular-nums text-muted-foreground"><time dateTime={file.created_at} title={file.created_at}>{formatUploadTime(file.created_at)}</time></td>
+                    <td data-file-col="actions" className="px-1 py-1 text-right" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>{quickActions(file)}</td>
                   </tr>
                 );
               })}
@@ -1196,73 +1277,97 @@ export function SourcesPage() {
       </div>
       </div>
       {inspectedFile ? (
-        <aside aria-label="文件详情" className="file-library-inspector" data-open="true">
-          <header className="file-library-inspector__header">
-            <h2 className="text-sm font-semibold">文件详情</h2>
-            <Button ref={inspectorClose} aria-label="关闭文件详情" onClick={closeInspector} size="icon-sm" variant="ghost"><X className="size-4" /></Button>
+        <aside aria-label="快速预览" className="file-library-preview" {...contextMenu.bind(fileTarget(inspectedFile, true))}>
+          <header className="file-library-pane-header">
+            <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={inspectedFile.original_name}>{inspectedFile.original_name}</h2>
+            <Button aria-label="围绕此文件提问" title="提问" onClick={() => openFileChat([inspectedFile])} size="icon-sm" variant="ghost"><Sparkles /></Button>
+            <Button aria-label="完整阅读" title="完整阅读" onClick={() => openDocument(inspectedFile.id)} size="icon-sm" variant="ghost"><Maximize2 /></Button>
+            <Button aria-label="文件信息" title="文件信息" onClick={() => setInfoId(inspectedFile.id)} size="icon-sm" variant="ghost"><Info /></Button>
+            <Button aria-label="下载" title="下载" disabled={download.isPending || batchDownload.isPending} onClick={() => download.mutate(inspectedFile)} size="icon-sm" variant="ghost"><Download /></Button>
+            <Button ref={inspectorClose} aria-label="关闭快速预览" title="关闭" onClick={closeInspector} size="icon-sm" variant="ghost"><X /></Button>
           </header>
-          <div className="file-library-inspector__body">
-            <div className="min-w-0">
-              <h3 className="file-library-name text-base font-semibold">{inspectedFile.original_name}</h3>
-              <p className="mt-0.5 text-xs text-muted-foreground">{fileType(inspectedFile)} · {bytes(inspectedFile.size_bytes)}</p>
-            </div>
-            {resolveFilePreviewKind(inspectedFile.original_name, inspectedFile.mime_type) === "unsupported" ? (
-              <div className="file-library-inspector-preview" data-kind="unsupported"><FileThumbnail file={inspectedFile} /></div>
-            ) : (
-              <div
-                className="file-library-inspector-preview"
-                data-kind={resolveFilePreviewKind(inspectedFile.original_name, inspectedFile.mime_type)}
-              >
-                <FilePreviewContent fileId={inspectedFile.id} filename={inspectedFile.original_name} mimeType={inspectedFile.mime_type} fileSize={inspectedFile.size_bytes} />
-              </div>
-            )}
-            <div className="file-library-inspector__actions">
-              <Button className="h-9 flex-1" onClick={() => openDocument(inspectedFile.id, "chat")}>围绕此文件提问</Button>
-              <Button
-                aria-label="下载"
-                disabled={download.isPending || batchDownload.isPending}
-                onClick={() => download.mutate(inspectedFile)}
-                size="icon-sm"
-                variant="outline"
-              >
-                <Download className="size-4" />
-              </Button>
-              {fileActions(inspectedFile)}
-            </div>
-            <dl className="file-library-inspector__meta">
-              <dt>上传时间</dt><dd><time dateTime={inspectedFile.created_at}>{formatUploadTime(inspectedFile.created_at)}</time></dd>
-              <dt>文件来源</dt><dd>{originFilters.find(({ value }) => value === fileOrigin(inspectedFile))?.label ?? "其他来源"}</dd>
-              {inspectedFile.source_session_id ? (
-                <>
-                  <dt>来源会话</dt>
-                  <dd className="file-library-name">
-                    <button className="underline-offset-4 hover:underline" onClick={() => navigate(`../chat/${encodeURIComponent(inspectedFile.source_session_id!)}`)} type="button">{inspectedFile.source_session_title || "查看会话"} ›</button>
-                  </dd>
-                </>
-              ) : null}
-              <dt>知识索引</dt>
-              <dd>{indexStatuses[indexStatus(inspectedFile)].label}</dd>
-            </dl>
-            <details className="file-library-inspector__notes">
-              <summary>索引状态说明</summary>
-              <p className={`mt-2 text-xs ${indexStatuses[indexStatus(inspectedFile)].color}`}>{indexStatuses[indexStatus(inspectedFile)].description}</p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <Button onClick={() => setDiagnosticFile(inspectedFile)} size="xs" variant="outline">查看索引详情</Button>
-                {canIndex(inspectedFile) ? (
-                  <Button disabled={indexBusy} onClick={() => parse.mutate(inspectedFile.id)} size="xs" variant="outline">
-                    {indexStatus(inspectedFile) === "failed" ? "重新解析" : "建立索引"}
-                  </Button>
-                ) : null}
-                {indexStatus(inspectedFile) === "indexed" ? (
-                  <Button onClick={() => openDocument(inspectedFile.id, "graph")} size="xs" variant="outline">从文件构建图谱</Button>
-                ) : null}
-              </div>
-            </details>
-            <FileGraphLinks key={inspectedFile.id} fileId={inspectedFile.id} />
+          <div className="file-library-preview-content">
+            <FilePreviewContent fileId={inspectedFile.id} filename={inspectedFile.original_name} mimeType={inspectedFile.mime_type} fileSize={inspectedFile.size_bytes} />
+          </div>
+        </aside>
+      ) : null}
+      {chatFiles.length ? (
+        <aside aria-label="文件对话" className="file-library-chat" hidden={!chatOpen}
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes(LIBRARY_FILE_DRAG_TYPE)) {
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "copy";
+            }
+          }}
+          onDrop={(event) => {
+            const data = event.dataTransfer.getData(LIBRARY_FILE_DRAG_TYPE);
+            if (!data) return;
+            event.preventDefault();
+            try {
+              const ids: unknown = JSON.parse(data);
+              if (Array.isArray(ids)) setChatFileIds((current) => [...new Set([...current, ...files.data.filter((file) => ids.includes(file.id)).map((file) => file.id)])]);
+            } catch { /* Ignore invalid drag data. */ }
+          }}>
+          <header className="file-library-pane-header">
+            <h2 className="flex-1 text-sm font-semibold">文件对话</h2>
+            <Button aria-label="选择已有会话" title="选择已有会话" onClick={() => pickSession(chatFiles)} size="icon-sm" variant="ghost"><Paperclip /></Button>
+            <Button aria-label="关闭文件对话" onClick={() => setChatOpen(false)} size="icon-sm" variant="ghost"><X /></Button>
+          </header>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <Suspense fallback={<LoadingState />}>
+              <DocumentChatPanel file={chatFiles[0]} additionalFiles={chatFiles.slice(1)} workspaceId={workspaceId} sessionId={chatSessionId} onSessionChange={setChatSessionId} onClearSelection={clearDocumentSelection} selection={null}
+                onIndexFile={(file) => { if (!indexBusy && canIndex(file)) parse.mutate(file.id); else setDiagnosticFile(file); }}
+                onRemoveFile={(id) => setChatFileIds((current) => current.filter((fileId) => fileId !== id))} />
+            </Suspense>
           </div>
         </aside>
       ) : null}
       </div>
+      {renameTarget && <Dialog open onOpenChange={(open) => { if (!open && !rename.isPending) setRenameTarget(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>重命名文件</DialogTitle><DialogDescription>修改文件名，保留原有扩展名。</DialogDescription></DialogHeader>
+          <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (renameTarget.name.trim() && !rename.isPending) rename.mutate(renameTarget); }}>
+            <Input aria-label="文件名称" autoFocus maxLength={255} value={renameTarget.name} onChange={(event) => setRenameTarget({ ...renameTarget, name: event.target.value })} />
+            <Button type="submit" disabled={rename.isPending || !renameTarget.name.trim() || renameTarget.name.trim() === renameTarget.file.original_name}>保存</Button>
+          </form>
+        </DialogContent>
+      </Dialog>}
+      {sessionPickerFiles.length ? <FileSessionPicker workspaceId={workspaceId} onClose={() => setSessionPickerFiles([])} onPick={(sessionId) => {
+        openFileChat(sessionPickerFiles.flatMap((id) => files.data.find((file) => file.id === id) ?? []), sessionId);
+      }} /> : null}
+      {infoFile ? (
+        <Dialog open onOpenChange={(open) => { if (!open) setInfoId(null); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>文件信息</DialogTitle>
+              <DialogDescription className="file-library-name">{infoFile.original_name} · {fileType(infoFile)} · {bytes(infoFile.size_bytes)}</DialogDescription>
+            </DialogHeader>
+            <dl className="file-library-inspector__meta">
+              <dt>上传时间</dt><dd><time dateTime={infoFile.created_at}>{formatUploadTime(infoFile.created_at)}</time></dd>
+              <dt>文件来源</dt><dd>{originFilters.find(({ value }) => value === fileOrigin(infoFile))?.label ?? "其他来源"}</dd>
+              {infoFile.source_session_id ? (
+                <>
+                  <dt>来源会话</dt>
+                  <dd className="file-library-name">
+                    <button className="underline-offset-4 hover:underline" onClick={() => navigate(`../chat/${encodeURIComponent(infoFile.source_session_id!)}`)} type="button">{infoFile.source_session_title || "查看会话"} ›</button>
+                  </dd>
+                </>
+              ) : null}
+              <dt>知识索引</dt><dd>{indexStatuses[indexStatus(infoFile)].label}</dd>
+            </dl>
+            <details className="file-library-inspector__notes">
+              <summary>索引状态说明</summary>
+              <p className={`mt-2 text-xs ${indexStatuses[indexStatus(infoFile)].color}`}>{indexStatuses[indexStatus(infoFile)].description}</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Button onClick={() => { setInfoId(null); setDiagnosticFile(infoFile); }} size="xs" variant="outline">查看索引详情</Button>
+                {canIndex(infoFile) ? <Button disabled={indexBusy} onClick={() => parse.mutate(infoFile.id)} size="xs" variant="outline">{indexStatus(infoFile) === "failed" ? "重新解析" : "建立索引"}</Button> : null}
+                {indexStatus(infoFile) === "indexed" ? <Button onClick={() => openDocument(infoFile.id, "graph")} size="xs" variant="outline">从文件构建图谱</Button> : null}
+              </div>
+            </details>
+            <FileGraphLinks key={infoFile.id} fileId={infoFile.id} />
+          </DialogContent>
+        </Dialog>
+      ) : null}
       <DeleteImpactDialog
         error={deleteImpact.error?.message ?? remove.error?.message}
         impact={deleteImpact.data}

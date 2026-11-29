@@ -34,6 +34,7 @@ _EXCLUDED_TABLES = frozenset(
         "memory_deletion_recoveries",
         "mcp_server_credentials",
         "infrastructure_database_configurations",
+        "workspace_user_preferences",
     }
 )
 _SENSITIVE_KEYS = frozenset(

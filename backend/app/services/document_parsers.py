@@ -5,8 +5,9 @@ import importlib.util
 import re
 import shutil
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from xml.etree import ElementTree
 
 
@@ -29,6 +30,7 @@ class ParsedDocument:
     parser_name: str
     parser_version: str
     chunks: list[ParsedChunk]
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -262,24 +264,94 @@ def _parse_text(payload: bytes) -> ParsedDocument:
     return _document("local_text", chunks)
 
 
+def _docx_heading_level(paragraph: ElementTree.Element) -> int | None:
+    for element in paragraph.iter():
+        if element.tag.endswith("}pStyle"):
+            val = ""
+            for attr_key, attr_val in element.attrib.items():
+                if attr_key.endswith("}val") or attr_key == "val":
+                    val = str(attr_val or "").strip()
+                    break
+            if not val:
+                continue
+            lowered = val.casefold()
+            if lowered == "title":
+                return 1
+            match = re.match(r"^(?:heading|标题)\s*([1-6])$", lowered)
+            if match:
+                return int(match.group(1))
+    return None
+
+
+def _docx_paragraph_text(paragraph: ElementTree.Element) -> str:
+    return "".join(
+        item.text or ""
+        for item in paragraph.iter()
+        if item.tag.endswith("}t")
+    ).strip()
+
+
+def _docx_table_markdown(table: ElementTree.Element) -> str:
+    rows: list[list[str]] = []
+    for row in table:
+        if not row.tag.endswith("}tr"):
+            continue
+        cells: list[str] = []
+        for cell in row:
+            if not cell.tag.endswith("}tc"):
+                continue
+            parts = [
+                _docx_paragraph_text(p)
+                for p in cell.iter()
+                if p.tag.endswith("}p")
+            ]
+            cell_text = " ".join(part for part in parts if part).replace("|", "\\|").strip()
+            cells.append(cell_text)
+        if any(cells):
+            rows.append(cells)
+    if not rows:
+        return ""
+    col_count = max(len(r) for r in rows)
+    normalized = [r + [""] * (col_count - len(r)) for r in rows]
+    header = "| " + " | ".join(normalized[0]) + " |"
+    divider = "| " + " | ".join(["---"] * col_count) + " |"
+    body = ["| " + " | ".join(r) + " |" for r in normalized[1:]]
+    return "\n".join([header, divider, *body])
+
+
 def _parse_docx(payload: bytes) -> ParsedDocument:
     archive = _open_office_archive(payload)
     try:
         root = _read_xml(archive, "word/document.xml")
+        body = next((el for el in root if el.tag.endswith("}body")), None)
         paragraphs: list[ParsedChunk] = []
         paragraph_index = 0
-        for paragraph in root.iter():
-            if not paragraph.tag.endswith("}p"):
-                continue
-            paragraph_index += 1
-            text = "".join(
-                item.text or ""
-                for item in paragraph.iter()
-                if item.tag.endswith("}t")
-            ).strip()
-            if text:
-                paragraphs.append(ParsedChunk(f"paragraph:{paragraph_index}", text))
-        return _document("ooxml_docx", paragraphs)
+        table_index = 0
+        children = list(body) if body is not None else [el for el in root.iter() if el.tag.endswith("}p")]
+        for child in children:
+            if child.tag.endswith("}p"):
+                paragraph_index += 1
+                text = _docx_paragraph_text(child)
+                if text:
+                    level = _docx_heading_level(child)
+                    if level is not None and not text.startswith("#"):
+                        text = f"{'#' * level} {text}"
+                    paragraphs.append(ParsedChunk(f"paragraph:{paragraph_index}", text))
+            elif child.tag.endswith("}tbl"):
+                md_table = _docx_table_markdown(child)
+                if md_table:
+                    table_index += 1
+                    paragraphs.append(ParsedChunk(f"table:{table_index}", md_table))
+        media_count = sum(
+            1
+            for name in archive.namelist()
+            if name.startswith("word/media/") and not name.endswith("/")
+        )
+        return _document(
+            "ooxml_docx",
+            paragraphs,
+            metadata={"table_count": table_index, "image_count": media_count},
+        )
     finally:
         archive.close()
 
@@ -406,8 +478,41 @@ def _parse_pdf(payload: bytes, *, max_pages: int | None = None) -> ParsedDocumen
         raise ProcessorUnavailable("PDF parsing requires the optional pypdf processor") from exc
     try:
         reader = PdfReader(io.BytesIO(payload), strict=False)
-        if max_pages is not None and len(reader.pages) > max_pages:
+        page_count = len(reader.pages)
+        if max_pages is not None and page_count > max_pages:
             raise DocumentParseError("PDF exceeds this reader's page limit")
+        pdf_outline: list[dict[str, Any]] = []
+        try:
+            raw_outline = getattr(reader, "outline", None) or []
+
+            def _walk_outline(items: Any, level: int = 1) -> None:
+                if not isinstance(items, list):
+                    return
+                for entry in items:
+                    if isinstance(entry, list):
+                        _walk_outline(entry, level=min(6, level + 1))
+                        continue
+                    title = getattr(entry, "title", None)
+                    if not isinstance(title, str) or not title.strip():
+                        continue
+                    page_num: int | None = None
+                    try:
+                        page_num = int(reader.get_destination_page_number(entry)) + 1
+                    except Exception:
+                        page_num = None
+                    pdf_outline.append(
+                        {
+                            "title": title.strip()[:160],
+                            "level": level,
+                            "page": page_num,
+                        }
+                    )
+                    if len(pdf_outline) >= 500:
+                        return
+
+            _walk_outline(raw_outline)
+        except Exception:
+            pdf_outline = []
         chunks = [
             ParsedChunk(f"page:{index}", text)
             for index, page in enumerate(reader.pages, start=1)
@@ -415,7 +520,12 @@ def _parse_pdf(payload: bytes, *, max_pages: int | None = None) -> ParsedDocumen
         ]
     except Exception as exc:
         raise DocumentParseError("PDF parser could not extract text") from exc
-    return _document("pypdf", chunks, parser_version=str(pypdf.__version__))
+    return _document(
+        "pypdf",
+        chunks,
+        parser_version=str(pypdf.__version__),
+        metadata={"page_count": page_count, "pdf_outline": pdf_outline},
+    )
 
 
 def _parse_image_ocr(payload: bytes) -> ParsedDocument:
@@ -461,6 +571,7 @@ def _document(
     chunks: list[ParsedChunk],
     *,
     parser_version: str = "1.0.0",
+    metadata: dict[str, Any] | None = None,
 ) -> ParsedDocument:
     normalized = [
         ParsedChunk(chunk.locator, chunk.content.strip())
@@ -469,4 +580,9 @@ def _document(
     ]
     if not normalized:
         raise DocumentParseError("The document contains no extractable text")
-    return ParsedDocument(parser_name=parser_name, parser_version=parser_version, chunks=normalized)
+    return ParsedDocument(
+        parser_name=parser_name,
+        parser_version=parser_version,
+        chunks=normalized,
+        metadata=dict(metadata or {}),
+    )

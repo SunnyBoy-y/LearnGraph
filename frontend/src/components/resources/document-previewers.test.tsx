@@ -18,6 +18,12 @@ import { BlobImage, ExcelWorkbookViewer, HtmlDocumentViewer, RtfDocumentViewer, 
 
 const workerSrcAssignments: unknown[] = [];
 const passwordChallenge = vi.hoisted(() => ({ enabled: false, attempts: [] as string[] }));
+const rangeCapture = vi.hoisted(() => ({
+  transport: null as null | {
+    requestDataRange: (begin: number, end: number) => void;
+    received: Array<{ begin: number; length: number }>;
+  },
+}));
 
 vi.mock("pdfjs-dist", () => {
   const GlobalWorkerOptions = {
@@ -31,7 +37,18 @@ vi.mock("pdfjs-dist", () => {
   return {
     GlobalWorkerOptions,
     PasswordResponses: { INCORRECT_PASSWORD: 2 },
-    getDocument: () => {
+    PDFDataRangeTransport: class {
+      length: number;
+      received: Array<{ begin: number; length: number }> = [];
+      constructor(length: number) {
+        this.length = length;
+      }
+      onDataRange(begin: number, chunk: Uint8Array) {
+        this.received.push({ begin, length: chunk.length });
+      }
+    },
+    getDocument: (params?: { range?: { requestDataRange: (begin: number, end: number) => void; received: Array<{ begin: number; length: number }> } }) => {
+      rangeCapture.transport = params?.range ?? null;
       const document = {
         numPages: 3,
         getPage: async () => {
@@ -76,7 +93,11 @@ function pdfBlob() {
 }
 
 describe("PdfDocumentViewer worker bootstrap", () => {
-  beforeEach(() => { passwordChallenge.enabled = false; passwordChallenge.attempts = []; });
+  beforeEach(() => {
+    passwordChallenge.enabled = false;
+    passwordChallenge.attempts = [];
+    rangeCapture.transport = null;
+  });
   it("assigns the ?url default export as the worker source", async () => {
     workerSrcAssignments.length = 0;
 
@@ -116,6 +137,28 @@ describe("PdfDocumentViewer worker bootstrap", () => {
     await screen.findByLabelText(/PDF 第 1 页/u);
     expect(passwordChallenge.attempts).toEqual(["wrong", "correct"]);
   });
+
+  it("clamps range requests to file size and delivers segments larger than 8 MB", async () => {
+    const read = vi.fn(async (begin: number, end: number) => new Uint8Array(end - begin));
+    const fileSize = 10 * 1024 * 1024 + 512;
+    render(
+      <PdfDocumentViewer
+        source={{ size: fileSize, read }}
+        pageNumber={1}
+        scale={1}
+        theme="paper"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(rangeCapture.transport).not.toBeNull();
+    });
+    rangeCapture.transport!.requestDataRange(0, fileSize + 4096);
+    await waitFor(() => {
+      expect(rangeCapture.transport!.received).toEqual([{ begin: 0, length: fileSize }]);
+    });
+    expect(read).toHaveBeenCalledWith(0, fileSize, expect.any(AbortSignal));
+  });
 });
 
 describe("document text readers", () => {
@@ -134,6 +177,46 @@ describe("document text readers", () => {
     render(<HtmlDocumentViewer blob={new Blob([])} filename="empty.html" />);
     expect(await screen.findByTitle("预览 empty.html")).toHaveAttribute("sandbox", "allow-scripts");
     expect(screen.queryByText("正在读取 HTML…")).toBeNull();
+    expect(screen.getByText("内联脚本在隔离沙箱中运行；网络已启用，宿主页面访问已禁用")).toBeInTheDocument();
+  });
+
+  it("hides the inner HTML header when hideHeader is enabled", async () => {
+    render(<HtmlDocumentViewer blob={new Blob(["<p>ok</p>"])} filename="inline.html" hideHeader />);
+    expect(await screen.findByTitle("预览 inline.html")).toHaveAttribute("sandbox", "allow-scripts");
+    expect(screen.queryByRole("group", { name: "HTML 查看模式" })).toBeNull();
+    expect(screen.queryByText("内联脚本在隔离沙箱中运行；网络已启用，宿主页面访问已禁用")).toBeNull();
+  });
+
+  it("enables adaptive height measurement and removes fixed 36rem min-height when autoHeight is enabled", async () => {
+    const blob = new Blob(["<style>body{min-height:100vh}</style><p>ok</p>"]);
+    const { rerender } = render(
+      <HtmlDocumentViewer
+        autoHeight
+        blob={blob}
+        filename="adaptive.html"
+        hideHeader
+        initialHeight={280}
+      />,
+    );
+    const frame = await screen.findByTitle("预览 adaptive.html");
+    expect(frame).not.toHaveClass("min-h-[36rem]");
+    expect(frame.style.height).toBe("280px");
+    expect(frame.getAttribute("srcdoc")).toContain("lg.artifact-size");
+    expect(frame.getAttribute("srcdoc")).toContain("data-lg-auto-size");
+
+    rerender(
+      <HtmlDocumentViewer
+        autoHeight
+        blob={blob}
+        expanded
+        filename="adaptive.html"
+        hideHeader
+        initialHeight={280}
+      />,
+    );
+    const expandedFrame = await screen.findByTitle("预览 adaptive.html");
+    expect(expandedFrame.style.height).toBe("");
+    expect(expandedFrame).toHaveClass("flex-1");
   });
 
   it("uses the workbook grid for quoted CSV fields, line breaks and literal formulas", async () => {

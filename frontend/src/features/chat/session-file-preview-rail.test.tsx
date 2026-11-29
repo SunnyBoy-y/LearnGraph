@@ -3,12 +3,14 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listSessionFiles } from "@/api";
+import { listSessionArchive, readSessionArchiveEntry, readWorkspaceFile } from "@/api/files";
 import { renderWithProviders } from "@/test/render";
 import type { SessionFile } from "@/types/files";
 import { SessionFilePreviewRail } from "./right-rail-panels";
 import { sessionFilePath } from "@/lib/session-files";
 
-vi.mock("@/api", () => ({ listSessionFiles: vi.fn(), fileStreamUrl: vi.fn() }));
+vi.mock("@/api", () => ({ listSessionFiles: vi.fn() }));
+vi.mock("@/api/files", () => ({ readWorkspaceFile: vi.fn(), downloadFile: vi.fn(), fileStreamUrl: vi.fn(), listSessionArchive: vi.fn(), readSessionArchiveEntry: vi.fn() }));
 vi.mock("@/components/resources/file-preview-content", () => ({
   FilePreviewContent: ({ filename, fileId }: { filename: string; fileId: string }) => <div data-testid="file-preview" data-file-id={fileId}>{filename} 内容</div>,
 }));
@@ -76,14 +78,34 @@ describe("session file directory and preview", () => {
     expect(await screen.findByRole("button", { name: "预览 new.txt" })).toBeVisible();
   });
 
-  it("allows closing workspace-only entries and disables unavailable downloads", async () => {
+  it("loads workspace-only content and enables download", async () => {
+    vi.mocked(readWorkspaceFile).mockResolvedValue(new Blob(["console.log('preview')"], { type: "text/plain" }));
     const user = userEvent.setup();
     renderWithProviders(<SessionFilePreviewRail workspaceId="ws" sessionId="one" />);
     await user.click(await screen.findByText("tools"));
     await user.click(screen.getByRole("button", { name: "预览 tools/shot.mjs" }));
-    expect(screen.getByRole("button", { name: "下载文件" })).toBeDisabled();
+    expect(await screen.findByTestId("file-preview")).toHaveTextContent("shot.mjs 内容");
+    expect(readWorkspaceFile).toHaveBeenCalledWith("one", "tools/shot.mjs", { signal: expect.any(AbortSignal) });
+    expect(screen.getByRole("button", { name: "下载文件" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "关闭预览，返回文件列表" }));
     expect(screen.getByRole("navigation", { name: "文件目录" })).toBeVisible();
+  });
+
+  it("loads the ZIP directory first and treats member HTML as source", async () => {
+    const archive = file("docs.zip", "work/docs.zip", null);
+    vi.mocked(listSessionFiles).mockResolvedValue([archive]);
+    vi.mocked(listSessionArchive).mockResolvedValue({ revision: "rev", entries: [{ index: 0, path: "docs/page.html", size: 32, directory: false }] });
+    vi.mocked(readSessionArchiveEntry).mockResolvedValue(new Blob(["<h1>Source only</h1>"]));
+    const user = userEvent.setup();
+    renderWithProviders(<SessionFilePreviewRail workspaceId="ws" sessionId="one" />);
+    await user.click(await screen.findByText("work"));
+    await user.click(screen.getByRole("button", { name: "预览 work/docs.zip" }));
+    const directory = await screen.findByRole("navigation", { name: "压缩包目录" });
+    expect(readSessionArchiveEntry).not.toHaveBeenCalled();
+    await user.click(within(directory).getByRole("button", { name: "docs" }));
+    await user.click(within(directory).getByRole("button", { name: /page.html/ }));
+    expect(await screen.findByTestId("file-preview")).toHaveTextContent("page.html.txt 内容");
+    expect(readSessionArchiveEntry).toHaveBeenCalledWith("one", { path: "work/docs.zip" }, "rev", 0, { signal: expect.any(AbortSignal) });
   });
 
   it("keeps a cached preview closable after a background refresh fails", async () => {

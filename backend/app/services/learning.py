@@ -193,6 +193,7 @@ class EvidenceService:
         return [
             MasteryNodeView(
                 node_id=node.id,
+                graph_id=node.graph_id,
                 label=node.label,
                 mastery_stars=node.mastery_stars,
                 retrieval_state=node.retrieval_state,

@@ -54,6 +54,25 @@ def test_file_metadata_and_scoped_stream_ticket(client, register_user, auth_head
     assert client.get(stream_url).status_code == 401
 
 
+def test_file_rename_keeps_content_and_requires_write_access(client, register_user, auth_headers):
+    token, workspace, _, _ = register_user("renamefiles")
+    headers = auth_headers(token, workspace)
+    record = upload(client, headers, "before.txt", b"contents", "text/plain")
+    path = f"/api/v1/files/{record['id']}"
+    other_token, other_workspace, _, _ = register_user("otherfileowner")
+    other_headers = auth_headers(other_token, other_workspace)
+    assert client.patch(path, headers=other_headers, json={"name": "other.txt"}).status_code in {403, 404}
+    for invalid in ("../new.txt", "folder\\new.txt", "new.pdf", "   "):
+        assert client.patch(path, headers=headers, json={"name": invalid}).status_code == 422
+    response = client.patch(path, headers=headers, json={"name": "  新名称.txt  "})
+    assert response.status_code == 200, response.text
+    assert response.json()["original_name"] == "新名称.txt"
+    assert response.json()["sha256"] == record["sha256"]
+    downloaded = client.get(f"{path}/content", headers=headers)
+    assert downloaded.content == b"contents"
+    assert "filename*=UTF-8''%E6%96%B0%E5%90%8D%E7%A7%B0.txt" in downloaded.headers["content-disposition"]
+
+
 def test_stream_ticket_expires(client, register_user, auth_headers, monkeypatch):
     from app.services import file_stream_tickets
     token, workspace, _, _ = register_user("expirestream")

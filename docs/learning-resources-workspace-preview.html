@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LearnGraph 学习资源与工作区上下文桥接 · 前端改造预览</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --muted: #f1f5f9;
+      --border: #e2e8f0;
+      --fg: #0f172a;
+      --fg-muted: #64748b;
+      --green: #15803d;
+      --green-soft: #dcfce7;
+      --amber-soft: #fef3c7;
+      --amber: #b45309;
+      --blue: #2563eb;
+      --blue-soft: #e0f2fe;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.5;
+    }
+    .page {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 20px 24px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .banner h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .banner p { margin: 2px 0 0; font-size: 12px; color: var(--fg-muted); }
+    .pill {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--muted);
+      color: var(--fg-muted);
+      border: 1px solid var(--border);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 380px minmax(0, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .panel-head {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .meta-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-muted); }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--muted);
+      color: var(--fg);
+    }
+    .badge.green { background: var(--green-soft); color: var(--green); }
+    .badge.amber { background: var(--amber-soft); color: var(--amber); }
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      padding: 4px;
+      margin: 12px 16px 0;
+      background: var(--muted);
+      border-radius: 8px;
+    }
+    .tab {
+      border: none;
+      background: transparent;
+      padding: 6px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--fg-muted);
+      cursor: pointer;
+    }
+    .tab.active {
+      background: var(--surface);
+      color: var(--fg);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+    .panel-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+    .res-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      cursor: pointer;
+      transition: border-color 140ms ease;
+    }
+    .res-card:hover { border-color: #94a3b8; }
+    .res-card.candidate { border-style: dashed; background: #f8fafc; }
+    .res-top { display: flex; gap: 10px; align-items: flex-start; }
+    .res-icon {
+      width: 30px; height: 30px; border-radius: 6px;
+      display: grid; place-items: center; font-size: 13px; font-weight: 600; flex-shrink: 0;
+    }
+    .res-icon.pdf { background: var(--amber-soft); color: var(--amber); }
+    .res-icon.web { background: var(--blue-soft); color: #0369a1; }
+    .res-title { font-size: 13px; font-weight: 600; }
+    .res-sub { font-size: 12px; color: var(--fg-muted); }
+    .progress-track { height: 5px; border-radius: 999px; background: var(--muted); overflow: hidden; }
+    .progress-fill { height: 100%; border-radius: 999px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 6px 10px; border-radius: 6px; font-size: 12px; font-weight: 500;
+      border: 1px solid var(--border); background: var(--surface); color: var(--fg); cursor: pointer;
+    }
+    .btn.primary { background: #0f172a; color: #fff; border-color: #0f172a; }
+    .btn.dashed { border-style: dashed; width: 100%; }
+    .workspace-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+      min-height: 540px;
+    }
+    @media (max-width: 720px) {
+      .workspace-split { grid-template-columns: 1fr; }
+    }
+    .chat-col {
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .chat-messages { padding: 14px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+    .bubble-user {
+      align-self: flex-end;
+      background: var(--muted);
+      padding: 8px 12px;
+      border-radius: 8px;
+      max-width: 88%;
+    }
+    .bubble-ai { display: flex; flex-direction: column; gap: 8px; }
+    .cite-btn {
+      align-self: flex-start;
+      border: 1px solid #bbf7d0;
+      background: #f0fdf4;
+      color: var(--green);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .composer { border-top: 1px solid var(--border); padding: 8px 10px 10px; }
+    .ctx-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+    .ctx-chip {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11px;
+      padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--muted);
+    }
+    .ctx-chip.pinned { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+    .dot { width: 6px; height: 6px; border-radius: 999px; background: #16a34a; display: inline-block; }
+    .composer textarea {
+      width: 100%; border: 1px solid var(--border); border-radius: 6px;
+      padding: 8px; font-size: 13px; resize: none; font-family: inherit;
+    }
+    .reader-col { display: flex; flex-direction: column; }
+    .rail-tabs {
+      display: flex; align-items: center; gap: 4px; padding: 8px 10px;
+      border-bottom: 1px solid var(--border); background: #f8fafc; font-size: 12px;
+    }
+    .rail-tab {
+      padding: 4px 10px; border-radius: 6px; border: 1px solid transparent; cursor: pointer; background: transparent;
+    }
+    .rail-tab.active { background: var(--surface); border-color: var(--border); font-weight: 600; }
+    .sel-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 10px; background: #0f172a; color: #fff; font-size: 12px;
+    }
+    .sel-bar button {
+      border: none; background: rgba(255,255,255,0.14); color: #fff;
+      border-radius: 4px; padding: 3px 8px; font-size: 11px; cursor: pointer;
+    }
+    .reader-page {
+      flex: 1; padding: 18px; background: #f1f5f9; display: flex; flex-direction: column; gap: 12px;
+    }
+    .sheet {
+      background: #fff; border: 1px solid var(--border); border-radius: 6px;
+      padding: 18px; box-shadow: 0 1px 3px rgba(15,23,42,0.05);
+    }
+    .highlight { background: #fef08a; padding: 2px 4px; border-radius: 3px; }
+    .reader-footer {
+      border-top: 1px solid var(--border); padding: 8px 12px; background: #fff;
+      display: flex; flex-direction: column; gap: 8px; font-size: 12px;
+    }
+    .reader-footer-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .node-chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px;
+      border-radius: 6px; border: 1px solid #86efac; background: #f0fdf4;
+      color: var(--fg); font-size: 12px; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="banner">
+      <div>
+        <h1>LearnGraph 学习资源关联与右侧工作区上下文桥接 · 静态交互预览</h1>
+        <p>说明：此文件为静态重建预览（使用本次新增组件的结构与交互状态），真实运行时数据来自后端 `/graphs/{id}/nodes/{id}/resources` 与 `/resources/{kind}/{id}/reading-state`。</p>
+      </div>
+      <span class="pill">Reconstructed Interactive Preview</span>
+    </header>
+
+    <main class="grid">
+      <!-- 左侧：图谱节点详情面板改造预览 -->
+      <section class="panel" aria-label="图谱节点详情面板">
+        <div class="panel-head">
+          <div class="meta-row"><span>概念 · L1</span><span class="badge">未学习</span><span class="badge">关联 3 份学习材料</span></div>
+          <strong style="font-size:16px">写作与翻译急救模板（30%）</strong>
+          <span class="res-sub">共占 30%，用万能三段式模板和翻译切分法守住及格底线。</span>
+        </div>
+        <div class="tabs" role="tablist">
+          <button class="tab" id="tab-core" onclick="switchNodeTab('core')">核心内容</button>
+          <button class="tab" id="tab-rel" onclick="switchNodeTab('rel')">关联节点 · 3</button>
+          <button class="tab active" id="tab-res" onclick="switchNodeTab('res')">学习资源 · 3</button>
+        </div>
+
+        <div class="panel-body" id="pane-res">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong style="font-size:13px">关联材料</strong>
+            <button class="btn" onclick="alert('真实界面中可选择文件库或直接上传并绑定页码范围')">+ 关联资源</button>
+          </div>
+          <article class="res-card" onclick="jumpReader(12, '六级写作与翻译复习讲义.pdf')">
+            <div class="res-top">
+              <div class="res-icon pdf">PDF</div>
+              <div style="flex:1;min-width:0">
+                <div class="res-title">六级写作与翻译复习讲义.pdf</div>
+                <div class="res-sub">第 12–18 页 · 三段式议论文模板</div>
+                <div class="meta-row" style="margin-top:4px"><span class="badge green">原文已关联</span><span>主要教材</span><span>已读 35%</span></div>
+              </div>
+            </div>
+            <div class="progress-track"><div class="progress-fill" style="width:35%;background:var(--green)"></div></div>
+          </article>
+          <article class="res-card candidate" id="cand-card">
+            <div class="res-top">
+              <div class="res-icon web">WEB</div>
+              <div style="flex:1;min-width:0">
+                <div class="res-title">英语议论文写作指南</div>
+                <div class="res-sub">网页教程 · 论点与论据组织</div>
+                <div class="meta-row" style="margin-top:4px"><span class="badge amber" id="cand-badge">AI 推荐候选</span><span>补充阅读</span></div>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:6px">
+              <button class="btn" onclick="confirmCandidate()">✓ 确认关联</button>
+            </div>
+          </article>
+          <button class="btn dashed" onclick="prefillAsk('请为知识节点「写作与翻译急救模板（30%）」检索工作区已有材料并建立候选关联。')">✦ AI 寻找更多学习资料</button>
+        </div>
+
+        <div class="panel-body" id="pane-core" style="display:none">
+          <div style="border:1px solid var(--border);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px">
+            <div>
+              <div class="reader-footer-row" style="font-size:12px"><span>材料阅读进度</span><strong>80%</strong></div>
+              <div class="progress-track"><div class="progress-fill" style="width:80%;background:var(--blue)"></div></div>
+            </div>
+            <div>
+              <div class="reader-footer-row" style="font-size:12px"><span>知识掌握程度</span><strong>45%</strong></div>
+              <div class="progress-track"><div class="progress-fill" style="width:45%;background:var(--green)"></div></div>
+            </div>
+            <div>
+              <div class="reader-footer-row" style="font-size:12px"><span>练习完成程度 (1/5)</span><strong>20%</strong></div>
+              <div class="progress-track"><div class="progress-fill" style="width:20%;background:var(--amber)"></div></div>
+            </div>
+            <p style="margin:0;padding-top:8px;border-top:1px solid var(--border);font-size:12px;color:var(--fg-muted)">
+              已阅读大部分材料，但缺少独立练习，建议围绕此节点做一组历年真题写作巩固。
+            </p>
+          </div>
+          <div style="border:1px dashed var(--border);border-radius:8px;padding:10px 12px;font-size:12px;color:var(--fg-muted)">
+            <strong style="color:var(--fg)">探索链（已从「学习资源」移至「核心内容」）</strong>
+            <p style="margin:4px 0 0">还没有围绕这个节点的深入记录。</p>
+          </div>
+        </div>
+
+        <div class="panel-body" id="pane-rel" style="display:none;font-size:12px;color:var(--fg-muted)">
+          前置 / 后继 / 横向关联节点保持原有结构不变。
+        </div>
+      </section>
+
+      <!-- 右侧：普通对话 + 右侧多标签工作区上下文桥接预览 -->
+      <section class="panel workspace-split" aria-label="普通对话与右侧工作区联动">
+        <div class="chat-col">
+          <div class="chat-messages">
+            <div class="bubble-user">这一页的三段式模板怎么套用到利弊分析题？</div>
+            <div class="bubble-ai">
+              <div>讲义第 12 页把三段式拆为「现象引出 → 正反双角度论证 → 个人立场总结」。做利弊分析题时，第二段直接用 <em>On the one hand ... On the other hand ...</em> 展开即可。</div>
+              <button class="cite-btn" onclick="jumpReader(12, '六级写作与翻译复习讲义.pdf')">📄 来源：六级写作与翻译复习讲义.pdf · 第 12 页 ↗</button>
+            </div>
+          </div>
+          <div class="composer">
+            <div class="ctx-bar" id="ctx-bar">
+              <span class="ctx-chip pinned" id="pinned-chip">📌 讲义 · P12 · 三段式议论文模板 <button style="border:none;background:none;cursor:pointer" onclick="this.parentElement.remove()">×</button></span>
+              <span class="ctx-chip" id="auto-chip"><span class="dot"></span> 📄 六级写作与翻译复习讲义.pdf · <span id="chip-page">P12/40</span></span>
+            </div>
+            <textarea id="chat-input" rows="2" placeholder="继续提问（发送时冻结上方工作区上下文）..."></textarea>
+          </div>
+        </div>
+
+        <div class="reader-col">
+          <div class="rail-tabs">
+            <button class="rail-tab" onclick="alert('切换到右侧图谱标签并定位知识节点')">图谱</button>
+            <button class="rail-tab active">六级写作与翻译复习讲义.pdf</button>
+            <button class="rail-tab" onclick="jumpReader(14, 'ITSM 第一讲.pptx')">ITSM 第一讲.pptx</button>
+          </div>
+          <div class="sel-bar">
+            <span>已选中：「第一段现象引出，第二段双角度论证…」</span>
+            <div style="display:flex;gap:4px">
+              <button onclick="prefillAsk('请结合上下文解释「六级写作与翻译复习讲义.pdf」（第 12 页）中的这段内容：\n> 第一段现象引出，第二段双角度论证')">解释</button>
+              <button onclick="prefillAsk('关于第 12 页选中的内容，我想问：')">提问</button>
+              <button onclick="pinCurrent()">引用到对话</button>
+            </div>
+          </div>
+          <div class="reader-page">
+            <div class="reader-footer-row" style="font-size:12px">
+              <div>
+                <button class="btn" onclick="turnPage(-1)">‹ 上一页</button>
+                <span style="margin:0 8px" id="page-indicator">第 12 / 40 页</span>
+                <button class="btn" onclick="turnPage(1)">下一页 ›</button>
+              </div>
+              <span class="res-sub">翻页会自动更新自动跟随标签，但不覆盖已固定引用</span>
+            </div>
+            <div class="sheet">
+              <h3 style="margin:0 0 8px;font-size:15px" id="sheet-title">第 12 页 · 三段式议论文急救模板</h3>
+              <p style="margin:0;font-size:13px;color:#334155">
+                <span class="highlight">第一段现象引出，第二段双角度论证，第三段总结呼吁。</span>
+                在时间紧张的情况下，优先保证段落结构完整与连接词清晰，再通过高频同义替换提升表达质量。
+              </p>
+            </div>
+          </div>
+          <footer class="reader-footer">
+            <div class="reader-footer-row">
+              <span style="display:inline-flex;align-items:center;gap:6px;color:var(--fg-muted)">
+                <span class="dot"></span>
+                <span id="sync-status">已同步阅读位置 · 第 12 / 40 页 (35%)</span>
+              </span>
+              <span class="badge">关联知识点 · 2</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px">
+              <button class="node-chip" onclick="switchNodeTab('res')">写作与翻译急救模板（30%） <small style="color:var(--fg-muted)">第 12–18 页</small></button>
+              <button class="node-chip" style="border-color:var(--border);background:var(--muted)" onclick="switchNodeTab('core')">三段式议论文万能模板</button>
+            </div>
+          </footer>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script>
+    let currentPage = 12;
+    function switchNodeTab(which) {
+      ['core', 'rel', 'res'].forEach(k => {
+        document.getElementById('tab-' + k).classList.toggle('active', k === which);
+        document.getElementById('pane-' + k).style.display = k === which ? 'flex' : 'none';
+      });
+    }
+    function confirmCandidate() {
+      const card = document.getElementById('cand-card');
+      card.classList.remove('candidate');
+      const badge = document.getElementById('cand-badge');
+      badge.className = 'badge green';
+      badge.textContent = '原文已关联';
+    }
+    function turnPage(delta) {
+      currentPage = Math.max(1, Math.min(40, currentPage + delta));
+      updatePageUI();
+    }
+    function jumpReader(page, title) {
+      currentPage = page;
+      document.getElementById('sheet-title').textContent = `第 ${page} 页 · ${title}`;
+      updatePageUI();
+    }
+    function updatePageUI() {
+      document.getElementById('page-indicator').textContent = `第 ${currentPage} / 40 页`;
+      document.getElementById('chip-page').textContent = `P${currentPage}/40`;
+      document.getElementById('sync-status').textContent = `已同步阅读位置 · 第 ${currentPage} / 40 页 (${Math.min(100, Math.round(currentPage / 40 * 100))}%)`;
+    }
+    function prefillAsk(text) {
+      const input = document.getElementById('chat-input');
+      input.value = text;
+      input.focus();
+    }
+    function pinCurrent() {
+      const bar = document.getElementById('ctx-bar');
+      const chip = document.createElement('span');
+      chip.className = 'ctx-chip pinned';
+      chip.innerHTML = `📌 讲义 · P${currentPage} · 选中原文 <button style="border:none;background:none;cursor:pointer" onclick="this.parentElement.remove()">×</button>`;
+      bar.prepend(chip);
+    }
+  </script>
+</body>
+</html>

@@ -117,6 +117,9 @@ interface DocumentChatPanelProps {
   autoSubmitSeed?: boolean;
   embeddedImages?: Array<{ id: string; blob: Blob; filename: string; locator: Record<string, unknown> }>;
   file: FileRecord;
+  additionalFiles?: FileRecord[];
+  onRemoveFile?: (id: string) => void;
+  onIndexFile?: (file: FileRecord) => void;
   onSendToFullChat?: (content: string, preferences: DocumentChatPreferences) => Promise<void> | void;
   onRemoveEmbeddedImage?: (id: string) => void;
   onClearSelection: () => void;
@@ -223,6 +226,9 @@ export function DocumentChatPanel({
   autoSubmitSeed = false,
   embeddedImages = [],
   file,
+  additionalFiles = [],
+  onRemoveFile,
+  onIndexFile,
   onSendToFullChat,
   onRemoveEmbeddedImage,
   onClearSelection,
@@ -323,11 +329,8 @@ export function DocumentChatPanel({
   const thinkingRequired =
     selectedModel?.capabilities?.thinking_required === true;
   const activeSession = sessions.data;
-  const indexRequired = requiresLearningIndex(
-    file.original_name,
-    file.mime_type,
-    file.parse_capability,
-  );
+  const referencedFiles = [file, ...additionalFiles];
+  const needsIndex = referencedFiles.find((item) => item.parse_status !== "indexed" && requiresLearningIndex(item.original_name, item.mime_type, item.parse_capability));
   const messages = useMemo(
     () => [...(history.data ?? []), ...localMessages],
     [history.data, localMessages],
@@ -521,16 +524,8 @@ export function DocumentChatPanel({
         });
       }
     }
-    const needsIndex =
-      indexRequired &&
-      file.parse_status !== "indexed" &&
-      !embeddedImages.length;
-    if (needsIndex && !selection) {
-      toast.error("请先完成文档索引，再把原文证据发送到学习对话。");
-      return;
-    }
-    if (indexRequired && file.parse_status !== "indexed" && selection) {
-      toast.error("请先完成文档索引，再发送划词证据。");
+    if (needsIndex && (!embeddedImages.length || selection || additionalFiles.length)) {
+      toast.error(`请先为「${needsIndex.original_name}」建立文档索引。`);
       return;
     }
 
@@ -605,19 +600,19 @@ export function DocumentChatPanel({
       status: "completed",
       content,
       parts: [
-        {
-          id: `document-attachment-${file.id}-${stamp}`,
+        ...referencedFiles.map((item): MessagePart => ({
+          id: `document-attachment-${item.id}-${stamp}`,
           type: "attachment",
           status: "completed",
-          content: file.original_name,
+          content: item.original_name,
           data: {
-            file_id: file.id,
-            filename: file.original_name,
-            media_type: file.mime_type,
-            mime_type: file.mime_type,
-            parse_status: file.parse_status,
+            file_id: item.id,
+            filename: item.original_name,
+            media_type: item.mime_type,
+            mime_type: item.mime_type,
+            parse_status: item.parse_status,
           },
-        },
+        })),
         { id: `document-user-text-${stamp}`, type: "text", status: "completed", content },
         ...(documentSelection
           ? [{
@@ -658,7 +653,7 @@ export function DocumentChatPanel({
     activeStreamSessionId.current = targetSessionId;
     const fileIds = Array.from(
       new Set([
-        ...(file.id ? [file.id] : []),
+        ...referencedFiles.map((item) => item.id).filter(Boolean),
         ...imageFileIds,
       ]),
     );
@@ -1307,6 +1302,14 @@ export function DocumentChatPanel({
         {sessionClosed ? (
           <p className="mb-2 text-[11px] text-muted-foreground">该会话已结束。新建对话后可继续询问。</p>
         ) : null}
+        <div aria-label="引用的文件" className="mb-2 flex max-h-24 flex-wrap items-start gap-1 overflow-auto">
+          {referencedFiles.map((item, index) => <div className="inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/25 px-2 py-1 text-xs" key={item.id}>
+            <FileText className="size-3.5 shrink-0" />
+            <span className="truncate" title={item.original_name}>{item.original_name}</span>
+            {onRemoveFile && index > 0 ? <Button aria-label={`移除 ${item.original_name}`} onClick={() => onRemoveFile(item.id)} size="icon-xs" type="button" variant="ghost"><X /></Button> : null}
+          </div>)}
+        </div>
+        {needsIndex && onIndexFile ? <Button className="mb-2" size="xs" type="button" variant="outline" onClick={() => onIndexFile(needsIndex)}>建立索引：{needsIndex.original_name}</Button> : null}
         {embeddedImages.length ? (
           <div className="document-chat-attachments" aria-label="待发送图片">
             {embeddedImages.map((image) => (

@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+
+const require = createRequire(import.meta.url)
+let chromium
+try { ({ chromium } = require('playwright')) }
+catch { ({ chromium } = createRequire(path.join(process.env.APPDATA, 'npm/node_modules/'))('@playwright/cli/node_modules/playwright')) }
+const fallback = process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'ms-playwright/chromium-1243/chrome-win64/chrome.exe')
+const browser = await chromium.launch({ executablePath: process.env.LEARNGRAPH_CHROMIUM || (existsSync(chromium.executablePath()) ? undefined : fallback) })
+try {
+  for (const viewport of [{ width: 1500, height: 900 }, { width: 390, height: 844 }]) {
+    const page = await browser.newPage({ viewport, isMobile: viewport.width < 500, hasTouch: viewport.width < 500, acceptDownloads: true })
+    await page.goto(`${process.env.LEARNGRAPH_QA_URL || 'http://127.0.0.1:5197'}/desktop-ui-safety-preview.html?fixture=workspace-tabs`)
+    if (viewport.width < 500) await page.getByRole('button', { name: '打开工作台', exact: true }).click()
+    await page.getByRole('button', { name: '打开工作台标签' }).click()
+    await page.getByRole('button', { name: '会话文件', exact: true }).click()
+    await page.getByText('work', { exact: true }).click()
+    await page.getByRole('button', { name: '预览 work/架构.svg' }).click()
+    const graphic = page.getByRole('img', { name: '架构.svg' })
+    await graphic.waitFor()
+    await page.waitForFunction(() => document.querySelector('.session-svg-preview img')?.naturalWidth > 0)
+    assert.equal(await page.locator('.session-svg-preview svg[role=img]').count(), 0)
+    await page.getByRole('button', { name: '放大 SVG', exact: true }).click()
+    assert.equal(await page.getByRole('button', { name: '适应画布' }).innerText(), '125%')
+    await page.getByRole('button', { name: '适应画布' }).click()
+    await page.getByRole('button', { name: '源码', exact: true }).click()
+    await page.getByText(/<svg xmlns=/).waitFor()
+    await page.getByRole('button', { name: '全屏查看 SVG' }).click()
+    await page.getByRole('dialog', { name: '架构.svg' }).waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByRole('tab', { name: '会话文件' }).click()
+    const zip = page.getByRole('button', { name: '预览 work/方案.zip' })
+    if (!(await zip.isVisible())) await page.getByText('work', { exact: true }).click()
+    await zip.click()
+    await page.getByRole('textbox', { name: '搜索压缩包文件' }).fill('README')
+    await page.getByRole('button', { name: /docs\/README.md/ }).click()
+    await page.getByRole('heading', { name: '会话文件验收' }).waitFor()
+    if (await page.getByRole('button', { name: '返回目录' }).isVisible()) await page.getByRole('button', { name: '返回目录' }).click()
+    await page.getByRole('textbox', { name: '搜索压缩包文件' }).fill('index')
+    await page.getByRole('button', { name: /docs\/index.html/ }).click()
+    await page.getByText('<h1>HTML 源码</h1>', { exact: true }).waitFor()
+    assert.equal(await page.locator('.session-zip-preview iframe').count(), 0)
+    const download = page.waitForEvent('download')
+    await page.getByRole('button', { name: '下载压缩包条目' }).click()
+    assert.equal((await download).suggestedFilename(), 'index.html')
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width)
+    await page.getByRole('button', { name: '关闭 方案.zip' }).click()
+    await page.getByRole('tab', { name: '架构.svg', selected: true }).waitFor()
+    await page.goto(`${process.env.LEARNGRAPH_QA_URL || 'http://127.0.0.1:5197'}/desktop-ui-safety-preview.html?fixture=stored-file`)
+    await page.getByRole('tab', { name: '已入库.svg', selected: true }).waitFor()
+    await page.getByRole('img', { name: '已入库.svg' }).waitFor()
+    await page.goto(`${process.env.LEARNGRAPH_QA_URL || 'http://127.0.0.1:5197'}/desktop-ui-safety-preview.html?fixture=attachment`)
+    await page.getByRole('link', { name: '在工作台预览' }).click()
+    await page.getByRole('tab', { name: '已入库.svg', selected: true }).waitFor()
+    await page.getByRole('tabpanel').getByRole('img', { name: '已入库.svg' }).waitFor()
+    await page.goto(`${process.env.LEARNGRAPH_QA_URL || 'http://127.0.0.1:5197'}/desktop-ui-safety-preview.html?fixture=artifact`)
+    await page.getByRole('button', { name: '更多操作 产物验收.svg' }).click()
+    await page.getByRole('menuitem', { name: '在工作台预览' }).click()
+    await page.getByRole('tab', { name: '产物验收.svg', selected: true }).waitFor()
+    await page.getByRole('tabpanel').getByRole('img', { name: '产物验收.svg' }).waitFor()
+    await page.close()
+    console.log(`Session file preview passed at ${viewport.width}×${viewport.height}`)
+  }
+} finally { await browser.close() }

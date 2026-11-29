@@ -145,3 +145,85 @@ def preview_document_query(
     for file_id in set(payload.file_ids):
         _require_file_access(db, context, file_id, "read")
     return service(db, context, settings).preview(payload)
+
+
+@router.get("/files/{file_id}/document-jobs/latest", response_model=DocumentJobView | None)
+def get_latest_document_job(
+    file_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> DocumentJobView | None:
+    _require_file_access(db, context, file_id, "read")
+    from sqlalchemy import select
+    from app.domain.models import DocumentJob
+
+    job = db.scalar(
+        select(DocumentJob)
+        .where(
+            DocumentJob.workspace_id == context.workspace_id,
+            DocumentJob.file_id == file_id,
+        )
+        .order_by(DocumentJob.created_at.desc())
+    )
+    return DocumentJobView.model_validate(job) if job is not None else None
+
+
+@router.get("/document-scans/{scan_id}")
+def get_document_scan(
+    scan_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    from app.services.document_harness import DocumentHarnessService
+
+    harness = DocumentHarnessService(
+        db, context.workspace_id, context.actor_id, settings
+    )
+    return harness.file_scan(action="status", scan_id=scan_id)
+
+
+@router.post("/document-scans/{scan_id}/pause")
+def pause_document_scan(
+    scan_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    from app.services.document_harness import DocumentHarnessService
+
+    harness = DocumentHarnessService(
+        db, context.workspace_id, context.actor_id, settings
+    )
+    return harness.file_scan(action="pause", scan_id=scan_id)
+
+
+@router.post("/document-scans/{scan_id}/resume")
+def resume_document_scan(
+    scan_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    from app.services.document_harness import DocumentHarnessService
+
+    harness = DocumentHarnessService(
+        db, context.workspace_id, context.actor_id, settings
+    )
+    return harness.file_scan(action="resume", scan_id=scan_id)
+
+
+@router.post("/document-scans/{scan_id}/cancel")
+def cancel_document_scan(
+    scan_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    from app.services.document_harness import DocumentHarnessService
+
+    harness = DocumentHarnessService(
+        db, context.workspace_id, context.actor_id, settings
+    )
+    return harness.file_scan(action="cancel", scan_id=scan_id)

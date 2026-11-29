@@ -17,7 +17,7 @@ import {
   type MarkdownPreProps,
 } from "@/components/chat/html-code-preview";
 import { StreamUI } from "@/components/chat/stream-ui";
-import { SVGBlock } from "@/components/chat/svg-block";
+import { UnifiedArtifactCard } from "@/components/chat/unified-artifact-card";
 import { ExpandableContent } from "@/components/shared/expandable-content";
 import { fetchSharedSession, type SessionSharePublicView } from "@/api/session-sharing";
 import { documentMarkdown } from "@/genui/document-export";
@@ -87,7 +87,11 @@ function PartRenderer({ part }: { part: Part }) {
     const title = typeof data.title === "string" && data.title ? data.title : "SVG 图形";
     return (
       <div className="share-part share-part--svg">
-        <SVGBlock label={title} nodes={data.nodes} viewBox={data.view_box} />
+        <UnifiedArtifactCard part={{
+          id: String(part.id ?? data.block_id ?? "shared-svg"),
+          type: "svg", status: "completed", sequence: 0, content: "",
+          data: { title, view_box: data.view_box, nodes: data.nodes, state: data.state },
+        }} />
       </div>
     );
   }

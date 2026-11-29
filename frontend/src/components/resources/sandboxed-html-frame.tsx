@@ -64,9 +64,10 @@ export function SandboxedHtmlFrame({
     const bridge = createSandboxRuntimeBridge(iframeRef.current, {});
     return () => bridge.destroy();
   }, [document, network, offline, scripts]);
-  const frameStyle = measureArtifact
-    ? { height: adaptiveHeight ?? initialHeight }
-    : undefined;
+  const frameStyle =
+    measureArtifact && !expanded
+      ? { height: adaptiveHeight ?? initialHeight }
+      : undefined;
   return (
     <div className="flex min-h-0 flex-1 flex-col" ref={rootRef}>
       <iframe

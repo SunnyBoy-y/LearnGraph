@@ -19,6 +19,7 @@ import type { Cell, Workbook, Worksheet } from "exceljs";
 import { Button } from "@/components/ui/button";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
 import { relativeHtmlResources } from "@/lib/sandboxed-html-preview";
+import type { HeightMode } from "@/lib/artifact-frame-size";
 import { SandboxedHtmlFrame } from "./sandboxed-html-frame";
 import { useDocumentText } from "./use-document-text";
 import { LazyStreamdown } from "@/components/ai-elements/lazy-streamdown";
@@ -194,7 +195,12 @@ export function PdfDocumentViewer({
           class RangeTransport extends pdfjs.PDFDataRangeTransport {
             constructor() { super(file.size, null, true); }
             requestDataRange(begin: number, end: number) {
-              void file.read(begin, end, rangeController.signal).then(
+              const clampedEnd = Math.min(end, file.size);
+              if (begin >= clampedEnd) {
+                if (!rangeController.signal.aborted) this.onDataRange(begin, new Uint8Array(0));
+                return;
+              }
+              void file.read(begin, clampedEnd, rangeController.signal).then(
                 (bytes) => { if (!rangeController.signal.aborted) this.onDataRange(begin, bytes); },
                 (reason: unknown) => {
                   if (!cancelled && !rangeController.signal.aborted) {
@@ -1064,50 +1070,72 @@ export function RtfDocumentViewer({ blob, filename }: { blob: Blob; filename: st
 export function HtmlDocumentViewer({
   blob,
   filename,
+  hideHeader = false,
+  autoHeight = false,
+  heightMode = "auto",
+  initialHeight = 320,
+  maxHeight,
+  expanded = false,
 }: {
   blob: Blob;
   filename: string;
+  hideHeader?: boolean;
+  autoHeight?: boolean;
+  heightMode?: HeightMode;
+  initialHeight?: number;
+  maxHeight?: number;
+  expanded?: boolean;
 }) {
   const [mode, setMode] = useState<"preview" | "source">("preview");
   const { text: sourceText, error, loading } = useDocumentText(blob);
   const missingResources = useMemo(() => relativeHtmlResources(sourceText), [sourceText]);
 
   return (
-    <div className="flex h-full min-h-[36rem] flex-col">
-      <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-2 border-b bg-background/95 p-2 backdrop-blur">
-        <div className="flex rounded-lg border p-0.5" role="group" aria-label="HTML 查看模式">
-          <button
-            aria-pressed={mode === "preview"}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-              mode === "preview"
-                ? "bg-secondary text-secondary-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => setMode("preview")}
-            type="button"
-          >
-            预览
-          </button>
-          <button
-            aria-pressed={mode === "source"}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-              mode === "source"
-                ? "bg-secondary text-secondary-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => setMode("source")}
-            type="button"
-          >
-            源码
-          </button>
+    <div
+      className={
+        autoHeight
+          ? expanded
+            ? "flex min-h-0 flex-1 flex-col"
+            : "flex min-h-0 flex-col"
+          : "flex h-full min-h-[36rem] flex-col"
+      }
+    >
+      {!hideHeader ? (
+        <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-2 border-b bg-background/95 p-2 backdrop-blur">
+          <div className="flex rounded-lg border p-0.5" role="group" aria-label="HTML 查看模式">
+            <button
+              aria-pressed={mode === "preview"}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                mode === "preview"
+                  ? "bg-secondary text-secondary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              onClick={() => setMode("preview")}
+              type="button"
+            >
+              预览
+            </button>
+            <button
+              aria-pressed={mode === "source"}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                mode === "source"
+                  ? "bg-secondary text-secondary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              onClick={() => setMode("source")}
+              type="button"
+            >
+              源码
+            </button>
+          </div>
+          <span className="truncate text-xs text-muted-foreground" title={filename}>
+            {filename}
+          </span>
+          <span className="text-[10px] text-muted-foreground">
+            内联脚本在隔离沙箱中运行；网络已启用，宿主页面访问已禁用
+          </span>
         </div>
-        <span className="truncate text-xs text-muted-foreground" title={filename}>
-          {filename}
-        </span>
-        <span className="text-[10px] text-muted-foreground">
-          内联脚本在隔离沙箱中运行；网络已启用，宿主页面访问已禁用
-        </span>
-      </div>
+      ) : null}
       {error ? (
         <p className="document-viewer-error p-4" role="alert">
           {error}
@@ -1124,8 +1152,19 @@ export function HtmlDocumentViewer({
       ) : null}
       {mode === "preview" && !loading && !error ? (
         <SandboxedHtmlFrame
-          className="min-h-[36rem] w-full flex-1 border-0 bg-white"
+          autoHeight={autoHeight}
+          className={
+            autoHeight
+              ? expanded
+                ? "min-h-0 w-full flex-1 border-0 bg-white"
+                : "w-full border-0 bg-white"
+              : "min-h-[36rem] w-full flex-1 border-0 bg-white"
+          }
+          expanded={expanded}
+          heightMode={heightMode}
           html={sourceText}
+          initialHeight={initialHeight}
+          maxHeight={maxHeight}
           network
           title={`预览 ${filename}`}
         />

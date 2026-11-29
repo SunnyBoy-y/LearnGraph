@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { listDocumentRevisions, listFiles, parseFile } from "@/api";
@@ -17,6 +18,18 @@ vi.mock("@/api", async (importOriginal) => ({
   listFileReferences: vi.fn(async () => []),
   listDocumentRevisions: vi.fn(async () => []),
   parseFile: vi.fn(),
+}));
+vi.mock("./document-chat-panel", () => ({
+  DocumentChatPanel: ({ file, additionalFiles = [], sessionId }: { file: FileRecord; additionalFiles?: FileRecord[]; sessionId: string }) => (
+    <output data-testid="file-chat-context" data-session-id={sessionId}>{[file, ...additionalFiles].map((item) => item.original_name).join(" | ")}</output>
+  ),
+}));
+vi.mock("@/api/session-browser", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/session-browser")>()),
+  listSessionPage: vi.fn(async () => ({ items: [{ id: "saved", title: "已有会话", status: "active" }], has_more: false })),
+}));
+vi.mock("@/components/resources/file-preview-content", () => ({
+  FilePreviewContent: ({ filename }: { filename: string }) => <div>内容：{filename}</div>,
 }));
 vi.mock("@/hooks/use-file-stream-url", () => ({
   useFileStreamUrl: (fileId?: string) => ({ source: fileId ? `/preview/${fileId}` : "", failed: false }),
@@ -145,40 +158,67 @@ describe("file library", () => {
     expect(screen.getByText("已选 2 项")).toBeInTheDocument();
   });
 
-  it("combines origin with index state and opens a non-modal file inspector", async () => {
+  it("switches content in place and moves metadata behind its own action", async () => {
     vi.mocked(listFiles).mockResolvedValueOnce([
       file(1, { original_name: "archive.zip", parse_capability: "attachment_only", origin: "conversation", source_session_id: "chat", source_session_title: "来源对话" }),
       file(2, { origin: "conversation", parse_status: "indexed" }),
-      file(3, { origin: "generated", parse_capability: "attachment_only" }),
     ]);
     const user = userEvent.setup();
     mount();
-    await screen.findByRole("button", { name: "查看 archive.zip" });
-    const originNav = within(screen.getByRole("navigation", { name: "文件来源" }));
-    await user.click(originNav.getByRole("button", { name: /会话附件\s*2/ }));
-    expect(originNav.getByRole("button", { name: /全部文件\s*3/ })).toBeInTheDocument();
-    await applyStatusFilter(user, /仅附件\s*1/);
-    const trigger = screen.getByRole("button", { name: "查看 archive.zip" });
+    const trigger = await screen.findByRole("button", { name: "查看 archive.zip" });
     await user.click(trigger);
-    const inspector = within(screen.getByRole("complementary", { name: "文件详情" }));
-    expect(inspector.getByRole("heading", { name: "archive.zip" })).toBeInTheDocument();
-    expect(inspector.getByRole("button", { name: /来源对话/ })).toBeInTheDocument();
-    expect(inspector.getByRole("button", { name: "围绕此文件提问" })).toBeEnabled();
-    expect(inspector.getByRole("button", { name: "下载" })).toBeInTheDocument();
-    // 覆盖式抽屉：列表与筛选工具栏仍在原位，没有被挤压或卸载。
-    expect(screen.getByRole("textbox", { name: "搜索资料" })).toBeInTheDocument();
+    const preview = await screen.findByRole("complementary", { name: "快速预览" });
+    expect(within(preview).getByText("内容：archive.zip")).toBeInTheDocument();
+    expect(screen.queryByText("仅附件")).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(trigger).toBeInTheDocument();
+    await user.click(within(preview).getByRole("button", { name: "文件信息" }));
+    const info = within(await screen.findByRole("dialog", { name: "文件信息" }));
+    expect(info.getByRole("button", { name: /来源对话/ })).toBeInTheDocument();
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("complementary", { name: "文件详情" })).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
+    expect(preview).toBeInTheDocument();
+    const next = screen.getByRole("button", { name: "查看 notes-2.md" });
+    await user.click(next);
+    expect(within(preview).getByText("内容：notes-2.md")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "搜索资料" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(preview).not.toBeInTheDocument();
+    expect(next).toHaveFocus();
+  });
+
+  it("opens the reader on double click and retains the library filters", async () => {
+    const user = userEvent.setup();
+    function Reader() { return <output>{decodeURIComponent(useLocation().search)}</output>; }
+    renderWithProviders(<Routes>
+      <Route path="/w/:workspaceId/sources" element={<SourcesPage />} />
+      <Route path="/w/:workspaceId/documents/:fileId" element={<Reader />} />
+    </Routes>, { initialEntries: ["/w/ws/sources?q=notes-21"] });
+    await user.dblClick(await screen.findByRole("button", { name: "查看 notes-21.md" }));
+    expect(await screen.findByText("?fromLibrary=?q=notes-21&preview=21")).toBeInTheDocument();
+  });
+
+  it("asks about selected files without previewing and can reference them in an existing session", async () => {
+    const user = userEvent.setup();
+    mount();
+    await screen.findByRole("button", { name: "查看 notes-21.md" });
+    await user.click(screen.getByRole("button", { name: "多选" }));
+    await user.click(screen.getByRole("checkbox", { name: "选择 notes-21.md" }));
+    await user.click(screen.getByRole("checkbox", { name: "选择 notes-20.md" }));
+    await user.click(screen.getByRole("button", { name: "联合提问" }));
+    const context = await screen.findByTestId("file-chat-context");
+    expect(context).toHaveTextContent(/notes-20\.md.*notes-21\.md/);
+    expect(screen.queryByRole("complementary", { name: "快速预览" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "添加到会话" }));
+    await user.click(await screen.findByRole("button", { name: "已有会话" }));
+    expect(context).toHaveAttribute("data-session-id", "saved");
   });
 
   it("opens details on demand and allows retrying a failed file", async () => {
     vi.mocked(parseFile).mockRejectedValueOnce(new Error("重试未完成"));
+    const user = userEvent.setup();
     mount();
     expect(listDocumentRevisions).not.toHaveBeenCalled();
-    fireEvent.click(await screen.findByRole("button", { name: "解析失败：查看索引详情" }));
+    await user.click(await screen.findByRole("button", { name: "打开 notes-3.md 的更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: "解析与引用诊断" }));
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.getByText(/解析器未能读取此文档/)).toBeInTheDocument();
     expect(await dialog.findByText("0 段")).toBeInTheDocument();

@@ -52,6 +52,7 @@ class EvidenceView(ORMModel):
 
 class MasteryNodeView(BaseModel):
     node_id: str
+    graph_id: str | None = None
     label: str
     mastery_stars: int
     retrieval_state: str

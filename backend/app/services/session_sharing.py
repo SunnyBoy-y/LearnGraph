@@ -53,6 +53,7 @@ _DEGRADE_KINDS = {
     "component",
     "magic_card",
     "user_confirmation",
+    "widget",
     "graph_progress",
     "image",
     "attachment",

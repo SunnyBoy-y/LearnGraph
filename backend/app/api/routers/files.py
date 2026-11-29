@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from typing import Annotated, Literal
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from fastapi import APIRouter, Depends, File, Header, Query, Request, Response, UploadFile, status
 from fastapi.security import HTTPAuthorizationCredentials
@@ -337,12 +338,44 @@ def get_file(file_id: str, db: DB, context: CurrentWorkspace, settings: AppSetti
     return FileView.model_validate(service(db, context, settings).content_record(file_id))
 
 
+class FileRename(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+
+
+@router.patch("/{file_id}", response_model=FileView)
+def rename_file(file_id: str, payload: FileRename, db: DB, context: CurrentWorkspace, settings: AppSettings) -> FileView:
+    _require_file_access(db, context, file_id, "write")
+    record = service(db, context, settings).content_record(file_id)
+    name = payload.name.strip()
+    if not name or name in {".", ".."} or name.endswith(".") or any(c in '/\\:*?"<>|' or ord(c) < 32 or ord(c) == 127 for c in name):
+        raise AppError(422, "invalid_filename", "请输入有效的文件名")
+    if Path(name).suffix.casefold() != Path(record.original_name).suffix.casefold():
+        raise AppError(422, "invalid_filename", "请保留原有文件扩展名")
+    record.original_name = name
+    db.commit()
+    return FileView.model_validate(record)
+
+
 @router.get("/{file_id}/preview.pdf")
 def preview_office(file_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings) -> Response:
     _require_file_access(db, context, file_id, "read")
     record = service(db, context, settings).content_record(file_id)
     path = FilePreviewService(db, context.workspace_id, context.principal.user_id, settings).office_pdf(record)
     return FileResponse(path, media_type="application/pdf", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/{file_id}/archive")
+def preview_archive(
+    file_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+    entry: Annotated[int | None, Query(ge=0, lt=10_000)] = None,
+    revision: Annotated[str | None, Query(max_length=64)] = None,
+) -> Response:
+    from app.services.session_file_content import SessionFileObject, archive_response
+
+    _require_file_access(db, context, file_id, "read")
+    files = service(db, context, settings)
+    record = files.content_record(file_id)
+    return archive_response(SessionFileObject(files.storage, record.object_key, record.size_bytes, record.sha256, record.original_name), entry, revision, settings)
 
 
 @router.get("/{file_id}/stream-ticket")

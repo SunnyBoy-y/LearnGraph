@@ -11,6 +11,7 @@ import { AudioLearningPlayer } from "@/components/resources/audio-learning-playe
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { filePreviewBlobKey, resolveFilePreviewKind } from "@/lib/file-preview";
+import type { HeightMode } from "@/lib/artifact-frame-size";
 import { blobFileSource, type SeekableFile } from "@/lib/seekable-file";
 import { EpubViewer } from "./epub-viewer";
 import { RangeTextViewer } from "./range-text-viewer";
@@ -68,9 +69,16 @@ export interface FilePreviewCanvasProps {
   onTextSelection?: TextSelectionHandler;
   /** 图片预览是否支持点击放大（复用共享灯箱）。 */
   imageZoom?: boolean;
+  hideHtmlHeader?: boolean;
+  htmlAutoHeight?: boolean;
+  htmlHeightMode?: HeightMode;
+  htmlInitialHeight?: number;
+  htmlMaxHeight?: number;
+  htmlExpanded?: boolean;
   audioDetails?: ReactNode;
   pdfPage?: number;
   onPdfPageChange?: (page: number) => void;
+  onPdfPageCountChange?: (count: number) => void;
 }
 
 export function FilePreviewCanvas(props: FilePreviewCanvasProps) {
@@ -89,9 +97,16 @@ function FilePreviewDocument({
   onEmbeddedImage,
   onTextSelection,
   imageZoom = false,
+  hideHtmlHeader = false,
+  htmlAutoHeight = false,
+  htmlHeightMode,
+  htmlInitialHeight,
+  htmlMaxHeight,
+  htmlExpanded = false,
   audioDetails,
   pdfPage,
   onPdfPageChange,
+  onPdfPageCountChange,
 }: FilePreviewCanvasProps) {
   const kind = resolveFilePreviewKind(filename, mimeType);
   const seekable = useMemo(() => source ?? (blob ? blobFileSource(blob) : undefined), [source, blob]);
@@ -142,6 +157,7 @@ function FilePreviewDocument({
             source={seekable}
             onDocument={(pages) => {
               setPageCount(pages);
+              onPdfPageCountChange?.(pages);
               setPageNumber((page) => Math.min(page, pages));
             }}
             onTextSelection={onTextSelection}
@@ -173,7 +189,16 @@ function FilePreviewDocument({
           <BlobImage alt={filename} blob={blob} url={mediaUrl} zoomable={imageZoom} />
         </div>
       ) : kind === "html" && blob ? (
-        <HtmlDocumentViewer blob={blob} filename={filename} />
+        <HtmlDocumentViewer
+          autoHeight={htmlAutoHeight}
+          blob={blob}
+          expanded={htmlExpanded}
+          filename={filename}
+          heightMode={htmlHeightMode}
+          hideHeader={hideHtmlHeader}
+          initialHeight={htmlInitialHeight}
+          maxHeight={htmlMaxHeight}
+        />
       ) : kind === "text" && source ? (
         <RangeTextViewer source={source} />
       ) : kind === "text" && blob ? (

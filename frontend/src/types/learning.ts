@@ -35,6 +35,7 @@ export interface Evidence {
 
 export interface MasteryNode {
   node_id: string;
+  graph_id?: string | null;
   label: string;
   mastery_stars: number;
   retrieval_state: string;

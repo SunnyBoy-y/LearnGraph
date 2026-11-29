@@ -1325,6 +1325,34 @@ class FileReference(Base, TimestampMixin, WorkspaceScopedMixin):
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
 
+class MaterialReadingState(Base, TimestampMixin, WorkspaceScopedMixin):
+    """Cross-session persistent reading position and coverage for a file or web source.
+
+    Kept strictly separate from graph mastery tables so reading progress never
+    conflates with knowledge mastery.
+    """
+
+    __tablename__ = "material_reading_states"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "user_id",
+            "resource_kind",
+            "resource_id",
+            name="uq_material_reading_state_resource",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    resource_kind: Mapped[str] = mapped_column(String(24), default="file", index=True)
+    resource_id: Mapped[str] = mapped_column(String(36), index=True)
+    last_location: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    visited_locations: Mapped[list[str]] = mapped_column(JSON, default=list)
+    total_units: Mapped[int] = mapped_column(Integer, default=0)
+    reading_progress: Mapped[float] = mapped_column(Float, default=0.0)
+    last_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 # Legacy storage only: retained for existing source FKs and billing migrations.
 # No API, agent tool, provider, or worker executes research jobs.
 class ResearchJob(Base, TimestampMixin, WorkspaceScopedMixin):
