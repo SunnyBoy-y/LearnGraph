@@ -194,6 +194,10 @@ def get_memory_policy(
     settings: AppSettings,
     session_id: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
 ) -> MemoryPolicyView:
+    if session_id:
+        from app.api.routers.chat import require_session_access
+
+        require_session_access(session_id, "read", db, context)
     return service(db, context, settings).policy(session_id)
 
 
@@ -204,6 +208,15 @@ def update_memory_policy(
     context: CurrentWorkspace,
     settings: AppSettings,
 ) -> MemoryPolicyView:
+    if any(value is not None for value in (
+        payload.workspace_enabled, payload.workspace_recall_enabled,
+        payload.workspace_learning_enabled, payload.all_sessions_shared,
+    )):
+        context.require_permission("workspace.manage")
+    if payload.session_id:
+        from app.api.routers.chat import require_session_access
+
+        require_session_access(payload.session_id, "write", db, context)
     return service(db, context, settings).update_policy(payload)
 
 

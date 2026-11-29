@@ -1631,7 +1631,11 @@ class MemoryProfileService:
                 )
             )
             drafts_created += 1
-            if confidence >= 0.7 and supported:
+            if draft.status == "COMMITTED":
+                auto_committed += 1
+                if draft.result_memory_id:
+                    affected.append(draft.result_memory_id)
+            elif confidence >= 0.7 and supported:
                 decision = MemoryDraftDecisionRequest(
                     decision="commit",
                     reason="explicit_user_profile_intent",

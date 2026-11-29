@@ -226,6 +226,7 @@ export interface MemoryPolicy {
   effective_enabled: boolean
   workspace_recall_enabled?: boolean
   workspace_learning_enabled?: boolean
+  auto_confirm_all?: boolean
   session_recall_enabled?: boolean | null
   session_learning_enabled?: boolean | null
   effective_recall_enabled?: boolean
@@ -236,6 +237,7 @@ export interface MemoryPolicyUpdateRequest {
   workspace_enabled?: boolean
   workspace_recall_enabled?: boolean
   workspace_learning_enabled?: boolean
+  auto_confirm_all?: boolean
   session_id?: string
   session_enabled?: boolean
   session_recall_enabled?: boolean

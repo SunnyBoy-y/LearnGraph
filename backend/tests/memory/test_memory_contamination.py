@@ -182,6 +182,40 @@ def test_explicit_review_creates_new_user_evidence(env):
     assert service.effective_memory_package().effective_memories
 
 
+def test_deleted_source_message_preserves_read_time_recall_via_verified_excerpt(env):
+    db, service, evidence = env
+    evidence.excerpt = "我喜欢简洁讲解。"
+    db.commit()
+    draft = service.create_draft(proposal())
+    assert draft.status == "COMMITTED"
+    record = db.get(MemoryRecord, draft.result_memory_id)
+    revision = db.scalar(select(MemoryRevision).where(MemoryRevision.memory_id == record.id))
+    # Simulate deleting the original chat message (ON DELETE SET NULL on evidence.message_id).
+    evidence.message_id = None
+    db.commit()
+    assert record_source_reason(db, record, revision.content) is None
+    # Extraction-time admission with a session_id still requires a live message_id.
+    assert extraction_source_reason(
+        db, "w", [evidence.id], content="用户喜欢简洁讲解。", source_quote="我喜欢简洁讲解。", session_id="s",
+    ) == "untrusted_user_evidence"
+
+
+def test_unconfigured_embedding_does_not_mark_retrieval_degraded(env):
+    db, service, _ = env
+    db.add(WorkspaceSetting(
+        workspace_id="w",
+        key="memory.enhancement_config",
+        value={"embedding": {"enabled": True, "provider_id": "", "model_id": ""}},
+    ))
+    db.commit()
+    draft = service.create_draft(proposal())
+    assert draft.status == "COMMITTED"
+    scope = MemoryScopeContext(tenant_id="t", workspace_id="w", principal_user_id="u")
+    result = MemoryHybridRetriever(db).search(scope, "今天天气怎么样", min_score=0)
+    assert result.candidates
+    assert "embedding_unavailable" not in result.degraded_modes
+
+
 def test_deleted_evidence_stops_both_recall_paths_without_deleting_history(env):
     db, service, evidence = env
     draft = service.create_draft(proposal())

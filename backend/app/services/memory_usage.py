@@ -12,9 +12,26 @@ import unicodedata
 
 
 _PREFERENCE = re.compile(r"喜欢|偏好|习惯|更愿意|总是|热衷|钟爱|爱好|最爱|喜爱|感兴趣|\b(?:prefers?|likes?|enjoys?|favorite|favourite)\b", re.I)
-_STYLE = re.compile(r"简洁|简短|详细|分步|步骤|讲解|解释|例子|示例|字幕|字号|无障碍|减少动态|减少动画|中文|英文|\b(?:concise|brief|detailed|explanation|subtitles|accessible)\b", re.I)
-_TASK = re.compile(r"做过|完成过|开发过|制作过|正在|这次|本次|当前|项目|任务|客户|作业|帮朋友|替别人|\b(?:project|assignment|client|working on|built|created)\b", re.I)
+_STYLE = re.compile(
+    r"图文并茂|图文|配图|图片|图表|图示|插图|可视化|流式\s*svg|svg|html|markdown|交互卡片|卡片|"
+    r"竖屏|横屏|手机|移动端|桌面端|清晰|可读|易读|排版|格式|布局|尺寸|字号|字幕|无障碍|减少动态|减少动画|"
+    r"简洁|简短|精炼|详细|深入|通俗|大白话|分步|步骤|讲解|解释|例子|示例|案例|类比|对比|总结|要点|列表|结构化|"
+    r"丰富|充实|快速|高效|冗长|拖沓|纯文字|文字|表格|代码|公式|中文|英文|双语|"
+    r"\b(?:concise|brief|detailed|step-by-step|explanations?|examples?|subtitles|accessible|"
+    r"visual|diagrams?|charts?|illustrations?|cards?|interactive|svg|html|markdown|tables?|mobile|readable|clear|format|layout|fast|rich)\b",
+    re.I,
+)
+_TASK = re.compile(r"做过|完成过|开发过|制作过|正在|这次|本次|当前任务|项目|任务|客户|作业|帮朋友|替别人|\b(?:project|assignment|client|working on|built|created)\b", re.I)
+_THIRD_PARTY_BIO = re.compile(r"(?:儿子|女儿|父亲|母亲|爸爸|妈妈|妻子|丈夫|配偶|同事|家人)", re.I)
+_FOR_OTHERS_TASK = re.compile(r"帮朋友|替别人|客户|作业", re.I)
 _RECALL = re.compile(r"继续|接着|上次|之前.{0,8}(?:做|聊|说|项目|任务)|做过什么|回顾|\b(?:resume|continue|previous|last time|recall)\b", re.I)
+_SELF_RECALL = re.compile(
+    r"(?:我是谁|我叫(?:什么|啥)|我的名字|你记得我|你知道我是谁|关于我|你了解我|"
+    r"我有(?:什么|啥)(?:事情|事|背景|信息|记录|记忆|偏好|喜好)|我有哪些(?:记忆|偏好|喜好|事情)|"
+    r"你记得(?:我|什么|啥)|"
+    r"\b(?:who\s+am\s+i|what\s+is\s+my\s+name|what\s+do\s+you\s+(?:know|remember)\s+about\s+me)\b)",
+    re.I,
+)
 _PERSONALIZE = re.compile(r"(?:按|根据|结合|参考).{0,12}(?:我的|我).{0,8}(?:喜好|偏好|口味|喜欢)|(?:我喜欢|我的偏好).{0,8}(?:题材|主题|风格)|\b(?:my preferences|my taste|personaliz\w*)\b", re.I)
 _NO_PERSONALIZE = re.compile(r"(?:不要|不用|别|无需).{0,16}(?:偏好|喜好|个性化)|\b(?:don't|do not|without)\b.{0,20}(?:personaliz|preferences)", re.I)
 _NEW_TASK = re.compile(r"换个(?:任务|主题|话题)|另一个(?:任务|主题)|重新开始|从头开始|(?:这次|现在|今天)(?:做|制作|改做|换)|(?:不要|别|不再).{0,4}继续|\b(?:new task|new topic|start over|don't continue|do not continue)\b", re.I)
@@ -23,7 +40,15 @@ _STOP = {"用户", "喜欢", "偏好", "请你", "帮我", "做个", "一个", "
 
 def _presentation_only(content: str) -> bool:
     remaining = _STYLE.sub("", content)
-    for filler in ("用户", "喜欢", "偏好", "习惯", "希望", "总是", "回答", "回复", "尽量", "应该", "保持", "采用", "要求", "使用", "通过", "具体", "先", "再", "理解", "概念", "学习", "方式", "教学", "进行", "提供", "内容", "语言", "请", "用", "我", "更", "的", "地", "和", "与", "一点"):
+    for filler in (
+        "用户", "明确", "表示", "喜欢", "偏好", "习惯", "希望", "要求", "倾向", "总是", "每次", "必须",
+        "尽可能", "尽量", "应该", "保持", "采用", "使用", "通过", "具体", "先", "再", "理解", "概念",
+        "学习", "介绍", "方式", "形式", "风格", "教学", "进行", "提供", "生成", "制作", "设计", "配合",
+        "辅助", "组成", "配有", "适配", "保证", "避免", "导致", "看不清", "过小", "观感", "复合", "助手",
+        "回答", "回复", "输出", "呈现", "展示", "表达", "内容", "语言", "不要", "不要太", "不要用",
+        "100%", "既", "又", "或者", "或", "并", "并且", "而且", "来", "由", "按", "以", "中", "内",
+        "请", "用", "做", "要", "都", "能", "会", "我", "更", "很", "太", "不", "的", "地", "得", "和", "与", "一点",
+    ):
         remaining = remaining.replace(filler, "")
     remaining = re.sub(r"\b(?:user|i|prefer|prefers|like|likes|use|keep|responses?|answers?|explanations?|and|with|a|the)\b", "", remaining, flags=re.I)
     return not re.search(r"[\w\u3400-\u9fff]", remaining)
@@ -52,7 +77,11 @@ def classify_memory(content: str, memory_type: str = "semantic_memory") -> dict[
         return {"version": 1, "role": "preference", "status": "explicit", "allowed_effect": effect}
     if memory_type == "learning_preference":
         return {"version": 1, "role": "hypothesis", "status": "candidate", "allowed_effect": "none"}
-    if _TASK.search(content):
+    if _TASK.search(content) and not (
+        memory_type == "semantic_memory"
+        and _THIRD_PARTY_BIO.search(content)
+        and not _FOR_OTHERS_TASK.search(content)
+    ):
         return {"version": 1, "role": "task_episode", "status": "observed", "allowed_effect": "task_context"}
     return {"version": 1, "role": "fact", "status": "observed", "allowed_effect": "context"}
 
@@ -89,8 +118,16 @@ def memory_usage(
     stored = policy if isinstance(policy, dict) else {}
     role = str(stored.get("role") or inferred["role"])
     effect = str(inferred["allowed_effect"])
-    if stored.get("allowed_effect") == "none" or role == "hypothesis":
+    stale_hypothesis = (
+        preference_verified
+        and stored.get("role") == "hypothesis"
+        and inferred["role"] == "preference"
+        and inferred["allowed_effect"] == "presentation"
+    )
+    if not stale_hypothesis and (stored.get("allowed_effect") == "none" or role == "hypothesis"):
         return UsageDecision(False, "unconfirmed_preference", 0.0)
+    if stale_hypothesis:
+        role = str(inferred["role"])
     if stored.get("role") == "task_episode":
         effect = "task_context"
     lexical = max(lexical_relevance(query, content), max(0.0, min(1.0, lexical_override)))
@@ -100,6 +137,7 @@ def memory_usage(
             return UsageDecision(False, "current_request_excludes_memory", relevance)
     recalling = bool(_RECALL.search(query)) and not _NEW_TASK.search(query)
     personalized = bool(_PERSONALIZE.search(query)) and not _NO_PERSONALIZE.search(query)
+    self_recall = bool(_SELF_RECALL.search(query))
     if inferred["role"] == "preference" or role == "preference":
         if _NO_PERSONALIZE.search(query):
             return UsageDecision(False, "personalization_disabled_by_current_request", relevance)
@@ -116,8 +154,13 @@ def memory_usage(
             if theme and not theme.intersection(terms(content)):
                 return UsageDecision(False, "current_topic_overrides_preference", relevance)
             return UsageDecision(True, "personalized_suggestion", max(relevance, 0.35), "theme_suggestion")
-        preference_recall = re.search(r"(?:我|我的).{0,8}(?:喜欢什么|偏好是什么|喜好是什么|口味是什么)|(?:回顾|列出).{0,8}(?:偏好|喜好)|what.{0,12}(?:like|prefer)", query, re.I)
-        if preference_recall or (recalling and lexical_relevance(query, content) >= 0.12):
+        preference_recall = re.search(
+            r"(?:我|我的).{0,8}(?:喜欢什么|喜欢啥|偏好是什么|偏好是啥|喜好是什么|喜好是啥|口味是什么|有(?:什么|啥)?(?:偏好|喜好)|偏好|喜好)|"
+            r"(?:回顾|列出).{0,8}(?:偏好|喜好)|what.{0,12}(?:like|prefer)",
+            query,
+            re.I,
+        )
+        if preference_recall or self_recall or (recalling and lexical_relevance(query, content) >= 0.12):
             return UsageDecision(True, "explicit_preference_recall", max(relevance, 0.35), "context")
         return UsageDecision(False, "theme_requires_current_authorization", relevance)
     if temporal_match:
@@ -127,6 +170,8 @@ def memory_usage(
             return UsageDecision(False, "episode_requires_task_continuation", relevance)
         if same_task or (same_conversation and recalling):
             return UsageDecision(True, "task_continuation", max(relevance, 0.35), "task_context")
+    if self_recall:
+        return UsageDecision(True, "self_profile_recall", max(relevance, 0.45), effect)
     if recalling and (same_task or same_conversation):
         return UsageDecision(True, "scoped_recall", max(relevance, 0.35), effect)
     if lexical < 0.12 and semantic < 0.65:

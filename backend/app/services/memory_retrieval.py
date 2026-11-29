@@ -141,7 +141,12 @@ class MemoryHybridRetriever:
         pool_limit = max(top_k, min(200, max(24, top_k * 8)))
         pool = {}
         try:
-            embedding_enabled = bool(load_enhancement_config(self.db, scope.workspace_id).get("embedding", {}).get("enabled", False))
+            embedding_cfg = load_enhancement_config(self.db, scope.workspace_id).get("embedding", {})
+            embedding_enabled = bool(
+                embedding_cfg.get("enabled", False)
+                and str(embedding_cfg.get("provider_id") or "").strip()
+                and str(embedding_cfg.get("model_id") or "").strip()
+            )
         except Exception:
             embedding_enabled = False
         stream = self.db.execute(statement)

@@ -125,7 +125,11 @@ class MemoryCommandService:
             applied_event_id=result.event.event_id,
         )
         self.db.add(row)
-        if feedback_type == "suppress_auto_recall":
+        if feedback_type == "correct":
+            record.assertion_type = "explicit"
+            if record.lifecycle_status in {"needs_confirmation", "disputed", "stale"}:
+                record.lifecycle_status = "active"
+        elif feedback_type == "suppress_auto_recall":
             record.auto_recall_suppressed = True
         elif feedback_type == "deny_child":
             record.child_agent_denied = True

@@ -138,17 +138,27 @@ def extraction_source_reason(
         return "unknown_user_evidence"
     safe_sources = []
     for evidence in rows:
-        if evidence.deleted_at or not evidence.profile_eligible or evidence.authorship != "user" or evidence.source_kind != "user_statement" or not evidence.message_id:
+        if evidence.deleted_at or not evidence.profile_eligible or evidence.authorship != "user" or evidence.source_kind != "user_statement":
             return "untrusted_user_evidence"
-        message = db.scalar(select(Message).where(
-            Message.id == evidence.message_id, Message.workspace_id == workspace_id,
-        ).execution_options(populate_existing=True))
-        if message is None or message.role != "user" or message.status != "completed" or (session_id and message.session_id != session_id):
-            return "invalid_source_message"
-        digest = hashlib.sha256((message.content or "").strip().encode("utf-8")).hexdigest()
-        if digest != evidence.content_hash:
-            return "source_content_changed"
-        safe_sources.append(direct_user_assertions(message.content or ""))
+        if evidence.message_id:
+            message = db.scalar(select(Message).where(
+                Message.id == evidence.message_id, Message.workspace_id == workspace_id,
+            ).execution_options(populate_existing=True))
+            if message is None or message.role != "user" or message.status != "completed" or (session_id and message.session_id != session_id):
+                return "invalid_source_message"
+            digest = hashlib.sha256((message.content or "").strip().encode("utf-8")).hexdigest()
+            if digest != evidence.content_hash:
+                return "source_content_changed"
+            safe_sources.append(direct_user_assertions(message.content or ""))
+        else:
+            if session_id is not None:
+                return "untrusted_user_evidence"
+            excerpt = evidence.excerpt or ""
+            strip_digest = hashlib.sha256(excerpt.strip().encode("utf-8")).hexdigest()
+            raw_digest = hashlib.sha256(excerpt.encode("utf-8")).hexdigest()
+            if not excerpt or (strip_digest != evidence.content_hash and raw_digest != evidence.content_hash):
+                return "source_content_changed"
+            safe_sources.append(direct_user_assertions(excerpt))
     if not require_verbatim:
         return None
     quote_key = _assertion_key(source_quote)

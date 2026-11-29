@@ -62,8 +62,8 @@ export function listMemoryViews(params: MemoryTimeFilter & {
   return apiClient.get<MemoryEntry[]>('/memory/views', { query: { ...params } })
 }
 
-export function getMemory(memoryId: string): Promise<MemoryEntry> {
-  return apiClient.get<MemoryEntry>(`/memory/${encodeURIComponent(memoryId)}`)
+export function getMemory(memoryId: string, options?: ApiRequestOptions): Promise<MemoryEntry> {
+  return apiClient.get<MemoryEntry>(`/memory/${encodeURIComponent(memoryId)}`, options)
 }
 
 export function createMemory(payload: MemoryCreateRequest): Promise<MemoryEntry> {
@@ -303,17 +303,19 @@ export function listMemoryDrafts(
   return apiClient.get<MemoryDraft[]>('/memory/drafts', { query })
 }
 
-export function getMemoryDraft(draftId: string): Promise<MemoryDraft> {
-  return apiClient.get<MemoryDraft>(`/memory/drafts/${encodeURIComponent(draftId)}`)
+export function getMemoryDraft(draftId: string, options?: ApiRequestOptions): Promise<MemoryDraft> {
+  return apiClient.get<MemoryDraft>(`/memory/drafts/${encodeURIComponent(draftId)}`, options)
 }
 
 export function decideMemoryDraft(
   draftId: string,
   payload: MemoryDraftDecisionRequest,
+  options?: ApiRequestOptions,
 ): Promise<MemoryDraft> {
   return apiClient.post<MemoryDraft, MemoryDraftDecisionRequest>(
     `/memory/drafts/${encodeURIComponent(draftId)}/decision`,
     payload,
+    options,
   )
 }
 

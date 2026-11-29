@@ -1296,16 +1296,18 @@ class MemoryService:
             structured["event_at"] = payload.event_at.isoformat()
         elif not structured.get("event_at") and not time_expr.strip():
             structured["event_at"] = now.isoformat()
+        auto_confirm_all = self._workspace_policy_values()["auto_confirm_all"]
+        confirmed = payload.source.startswith("user") or auto_confirm_all
         atomic = _atomic_fields(
             structured,
             list(payload.source_ids),
-            default_eligible=payload.source.startswith("user"),
+            default_eligible=confirmed,
         )
         importance = float(payload.importance)
         strength = compute_memory_strength(
             base_importance=importance,
             access_count=0,
-            confirmation_count=1 if payload.source.startswith("user") else 0,
+            confirmation_count=1 if confirmed else 0,
             successful_use_count=0,
             active_goal_bonus=0.15 if goal_id or scope_type == "goal" else 0.0,
             elapsed_days=0.0,
@@ -1319,7 +1321,7 @@ class MemoryService:
             audience_type="user" if payload.namespace == "session" else "workspace",
             conversation_id=source_session_id or payload.session_id,
             memory_layer="L3" if payload.namespace == "session" else "L4",
-            assertion_type="explicit" if payload.source.startswith("user") else "inferred",
+            assertion_type="explicit" if confirmed else "inferred",
             sensitivity="normal",
             lifecycle_status="active",
             namespace=payload.namespace,
@@ -2120,6 +2122,7 @@ class MemoryService:
             "workspace_learning_enabled": bool(
                 data.get("workspace_learning_enabled", True)
             ),
+            "auto_confirm_all": bool(data.get("auto_confirm_all", False)),
         }
 
     def _workspace_policy(self) -> bool:
@@ -2164,6 +2167,7 @@ class MemoryService:
             workspace_learning_enabled=workspace_policy[
                 "workspace_learning_enabled"
             ],
+            auto_confirm_all=workspace_policy["auto_confirm_all"],
             session_recall_enabled=session_recall_enabled,
             session_learning_enabled=session_learning_enabled,
             effective_recall_enabled=effective_recall,
@@ -2185,12 +2189,15 @@ class MemoryService:
             current["workspace_learning_enabled"] = (
                 payload.workspace_learning_enabled
             )
+        if payload.auto_confirm_all is not None:
+            current["auto_confirm_all"] = payload.auto_confirm_all
         if any(
             value is not None
             for value in (
                 payload.workspace_enabled,
                 payload.workspace_recall_enabled,
                 payload.workspace_learning_enabled,
+                payload.auto_confirm_all,
             )
         ):
             if setting is None:
@@ -2242,6 +2249,7 @@ class MemoryService:
                 "workspace_learning_enabled": current.get(
                     "workspace_learning_enabled", True
                 ),
+                "auto_confirm_all": current.get("auto_confirm_all", False),
                 "session_id": payload.session_id,
                 "session_enabled": payload.session_enabled,
                 "session_recall_enabled": payload.session_recall_enabled,
@@ -2813,6 +2821,11 @@ class MemoryService:
         )
         self._commit_write()
         self.db.refresh(draft)
+        if self._workspace_policy_values()["auto_confirm_all"]:
+            return self.decide_draft(
+                draft.id,
+                MemoryDraftDecisionRequest(decision="commit", reason="auto_confirm_all"),
+            )
         if auto_commit_allowed and (draft.created_by != "memory_extraction" or draft.operation == "CREATE") and not type_def.requires_confirmation and draft.confidence >= 0.75:
             return self.decide_draft(
                 draft.id,
@@ -2939,7 +2952,14 @@ class MemoryService:
                     "authorship": "user", "profile_eligible": True,
                     "source_kinds": ["user_memory_edit"],
                 })
-                structured["usage_policy"] = classify_memory(draft.content, draft.memory_type)
+                confirmed_usage = classify_memory(draft.content, draft.memory_type)
+                if confirmed_usage.get("role") == "hypothesis":
+                    confirmed_usage = (
+                        {"version": 1, "role": "preference", "status": "explicit", "allowed_effect": "theme_suggestion"}
+                        if draft.memory_type == "learning_preference"
+                        else {"version": 1, "role": "fact", "status": "observed", "allowed_effect": "context"}
+                    )
+                structured["usage_policy"] = confirmed_usage
                 if structured.get("summary_eligibility") == "excluded":
                     structured["summary_eligibility"] = "durable"
                 draft.structured_payload = structured

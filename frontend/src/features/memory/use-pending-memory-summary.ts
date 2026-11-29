@@ -7,7 +7,18 @@ import type { MemoryEntry } from '@/types/memory'
 type PendingGroup = 'drafts' | 'needs_confirmation' | 'disputed' | 'inferred'
 
 export function matchesPendingGroup(item: MemoryEntry, group: PendingGroup): boolean {
-  if (group === 'inferred') return item.assertion_type === 'inferred'
+  if (group === 'inferred') {
+    const lifecycle = item.lifecycle_status ?? 'active'
+    const ledger = item.ledger_status ?? 'active'
+    return (
+      item.assertion_type === 'inferred' &&
+      lifecycle !== 'retracted' &&
+      lifecycle !== 'forgotten' &&
+      ledger !== 'retracted' &&
+      ledger !== 'superseded' &&
+      ledger !== 'forgotten'
+    )
+  }
   return item.lifecycle_status === group
 }
 

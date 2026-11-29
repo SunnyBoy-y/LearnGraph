@@ -201,4 +201,48 @@ describe('MemoryPendingConfirmationPanel batch selection', () => {
       ),
     )
   })
+
+  it('removes inferred memories from the list once confirmed or retracted', async () => {
+    let currentMemories = sampleMemories.map((item) => ({ ...item }))
+    apiMocks.listMemories.mockImplementation(async () => currentMemories)
+    apiMocks.recordMemoryFeedback.mockImplementation(async (id: string) => {
+      currentMemories = currentMemories.map((item) =>
+        item.id === id ? { ...item, assertion_type: 'explicit', lifecycle_status: 'active' } : item,
+      )
+      return { feedback_id: 'fb-1', applied_event_id: 'ev-1' }
+    })
+    apiMocks.batchRetractMemories.mockImplementation(async (ids: string[]) => {
+      currentMemories = currentMemories.map((item) =>
+        ids.includes(item.id)
+          ? { ...item, lifecycle_status: 'retracted', ledger_status: 'retracted' }
+          : item,
+      )
+      return { processed_count: ids.length }
+    })
+
+    renderWithProviders(<MemoryPendingConfirmationPanel />)
+
+    fireEvent.click(screen.getByRole('button', { name: /AI 的推测/ }))
+    await screen.findByText('推测喜欢早上学习。')
+    expect(screen.getByRole('button', { name: /AI 的推测/ })).toHaveTextContent('2')
+
+    const firstCardConfirmButtons = screen.getAllByRole('button', { name: '是的，记住' })
+    fireEvent.click(firstCardConfirmButtons[1])
+
+    await waitFor(() => {
+      expect(screen.queryByText('推测喜欢早上学习。')).not.toBeInTheDocument()
+    })
+    expect(screen.getByText('推测偏好选择题练习。')).toBeVisible()
+    expect(screen.getByRole('button', { name: /AI 的推测/ })).toHaveTextContent('1')
+
+    const toolbar = screen.getByRole('region', { name: '批量操作' })
+    fireEvent.click(within(toolbar).getByRole('checkbox', { name: '全选当前列表' }))
+    fireEvent.click(within(toolbar).getByRole('button', { name: '不是这样' }))
+    fireEvent.click(screen.getByRole('button', { name: '确定，不是这样' }))
+
+    await waitFor(() => {
+      expect(screen.queryByText('推测偏好选择题练习。')).not.toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: /AI 的推测/ })).toHaveTextContent('0')
+  })
 })

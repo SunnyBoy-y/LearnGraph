@@ -1,4 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { apiClient } from '@/api/client'
+import { useUserPreference, type Preference } from '@/lib/user-preferences'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, Download, MoreHorizontal, Plus, RefreshCw, Settings2, Trash2 } from 'lucide-react'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -161,10 +163,7 @@ export function MemoryPage() {
   const [selection, setSelection] = useState<MemoryReportSelection | null>(null)
   const [forgetTarget, setForgetTarget] = useState<MemoryEntry[] | null>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
-  const composerModelInitialized = useRef(false)
   const autoRefreshAttemptedRef = useRef(false)
-  const [composerProviderId, setComposerProviderId] = useState('')
-  const [composerModelId, setComposerModelId] = useState('')
 
   const memories = useQuery({
     queryKey: workspaceQueryKey(workspaceId, 'memory', 'views'),
@@ -201,39 +200,24 @@ export function MemoryPage() {
   })
   const { total: pendingCount } = usePendingMemorySummary()
 
-  // Start with the last explicit choice for this workspace; otherwise mirror
-  // the model configured in Memory Settings. The selection is per composer
-  // request and never silently changes the workspace setting.
-  useEffect(() => {
-    composerModelInitialized.current = false
-    setComposerProviderId('')
-    setComposerModelId('')
-  }, [workspaceId])
-
-  useEffect(() => {
-    if (composerModelInitialized.current || !workspaceId) return
-    let stored: { providerId?: string; modelId?: string } | null = null
-    try {
-      const raw = window.localStorage.getItem(`learngraph:memory-composer-model:${workspaceId}`)
-      stored = raw ? JSON.parse(raw) as { providerId?: string; modelId?: string } : null
-    } catch {
-      stored = null
-    }
-    // TanStack Query may briefly retain the previous workspace's result while
-    // the new key is resolving. Never seed this workspace's composer from
-    // that stale configuration; an explicit per-workspace local choice is
-    // still safe to restore immediately.
-    const currentEnhancement = enhancement.data?.workspace_id === workspaceId
-      ? enhancement.data
-      : undefined
-    const configured = currentEnhancement?.summarization.provider_id && currentEnhancement.summarization.model_id
-      ? currentEnhancement.summarization
-      : currentEnhancement?.extraction
-    if (!stored && !currentEnhancement) return
-    setComposerProviderId(stored?.providerId || configured?.provider_id || '')
-    setComposerModelId(stored?.modelId || configured?.model_id || '')
-    composerModelInitialized.current = true
-  }, [enhancement.data, workspaceId])
+  const composerPath = '/user-preferences/memory-composer'
+  type ComposerPreference = { model: { provider_id: string; model_id: string } | null }
+  const composerPreference = useUserPreference<ComposerPreference>(composerPath, workspaceId)
+  const configured = enhancement.data?.workspace_id === workspaceId
+    ? (enhancement.data.summarization.provider_id && enhancement.data.summarization.model_id
+      ? enhancement.data.summarization : enhancement.data.extraction)
+    : undefined
+  const composerModel = composerPreference.data?.value.model ?? configured
+  const composerProviderId = composerModel?.provider_id ?? ''
+  const composerModelId = composerModel?.model_id ?? ''
+  const saveComposerModel = useMutation({
+    scope: { id: `memory-composer:${workspaceId}:${composerPreference.scope.userId}` },
+    mutationFn: (model: ComposerPreference['model']) => apiClient.put<Preference<ComposerPreference>>(
+      composerPath, { model }, { headers: composerPreference.scope.headers },
+    ),
+    onSuccess: composerPreference.accept,
+    onError: () => toast.error('记忆输入框模型保存失败，请重试。'),
+  })
 
   const refreshMemory = async () => {
     await queryClient.invalidateQueries({ queryKey: workspaceResourcePrefix(workspaceId, 'memory') })
@@ -688,21 +672,9 @@ export function MemoryPage() {
               onClearSelection={() => setSelection(null)}
               onDraftChange={setDraft}
               onModelChange={({ modelId, providerId }) => {
-                composerModelInitialized.current = true
-                setComposerModelId(modelId)
-                setComposerProviderId(providerId)
-                try {
-                  if (providerId && modelId) {
-                    window.localStorage.setItem(
-                      `learngraph:memory-composer-model:${workspaceId}`,
-                      JSON.stringify({ modelId, providerId }),
-                    )
-                  } else {
-                    window.localStorage.removeItem(`learngraph:memory-composer-model:${workspaceId}`)
-                  }
-                } catch {
-                  // localStorage is optional; the current selection remains live.
-                }
+                if (composerPreference.scope.enabled) saveComposerModel.mutate(
+                  providerId && modelId ? { provider_id: providerId, model_id: modelId } : null,
+                )
               }}
               onSubmit={submitIntent}
               providerId={composerProviderId}

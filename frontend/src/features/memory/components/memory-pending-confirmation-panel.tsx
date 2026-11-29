@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Pencil, Trash2, XCircle } from 'lucide-react'
 import { toast } from '@/lib/notifications'
@@ -10,6 +10,8 @@ import {
   decideMemoryDraft,
   decideMemoryDraftsBatch,
   forgetMemory,
+  getMemory,
+  getMemoryDraft,
   listMemoryDrafts,
   listMemories,
   recordMemoryFeedback,
@@ -121,7 +123,19 @@ async function invalidatePendingMemoryQueries(
   ])
 }
 
+export function MemoryDraftReview({ draftId, workspaceId }: { draftId: string; workspaceId: string }) {
+  const queryClient = useQueryClient()
+  const key = ['native-memory-draft', workspaceId, draftId]
+  const draft = useQuery({ queryKey: key, queryFn: ({ signal }) => getMemoryDraft(draftId, { signal, headers: { 'X-Workspace-ID': workspaceId } }), retry: false })
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: key, exact: true })
+  if (draft.isPending) return <p className="p-3 text-sm" role="status">正在读取记忆变更…</p>
+  if (draft.isError || draft.data.workspace_id !== workspaceId) return <div className="p-3 text-sm" role="alert">无法读取这条记忆变更。 <Button size="sm" variant="ghost" onClick={refresh}>重试</Button></div>
+  if (draft.data.status !== 'PENDING') return <p className="p-3 text-sm" role="status">{draft.data.status === 'COMMITTED' ? '已应用变更' : draft.data.status === 'REJECTED' ? '已拒绝变更' : '已取消变更'}</p>
+  return <DraftCard draft={draft.data} sessions={[]} selected={false} onSelect={() => {}} onResolved={refresh} inline />
+}
+
 function DraftCard({
+  inline = false,
   draft,
   sessions,
   selected,
@@ -130,6 +144,7 @@ function DraftCard({
   onSelectShift,
   onResolved,
 }: {
+  inline?: boolean
   draft: MemoryDraft
   sessions: Session[]
   selected: boolean
@@ -142,9 +157,19 @@ function DraftCard({
   const [rejectOpen, setRejectOpen] = useState(false)
   const [rejectionReason, setRejectionReason] = useState('')
   const sentence = firstSentence(draft.content, draft.title || draft.memory_type)
+  const rejectFieldId = useId()
+  const targetId = inline ? draft.target_memory_id : null
+  const requestOptions = inline ? { headers: { 'X-Workspace-ID': draft.workspace_id } } : undefined
+  const before = useQuery({
+    queryKey: ['memory-detail', targetId, draft.workspace_id],
+    queryFn: ({ signal }) => getMemory(targetId!, { ...requestOptions, signal }),
+    enabled: Boolean(targetId),
+    retry: false,
+  })
+  const [approveOpen, setApproveOpen] = useState(false)
 
   const commit = useMutation({
-    mutationFn: () => decideMemoryDraft(draft.id, { decision: 'commit', reason: 'user_confirmed' }),
+    mutationFn: () => decideMemoryDraft(draft.id, { decision: 'commit', reason: 'user_confirmed' }, requestOptions),
     onSuccess: async () => {
       toast.success('已记住这条理解')
       onResolved?.(draft.id)
@@ -158,7 +183,7 @@ function DraftCard({
       decideMemoryDraft(draft.id, {
         decision: 'reject',
         reason: rejectionReason.trim() || 'user_rejected',
-      }),
+      }, requestOptions),
     onSuccess: async () => {
       toast.success('已丢弃这条理解，不会写入长期记忆')
       setRejectOpen(false)
@@ -178,16 +203,20 @@ function DraftCard({
       }`}
     >
       <div className="flex items-start gap-3">
-        <Checkbox
+        {!inline && <Checkbox
           aria-label={`选择理解：${sentence}`}
           checked={selected}
           className="mt-1"
           disabled={cardBusy}
           onClickCapture={(event) => onSelectShift?.(event.shiftKey)}
           onCheckedChange={(checked) => onSelect(checked === true)}
-        />
+        />}
         <div className="min-w-0 flex-1">
-          <p className="text-sm leading-6">{sentence}</p>
+          {inline ? <div className="space-y-2 text-sm [overflow-wrap:anywhere]">
+            <p className="font-medium">{DRAFT_OPERATION_LABELS[draft.operation] ?? draft.operation}{draft.title ? ` · ${draft.title}` : ''}</p>
+            {targetId && <p className="whitespace-pre-wrap text-muted-foreground">当前：{before.data?.content || before.data?.title || (before.isPending ? '读取中…' : '不可读取')}</p>}
+            {draft.operation !== 'ARCHIVE' && <p className="whitespace-pre-wrap">提议：{draft.content || draft.title}</p>}
+          </div> : <p className="text-sm leading-6">{sentence}</p>}
           <p className="mt-2 text-xs text-muted-foreground">
             {sourceLine(draft.created_at, draft.session_id, sessions)}
             {DRAFT_OPERATION_LABELS[draft.operation]
@@ -198,12 +227,12 @@ function DraftCard({
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t pt-3">
         <Button
-          disabled={cardBusy}
-          onClick={() => commit.mutate()}
+          disabled={cardBusy || (Boolean(targetId) && !before.data)}
+          onClick={() => inline ? setApproveOpen(true) : commit.mutate()}
           size="sm"
           variant="outline"
         >
-          <CheckCircle2 className="size-3.5" />是的，记住
+          <CheckCircle2 className="size-3.5" />{inline ? '确认变更' : '是的，记住'}
         </Button>
         <Button
           disabled={cardBusy}
@@ -215,6 +244,12 @@ function DraftCard({
         </Button>
       </div>
 
+      {inline && <Dialog open={approveOpen} onOpenChange={setApproveOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>应用这条记忆变更？</DialogTitle><DialogDescription>确认后将写入长期记忆。</DialogDescription></DialogHeader>
+          <DialogFooter><Button variant="outline" onClick={() => setApproveOpen(false)}>返回</Button><Button disabled={cardBusy} onClick={() => commit.mutate()}>确认应用</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>}
       <Dialog onOpenChange={setRejectOpen} open={rejectOpen}>
         <DialogContent>
           <DialogHeader>
@@ -224,9 +259,9 @@ function DraftCard({
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2 py-2">
-            <Label htmlFor={`draft-reject-reason-${draft.id}`}>补充说明（可选）</Label>
+            <Label htmlFor={rejectFieldId}>补充说明（可选）</Label>
             <Input
-              id={`draft-reject-reason-${draft.id}`}
+              id={rejectFieldId}
               onChange={(event) => setRejectionReason(event.target.value)}
               placeholder="例如：这条说的是以前的情况"
               value={rejectionReason}

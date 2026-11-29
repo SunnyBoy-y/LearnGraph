@@ -283,7 +283,10 @@ class MemoryProjector:
             if document is None:
                 return
             kind = (payload or {}).get("feedback_type")
-            if kind in {"wrong", "stale", "suppress_auto_recall"}:
+            if kind == "correct":
+                if document.status in {"needs_confirmation", "disputed", "stale"}:
+                    document.status = "active"
+            elif kind in {"wrong", "stale", "suppress_auto_recall"}:
                 document.status = {"wrong": "disputed", "stale": "stale", "suppress_auto_recall": "suppressed"}[kind]
             elif kind == "project_only":
                 document.subject_user_id = None
@@ -324,6 +327,8 @@ class MemoryProjector:
             self._remove_search_document(memory_id)
             return
         subject_user_id = payload.get("subject_user_id", stream.subject_user_id if stream is not None else event.subject_user_id)
+        if isinstance(subject_user_id, str) and subject_user_id.startswith("system:"):
+            subject_user_id = None
         title = str(payload.get("title") or "")
         content = str(payload.get("content") or "")
         status = str(payload.get("status") or "active")
@@ -442,6 +447,8 @@ class MemoryProjector:
                 existing.task_id = payload.get("task_id")
             if "subject_user_id" in payload:
                 existing.subject_user_id = payload.get("subject_user_id")
+                if isinstance(existing.subject_user_id, str) and existing.subject_user_id.startswith("system:"):
+                    existing.subject_user_id = None
             if "memory_layer" in payload:
                 existing.memory_layer = str(payload.get("memory_layer") or existing.memory_layer)
             if "audience_type" in payload and payload.get("audience_type") == "workspace":

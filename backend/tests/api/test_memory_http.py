@@ -197,9 +197,10 @@ def test_memory_batch_feedback_and_retract_http(client, register_user, auth_head
         r = client.post(
             "/api/v1/memory",
             headers=headers,
-            json={"title": title, "content": title},
+            json={"title": title, "content": title, "source": "ai_inferred"},
         )
         assert r.status_code in (200, 201), r.text
+        assert r.json()["assertion_type"] == "inferred"
         ids.append(r.json()["id"])
 
     r = client.post(
@@ -216,6 +217,11 @@ def test_memory_batch_feedback_and_retract_http(client, register_user, auth_head
     )
     assert r.status_code == 200, r.text
     assert r.json() == {"processed_count": 2, "feedback_type": "correct"}
+    for mid in ids:
+        detail = client.get(f"/api/v1/memory/{mid}", headers=headers)
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["assertion_type"] == "explicit"
+        assert detail.json()["lifecycle_status"] == "active"
 
     r = client.post(
         "/api/v1/memory/batch-retract",
@@ -228,3 +234,148 @@ def test_memory_batch_feedback_and_retract_http(client, register_user, auth_head
         detail = client.get(f"/api/v1/memory/{mid}", headers=headers)
         assert detail.status_code == 200, detail.text
         assert detail.json()["lifecycle_status"] == "retracted"
+
+
+def test_memory_correct_feedback_promotes_inferred_and_clears_disputed_http(
+    client, register_user, auth_headers
+):
+    token, ws, _, _ = register_user()
+    headers = auth_headers(token, ws)
+
+    created = client.post(
+        "/api/v1/memory",
+        headers=headers,
+        json={"title": "inferred preference", "content": "Likes morning study", "source": "ai_inferred"},
+    )
+    assert created.status_code in (200, 201), created.text
+    memory_id = created.json()["id"]
+    assert created.json()["assertion_type"] == "inferred"
+
+    # Mark wrong -> disputed, then confirm correct -> explicit + active
+    wrong = client.post(
+        f"/api/v1/memory/{memory_id}/feedback",
+        headers=headers,
+        json={"feedback_type": "wrong", "payload": {}},
+    )
+    assert wrong.status_code == 200, wrong.text
+    disputed = client.get(f"/api/v1/memory/{memory_id}", headers=headers)
+    assert disputed.json()["lifecycle_status"] == "disputed"
+
+    confirm = client.post(
+        f"/api/v1/memory/{memory_id}/feedback",
+        headers=headers,
+        json={"feedback_type": "correct", "payload": {}},
+    )
+    assert confirm.status_code == 200, confirm.text
+    confirmed = client.get(f"/api/v1/memory/{memory_id}", headers=headers)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["assertion_type"] == "explicit"
+    assert confirmed.json()["lifecycle_status"] == "active"
+
+    # Replacing an inferred memory via wrong+replacement also promotes to explicit + active
+    inferred_two = client.post(
+        "/api/v1/memory",
+        headers=headers,
+        json={"title": "inferred city", "content": "Lives in Hangzhou", "source": "ai_inferred"},
+    )
+    assert inferred_two.status_code in (200, 201), inferred_two.text
+    second_id = inferred_two.json()["id"]
+    replaced = client.post(
+        f"/api/v1/memory/{second_id}/feedback",
+        headers=headers,
+        json={
+            "feedback_type": "wrong",
+            "payload": {
+                "replacement_title": "confirmed city",
+                "replacement_content": "Lives in Shanghai",
+            },
+        },
+    )
+    assert replaced.status_code == 200, replaced.text
+    after_replace = client.get(f"/api/v1/memory/{second_id}", headers=headers)
+    assert after_replace.status_code == 200, after_replace.text
+    assert after_replace.json()["assertion_type"] == "explicit"
+    assert after_replace.json()["lifecycle_status"] == "active"
+
+
+def test_memory_policy_auto_confirm_all_http(client, register_user, auth_headers):
+    token, ws, _, _ = register_user()
+    headers = auth_headers(token, ws)
+
+    initial = client.get("/api/v1/memory/policy", headers=headers)
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["auto_confirm_all"] is False
+
+    enabled = client.put(
+        "/api/v1/memory/policy",
+        headers=headers,
+        json={"workspace_enabled": True, "auto_confirm_all": True},
+    )
+    assert enabled.status_code == 200, enabled.text
+    assert enabled.json()["auto_confirm_all"] is True
+
+    # Low-confidence draft with auto_commit=False auto-commits as explicit active memory
+    draft = client.post(
+        "/api/v1/memory/drafts",
+        headers=headers,
+        json={
+            "operation": "CREATE",
+            "memory_type": "learning_preference",
+            "title": "Prefers concise summaries",
+            "content": "Prefers concise summaries.",
+            "confidence": 0.3,
+            "auto_commit": False,
+        },
+    )
+    assert draft.status_code in (200, 201), draft.text
+    draft_body = draft.json()
+    assert draft_body["status"] == "COMMITTED"
+    assert draft_body["result_memory_id"]
+    committed_mem = client.get(
+        f"/api/v1/memory/{draft_body['result_memory_id']}", headers=headers
+    )
+    assert committed_mem.status_code == 200, committed_mem.text
+    assert committed_mem.json()["assertion_type"] == "explicit"
+    assert committed_mem.json()["lifecycle_status"] == "active"
+
+    # Direct ai_inferred memory creation is also marked explicit when auto_confirm_all is on
+    inferred = client.post(
+        "/api/v1/memory",
+        headers=headers,
+        json={"title": "Inferred note", "content": "Studies at night", "source": "ai_inferred"},
+    )
+    assert inferred.status_code in (200, 201), inferred.text
+    assert inferred.json()["assertion_type"] == "explicit"
+    assert inferred.json()["lifecycle_status"] == "active"
+
+    # Disabling auto_confirm_all restores default pending/inferred behavior
+    disabled = client.put(
+        "/api/v1/memory/policy",
+        headers=headers,
+        json={"auto_confirm_all": False},
+    )
+    assert disabled.status_code == 200, disabled.text
+    assert disabled.json()["auto_confirm_all"] is False
+
+    pending_draft = client.post(
+        "/api/v1/memory/drafts",
+        headers=headers,
+        json={
+            "operation": "CREATE",
+            "memory_type": "learning_preference",
+            "title": "Needs review",
+            "content": "Needs review.",
+            "confidence": 0.3,
+            "auto_commit": False,
+        },
+    )
+    assert pending_draft.status_code in (200, 201), pending_draft.text
+    assert pending_draft.json()["status"] == "PENDING"
+
+    inferred_again = client.post(
+        "/api/v1/memory",
+        headers=headers,
+        json={"title": "Still inferred", "content": "Unconfirmed", "source": "ai_inferred"},
+    )
+    assert inferred_again.status_code in (200, 201), inferred_again.text
+    assert inferred_again.json()["assertion_type"] == "inferred"

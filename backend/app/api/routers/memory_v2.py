@@ -379,6 +379,7 @@ def record_feedback(
         with writer.atomic_write():
             row = commands.feedback(memory_scope(context), memory_id, actor_id=context.principal.user_id,
                 feedback_type="wrong", payload=payload.payload, commit=False)
+            record.assertion_type = "explicit"
             record.lifecycle_status = "active"
             updated = writer.update(memory_id, correction)
             if settings.memory_write_mode == "legacy":

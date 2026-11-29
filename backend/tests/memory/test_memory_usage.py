@@ -112,3 +112,43 @@ def test_later_turn_cannot_postpone_an_unprocessed_explicit_memory_edit():
     messages, session, settings, now = _batch(2)
     messages[0].content = "请记住我喜欢简洁讲解"
     assert extraction_readiness(messages, session, settings, now=now).reason == "explicit_memory_intent"
+
+
+@pytest.mark.parametrize("statement", [
+    "用户偏好图文并茂形式的回答，希望解释和内容配有图片/图表。",
+    "用户明确表示喜欢由助手制作交互卡片进行学习或介绍内容。",
+    "用户希望回答内容既丰富充实，又生成快速，不要冗长拖沓。",
+    "用户明确希望回答中尽可能使用流式SVG生成图示，与文字配合来讲解内容。",
+    "用户要求SVG图示尽量按复合竖屏手机的观感设计，避免尺寸过小导致看不清。",
+    "用户要求：每次回答100%由HTML或流式SVG组成，必须图文并茂，不要纯文字回答。",
+])
+def test_visual_and_format_presentation_preferences_are_recalled(statement):
+    decision = memory_usage("今天宁波天气咋样", statement, memory_type="learning_preference", preference_verified=True)
+    assert decision.allowed and decision.allowed_effect == "presentation"
+
+
+def test_stale_hypothesis_policy_on_verified_presentation_preference_is_rescued():
+    decision = memory_usage(
+        "今天宁波天气咋样",
+        "用户要求：每次回答100%由HTML或流式SVG组成，必须图文并茂，不要纯文字回答。",
+        memory_type="learning_preference",
+        policy={"version": 1, "role": "hypothesis", "status": "candidate", "allowed_effect": "none"},
+        preference_verified=True,
+    )
+    assert decision.allowed and decision.allowed_effect == "presentation"
+
+
+def test_self_identity_and_colloquial_preference_recall():
+    fact = memory_usage("我是谁", "用户自称“君子兰”，作为其稳定个人称呼。", memory_type="semantic_memory")
+    assert fact.allowed and fact.reason == "self_profile_recall"
+    pref = memory_usage("我是君子兰，我有啥偏好和事情", "用户喜欢赛车题材。", memory_type="learning_preference")
+    assert pref.allowed and pref.reason == "explicit_preference_recall"
+
+
+@pytest.mark.parametrize("content", [
+    "用户儿子是软件工程专业双非二本院校学生，自己制作过开源项目。",
+    "用户明确表示当前模型/软件是由其儿子开发出来的。",
+])
+def test_biographical_family_facts_are_not_misclassified_as_task_episodes(content):
+    decision = memory_usage("我是君子兰，我有啥偏好和事情", content, memory_type="semantic_memory")
+    assert decision.allowed and decision.allowed_effect == "context"
