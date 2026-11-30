@@ -342,6 +342,27 @@ class FileRename(BaseModel):
     name: str = Field(min_length=1, max_length=255)
 
 
+@router.post("/{file_id}/save-to-library", response_model=FileView)
+def save_file_to_library(
+    file_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> FileView:
+    """Promote an existing search image without replacing its chat file reference."""
+    _require_file_access(db, context, file_id, "write")
+    record = service(db, context, settings).content_record(file_id)
+    if record.source not in {"external_download", "library_upload"} or record.mime_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise AppError(422, "invalid_library_image", "只支持保存已缓存的检索图片")
+    if record.source != "library_upload":
+        record.source = "library_upload"
+        db.commit()
+        db.refresh(record)
+    view = FileView.model_validate(record)
+    view.origin = "learning"
+    return view
+
+
 @router.patch("/{file_id}", response_model=FileView)
 def rename_file(file_id: str, payload: FileRename, db: DB, context: CurrentWorkspace, settings: AppSettings) -> FileView:
     _require_file_access(db, context, file_id, "write")

@@ -429,6 +429,7 @@ export function SideConversationRail({
       contentOverride?: string,
       options?: {
         uiAction?: MessageCreateRequest["ui_action"];
+        fileIds?: string[];
         analysisOnly?: boolean;
       },
     ) => {
@@ -514,6 +515,7 @@ export function SideConversationRail({
         web_search: searchRoute !== "disabled",
         graph_action: "none",
         ...(options?.uiAction ? { ui_action: options.uiAction } : {}),
+        ...(options?.fileIds?.length ? { file_ids: options.fileIds } : {}),
         ...(options?.analysisOnly ? { analysis_only: true } : {}),
       };
       const controller = new AbortController();
@@ -860,6 +862,11 @@ export function SideConversationRail({
         return send(undefined, action.payload.prompt, { analysisOnly: true });
       }
       if (action.componentType === "stream_ui") {
+        if (action.event === "image.follow_up") {
+          const { fileId, title } = action.payload;
+          if (typeof fileId !== "string" || !fileId) return;
+          return send(undefined, `请结合这张图片${typeof title === "string" ? `（${title.slice(0, 200)}）` : ""}，解释图中的主要内容和值得注意的细节。`, { fileIds: [fileId] });
+        }
         if (
           action.event !== "explain" &&
           action.event !== "graph.node.explain" &&

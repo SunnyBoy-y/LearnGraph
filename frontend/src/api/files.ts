@@ -45,6 +45,10 @@ export function renameFile(fileId: string, name: string): Promise<FileRecord> {
   return apiClient.patch<FileRecord>(`/files/${encodeURIComponent(fileId)}`, { name });
 }
 
+export function saveFileToLibrary(fileId: string): Promise<FileRecord> {
+  return apiClient.post<FileRecord>(`/files/${encodeURIComponent(fileId)}/save-to-library`, {});
+}
+
 export function getFile(fileId: string, options: ApiRequestOptions = {}): Promise<FileRecord> {
   return apiClient.get<FileRecord>(`/files/${encodeURIComponent(fileId)}`, options);
 }

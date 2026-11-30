@@ -31,7 +31,7 @@ from app.domain.schemas.stream_ui import (
 
 MAX_UI_BYTES = 192_000
 MAX_UI_BLOCKS = 20
-IMAGE_NODE_TYPES = {"image", "image_group", "gallery"}
+IMAGE_NODE_TYPES = {"image", "image_group", "gallery", "image_block"}
 ENVELOPE_METADATA_KEYS = ("artifact_registry", "title", "display_mode")
 
 
@@ -156,6 +156,8 @@ def merge_resource_results(prepared: Snapshot, current: dict, published: dict | 
     # A savepoint rollback may expire ORM state to an older DB snapshot.
     # Published outcomes from this stream remain authoritative in that case.
     for source in (current, published or {}):
+        if not isinstance(source, dict):
+            continue
         previous = {node["id"]: node for node in source.get("blocks", [])}
         for node in data["blocks"]:
             old = previous.get(node["id"])
@@ -164,6 +166,24 @@ def merge_resource_results(prepared: Snapshot, current: dict, published: dict | 
                     node[key] = old[key]
                 if not node.get("fallback_svg") and old.get("fallback_svg"):
                     node["fallback_svg"] = old["fallback_svg"]
+            if old and node.get("type") == "image_block" and old.get("type") == "image_block":
+                old_items = {item["id"]: item for item in old.get("image_items", [])}
+                for item in node.get("image_items", []):
+                    prev_item = old_items.get(item["id"])
+                    if prev_item and prev_item.get("query") == item.get("query") and prev_item.get("image_id") == item.get("image_id"):
+                        for key in ("media", "resource_state", "resource_reason"):
+                            item[key] = prev_item[key]
+        if data.get("component") == "image_block" and source.get("component") == "image_block":
+            if (source.get("props") or {}).get("query") == (data.get("props") or {}).get("query"):
+                for key in ("media", "resource_state", "resource_reason"):
+                    if key in source:
+                        data[key] = source[key]
+            old_items = {item["id"]: item for item in source.get("image_items", [])}
+            for item in data.get("image_items", []):
+                prev_item = old_items.get(item["id"])
+                if prev_item and prev_item.get("query") == item.get("query") and prev_item.get("image_id") == item.get("image_id"):
+                    for key in ("media", "resource_state", "resource_reason"):
+                        item[key] = prev_item[key]
         data["resource_revision"] = max(data["resource_revision"], source.get("resource_revision", 0))
     return Snapshot.model_validate(data)
 
@@ -244,7 +264,7 @@ def compile_command(raw: dict, current: dict | None = None) -> Snapshot:
                         raise ValueError("Too many check rules")
                     data["checks"] = list(existing_checks.values())
                 data["props"] = {**data["props"], **command.props}
-                for key in ("rows", "nodes", "edges", "items", "blocks"):
+                for key in ("rows", "nodes", "edges", "items", "blocks", "image_items"):
                     incoming = getattr(command.upsert, key)
                     if len({entry.id for entry in incoming}) != len(incoming):
                         raise ValueError(f"Duplicate {key} ids in patch")
@@ -255,6 +275,14 @@ def compile_command(raw: dict, current: dict | None = None) -> Snapshot:
                         if key == "blocks":
                             replacement["revision"] = previous["revision"] + 1 if previous else 0
                         if key == "blocks" and previous and previous["query"] == replacement["query"] and previous["query_alternatives"] == replacement["query_alternatives"] and previous["type"] == replacement["type"]:
+                            replacement.update(media=previous["media"], resource_state=previous["resource_state"], resource_reason=previous["resource_reason"])
+                        if key == "blocks" and previous and replacement["type"] == "image_block" and previous["type"] == "image_block":
+                            prev_items = {it["id"]: it for it in previous.get("image_items", [])}
+                            for item in replacement.get("image_items", []):
+                                old_item = prev_items.get(item["id"])
+                                if old_item and old_item["query"] == item["query"] and old_item.get("image_id") == item.get("image_id"):
+                                    item.update(media=old_item["media"], resource_state=old_item["resource_state"], resource_reason=old_item["resource_reason"])
+                        if key == "image_items" and previous and previous["query"] == replacement["query"] and previous.get("image_id") == replacement.get("image_id"):
                             replacement.update(media=previous["media"], resource_state=previous["resource_state"], resource_reason=previous["resource_reason"])
                         entries[entry.id] = replacement
                     for entry_id in command.delete.get(key, []):
@@ -362,9 +390,43 @@ def prepare_command(db, workspace_id: str, session_id: str, message_id: str, ver
 
 
 def ui_resources(snapshot: dict) -> list[dict]:
-    return [{"id": node["id"], "state": node["resource_state"],
-             "reason": node["resource_reason"], "has_fallback_svg": bool(node.get("fallback_svg"))}
-            for node in snapshot["blocks"] if node["type"] in IMAGE_NODE_TYPES]
+    resources: list[dict] = []
+    if snapshot.get("component") == "image_block":
+        if snapshot.get("image_items"):
+            for item in snapshot["image_items"]:
+                resources.append({
+                    "id": item["id"],
+                    "state": item.get("resource_state", "pending"),
+                    "reason": item.get("resource_reason", ""),
+                    "has_fallback_svg": False,
+                })
+        elif (snapshot.get("props") or {}).get("query"):
+            resources.append({
+                "id": snapshot["block_id"],
+                "state": snapshot.get("resource_state", "pending"),
+                "reason": snapshot.get("resource_reason", ""),
+                "has_fallback_svg": False,
+            })
+        return resources
+    for node in snapshot.get("blocks", []):
+        if node["type"] not in IMAGE_NODE_TYPES:
+            continue
+        if node["type"] == "image_block" and node.get("image_items"):
+            for item in node["image_items"]:
+                resources.append({
+                    "id": f"{node['id']}:{item['id']}",
+                    "state": item.get("resource_state", "pending"),
+                    "reason": item.get("resource_reason", ""),
+                    "has_fallback_svg": False,
+                })
+        else:
+            resources.append({
+                "id": node["id"],
+                "state": node["resource_state"],
+                "reason": node["resource_reason"],
+                "has_fallback_svg": bool(node.get("fallback_svg")),
+            })
+    return resources
 
 
 def _ui_summary(snapshot: dict) -> dict:
@@ -374,6 +436,8 @@ def _ui_summary(snapshot: dict) -> dict:
         root_children = sum(node["parent_id"] is None for node in snapshot["blocks"])
         result["document_capacity"] = {"remaining_nodes": MAX_DOCUMENT_NODES - count,
                                        "remaining_root_children": MAX_CONTAINER_CHILDREN - root_children}
+        result["resources"] = ui_resources(snapshot)
+    elif snapshot["component"] == "image_block":
         result["resources"] = ui_resources(snapshot)
     return result
 
@@ -589,6 +653,11 @@ def tool_definitions() -> list[dict]:
     node_properties.pop("resource_state", None)
     node_properties.pop("resource_reason", None)
     node_properties.pop("revision", None)
+    if "ImageBlockItem" in schema["$defs"]:
+        item_properties = schema["$defs"]["ImageBlockItem"]["properties"]
+        item_properties.pop("media", None)
+        item_properties.pop("resource_state", None)
+        item_properties.pop("resource_reason", None)
     # Offer the same bounded properties/nesting that the runtime accepts. Opaque
     # dictionaries caused real models to put chart props/rows directly on nodes.
     from copy import deepcopy
@@ -613,7 +682,9 @@ def tool_definitions() -> list[dict]:
     schema["required"] = ["op"]
     return [{"type": "function", "function": {
         "name": "ui_stream", "description": (
-            "Stream native interactive chart/graph/timeline/table/metric or composable document blocks among your text. "
+            "Stream native interactive chart/graph/timeline/table/metric, image_block, or composable document blocks among your text. "
+            "For standalone native images use component=image_block (or type=image_block inside document) with image_layout=gallery|bento|image_text|comparison|figure|thumbnail, optional aspect_ratio=16:9|4:3|1:1|auto, fit=cover|contain, and either a block-level props.query (+ optional max_images) or upsert.image_items=[{id,query,title?,description?,tag?,image_id?}]. "
+            "Choose image_layout by semantics: gallery for general multi-photo overview (default), bento for high-impact hero+2 details (use sparingly), image_text for multiple items introduced sequentially, comparison for side-by-side visual differences, figure (fit=contain) for diagrams/technical/paper figures, thumbnail for compact inline identification beside text. Never search images when they add no visual value (code, math, simple facts). Never fabricate image URLs. "
             "For document, upsert.blocks is a flat tree with stable id, optional parent_id and type. "
             "Types: paragraph,heading,caption,list,quote,code,math,divider,icon; image,image_group,gallery,figure,svg; "
             "chart,table,graph,diagram,timeline,metric,simulation,interactive; section,stack,row,column,columns,grid,card,media_text,tabs,accordion. "

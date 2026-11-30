@@ -118,7 +118,11 @@ Id = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]
 SourceKey = Annotated[str, Field(min_length=1, max_length=100), AfterValidator(safe_id)]
 Text = Annotated[str, Field(max_length=2000)]
 Scalar = Annotated[str, Field(max_length=2000)] | float | bool | None
-Component = Literal["chart", "graph", "timeline", "table", "metric", "document"]
+Component = Literal["chart", "graph", "timeline", "table", "metric", "document", "image_block"]
+ImageBlockLayout = Literal["gallery", "bento", "image_text", "comparison", "figure", "thumbnail"]
+ImageBlockAspectRatio = Literal["16:9", "4:3", "1:1", "auto"]
+ResourceState = Literal["pending", "ready", "unavailable"]
+ResourceReason = Literal["", "ready", "no_results", "search_failed", "download_failed", "timeout", "disabled", "provider_unavailable", "capacity", "storage_failed"]
 LegacyRailIcon = Literal["zap", "brain-circuit", "search", "layers", "shield", "lightbulb", "circle-dot", "check-check", "blocks", "sliders", "file-text", "database", "chart", "book-open", "target", "code"]
 # Identifiers only: the frontend resolves bundled, same-origin Microsoft 3D assets.
 FluentIcon = Annotated[str, Field(min_length=8, max_length=100, pattern=r"^fluent:[a-z0-9]+(?:-[a-z0-9]+)*$")]
@@ -162,6 +166,14 @@ class Props(StrictModel):
     # Example data must remain visibly identified after replay and export.
     data_kind: Literal["provided", "example"] = "provided"
     time_range: Annotated[str, Field(max_length=120)] = ""
+    # ImageBlock props (only used by component="image_block")
+    image_layout: ImageBlockLayout | None = None
+    aspect_ratio: ImageBlockAspectRatio | None = None
+    fit: Literal["contain", "cover", "scale-down"] | None = None
+    query: Annotated[str, Field(max_length=500)] = ""
+    query_alternatives: Annotated[list[Annotated[str, Field(min_length=1, max_length=150)]], Field(max_length=2)] = Field(default_factory=list)
+    caption: Annotated[str, Field(max_length=1000)] = ""
+    max_images: Annotated[int, Field(ge=1, le=12)] | None = None
 
 
 class Row(StrictModel):
@@ -202,10 +214,36 @@ class Item(StrictModel):
 class Media(StrictModel):
     """Server-resolved search results. Never accepted in model commands."""
     url: Annotated[str, Field(max_length=2000)]
+    image_id: Id | None = None
     file_id: Id | None = None
+    thumbnail_url: Annotated[str, Field(max_length=2000)] = ""
     source_url: Annotated[str, Field(max_length=2000)] = ""
     title: Annotated[str, Field(max_length=500)] = ""
+    caption: Annotated[str, Field(max_length=500)] = ""
     attribution: Annotated[str, Field(max_length=500)] = ""
+    provider: Annotated[str, Field(max_length=80)] = ""
+    license: Annotated[str, Field(max_length=200)] = ""
+    query: Annotated[str, Field(max_length=200)] = ""
+    width: Annotated[int, Field(ge=1, le=100000)] | None = None
+    height: Annotated[int, Field(ge=1, le=100000)] | None = None
+    status: Literal["pending", "ready", "failed", "unavailable"] = "ready"
+
+
+class ImageBlockItem(StrictModel):
+    """One semantic slot inside an ImageBlock."""
+    id: Id
+    image_id: Id | None = None
+    query: Annotated[str, Field(max_length=500)] = ""
+    query_alternatives: Annotated[list[Annotated[str, Field(min_length=1, max_length=150)]], Field(max_length=2)] = Field(default_factory=list)
+    title: Annotated[str, Field(max_length=240)] = ""
+    description: Annotated[str, Field(max_length=1000)] = ""
+    tag: Annotated[str, Field(max_length=120)] = ""
+    alt: Annotated[str, Field(max_length=500)] = ""
+    caption: Annotated[str, Field(max_length=1000)] = ""
+    # Server-resolved fields; rejected in model commands.
+    media: Media | None = None
+    resource_state: ResourceState = "pending"
+    resource_reason: ResourceReason = ""
 
 
 class DocumentNode(StrictModel):
@@ -215,7 +253,7 @@ class DocumentNode(StrictModel):
     revision: Annotated[int, Field(ge=0)] = 0
     type: Literal[
         "paragraph", "heading", "caption", "list", "quote", "code", "math", "table", "divider",
-        "image", "image_group", "gallery", "figure", "svg", "chart", "diagram", "graph",
+        "image", "image_group", "gallery", "image_block", "figure", "svg", "chart", "diagram", "graph",
         "timeline", "metric", "simulation", "interactive", "section", "stack", "row", "column", "columns",
         "grid", "card", "media_text", "tabs", "accordion",
         "feature_list", "step_list", "status_list", "rail_item", "icon",
@@ -228,7 +266,10 @@ class DocumentNode(StrictModel):
     width: Literal["reading", "full"] = "reading"
     weight: Annotated[int, Field(ge=1, le=6)] = 1
     image_variant: Literal["default", "hero", "thumbnail", "compact", "wide"] = "default"
+    image_layout: ImageBlockLayout | None = None
+    aspect_ratio: ImageBlockAspectRatio = "auto"
     fit: Literal["contain", "cover", "scale-down"] = "contain"
+    max_images: Annotated[int, Field(ge=1, le=12)] | None = None
     language: Annotated[str, Field(max_length=40, pattern=r"^[a-zA-Z0-9_+#.-]*$")] = ""
     query: Annotated[str, Field(max_length=500)] = ""
     query_alternatives: Annotated[list[Annotated[str, Field(min_length=1, max_length=150)]], Field(max_length=2)] = Field(default_factory=list)
@@ -244,9 +285,10 @@ class DocumentNode(StrictModel):
     visual: dict[str, object] | None = None
     icon: RailIcon | None = None
     item_status: Literal["pending", "active", "completed", "error"] | None = None
-    media: Annotated[list[Media], Field(max_length=6)] = Field(default_factory=list)
-    resource_state: Literal["pending", "ready", "unavailable"] = "pending"
-    resource_reason: Literal["", "ready", "no_results", "search_failed", "download_failed", "timeout", "disabled", "provider_unavailable", "capacity", "storage_failed"] = ""
+    image_items: Annotated[list[ImageBlockItem], Field(max_length=12)] = Field(default_factory=list)
+    media: Annotated[list[Media], Field(max_length=12)] = Field(default_factory=list)
+    resource_state: ResourceState = "pending"
+    resource_reason: ResourceReason = ""
 
     @model_validator(mode="after")
     def valid_visual(self):
@@ -265,11 +307,21 @@ class DocumentNode(StrictModel):
             raise ValueError("svg belongs to an svg node")
         if self.display_mode != "inline" and self.type != "svg":
             raise ValueError("display_mode belongs to an svg node")
-        if self.fallback_svg and self.type not in {"image", "image_group", "gallery"}:
+        if self.fallback_svg and self.type not in {"image", "image_group", "gallery", "image_block"}:
             raise ValueError("fallback_svg belongs to an image node")
-        if self.image_variant != "default" and self.type not in {"image", "image_group", "gallery", "figure"}:
+        if self.image_layout is not None and self.type != "image_block":
+            raise ValueError("image_layout belongs to an image_block node")
+        if self.image_items and self.type != "image_block":
+            raise ValueError("image_items belongs to an image_block node")
+        if self.image_items and len({entry.id for entry in self.image_items}) != len(self.image_items):
+            raise ValueError("Duplicate image_items ids")
+        if self.aspect_ratio != "auto" and self.type not in {"image", "image_group", "gallery", "image_block", "figure"}:
+            raise ValueError("aspect_ratio belongs to an image or figure node")
+        if self.max_images is not None and self.type not in {"image", "image_group", "gallery", "image_block"}:
+            raise ValueError("max_images belongs to an image node")
+        if self.image_variant != "default" and self.type not in {"image", "image_group", "gallery", "image_block", "figure"}:
             raise ValueError("image_variant belongs to an image or figure node")
-        if self.fit != "contain" and self.type not in {"image", "image_group", "gallery", "figure"}:
+        if self.fit != "contain" and self.type not in {"image", "image_group", "gallery", "image_block", "figure"}:
             raise ValueError("fit belongs to an image or figure node")
         if self.visual is not None:
             if set(self.visual) - {"props", "rows", "nodes", "edges", "items"}:
@@ -345,6 +397,7 @@ class Collections(StrictModel):
     edges: Annotated[list[Edge], Field(max_length=300)] = Field(default_factory=list)
     items: Annotated[list[Item], Field(max_length=100)] = Field(default_factory=list)
     blocks: Annotated[list[DocumentNode], Field(max_length=MAX_DOCUMENT_NODES)] = Field(default_factory=list)
+    image_items: Annotated[list[ImageBlockItem], Field(max_length=12)] = Field(default_factory=list)
 
 
 class InputPreview(StrictModel):
@@ -413,21 +466,26 @@ class Snapshot(Collections):
     checks: Annotated[list[CheckRule], Field(max_length=40)] = Field(default_factory=list)
     layout: Literal["inline", "block", "side"] | None = None
     preview: InputPreview | None = None
+    # Server-resolved block-level media for component="image_block" (never accepted in Command).
+    media: Annotated[list[Media], Field(max_length=12)] = Field(default_factory=list)
+    resource_state: ResourceState = "pending"
+    resource_reason: ResourceReason = ""
 
     @model_validator(mode="after")
     def consistent(self):
         self.data_model = validate_data_model(self.data_model)
         if len({rule.id for rule in self.checks}) != len(self.checks):
             raise ValueError("Duplicate check rule ids")
-        for field in ("rows", "nodes", "edges", "items", "blocks"):
+        for field in ("rows", "nodes", "edges", "items", "blocks", "image_items"):
             values = getattr(self, field)
             if len({value.id for value in values}) != len(values):
                 raise ValueError(f"Duplicate {field} ids")
         if len({column.key for column in self.props.columns}) != len(self.props.columns):
             raise ValueError("Duplicate column keys")
         allowed = {"chart": {"rows"}, "table": {"rows"}, "graph": {"nodes", "edges"},
-                   "timeline": {"items"}, "metric": {"items"}, "document": {"blocks"}}[self.component]
-        if any(getattr(self, key) for key in {"rows", "nodes", "edges", "items", "blocks"} - allowed):
+                   "timeline": {"items"}, "metric": {"items"}, "document": {"blocks"},
+                   "image_block": {"image_items"}}[self.component]
+        if any(getattr(self, key) for key in {"rows", "nodes", "edges", "items", "blocks", "image_items"} - allowed):
             raise ValueError("Collection does not belong to this component")
         validate_document(self.blocks)
         node_ids = {node.id for node in self.nodes}
@@ -471,7 +529,7 @@ class Command(StrictModel):
     checks: Annotated[list[CheckRule], Field(max_length=40)] = Field(default_factory=list)
     delete_paths: Annotated[list[Annotated[str, Field(min_length=2, max_length=200)]], Field(max_length=100)] = Field(default_factory=list)
     upsert: Collections = Field(default_factory=Collections)
-    delete: dict[Literal["rows", "nodes", "edges", "items", "blocks"], list[Id]] = Field(default_factory=dict)
+    delete: dict[Literal["rows", "nodes", "edges", "items", "blocks", "image_items"], list[Id]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def valid_operation(self):
@@ -481,11 +539,22 @@ class Command(StrictModel):
         for path in self.delete_paths:
             if parse_data_path(path) is None:
                 raise ValueError("Invalid data path in delete_paths")
-        if any(node.media or node.resource_state != "pending" or node.resource_reason for node in self.upsert.blocks):
+        if any(
+            node.media
+            or node.resource_state != "pending"
+            or node.resource_reason
+            or any(item.media is not None or item.resource_state != "pending" or item.resource_reason for item in node.image_items)
+            for node in self.upsert.blocks
+        ):
             raise ValueError("Media must be resolved by the server, not supplied by a model")
-        if any((node.query or node.query_alternatives) and node.type not in {"image", "image_group", "gallery"}
+        if any(
+            item.media is not None or item.resource_state != "pending" or item.resource_reason
+            for item in self.upsert.image_items
+        ):
+            raise ValueError("Media must be resolved by the server, not supplied by a model")
+        if any((node.query or node.query_alternatives) and node.type not in {"image", "image_group", "gallery", "image_block"}
                for node in self.upsert.blocks):
-            raise ValueError("Image queries require an image/image_group/gallery node. media_text is a layout: put query on a child image node and link it with parent_id.")
+            raise ValueError("Image queries require an image/image_group/gallery/image_block node. media_text is a layout: put query on a child image node and link it with parent_id.")
         if self.op == "mount" and (not self.component or self.base_revision != 0 or self.delete or self.delete_paths):
             raise ValueError("Mount requires component, base_revision=0, and no delete")
         if self.op != "mount" and self.component is not None:

@@ -3,6 +3,7 @@ import { TextWithCitations } from "./message-part-renderer";
 import { mathMarkdown } from "@/lib/markdown";
 import { Button } from "@/components/ui/button";
 import { ImageLightbox } from "./image-lightbox";
+import { ImageBlock, type ImageFollowUp } from "./image-block";
 import { SvgIllustration } from "./svg-illustration";
 import { useFileStreamUrl } from "@/hooks/use-file-stream-url";
 import { StreamUI } from "./stream-ui";
@@ -19,6 +20,7 @@ import "./rich-document.css";
 
 // Rich documents use the existing Markdown/math/code pipeline. Images are
 // exclusively resource nodes; raw HTML and HTML previews are never executed.
+const ImageActionsContext = createContext<{ followUp?: ImageFollowUp; canSave?: boolean }>({});
 const InterruptedContext = createContext(false);
 const SiblingPartsContext = createContext<MessagePart[] | undefined>(undefined);
 const BlockActionContext = createContext<((blockId: string, payload: Record<string, unknown>) => void) | undefined>(undefined);
@@ -71,6 +73,15 @@ function ResourceImage({ media, fallbackAlt, fallbackSvg, imageVariant = "defaul
     </figcaption>}
     {open && src && <ImageLightbox src={src} alt={alt || media.title} dialogTitle="图片预览" open={open} onOpenChange={setOpen} />}
   </figure>;
+}
+
+function DocumentImageBlock({ node }: { node: DocumentNode }) {
+  const { followUp, canSave } = useContext(ImageActionsContext);
+  const settled = useContext(InterruptedContext);
+  return <ImageBlock blockId={node.id} layout={node.image_layout ?? undefined} ratio={node.aspect_ratio}
+    fit={node.fit} title={node.label} description={node.text} caption={node.caption} maxImages={node.max_images}
+    items={node.image_items} media={node.media} state={node.resource_state} reason={node.resource_reason}
+    settled={settled} fallbackSvg={node.fallback_svg} onFollowUp={followUp} canSave={canSave} />;
 }
 
 function Images({ node }: { node: DocumentNode }) {
@@ -252,7 +263,7 @@ const NodeContent = memo(function NodeContent({ node, childrenByParent, scope }:
   </div>;
   const body = children.map(render);
   if (node.state === "error") return <p role="alert">{nodeLabel || nodeAlt || "此内容生成失败，请重试。"}</p>;
-  if (node.state === "pending" && !nodeText && !body.length && !["feature_list", "step_list", "status_list", "icon"].includes(node.type)) return <p className={`rich-doc__resource rich-doc__resource--${node.type}`} role="status">{nodeLabel || "正在准备内容…"}</p>;
+  if (node.state === "pending" && !nodeText && !body.length && !["feature_list", "step_list", "status_list", "icon", "image_block"].includes(node.type)) return <p className={`rich-doc__resource rich-doc__resource--${node.type}`} role="status">{nodeLabel || "正在准备内容…"}</p>;
   switch (node.type) {
     case "feature_list": case "step_list": case "status_list":
       return <RailList node={node} items={children} interrupted={interrupted} renderText={text => <Markdown text={text} />} />;
@@ -270,6 +281,7 @@ const NodeContent = memo(function NodeContent({ node, childrenByParent, scope }:
     case "svg":
       return node.svg ? <SvgIllustration alt={nodeAlt || nodeLabel || "SVG 图形"} caption={nodeCaption} displayMode={node.display_mode} label={nodeLabel} svg={node.svg} variant="node" />
         : <p className="rich-doc__resource rich-doc__resource--svg" role="status">{nodeLabel || nodeAlt || "正在准备图形…"}</p>;
+    case "image_block": return <DocumentImageBlock node={node} />;
     case "image": case "image_group": case "gallery": return <Images node={node} />;
     case "simulation": case "interactive": return <Simulation node={node} />;
     case "chart": case "table": case "graph": case "diagram": case "timeline": case "metric":
@@ -302,7 +314,7 @@ const NodeView = memo(function NodeView(props: {node: DocumentNode; childrenByPa
   return sameChildrenList(prev.childrenByParent.get(prev.node.id), next.childrenByParent.get(next.node.id));
 });
 
-export default function RichDocument({ snapshot, siblingParts, failed = false, settled = false, onBlockExplain }: { snapshot: UISnapshot; siblingParts?: MessagePart[]; failed?: boolean; settled?: boolean; onBlockExplain?: (blockId: string, payload: Record<string, unknown>) => void }) {
+export default function RichDocument({ snapshot, siblingParts, failed = false, settled = false, onBlockExplain, onImageFollowUp, canSaveImages }: { snapshot: UISnapshot; siblingParts?: MessagePart[]; failed?: boolean; settled?: boolean; onBlockExplain?: (blockId: string, payload: Record<string, unknown>) => void; onImageFollowUp?: ImageFollowUp; canSaveImages?: boolean }) {
   const scope = useContext(StreamUIStateScope);
   const messageOwnsOutline = useContext(MessageReadingContext);
   const sourceSiblingParts = useMemo(() => {
@@ -322,7 +334,7 @@ export default function RichDocument({ snapshot, siblingParts, failed = false, s
     return result;
   }, [blocks]);
   const roots = childrenByParent.get(null) ?? [];
-  return <BlockActionContext.Provider value={onBlockExplain}><SiblingPartsContext.Provider value={sourceSiblingParts}><InterruptedContext.Provider value={failed || settled}><div className="rich-doc rich-doc__flow">
+  return <ImageActionsContext.Provider value={{ followUp: onImageFollowUp, canSave: canSaveImages }}><BlockActionContext.Provider value={onBlockExplain}><SiblingPartsContext.Provider value={sourceSiblingParts}><InterruptedContext.Provider value={failed || settled}><div className="rich-doc rich-doc__flow">
     {snapshot.props.icon && <AnswerIcon name={snapshot.props.icon} size="small" label={snapshot.props.title} />}
     {!messageOwnsOutline && headings.length >= 2 && (snapshot.props.toc || snapshot.props.density === "editorial") && <DocumentTOC headings={headings} scope={scope} />}
     {snapshot.props.description && <p>{snapshot.props.description}</p>}
@@ -334,5 +346,5 @@ export default function RichDocument({ snapshot, siblingParts, failed = false, s
     <p className="rich-doc__resource" role="status">{snapshot.state === "streaming" && !failed && !settled ? "正在组织内容…" : "暂无可显示的内容"}</p>}
     {snapshot.props.source_note && <p className="rich-doc__caption">{snapshot.props.source_note}</p>}
     {snapshot.props.data_kind === "example" && <p className="rich-doc__caption">示例数据，仅用于说明</p>}
-  </div></InterruptedContext.Provider></SiblingPartsContext.Provider></BlockActionContext.Provider>;
+  </div></InterruptedContext.Provider></SiblingPartsContext.Provider></BlockActionContext.Provider></ImageActionsContext.Provider>;
 }

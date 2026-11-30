@@ -175,7 +175,7 @@ class UIArgumentStream:
                             if ("props", key) in self.complete}
         command["upsert"] = {}
         count = 0
-        for collection in ("blocks", "rows", "nodes", "edges", "items"):
+        for collection in ("blocks", "rows", "nodes", "edges", "items", "image_items"):
             entries = []
             for index, value in enumerate(raw.get("upsert", {}).get(collection, [])):
                 path = ("upsert", collection, index)
@@ -195,9 +195,9 @@ class UIArgumentStream:
                             and any(str(node.get(key, "")).strip() for key in ("label", "caption", "text"))):
                         node["state"] = "streaming"
                         entries.append(node)
-                    elif "id" in node and node_type in {"svg", "chart", "metric", "table", "graph", "diagram", "timeline"}:
+                    elif "id" in node and node_type in {"svg", "chart", "metric", "table", "graph", "diagram", "timeline", "image_block"}:
                         # Establish a stable slot before the data or SVG object closes.
-                        entries.append({key: node[key] for key in ("id", "parent_id", "type", "label", "alt") if key in node} | {"state": "pending"})
+                        entries.append({key: node[key] for key in ("id", "parent_id", "type", "label", "alt", "image_layout", "aspect_ratio") if key in node} | {"state": "pending"})
                 elif collection == "items" and isinstance(value, dict) and raw.get("component") != "metric":
                     item = {key: entry for key, entry in value.items() if path + (key,) in self.complete}
                     self._apply_progressive_keys(item, path, PROGRESSIVE_ITEM_KEYS)

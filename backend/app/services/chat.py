@@ -4094,6 +4094,15 @@ class ChatService:
                 for event in events:
                     if event.type == "web_activity":
                         activity = event.web_activity
+                        image_results = activity.get("image_results") if isinstance(activity, dict) else None
+                        if isinstance(image_results, list) and image_results:
+                            jobs = self._ensure_rich_media_jobs()
+                            jobs.registry.register_many(
+                                image_results,
+                                query=str(activity.get("target") or ""),
+                                provider="openai_responses",
+                                allowed_domains=set(getattr(self, "_rich_media_domains", [])),
+                            )
                         if activity.get("status") in {"pending", "streaming"}:
                             pending[activity.get("id")] = activity
                         else:
@@ -5346,27 +5355,61 @@ class ChatService:
         return segments[0], clean_full_text, plan.extra_records, plan.moved_records
 
     def _rich_media_provider(self):
+        if not getattr(self, "_rich_media_enabled", False):
+            return None
+        if hasattr(self, "_rich_image_provider_resolved"):
+            return self._rich_image_provider_resolved
         provider = getattr(self.agent_tool_runtime, "image_search_provider", None)
-        if provider is None and getattr(self, "_rich_media_enabled", False):
-            if not hasattr(self, "_rich_image_provider"):
-                try:
-                    self._rich_image_provider = self._image_search_provider_loader() if self._image_search_provider_loader else None
-                except AppError:
-                    self._rich_image_provider = None
-            provider = self._rich_image_provider
+        if provider is None:
+            try:
+                provider = self._image_search_provider_loader() if self._image_search_provider_loader else None
+            except AppError:
+                provider = None
+        native_lane = getattr(self.model_provider, "image_search_lane", None)
+        native = native_lane(float(self.settings.hosted_image_search_timeout_seconds)) if callable(native_lane) else None
+        if native is not None:
+            from app.providers.remote.image_search import ImageSearchRouter
+            lanes = provider.lanes if isinstance(provider, ImageSearchRouter) else [provider]
+            provider = ImageSearchRouter([*lanes, native]) if provider else native
+        self._rich_image_provider_resolved = provider
         return provider
+
+    def _ensure_rich_media_jobs(self):
+        from app.services.rich_media import MediaJobs
+        if not hasattr(self, "_rich_media_jobs"):
+            self._rich_media_jobs = MediaJobs()
+        return self._rich_media_jobs
 
     def _ui_tool_resource_feedback(self, output: str, meta: dict) -> str:
         update = meta.get("ui_stream")
         if not update or update["op"] not in {"mount", "patch", "revise"}:
             return output
-        pending = {node["id"] for node in update["snapshot"]["blocks"]
-                   if node["type"] in {"image", "image_group", "gallery"} and node["resource_state"] == "pending"}
+        snap = update["snapshot"]
+        pending: set[str] = set()
+        if snap.get("component") == "image_block":
+            if snap.get("image_items"):
+                pending.update(
+                    item["id"]
+                    for item in snap["image_items"]
+                    if item.get("resource_state", "pending") == "pending"
+                )
+            elif (snap.get("props") or {}).get("query") and snap.get("resource_state", "pending") == "pending":
+                pending.add(snap["block_id"])
+        else:
+            for node in snap.get("blocks", []):
+                if node["type"] == "image_block" and node.get("image_items"):
+                    for item in node["image_items"]:
+                        if item.get("resource_state", "pending") == "pending":
+                            pending.add(f"{node['id']}:{item['id']}")
+                elif node["type"] in {"image", "image_group", "gallery", "image_block"} and node["resource_state"] == "pending":
+                    pending.add(node["id"])
         if not pending:
             return output
-        if not getattr(self, "_rich_media_enabled", False):
+        jobs = getattr(self, "_rich_media_jobs", None)
+        has_native_images = bool(jobs is not None and jobs.registry.all_resources())
+        if not getattr(self, "_rich_media_enabled", False) and not has_native_images:
             reason = "disabled"
-        elif not callable(getattr(self._rich_media_provider(), "image_search", None)):
+        elif not has_native_images and not callable(getattr(self._rich_media_provider(), "image_search", None)):
             reason = "provider_unavailable"
         else:
             return output
@@ -5443,14 +5486,24 @@ class ChatService:
             ordinal += 1
             sequence += 1
 
-            if snapshot.component == "document" and snapshot.preview is None:
-                from app.services.rich_media import MediaJobs
-                if not hasattr(self, "_rich_media_jobs"):
-                    self._rich_media_jobs = MediaJobs()
-                provider = self._rich_media_provider() if any(
-                    node.query and node.type in {"image", "image_group", "gallery"} for node in snapshot.blocks
-                ) else None
-                self._rich_media_jobs.schedule(
+            if snapshot.component in {"document", "image_block"} and snapshot.preview is None:
+                jobs = self._ensure_rich_media_jobs()
+                needs_provider = False
+                if snapshot.component == "image_block":
+                    needs_provider = bool(
+                        snapshot.props.query
+                        or any(item.query or item.image_id for item in snapshot.image_items)
+                    )
+                else:
+                    needs_provider = any(
+                        (
+                            node.type in {"image", "image_group", "gallery", "image_block"}
+                            and (node.query or any(item.query or item.image_id for item in node.image_items))
+                        )
+                        for node in snapshot.blocks
+                    )
+                provider = self._rich_media_provider() if needs_provider else None
+                jobs.schedule(
                     snapshot.model_dump(mode="json"), provider, getattr(self, "_rich_media_enabled", False),
                     set(getattr(self, "_rich_media_domains", [])),
                     settings=self.settings,
@@ -5798,13 +5851,78 @@ class ChatService:
             if part is None or part.data.get("state") == "removed":
                 continue
             envelope = {k: part.data[k] for k in ENVELOPE_METADATA_KEYS if k in (part.data or {})}
-            data = {**part.data, "blocks": [dict(node) for node in part.data.get("blocks", [])]}
-            node = next((node for node in data["blocks"] if node["id"] == node_id and node["query"] == query
-                         and tuple(node.get("query_alternatives", [])) == alternatives
-                         and node["type"] in {"image", "image_group", "gallery"}
-                         and node["resource_state"] == "pending"), None)
-            if node is None:
-                continue
+            data = {
+                **part.data,
+                "blocks": [
+                    {**node, "image_items": [dict(it) for it in node.get("image_items", [])]}
+                    if node.get("image_items")
+                    else dict(node)
+                    for node in part.data.get("blocks", [])
+                ],
+                "image_items": [dict(it) for it in part.data.get("image_items", [])],
+            }
+            target_kind = "document_node"
+            target_node = None
+            target_item = None
+            if node_id == "__block__" and data.get("component") == "image_block":
+                if (data.get("props") or {}).get("query") == query and data.get("resource_state", "pending") == "pending":
+                    target_kind = "top_block"
+                else:
+                    continue
+            elif node_id.startswith("__item__::") and data.get("component") == "image_block":
+                item_id = node_id.split("__item__::", 1)[1]
+                target_item = next(
+                    (
+                        it for it in data["image_items"]
+                        if it["id"] == item_id
+                        and it.get("query", "") == query
+                        and tuple(it.get("query_alternatives", [])) == alternatives
+                        and it.get("resource_state", "pending") == "pending"
+                    ),
+                    None,
+                )
+                if target_item is None:
+                    continue
+                target_kind = "top_item"
+            elif "::item::" in node_id:
+                doc_node_id, item_id = node_id.split("::item::", 1)
+                target_node = next(
+                    (
+                        n for n in data["blocks"]
+                        if n["id"] == doc_node_id and n["type"] == "image_block"
+                    ),
+                    None,
+                )
+                if target_node is None:
+                    continue
+                target_item = next(
+                    (
+                        it for it in target_node.get("image_items", [])
+                        if it["id"] == item_id
+                        and it.get("query", "") == query
+                        and tuple(it.get("query_alternatives", [])) == alternatives
+                        and it.get("resource_state", "pending") == "pending"
+                    ),
+                    None,
+                )
+                if target_item is None:
+                    continue
+                target_kind = "document_item"
+            else:
+                target_node = next(
+                    (
+                        node for node in data["blocks"]
+                        if node["id"] == node_id
+                        and node["query"] == query
+                        and tuple(node.get("query_alternatives", [])) == alternatives
+                        and node["type"] in {"image", "image_group", "gallery", "image_block"}
+                        and node["resource_state"] == "pending"
+                    ),
+                    None,
+                )
+                if target_node is None:
+                    continue
+
             reason = getattr(media, "reason", "ready" if media else "no_results")
             if media:
                 from app.services.rich_media import persist_media
@@ -5812,17 +5930,52 @@ class ChatService:
                 # write. A WAL snapshot can otherwise fail immediately with
                 # SQLITE_BUSY_SNAPSHOT even when the normal writer is free.
                 self._flush_event_buffer()
-                media = persist_media(self.db, self.workspace_id, self.actor_id, session_id, media, self.settings,
-                    retry_locked=True)
+                media = persist_media(
+                    self.db,
+                    self.workspace_id,
+                    self.actor_id,
+                    session_id,
+                    media,
+                    self.settings,
+                    retry_locked=True,
+                    registry=jobs.registry,
+                )
                 reason = "ready" if media else "storage_failed"
-            node.update(media=media, resource_state="ready" if media else "unavailable", resource_reason=reason)
+            next_state = "ready" if media else "unavailable"
+            if target_kind == "top_block":
+                data["media"] = media
+                data["resource_state"] = next_state
+                data["resource_reason"] = reason
+            elif target_kind in {"top_item", "document_item"} and target_item is not None:
+                target_item["media"] = media[0] if media else None
+                target_item["resource_state"] = next_state
+                target_item["resource_reason"] = reason
+                if media and media[0].get("image_id"):
+                    target_item["media"]["image_id"] = media[0]["image_id"]
+            elif target_node is not None:
+                target_node.update(media=media, resource_state=next_state, resource_reason=reason)
             data["resource_revision"] = data.get("resource_revision", 0) + 1
             validated = Snapshot.model_validate(strip_part_envelope(data)).model_dump(mode="json")
             part.data = {**validated, **envelope} if envelope else validated
             if not hasattr(self, "_rich_media_published"):
                 self._rich_media_published = {}
-            published = self._rich_media_published.setdefault(block_id, {"blocks": [], "resource_revision": 0})
-            published["blocks"] = [old for old in published["blocks"] if old["id"] != node_id] + [dict(node)]
+            published = self._rich_media_published.setdefault(
+                block_id,
+                {"component": data.get("component"), "blocks": [], "image_items": [], "resource_revision": 0},
+            )
+            if target_kind == "top_block":
+                published["props"] = dict(validated.get("props") or {})
+                published["media"] = list(validated.get("media") or [])
+                published["resource_state"] = validated.get("resource_state", "pending")
+                published["resource_reason"] = validated.get("resource_reason", "")
+            elif target_kind == "top_item" and target_item is not None:
+                published["image_items"] = [
+                    old for old in published.get("image_items", []) if old["id"] != target_item["id"]
+                ] + [dict(target_item)]
+            elif target_node is not None:
+                published["blocks"] = [
+                    old for old in published.get("blocks", []) if old["id"] != target_node["id"]
+                ] + [dict(target_node)]
             published["resource_revision"] = max(published["resource_revision"], data["resource_revision"])
             event = self._append_event(
                 session_id=session_id, message_id=message_id, message_version_id=version_id,

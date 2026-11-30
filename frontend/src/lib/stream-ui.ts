@@ -94,12 +94,77 @@ const publicMediaURL = z.string().max(2000).refine((value) => {
       url.hostname.includes(".") && !/\.svg(?:$|[?#])/i.test(url.pathname);
   } catch { return false; }
 });
+export const imageBlockLayoutSchema = z.enum([
+  "gallery",
+  "bento",
+  "image_text",
+  "comparison",
+  "figure",
+  "thumbnail",
+]);
+export type ImageBlockLayout = z.infer<typeof imageBlockLayoutSchema>;
+
+export const imageBlockAspectRatioSchema = z.enum(["16:9", "4:3", "1:1", "auto"]);
+export type ImageBlockAspectRatio = z.infer<typeof imageBlockAspectRatioSchema>;
+
+const resourceStateSchema = z.enum(["pending", "ready", "unavailable"]);
+const resourceReasonSchema = z.enum([
+  "",
+  "ready",
+  "no_results",
+  "search_failed",
+  "download_failed",
+  "timeout",
+  "disabled",
+  "provider_unavailable",
+  "capacity",
+  "storage_failed",
+]);
+
+export const mediaItemSchema = z
+  .object({
+    url: publicMediaURL,
+    image_id: id.nullish(),
+    file_id: id.nullish(),
+    thumbnail_url: z.union([publicMediaURL, z.literal("")]).default(""),
+    source_url: z.union([publicMediaURL, z.literal("")]).default(""),
+    title: z.string().max(500).default(""),
+    caption: z.string().max(500).default(""),
+    attribution: z.string().max(500).default(""),
+    provider: z.string().max(80).default(""),
+    license: z.string().max(200).default(""),
+    query: z.string().max(200).default(""),
+    width: z.number().int().positive().max(100000).nullish(),
+    height: z.number().int().positive().max(100000).nullish(),
+    status: z.enum(["pending", "ready", "failed", "unavailable"]).default("ready"),
+  })
+  .strict();
+export type MediaItem = z.infer<typeof mediaItemSchema>;
+
+export const imageBlockItemSchema = z
+  .object({
+    id,
+    image_id: id.nullish(),
+    query: z.string().max(500).default(""),
+    query_alternatives: z.array(z.string().min(1).max(150)).max(2).default([]),
+    title: z.string().max(240).default(""),
+    description: z.string().max(1000).default(""),
+    tag: z.string().max(120).default(""),
+    alt: z.string().max(500).default(""),
+    caption: z.string().max(1000).default(""),
+    media: mediaItemSchema.nullish(),
+    resource_state: resourceStateSchema.default("pending"),
+    resource_reason: resourceReasonSchema.default(""),
+  })
+  .strict();
+export type ImageBlockItem = z.infer<typeof imageBlockItemSchema>;
+
 export const documentNodeSchema = z.object({
   id, parent_id: id.nullish(),
   state: z.enum(["pending", "streaming", "completed", "error"]).default("completed"),
   revision: z.number().int().nonnegative().default(0),
   type: z.enum(["paragraph", "heading", "caption", "list", "quote", "code", "math", "table", "divider",
-    "image", "image_group", "gallery", "figure", "svg", "chart", "diagram", "graph", "timeline",
+    "image", "image_group", "gallery", "image_block", "figure", "svg", "chart", "diagram", "graph", "timeline",
     "metric", "simulation", "interactive", "section", "stack", "row", "column", "columns", "grid", "card", "media_text", "tabs", "accordion",
     "feature_list", "step_list", "status_list", "rail_item", "icon"]),
   text: z.string().max(16000).default(""), label: z.string().max(240).default(""),
@@ -107,7 +172,10 @@ export const documentNodeSchema = z.object({
   align: z.enum(["start", "center", "end"]).default("start"), width: z.enum(["reading", "full"]).default("reading"),
   weight: z.number().int().min(1).max(6).default(1),
   image_variant: z.enum(["default", "hero", "thumbnail", "compact", "wide"]).default("default"),
+  image_layout: imageBlockLayoutSchema.nullish(),
+  aspect_ratio: imageBlockAspectRatioSchema.default("auto"),
   fit: z.enum(["contain", "cover", "scale-down"]).default("contain"),
+  max_images: z.number().int().min(1).max(12).nullish(),
   language: z.string().max(40).regex(/^[a-zA-Z0-9_+#.-]*$/).default(""),
   query: z.string().max(500).default(""), alt: z.string().max(500).default(""), caption: z.string().max(1000).default(""),
   svg: z.string().max(24000).default("").refine(value => !value || parseIllustrationSvg(value) !== null, "Unsafe SVG"),
@@ -120,19 +188,21 @@ export const documentNodeSchema = z.object({
   visual: z.record(z.string(), z.unknown()).nullish(),
   icon: railIconSchema.nullish(),
   item_status: z.enum(["pending", "active", "completed", "error"]).nullish(),
-  media: z.array(z.object({url: publicMediaURL, file_id: id.nullish(), source_url: z.union([publicMediaURL, z.literal("")]).default(""),
-    title: z.string().max(500).default(""), attribution: z.string().max(500).default("")}).strict()).max(6).default([]),
-  resource_state: z.enum(["pending", "ready", "unavailable"]).default("pending"),
-  resource_reason: z.enum(["", "ready", "no_results", "search_failed", "download_failed", "timeout", "disabled", "provider_unavailable", "capacity", "storage_failed"]).default(""),
+  image_items: z.array(imageBlockItemSchema).max(12).default([]),
+  media: z.array(mediaItemSchema).max(12).default([]),
+  resource_state: resourceStateSchema.default("pending"),
+  resource_reason: resourceReasonSchema.default(""),
 }).strict().superRefine((node, ctx) => {
   if (node.type === "icon" && node.icon == null) ctx.addIssue({code: "custom", message: "Standalone icon nodes require an icon"});
   if (node.type !== "rail_item" && node.item_status != null) ctx.addIssue({code: "custom", message: "item_status belongs to rail items"});
   if (node.svg && node.type !== "svg") ctx.addIssue({code: "custom", message: "svg belongs to svg nodes"});
   if (node.display_mode !== "inline" && node.type !== "svg") ctx.addIssue({code: "custom", message: "display_mode belongs to svg nodes"});
-  if (node.image_variant !== "default" && !["image", "image_group", "gallery", "figure"].includes(node.type)) {
+  if (node.image_layout != null && node.type !== "image_block") ctx.addIssue({code: "custom", message: "image_layout belongs to image_block nodes"});
+  if (node.image_items.length > 0 && node.type !== "image_block") ctx.addIssue({code: "custom", message: "image_items belongs to image_block nodes"});
+  if (node.image_variant !== "default" && !["image", "image_group", "gallery", "image_block", "figure"].includes(node.type)) {
     ctx.addIssue({code: "custom", message: "image_variant belongs to image or figure nodes"});
   }
-  if (node.fit !== "contain" && !["image", "image_group", "gallery", "figure"].includes(node.type)) {
+  if (node.fit !== "contain" && !["image", "image_group", "gallery", "image_block", "figure"].includes(node.type)) {
     ctx.addIssue({code: "custom", message: "fit belongs to image or figure nodes"});
   }
 });
@@ -157,7 +227,7 @@ export const uiSnapshotSchema = z
   .object({
     protocol: z.literal("suip/0.1"),
     block_id: id,
-    component: z.enum(["chart", "graph", "timeline", "table", "metric", "document"]),
+    component: z.enum(["chart", "graph", "timeline", "table", "metric", "document", "image_block"]),
     revision: z.number().int().nonnegative(),
     resource_revision: z.number().int().nonnegative().optional(),
     preview: z.object({
@@ -184,6 +254,13 @@ export const uiSnapshotSchema = z
         interaction: z.enum(["auto", "static", "explore"]).optional(),
         background: z.enum(["auto", "paper", "warm", "cool", "dark"]).optional(),
         graph_layout: z.enum(["flow", "mindmap"]).optional(),
+        image_layout: imageBlockLayoutSchema.nullish(),
+        aspect_ratio: imageBlockAspectRatioSchema.nullish(),
+        fit: z.enum(["contain", "cover", "scale-down"]).nullish(),
+        query: z.string().max(500).optional(),
+        query_alternatives: z.array(z.string().min(1).max(150)).max(2).optional(),
+        caption: z.string().max(1000).optional(),
+        max_images: z.number().int().min(1).max(12).nullish(),
       })
       .strict(),
     rows: z.array(row).max(500).default([]),
@@ -191,6 +268,10 @@ export const uiSnapshotSchema = z
     edges: z.array(edge).max(300).default([]),
     items: z.array(item).max(100).default([]),
     blocks: z.array(documentNodeSchema).max(160).optional(),
+    image_items: z.array(imageBlockItemSchema).max(12).optional(),
+    media: z.array(mediaItemSchema).max(12).optional(),
+    resource_state: resourceStateSchema.optional(),
+    resource_reason: resourceReasonSchema.optional(),
     data_model: z.record(z.string(), z.unknown()).refine(isValidDataModel, "Invalid data_model").optional(),
     checks: z.array(checkRuleSchema).max(40).optional(),
     // Artifact placement is added by the existing answer orchestration layer.
@@ -210,7 +291,7 @@ export const uiSnapshotSchema = z
       if (node.type === "rail_item" && !node.label.trim()) bad("Rail items require a title");
       if (node.type === "rail_item" && (!parentNode || !railTypes.has(parentNode.type))) bad("Rail item requires a rail list parent");
       if (parentNode && railTypes.has(parentNode.type) && node.type !== "rail_item") bad("Rail lists only accept rail items");
-      if (node.fallback_svg && !["image", "image_group", "gallery"].includes(node.type)) bad("Illustration fallback requires image node");
+      if (node.fallback_svg && !["image", "image_group", "gallery", "image_block"].includes(node.type)) bad("Illustration fallback requires image node");
       const parentId = node.parent_id ?? null;
       counts.set(parentId, (counts.get(parentId) ?? 0) + 1);
       const seen = new Set([node.id]);
@@ -274,6 +355,7 @@ export const uiSnapshotSchema = z
       timeline: ["items"],
       metric: ["items"],
       document: [],
+      image_block: [],
     };
     if (
       (["rows", "nodes", "edges", "items"] as const).some(

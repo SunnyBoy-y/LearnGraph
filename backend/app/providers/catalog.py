@@ -166,6 +166,40 @@ PROVIDER_TYPE_SPECS: tuple[ProviderTypeSpec, ...] = (
         image_search_modes=("text", "image"),
     ),
     ProviderTypeSpec(
+        provider_type="searxng_image_search",
+        role="image_search",
+        label="SearXNG 免费文搜图",
+        description=(
+            "复用自部署 SearXNG 的图片搜索分类（categories=images&format=json），"
+            "零按次 API 费用，支持中文景点与通用主题检索，兼容所有模型供应商。"
+        ),
+        requires_base_url=True,
+        requires_secret=False,
+        probe_notice="探测会向自部署 SearXNG 发送一次轻量图片搜索 JSON 请求。",
+        brand_id="searxng",
+        brand_icon_url="https://cdn.simpleicons.org/searxng",
+        documentation_url="https://docs.searxng.org",
+        image_search_modes=("text",),
+        is_free=True,
+    ),
+    ProviderTypeSpec(
+        provider_type="wikimedia_commons_image_search",
+        role="image_search",
+        label="Wikimedia Commons 开放图库",
+        description=(
+            "免费开放许可图库（Wikimedia Commons API）：无需 API Key，提供可追溯"
+            "作者与 CC 许可的百科/科普/地理/生物与技术参考图。"
+        ),
+        requires_base_url=False,
+        requires_secret=False,
+        default_base_url="https://commons.wikimedia.org",
+        probe_notice="探测会匿名查询一次 Wikimedia Commons API，不消耗任何额度。",
+        brand_id="wikimedia",
+        documentation_url="https://www.mediawiki.org/wiki/API:Main_page",
+        image_search_modes=("text",),
+        is_free=True,
+    ),
+    ProviderTypeSpec(
         provider_type="tavily_image_search",
         role="image_search",
         label="Tavily 文搜图",
@@ -686,6 +720,8 @@ IMAGE_SEARCH_PROVIDER_TYPES = frozenset(
 # image_search_provider_for_workspace 作为 qwen 专用通道的回退使用。
 REST_IMAGE_SEARCH_PROVIDER_TYPES = frozenset(
     {
+        "searxng_image_search",
+        "wikimedia_commons_image_search",
         "tavily_image_search",
         "openverse_image_search",
         "pexels_image_search",

@@ -116,7 +116,7 @@ from app.providers.remote.images import (
     OpenAIImagesProvider,
     UnavailableImageGenerationProvider,
 )
-from app.providers.remote.image_search import ImageSearchProvider
+from app.providers.remote.image_search import ImageSearchProvider, ImageSearchRouter
 from app.providers.remote.ollama import (
     OllamaChatProvider,
     OllamaEmbeddingProvider,
@@ -1926,17 +1926,12 @@ def _qwen_companion_for_workspace(
     return None
 
 
-def _rest_image_search_provider_for_workspace(
+def _rest_image_search_providers_for_workspace(
     db: Session,
     workspace_id: str,
     settings: Settings,
-) -> ImageSearchProvider | None:
-    """Resolve an enabled lightweight REST 文搜图 lane (Tavily/Openverse/Pexels/Pixabay).
-
-    Used as the fallback when no Qwen Responses companion with
-    ``hosted_image_search`` is configured. These lanes are text-only; the
-    runtime surfaces a clear error when an Agent passes ``image_url``.
-    """
+) -> list[ImageSearchProvider]:
+    """Resolve all enabled lightweight REST 文搜图 lanes in configured priority order."""
 
     candidates = list(
         db.scalars(
@@ -1950,6 +1945,7 @@ def _rest_image_search_provider_for_workspace(
             .order_by(*_provider_priority_order())
         ).all()
     )
+    resolved: list[ImageSearchProvider] = []
     for provider in candidates:
         spec = provider_type_spec(provider.provider_type)
         if spec is None:
@@ -1963,20 +1959,84 @@ def _rest_image_search_provider_for_workspace(
                 continue
             if not api_key:
                 continue
+        else:
+            try:
+                api_key = _secret_for_provider(db, workspace_id, provider, settings)
+            except Exception:
+                api_key = None
         base_url = _resolve_provider_base_url(
             settings, provider.provider_type, provider.base_url or spec.default_base_url
         )
         if not base_url:
             continue
-        return ImageSearchProvider(
-            provider_id=provider.id,
-            provider_type=provider.provider_type,
-            base_url=base_url,
-            api_key=api_key,
-            extra_headers=_extra_headers_from_capabilities(dict(provider.capabilities or {})),
-            timeout_seconds=float(settings.hosted_image_search_timeout_seconds),
-        )
-    return None
+        try:
+            resolved.append(
+                ImageSearchProvider(
+                    provider_id=provider.id,
+                    provider_type=provider.provider_type,
+                    base_url=base_url,
+                    api_key=api_key,
+                    extra_headers=_extra_headers_from_capabilities(dict(provider.capabilities or {})),
+                    timeout_seconds=float(settings.hosted_image_search_timeout_seconds),
+                    allow_private_bridge_urls=settings.allow_private_bridge_urls,
+                )
+            )
+        except (ValueError, FetchProviderError):
+            continue
+    return resolved
+
+
+def _rest_image_search_provider_for_workspace(
+    db: Session,
+    workspace_id: str,
+    settings: Settings,
+) -> ImageSearchProvider | None:
+    providers = _rest_image_search_providers_for_workspace(db, workspace_id, settings)
+    return providers[0] if providers else None
+
+
+def _searxng_reused_image_lanes(
+    db: Session,
+    workspace_id: str,
+    settings: Settings,
+) -> list[SearXNGSearchProvider]:
+    """Reuse an already-enabled workspace SearXNG search provider for free image search."""
+    candidates = list(
+        db.scalars(
+            select(ProviderConfig)
+            .where(
+                ProviderConfig.workspace_id == workspace_id,
+                ProviderConfig.enabled.is_(True),
+                ProviderConfig.remote_capability.is_(True),
+                ProviderConfig.provider_type == "searxng",
+            )
+            .order_by(*_provider_priority_order())
+        ).all()
+    )
+    lanes: list[SearXNGSearchProvider] = []
+    for provider in candidates:
+        if not provider.base_url:
+            continue
+        try:
+            api_key = _secret_for_provider(db, workspace_id, provider, settings)
+        except Exception:
+            api_key = None
+        base_url = _resolve_provider_base_url(settings, provider.provider_type, provider.base_url)
+        if not base_url:
+            continue
+        try:
+            lanes.append(
+                SearXNGSearchProvider(
+                    provider_id=provider.id,
+                    base_url=base_url,
+                    api_key=api_key,
+                    timeout_seconds=float(settings.hosted_image_search_timeout_seconds),
+                    allow_private_bridge_urls=settings.allow_private_bridge_urls,
+                )
+            )
+        except (ValueError, FetchProviderError):
+            continue
+    return lanes
 
 
 def image_search_provider_for_workspace(
@@ -1984,17 +2044,16 @@ def image_search_provider_for_workspace(
     workspace_id: str,
     settings: Settings,
 ) -> SearchProviderPort | None:
-    """Resolve the dedicated 文搜图/图搜图 companion lane for Agent tools.
+    """Resolve the unified image search lane/router for Agent tools and ImageBlock.
 
-    Prefers an explicitly enabled ``qwen_image_search`` provider; falls back to
-    a general Qwen model companion whose snapshot declares
-    ``hosted_image_search`` and the Responses protocol, then to the lightweight
-    REST 文搜图 lane (Tavily / Openverse / Pexels / Pixabay) when no Qwen
-    Responses path is configured.  The Qwen paths speak the Responses API only
-    (``POST /responses`` with the ``web_search_image`` / ``image_search``
-    tools), which is the documented transport for these tools.
+    Preserves explicit ``qwen_image_search`` priority, automatically reuses an
+    enabled SearXNG search provider as the default free image search lane
+    without needing a separate container or duplicate config, and chains
+    additional enabled lanes (e.g. Wikimedia Commons, Openverse, Tavily,
+    Pexels, Pixabay) through ``ImageSearchRouter``.
     """
 
+    lanes: list[Any] = []
     dedicated = _qwen_companion_for_workspace(
         db,
         workspace_id,
@@ -2005,18 +2064,41 @@ def image_search_provider_for_workspace(
         ),
         timeout_seconds=settings.hosted_image_search_timeout_seconds,
     )
-    if dedicated is not None:
-        return dedicated
-    fallback = _qwen_companion_for_workspace(
-        db,
-        workspace_id,
-        settings,
-        capability="hosted_image_search",
-        timeout_seconds=settings.hosted_image_search_timeout_seconds,
+    rest_lanes = _rest_image_search_providers_for_workspace(db, workspace_id, settings)
+    has_explicit_searxng = any(
+        getattr(item, "provider_type", "") == "searxng_image_search" for item in rest_lanes
     )
-    if fallback is not None:
-        return fallback
-    return _rest_image_search_provider_for_workspace(db, workspace_id, settings)
+    reused_searxng = [] if has_explicit_searxng else _searxng_reused_image_lanes(db, workspace_id, settings)
+
+    # Free SearXNG is the default text-to-image route. A dedicated reverse
+    # image provider is still selected for image-to-image requests.
+    searxng_first = [
+        item for item in rest_lanes if getattr(item, "provider_type", "") == "searxng_image_search"
+    ] + reused_searxng
+    other_rest = [
+        item for item in rest_lanes if getattr(item, "provider_type", "") != "searxng_image_search"
+    ]
+
+    lanes.extend(searxng_first)
+    if dedicated is not None:
+        lanes.append(dedicated)
+    else:
+        fallback = _qwen_companion_for_workspace(
+            db,
+            workspace_id,
+            settings,
+            capability="hosted_image_search",
+            timeout_seconds=settings.hosted_image_search_timeout_seconds,
+        )
+        if fallback is not None:
+            lanes.append(fallback)
+    lanes.extend(other_rest)
+
+    if not lanes:
+        return None
+    if len(lanes) == 1:
+        return lanes[0]
+    return ImageSearchRouter(lanes)
 
 
 def memory_provider_for_workspace(

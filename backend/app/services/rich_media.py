@@ -181,14 +181,41 @@ def _candidate_batches(provider, queries, progress):
             future.cancel()
 
 
-def search_media(provider, query: str, allowed_domains: set[str], *, limit=6, settings=None, alternatives=(), progress=None, contrast_queries=()) -> list[dict]:
+def _layout_default_limit(layout: str | None, max_images: int | None = None) -> int:
+    if isinstance(max_images, int) and max_images >= 1:
+        return min(max_images, 12)
+    if layout in {"figure", "thumbnail"}:
+        return 1
+    if layout == "comparison":
+        return 2
+    if layout == "bento":
+        return 3
+    return 6
+
+
+def search_media(
+    provider,
+    query: str,
+    allowed_domains: set[str],
+    *,
+    limit=6,
+    settings=None,
+    alternatives=(),
+    progress=None,
+    contrast_queries=(),
+    registry=None,
+    image_id: str | None = None,
+) -> list[dict]:
     """Resolve real search results into sanitized bytes, without a DB session.
 
     Prefer CDN thumbnails; API thumbnail proxies remain a backup when their
     originals are healthy. Provenance and every download hop stay checked.
     Bytes remain private to the worker result; only file IDs reach SSE.
     """
+    from app.services.media_registry import MediaResourceRegistry
+
     settings = settings or get_settings()
+    active_registry = registry if isinstance(registry, MediaResourceRegistry) else MediaResourceRegistry()
     results = MediaResult()
     progress = progress if progress is not None else {}
     progress.update(started=time.monotonic(), phase="initializing")
@@ -198,38 +225,52 @@ def search_media(provider, query: str, allowed_domains: set[str], *, limit=6, se
     batches = None
     search_session = None
     try:
+        # Step 1: Check MediaResourceRegistry first (reuse Responses-native or
+        # earlier turn results without redundant upstream image searches).
+        pre_registered_candidates: list[dict] = []
+        if image_id:
+            found = active_registry.get(image_id)
+            if found is not None and found.status not in {"failed", "unavailable"}:
+                pre_registered_candidates = [found.to_search_candidate()]
+        elif query:
+            reused = active_registry.find_by_query(query, limit=max(limit * 2, 6))
+            if reused:
+                pre_registered_candidates = [res.to_search_candidate() for res in reused]
+
         # A separate shallow provider copy avoids mutating shared configuration.
-        provider = copy.copy(provider)
-        if getattr(provider, "provider_type", "") == "openverse_image_search":
-            provider.prefer_catalogued_images = True
-        provider.timeout_seconds = min(getattr(provider, "timeout_seconds", 8), 8)
-        # Metadata lookup must not spend the download budget. In particular,
-        # source fallback and alternate queries share this deadline.
-        provider.resource_deadline = search_deadline
-        provider.resource_progress = progress
-        progress["provider"] = type(provider).__name__
-        session = getattr(provider, "resource_http_session", None)
-        if getattr(provider, "provider_type", "") == "openverse_image_search" and callable(session):
-            progress["phase"] = "search_client"
-            search_session = session()
-            search_session.__enter__()
-        if hasattr(provider, "max_results"):
-            # Inspect metadata before downloading: Openverse can rank an
-            # unrelated description match ahead of an explicit title match.
-            # This is a metadata candidate budget, not the number of pictures
-            # shown. A user's small explicit-search limit must not truncate
-            # candidates before relevance ranking (often hiding the plain
-            # subject behind several named variants).
-            provider.max_results = min(20, max(12, limit)) if getattr(provider, "provider_type", "") == "openverse_image_search" else min(provider.max_results, max(3, limit))
-        queries = list(dict.fromkeys([query, *alternatives]))[:3]
+        provider_copy = copy.copy(provider) if provider is not None else None
+        if provider_copy is not None:
+            if getattr(provider_copy, "provider_type", "") == "openverse_image_search":
+                provider_copy.prefer_catalogued_images = True
+            provider_copy.timeout_seconds = min(getattr(provider_copy, "timeout_seconds", 8), 8)
+            provider_copy.resource_deadline = search_deadline
+            provider_copy.resource_progress = progress
+            progress["provider"] = type(provider_copy).__name__
+            session = getattr(provider_copy, "resource_http_session", None)
+            if getattr(provider_copy, "provider_type", "") == "openverse_image_search" and callable(session):
+                progress["phase"] = "search_client"
+                search_session = session()
+                search_session.__enter__()
+            if hasattr(provider_copy, "max_results"):
+                provider_copy.max_results = (
+                    min(20, max(12, limit))
+                    if getattr(provider_copy, "provider_type", "") == "openverse_image_search"
+                    else min(provider_copy.max_results, max(3, limit * 2))
+                )
+        else:
+            progress["provider"] = "MediaResourceRegistry"
+
+        queries = list(dict.fromkeys([q for q in (query, *alternatives) if q]))[:3]
+
         def source_batches():
-            # A catalogue can return accurate metadata while its image origin
-            # is rate limited. Reuse the configured provider's general lane,
-            # rather than repeatedly downloading from that same origin.
-            for catalogued in ([True, False] if getattr(provider, "provider_type", "") == "openverse_image_search" else [False]):
-                provider.prefer_catalogued_images = catalogued
-                provider.resource_deadline = min(search_deadline, time.monotonic() + 10) if catalogued else search_deadline
-                lane = _candidate_batches(provider, queries, progress)
+            if pre_registered_candidates:
+                yield query, pre_registered_candidates
+            if provider_copy is None or not callable(getattr(provider_copy, "image_search", None)) or not queries:
+                return
+            for catalogued in ([True, False] if getattr(provider_copy, "provider_type", "") == "openverse_image_search" else [False]):
+                provider_copy.prefer_catalogued_images = catalogued
+                provider_copy.resource_deadline = min(search_deadline, time.monotonic() + 10) if catalogued else search_deadline
+                lane = _candidate_batches(provider_copy, queries, progress)
                 try:
                     for batch in lane:
                         yield batch
@@ -239,18 +280,21 @@ def search_media(provider, query: str, allowed_domains: set[str], *, limit=6, se
                     lane.close()
                 if progress.get("search_rate_limited"):
                     break
+
         batches = source_batches()
+        seen_urls: set[str] = set()
         for candidate_query, images in batches:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 results.reason = "timeout"
                 break
-            provider.timeout_seconds = min(provider.timeout_seconds, remaining)
+            if provider_copy is not None:
+                provider_copy.timeout_seconds = min(provider_copy.timeout_seconds, remaining)
             try:
                 progress["phase"] = "search"
                 if not isinstance(images, list):
                     raise ValueError("Invalid image search response")
-                if getattr(provider, "provider_type", "") == "openverse_image_search":
+                if provider_copy is not None and getattr(provider_copy, "provider_type", "") == "openverse_image_search":
                     images = _relevant_openverse_images(images, candidate_query, contrast_queries)
             except Exception:
                 if results.reason == "no_results":
@@ -258,12 +302,40 @@ def search_media(provider, query: str, allowed_domains: set[str], *, limit=6, se
                 continue
             if images:
                 results.reason = "download_failed"
+            provider_tag = str(
+                getattr(provider_copy, "last_lane_provider_type", "")
+                or getattr(provider_copy, "provider_type", "")
+                or "image_search"
+            )
             for image in images[:12]:
                 if time.monotonic() >= deadline:
                     break
                 try:
                     url = image.get("url", "")
+                    if not url or url in seen_urls:
+                        continue
+                    seen_urls.add(url)
                     source = image.get("source_url", "")
+                    reg_entry = active_registry.register(
+                        image,
+                        query=candidate_query or query,
+                        provider=str(image.get("provider") or provider_tag),
+                        allowed_domains=allowed_domains,
+                        url_validator=require_public_http_url,
+                    )
+                    if reg_entry is None:
+                        continue
+                    if active_registry.is_displayed(reg_entry.image_id) and not image_id:
+                        continue
+                    # Already cached in this turn? Reuse file_id directly without re-downloading!
+                    if reg_entry.file_id and reg_entry.status == "ready":
+                        results.reason = "ready"
+                        active_registry.mark_displayed(reg_entry.image_id)
+                        results.append(reg_entry.to_media_dict())
+                        if len(results) >= limit:
+                            break
+                        continue
+
                     def validate(value):
                         parsed = urlsplit(value)
                         if (len(value) > 2000 or parsed.scheme != "https" or parsed.username or parsed.password
@@ -274,19 +346,19 @@ def search_media(provider, query: str, allowed_domains: set[str], *, limit=6, se
                         return parsed.hostname
                     progress["phase"] = "host_validation"
                     hosts = {validate(url)}
+                    source_referer: str | None = None
                     if source:
-                        hosts.add(validate(source))
+                        source_host = validate(source)
+                        hosts.add(source_host)
+                        source_referer = f"https://{source_host}/"
                     candidates = [url]
                     thumbnail = image.get("thumbnail_url")
                     if thumbnail:
                         try:
                             hosts.add(validate(thumbnail))
-                            # Openverse's API thumbnail proxy can fail with
-                            # 424 even while the origin is healthy. Keep it as
-                            # a backup; other providers' CDN thumbnails still
-                            # come first to avoid fetching oversized originals.
-                            if (getattr(provider, "provider_type", "") == "openverse_image_search"
-                                    and urlsplit(thumbnail).hostname == urlsplit(provider.base_url).hostname):
+                            if (provider_copy is not None
+                                    and getattr(provider_copy, "provider_type", "") == "openverse_image_search"
+                                    and urlsplit(thumbnail).hostname == urlsplit(provider_copy.base_url).hostname):
                                 candidates.append(thumbnail)
                             else:
                                 candidates.insert(0, thumbnail)
@@ -299,22 +371,44 @@ def search_media(provider, query: str, allowed_domains: set[str], *, limit=6, se
                             continue
                         try:
                             progress["phase"] = "download"
-                            # One slow host must leave time for later images
-                            # and the model's alternative queries.
                             downloader.deadline = min(deadline, time.monotonic() + 3)
-                            response = downloader._download(candidate, allowed_hosts=hosts,
-                                # API-backed thumbnail endpoints negotiate a
-                                # renderer before returning image bytes. An
-                                # image-only Accept causes an avoidable 406;
-                                # decoded raster validation remains mandatory.
-                                max_bytes=min(settings.external_image_download_max_bytes, 2 * 1024 * 1024), accept="image/*,*/*;q=0.8")
-                            data, mime, *_ = downloader._sanitize_image(response.data)
+                            try:
+                                response = downloader._download(
+                                    candidate,
+                                    allowed_hosts=hosts,
+                                    max_bytes=min(settings.external_image_download_max_bytes, 2 * 1024 * 1024),
+                                    accept="image/*,*/*;q=0.8",
+                                )
+                            except Exception as dl_exc:
+                                # Anti-hotlink fallback: retry once with safe validated origin Referer on HTTP 403.
+                                if getattr(dl_exc, "details", {}).get("remote_status") == 403 and source_referer:
+                                    response = downloader._download(
+                                        candidate,
+                                        allowed_hosts=hosts,
+                                        max_bytes=min(settings.external_image_download_max_bytes, 2 * 1024 * 1024),
+                                        accept="image/*,*/*;q=0.8",
+                                        referer=source_referer,
+                                    )
+                                else:
+                                    raise
+                            data, mime, img_w, img_h, *_ = downloader._sanitize_image(response.data)
                             if len(data) > 2 * 1024 * 1024:
                                 raise ValueError("Image resource too large")
+                            cached_entry, is_dup = active_registry.mark_cached(
+                                reg_entry.image_id,
+                                data=data,
+                                width=img_w,
+                                height=img_h,
+                            )
+                            if is_dup:
+                                # Skip visually identical/near-identical image already selected.
+                                break
                             results.reason = "ready"
-                            results.append({"url": url, "source_url": source, "title": str(image.get("title", ""))[:500],
-                                "attribution": str(image.get("attribution") or image.get("license") or "")[:500],
-                                "_data": data, "_mime": mime})
+                            active_registry.mark_displayed(reg_entry.image_id)
+                            media_payload = (cached_entry or reg_entry).to_media_dict()
+                            media_payload["_data"] = data
+                            media_payload["_mime"] = mime
+                            results.append(media_payload)
                             break
                         except Exception as exc:
                             progress["last_error"] = _error_name(exc)
@@ -325,15 +419,16 @@ def search_media(provider, query: str, allowed_domains: set[str], *, limit=6, se
                                 progress["origin_limited"] = True
                             if time.monotonic() >= deadline:
                                 break
+                    else:
+                        active_registry.mark_failed(reg_entry.image_id)
                 except Exception as exc:
                     progress["last_error"] = _error_name(exc)
-                    # A bad result must not discard safe later search results.
                     continue
                 if len(results) >= limit:
                     break
-                if provider.prefer_catalogued_images and progress.get("origin_limited"):
+                if provider_copy is not None and getattr(provider_copy, "prefer_catalogued_images", False) and progress.get("origin_limited"):
                     break
-            if results:
+            if len(results) >= limit or results:
                 break
         if not results and progress.get("search_rate_limited"):
             results.reason = "search_failed"
@@ -351,7 +446,7 @@ def search_media(provider, query: str, allowed_domains: set[str], *, limit=6, se
     return results
 
 
-def persist_media(db, workspace_id, actor_id, session_id, media, settings, *, retry_locked=False):
+def persist_media(db, workspace_id, actor_id, session_id, media, settings, *, retry_locked=False, registry=None):
     """Publish through the existing workspace/blob/file services on the caller thread."""
     from sqlalchemy import func, select
     from app.domain.models import FileRecord
@@ -359,26 +454,34 @@ def persist_media(db, workspace_id, actor_id, session_id, media, settings, *, re
     def store():
         with db.begin_nested():
             quota = int(settings.workspace_storage_quota_bytes or 0)
-            if quota:
+            new_bytes = sum(len(item["_data"]) for item in media if "_data" in item)
+            if quota and new_bytes:
                 used = db.scalar(select(func.coalesce(func.sum(FileRecord.size_bytes), 0)).where(
                     FileRecord.workspace_id == workspace_id, FileRecord.lifecycle_status != "deleted")) or 0
-                if used + sum(len(item["_data"]) for item in media) > quota:
+                if used + new_bytes > quota:
                     return []
             workspace = SessionWorkspaceService(db, workspace_id, actor_id, settings)
             result = []
             for item in media:
+                if item.get("file_id") and "_data" not in item:
+                    result.append({k: v for k, v in item.items() if not k.startswith("_")})
+                    continue
                 data, mime = item["_data"], item["_mime"]
                 extension = {"image/jpeg": "jpg", "image/webp": "webp", "image/png": "png"}[mime]
                 digest = hashlib.sha256(data).hexdigest()
                 view = workspace.put_bytes(chat_session_id=session_id,
                     path=f"resources/rich/{digest}.{extension}", data=data, mime_type=mime,
                     role="input", source="external_download", publish_file=True, commit=False)
-                result.append({**{k: v for k, v in item.items() if not k.startswith("_")}, "file_id": view["file_id"]})
+                clean_entry = {**{k: v for k, v in item.items() if not k.startswith("_")}, "file_id": view["file_id"]}
+                if registry is not None and clean_entry.get("image_id"):
+                    reg = registry.get(clean_entry["image_id"])
+                    if reg is not None:
+                        reg.file_id = view["file_id"]
+                        reg.status = "ready"
+                result.append(clean_entry)
             return result
     try:
         if retry_locked:
-            # Caller has committed its event buffer, so restarting this small
-            # content-addressed write cannot discard uncommitted chat events.
             from app.core.database import retry_sqlite_locked
             return retry_sqlite_locked(db, store)
         return store()
@@ -389,33 +492,173 @@ def persist_media(db, workspace_id, actor_id, session_id, media, settings, *, re
 
 
 class MediaJobs:
-    def __init__(self):
+    def __init__(self, *, registry=None):
+        from app.services.media_registry import MediaResourceRegistry
+
         self.jobs: dict[tuple, tuple[Future, float]] = {}
         self.seen: set[tuple] = set()
         self.progress: dict[tuple, dict] = {}
+        self.registry: MediaResourceRegistry = registry if isinstance(registry, MediaResourceRegistry) else MediaResourceRegistry()
+
+    def _submit_one(
+        self,
+        key: tuple,
+        *,
+        provider,
+        enabled: bool,
+        domains: set[str],
+        query: str,
+        alternatives: list[str] | tuple[str, ...],
+        limit: int,
+        settings,
+        contrast_queries: tuple[str, ...] = (),
+        image_id: str | None = None,
+    ) -> None:
+        if key in self.seen:
+            return
+        self.seen.add(key)
+        future = Future()
+        progress = self.progress[key] = {"phase": "queued"}
+        has_registry_hit = bool(
+            (image_id and self.registry.get(image_id) is not None)
+            or (query and self.registry.find_by_query(query, limit=1))
+        )
+        can_search = (
+            (enabled or has_registry_hit)
+            and (has_registry_hit or (provider is not None and callable(getattr(provider, "image_search", None))))
+            and bool(query or image_id)
+            and len(self.seen) <= 16
+            and _CAPACITY.acquire(blocking=False)
+        )
+        if can_search:
+            future = _POOL.submit(
+                search_media,
+                provider,
+                query,
+                domains,
+                alternatives=alternatives,
+                limit=limit,
+                settings=settings,
+                progress=progress,
+                contrast_queries=contrast_queries,
+                registry=self.registry,
+                image_id=image_id,
+            )
+            future.add_done_callback(lambda _: _CAPACITY.release())
+        else:
+            reason = (
+                "disabled"
+                if not enabled and not has_registry_hit
+                else "provider_unavailable"
+                if (not has_registry_hit and (provider is None or not callable(getattr(provider, "image_search", None))))
+                else "no_results"
+                if not (query or image_id)
+                else "capacity"
+            )
+            future.set_result(MediaResult(reason=reason))
+        self.jobs[key] = (future, time.monotonic())
 
     def schedule(self, snapshot: dict, provider, enabled: bool, domains: set[str], *, settings=None):
+        block_id = snapshot["block_id"]
+        if snapshot.get("component") == "image_block":
+            props = snapshot.get("props") or {}
+            items = snapshot.get("image_items") or []
+            if items:
+                contrast = tuple(it.get("query", "") for it in items if it.get("query"))
+                for item in items:
+                    if item.get("resource_state", "pending") != "pending":
+                        continue
+                    q = item.get("query", "")
+                    alts = tuple(item.get("query_alternatives", []))
+                    img_id = item.get("image_id")
+                    key = (block_id, f"__item__::{item['id']}", q, alts)
+                    self._submit_one(
+                        key,
+                        provider=provider,
+                        enabled=enabled,
+                        domains=domains,
+                        query=q,
+                        alternatives=alts,
+                        limit=1,
+                        settings=settings,
+                        contrast_queries=tuple(c for c in contrast if c != q),
+                        image_id=img_id,
+                    )
+            elif snapshot.get("resource_state", "pending") == "pending" and props.get("query"):
+                q = props.get("query", "")
+                alts = tuple(props.get("query_alternatives", []))
+                key = (block_id, "__block__", q, alts)
+                self._submit_one(
+                    key,
+                    provider=provider,
+                    enabled=enabled,
+                    domains=domains,
+                    query=q,
+                    alternatives=alts,
+                    limit=_layout_default_limit(props.get("image_layout"), props.get("max_images")),
+                    settings=settings,
+                )
+            return
+
         for node in snapshot.get("blocks", []):
-            if node["type"] not in {"image", "image_group", "gallery"} or node["resource_state"] != "pending":
+            node_type = node["type"]
+            if node_type == "image_block":
+                items = node.get("image_items") or []
+                if items:
+                    contrast = tuple(it.get("query", "") for it in items if it.get("query"))
+                    for item in items:
+                        if item.get("resource_state", "pending") != "pending":
+                            continue
+                        q = item.get("query", "")
+                        alts = tuple(item.get("query_alternatives", []))
+                        key = (block_id, f"{node['id']}::item::{item['id']}", q, alts)
+                        self._submit_one(
+                            key,
+                            provider=provider,
+                            enabled=enabled,
+                            domains=domains,
+                            query=q,
+                            alternatives=alts,
+                            limit=1,
+                            settings=settings,
+                            contrast_queries=tuple(c for c in contrast if c != q),
+                            image_id=item.get("image_id"),
+                        )
+                    continue
+                if node.get("resource_state", "pending") != "pending":
+                    continue
+                key = (block_id, node["id"], node["query"], tuple(node.get("query_alternatives", [])))
+                self._submit_one(
+                    key,
+                    provider=provider,
+                    enabled=enabled,
+                    domains=domains,
+                    query=node["query"],
+                    alternatives=node.get("query_alternatives", []),
+                    limit=_layout_default_limit(node.get("image_layout"), node.get("max_images")),
+                    settings=settings,
+                )
                 continue
-            key = (snapshot["block_id"], node["id"], node["query"], tuple(node.get("query_alternatives", [])))
-            if key in self.seen:
+            if node_type not in {"image", "image_group", "gallery"} or node["resource_state"] != "pending":
                 continue
-            self.seen.add(key)
-            future = Future()
-            progress = self.progress[key] = {"phase": "queued"}
-            if enabled and provider is not None and callable(getattr(provider, "image_search", None)) and node["query"] and len(self.seen) <= 8 and _CAPACITY.acquire(blocking=False):
-                future = _POOL.submit(search_media, provider, node["query"], domains, alternatives=node.get("query_alternatives", []),
-                    limit=1 if node["type"] == "image" else 6, settings=settings, progress=progress,
-                    contrast_queries=tuple(other.get("query", "") for other in snapshot.get("blocks", [])
-                        if other["id"] != node["id"] and other["type"] in {"image", "image_group", "gallery"} and other.get("query")))
-                future.add_done_callback(lambda _: _CAPACITY.release())
-            else:
-                reason = ("disabled" if not enabled else "provider_unavailable"
-                          if provider is None or not callable(getattr(provider, "image_search", None))
-                          else "no_results" if not node["query"] else "capacity")
-                future.set_result(MediaResult(reason=reason))
-            self.jobs[key] = (future, time.monotonic())
+            key = (block_id, node["id"], node["query"], tuple(node.get("query_alternatives", [])))
+            self._submit_one(
+                key,
+                provider=provider,
+                enabled=enabled,
+                domains=domains,
+                query=node["query"],
+                alternatives=node.get("query_alternatives", []),
+                limit=1 if node_type == "image" else 6,
+                settings=settings,
+                contrast_queries=tuple(
+                    other.get("query", "")
+                    for other in snapshot.get("blocks", [])
+                    if other["id"] != node["id"]
+                    and other["type"] in {"image", "image_group", "gallery", "image_block"}
+                    and other.get("query")
+                ),
+            )
 
     def poll(self, *, finish=False):
         for key, (future, started) in list(self.jobs.items()):

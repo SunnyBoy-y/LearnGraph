@@ -570,12 +570,57 @@ def _prepare_inbound_media(
     return prompt_text, file_ids
 
 
-def _collect_assistant_part_media(db: Session, submission: MessageSubmission | None) -> list[dict]:
+def _extract_ui_image_media_and_sources(data: dict) -> tuple[list[dict], list[tuple[str, str]]]:
+    """Extract resolved image files and traceable source links from StreamUI ui parts."""
+    media_items: list[dict] = []
+    source_links: list[tuple[str, str]] = []
+    if not isinstance(data, dict) or data.get("state") == "removed":
+        return media_items, source_links
+
+    def _collect_media_obj(m: object, fallback_title: str = "") -> None:
+        if not isinstance(m, dict):
+            return
+        file_id = m.get("file_id")
+        title = str(m.get("title") or fallback_title or "图片").strip()
+        source_url = str(m.get("source_url") or "").strip()
+        if isinstance(file_id, str) and file_id:
+            media_items.append({
+                "kind": "image",
+                "file_id": file_id,
+            })
+        if source_url.startswith(("http://", "https://")):
+            source_links.append((title[:80], source_url))
+
+    if data.get("component") == "image_block":
+        block_title = str((data.get("props") or {}).get("title") or "")
+        for item in data.get("image_items") or []:
+            if isinstance(item, dict):
+                _collect_media_obj(item.get("media"), str(item.get("title") or block_title))
+        for m in data.get("media") or []:
+            _collect_media_obj(m, block_title)
+    elif data.get("component") == "document":
+        for node in data.get("blocks") or []:
+            if not isinstance(node, dict):
+                continue
+            if node.get("type") not in {"image", "image_group", "gallery", "image_block"}:
+                continue
+            node_title = str(node.get("label") or node.get("alt") or "")
+            for item in node.get("image_items") or []:
+                if isinstance(item, dict):
+                    _collect_media_obj(item.get("media"), str(item.get("title") or node_title))
+            for m in node.get("media") or []:
+                _collect_media_obj(m, node_title)
+    return media_items, source_links
+
+
+def _collect_assistant_part_media_and_sources(
+    db: Session, submission: MessageSubmission | None
+) -> tuple[list[dict], list[tuple[str, str]]]:
     from app.domain.models import MessagePartRecord
     from app.services.im_media import infer_im_media_kind
 
     if not submission or not submission.message_version_id:
-        return []
+        return [], []
     parts = list(
         db.scalars(
             select(MessagePartRecord).where(
@@ -586,9 +631,23 @@ def _collect_assistant_part_media(db: Session, submission: MessageSubmission | N
         )
     )
     media: list[dict] = []
+    source_links: list[tuple[str, str]] = []
     seen_files: set[str] = set()
+    seen_sources: set[str] = set()
     for part in parts:
         data = part.data if isinstance(part.data, dict) else {}
+        if part.part_type == "ui":
+            ui_media, ui_sources = _extract_ui_image_media_and_sources(data)
+            for entry in ui_media:
+                fid = entry.get("file_id")
+                if isinstance(fid, str) and fid and fid not in seen_files:
+                    seen_files.add(fid)
+                    media.append(entry)
+            for label, url in ui_sources:
+                if url not in seen_sources:
+                    seen_sources.add(url)
+                    source_links.append((label, url))
+            continue
         file_id = data.get("file_id")
         if not isinstance(file_id, str) or not file_id or file_id in seen_files:
             continue
@@ -611,6 +670,11 @@ def _collect_assistant_part_media(db: Session, submission: MessageSubmission | N
         else:
             continue
         seen_files.add(file_id)
+    return media, source_links
+
+
+def _collect_assistant_part_media(db: Session, submission: MessageSubmission | None) -> list[dict]:
+    media, _ = _collect_assistant_part_media_and_sources(db, submission)
     return media
 
 
@@ -750,6 +814,7 @@ def _build_outbound_media(
     from app.services.im_media import extract_html_blocks, render_html_to_png, store_im_bytes, synthesize_tts_audio
 
     outbound_media: list[dict] = []
+    image_source_links: list[tuple[str, str]] = []
     if binding.session_id:
         query = select(MessageSubmission).where(
             MessageSubmission.workspace_id == row.workspace_id,
@@ -757,9 +822,18 @@ def _build_outbound_media(
             MessageSubmission.idempotency_key_hash == digest(f"im:{row.id}"),
         )
         submission = db.scalar(query)
-        outbound_media.extend(_collect_assistant_part_media(db, submission))
+        part_media, image_source_links = _collect_assistant_part_media_and_sources(db, submission)
+        outbound_media.extend(part_media)
 
     cleaned_text, html_blocks = extract_html_blocks(text)
+    if image_source_links:
+        source_lines = [
+            f"- {label}: {url}" if label else f"- {url}"
+            for label, url in image_source_links[:8]
+            if url not in cleaned_text
+        ]
+        if source_lines:
+            cleaned_text = f"{cleaned_text.rstrip()}\n\n图片来源：\n" + "\n".join(source_lines)
     html_render_ok: list[bool] = []
     for idx, html_block in enumerate(html_blocks):
         try:

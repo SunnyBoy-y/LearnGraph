@@ -283,6 +283,7 @@ class PublicImageDownloadClient:
         accept: str,
         max_bytes: int,
         timeout: float,
+        referer: str | None = None,
     ) -> tuple[int, dict[str, str], bytes]:
         """Perform one pinned HTTP GET hop, reusing a keep-alive connection.
 
@@ -319,15 +320,18 @@ class PublicImageDownloadClient:
             try:
                 if getattr(connection, "sock", None) is not None:
                     connection.sock.settimeout(timeout)
+                request_headers = {
+                    "Host": host,
+                    "User-Agent": "LearnGraph-ExternalAcquisition/1.0",
+                    "Accept": accept,
+                    "Accept-Encoding": "identity",
+                }
+                if referer:
+                    request_headers["Referer"] = referer
                 connection.request(
                     "GET",
                     path,
-                    headers={
-                        "Host": host,
-                        "User-Agent": "LearnGraph-ExternalAcquisition/1.0",
-                        "Accept": accept,
-                        "Accept-Encoding": "identity",
-                    },
+                    headers=request_headers,
                 )
                 response = connection.getresponse()
                 status = int(response.status)
@@ -383,6 +387,7 @@ class PublicImageDownloadClient:
         allowed_hosts: set[str],
         max_bytes: int,
         accept: str = "*/*",
+        referer: str | None = None,
     ) -> DownloadedResponse:
         requested_url = url.strip()
         current = requested_url
@@ -405,6 +410,7 @@ class PublicImageDownloadClient:
                 accept=accept,
                 max_bytes=max_bytes,
                 timeout=float(self.settings.external_download_timeout_seconds),
+                **({"referer": referer} if referer else {}),
             )
             if status in REDIRECT_STATUSES:
                 location = headers.get("location")

@@ -26,6 +26,7 @@ from app.providers.remote.search import (
 class QwenResponsesToolProvider:
     """Use an enabled Qwen model as a companion hosted-tool provider."""
 
+    supports_reverse_image = True
     remote_capability = True
 
     def __init__(

@@ -42,6 +42,7 @@ import { AnswerIcon } from "./answer-icon";
 import { presentation } from "@/genui/presentation-simplifier";
 import { ChartLegend, ChartTheme, ChartTooltip, VisualizationFrame } from "./visualization-frame";
 import type { ContentAction } from "./inline-content";
+import { ImageBlock, type ImageFollowUp } from "./image-block";
 import "./stream-ui.css";
 import "@/genui/layout-tokens.css";
 
@@ -54,6 +55,8 @@ type ViewProps = {
   onBlockExplain?: (blockId: string, payload: Record<string, unknown>) => void;
   toolsOpen?: boolean;
   expanded?: boolean;
+  onImageFollowUp?: ImageFollowUp;
+  canSaveImages?: boolean;
 };
 const format = (value: unknown) =>
   value == null
@@ -643,6 +646,14 @@ function Empty({settled = false}: {settled?: boolean}) {
   );
 }
 
+function ImageBlockView({ snapshot, settled, failed, onImageFollowUp, canSaveImages }: ViewProps) {
+  return <ImageBlock blockId={snapshot.block_id} layout={snapshot.props.image_layout ?? undefined}
+    ratio={snapshot.props.aspect_ratio ?? undefined} fit={snapshot.props.fit} title={snapshot.props.title}
+    description={snapshot.props.description} caption={snapshot.props.caption} maxImages={snapshot.props.max_images}
+    items={snapshot.image_items} media={snapshot.media} state={snapshot.resource_state} reason={snapshot.resource_reason}
+    settled={settled || failed} onFollowUp={onImageFollowUp} canSave={canSaveImages} />;
+}
+
 /** Only this registry can instantiate components; model data cannot execute code. */
 const UI_REGISTRY: Record<UISnapshot["component"], ComponentType<ViewProps>> = {
   chart: ChartView,
@@ -651,6 +662,7 @@ const UI_REGISTRY: Record<UISnapshot["component"], ComponentType<ViewProps>> = {
   timeline: TimelineView,
   metric: MetricView,
   document: lazy(() => import("./rich-document")),
+  image_block: ImageBlockView,
 };
 class UIErrorBoundary extends Component<
   { children: ReactNode },
@@ -709,6 +721,7 @@ function ValidatedUI({
   const boundDescription = useBoundText(snapshot.props.description);
   const View = UI_REGISTRY[snapshot.component];
   const isDocument = snapshot.component === "document";
+  const isInlineMedia = snapshot.component === "image_block";
   const isGraph = snapshot.component === "graph";
   const [toolsOpen, setToolsOpen] = useStreamUIState("tools_open", false);
   const toolLabel = snapshot.component === "chart" && snapshot.props.interaction !== "static" ? "探索图表" : snapshot.component === "table" && presentation(snapshot).tableExplore ? "筛选和排序" : "";
@@ -767,6 +780,10 @@ function ValidatedUI({
         siblingParts={siblingParts}
         failed={failed}
         settled={settled}
+        canSaveImages={Boolean(onAction) && (interactive || snapshot.state === "streaming")}
+        onImageFollowUp={interactive && onAction ? (fileId, title) => onAction({
+          componentId: partId, componentType: "stream_ui", event: "image.follow_up", payload: { fileId, title },
+        }) : undefined}
         onExplain={
           canExplain
             ? (nodeId) => {
@@ -783,7 +800,7 @@ function ValidatedUI({
       /></Suspense>;
   return (
     <section
-      className={isDocument ? `message-component stream-ui stream-ui--document${embedded ? " stream-ui--embedded" : ""}` : "stream-ui stream-ui--visualization"}
+      className={isDocument ? `message-component stream-ui stream-ui--document${embedded ? " stream-ui--embedded" : ""}` : isInlineMedia ? "stream-ui stream-ui--image" : "stream-ui stream-ui--visualization"}
       data-ui-component={snapshot.component}
       data-presentation={isGraph ? "canvas" : presentation(snapshot).form}
       data-density={snapshot.props.density}
@@ -792,7 +809,7 @@ function ValidatedUI({
       aria-busy={snapshot.state === "streaming" && !failed}
     >
       {snapshot.preview && <p className="stream-ui__status" role="status">{failed || settled ? "内容生成中断，显示已接收部分" : "内容正在生成…"}</p>}
-      {isDocument ? renderView() : <VisualizationFrame
+      {isDocument || isInlineMedia ? renderView() : <VisualizationFrame
         title={boundTitle || snapshot.props.title}
         description={isGraph ? undefined : boundDescription}
         icon={snapshot.props.icon && <AnswerIcon name={snapshot.props.icon} />}

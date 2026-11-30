@@ -8204,6 +8204,11 @@ export function ChatCanvasPage() {
         return send(action.payload.prompt, { graphAction: "none", generationMode: "text", analysisOnly: true });
       }
       if (action.componentType === "stream_ui") {
+        if (action.event === "image.follow_up") {
+          const { fileId, title } = action.payload;
+          if (typeof fileId !== "string" || !fileId) return;
+          return send(`请结合这张图片${typeof title === "string" ? `（${title.slice(0, 200)}）` : ""}，解释图中的主要内容和值得注意的细节。`, { fileIds: [fileId], graphAction: "none", generationMode: "text" });
+        }
         if (action.event !== "explain" && action.event !== "graph.node.explain" && action.event !== "document.block.explain") return;
         const uiAction = {
           part_id: action.componentId,

@@ -220,6 +220,91 @@ class SearXNGSearchProvider:
                 break
         return dedupe_search_results(results)
 
+    def image_search(
+        self,
+        query: str,
+        *,
+        image_url: str | None = None,
+        max_results: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Search public images through the configured SearXNG instance (categories=images)."""
+        if image_url is not None:
+            raise SearchProviderError(
+                "SearXNG 免费图搜仅支持文搜图，不支持图搜图（image_url）。"
+            )
+        headers = {"Accept": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        limit = max(1, min(int(max_results or getattr(self, "max_results", 12) or 12), 20))
+        try:
+            with httpx.Client(
+                headers=headers,
+                timeout=self.timeout_seconds,
+                transport=self.transport,
+                follow_redirects=False,
+            ) as client:
+                response = client.get(
+                    f"{self.base_url}/search",
+                    params={"q": query, "categories": "images", "format": "json"},
+                )
+        except httpx.TimeoutException as exc:
+            raise SearchProviderTimeout("Search provider timed out") from exc
+        except httpx.HTTPError as exc:
+            raise SearchProviderError("Search provider request failed") from exc
+        if not response.is_success:
+            raise SearchProviderError(f"Search provider returned HTTP {response.status_code}")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise SearchProviderResponseError("Search provider returned non-JSON data") from exc
+        raw_results = payload.get("results") if isinstance(payload, dict) else None
+        if not isinstance(raw_results, list):
+            raise SearchProviderResponseError("Search provider response has no results array")
+
+        seen: set[str] = set()
+        results: list[dict[str, Any]] = []
+        for item in raw_results:
+            if not isinstance(item, dict):
+                continue
+            img_url = _safe_image_url(
+                item.get("img_src") or item.get("image_url") or item.get("thumbnail_src")
+            )
+            if not img_url:
+                continue
+            dedupe_key = normalize_result_url(img_url)
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+            thumb_url = _safe_image_url(item.get("thumbnail_src") or item.get("thumbnail"))
+            source_url = _safe_image_url(item.get("url"))
+            title = str(item.get("title") or item.get("content") or query or "SearXNG 图片").strip()[:1_000]
+            caption = str(item.get("content") or "").strip()[:500]
+            entry: dict[str, Any] = {
+                "title": title,
+                "url": img_url[:4_000],
+                "provider": "searxng",
+            }
+            if caption:
+                entry["caption"] = caption
+            if source_url:
+                entry["source_url"] = source_url[:4_000]
+            if thumb_url:
+                entry["thumbnail_url"] = thumb_url[:4_000]
+            resolution = str(item.get("resolution") or "").strip()
+            if "x" in resolution.lower():
+                parts = resolution.lower().split("x", 1)
+                if parts[0].strip().isdigit() and parts[1].strip().isdigit():
+                    entry["width"] = int(parts[0].strip())
+                    entry["height"] = int(parts[1].strip())
+            if item.get("license"):
+                entry["license"] = str(item.get("license"))[:200]
+            if item.get("source"):
+                entry["attribution"] = str(item.get("source"))[:500]
+            results.append(entry)
+            if len(results) >= limit:
+                break
+        return results
+
     def probe(self) -> dict[str, object]:
         results = self.search("LearnGraph provider capability check", 1)
         return {

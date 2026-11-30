@@ -404,6 +404,8 @@ class _StreamingHTTPProvider:
         self.extra_headers = dict(extra_headers or {})
         self.authorization_scheme = authorization_scheme
         self._http_client: _ReusableHTTPClient | None = None
+        self.last_image_results: list[dict[str, Any]] = []
+        self._native_image_search_unsupported: bool = False
 
     def _client(self) -> httpx.Client:
         if self._http_client is None:
@@ -505,13 +507,99 @@ class _StreamingHTTPProvider:
         if responses and options.native_web_search:
             raw_tools = payload.get("tools")
             tools = list(raw_tools) if isinstance(raw_tools, list) else []
+            use_image_search = self.capabilities.get("native_image_search_inline") is True and self._supports_responses_image_search()
             if not any(
                 isinstance(item, dict) and item.get("type") == "web_search"
                 for item in tools
             ):
-                tools.append({"type": "web_search"})
+                web_tool: dict[str, Any] = {"type": "web_search"}
+                if use_image_search:
+                    max_images = self.capabilities.get("native_image_search_max_results", 6)
+                    try:
+                        max_images = max(1, min(int(max_images), 12))
+                    except (TypeError, ValueError):
+                        max_images = 6
+                    web_tool["search_content_types"] = ["image", "text"]
+                    web_tool["image_settings"] = {
+                        "max_results": max_images,
+                        "caption": True,
+                    }
+                tools.append(web_tool)
             payload["tools"] = tools
+            if use_image_search:
+                include = list(payload.get("include") or []) if isinstance(payload.get("include"), list) else []
+                if "web_search_call.results" not in include:
+                    include.append("web_search_call.results")
+                payload["include"] = include
         return payload
+
+    def _supports_responses_image_search(self) -> bool:
+        if getattr(self, "_native_image_search_unsupported", False):
+            return False
+        explicit = self.capabilities.get("native_image_search")
+        if explicit is False:
+            return False
+        if explicit is True:
+            return True
+        return _is_openai_origin(self.base_url)
+
+    @staticmethod
+    def _payload_uses_responses_image_search(payload: dict[str, Any]) -> bool:
+        tools = payload.get("tools")
+        if isinstance(tools, list):
+            for item in tools:
+                if isinstance(item, dict) and item.get("type") == "web_search" and (
+                    "search_content_types" in item or "image_settings" in item
+                ):
+                    return True
+        include = payload.get("include")
+        return isinstance(include, list) and "web_search_call.results" in include
+
+    @staticmethod
+    def _strip_responses_image_search(payload: dict[str, Any]) -> dict[str, Any]:
+        stripped = dict(payload)
+        tools = stripped.get("tools")
+        if isinstance(tools, list):
+            next_tools = []
+            for item in tools:
+                if isinstance(item, dict) and item.get("type") == "web_search":
+                    next_tools.append(
+                        {
+                            k: v
+                            for k, v in item.items()
+                            if k not in {"search_content_types", "image_settings"}
+                        }
+                    )
+                else:
+                    next_tools.append(item)
+            stripped["tools"] = next_tools
+        include = stripped.get("include")
+        if isinstance(include, list):
+            next_include = [item for item in include if item != "web_search_call.results"]
+            if next_include:
+                stripped["include"] = next_include
+            else:
+                stripped.pop("include", None)
+        return stripped
+
+    @staticmethod
+    def _is_image_search_compat_error(exc: ProviderHTTPError) -> bool:
+        status = getattr(exc, "status_code", None)
+        if status not in {400, 422}:
+            return False
+        message = str(exc).casefold()
+        return any(
+            token in message
+            for token in (
+                "search_content_types",
+                "image_settings",
+                "web_search_call.results",
+                "unknown parameter",
+                "unrecognized",
+                "unsupported",
+                "include",
+            )
+        )
 
     def _audit_thinking_off(self) -> None:
         """L3 不变量：本轮意图 = ``off``，上游却仍在思考 ⇒ 违约。**fail-loud，不 fail-closed**。
@@ -956,6 +1044,40 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             )
         return completed
 
+    def image_search_lane(self, timeout_seconds: float):
+        from app.providers.remote.image_search import ImageSearchProvider
+
+        if self.capabilities.get("native_image_search") is not True or not self.api_key or not self._supports_responses_image_search() or self.authorization_scheme.casefold() != "bearer":
+            return None
+        return ImageSearchProvider(
+            provider_id=self.provider_id, provider_type="openai_responses_image_search",
+            model_id=self.model_id, base_url=self.base_url, api_key=self.api_key,
+            extra_headers=self.extra_headers, transport=self.transport, timeout_seconds=timeout_seconds,
+        )
+
+    def _merge_image_results(self, raw_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not raw_items:
+            return []
+        from app.providers.remote.search import normalize_result_url
+
+        existing = {
+            normalize_result_url(str(item.get("url") or ""))
+            for item in self.last_image_results
+            if isinstance(item, dict) and item.get("url")
+        }
+        added: list[dict[str, Any]] = []
+        for item in raw_items:
+            url = str(item.get("url") or "")
+            if not url:
+                continue
+            key = normalize_result_url(url)
+            if key in existing:
+                continue
+            existing.add(key)
+            self.last_image_results.append(item)
+            added.append(item)
+        return added
+
     def _complete_response_metadata(
         self,
         event: dict[str, Any],
@@ -981,6 +1103,9 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             raise ProviderResponseError(
                 f"Responses stream completed with unexpected status '{status}'"
             )
+        from app.providers.remote.image_search import extract_openai_responses_image_results
+
+        self._merge_image_results(extract_openai_responses_image_results(response))
         self.last_citation_text, self.last_sources = citations.collect()
         self.last_usage = self._usage_from_response(response)
         return response, self._response_items(response)
@@ -991,45 +1116,66 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                 {"model": self.model_id, "input": prompt, "stream": True, "store": False},
                 responses=True,
             )
-            with client.stream(
-                "POST",
-                f"{self.base_url}/responses",
-                json=payload,
-            ) as response:
-                self._raise_for_status(response)
-                self.last_request_id = response.headers.get("x-request-id")
-                completed = False
-                citations = ResponseCitations()
-                for event in self._sse_payloads(response):
-                    citations.observe(event)
-                    event_type = event.get("type")
-                    if event_type in {
-                        "response.output_text.delta",
-                        "response.refusal.delta",
-                    }:
-                        delta = event.get("delta")
-                        if isinstance(delta, str):
-                            yield delta
-                    elif event_type == "response.completed":
-                        completed = True
-                        self._complete_response_metadata(event, citations)
-                    elif event_type in {
-                        "response.failed",
-                        "response.incomplete",
-                        "response.cancelled",
-                        "error",
-                    }:
-                        raise ProviderHTTPError(
-                            f"Responses stream terminated with {event_type}"
+            for attempt in (1, 2):
+                try:
+                    with client.stream(
+                        "POST",
+                        f"{self.base_url}/responses",
+                        json=payload,
+                    ) as response:
+                        self._raise_for_status(response)
+                        self.last_request_id = response.headers.get("x-request-id")
+                        completed = False
+                        citations = ResponseCitations()
+                        for event in self._sse_payloads(response):
+                            citations.observe(event)
+                            event_type = event.get("type")
+                            if event_type == "response.output_item.done":
+                                from app.providers.remote.image_search import extract_openai_responses_image_results
+                                self._merge_image_results(extract_openai_responses_image_results(event.get("item")))
+                            if event_type in {
+                                "response.output_text.delta",
+                                "response.refusal.delta",
+                            }:
+                                delta = event.get("delta")
+                                if isinstance(delta, str):
+                                    yield delta
+                            elif event_type == "response.completed":
+                                completed = True
+                                self._complete_response_metadata(event, citations)
+                            elif event_type in {
+                                "response.failed",
+                                "response.incomplete",
+                                "response.cancelled",
+                                "error",
+                            }:
+                                raise ProviderHTTPError(
+                                    f"Responses stream terminated with {event_type}"
+                                )
+                        if not completed:
+                            raise ProviderHTTPError("Responses stream ended without response.completed")
+                    return
+                except ProviderHTTPError as exc:
+                    if (
+                        attempt == 1
+                        and self._payload_uses_responses_image_search(payload)
+                        and self._is_image_search_compat_error(exc)
+                    ):
+                        logger.warning(
+                            "Responses endpoint %s rejected image search parameters; downgrading to text web_search",
+                            self.base_url,
                         )
-                if not completed:
-                    raise ProviderHTTPError("Responses stream ended without response.completed")
+                        self._native_image_search_unsupported = True
+                        payload = self._strip_responses_image_search(payload)
+                        continue
+                    raise
 
     def stream_answer(self, prompt: str) -> Iterable[str]:
         self.last_usage = {}
         self.last_request_id = None
         self.last_sources = []
         self.last_citation_text = ""
+        self.last_image_results = []
         try:
             yield from self._stream_answer(prompt)
         except httpx.TimeoutException as exc:
@@ -1049,6 +1195,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
         self.last_request_id = None
         self.last_sources = []
         self.last_citation_text = ""
+        self.last_image_results = []
         payload: dict[str, Any] = {
             "model": self.model_id,
             "input": self._response_input_from_messages(messages),
@@ -1073,105 +1220,153 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             reasoning["summary"] = "auto"
             payload["reasoning"] = reasoning
 
-        function_call_aggregates: dict[str, dict[str, Any]] = {}
-        citations = ResponseCitations()
+        from app.providers.remote.image_search import extract_openai_responses_image_results
+        from app.providers.web_activity import native_web_activity
+
         completed = False
         try:
             with self._client() as client:
-                with client.stream(
-                    "POST",
-                    f"{self.base_url}/responses",
-                    json=payload,
-                ) as response:
-                    self._raise_for_status(response)
-                    self.last_request_id = response.headers.get("x-request-id")
-                    for event in self._sse_payloads(response):
-                        citations.observe(event)
-                        event_type = event.get("type")
-                        from app.providers.web_activity import native_web_activity
-                        activity = native_web_activity(event, self)
-                        if activity is not None:
-                            yield ProviderStreamEvent("web_activity", web_activity=activity)
-                        if event_type in {
-                            "response.output_text.delta",
-                            "response.refusal.delta",
-                        }:
-                            delta = event.get("delta")
-                            if isinstance(delta, str) and delta:
-                                for text_delta in self._text_deltas(delta):
-                                    yield ProviderStreamEvent(
-                                        "text_delta",
-                                        content=text_delta,
+                for attempt in (1, 2):
+                    function_call_aggregates: dict[str, dict[str, Any]] = {}
+                    citations = ResponseCitations()
+                    completed = False
+                    try:
+                        with client.stream(
+                            "POST",
+                            f"{self.base_url}/responses",
+                            json=payload,
+                        ) as response:
+                            self._raise_for_status(response)
+                            self.last_request_id = response.headers.get("x-request-id")
+                            for event in self._sse_payloads(response):
+                                citations.observe(event)
+                                event_type = event.get("type")
+                                extracted_images: list[dict[str, Any]] = []
+                                if event_type == "response.output_item.done":
+                                    extracted_images = self._merge_image_results(
+                                        extract_openai_responses_image_results(event.get("item"))
                                     )
-                        elif event_type == "response.reasoning_summary_text.delta":
-                            delta = event.get("delta")
-                            if isinstance(delta, str) and delta:
-                                for reasoning_delta in self._text_deltas(delta):
-                                    yield ProviderStreamEvent(
-                                        "reasoning_delta",
-                                        content=reasoning_delta,
-                                        reasoning_kind="summary",
-                                    )
-                        elif event_type in {
-                            "response.output_item.added",
-                            "response.output_item.done",
-                            "response.function_call_arguments.delta",
-                            "response.function_call_arguments.done",
-                        }:
-                            self._merge_function_call_stream_event(
-                                function_call_aggregates,
-                                event,
-                            )
-                            if event_type == "response.function_call_arguments.delta":
-                                item_id = event.get("item_id") or event.get("call_id")
-                                aggregate = function_call_aggregates.get(item_id, {})
-                                yield ProviderStreamEvent("tool_call_delta", tool_calls=[{
-                                    "id": aggregate.get("id", ""),
-                                    "function": {"name": aggregate.get("function", {}).get("name", ""),
-                                                 "arguments": event.get("delta", "")},
-                                }])
-                        elif event_type == "response.completed":
-                            completed = True
-                            response_payload, response_items = self._complete_response_metadata(
-                                event,
-                                citations,
-                                require_output=True,
-                            )
-                            for item in response_items:
-                                activity = native_web_activity({"type": "response.output_item.done", "item": item}, self)
+                                activity = native_web_activity(event, self)
                                 if activity is not None:
+                                    if extracted_images:
+                                        activity = {**activity, "image_results": extracted_images}
                                     yield ProviderStreamEvent("web_activity", web_activity=activity)
-                            tool_calls = self._tool_calls_from_response_items(
-                                response_items
+                                if event_type in {
+                                    "response.output_text.delta",
+                                    "response.refusal.delta",
+                                }:
+                                    delta = event.get("delta")
+                                    if isinstance(delta, str) and delta:
+                                        for text_delta in self._text_deltas(delta):
+                                            yield ProviderStreamEvent(
+                                                "text_delta",
+                                                content=text_delta,
+                                            )
+                                elif event_type == "response.reasoning_summary_text.delta":
+                                    delta = event.get("delta")
+                                    if isinstance(delta, str) and delta:
+                                        for reasoning_delta in self._text_deltas(delta):
+                                            yield ProviderStreamEvent(
+                                                "reasoning_delta",
+                                                content=reasoning_delta,
+                                                reasoning_kind="summary",
+                                            )
+                                elif event_type in {
+                                    "response.output_item.added",
+                                    "response.output_item.done",
+                                    "response.function_call_arguments.delta",
+                                    "response.function_call_arguments.done",
+                                }:
+                                    self._merge_function_call_stream_event(
+                                        function_call_aggregates,
+                                        event,
+                                    )
+                                    if event_type == "response.function_call_arguments.delta":
+                                        item_id = event.get("item_id") or event.get("call_id")
+                                        aggregate = function_call_aggregates.get(item_id, {})
+                                        yield ProviderStreamEvent("tool_call_delta", tool_calls=[{
+                                            "id": aggregate.get("id", ""),
+                                            "function": {"name": aggregate.get("function", {}).get("name", ""),
+                                                         "arguments": event.get("delta", "")},
+                                        }])
+                                elif event_type == "response.completed":
+                                    completed = True
+                                    prev_image_count = len(self.last_image_results)
+                                    response_payload, response_items = self._complete_response_metadata(
+                                        event,
+                                        citations,
+                                        require_output=True,
+                                    )
+                                    newly_completed_images = self.last_image_results[prev_image_count:]
+                                    emitted_image_attach = False
+                                    for item in response_items:
+                                        activity = native_web_activity({"type": "response.output_item.done", "item": item}, self)
+                                        if activity is not None:
+                                            item_images = extract_openai_responses_image_results(item)
+                                            if item_images:
+                                                activity = {**activity, "image_results": item_images}
+                                                emitted_image_attach = True
+                                            yield ProviderStreamEvent("web_activity", web_activity=activity)
+                                    if newly_completed_images and not emitted_image_attach:
+                                        yield ProviderStreamEvent(
+                                            "web_activity",
+                                            web_activity={
+                                                "id": "native-web-images",
+                                                "status": "completed",
+                                                "operation": "search",
+                                                "provider_label": getattr(self, "provider_id", "OpenAI Responses"),
+                                                "provider_id": str(getattr(self, "provider_id", "")),
+                                                "target": "",
+                                                "native": True,
+                                                "image_results": newly_completed_images,
+                                            },
+                                        )
+                                    tool_calls = self._tool_calls_from_response_items(
+                                        response_items
+                                    )
+                                    if not tool_calls:
+                                        tool_calls = self._completed_stream_tool_calls(
+                                            function_call_aggregates
+                                        )
+                                    if tool_calls:
+                                        yield ProviderStreamEvent(
+                                            "tool_calls",
+                                            tool_calls=tool_calls,
+                                        )
+                                    finish_reason = response_payload.get("status")
+                                    yield ProviderStreamEvent(
+                                        "completed",
+                                        finish_reason=(
+                                            finish_reason
+                                            if isinstance(finish_reason, str)
+                                            else "completed"
+                                        ),
+                                        response_items=response_items,
+                                    )
+                                elif event_type in {
+                                    "response.failed",
+                                    "response.incomplete",
+                                    "response.cancelled",
+                                    "error",
+                                }:
+                                    raise ProviderHTTPError(
+                                        f"Responses stream terminated with {event_type}"
+                                    )
+                        break
+                    except ProviderHTTPError as exc:
+                        if (
+                            attempt == 1
+                            and self._payload_uses_responses_image_search(payload)
+                            and self._is_image_search_compat_error(exc)
+                        ):
+                            logger.warning(
+                                "Responses endpoint %s rejected image search parameters; downgrading to text web_search",
+                                self.base_url,
                             )
-                            if not tool_calls:
-                                tool_calls = self._completed_stream_tool_calls(
-                                    function_call_aggregates
-                                )
-                            if tool_calls:
-                                yield ProviderStreamEvent(
-                                    "tool_calls",
-                                    tool_calls=tool_calls,
-                                )
-                            finish_reason = response_payload.get("status")
-                            yield ProviderStreamEvent(
-                                "completed",
-                                finish_reason=(
-                                    finish_reason
-                                    if isinstance(finish_reason, str)
-                                    else "completed"
-                                ),
-                                response_items=response_items,
-                            )
-                        elif event_type in {
-                            "response.failed",
-                            "response.incomplete",
-                            "response.cancelled",
-                            "error",
-                        }:
-                            raise ProviderHTTPError(
-                                f"Responses stream terminated with {event_type}"
-                            )
+                            self._native_image_search_unsupported = True
+                            payload = self._strip_responses_image_search(payload)
+                            continue
+                        raise
         except httpx.TimeoutException as exc:
             raise ProviderTimeoutError("Responses structured chat stream timed out") from exc
         if not completed:

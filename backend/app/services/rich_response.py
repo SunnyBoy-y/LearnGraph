@@ -37,7 +37,7 @@ _SVG_CATALOG = """流程图、架构图、知识结构图和信息长图可直�
 
 _PRESENTATION_POLICY = presentation_catalog_prompt() + """回答可以自然混排 Markdown 和原生交互内容；简单问答直接用 Markdown，不强制可视化，不额外分类。
 根据用户要理解的内容自主选择表达，不要求用户先说“画图”“配图”、指定组件或提供检索关键词。按理解任务判断是否需要展示，不按问句字数判断：一句话也可能是实物辨认或数据比较。
-- 外观辨识、实物对照、生长阶段等需要观察形态的问题，联网图搜可用时优先用少量真实示意图帮助辨认；用户表示分不清可见实物时，优先把各对象的示例图和辨别要点相邻呈现，不因问题简短就只给文字或表格。自行拟定简洁查询。图片只作有来源的示例，不声称已经观察或核实了图片细节，也不能代表用户的实物。
+- 外观辨识、实物对照、景点/建筑/自然风貌、生长阶段等需要观察形态的问题，联网图搜可用时优先用少量真实示意图帮助理解；用户表示分不清可见实物或询问景点/攻略时，自主选择原生 `image_block` 布局（`gallery` 横向图片组用于整体视觉印象、`bento` 主副图用于开篇亮点概览、`image_text` 图文混排用于多对象逐一介绍、`comparison` 对比图片用于两到三个对象并列比较、`figure` 单张证据图设 `fit="contain"` 用于技术/论文/结构示意图、`thumbnail` 紧凑参考图用于正文辅助识别）。普通代码、数学计算、简单事实位置问答在图片无实质信息增益时不要主动搜图。绝不编造图片 URL，也不要重复展示同一张图片。图片只作有来源的示例，不声称已经观察或核实了图片细节，也不能代表用户的实物。
 - 给定数量的比较、变化、分布，选择有助于判断的图表；结构、关系、步骤选择关系图或时间线。使用真实提供的数据，必要的计算说明依据；相邻记录的差值必须与起止标签一起核对，不能把区间终点误写成下一段。不要由单一数值推断尚未观察的实物状态。无需可视化的简短追问仍直接回答。
 - 同一问题同时涉及外观与数值时，按各段内容分别选择图片、图表和文字，可以自然组合；不要因为已经用了图表就省去有助于辨识的图片，也不要为了填满版面添加无关内容。
 展示方式属于回答内部决策。正文直接解释问题，不向用户汇报工具名、组件类型、协议、挂载或修订号；图片在后台检索时继续写正文，不等图片才回答。
@@ -66,12 +66,13 @@ simulation/interactive 仅支持 engine=chase（固定领先距离10和慢者速
 
 CAPABILITY_CATALOG = _PRESENTATION_POLICY + """本轮原生图文只使用以下声明通道，不沿用历史中的工具调用格式，也不输出工具调用标记。
 可在独立行写 :::ui 唯一ID，随后写一个 JSON 对象，最后独立行 :::。
+中文景点查询使用准确的中文地名，可附同主题英文备选。文档图片块示例：{"id":"lake","type":"image_block","image_layout":"gallery","query":"宁波 东钱湖","max_images":3}。多个独立对象可改用 image_items，每项提供稳定 id、query、title 和简短 description。
 JSON 格式 {"props":{"title":"内容标题"},"upsert":{"blocks":[...]}}。一个声明只组织一小段内容，前后继续普通 Markdown，不要把整个答案包装成 JSON。
 """ + _SVG_CATALOG + _DOCUMENT_CATALOG
 
 AGENT_CAPABILITY_CATALOG = _PRESENTATION_POLICY + """原生内容统一调用 ui_stream 工具；不要在回答文本中另外声明 UI 或复制工具调用的 JSON，以免重复生成空卡片。
-说明性配图使用 document 中的 image 节点，提交自行选择的 query、alt、caption、fallback_svg，由服务端异步检索并发布为系统文件。无需先调用 search_images、download_external_image 或 analyze_image；仅用户要查找、保存图片原文件或分析具体图片时使用这些独立工具。
-国际图库检索使用简短的英文通用名称或拉丁学名，由你根据内容自行拟定；避免中文长句或把整段问题当作关键词。将解释与相应图片组成 media_text 等布局，继续写正文。需要图表时可单独调用原生图表工具，也可加入 document。
+说明性配图使用原生 image_block，可单独挂载或嵌在 document 中。每个图片区给出精确主题 query（多对象用各自 image_items），由服务端异步检索并发布。无需先调用 search_images 或 download_external_image。已有可用的 image_id 时直接引用，不要重复搜图。
+中文景点使用当地名称与城市（例如“宁波 东钱湖 小普陀”）；国际图库可添加同一主题的英文备选关键词或拉丁学名。继续写正文，不要等待图片。需要图表时可单独调用原生图表工具，也可加入 document。
 直接开始调用 mount 输出有用内容，参数会随生成增量预览；无需先在思考中设计整篇页面、罗列全部节点或演算 SVG 坐标，也无需空 mount。按阅读顺序先父后子生成，用简短稳定 id，写完一小节即可继续后面的内容。后续内容按最后结果的 base_revision patch，最后 complete。完成的文档必须含有实际内容；复用已有块只写工具返回的 [[artifact:block_id:ID]] 引用，不再新建空文档。
 """ + _SVG_CATALOG + _DOCUMENT_CATALOG
 
@@ -166,7 +167,7 @@ class InlineUIParser:
                 node.text.strip()
                 or (node.type == "caption" and bool(node.caption.strip()))
                 or (node.type == "svg" and bool(node.svg))
-                or (node.type in {"image", "image_group", "gallery"} and (node.query or node.fallback_svg))
+                or (node.type in {"image", "image_group", "gallery", "image_block"} and (node.query or node.fallback_svg or bool(node.image_items)))
                 or node.type in {"simulation", "interactive", "icon"}
                 or (node.visual and any(node.visual.get(key) for key in ("rows", "nodes", "items")))
                 for node in snapshot.blocks
