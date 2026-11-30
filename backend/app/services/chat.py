@@ -5865,7 +5865,8 @@ class ChatService:
             target_node = None
             target_item = None
             if node_id == "__block__" and data.get("component") == "image_block":
-                if (data.get("props") or {}).get("query") == query and data.get("resource_state", "pending") == "pending":
+                props = data.get("props") or {}
+                if props.get("query") == query and tuple(props.get("query_alternatives", [])) == alternatives and data.get("resource_state", "pending") == "pending":
                     target_kind = "top_block"
                 else:
                     continue

@@ -146,6 +146,10 @@ def _resolve_binding_value(value: object, data_model: dict[str, object]):
     return value
 
 
+def _image_request_matches(left: dict, right: dict) -> bool:
+    return all(left.get(key) == right.get(key) for key in ("query", "query_alternatives", "image_id"))
+
+
 def merge_resource_results(prepared: Snapshot, current: dict, published: dict | None = None) -> Snapshot:
     """Rebase server-owned results that arrived while a tool was preparing UI.
 
@@ -170,18 +174,18 @@ def merge_resource_results(prepared: Snapshot, current: dict, published: dict | 
                 old_items = {item["id"]: item for item in old.get("image_items", [])}
                 for item in node.get("image_items", []):
                     prev_item = old_items.get(item["id"])
-                    if prev_item and prev_item.get("query") == item.get("query") and prev_item.get("image_id") == item.get("image_id"):
+                    if prev_item and _image_request_matches(prev_item, item):
                         for key in ("media", "resource_state", "resource_reason"):
                             item[key] = prev_item[key]
         if data.get("component") == "image_block" and source.get("component") == "image_block":
-            if (source.get("props") or {}).get("query") == (data.get("props") or {}).get("query"):
+            if source.get("resource_state") != "pending" and _image_request_matches(source.get("props") or {}, data.get("props") or {}):
                 for key in ("media", "resource_state", "resource_reason"):
                     if key in source:
                         data[key] = source[key]
             old_items = {item["id"]: item for item in source.get("image_items", [])}
             for item in data.get("image_items", []):
                 prev_item = old_items.get(item["id"])
-                if prev_item and prev_item.get("query") == item.get("query") and prev_item.get("image_id") == item.get("image_id"):
+                if prev_item and _image_request_matches(prev_item, item):
                     for key in ("media", "resource_state", "resource_reason"):
                         item[key] = prev_item[key]
         data["resource_revision"] = max(data["resource_revision"], source.get("resource_revision", 0))
@@ -264,6 +268,8 @@ def compile_command(raw: dict, current: dict | None = None) -> Snapshot:
                         raise ValueError("Too many check rules")
                     data["checks"] = list(existing_checks.values())
                 data["props"] = {**data["props"], **command.props}
+                if old.component == "image_block" and not _image_request_matches(old.props.model_dump(), data["props"]):
+                    data.update(media=[], resource_state="pending", resource_reason="")
                 for key in ("rows", "nodes", "edges", "items", "blocks", "image_items"):
                     incoming = getattr(command.upsert, key)
                     if len({entry.id for entry in incoming}) != len(incoming):
@@ -280,9 +286,9 @@ def compile_command(raw: dict, current: dict | None = None) -> Snapshot:
                             prev_items = {it["id"]: it for it in previous.get("image_items", [])}
                             for item in replacement.get("image_items", []):
                                 old_item = prev_items.get(item["id"])
-                                if old_item and old_item["query"] == item["query"] and old_item.get("image_id") == item.get("image_id"):
+                                if old_item and _image_request_matches(old_item, item):
                                     item.update(media=old_item["media"], resource_state=old_item["resource_state"], resource_reason=old_item["resource_reason"])
-                        if key == "image_items" and previous and previous["query"] == replacement["query"] and previous.get("image_id") == replacement.get("image_id"):
+                        if key == "image_items" and previous and _image_request_matches(previous, replacement):
                             replacement.update(media=previous["media"], resource_state=previous["resource_state"], resource_reason=previous["resource_reason"])
                         entries[entry.id] = replacement
                     for entry_id in command.delete.get(key, []):
