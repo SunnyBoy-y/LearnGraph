@@ -357,10 +357,12 @@ class MediaResourceRegistry:
                     break
             return results
 
-    def mark_displayed(self, image_id: str) -> None:
+    def mark_displayed(self, image_id: str) -> bool:
         with self._lock:
-            if image_id:
-                self._displayed.add(image_id)
+            if not image_id or image_id in self._displayed:
+                return False
+            self._displayed.add(image_id)
+            return True
 
     def is_displayed(self, image_id: str) -> bool:
         with self._lock:

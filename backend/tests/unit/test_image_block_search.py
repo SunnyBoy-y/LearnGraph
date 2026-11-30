@@ -53,6 +53,34 @@ def test_native_responses_search_and_configured_fallback():
     }) == {'tools': [{'type': 'web_search'}], 'include': ['reasoning.encrypted_content']}
 
 
+def test_wikimedia_returns_raster_dimensions_and_attribution():
+    def respond(request):
+        assert request.url.path == '/w/api.php'
+        assert request.url.params['gsrnamespace'] == '6'
+        assert request.url.params['gsrsearch'] == '杭州 西湖'
+        assert 'extmetadata' in request.url.params['iiprop'].split('|')
+        return httpx.Response(200, json={'query': {'pages': {
+            '1': {'title': 'File:West Lake.png', 'imageinfo': [{
+                'url': 'https://upload.wikimedia.org/original.png',
+                'thumburl': 'https://upload.wikimedia.org/thumb.png',
+                'descriptionurl': 'https://commons.wikimedia.org/wiki/File:West_Lake.png',
+                'mime': 'image/png', 'width': 800, 'height': 600,
+                'extmetadata': {'LicenseShortName': {'value': 'CC BY-SA 4.0'},
+                                'Artist': {'value': '<a href="/wiki/User:Alice">Alice</a>'}},
+            }]},
+            '2': {'title': 'File:Map.svg', 'imageinfo': [{'mime': 'image/svg+xml'}]},
+        }}})
+    provider = ImageSearchProvider(provider_id='commons', provider_type='wikimedia_commons_image_search',
+        base_url='https://commons.wikimedia.org', transport=httpx.MockTransport(respond))
+    [photo] = provider.image_search('杭州 西湖')
+    assert photo['title'] == 'West Lake'
+    assert photo['source_url'].endswith('File:West_Lake.png')
+    assert photo['thumbnail_url'].endswith('/thumb.png')
+    assert (photo['width'], photo['height']) == (800, 600)
+    assert photo['license'] == 'CC BY-SA 4.0'
+    assert photo['attribution'] == 'Alice · CC BY-SA 4.0'
+
+
 def test_registry_refuses_upstream_file_ids_and_unrelated_native_results():
     registry = MediaResourceRegistry()
     register = lambda raw: registry.register(raw, provider='openai_responses', url_validator=lambda *_: None)
@@ -62,5 +90,27 @@ def test_registry_refuses_upstream_file_ids_and_unrelated_native_results():
     assert register({'url': 'https://example.org:bad/photo'}) is None
     assert not registry.find_by_query('鲨鱼')
     assert registry.find_by_query('宁波东钱湖') == [sample]
-    registry.mark_displayed(sample.image_id)
+    assert registry.mark_displayed(sample.image_id)
+    assert not registry.mark_displayed(sample.image_id)
     assert not registry.find_by_query('宁波东钱湖')
+
+
+def test_agent_search_results_supply_image_ids_for_the_same_turn(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import media_registry
+    from app.services.chat import ChatService
+    from app.services.rich_media import MediaJobs
+
+    monkeypatch.setattr(media_registry, 'require_public_http_url', lambda *_: '93.184.216.34')
+    jobs = MediaJobs()
+    service = SimpleNamespace(_ensure_rich_media_jobs=lambda: jobs)
+    query = '宁波 东钱湖'
+    original = json.dumps({'query': query, 'images': [{'url': 'https://example.org/lake.jpg'}]})
+    result = ChatService._register_image_tool_result(service, {'function': {'name': 'search_images'}}, original,
+                                                     {'status': 'completed', 'provider_id': 'searxng'})
+    [image] = json.loads(result)['images']
+    [resource] = jobs.registry.find_by_query(query)
+    assert image['image_id'] == resource.image_id
+    assert resource.image_url == image['url']
+    assert resource.provider == 'searxng'

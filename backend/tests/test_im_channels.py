@@ -630,6 +630,9 @@ class TestIMChannels(TestCase):
             def __init__(self):
                 self.reqs = []
 
+            def set_execution_context(self, context):
+                self.execution_context = context
+
             def create_session(self, *args, **kwargs):
                 cs = ChatSession(id='sess-1', workspace_id='a', title='飞书 · 学习助手', session_kind='standalone', memory_enabled=False, status='active')
                 db.add(cs)
@@ -951,6 +954,9 @@ class TestIMChannels(TestCase):
         class _FakeSvc:
             model_provider = _FakeModelProv()
             search_provider = _FakeSearchProv()
+
+            def set_execution_context(self, context):
+                self.execution_context = context
 
             def create_session(self, req, **kwargs):
                 cs = ChatSession(

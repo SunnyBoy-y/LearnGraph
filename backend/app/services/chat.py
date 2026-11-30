@@ -5380,6 +5380,29 @@ class ChatService:
             self._rich_media_jobs = MediaJobs()
         return self._rich_media_jobs
 
+    def _register_image_tool_result(self, tool_call: dict, output: str, meta: dict) -> str:
+        if tool_call.get("function", {}).get("name") != "search_images" or meta.get("status") != "completed":
+            return output
+        try:
+            result = json.loads(output)
+        except (TypeError, ValueError):
+            return output
+        if not isinstance(result, dict) or not isinstance(result.get("images"), list):
+            return output
+        query = result.get("query")
+        if not isinstance(query, str) or not query.strip():
+            return output
+        jobs = self._ensure_rich_media_jobs()
+        domains = set(getattr(self, "_rich_media_domains", []))
+        images = []
+        for entry in result["images"][:20]:
+            if not isinstance(entry, dict):
+                continue
+            resource = jobs.registry.register(entry, query=query, allowed_domains=domains,
+                provider=str(entry.get("provider") or meta.get("provider_id") or ""))
+            images.append({**entry, "image_id": resource.image_id} if resource else entry)
+        return json.dumps({**result, "images": images}, ensure_ascii=False, separators=(",", ":"))
+
     def _ui_tool_resource_feedback(self, output: str, meta: dict) -> str:
         update = meta.get("ui_stream")
         if not update or update["op"] not in {"mount", "patch", "revise"}:
@@ -6524,6 +6547,7 @@ class ChatService:
             )
             raise
         output, meta, sources = result
+        output = self._register_image_tool_result(tool_call, output, meta)
         self._record_agent_run_event(
             chat_session_id,
             run_id,
@@ -6533,7 +6557,7 @@ class ChatService:
             sources=sources,
             tool_call_id=str(tool_call.get("id") or ""),
         )
-        return result
+        return output, meta, sources
 
     def _can_parallelize_batch(self, tool_calls: list[dict]) -> bool:
         """Whether this provider round may run its tools concurrently.
@@ -6791,6 +6815,7 @@ class ChatService:
                 )
                 raise
             output, meta, sources = result
+            output = self._register_image_tool_result(tool_call, output, meta)
             if function.get("name") == "ui_stream":
                 output = self._ui_tool_resource_feedback(output, meta)
             self._record_agent_run_event(

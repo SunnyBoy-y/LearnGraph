@@ -325,12 +325,12 @@ def search_media(
                     )
                     if reg_entry is None:
                         continue
-                    if active_registry.is_displayed(reg_entry.image_id) and not image_id:
+                    if active_registry.is_displayed(reg_entry.image_id):
                         continue
-                    # Already cached in this turn? Reuse file_id directly without re-downloading!
                     if reg_entry.file_id and reg_entry.status == "ready":
+                        if not active_registry.mark_displayed(reg_entry.image_id):
+                            continue
                         results.reason = "ready"
-                        active_registry.mark_displayed(reg_entry.image_id)
                         results.append(reg_entry.to_media_dict())
                         if len(results) >= limit:
                             break
@@ -400,11 +400,9 @@ def search_media(
                                 width=img_w,
                                 height=img_h,
                             )
-                            if is_dup:
-                                # Skip visually identical/near-identical image already selected.
+                            if is_dup or not active_registry.mark_displayed(reg_entry.image_id):
                                 break
                             results.reason = "ready"
-                            active_registry.mark_displayed(reg_entry.image_id)
                             media_payload = (cached_entry or reg_entry).to_media_dict()
                             media_payload["_data"] = data
                             media_payload["_mime"] = mime
