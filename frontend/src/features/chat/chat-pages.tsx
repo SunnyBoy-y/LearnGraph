@@ -21,12 +21,17 @@ import { useNativeComposerContract } from "@/lib/native-composer-contract";
 import { useLatestCallback } from "@/hooks/use-latest-callback";
 import { controlChatGoal, startChatGoal } from "@/api/chat-goals";
 import { apiClient } from "@/api/client";
+import { translateSelectionText } from "@/api/sessions";
 import { parseGoalCommand } from "./chat-goal-command";
 import { ChatGoalPanel, chatGoalIsActive, chatGoalKey, useChatGoal } from "./chat-goal-panel";
 import { useMobileChatViewport } from "./use-mobile-chat-viewport";
 import "./mobile-chat-layout.css";
 import { useLiveChatMessages } from "./use-live-chat-messages";
 import { useComposerField, promoteComposerScope } from "./composer-session-state";
+import {
+  syncComposerTextareaHeight,
+  type ComposerCollapsedMetrics,
+} from "./composer-height";
 import { requestConfirmedStop, type StopState } from "./confirmed-cancellation";
 import { workspaceContextBridge } from "./workspace-context-bridge";
 import { WorkspaceContextBar } from "./workspace-context-bar";
@@ -52,6 +57,7 @@ import {
   History,
   LayoutDashboard,
   ImageIcon,
+  Languages,
   ListChecks,
   LoaderCircle,
   Maximize2,
@@ -234,6 +240,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuCheckboxItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -275,16 +282,25 @@ import {
   selectionToolbarPoint,
 } from "@/features/chat/text-selection";
 import {
-  createSelectionExplanationId,
   decorateSelectionExplanationMarks,
-  inferSelectionAction,
   listSelectionExplanations,
   openSelectionExplanation,
   selectionExplanationRecordsEventName,
   splitTextWithSelectionMarks,
-  upsertSelectionExplanation,
   type SelectionExplanationRecord,
 } from "@/features/chat/selection-explanation";
+import {
+  computeTranslationPopoverPosition,
+  createSelectionTranslationId,
+  decorateSelectionTranslationMarks,
+  listSelectionTranslations,
+  removeSelectionTranslation,
+  selectionTranslationRecordsEventName,
+  upsertSelectionTranslation,
+  type PopoverPosition,
+  type RectBox,
+  type SelectionTranslationRecord,
+} from "@/features/chat/selection-translation";
 import {
   markSessionGenerationFinished,
   markSessionRunning,
@@ -469,6 +485,7 @@ type PendingSendItem = {
   stickers: Sticker[];
   longPaste: string | null;
   generationMode: GenerationMode;
+  requireStreamSvg: boolean;
   imageSize: ImageSize;
   queuedAt: number;
 };
@@ -480,6 +497,7 @@ type PendingSendDraft = {
   stickers?: Sticker[];
   longPaste?: string | null;
   generationMode?: GenerationMode;
+  requireStreamSvg?: boolean;
   imageSize?: ImageSize;
 };
 
@@ -1923,7 +1941,9 @@ function UserMessage({
   disabled,
   versionNavigation,
   selectionMarks = [],
+  translationMarks = [],
   onOpenSelectionExplanation,
+  onOpenSelectionTranslation,
   onCancelEdit,
   onEditValueChange,
   onSaveEdit,
@@ -1936,13 +1956,16 @@ function UserMessage({
   disabled: boolean;
   versionNavigation?: MessageVersionNavigation;
   selectionMarks?: SelectionExplanationRecord[];
+  translationMarks?: SelectionTranslationRecord[];
   onOpenSelectionExplanation?: (recordId: string) => void;
+  onOpenSelectionTranslation?: (recordId: string, anchorEl: HTMLElement) => void;
   onCancelEdit: () => void;
   onEditValueChange: (value: string) => void;
   onSaveEdit: () => void;
   onStartEdit: () => void;
   onRetryVoice?: () => void;
 }) {
+  const userTextRef = useRef<HTMLParagraphElement | null>(null);
   const stickerText = message.parts.filter(part => part.type === "sticker").map(part => `[表情：${String(part.data?.alt ?? "表情包")}]`).join("\n");
   const copyText = [message.content === "[表情]" ? "" : message.content, stickerText].filter(Boolean).join("\n");
 
@@ -1957,6 +1980,26 @@ function UserMessage({
       }));
     return splitTextWithSelectionMarks(message.content, marks);
   }, [message.content, message.id, selectionMarks]);
+
+  useEffect(() => {
+    if (editing || !userTextRef.current) return;
+    const marks = translationMarks
+      .filter((item) => item.sourceMessageId === message.id)
+      .map((item) => ({
+        id: item.id,
+        selectedText: item.selectedText,
+        prefix: item.prefix,
+        suffix: item.suffix,
+      }));
+    if (!marks.length) {
+      return decorateSelectionTranslationMarks(userTextRef.current, [], () => {});
+    }
+    return decorateSelectionTranslationMarks(
+      userTextRef.current,
+      marks,
+      (recordId, anchorEl) => onOpenSelectionTranslation?.(recordId, anchorEl),
+    );
+  }, [editing, message.content, message.id, onOpenSelectionTranslation, translationMarks]);
 
   return (
     <AiMessage
@@ -2025,6 +2068,7 @@ function UserMessage({
               <p
                 className="whitespace-pre-wrap leading-6"
                 data-message-selectable-text
+                ref={userTextRef}
               >
                 {markedSegments.map((segment, index) =>
                   segment.type === "mark" ? (
@@ -2176,7 +2220,9 @@ function AssistantMessageInner({
   compactPending = false,
   onComponentAction,
   selectionMarks = [],
+  translationMarks = [],
   onOpenSelectionExplanation,
+  onOpenSelectionTranslation,
   retryDisabled = false,
   retryDisabledReason,
   branchDisabled = false,
@@ -2200,7 +2246,9 @@ function AssistantMessageInner({
   compactPending?: boolean;
   onComponentAction: (action: TrustedComponentAction) => void | Promise<void>;
   selectionMarks?: SelectionExplanationRecord[];
+  translationMarks?: SelectionTranslationRecord[];
   onOpenSelectionExplanation?: (recordId: string) => void;
+  onOpenSelectionTranslation?: (recordId: string, anchorEl: HTMLElement) => void;
   retryDisabled?: boolean;
   retryDisabledReason?: string;
   branchDisabled?: boolean;
@@ -2344,6 +2392,49 @@ function AssistantMessageInner({
     onOpenSelectionExplanation,
     selectedVersionId,
     selectionMarks,
+    shown.status,
+  ]);
+
+  useEffect(() => {
+    if (selectedVersionId || !messageContentRef.current) return;
+    const marks = translationMarks
+      .filter((item) => item.sourceMessageId === message.id)
+      .map((item) => ({
+        id: item.id,
+        selectedText: item.selectedText,
+        prefix: item.prefix,
+        suffix: item.suffix,
+      }));
+    let dispose: (() => void) | undefined;
+    const apply = () => {
+      dispose?.();
+      if (!messageContentRef.current) return;
+      dispose = decorateSelectionTranslationMarks(
+        messageContentRef.current,
+        marks,
+        (recordId, anchorEl) => onOpenSelectionTranslation?.(recordId, anchorEl),
+      );
+    };
+    if (!marks.length) {
+      apply();
+      return () => {
+        dispose?.();
+      };
+    }
+    const frame = window.requestAnimationFrame(apply);
+    const timer = window.setTimeout(apply, 120);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      dispose?.();
+    };
+  }, [
+    message.id,
+    message.content,
+    message.parts,
+    onOpenSelectionTranslation,
+    selectedVersionId,
+    translationMarks,
     shown.status,
   ]);
   // 分支创建与「消息 ID 复制」都已并入「更多」二级菜单：原先挂在操作行上的
@@ -2615,7 +2706,9 @@ const areEqualAssistantMessage = (
   prev.branchDisabledReason === next.branchDisabledReason &&
   prev.componentsInteractive === next.componentsInteractive &&
   prev.selectionMarks === next.selectionMarks &&
+  prev.translationMarks === next.translationMarks &&
   prev.onOpenSelectionExplanation === next.onOpenSelectionExplanation &&
+  prev.onOpenSelectionTranslation === next.onOpenSelectionTranslation &&
   prev.thinkingChainDefaultOpen === next.thinkingChainDefaultOpen &&
   prev.checkpointFileCount === next.checkpointFileCount &&
   Boolean(prev.onRewindCheckpoint) === Boolean(next.onRewindCheckpoint) &&
@@ -2920,6 +3013,237 @@ export function ChatCanvasPage() {
     },
     [selectionExplanationMarks, sessionId],
   );
+
+  const [selectionTranslationMarks, setSelectionTranslationMarks] = useState<
+    SelectionTranslationRecord[]
+  >(() => listSelectionTranslations(sessionId));
+  const [activeTranslationPopover, setActiveTranslationPopover] = useState<{
+    recordId: string;
+    anchorEl: HTMLElement | null;
+  } | null>(null);
+  const [translationPopoverPos, setTranslationPopoverPos] =
+    useState<PopoverPosition | null>(null);
+  const translationPopoverRef = useRef<HTMLDivElement | null>(null);
+  const translationCopy = useCopyFeedback();
+
+  useEffect(() => {
+    setSelectionTranslationMarks(listSelectionTranslations(sessionId));
+    setActiveTranslationPopover(null);
+    setTranslationPopoverPos(null);
+    const refresh = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string }>).detail;
+      if (detail?.sessionId && detail.sessionId !== sessionId) return;
+      setSelectionTranslationMarks(listSelectionTranslations(sessionId));
+    };
+    window.addEventListener(selectionTranslationRecordsEventName(), refresh);
+    return () =>
+      window.removeEventListener(selectionTranslationRecordsEventName(), refresh);
+  }, [sessionId]);
+
+  const runSelectionTranslation = useLatestCallback(
+    async (record: SelectionTranslationRecord) => {
+      upsertSelectionTranslation({
+        ...record,
+        status: "loading",
+        error: undefined,
+      });
+      setSelectionTranslationMarks(listSelectionTranslations(sessionId));
+      try {
+        const result = await translateSelectionText({
+          text: record.selectedText,
+          prefix: record.prefix,
+          suffix: record.suffix,
+          provider_id: activeModelProvider?.id,
+          model_id: selectedModelId || undefined,
+        });
+        upsertSelectionTranslation({
+          ...record,
+          translatedText: result.translated_text,
+          status: "ready",
+          error: undefined,
+        });
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "翻译失败，请重试";
+        upsertSelectionTranslation({
+          ...record,
+          status: "error",
+          error: message,
+        });
+      }
+      setSelectionTranslationMarks(listSelectionTranslations(sessionId));
+    },
+  );
+
+  const handleTranslateSelection = useCallback(
+    (selection: TextSelectionMenu) => {
+      const record = upsertSelectionTranslation({
+        id: createSelectionTranslationId(),
+        sessionId,
+        sourceMessageId: selection.source_message_id,
+        selectedText: selection.selected_text,
+        prefix: selection.prefix,
+        suffix: selection.suffix,
+        translatedText: "",
+        status: "loading",
+        createdAt: new Date().toISOString(),
+      });
+      setSelectionTranslationMarks(listSelectionTranslations(sessionId));
+      setSelectionMenu(null);
+      window.getSelection()?.removeAllRanges();
+      setActiveTranslationPopover({ recordId: record.id, anchorEl: null });
+      void runSelectionTranslation(record);
+    },
+    [runSelectionTranslation, sessionId],
+  );
+
+  const handleOpenSelectionTranslation = useCallback(
+    (recordId: string, anchorEl: HTMLElement) => {
+      setActiveTranslationPopover((current) =>
+        current?.recordId === recordId ? null : { recordId, anchorEl },
+      );
+    },
+    [],
+  );
+
+  const activeTranslationRecord = useMemo(
+    () =>
+      activeTranslationPopover
+        ? selectionTranslationMarks.find(
+            (item) => item.id === activeTranslationPopover.recordId,
+          ) ?? null
+        : null,
+    [activeTranslationPopover, selectionTranslationMarks],
+  );
+
+  useLayoutEffect(() => {
+    if (!activeTranslationPopover || !activeTranslationRecord) {
+      setTranslationPopoverPos(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const selector = `[data-selection-translate-id="${CSS.escape(activeTranslationPopover.recordId)}"]`;
+      const nodes = Array.from(
+        document.querySelectorAll<HTMLElement>(selector),
+      );
+      const anchorNodes = nodes.length
+        ? nodes
+        : activeTranslationPopover.anchorEl?.isConnected
+          ? [activeTranslationPopover.anchorEl]
+          : [];
+      if (!anchorNodes.length) {
+        setTranslationPopoverPos(null);
+        return;
+      }
+
+      let left = Infinity;
+      let top = Infinity;
+      let right = -Infinity;
+      let bottom = -Infinity;
+      for (const el of anchorNodes) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) continue;
+        left = Math.min(left, rect.left);
+        top = Math.min(top, rect.top);
+        right = Math.max(right, rect.right);
+        bottom = Math.max(bottom, rect.bottom);
+      }
+      if (!Number.isFinite(left)) {
+        setTranslationPopoverPos(null);
+        return;
+      }
+      const anchorRect: RectBox = {
+        left,
+        top,
+        right,
+        bottom,
+        width: right - left,
+        height: bottom - top,
+      };
+
+      const containerEl =
+        anchorNodes[0]!.closest<HTMLElement>('[role="log"]') ??
+        anchorNodes[0]!.closest<HTMLElement>(".overflow-y-auto");
+      const viewportBounds: RectBox = {
+        left: 0,
+        top: 0,
+        right: window.innerWidth,
+        bottom: window.innerHeight,
+        width: window.innerWidth,
+        height: window.innerHeight,
+      };
+      let bounds = viewportBounds;
+      if (containerEl) {
+        const cRect = containerEl.getBoundingClientRect();
+        const bLeft = Math.max(viewportBounds.left, cRect.left);
+        const bTop = Math.max(viewportBounds.top, cRect.top);
+        const bRight = Math.min(viewportBounds.right, cRect.right);
+        const bBottom = Math.min(viewportBounds.bottom, cRect.bottom);
+        if (bRight > bLeft && bBottom > bTop) {
+          bounds = {
+            left: bLeft,
+            top: bTop,
+            right: bRight,
+            bottom: bBottom,
+            width: bRight - bLeft,
+            height: bBottom - bTop,
+          };
+        }
+      }
+
+      const popEl = translationPopoverRef.current;
+      const popoverSize = {
+        width: popEl ? popEl.offsetWidth || 260 : 260,
+        height: popEl ? popEl.offsetHeight || 88 : 88,
+      };
+      setTranslationPopoverPos(
+        computeTranslationPopoverPosition(anchorRect, popoverSize, bounds),
+      );
+    };
+
+    let rafId = window.requestAnimationFrame(updatePosition);
+    const timer = window.setTimeout(updatePosition, 140);
+    const schedule = () => {
+      window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(updatePosition);
+    };
+    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timer);
+      window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+    };
+  }, [
+    activeTranslationPopover,
+    activeTranslationRecord,
+    activeTranslationRecord?.status,
+    activeTranslationRecord?.translatedText,
+  ]);
+
+  useEffect(() => {
+    if (!activeTranslationPopover) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (translationPopoverRef.current?.contains(target)) return;
+      if (target.closest("[data-selection-translate-id]")) return;
+      setActiveTranslationPopover(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setActiveTranslationPopover(null);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [activeTranslationPopover]);
   const [pendingFiles, setPendingFiles] = useComposerField<FileRecord[]>(conversationResetKey, "pendingFiles", []);
   const [composerText, setComposerText] = useComposerField(conversationResetKey, "text", "");
   const [composerFiles, setComposerFiles] = useComposerField<PromptInputMessage["files"]>(conversationResetKey, "files", []);
@@ -2985,6 +3309,7 @@ export function ChatCanvasPage() {
     initialComposerPrefs.searchRoute,
   );
   const [generationMode, setGenerationMode] = useComposerField<GenerationMode>(conversationResetKey, "generationMode", initialComposerPrefs.generationMode);
+  const [requireStreamSvg, setRequireStreamSvg] = useState(initialComposerPrefs.requireStreamSvg === true);
   const [imageSize, setImageSize] = useComposerField<ImageSize>(conversationResetKey, "imageSize", "auto");
   useEffect(() => {
     if (promotingDraftSessionIdRef.current === sessionId) return;
@@ -3417,22 +3742,22 @@ export function ChatCanvasPage() {
     openFileDialogRef.current = openFileDialog;
   }, []);
 
+  const composerCollapsedMetricsRef = useRef<ComposerCollapsedMetrics | null>(null);
+
   const syncComposerHeight = useCallback(() => {
     const el = composerTextareaRef.current;
     if (!el) return;
-    // 高度预算来自 CSS token，窄屏由堆叠式布局收紧，避免这里写死像素。
-    const composerStyles = window.getComputedStyle(el);
-    const maxHeight =
-      Number.parseFloat(composerStyles.getPropertyValue("--composer-textarea-max")) || 210;
-    const minHeight =
-      Number.parseFloat(composerStyles.getPropertyValue("--composer-textarea-min")) || 52;
-    // Collapse first so scrollHeight reflects full content, including soft wraps.
-    el.style.height = "0px";
-    const contentHeight = el.scrollHeight;
-    const next = Math.min(maxHeight, Math.max(minHeight, contentHeight));
-    el.style.height = `${next}px`;
-    el.style.overflowY = contentHeight > maxHeight + 1 ? "auto" : "hidden";
-    setComposerExpanded(contentHeight > minHeight + 1);
+    const composerRoot = el.closest(".chat-composer");
+    const currentlyExpanded = composerRoot
+      ? composerRoot.classList.contains("is-expanded")
+      : false;
+    const result = syncComposerTextareaHeight(
+      el,
+      currentlyExpanded,
+      composerCollapsedMetricsRef.current,
+    );
+    composerCollapsedMetricsRef.current = result.collapsedMetrics;
+    setComposerExpanded(result.expanded);
   }, []);
 
   // Grow the composer with soft wraps (not only hard newlines), ChatGPT-style.
@@ -3453,7 +3778,13 @@ export function ChatCanvasPage() {
     if (!composerText) setComposerEnlarged(false);
 
     syncComposerHeight();
-  }, [composerText, composerInstanceKey, composerEnlarged, syncComposerHeight]);
+  }, [
+    composerText,
+    composerInstanceKey,
+    composerEnlarged,
+    composerExpanded,
+    syncComposerHeight,
+  ]);
 
   // Keep resize observation stable across keystrokes and only re-measure when
   // width changes (self-induced height changes must not retrigger a reflow).
@@ -3801,6 +4132,7 @@ export function ChatCanvasPage() {
       setResponseMode(defaults.responseMode);
       setThinkingMode(defaults.thinkingMode);
       setSearchRoute(defaults.searchRoute);
+      setRequireStreamSvg(false);
       // Batched with the mode updates above; persist sees them on the next render.
       setComposerPrefsReadySessionId(sessionId || "new");
       return;
@@ -3846,6 +4178,7 @@ export function ChatCanvasPage() {
     setThinkingMode(merged.thinkingMode);
     setSearchRoute(merged.searchRoute);
     setGenerationMode(merged.generationMode);
+    setRequireStreamSvg(merged.requireStreamSvg === true);
     setSelectedProviderId(merged.providerId ?? "");
     setSelectedModelId(merged.modelId ?? "");
     setSelectedImageProviderId(merged.imageProviderId ?? "");
@@ -3880,10 +4213,12 @@ export function ChatCanvasPage() {
       thinkingMode,
       searchRoute,
       generationMode,
+      requireStreamSvg,
     });
   }, [
     composerPrefsReadySessionId,
     generationMode,
+    requireStreamSvg,
     responseMode,
     searchRoute,
     sessionId,
@@ -5827,6 +6162,7 @@ export function ChatCanvasPage() {
           thinkingMode,
           searchRoute,
           generationMode,
+          requireStreamSvg,
           providerId: selectedProviderId || undefined,
           modelId: selectedModelId || undefined,
           imageProviderId: selectedImageProviderId || undefined,
@@ -5844,6 +6180,7 @@ export function ChatCanvasPage() {
     [
       generationMode,
       queryClient,
+      requireStreamSvg,
       responseMode,
       effectiveAgentMode,
       searchRoute,
@@ -6364,6 +6701,7 @@ export function ChatCanvasPage() {
         attachmentFiles?: FileRecord[];
         graphAction?: GraphAction;
         generationMode?: GenerationMode;
+        requireStreamSvg?: boolean;
         imageProviderId?: string;
         imageModelId?: string;
         imageSize?: ImageSize;
@@ -6673,6 +7011,8 @@ export function ChatCanvasPage() {
           requestedGenerationMode === "image" ? "off" : effectiveThinkingMode,
         agent_mode:
           requestedGenerationMode === "text" && effectiveAgentMode && !options.analysisOnly,
+        ...(requestedGenerationMode === "text" && (options.requireStreamSvg ?? requireStreamSvg)
+          ? { require_stream_svg: true } : {}),
         goal_mode:
           requestedGenerationMode === "text" &&
           effectiveAgentMode &&
@@ -7158,6 +7498,7 @@ export function ChatCanvasPage() {
       currentSession,
       generationMode,
       graphAction,
+      requireStreamSvg,
       goalMode,
       hasAuthorizedAgentSearchProvider,
       history.isSuccess,
@@ -7344,6 +7685,7 @@ export function ChatCanvasPage() {
       const effectiveLongPaste =
         draft?.longPaste === undefined ? longPaste : draft.longPaste;
       const effectiveGenerationMode = draft?.generationMode ?? generationMode;
+      const effectiveRequireStreamSvg = draft?.requireStreamSvg ?? requireStreamSvg;
       const effectiveImageSize = draft?.imageSize ?? imageSize;
       const clearSubmittedDraft = () => {
         // Queue replay owns its snapshot, not the draft currently being edited.
@@ -7480,6 +7822,7 @@ export function ChatCanvasPage() {
           stickers: effectiveStickers,
           longPaste: effectiveLongPaste,
           generationMode: effectiveGenerationMode,
+          requireStreamSvg: effectiveRequireStreamSvg,
           imageSize: effectiveImageSize,
           queuedAt: Date.now(),
         };
@@ -7505,6 +7848,7 @@ export function ChatCanvasPage() {
               pending_files: effectivePendingFiles,
               stickers: effectiveStickers,
               generation_mode: effectiveGenerationMode,
+              require_stream_svg: effectiveGenerationMode === "text" && effectiveRequireStreamSvg,
               image_size: effectiveImageSize,
             },
           })
@@ -7739,6 +8083,7 @@ export function ChatCanvasPage() {
               attachmentFiles,
               stickers: effectiveStickers,
               generationMode: "text",
+              requireStreamSvg: effectiveRequireStreamSvg,
               sandboxPreflighted: true,
             });
             clearSubmittedDraft();
@@ -7760,6 +8105,7 @@ export function ChatCanvasPage() {
               requestedGenerationMode === "text" ? attachmentFiles : [],
             stickers: effectiveStickers,
             generationMode: requestedGenerationMode,
+            requireStreamSvg: effectiveRequireStreamSvg,
             imageSize: effectiveImageSize,
             sourceFileIds,
             sandboxPreflighted:
@@ -7797,6 +8143,7 @@ export function ChatCanvasPage() {
       ensureAgentSandboxReady,
       generationMode,
       goalFlow,
+      requireStreamSvg,
       goalMode,
       persistedGoalMode,
       location.pathname,
@@ -7918,6 +8265,7 @@ export function ChatCanvasPage() {
             stickers: item.stickers,
             longPaste: item.longPaste,
             generationMode: item.generationMode,
+            requireStreamSvg: item.requireStreamSvg,
             imageSize: item.imageSize,
           },
         );
@@ -10321,6 +10669,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         thinking_mode:
           config.responseMode === "fast" ? "off" : config.thinkingMode,
         agent_mode: config.responseMode === "agentic" && targetSupportsAgent,
+        require_stream_svg: requireStreamSvg,
         search_route: useWebSearch
           ? resolveNetworkSearchRoute(
               config.searchRoute ?? "auto",
@@ -10627,6 +10976,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                         }}
                         onEditValueChange={setEditingMessageContent}
                         onOpenSelectionExplanation={handleOpenSelectionExplanation}
+                        onOpenSelectionTranslation={handleOpenSelectionTranslation}
                         onRetryVoice={
                           message.provider_trace?.retryable === true &&
                           typeof message.provider_trace?.client_message_id === "string"
@@ -10651,6 +11001,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                           setEditingMessageContent(message.content);
                         }}
                         selectionMarks={selectionExplanationMarks}
+                        translationMarks={selectionTranslationMarks}
                         versionNavigation={userVersionNavigation(message)}
                       />
                       {renderRoundTasks(row.tasks)}
@@ -10699,7 +11050,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                           : undefined
                       }
                       onOpenSelectionExplanation={handleOpenSelectionExplanation}
+                      onOpenSelectionTranslation={handleOpenSelectionTranslation}
                       selectionMarks={selectionExplanationMarks}
+                      translationMarks={selectionTranslationMarks}
                       onRetryClose={() => { setRetryTarget(null); setRetryHistoricalConfig(null); }}
                       retryMenuOpen={retryTarget?.messageId === message.id && retryTarget.sourceSessionId === message.session_id}
                       retryPending={retry.isPending && retry.variables?.messageId === message.id && retry.variables.sourceSessionId === message.session_id}
@@ -10880,67 +11233,35 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             <MessageSquareQuote className="size-3.5" />
             引用
           </Button>
-          {["解释", "举例"].map((action) => (
-            <Button
-              disabled={
-                selectionMenu.source_message_id.startsWith("temp") ||
-                selectionMenu.source_message_id === "welcome-local" ||
-                status !== "ready"
-              }
-              key={action}
-              onClick={() => {
-                const context = selectionRequestContext(selectionMenu);
-                const quote = selectionMenu.selected_text;
-                setSelectionMenu(null);
-                // Unmatched multi-line selections still fire the prompt; they
-                // just omit selection_context so the backend never 409s.
-                void send(`请${action}这段内容：${quote}`, {
-                  generationMode: "text",
-                  selectionContext: context,
-                });
-              }}
-              size="xs"
-              variant="ghost"
-            >
-              {action}
-            </Button>
-          ))}
           <Button
             disabled={
               selectionMenu.source_message_id.startsWith("temp") ||
-              selectionMenu.source_message_id === "welcome-local"
+              selectionMenu.source_message_id === "welcome-local" ||
+              status !== "ready"
             }
             onClick={() => {
-              const action = inferSelectionAction(selectionMenu.selected_text);
-              const record = upsertSelectionExplanation({
-                id: createSelectionExplanationId(),
-                parentSessionId: sessionId,
-                sourceMessageId: selectionMenu.source_message_id,
-                selectedText: selectionMenu.selected_text,
-                prefix: selectionMenu.prefix,
-                suffix: selectionMenu.suffix,
-                contentMatched: selectionMenu.contentMatched,
-                action,
-                createdAt: new Date().toISOString(),
-              });
-              setSelectionExplanationMarks(listSelectionExplanations(sessionId));
-              openSelectionExplanation({
-                parentSessionId: sessionId,
-                sourceMessageId: record.sourceMessageId,
-                selectedText: record.selectedText,
-                prefix: record.prefix,
-                suffix: record.suffix,
-                contentMatched: record.contentMatched,
-                action: record.action,
-                recordId: record.id,
-                explanationSessionId: record.explanationSessionId,
-              });
+              const context = selectionRequestContext(selectionMenu);
+              const quote = selectionMenu.selected_text;
               setSelectionMenu(null);
+              // Unmatched multi-line selections still fire the prompt; they
+              // just omit selection_context so the backend never 409s.
+              void send(`请解释这段内容：${quote}`, {
+                generationMode: "text",
+                selectionContext: context,
+              });
             }}
             size="xs"
             variant="ghost"
           >
-            单独解释
+            解释
+          </Button>
+          <Button
+            onClick={() => handleTranslateSelection(selectionMenu)}
+            size="xs"
+            variant="ghost"
+          >
+            <Languages className="size-3.5" />
+            翻译
           </Button>
           <Button
             aria-label="关闭划词操作"
@@ -10950,6 +11271,111 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           >
             <X className="size-3" />
           </Button>
+        </div>
+      ) : null}
+
+      {activeTranslationPopover && activeTranslationRecord ? (
+        <div
+          aria-label="划词翻译结果"
+          className="chat-translation-popover"
+          data-placement={translationPopoverPos?.placement ?? "bottom"}
+          ref={translationPopoverRef}
+          role="dialog"
+          style={{
+            left: translationPopoverPos?.left ?? 0,
+            top: translationPopoverPos?.top ?? 0,
+            maxHeight: translationPopoverPos?.maxHeight,
+            visibility:
+              translationPopoverPos && translationPopoverPos.visible
+                ? "visible"
+                : "hidden",
+          }}
+        >
+          <div className="chat-translation-popover__header">
+            <span className="chat-translation-popover__title">
+              <Languages className="size-3.5" />
+              译文
+            </span>
+            <div className="chat-translation-popover__actions">
+              {activeTranslationRecord.status === "ready" &&
+              activeTranslationRecord.translatedText ? (
+                <Button
+                  aria-label={
+                    translationCopy.copied ? "译文已复制" : "复制译文"
+                  }
+                  onClick={() =>
+                    void translationCopy.copy(
+                      activeTranslationRecord.translatedText,
+                    )
+                  }
+                  size="icon-xs"
+                  title="复制译文"
+                  variant="ghost"
+                >
+                  {translationCopy.copied ? (
+                    <Check className="size-3" />
+                  ) : (
+                    <Copy className="size-3" />
+                  )}
+                </Button>
+              ) : null}
+              <Button
+                aria-label="移除翻译下划线"
+                onClick={() => {
+                  removeSelectionTranslation(
+                    sessionId,
+                    activeTranslationRecord.id,
+                  );
+                  setSelectionTranslationMarks(
+                    listSelectionTranslations(sessionId),
+                  );
+                  setActiveTranslationPopover(null);
+                }}
+                size="xs"
+                title="移除下划线"
+                variant="ghost"
+              >
+                清除
+              </Button>
+              <Button
+                aria-label="关闭翻译浮窗"
+                onClick={() => setActiveTranslationPopover(null)}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <X className="size-3" />
+              </Button>
+            </div>
+          </div>
+          <div className="chat-translation-popover__body">
+            {activeTranslationRecord.status === "loading" ? (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <LoaderCircle className="size-3.5 animate-spin" />
+                <span>正在翻译…</span>
+              </div>
+            ) : activeTranslationRecord.status === "error" ? (
+              <div className="flex flex-col gap-2">
+                <p className="text-xs text-destructive">
+                  {activeTranslationRecord.error || "翻译失败"}
+                </p>
+                <Button
+                  className="self-start"
+                  onClick={() =>
+                    void runSelectionTranslation(activeTranslationRecord)
+                  }
+                  size="xs"
+                  variant="outline"
+                >
+                  <RefreshCcw className="size-3" />
+                  重试
+                </Button>
+              </div>
+            ) : (
+              <p className="select-text whitespace-pre-wrap break-words text-sm leading-relaxed">
+                {activeTranslationRecord.translatedText}
+              </p>
+            )}
+          </div>
         </div>
       ) : null}
 
@@ -11034,6 +11460,15 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         ) : null}
         {longGoal.data ? (
           <ChatGoalPanel key={longGoal.data.id} workspaceId={workspaceId} sessionId={sessionId} goal={longGoal.data} readOnly={sessionIsClosed} />
+        ) : null}
+        {requireStreamSvg && !goalMode && generationMode === "text" ? (
+          <div className="chat-image-action" role="group" aria-label="精致解答已开启">
+            <Sparkles aria-hidden="true" className="size-3.5" />
+            <span>精致解答</span>
+            <Button aria-label="关闭精致解答" onClick={() => setRequireStreamSvg(false)} size="icon-xs" type="button" variant="ghost">
+              <X aria-hidden="true" className="size-3" />
+            </Button>
+          </div>
         ) : null}
         {!goalMode && generationMode === "image" ? (
           <div className="chat-image-controls" role="group" aria-label="绘图设置">
@@ -11518,6 +11953,18 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 })}
                 <DropdownMenuSeparator />
                 <DropdownMenuLabel>模式与工具</DropdownMenuLabel>
+                <DropdownMenuCheckboxItem
+                  checked={requireStreamSvg && generationMode === "text"}
+                  className="gap-[9px]"
+                  disabled={sessionIsClosed || goalMode || goalFlow.busy || voiceBlocksComposer}
+                  onCheckedChange={(checked) => {
+                    if (checked) setGenerationMode("text");
+                    setRequireStreamSvg(checked);
+                  }}
+                >
+                  <Sparkles aria-hidden="true" className="size-4" />
+                  精致解答
+                </DropdownMenuCheckboxItem>
                 {(["long-goal", "search", "image"] as const).map((id) => {
                   const command = composerCommands.find(
                     (item) => item.id === id,

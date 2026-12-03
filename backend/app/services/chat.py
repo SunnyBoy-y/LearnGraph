@@ -84,6 +84,8 @@ from app.domain.schemas.chat import (
     ModelSessionActivitySummary,
     ModelSessionTitle,
     SSEEventEnvelope,
+    SelectionTranslateRequest,
+    SelectionTranslateResponse,
     SessionActivitySummaryRequest,
     SessionAutoTitleRequest,
     SessionCreateRequest,
@@ -3210,6 +3212,7 @@ class ChatService:
         include_history: bool = True,
         prepared_context: str | None = None,
         channel: PromptChannel | None = None,
+        require_stream_svg: bool = False,
     ) -> tuple[str, ContextSummary | None]:
         history = self._session_timeline(session_id) if include_history else []
         if history_before_message_id is not None:
@@ -3285,6 +3288,9 @@ class ChatService:
             f"{self._style_instructions(channel=channel)}\n\n"
             f"{self._mode_tool_policy(agent_mode_enabled=agent_mode, web_search_results_present=web_search_results_present, model_native_search_enabled=getattr(self.model_provider, 'search_route', '') == 'model_native')}"
         )
+        if require_stream_svg:
+            from app.services.rich_response import REQUIRED_STREAM_SVG_PROMPT
+            style_instructions += "\n\n" + REQUIRED_STREAM_SVG_PROMPT
         if not include_history and not include_memory:
             return style_instructions + chr(10) * 2 + authorized_context, None
         if not history:
@@ -3703,6 +3709,7 @@ class ChatService:
         web_search_enabled: bool = False,
         tool_definitions: list[dict[str, Any]] | None = None,
         audio_transcripts: list[tuple[FileRecord, AudioTranscription]] | None = None,
+        require_stream_svg: bool = False,
     ) -> tuple[list[ProviderChatMessage], ContextSummary | None]:
         session = self.sessions.require(session_id, "session")
         context_sections = [
@@ -3761,6 +3768,9 @@ class ChatService:
         except Exception:
             pass
         style_instructions = self._style_instructions() + "\n\n" + catalog
+        if require_stream_svg:
+            from app.services.rich_response import REQUIRED_STREAM_SVG_PROMPT
+            style_instructions += "\n\n" + REQUIRED_STREAM_SVG_PROMPT
         messages.append(
             ProviderChatMessage(
                 role="system",
@@ -4058,6 +4068,11 @@ class ChatService:
             web_search_results_present=web_search_results_present,
             audio_transcripts=audio_transcripts,
         )
+        if require_stream_svg:
+            return [
+                ProviderChatMessage(role="system", content=style_instructions),
+                ProviderChatMessage(role="user", content=compacted),
+            ], summary
         return [ProviderChatMessage(role="user", content=compacted)], summary
 
     def _release_write_lock_before_wait(self) -> None:
@@ -10857,6 +10872,78 @@ class ChatService:
             return self._suggested_prompt_batch_view(winner, cached=True)
         return self._suggested_prompt_batch_view(batch, cached=False)
 
+    def translate_selection(
+        self,
+        payload: SelectionTranslateRequest,
+    ) -> SelectionTranslateResponse:
+        self._ensure_model_provider_available()
+        if not self.model_provider.remote_capability:
+            raise AppError(
+                503,
+                "remote_model_required",
+                "翻译需要已配置的文本模型 Provider",
+            )
+        selected = payload.text.strip()
+        context_parts: list[str] = []
+        if payload.prefix.strip():
+            context_parts.append(f"前文：{payload.prefix.strip()[-240:]}")
+        if payload.suffix.strip():
+            context_parts.append(f"后文：{payload.suffix.strip()[:240]}")
+        context_block = (
+            "\n参考语境（仅用于消歧，不要翻译这部分）：\n" + "\n".join(context_parts)
+            if context_parts
+            else ""
+        )
+        prompt = (
+            "你是一个精准的划词翻译助手。\n"
+            "请将下面待翻译文本翻译为简体中文；如果待翻译文本本身主要是中文，则翻译为自然地道的英文。\n"
+            "要求：\n"
+            "1. 结合参考语境准确判断词义和语气；\n"
+            "2. 只输出翻译后的文本本身，不要添加引号、前缀标签、解释或多余内容。\n"
+            f"{context_block}\n\n待翻译文本：\n{selected}"
+        )
+        estimated_output_tokens = max(64, min(2048, self._estimate_tokens(selected) * 3))
+        quote = self._preflight_model_call(
+            prompt,
+            "chat_selection_translate",
+            estimated_output_tokens=estimated_output_tokens,
+        )
+        self.db.commit()
+        started = time.monotonic()
+        try:
+            raw = self._generate_suggested_prompt_text(prompt).strip()
+            if not raw:
+                raise AppError(502, "selection_translate_empty", "翻译结果为空，请重试")
+            translated = raw
+        except AppError:
+            raise
+        except Exception as exc:
+            from app.providers.remote.openai import ProviderTimeoutError
+
+            if isinstance(exc, (ProviderTimeoutError, TimeoutError)):
+                raise AppError(504, "selection_translate_timeout", "翻译请求超时，请重试") from exc
+            raise AppError(502, "selection_translate_failed", "翻译失败，请重试") from exc
+        finally:
+            usage = dict(getattr(self.model_provider, "last_usage", {}) or {})
+            self.billing.record_usage(
+                quote,
+                input_tokens=int(usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("output_tokens") or 0),
+                cached_input_tokens=int(usage.get("cached_input_tokens") or 0),
+                cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens") or 0),
+                reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
+                attempt=1,
+                latency_ms=int((time.monotonic() - started) * 1000),
+                usage_reported=bool(usage),
+                usage_units=usage,
+            )
+            self.db.commit()
+        return SelectionTranslateResponse(
+            translated_text=translated,
+            provider_id=self.model_provider.provider_id,
+            model_id=getattr(self.model_provider, "model_id", None),
+        )
+
     def _generate_suggested_prompt_text(self, prompt: str) -> str:
         """Stream one plain-text suggestion turn, compatible with every provider.
 
@@ -11805,8 +11892,12 @@ class ChatService:
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
     def _request_hash(self, payload: MessageCreateRequest) -> str:
+        fields = payload.model_dump(mode="json")
+        # Unselected turns retain the original idempotency hash across upgrades.
+        if not payload.require_stream_svg:
+            fields.pop("require_stream_svg", None)
         canonical = json.dumps(
-            payload.model_dump(mode="json"),
+            fields,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
@@ -12594,6 +12685,10 @@ class ChatService:
             search_route=retry_payload.search_route or "disabled",
             web_search=retry_payload.web_search,
             allowed_domains=retry_payload.allowed_domains,
+            require_stream_svg=(
+                retry_payload.require_stream_svg if retry_payload.require_stream_svg is not None
+                else previous_trace.get("require_stream_svg") is True
+            ),
         )
         self._validate_context(session_id, retry_context)
         self._rich_media_enabled = retry_context.web_search
@@ -12683,6 +12778,10 @@ class ChatService:
             search_route=retry_payload.search_route or "disabled",
             web_search=retry_payload.web_search,
             allowed_domains=retry_payload.allowed_domains,
+            require_stream_svg=(
+                retry_payload.require_stream_svg if retry_payload.require_stream_svg is not None
+                else previous_trace.get("require_stream_svg") is True
+            ),
         )
         self._validate_context(session_id, retry_context)
         self._rich_media_enabled = retry_context.web_search
@@ -12753,6 +12852,7 @@ class ChatService:
                 web_search_results_present=bool(source_context),
                 web_search_enabled=bool(retry_context.web_search),
                 audio_transcripts=retry_audio_transcripts,
+                require_stream_svg=retry_context.require_stream_svg,
             )
             provider_messages, image_input_trace = self._with_image_inputs(
                 provider_messages,
@@ -12777,6 +12877,7 @@ class ChatService:
                 agent_mode=retry_agent_mode,
                 web_search_results_present=bool(source_context),
                 audio_transcripts=retry_audio_transcripts,
+                require_stream_svg=retry_context.require_stream_svg,
             )
             # Text-only primary path: media travels as vision captions.
             for media_kind, media_files in self._pending_media_groups(attached_files):
@@ -12825,6 +12926,7 @@ class ChatService:
                 retry_payload.search_route or "disabled",
             ),
             "retry_of_version_id": previous.id,
+            "require_stream_svg": retry_context.require_stream_svg,
             "web_search": retry_context.web_search,
             "allowed_domains": list(retry_payload.allowed_domains) if retry_context.web_search else [],
             "retry_source_user_message_id": parent.id,
@@ -15512,6 +15614,7 @@ class ChatService:
                 web_search_results_present=bool(source_context),
                 web_search_enabled=bool(payload.web_search),
                 audio_transcripts=audio_transcripts,
+                require_stream_svg=payload.require_stream_svg,
             )
             provider_messages, image_input_trace = self._with_image_inputs(
                 provider_messages,
@@ -15535,6 +15638,7 @@ class ChatService:
                 agent_mode=bool(payload.agent_mode),
                 web_search_results_present=bool(source_context),
                 audio_transcripts=audio_transcripts,
+                require_stream_svg=payload.require_stream_svg,
             )
             for media_kind, media_files in self._pending_media_groups(attached_files):
                 caption_block, media_trace = self._describe_media_via_vision(
@@ -15819,6 +15923,7 @@ class ChatService:
             ),
             "search_route": getattr(self.model_provider, "search_route", "disabled"),
             "agent_mode": payload.agent_mode,
+            "require_stream_svg": payload.require_stream_svg,
             "web_search": payload.web_search,
             "goal_mode": payload.goal_mode,
             "generation_started_at": generation_started_at.isoformat(),
@@ -15860,6 +15965,7 @@ class ChatService:
             "search_route": getattr(payload, "search_route", "disabled"),
             "web_search": bool(getattr(payload, "web_search", False)),
             "generation_mode": getattr(payload, "generation_mode", "text"),
+            "require_stream_svg": payload.require_stream_svg,
         }
         if payload.web_search and self.search_provider is not None:
             provider_trace["search_provider_id"] = self.search_provider.provider_id

@@ -225,7 +225,7 @@ function SandboxStatusPart({
           : queued
             ? "rounded-xl border border-sky-300 bg-sky-50/70 px-3 py-2 text-xs text-sky-950 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-100"
             : cancelled
-              ? "rounded-xl border border-slate-300 bg-slate-50/70 px-3 py-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950/30 dark:text-slate-300"
+              ? "rounded-xl border border-border bg-muted/60 px-3 py-2 text-xs text-muted-foreground"
               : "rounded-xl border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
       }
     >
@@ -294,8 +294,8 @@ const AGENT_STATUS_LABELS: Record<string, { label: string; className: string }> 
   partial: { label: "部分完成", className: "bg-orange-100 text-orange-900 dark:bg-orange-950/60 dark:text-orange-200" },
   failed: { label: "执行失败", className: "bg-red-100 text-red-900 dark:bg-red-950/60 dark:text-red-200" },
   timed_out: { label: "已超时", className: "bg-red-100 text-red-900 dark:bg-red-950/60 dark:text-red-200" },
-  cancelled: { label: "已取消", className: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300" },
-  interrupted: { label: "已中断", className: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300" },
+  cancelled: { label: "已取消", className: "bg-muted text-muted-foreground" },
+  interrupted: { label: "已中断", className: "bg-muted text-muted-foreground" },
 };
 
 const AGENT_TERMINAL_STATUSES = new Set([

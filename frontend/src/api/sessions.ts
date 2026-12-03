@@ -444,3 +444,28 @@ export async function cancelSubappAgentTask(sessionId: string, token: string): P
   )
   return true
 }
+
+export type SelectionTranslateRequest = {
+  text: string
+  prefix?: string
+  suffix?: string
+  provider_id?: string
+  model_id?: string
+  thinking_mode?: MessageCreateRequest['thinking_mode']
+}
+
+export type SelectionTranslateResponse = {
+  translated_text: string
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export function translateSelectionText(
+  payload: SelectionTranslateRequest,
+): Promise<SelectionTranslateResponse> {
+  return apiClient.post<SelectionTranslateResponse, SelectionTranslateRequest>(
+    '/sessions/translate-selection',
+    payload,
+    { timeoutMs: 90_000 },
+  )
+}

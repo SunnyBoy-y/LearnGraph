@@ -1115,6 +1115,7 @@ export function SideConversationRail({
           </Conversation>
           </PreviewPauseScopeContext.Provider>
           <RailConversationComposer
+            workspaceId={workspaceId}
             busy={Boolean(activeSessionId && streamingSessionIds.has(activeSessionId))}
             disabled={!canSend || Boolean(activeSessionId && messages.isPending) || createSideSession.isPending || selectedSession?.status === "closed"}
             inputRef={composerRef} label="侧边会话输入" placeholder="输入消息…" sendLabel="发送侧边会话消息" stopLabel="停止侧边会话生成"

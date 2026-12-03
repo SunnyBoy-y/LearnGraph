@@ -224,5 +224,9 @@ def magic_card_runtime_capabilities_prompt(settings: Settings) -> str:
         "`three/addons/...` (e.g. `PointerLockControls.js`, `OrbitControls.js`) inside `canvas_emit_magic_card` "
         "with `height_mode: \"fixed\"` (e.g. `preferred_height: 520`), procedural `CanvasTexture`, chunked/culled "
         "geometry, capped `devicePixelRatio` on mobile (`window.__lgRuntime?.maxPixelRatio`), and cleanup on "
-        "`window.addEventListener(\"learngraph:preview-dispose\", ...)` calling `renderer.dispose()`."
+        "`window.addEventListener(\"learngraph:preview-dispose\", ...)` calling `renderer.dispose()`. "
+        "For document/note/dashboard HTML, include `<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">`, "
+        "`* { box-sizing: border-box; }`, `body { margin: 0; overflow-wrap: anywhere; }`, "
+        "`img, video, svg { max-width: 100%; height: auto; }`, `pre { overflow-x: auto; }`, "
+        "and `repeat(auto-fit, minmax(min(100%, 240px), 1fr))` grids."
     )

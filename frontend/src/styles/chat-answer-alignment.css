@@ -253,7 +253,9 @@ html.is-native-app .chat-canvas-page {
   .magic-card,
   .message-graph-context,
   .message-quiz,
-  .sandbox-image-strip
+  .sandbox-image-strip,
+  .stream-ui--image,
+  .lg-image-block
 ) {
   inline-size: 100%;
   max-inline-size: 100%;

@@ -467,6 +467,7 @@ class MessageCreateRequest(BaseModel):
     sticker_ids: list[str] = Field(default_factory=list, max_length=4)
     ui_action: UIAction | None = None
     generation_mode: Literal["text", "image"] = "text"
+    require_stream_svg: bool = False
     image_size: Literal[
         "auto",
         "2048x2048",
@@ -497,6 +498,8 @@ class MessageCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_graph_action_target(self):
+        if self.require_stream_svg and self.generation_mode != "text":
+            raise ValueError("Streamed SVG requires text generation mode")
         if self.ui_action is not None and self.generation_mode != "text":
             raise ValueError("UI actions require text generation mode")
         if self.generation_mode != "image" and (
@@ -518,6 +521,7 @@ class MessageCreateRequest(BaseModel):
 
 class MessageRetryRequest(BaseModel):
     client_location: LocationRequest | None = Field(default=None, exclude=True)
+    require_stream_svg: bool | None = None
     provider_id: str | None = Field(default=None, min_length=1, max_length=36)
     model_id: str | None = Field(default=None, min_length=1, max_length=160)
     thinking_mode: Literal["off", "low", "medium", "high", "xhigh", "max"] | None = None
@@ -720,3 +724,18 @@ class SessionFileView(BaseModel):
     storage_status: str | None = None
     prompt_summary: str | None = None
     created_at: str | None = None
+
+
+class SelectionTranslateRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    prefix: str = Field(default="", max_length=500)
+    suffix: str = Field(default="", max_length=500)
+    provider_id: str | None = Field(default=None, min_length=1, max_length=36)
+    model_id: str | None = Field(default=None, min_length=1, max_length=160)
+    thinking_mode: Literal["off", "low", "medium", "high", "xhigh", "max"] | None = None
+
+
+class SelectionTranslateResponse(BaseModel):
+    translated_text: str
+    provider_id: str | None = None
+    model_id: str | None = None

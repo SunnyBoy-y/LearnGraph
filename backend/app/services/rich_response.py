@@ -28,6 +28,10 @@ from app.domain.safe_svg import (
 )
 from app.services.stream_svg import MAX_LINE, SvgDeclaration
 
+REQUIRED_STREAM_SVG_PROMPT = """本轮用户已开启「精致解答」。最终答复必须同时包含自然语言正文和至少一张有助于理解当前问题的原生流式 SVG 示意图。
+按原生流式 SVG 协议，在正文合适的位置用独立行 `:::svg 唯一ID` 开始，写画布头和逐行 JSON 节点，再用独立行 `:::` 结束。不要套 Markdown 代码围栏，也不要将图仅作为产物；使用默认的 inline 展示。
+让图直接解释本题的关键关系、步骤、对比或结构；给图和关键元素加清楚的标签。不要用空图、装饰图、占位图，也不要用 Mermaid、图片搜索或纯文本代替这张图。正文继续使用用户的语言，图文互补。"""
+
 _SVG_CATALOG = """流程图、架构图、知识结构图和信息长图可直接用原生 SVG，不需要沙箱、文件或 HTML 卡片。同一张图只交付一次；只有用户要求文件或确实需要持久化时才另走文件流程。
 在独立行写 :::svg 唯一ID；下一行写 {"viewBox":[0,0,640,320],"title":"图的简短名称"}；然后每行一个完整节点 JSON，最后独立行 :::。可继续普通 Markdown。
 节点示例：{"id":"box","tag":"rect","attrs":{"x":20,"y":40,"width":120,"height":60,"rx":8,"fill":"#dbeafe"}}；节点可写 parent_id（先父后子）、text（仅 text/tspan/title/desc）。标签仅 g/path/rect/circle/ellipse/line/polyline/polygon/text/tspan/title/desc；严禁脚本、事件属性、foreignObject、style、href、url()、图片、外链、滤镜和动画。不要用 Markdown 代码围栏包裹声明。

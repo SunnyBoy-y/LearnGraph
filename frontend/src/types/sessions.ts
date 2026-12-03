@@ -220,6 +220,7 @@ export interface DocumentSelectionContext {
 
 export interface MessageCreateRequest {
   content: string
+  require_stream_svg?: boolean
   sticker_ids?: string[]
   ui_action?: import('@/lib/stream-ui').UIActionRequest
   /** Defaults to text for older callers; chat always sends this explicitly. */
@@ -254,6 +255,7 @@ export interface MessageCreateRequest {
 }
 
 export interface MessageRetryRequest {
+  require_stream_svg?: boolean
   provider_id?: string
   model_id?: string
   thinking_mode?: MessageCreateRequest['thinking_mode']

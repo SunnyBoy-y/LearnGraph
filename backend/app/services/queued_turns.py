@@ -433,6 +433,7 @@ def run_queued_turn_dispatch(job: DurableJob, worker_id: str) -> None:
                 model_id=raw_payload.get("model_id"),
                 thinking_mode=raw_payload.get("thinking_mode"),
                 agent_mode=bool(raw_payload.get("agent_mode", False)),
+                require_stream_svg=raw_payload.get("require_stream_svg") is True,
                 search_route=raw_payload.get("search_route"),
                 web_search=bool(raw_payload.get("web_search", False)),
                 allowed_domains=list(raw_payload.get("allowed_domains") or []),

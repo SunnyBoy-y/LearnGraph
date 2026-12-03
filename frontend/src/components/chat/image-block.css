@@ -1,4 +1,4 @@
-.lg-image-block { container: lg-image / inline-size; margin: .65rem 0; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.lg-image-block { container: lg-image / inline-size; inline-size: 100%; margin: .65rem 0; min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; }
 .lg-image-block__title { font-weight: 650; margin-bottom: .4rem; }
 .lg-image-block__items { display: grid; gap: 6px; min-width: 0; }
 .lg-image-block__item { min-width: 0; }

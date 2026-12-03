@@ -387,12 +387,13 @@ export function selectionExplanationRecordsEventName() {
  * prefix/suffix anchor, then the strongest partial context match, and finally
  * the first non-overlapping occurrence for older or edited records.
  */
-type SelectionExplanationMark = Pick<
+export type SelectionExplanationMark = Pick<
   SelectionExplanationRecord,
   "id" | "selectedText" | "prefix" | "suffix"
 >;
 
-type TextRange = { start: number; end: number };
+export type SelectionTextRange = { start: number; end: number };
+type TextRange = SelectionTextRange;
 
 function matchingPrefixLength(content: string, prefix: string): number {
   const maxLength = Math.min(content.length, prefix.length);
@@ -414,7 +415,7 @@ function rangesOverlap(left: TextRange, right: TextRange): boolean {
   return left.start < right.end && left.end > right.start;
 }
 
-function findSelectionRange(
+export function findSelectionRange(
   content: string,
   mark: SelectionExplanationMark,
   usedRanges: TextRange[],

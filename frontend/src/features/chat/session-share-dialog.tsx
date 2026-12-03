@@ -25,6 +25,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type { Message } from "@/types/sessions";
 
 const SCOPE_OPTIONS: Array<{ value: "full" | "range" | "answers"; label: string; hint: string }> = [
@@ -194,37 +201,37 @@ export function SessionShareDialog({
             <div className="grid gap-3">
               <div>
                 <Label htmlFor="share-from">起点消息</Label>
-                <select
-                  className="mt-1 h-9 w-full rounded-lg border bg-transparent px-3 text-sm"
-                  id="share-from"
-                  onChange={(event) => setFromId(event.target.value)}
-                  value={fromId}
-                >
-                  <option value="">选择起点</option>
-                  {messages.map((message, index) => (
-                    <option key={message.id} value={message.id}>
-                      #{index + 1} · {message.role === "user" ? "我" : "AI"} ·{" "}
-                      {messageSummary(message)}
-                    </option>
-                  ))}
-                </select>
+                <Select value={fromId || "__none__"} onValueChange={(v) => setFromId(v === "__none__" ? "" : v)}>
+                  <SelectTrigger id="share-from" className="mt-1 h-9 w-full">
+                    <SelectValue placeholder="选择起点" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">选择起点</SelectItem>
+                    {messages.map((message, index) => (
+                      <SelectItem key={message.id} value={message.id}>
+                        #{index + 1} · {message.role === "user" ? "我" : "AI"} ·{" "}
+                        {messageSummary(message)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
               <div>
                 <Label htmlFor="share-to">终点消息</Label>
-                <select
-                  className="mt-1 h-9 w-full rounded-lg border bg-transparent px-3 text-sm"
-                  id="share-to"
-                  onChange={(event) => setToId(event.target.value)}
-                  value={toId}
-                >
-                  <option value="">选择终点</option>
-                  {messages.map((message, index) => (
-                    <option key={message.id} value={message.id}>
-                      #{index + 1} · {message.role === "user" ? "我" : "AI"} ·{" "}
-                      {messageSummary(message)}
-                    </option>
-                  ))}
-                </select>
+                <Select value={toId || "__none__"} onValueChange={(v) => setToId(v === "__none__" ? "" : v)}>
+                  <SelectTrigger id="share-to" className="mt-1 h-9 w-full">
+                    <SelectValue placeholder="选择终点" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">选择终点</SelectItem>
+                    {messages.map((message, index) => (
+                      <SelectItem key={message.id} value={message.id}>
+                        #{index + 1} · {message.role === "user" ? "我" : "AI"} ·{" "}
+                        {messageSummary(message)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
           ) : null}

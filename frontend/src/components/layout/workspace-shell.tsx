@@ -1,6 +1,7 @@
 import { ContextMenuProvider } from '@/components/shared/context-menu';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import "./graph-rail.css";
 import { scheduleSessionRefresh } from "@/lib/session-refresh";
 import {
@@ -228,7 +229,7 @@ const primaryNav: NavItem[] = [
   { label: "资料", icon: Files, path: "sources" },
   { label: "产物", icon: Package, path: "artifacts", aliases: ["/artifacts"] },
   { label: "渠道", icon: MessagesSquare, path: "channels", aliases: ["/channels/"] },
-  { label: "TA 的日常", icon: Cat, path: "companion", aliases: ["/companion"] },
+  { label: "TA 的一生", icon: Cat, path: "companion", aliases: ["/companion"] },
   { label: "定时任务", icon: CalendarDays, path: "schedules" },
 ];
 
@@ -2424,13 +2425,11 @@ function TopBar({
 
 export function ContextRail({
   collapsed = false,
-  onSelectionExplanationChange,
   onBack,
   drawerSwipe = "ignore",
 }: {
   collapsed?: boolean;
   onBack?: () => void;
-  onSelectionExplanationChange?: (open: boolean) => void;
   drawerSwipe?: "ignore" | "allow";
 } = {}) {
   const { pathname, search } = useLocation();
@@ -2579,7 +2578,7 @@ export function ContextRail({
 
     const openExplanation = (event: Event) => {
       applyDetail(
-        (event as CustomEvent<SelectionExplanationOpenDetail & {
+        consumePendingSelectionExplanation(sessionId) ?? (event as CustomEvent<SelectionExplanationOpenDetail & {
           sessionId?: string;
         }>).detail,
       );
@@ -2594,10 +2593,6 @@ export function ContextRail({
         openExplanation,
       );
   }, [sessionId]);
-
-  useEffect(() => {
-    onSelectionExplanationChange?.(Boolean(selectionExplanation && isChat));
-  }, [isChat, onSelectionExplanationChange, selectionExplanation]);
 
   const activeProject =
     projectContext && projectContext.sessionId === sessionId
@@ -3300,7 +3295,7 @@ function BoundGraphRail({
               </label>
               <label>
                 学习说明
-                <textarea
+                <Textarea
                   aria-label="节点学习说明"
                   onChange={(event) =>
                     (draftRef.current = {
@@ -3775,11 +3770,9 @@ function WorkspaceShellContent() {
   const [graphDrawerOpen, setGraphDrawerOpen] = useState(false);
   // 窄屏左侧导航抽屉：常驻 DOM，位移由 CSS 进度变量驱动。
   const [navOpen, setNavOpen] = useState(false);
-  // Keep the inspector mounted while 划词解释 is open, even if the graph rail
-  // was folded — otherwise the independent canvas cannot appear.
-  const [selectionExplanationOpen, setSelectionExplanationOpen] = useState(false);
   const isChat = pathname.includes("/chat/");
   const isChannels = pathname.includes("/channels");
+  const isSources = /\/sources\/?$/.test(pathname);
   const isDocumentReader = pathname.includes("/documents/");
   const isSettings = pathname.includes("/settings/");
   const isMemory = pathname.includes("/memory");
@@ -3820,10 +3813,10 @@ function WorkspaceShellContent() {
   const showContextRail = isChat || isGoalClarify || isMemory;
   const showRailToggle = (isChat || isMemory) && !isGoalClarify;
   const previewParams = new URLSearchParams(search);
+  const railSessionId = previewParams.get("sidebarSession") ?? pathname.match(/\/chat\/([^/]+)/)?.[1];
   const previewFileRequested = isChat && (previewParams.has("previewFile") || previewParams.has("previewArtifact"));
   useEffect(() => {
     setGraphDrawerOpen(false);
-    setSelectionExplanationOpen(false);
   }, [pathname]);
   useEffect(() => {
     if (!previewFileRequested) return;
@@ -3839,28 +3832,24 @@ function WorkspaceShellContent() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [graphDrawerOpen]);
   useEffect(() => {
-    // Listen at the shell level so a collapsed rail can re-open before ContextRail mounts.
-    const forceOpen = (event: Event) => {
+    // A new selection opens the rail once; the active tab doesn't control visibility.
+    const revealSelection = (event: Event) => {
       const detail = (
         event as CustomEvent<SelectionExplanationOpenDetail & { sessionId?: string }>
       ).detail;
-      if (!detail) return;
+      if (!detail || !isChat || !railSessionId || (detail.parentSessionId || detail.sessionId) !== railSessionId) return;
       if (!detail.selectedText?.trim() && !detail.recordId) return;
-      if (!isChat) return;
-      setSelectionExplanationOpen(true);
-      if (railCollapsed) {
+      if (window.matchMedia("(max-width: 1120px)").matches) {
+        setGraphDrawerOpen(true);
+      } else if (railCollapsed) {
         setRailCollapsed(false);
         window.localStorage.setItem("lg-rail-collapsed", "false");
       }
-      // Narrow layouts hide the persistent rail and use a drawer instead.
-      if (window.matchMedia("(max-width: 1100px)").matches) {
-        setGraphDrawerOpen(true);
-      }
     };
-    window.addEventListener(selectionExplanationOpenEventName(), forceOpen);
+    window.addEventListener(selectionExplanationOpenEventName(), revealSelection);
     return () =>
-      window.removeEventListener(selectionExplanationOpenEventName(), forceOpen);
-  }, [isChat, railCollapsed]);
+      window.removeEventListener(selectionExplanationOpenEventName(), revealSelection);
+  }, [isChat, railCollapsed, railSessionId]);
   useEffect(() => {
     const value = settings.data?.find(
       (item) => item.key === "ui.preferences",
@@ -3895,9 +3884,10 @@ function WorkspaceShellContent() {
       separator.setAttribute("aria-valuetext", `${rounded} 像素`);
     }
   }, []);
+  const railCollapsedEffective = showRailToggle && railCollapsed;
   const railResize = useWorkspaceRailResize({
     width: railWidth, sidebarWidth: collapsed ? 50 : 268,
-    disabled: railCollapsed && !selectionExplanationOpen,
+    disabled: railCollapsedEffective,
     setWidth: setRailWidth, onPreviewWidth: previewRailWidth, collapse: collapseRailFromResize,
   });
   const shellStyle = {
@@ -3907,14 +3897,7 @@ function WorkspaceShellContent() {
   // Keep the rail mounted while collapsing so CSS can animate width / slide.
   // Only pages without a context rail use --no-inspector (true unmount).
   const railAvailable = showContextRail && !isSettings;
-  const railCollapsedEffective =
-    Boolean(showRailToggle && railCollapsed && !selectionExplanationOpen);
-  const handleSelectionExplanationChange = useCallback((open: boolean) => {
-    setSelectionExplanationOpen(open);
-    if (!open) {
-      // Leave graph drawer state alone on desktop; only clear the forced-open flag.
-    }
-  }, []);
+  const closeGraphDrawer = useCallback(() => setGraphDrawerOpen(false), []);
   const openNavDrawer = useCallback(() => setNavOpen(true), []);
   useEffect(() => {
     const onOpenMobileNav = () => openNavDrawer();
@@ -3949,7 +3932,6 @@ function WorkspaceShellContent() {
       return;
     }
     setGraphDrawerOpen(open);
-    if (!open) setSelectionExplanationOpen(false);
   }, []);
   // 全屏手势：右滑拉出左侧导航，左滑拉出右侧图谱抽屉；在面板/遮罩上反向拖拽收起。
   useMobileDrawerDrag({
@@ -3988,6 +3970,7 @@ function WorkspaceShellContent() {
           isChat && "workspace-main--chat",
           isGoalClarify && "workspace-main--goal",
           isChannels && "workspace-main--channels",
+          isSources && "workspace-main--sources",
         )}
       >
         {isSettings ? (
@@ -4008,7 +3991,7 @@ function WorkspaceShellContent() {
                 <MobileNavTrigger onOpen={openNavDrawer} />
                 <span className="text-sm font-semibold">LearnGraph</span>
               </header>
-            ) : isChannels ? null : (
+            ) : isChannels || isSources ? null : (
               <TopBar
                 graphOpen={graphDrawerOpen}
                 onOpenNav={openNavDrawer}
@@ -4049,24 +4032,17 @@ function WorkspaceShellContent() {
             aria-hidden="true"
             className="graph-drawer-backdrop"
             data-drawer-surface="graph"
-            onClick={() => {
-              setGraphDrawerOpen(false);
-              setSelectionExplanationOpen(false);
-            }}
+            onClick={closeGraphDrawer}
           />
           <MemoContextRail
             // Desktop fold, or narrow drawer closed: keep mounted for CSS but not interactive.
             collapsed={railCollapsedEffective && !graphDrawerOpen}
-            onBack={() => { setGraphDrawerOpen(false); setSelectionExplanationOpen(false); }}
-            onSelectionExplanationChange={handleSelectionExplanationChange}
+            onBack={closeGraphDrawer}
           />
           <Button
             aria-label={isMemory ? "收起 AI 导师过程面板" : "收起图谱面板"}
             className="graph-drawer-close"
-            onClick={() => {
-              setGraphDrawerOpen(false);
-              setSelectionExplanationOpen(false);
-            }}
+            onClick={closeGraphDrawer}
             size="icon-sm"
             variant="secondary"
           >

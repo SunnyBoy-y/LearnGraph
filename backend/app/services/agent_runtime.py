@@ -239,6 +239,8 @@ class AgentToolRuntime:
         definitions.extend(sticker_tools())
         from app.services.im_tools import tool_definitions as im_tool_definitions
         definitions.extend(im_tool_definitions())
+        from app.services.feishu_ecosystem import tool_definitions as feishu_ecosystem_tools
+        definitions.extend(feishu_ecosystem_tools())
         definitions.extend(self._learning_orchestration_tool_definitions())
         definitions.extend(self._voice_practice_tool_definitions())
         # Read-only observation of interactive sub-application events (T1.4).
@@ -1518,6 +1520,11 @@ class AgentToolRuntime:
                                 "maxLength": MAX_MAGIC_CARD_PREVIEW_CHARS,
                                 "description": (
                                     "Complete self-contained inline HTML/CSS/JavaScript. "
+                                    "Include `<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">`, "
+                                    "`* { box-sizing: border-box; }`, `body { margin: 0; overflow-wrap: anywhere; }`, "
+                                    "`img, video, svg { max-width: 100%; height: auto; }`, `pre { overflow-x: auto; }`, "
+                                    "and responsive grids (`repeat(auto-fit, minmax(min(100%, 240px), 1fr))`) so content "
+                                    "fits narrow mobile screens without horizontal clipping. "
                                     "Local ES Module imports (`three`, `three/addons/*`, "
                                     "`echarts`, `d3`, `matter-js`, `p5`) resolve offline "
                                     "through the host Import Map; external network access "
@@ -3335,6 +3342,16 @@ class AgentToolRuntime:
             if name in {"im_channel_status", "send_im_message"}:
                 from app.services.im_tools import execute as execute_im_tool
                 return execute_im_tool(self, name, arguments, chat_session_id=chat_session_id)
+            if name in {
+                "feishu_doc_manage",
+                "feishu_drive_wiki",
+                "feishu_bitable_sheets",
+                "feishu_calendar_manage",
+                "feishu_task_manage",
+                "feishu_ecosystem_api",
+            }:
+                from app.services.feishu_ecosystem import execute as execute_feishu_tool
+                return self._success(execute_feishu_tool(self, name, arguments), {"tool": name}, [])
             if name in {"search_stickers", "send_sticker"}:
                 from app.services.stickers import StickerService
                 from app.domain.models import MessagePartRecord, WorkspaceSetting

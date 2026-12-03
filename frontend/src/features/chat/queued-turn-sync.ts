@@ -11,6 +11,7 @@ export interface SyncableQueuedItem {
   stickers: unknown[];
   longPaste: string | null;
   generationMode: "text" | "image";
+  requireStreamSvg?: boolean;
   imageSize: string;
   queuedAt: number;
 }
@@ -44,6 +45,7 @@ export function serverTurnToQueueItem<T extends SyncableQueuedItem>(
     stickers: Array.isArray(payload.stickers) ? payload.stickers : [],
     longPaste: null,
     generationMode,
+    requireStreamSvg: payload.require_stream_svg === true,
     imageSize,
     queuedAt: Number.isFinite(parsedTime) ? parsedTime : Date.now(),
   } as unknown as T;

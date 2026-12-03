@@ -194,6 +194,7 @@
 .stream-ui--visualization { min-inline-size: 0; max-inline-size: 100%; margin-block: 16px; }
 /* The contained canvas has no intrinsic width when reading-mode flex margins are auto. */
 .stream-ui--visualization[data-ui-component="graph"] { inline-size: 100%; }
+.stream-ui--image { inline-size: 100%; max-inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }
 .share-part--ui:has(.stream-ui--visualization[data-ui-component="graph"]) {
   justify-self: stretch;
   min-inline-size: 0;

@@ -61,6 +61,40 @@ function setup(records: Session[], delayedSessions?: Promise<Session[]>, initial
 const modeTrigger = () => screen.getByRole("button", { name: "选择响应模式、思考力度和模型" });
 
 describe("composer preference restoration", () => {
+  it("sends the streamed SVG preference only while 精致解答 is selected", async () => {
+    const id = "refined-answer";
+    setSessionComposerPrefs(id, { providerId: "provider-1", modelId: "model-1",
+      responseMode: "fast", thinkingMode: "off", searchRoute: "disabled" });
+    const view = setup([session(id, staleSnapshot)]);
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    fireEvent.pointerDown(screen.getByRole("button", { name: "打开对话功能菜单" }),
+      { button: 0, pointerType: "mouse", ctrlKey: false });
+    const option = await screen.findByRole("menuitemcheckbox", { name: "精致解答" });
+    expect(option).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(option);
+    expect(await screen.findByRole("group", { name: "精致解答已开启" })).toBeVisible();
+
+    const input = view.container.querySelector("textarea")!;
+    const send = (content: string) => {
+      fireEvent.change(input, { target: { value: content } });
+      fireEvent.submit(input.closest("form")!);
+    };
+    send("解释这个句子的结构");
+    await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(apiClient.postSse).mock.calls[0][1]).toMatchObject({
+      content: "解释这个句子的结构", generation_mode: "text",
+      require_stream_svg: true, agent_mode: false, web_search: false,
+    });
+    await waitFor(() => expect(getSessionStream(id)).toBeUndefined());
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭精致解答" }));
+    expect(screen.queryByRole("group", { name: "精致解答已开启" })).not.toBeInTheDocument();
+    send("请再举一个例子");
+    await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(apiClient.postSse).mock.calls[1][1]).not.toHaveProperty("require_stream_svg");
+    await waitFor(() => expect(getSessionStream(id)).toBeUndefined());
+  });
+
   it.each([
     { agent: false, external: true }, { agent: true, external: true },
     { agent: false, external: false }, { agent: true, external: false },

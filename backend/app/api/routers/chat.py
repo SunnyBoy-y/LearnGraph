@@ -61,6 +61,8 @@ from app.domain.schemas.chat import (
     PartUIStateUpdateRequest,
     PartUIStateView,
     SSEEventEnvelope,
+    SelectionTranslateRequest,
+    SelectionTranslateResponse,
     SessionActivitySummaryRequest,
     SessionAutoTitleRequest,
     SessionContextUsageView,
@@ -1138,6 +1140,27 @@ def generate_opening_prompts(
     from app.services.opening_prompts import OpeningPromptService
 
     return OpeningPromptService(db, context, settings).generate(payload)
+
+
+@router.post("/translate-selection", response_model=SelectionTranslateResponse)
+def translate_selection(
+    payload: SelectionTranslateRequest,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> SelectionTranslateResponse:
+    """Translate a highlighted word or sentence in-place without creating a chat message."""
+    return service(
+        db,
+        context,
+        settings,
+        model_id=payload.model_id,
+        provider_id=payload.provider_id,
+        thinking_mode=payload.thinking_mode,
+        prefer_fast=True,
+        search_route="disabled",
+        agent_mode=False,
+    ).translate_selection(payload)
 
 
 @router.get(

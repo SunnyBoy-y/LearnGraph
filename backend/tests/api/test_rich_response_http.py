@@ -61,6 +61,55 @@ class RichProvider:
 
 
 @pytest.mark.parametrize("mode", ["fast", "legacy", "agent"])
+def test_refined_answer_requires_svg_in_prompt_without_generating_a_fallback(
+    client, register_user, auth_headers, monkeypatch, mode
+):
+    from app.api.routers import chat as router
+    from app.services.rich_response import REQUIRED_STREAM_SVG_PROMPT
+
+    prompts = []
+
+    class TextOnlyProvider(RichProvider):
+        def stream_answer(self, prompt):
+            prompts.append(prompt)
+            yield "主语是 The plan。"
+
+        def stream_chat(self, messages, **kwargs):
+            prompts.append("\n".join(message.content or "" for message in messages if message.role == "system"))
+            yield ProviderStreamEvent("text_delta", content="主语是 The plan。")
+            yield ProviderStreamEvent("completed", finish_reason="stop")
+
+    provider = TextOnlyProvider(mode)
+
+    def factory(db, context, settings, **kwargs):
+        service = ChatService(db, context.workspace_id, context.principal.user_id, provider, settings=settings)
+        service._build_fast_preface_provider = lambda: None
+        return service
+
+    monkeypatch.setattr(router, "service", factory)
+    token, workspace, _, _ = register_user()
+    headers = auth_headers(token, workspace)
+    sid = client.post("/api/v1/sessions", headers=headers, json={"title": "精致解答"}).json()["id"]
+    base = f"/api/v1/sessions/{sid}/messages"
+
+    def send(path, body, enabled):
+        prompts.clear()
+        response = client.post(path, headers=headers, json=body)
+        assert response.status_code == 200, response.text
+        events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+        assert events[-1]["type"] == "message.completed", response.text[-5000:]
+        assert prompts and all((REQUIRED_STREAM_SVG_PROMPT in prompt) == enabled for prompt in prompts)
+        assert not any(event.get("payload", {}).get("svg_operation") for event in events)
+        return events[-1]["message_id"]
+
+    body = {"content": "拆解这个句子的结构", "agent_mode": mode == "agent"}
+    send(f"{base}/stream", body, False)
+    mid = send(f"{base}/stream", {**body, "require_stream_svg": True}, True)
+    send(f"{base}/{mid}/retry", {}, True)
+    send(f"{base}/{mid}/retry", {"require_stream_svg": False}, False)
+
+
+@pytest.mark.parametrize("mode", ["fast", "legacy", "agent"])
 def test_same_durable_renderer_lane_in_all_modes(client, register_user, auth_headers, monkeypatch, mode):
     from app.api.routers import chat as router
     provider = RichProvider(mode)
@@ -151,7 +200,9 @@ def test_native_svg_streams_nodes_in_place_and_retries(client, register_user, au
         assert len({event["part"]["id"] for event in ops}) == 1
         return events[-1]["message_id"], ops[-1]["part"]["id"]
 
-    mid, svg_id = stream(f"/api/v1/sessions/{sid}/messages/stream", {"content": "画简图", "agent_mode": mode == "agent"})
+    mid, svg_id = stream(f"/api/v1/sessions/{sid}/messages/stream", {
+        "content": "画简图", "agent_mode": mode == "agent", "require_stream_svg": True,
+    })
     message = next(item for item in client.get(f"/api/v1/sessions/{sid}/messages", headers=headers).json()["items"] if item["id"] == mid)
     parts = [part for part in sorted(message["parts"], key=lambda part: part["sequence"]) if part["type"] in {"svg", "text"} and part.get("content", "").strip()]
     assert [part["type"] for part in parts] == ["text", "svg", "text"]

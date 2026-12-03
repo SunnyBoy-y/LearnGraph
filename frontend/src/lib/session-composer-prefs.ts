@@ -28,6 +28,7 @@ export interface SessionComposerPrefs {
   thinkingMode: ThinkingMode;
   searchRoute: SearchRoute;
   generationMode: GenerationMode;
+  requireStreamSvg?: boolean;
   providerId?: string;
   modelId?: string;
   imageProviderId?: string;
@@ -114,6 +115,7 @@ export function normalizeComposerPrefs(
     generationMode: isGenerationMode(record.generationMode)
       ? record.generationMode
       : DEFAULT_PREFS.generationMode,
+    ...(record.requireStreamSvg === true ? { requireStreamSvg: true } : {}),
     providerId:
       typeof record.providerId === "string" && record.providerId
         ? record.providerId
@@ -202,6 +204,9 @@ export function prefsFromModelSnapshot(
   if (isGenerationMode(snapshot.generation_mode)) {
     result.generationMode = snapshot.generation_mode;
   }
+  if (snapshot.require_stream_svg === true) {
+    result.requireStreamSvg = true;
+  }
   if (agentMode === true) {
     result.responseMode = "agentic";
   } else if (isThinkingMode(thinking) && thinking !== "off") {
@@ -248,6 +253,7 @@ export function isDefaultComposerPrefs(
     prefs.responseMode === baseline.responseMode &&
     prefs.thinkingMode === baseline.thinkingMode &&
     prefs.searchRoute === baseline.searchRoute &&
-    prefs.generationMode === baseline.generationMode
+    prefs.generationMode === baseline.generationMode &&
+    prefs.requireStreamSvg !== true
   );
 }

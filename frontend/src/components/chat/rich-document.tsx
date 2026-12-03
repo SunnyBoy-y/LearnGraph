@@ -160,7 +160,7 @@ function Simulation({ node }: { node: DocumentNode }) {
     </>}
     <div className="rich-doc__controls">
       {!sorting && <>
-        <label>{node.engine === "quadratic" ? "系数 a" : "追赶速度"}
+        <label className="flex items-center gap-2">{node.engine === "quadratic" ? "系数 a" : "追赶速度"}
           <input type="range" min={node.engine === "quadratic" ? -3 : 1} max={node.engine === "quadratic" ? 3 : 5} step="0.1" value={parameter}
             onChange={event => setParameter(Number(event.target.value))} />
         </label>
@@ -170,7 +170,7 @@ function Simulation({ node }: { node: DocumentNode }) {
         <Button type="button" variant="outline" size="sm" onClick={() => setPlaying(value => !value)}>{playing ? "暂停" : "播放"}</Button>
         <Button type="button" variant="ghost" size="sm" disabled={currentStep >= maxStep} onClick={() => setStep(value => Math.min(maxStep, value + 1))}>下一步</Button>
         <Button type="button" variant="ghost" size="sm" onClick={() => { setPlaying(false); setStep(0); }}>重置</Button>
-        <label>进度<input type="range" min="0" max={maxStep} value={currentStep} onChange={event => setStep(Number(event.target.value))} /></label>
+        <label className="flex items-center gap-2">进度<input type="range" min="0" max={maxStep} value={currentStep} onChange={event => setStep(Number(event.target.value))} /></label>
       </>}
     </div>
     {node.caption && <p className="rich-doc__caption">{node.caption}</p>}

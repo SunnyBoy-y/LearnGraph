@@ -1,6 +1,6 @@
 import type { ReactNode, Ref } from "react";
 import { PromptInput, PromptInputTextarea } from "@/components/ai-elements/prompt-input";
-import { ArrowUp, RefreshCcw, Square } from "lucide-react";
+import { ArrowUp, Mic, RefreshCcw, Square } from "lucide-react";
 import { CopyMessageAction } from '@/components/shared/copy-feedback';
 import { Message as AiMessage, MessageAction, MessageContent, MessageActions } from "@/components/ai-elements/message";
 import { ChatStreamPartRenderer } from "@/components/chat/chat-stream-part-renderer";
@@ -10,9 +10,12 @@ import { ReasoningSummaryRow } from "@/components/chat/reasoning-summary-row";
 import { ThinkingChain } from "@/components/chat/thinking-chain";
 import { MessageReading } from "@/components/chat/message-reading";
 import { StreamStatsAction, StreamStatsBadge } from "@/components/chat/stream-stats-badge";
+import { DictationBar } from "@/components/chat/dictation-bar";
 import { TurnErrorNotice } from "@/components/chat/turn-error-notice";
 import { Button } from "@/components/ui/button";
 import { InputGroupAddon } from "@/components/ui/input-group";
+import { useComposerDictation } from "@/hooks/use-composer-dictation";
+import { cn } from "@/lib/utils";
 import { groupPartsForDisplay, isReasoningTextPart, thinkingDurationSeconds, toolCallCount } from "@/features/chat/chat-message-parts";
 import type { StructuredTurnErrorInput } from "@/features/chat/turn-error";
 import type { TrustedComponentAction } from "@/components/chat/trusted-component-renderer";
@@ -247,7 +250,8 @@ export function RailConversationMessage({
   );
 }
 
-export function RailConversationComposer({ value, onChange, onSubmit, onStop, busy, disabled, inputRef, label, placeholder, sendLabel, stopLabel = "停止生成", controls, scrollButtonHostRef, children }: {
+export function RailConversationComposer({ workspaceId = "", value, onChange, onSubmit, onStop, busy, disabled, inputRef, label, placeholder, sendLabel, stopLabel = "停止生成", controls, scrollButtonHostRef, children }: {
+  workspaceId?: string;
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
@@ -263,12 +267,32 @@ export function RailConversationComposer({ value, onChange, onSubmit, onStop, bu
   scrollButtonHostRef?: Ref<HTMLDivElement>;
   children?: ReactNode;
 }) {
+  const dictation = useComposerDictation({
+    workspaceId,
+    draft: value,
+    onDraftChange: onChange,
+    onSendRequest: () => {
+      if (!busy && !disabled) onSubmit();
+    },
+    disabled: Boolean(disabled || busy),
+    scopeKey: label,
+  });
+
   return (
     <div className="chat-composer-dock rail-chat-composer-dock">
       {scrollButtonHostRef ? <div className="chat-scroll-button-slot" ref={scrollButtonHostRef} /> : null}
       {children}
-      <div className="chat-composer-anchor">
-        <PromptInput className="chat-composer rail-chat-composer" onSubmit={() => { if (!busy && !disabled && value.trim()) onSubmit(); }}>
+      <div className={cn("chat-composer-anchor", dictation.active && "is-dictating")}>
+        {dictation.active ? (
+          <DictationBar
+            finalizing={dictation.finalizing}
+            level={dictation.level}
+            onCancel={dictation.cancelDictation}
+            onSend={dictation.sendDictation}
+            onStop={dictation.stopDictation}
+          />
+        ) : null}
+        <PromptInput aria-hidden={dictation.active || undefined} className="chat-composer rail-chat-composer" onSubmit={() => { if (!busy && !disabled && value.trim()) onSubmit(); }}>
           <InputGroupAddon align="inline-start" className="chat-composer__start">
             {controls}
           </InputGroupAddon>
@@ -283,6 +307,19 @@ export function RailConversationComposer({ value, onChange, onSubmit, onStop, bu
             onChange={(event) => onChange(event.currentTarget.value)}
           />
           <InputGroupAddon align="inline-end" className="chat-composer__end">
+            <Button
+              aria-label={dictation.isListening ? "停止语音输入" : "开始语音输入"}
+              aria-pressed={dictation.isListening}
+              className="chat-composer__microphone"
+              disabled={Boolean(disabled || busy)}
+              onClick={dictation.toggleDictation}
+              size="icon-sm"
+              title={dictation.isListening ? "停止语音输入" : "语音输入"}
+              type="button"
+              variant="ghost"
+            >
+              <Mic className="size-4" />
+            </Button>
             {busy ? (
               <Button aria-label={stopLabel} className="chat-composer__submit chat-composer__submit--stop" onClick={onStop} size="icon-sm" type="button" variant="secondary">
                 <Square className="size-3.5" fill="currentColor" strokeWidth={0} />
