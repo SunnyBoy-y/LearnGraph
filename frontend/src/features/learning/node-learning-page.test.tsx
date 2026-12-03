@@ -28,7 +28,7 @@ describe('node learning experience',()=>{
     mount()
     expect(await screen.findByText('正在生成图文教材')).toBeVisible()
     expect(screen.queryByRole('button',{name:'创建学习页'})).not.toBeInTheDocument()
-    expect(screen.getByRole('progressbar')).toHaveAttribute('value','1')
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow','14')
     fireEvent.click(screen.getByRole('button',{name:'取消生成'}))
     expect(await screen.findByText('准备已取消')).toBeVisible()
     expect(api.control).toHaveBeenCalledWith('build1','cancel')

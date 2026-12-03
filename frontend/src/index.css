@@ -256,6 +256,102 @@ html.dark[data-color-mode] {
   html { @apply font-sans; background: var(--lg-paper); }
   body { @apply bg-background text-foreground; margin: 0; min-width: 320px; min-height: 100vh; }
   button, input, textarea, select { font: inherit; }
+  input[type='checkbox'],
+  input[type='radio'],
+  input[type='range'],
+  progress {
+    accent-color: var(--primary);
+  }
+  select:not([multiple]) {
+    appearance: none;
+    -webkit-appearance: none;
+    background-image:
+      linear-gradient(45deg, transparent 42%, var(--muted-foreground) 42%, var(--muted-foreground) 58%, transparent 58%),
+      linear-gradient(135deg, transparent 42%, var(--muted-foreground) 42%, var(--muted-foreground) 58%, transparent 58%);
+    background-repeat: no-repeat;
+    background-position:
+      calc(100% - 14px) 50%,
+      calc(100% - 9px) 50%;
+    background-size: 6px 6px, 6px 6px;
+    padding-right: 1.9rem;
+    border-color: var(--input);
+    color: var(--foreground);
+    transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  }
+  select:not([multiple]):hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--foreground) 24%, var(--input));
+  }
+  select:not([multiple]):focus-visible,
+  input[type='date']:focus-visible,
+  input[type='time']:focus-visible {
+    outline: none;
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 35%, transparent);
+  }
+  .dark select:not([multiple]) {
+    background-color: var(--bg-input);
+    color: var(--text-primary);
+  }
+  .dark select:not([multiple]) option {
+    background-color: var(--bg-dialog);
+    color: var(--text-primary);
+  }
+  input[type='range'] {
+    appearance: none;
+    -webkit-appearance: none;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--muted);
+    cursor: pointer;
+  }
+  input[type='range']::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    border: 1.5px solid var(--primary);
+    background: var(--background);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+    transition: transform 120ms ease, box-shadow 120ms ease;
+  }
+  input[type='range']::-webkit-slider-thumb:hover {
+    transform: scale(1.08);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 35%, transparent);
+  }
+  input[type='range']::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    border: 1.5px solid var(--primary);
+    background: var(--background);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  }
+  input[type='date'],
+  input[type='time'] {
+    border: 1px solid var(--input);
+    border-radius: var(--radius-lg);
+    background: transparent;
+    color: var(--foreground);
+    transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  }
+  .dark input[type='date'],
+  .dark input[type='time'] {
+    background: var(--bg-input);
+    color: var(--text-primary);
+  }
+  details > summary {
+    cursor: pointer;
+    transition: color 150ms ease;
+  }
+  details > summary::marker {
+    color: var(--muted-foreground);
+  }
+  details > summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
   button { cursor: pointer; }
   button:disabled { cursor: not-allowed; }
   a { color: inherit; text-decoration: none; }
@@ -1156,14 +1252,14 @@ body.is-resizing .workspace-resizer {
  * (roadmap, sources, home, …) must not pin Outlet into minmax(0,1fr) — that
  * clamps tall content so workspace-main never overflows and never scrolls.
  */
-.workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels) {
+.workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels):not(.workspace-main--sources) {
   display: block;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
 }
-.workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels) > :not(.workspace-topbar) {
+.workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels):not(.workspace-main--sources) > :not(.workspace-topbar) {
   min-height: auto;
 }
 .context-rail {
@@ -1229,6 +1325,77 @@ body.is-resizing .workspace-resizer {
 }
 .dark .selection-explain-mark {
   text-decoration-color: color-mix(in srgb, var(--primary) 80%, transparent);
+}
+.selection-translate-mark {
+  display: inline;
+  margin: 0;
+  border: 0;
+  border-radius: 2px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-decoration-style: solid;
+  text-decoration-color: color-mix(in srgb, var(--primary) 78%, transparent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.selection-translate-mark:hover,
+.selection-translate-mark:focus-visible {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  outline: none;
+}
+.dark .selection-translate-mark {
+  text-decoration-color: color-mix(in srgb, var(--primary) 85%, transparent);
+}
+.chat-translation-popover {
+  position: fixed;
+  z-index: 82;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  min-width: 180px;
+  max-width: min(340px, calc(100vw - 24px));
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--popover, var(--background));
+  color: var(--popover-foreground, var(--foreground));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+  overflow: hidden;
+  animation: chat-selection-in 120ms ease-out both;
+}
+.chat-translation-popover__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: color-mix(in srgb, var(--muted) 40%, transparent);
+}
+.chat-translation-popover__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.chat-translation-popover__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.chat-translation-popover__body {
+  padding: 10px 12px;
+  overflow-y: auto;
+  max-height: 240px;
 }
 .workspace-resizer {
   position: relative;
@@ -4125,9 +4292,12 @@ body.is-resizing .workspace-resizer {
 }
 
 .workspace-main--chat,
-.workspace-main--channels { display: grid !important; height: 100dvh; min-height: 0 !important; grid-template-rows: minmax(0, 1fr) !important; grid-template-columns: minmax(0, 1fr); overflow: hidden !important; }
+.workspace-main--channels,
+.workspace-main--sources { display: grid !important; height: 100dvh; min-height: 0 !important; grid-template-rows: minmax(0, 1fr) !important; grid-template-columns: minmax(0, 1fr); overflow: hidden !important; }
+.workspace-main--sources { height: min(100dvh, var(--library-visible-height, 100dvh)); }
 .workspace-main--chat .chat-canvas-page,
-.workspace-main--channels [data-testid="channel-hub-page"] { height: 100%; min-height: 0; }
+.workspace-main--channels [data-testid="channel-hub-page"],
+.workspace-main--sources .file-library-page { height: 100%; min-height: 0; }
 .workspace-topbar {
   position: absolute;
   top: 0;
@@ -5108,6 +5278,13 @@ html[data-color-mode='mono'] .topbar-model-status {
 .document-pdf-surface[data-theme='paper'] { background: #e9e9e7; }
 .document-pdf-surface[data-theme='warm'] { background: #dfd3bb; }
 .document-pdf-surface[data-theme='night'] { background: #242625; }
+.document-pdf-surface.document-pdf-surface--continuous {
+  display: block;
+  height: max(24rem, calc(100dvh - 8rem));
+  min-height: 0;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+}
 .document-pdf-page { --scale-round-x: 1px; --scale-round-y: 1px; position: relative; flex: none; margin: 0 auto; overflow: hidden; background: #fff; box-shadow: 0 16px 48px rgba(0,0,0,.18); isolation: isolate; }
 .document-pdf-page canvas { position: absolute; inset: 0; display: block; margin: 0; }
 .document-pdf-text-layer { --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); position: absolute; inset: 0; z-index: 1; overflow: clip; color-scheme: only light; caret-color: CanvasText; line-height: 1; opacity: 1; text-align: initial; text-size-adjust: none; transform-origin: 0 0; forced-color-adjust: none; }
@@ -5147,10 +5324,11 @@ html[data-color-mode='mono'] .topbar-model-status {
 .audio-waveform:disabled { cursor: default; }
 .audio-waveform i { min-width: 1px; flex: 1; border-radius: 1px; background: #c8c8c5; transition: background-color .12s ease; }
 .audio-waveform i.is-played { background: #222; }
+.audio-learning-player__timeline { margin: 0 0 14px; }
 .audio-learning-player__controls { display: flex; min-height: 38px; align-items: center; gap: 9px; }
 .audio-learning-player__controls label { margin-left: auto; }
-.audio-learning-player__controls select { height: 30px; border: 1px solid #d8d8d5; border-radius: 6px; background: #fff; padding: 0 8px; font-size: var(--lg-font-meta); }
-.audio-learning-player__notice { margin: -4px 0 12px; color: #8b641c; font-size: var(--lg-font-meta); }
+.audio-learning-player__controls select { height: 30px; border: 1px solid var(--input); border-radius: 8px; background: var(--background); color: var(--foreground); padding: 0 28px 0 8px; font-size: var(--lg-font-meta); }
+.audio-learning-player__notice { margin: 0 0 12px; color: #8b641c; font-size: var(--lg-font-meta); }
 .audio-transcript { width: min(820px, 100%); margin: 0 auto; background: #fff; padding: clamp(18px, 3vw, 32px); }
 .audio-transcript__header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .audio-transcript__header p { margin: 0; font-size: 14px; font-weight: 700; }
@@ -5351,6 +5529,58 @@ html[data-color-mode='mono'] .topbar-model-status {
   opacity: .85;
 }
 .document-blob-image__zoom:hover .document-blob-image__zoom-hint { color: var(--foreground); opacity: 1; }
+
+.document-image-preview--interactive {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+}
+.inline-image-viewer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 16rem;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.inline-image-viewer--error {
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--destructive);
+  font-size: 13px;
+}
+.inline-image-viewer__surface {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+}
+.inline-image-viewer__stage { position: relative; border-radius: 6px; transform-origin: center center; will-change: transform; }
+.inline-image-viewer__stage[data-surface-tone="canvas"] { background: var(--card); border: 1px solid var(--border); }
+.inline-image-viewer__stage.is-zoomed { cursor: grab; }
+.inline-image-viewer__stage.is-dragging { cursor: grabbing; }
+.inline-image-viewer__image { display: block; max-width: calc(100% - 32px); max-height: calc(100% - 32px); object-fit: contain; -webkit-user-drag: none; }
+.inline-image-viewer__toolbar { position: absolute; bottom: 12px; left: 50%; z-index: 4; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; max-width: calc(100% - 24px); padding: 4px 6px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in oklab, var(--background) 92%, transparent); color: var(--foreground); box-shadow: 0 4px 16px rgba(0,0,0,.1); backdrop-filter: blur(8px); transform: translateX(-50%); }
+.inline-image-viewer__toolbar button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; min-width: 26px; padding: 0 7px; border: 0; border-radius: 999px; background: transparent; color: inherit; cursor: pointer; font-size: 12px; font-weight: 500; white-space: nowrap; transition: background .15s ease; }
+.inline-image-viewer__toolbar button:hover:not(:disabled) { background: var(--muted); }
+.inline-image-viewer__toolbar button:disabled { cursor: default; opacity: .4; }
+.inline-image-viewer__percent { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; padding: 0 4px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
 
 /* Focused roadmap review and vertical learning timeline */
 .roadmap-review-bar { display: flex; align-items: center; justify-content: space-between; gap: 20px; border-left: 3px solid var(--primary); background: color-mix(in srgb, var(--primary) 5%, var(--background)); padding: 14px 16px; }
@@ -6124,7 +6354,7 @@ html.dark[data-color-mode='mono'] .topbar-model-status {
      base `overflow-y: auto; overscroll-behavior-y: contain` still marks main
      as a scroll container, so wheel/touch scrolling dies inside it instead of
      chaining up to the page. Chat/goal keep their own inner scroll. */
-  .workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels) {
+  .workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels):not(.workspace-main--sources) {
     overflow-y: visible !important;
     overscroll-behavior-y: auto;
   }
@@ -6137,7 +6367,7 @@ html.dark[data-color-mode='mono'] .topbar-model-status {
      base `overflow-y: auto; overscroll-behavior-y: contain` still marks main
      as a scroll container, so wheel/touch scrolling dies inside it instead of
      chaining up to the page. Chat/goal keep their own inner scroll. */
-  html.is-native-app .workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels){
+  html.is-native-app .workspace-main:not(.workspace-main--chat):not(.workspace-main--goal):not(.workspace-main--channels):not(.workspace-main--sources){
     overflow-y: visible !important;
     overscroll-behavior-y: auto;
   }

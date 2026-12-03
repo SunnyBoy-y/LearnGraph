@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check } from 'lucide-react'
 import { TaskStatusIcon } from '@/components/shared/task-status-icon'
 import { Button } from '@/components/ui/button'
+import { Progress } from '@/components/ui/progress'
 import type { Build } from './node-learning-api'
 
 const stages = ['教学设计', '图文教材', '实验规则', '互动小剧场', '测评试卷', '插图素材', '校验发布']
@@ -24,12 +25,13 @@ export function LearningBuildProgress({build, busy, refreshing, error, onRefresh
     return () => clearInterval(timer)
   }, [active, build.id, build.completed_stages, build.updated_at])
   const label = ({queued: '等待后台处理', running: `正在生成${build.stage}`, ready: '学习页已准备好', failed: '本阶段未能完成', cancelled: '准备已取消', skipped: '此任务已跳过'} as Record<string, string>)[build.status] ?? build.status
+  const percent = build.total_stages > 0 ? Math.min(100, Math.round((build.completed_stages / build.total_stages) * 100)) : 0
   return <div className="learning-build-progress">
     <div className="learning-section-heading" role="status">
       <TaskStatusIcon taskKey={build.id} status={active ? 'running' : build.status === 'ready' ? 'succeeded' : build.status === 'failed' ? 'failed' : 'cancelled'} className="size-5" />
       <strong>{label}</strong><span className="learning-muted">已完成 {build.completed_stages} / {build.total_stages} 个阶段</span>
     </div>
-    <progress value={build.completed_stages} max={build.total_stages} aria-label="学习页构建阶段进度" />
+    <Progress value={percent} aria-label="学习页构建阶段进度" className="h-1.5" />
     <ol className="learning-build-stages" aria-label="内容准备流程">{stages.map((stage, i) => <li key={stage} data-state={i < build.completed_stages ? 'done' : i === build.completed_stages ? 'current' : 'waiting'} aria-current={active && i === build.completed_stages ? 'step' : undefined}>
       {i < build.completed_stages ? <Check className="size-3" aria-hidden="true" /> : <span>{i + 1}</span>}{stage}
     </li>)}</ol>

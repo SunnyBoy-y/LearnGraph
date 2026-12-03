@@ -38,6 +38,7 @@ import {
 } from "@/components/shared/page-elements";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   KnowledgeGraph,
   type KnowledgeNode,
@@ -413,10 +414,10 @@ export function GoalConfirmPage() {
             {PLANNING_ACTION_TYPES.map((item) => {
               const checked = planningDraft.preferredActionTypes.includes(item.value);
               return (
-                <label className="flex items-center gap-2 text-sm" key={item.value}>
-                  <input
+                <label className="flex cursor-pointer items-center gap-2 text-sm" key={item.value}>
+                  <Checkbox
                     checked={checked}
-                    onChange={() =>
+                    onCheckedChange={() =>
                       setPlanningDraft({
                         ...planningDraft,
                         preferredActionTypes: checked
@@ -426,7 +427,6 @@ export function GoalConfirmPage() {
                           : [...planningDraft.preferredActionTypes, item.value],
                       })
                     }
-                    type="checkbox"
                   />
                   {item.label}
                 </label>

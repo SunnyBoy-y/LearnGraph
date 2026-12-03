@@ -746,7 +746,14 @@ export function GraphBookshelf({
     <section className="graph-library graph-library--compact" aria-label="图谱书架">
       <GraphCoverEditor book={coverBook} onClose={() => setCoverBook(undefined)} />
       <header className="graph-library__header">
-        <h1>图谱书架</h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1>图谱书架</h1>
+          <nav aria-label="学习视图切换" className="inline-flex items-center gap-1 rounded-lg bg-muted/60 p-0.5 text-xs">
+            <span aria-current="page" className="rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs">知识图谱</span>
+            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/learning-plan`}>学习计划</Link>
+            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/capabilities`}>能力成长</Link>
+          </nav>
+        </div>
         <Button onClick={onStartGoal} size="sm"><BookPlus className="size-4" />新建学习意向</Button>
       </header>
       <div className="graph-library__toolbar">
@@ -3965,6 +3972,13 @@ export function CapabilityGraphPage() {
   return (
     <PageFrame>
       <PageIntro
+        actions={
+          <nav aria-label="学习视图切换" className="inline-flex items-center gap-1 rounded-lg bg-muted/60 p-0.5 text-xs">
+            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/graphs`}>知识图谱</Link>
+            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/learning-plan`}>学习计划</Link>
+            <span aria-current="page" className="rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs">能力成长</span>
+          </nav>
+        }
         description="查看证据驱动的能力状态。"
         eyebrow="Capability graph"
         title="用户能力成长图谱"

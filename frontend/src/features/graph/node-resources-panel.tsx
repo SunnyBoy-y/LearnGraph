@@ -20,6 +20,7 @@ import {
   updateNodeResource,
 } from "@/api/node-resources";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { workspaceContextBridge } from "@/features/chat/workspace-context-bridge";
 import { toast } from "@/lib/notifications";
 import type {
@@ -289,7 +290,7 @@ export function NodeResourcesPanel({
                 </option>
               ))}
             </select>
-            <input
+            <Input
               aria-label="片段说明"
               placeholder="片段说明（如：三段式模板）"
               value={fragmentLabel}
@@ -297,7 +298,7 @@ export function NodeResourcesPanel({
             />
           </div>
           <div className="node-resources-link-form__row">
-            <input
+            <Input
               type="number"
               min={1}
               aria-label="起始页码"
@@ -305,7 +306,7 @@ export function NodeResourcesPanel({
               value={pageStart}
               onChange={(event) => setPageStart(event.target.value)}
             />
-            <input
+            <Input
               type="number"
               min={1}
               aria-label="结束页码"

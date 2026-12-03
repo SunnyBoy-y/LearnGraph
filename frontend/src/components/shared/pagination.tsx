@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 export function Pagination({ page, pageSize, total, onPageChange, onPageSizeChange, sizes = [12, 24, 48] }: {
   page: number;
@@ -48,12 +49,12 @@ export function Pagination({ page, pageSize, total, onPageChange, onPageSizeChan
             changePage(next);
           }}>
             <span aria-hidden>前往</span>
-            <input aria-label="跳转页码" aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined} className="h-7 w-12 rounded-md border bg-background px-1 text-center tabular-nums" inputMode="numeric" placeholder={String(page)} value={jump} onChange={(event) => { setJump(event.target.value); setInvalid(false); }} />
+            <Input aria-label="跳转页码" aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined} className="h-7 w-12 px-1 text-center tabular-nums" inputMode="numeric" placeholder={String(page)} value={jump} onChange={(event) => { setJump(event.target.value); setInvalid(false); }} />
             <span aria-hidden>页</span>
             <Button size="xs" type="submit" variant="outline">跳转</Button>
             {invalid && <span id={errorId} role="alert" className="absolute right-0 top-full mt-0.5 whitespace-nowrap">请输入 1–{last} 的整数页码</span>}
           </form>}
-          {onPageSizeChange && <label className="flex items-center gap-1 whitespace-nowrap text-muted-foreground">每页 <select className="h-7 rounded-md border bg-background px-1" value={pageSize} onChange={(event) => { setJump(""); setInvalid(false); onPageSizeChange(Number(event.target.value)); }}>{sizes.map((size) => <option key={size} value={size}>{size}</option>)}</select> 项</label>}
+          {onPageSizeChange && <label className="flex items-center gap-1 whitespace-nowrap text-muted-foreground">每页 <select className="h-7 rounded-lg border border-input bg-background px-2 text-xs" value={pageSize} onChange={(event) => { setJump(""); setInvalid(false); onPageSizeChange(Number(event.target.value)); }}>{sizes.map((size) => <option key={size} value={size}>{size}</option>)}</select> 项</label>}
         </div>
       </div>
     </nav>

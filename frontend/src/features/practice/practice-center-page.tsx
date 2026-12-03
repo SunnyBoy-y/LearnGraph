@@ -16,6 +16,7 @@ import {
   Surface,
 } from "@/components/shared/page-elements";
 import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/features/auth/auth-context-value";
 import { toast } from "@/lib/notifications";
@@ -36,7 +37,7 @@ const TABS = [
   { id: "today", label: "今日练习" },
   { id: "free", label: "自由练习" },
   { id: "wrong", label: "错题本" },
-  { id: "report", label: "学习报告" },
+  { id: "report", label: "练习统计" },
 ] as const;
 
 function TodayPractice({
@@ -150,11 +151,15 @@ function TodayPractice({
                   : "你仍可选择知识点自由练习。"}
         </p>
         {active && active.planned_question_count > 0 ? (
-          <progress
+          <Progress
             aria-label="今日练习进度"
-            className="practice-progress"
-            max={active.planned_question_count}
-            value={active.completed_question_count}
+            className="h-2 max-w-[360px]"
+            value={Math.min(
+              100,
+              Math.round(
+                (active.completed_question_count / active.planned_question_count) * 100,
+              ),
+            )}
           />
         ) : null}
         <div className="flex flex-wrap items-center gap-2">

@@ -14,6 +14,8 @@ import {
 import { listProviders } from "@/api/providers";
 import { listSettings, updateSetting } from "@/api/settings";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import {
   FEATURE_MODEL_DEFAULT,
   SearchableFeatureModelSelect,
@@ -361,8 +363,8 @@ export function GraphCoverAIEditor({
           <CoverImageModelSelect disabled={engineLocked} workspaceId={workspaceId} />
         )}
       </div>
-      <input
-        className="h-9 w-full rounded-lg border bg-background px-2 text-sm"
+      <Input
+        className="h-9"
         disabled={engineLocked}
         maxLength={500}
         onChange={(event) => setHint(event.target.value)}
@@ -396,8 +398,8 @@ export function GraphCoverAIEditor({
       </div>
       {draft ? (
         <div className="space-y-2">
-          <textarea
-            className="h-28 w-full resize-none rounded-lg border bg-background p-2 text-sm"
+          <Textarea
+            className="h-28 resize-none"
             disabled={engineLocked}
             maxLength={2000}
             onChange={(event) => {

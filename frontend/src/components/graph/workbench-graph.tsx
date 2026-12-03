@@ -4,6 +4,7 @@ import { Box, Download, GitFork, LayoutDashboard, Lock, Maximize2, Minus, Plus, 
 import { Button } from "@/components/ui/button";
 import { useContextMenu } from "@/components/shared/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/notifications";
 import { buildGraphSvg, downloadPngFile, downloadSvgFile, sanitizeFilename } from "./graph-export";
@@ -786,7 +787,7 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
     {legend ? <aside className="wb-graph__legend">{legend}</aside> : null}
     {view === "catalog" ? <div ref={catalog} className="wb-catalog">
       <header><h2>全部学习节点</h2><span>{nodes.length} 个节点</span></header>
-      {goal && <div className="wb-catalog__goal"><WorkbenchCard node={present(goal)} active={chosen.has(goal.id)} lod="normal" onSelect={() => select(goal)} /><div><progress value={completed} max={total || 1} aria-label="已掌握节点" /> <span>{completed} / {total}</span></div></div>}
+      {goal && <div className="wb-catalog__goal"><WorkbenchCard node={present(goal)} active={chosen.has(goal.id)} lod="normal" onSelect={() => select(goal)} /><div><Progress className="h-2 flex-1" value={total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0} aria-label="已掌握节点" /> <span>{completed} / {total}</span></div></div>}
       {layout.groups.map(group => <section key={group.label}><h3>{group.label} · {group.ids.length} 个节点</h3><div className="wb-catalog__grid">
         {group.ids.map(id => { const node = catalogItems.get(id)!; return <WorkbenchCard key={id} node={present(node)} active={chosen.has(id)} lod="normal" onSelect={() => select(node)} onStudy={!multiple && onStudy ? () => onStudy({ ...node.data, id }) : undefined} />; })}
       </div></section>)}

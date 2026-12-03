@@ -92,6 +92,7 @@ export function DashboardPage() {
   const { workspaceId = "" } = useParams();
   const base = `/w/${workspaceId}`;
   const today = new Date();
+  const [activityExpanded, setActivityExpanded] = useState(false);
   const dashboard = useQuery({ queryKey: workspaceQueryKey(workspaceId, "dashboard"), queryFn: getDashboard, staleTime: 30_000 });
   const sessions = useRecentSessions(workspaceId);
   const graphs = useGraphs(workspaceId);
@@ -183,8 +184,21 @@ export function DashboardPage() {
     </div>
 
     <section aria-labelledby="home-activity" className="study-section">
-      <div className="study-section__heading"><h2 id="home-activity">学习活动</h2><Link className="study-text-link" to={`${base}/learning-report`}>学习报告<ChevronRight aria-hidden="true" size={14} /></Link></div>
-      <div className="study-card study-activity"><ActivityHeatmap variant="panel" /></div>
+      <div className="study-section__heading">
+        <h2 id="home-activity">学习活动</h2>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            className="study-text-link"
+            aria-expanded={activityExpanded}
+            onClick={() => setActivityExpanded((prev) => !prev)}
+          >
+            {activityExpanded ? "收起统计" : "展开统计"}
+          </button>
+          <Link className="study-text-link" to={`${base}/learning-report`}>学习报告<ChevronRight aria-hidden="true" size={14} /></Link>
+        </div>
+      </div>
+      <div className="study-card study-activity"><ActivityHeatmap variant={activityExpanded ? "report" : "panel"} /></div>
     </section>
   </PageFrame>;
 }

@@ -357,7 +357,14 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
   return <PageFrame className="learning-plan">
     <Link to={`${base}/home`} className="learning-plan__back"><ArrowLeft size={15} aria-hidden="true" />我的学习空间</Link>
     <header className="learning-plan__header">
-      <h1 data-page-title>学习计划</h1>
+      <div className="flex flex-wrap items-center gap-3">
+        <h1 data-page-title>学习计划</h1>
+        <nav aria-label="学习视图切换" className="inline-flex items-center gap-1 rounded-lg bg-muted/60 p-0.5 text-xs">
+          <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`${base}/graphs`}>知识图谱</Link>
+          <span aria-current="page" className="rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs">学习计划</span>
+          <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`${base}/capabilities`}>能力成长</Link>
+        </nav>
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         {all.length > 0 ? (
           <Button
