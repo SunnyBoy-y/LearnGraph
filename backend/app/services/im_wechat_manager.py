@@ -183,6 +183,7 @@ class WeChatListenerManager:
                     parsed["text"],
                     context_token=parsed.get("context_token") or None,
                     media=parsed.get("media") or None,
+                    ref_message_id=parsed.get("ref_message_id") or None,
                 )
 
     async def _poll_config(self, config_id: str, stop_event: asyncio.Event) -> None:

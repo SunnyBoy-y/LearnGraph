@@ -261,7 +261,7 @@ def _parse_ilink_item(item: dict, mid: str, idx: int, *, is_quote: bool = False)
 
 
 def parse_message_rich(msg: dict) -> dict | None:
-    """Return structured message payload including text, quotes, emojis, media items, and context_token."""
+    """Return structured message payload including text, quotes, ref_message_id, links, emojis, media items, and context_token."""
     if not isinstance(msg, dict):
         return None
     if msg.get("message_type") != 1:
@@ -278,9 +278,24 @@ def parse_message_rich(msg: dict) -> dict | None:
 
     parts: list[str] = []
     media: list[dict] = []
+    ref_message_id = ""
+
+    def _extract_ref_id(ref_obj: dict) -> str:
+        for key in ("message_id", "svrid", "msg_id", "new_msg_id", "client_id"):
+            val = ref_obj.get(key)
+            if val is not None and str(val).strip():
+                return str(val).strip()
+        nested_item = ref_obj.get("message_item")
+        if isinstance(nested_item, dict):
+            for key in ("message_id", "svrid", "msg_id"):
+                val = nested_item.get(key)
+                if val is not None and str(val).strip():
+                    return str(val).strip()
+        return ""
 
     top_ref = msg.get("ref_msg")
     if isinstance(top_ref, dict):
+        ref_message_id = _extract_ref_id(top_ref)
         r_title = str(top_ref.get("title") or "").strip()
         r_parts: list[str] = [r_title] if r_title else []
         if isinstance(top_ref.get("message_item"), dict):
@@ -291,6 +306,13 @@ def parse_message_rich(msg: dict) -> dict | None:
             parts.append(f"[引用消息: {' '.join(p for p in r_parts if p).strip()}]")
 
     for idx, item in enumerate(items):
+        if not ref_message_id and isinstance(item, dict):
+            for ref_holder in (item.get("ref_msg"), (item.get("text_item") or {}).get("ref_msg") if isinstance(item.get("text_item"), dict) else None):
+                if isinstance(ref_holder, dict):
+                    cand = _extract_ref_id(ref_holder)
+                    if cand:
+                        ref_message_id = cand
+                        break
         i_parts, i_media = _parse_ilink_item(item, mid, idx)
         parts.extend(i_parts)
         media.extend(i_media)
@@ -298,14 +320,17 @@ def parse_message_rich(msg: dict) -> dict | None:
     text = "\n".join(parts).strip()
     if len(text) > 8000:
         text = text[:8000]
-    if not text and not media:
+    if not text and not media and not ref_message_id:
         return None
+    links = re.findall(r"https?://[^\s<>\"'\]）)]+", text)
     return {
         "sender": sender,
         "message_id": mid,
         "text": text,
         "context_token": context_token,
         "media": media,
+        "ref_message_id": ref_message_id,
+        "links": links,
     }
 
 

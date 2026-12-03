@@ -110,6 +110,8 @@ export interface ChannelHubSendPayload {
     kind?: 'auto' | 'image' | 'file' | 'audio' | 'video'
     filename?: string
   }>
+  provider_id?: string | null
+  model_id?: string | null
   idempotency_key?: string
 }
 

@@ -129,6 +129,8 @@ def send_text(
     app_secret: str | None = None,
     domain: str = "feishu",
     placeholder_id: str | None = None,
+    receive_id_type: str = "open_id",
+    reply_message_id: str | None = None,
 ) -> str:
     api_base = open_api_base(domain)
     stripped = format_feishu_text(text)
@@ -161,17 +163,28 @@ def send_text(
                 chunk = chunks[idx]
                 msg_type, content = _build_feishu_message_payload(chunk)
                 uuid = f"{nonce}-{idx}" if len(chunks) > 1 else nonce
-                reply = client.post(
-                    f"{api_base}/im/v1/messages",
-                    params={"receive_id_type": "open_id"},
-                    headers={"Authorization": f"Bearer {tenant_token}"},
-                    json={
-                        "receive_id": sender,
-                        "msg_type": msg_type,
-                        "uuid": uuid,
-                        "content": content,
-                    },
-                )
+                if reply_message_id and idx == 0:
+                    reply = client.post(
+                        f"{api_base}/im/v1/messages/{reply_message_id}/reply",
+                        headers={"Authorization": f"Bearer {tenant_token}"},
+                        json={
+                            "msg_type": msg_type,
+                            "uuid": uuid,
+                            "content": content,
+                        },
+                    )
+                else:
+                    reply = client.post(
+                        f"{api_base}/im/v1/messages",
+                        params={"receive_id_type": receive_id_type},
+                        headers={"Authorization": f"Bearer {tenant_token}"},
+                        json={
+                            "receive_id": sender,
+                            "msg_type": msg_type,
+                            "uuid": uuid,
+                            "content": content,
+                        },
+                    )
                 receipt = _result(reply).get("data", {}).get("message_id")
                 if not receipt:
                     raise AppError(503, "feishu_receipt_unknown", "Feishu did not return a message receipt")
@@ -188,6 +201,8 @@ def send_thinking_card(
     app_id: str | None = None,
     app_secret: str | None = None,
     domain: str = "feishu",
+    receive_id_type: str = "open_id",
+    reply_message_id: str | None = None,
 ) -> str | None:
     api_base = open_api_base(domain)
     card = {
@@ -197,17 +212,28 @@ def send_thinking_card(
     try:
         with httpx.Client(timeout=5, follow_redirects=False) as client:
             tenant_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
-            reply = client.post(
-                f"{api_base}/im/v1/messages",
-                params={"receive_id_type": "open_id"},
-                headers={"Authorization": f"Bearer {tenant_token}"},
-                json={
-                    "receive_id": sender,
-                    "msg_type": "interactive",
-                    "uuid": f"thinking-{nonce}",
-                    "content": json.dumps(card, ensure_ascii=False),
-                },
-            )
+            if reply_message_id:
+                reply = client.post(
+                    f"{api_base}/im/v1/messages/{reply_message_id}/reply",
+                    headers={"Authorization": f"Bearer {tenant_token}"},
+                    json={
+                        "msg_type": "interactive",
+                        "uuid": f"thinking-{nonce}",
+                        "content": json.dumps(card, ensure_ascii=False),
+                    },
+                )
+            else:
+                reply = client.post(
+                    f"{api_base}/im/v1/messages",
+                    params={"receive_id_type": receive_id_type},
+                    headers={"Authorization": f"Bearer {tenant_token}"},
+                    json={
+                        "receive_id": sender,
+                        "msg_type": "interactive",
+                        "uuid": f"thinking-{nonce}",
+                        "content": json.dumps(card, ensure_ascii=False),
+                    },
+                )
             data = _result(reply).get("data")
             mid = data.get("message_id") if isinstance(data, dict) else None
             return str(mid).strip() if isinstance(mid, str) and mid.strip() else None
@@ -253,6 +279,7 @@ def send_image(
     app_id: str | None = None,
     app_secret: str | None = None,
     domain: str = "feishu",
+    receive_id_type: str = "open_id",
 ) -> str:
     api_base = open_api_base(domain)
     try:
@@ -269,7 +296,7 @@ def send_image(
                 raise AppError(503, "feishu_upload_failed", "Feishu did not return an image_key")
             reply = client.post(
                 f"{api_base}/im/v1/messages",
-                params={"receive_id_type": "open_id"},
+                params={"receive_id_type": receive_id_type},
                 headers={"Authorization": f"Bearer {tenant_token}"},
                 json={
                     "receive_id": sender,
@@ -309,6 +336,7 @@ def send_file(
     app_secret: str | None = None,
     domain: str = "feishu",
     mime_type: str = "application/octet-stream",
+    receive_id_type: str = "open_id",
 ) -> str:
     api_base = open_api_base(domain)
     resolved_name = filename or "attachment.bin"
@@ -331,7 +359,7 @@ def send_file(
                 raise AppError(503, "feishu_upload_failed", "Feishu did not return a file_key")
             reply = client.post(
                 f"{api_base}/im/v1/messages",
-                params={"receive_id_type": "open_id"},
+                params={"receive_id_type": receive_id_type},
                 headers={"Authorization": f"Bearer {tenant_token}"},
                 json={
                     "receive_id": sender,
@@ -359,6 +387,7 @@ def send_audio(
     app_id: str | None = None,
     app_secret: str | None = None,
     domain: str = "feishu",
+    receive_id_type: str = "open_id",
 ) -> str:
     if not audio_bytes:
         raise AppError(422, "feishu_empty_file", "Feishu cannot upload an empty audio file")
@@ -407,7 +436,7 @@ def send_audio(
             msg_type = "audio" if is_opus else "file"
             reply = client.post(
                 f"{api_base}/im/v1/messages",
-                params={"receive_id_type": "open_id"},
+                params={"receive_id_type": receive_id_type},
                 headers={"Authorization": f"Bearer {tenant_token}"},
                 json={
                     "receive_id": sender,
@@ -435,6 +464,7 @@ def send_video(
     app_id: str | None = None,
     app_secret: str | None = None,
     domain: str = "feishu",
+    receive_id_type: str = "open_id",
 ) -> str:
     api_base = open_api_base(domain)
     resolved_name = filename or "video.mp4"
@@ -495,7 +525,7 @@ def send_video(
                     content_payload["image_key"] = image_key
             reply = client.post(
                 f"{api_base}/im/v1/messages",
-                params={"receive_id_type": "open_id"},
+                params={"receive_id_type": receive_id_type},
                 headers={"Authorization": f"Bearer {tenant_token}"},
                 json={
                     "receive_id": sender,
@@ -574,15 +604,142 @@ def parse_event(data) -> tuple[str, str, str] | None:
     return user, mid, text.strip()
 
 
-def parse_event_rich(data) -> dict | None:
-    """Parse p2p Feishu message events including text, image, file, audio, media, and post."""
+def get_bot_open_id(app_id: str, app_secret: str, *, domain: str = "feishu") -> str | None:
+    api_base = open_api_base(domain)
+    try:
+        with httpx.Client(timeout=5, follow_redirects=False) as client:
+            tenant_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
+            resp = client.get(
+                f"{api_base}/bot/v3/info",
+                headers={"Authorization": f"Bearer {tenant_token}"},
+            )
+            data = _result(resp)
+            bot = data.get("bot") if isinstance(data, dict) else None
+            if isinstance(bot, dict):
+                oid = bot.get("open_id")
+                if isinstance(oid, str) and oid.strip():
+                    return oid.strip()
+    except Exception:
+        return None
+    return None
+
+
+def fetch_message_detail(
+    message_id: str,
+    *,
+    app_id: str | None = None,
+    app_secret: str | None = None,
+    domain: str = "feishu",
+) -> dict | None:
+    """Fetch a historical Feishu message by message_id to resolve parent_id/root_id quotes."""
+    mid = (message_id or "").strip()
+    if not mid:
+        return None
+    api_base = open_api_base(domain)
+    try:
+        with httpx.Client(timeout=8, follow_redirects=False) as client:
+            tenant_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
+            resp = client.get(
+                f"{api_base}/im/v1/messages/{mid}",
+                headers={"Authorization": f"Bearer {tenant_token}"},
+            )
+            items = _result(resp).get("data", {}).get("items")
+            if not isinstance(items, list) or not items:
+                return None
+            item = items[0] if isinstance(items[0], dict) else None
+            if not item:
+                return None
+            mtype = str(item.get("msg_type") or "")
+            body = item.get("body") if isinstance(item.get("body"), dict) else {}
+            raw_content = str(body.get("content") or "")
+            sender_obj = item.get("sender") if isinstance(item.get("sender"), dict) else {}
+            sender_id = str(sender_obj.get("id") or "")
+            text = ""
+            media: list[dict] = []
+            try:
+                payload = json.loads(raw_content) if raw_content else {}
+            except ValueError:
+                payload = {}
+            if isinstance(payload, dict):
+                if mtype == "text":
+                    text = str(payload.get("text") or "").strip()
+                elif mtype == "image" and payload.get("image_key"):
+                    ikey = str(payload["image_key"]).strip()
+                    media.append({"kind": "image", "source": "feishu", "message_id": mid, "file_key": ikey, "resource_type": "image", "filename": f"{ikey}.png", "mime_type": "image/png"})
+                elif mtype == "file" and payload.get("file_key"):
+                    fkey = str(payload["file_key"]).strip()
+                    fname = str(payload.get("file_name") or f"{fkey}.bin").strip()
+                    media.append({"kind": "file", "source": "feishu", "message_id": mid, "file_key": fkey, "resource_type": "file", "filename": fname})
+                elif mtype == "audio" and payload.get("file_key"):
+                    fkey = str(payload["file_key"]).strip()
+                    media.append({"kind": "audio", "source": "feishu", "message_id": mid, "file_key": fkey, "resource_type": "file", "filename": f"{fkey}.opus", "mime_type": "audio/ogg"})
+                elif mtype == "media" and payload.get("file_key"):
+                    fkey = str(payload["file_key"]).strip()
+                    fname = str(payload.get("file_name") or f"{fkey}.mp4").strip()
+                    media.append({"kind": "file", "source": "feishu", "message_id": mid, "file_key": fkey, "resource_type": "file", "filename": fname})
+                elif mtype == "post":
+                    title = str(payload.get("title") or "").strip()
+                    if title:
+                        text = title
+                    for line in (payload.get("content") or []):
+                        if not isinstance(line, list):
+                            continue
+                        for elem in line:
+                            if isinstance(elem, dict) and elem.get("tag") == "text" and elem.get("text"):
+                                text = f"{text}\n{elem['text']}".strip()
+                elif mtype == "interactive":
+                    text = str(payload.get("header", {}).get("title", {}).get("content") or "[交互卡片消息]").strip()
+            return {"message_id": mid, "sender": sender_id, "text": text, "media": media}
+    except Exception:
+        return None
+
+
+def _extract_feishu_mentions(message) -> tuple[list[dict], bool]:
+    raw_mentions = getattr(message, "mentions", None) or []
+    mentions: list[dict] = []
+    for m in raw_mentions:
+        key = str(getattr(m, "key", None) or "").strip()
+        name = str(getattr(m, "name", None) or "").strip()
+        id_obj = getattr(m, "id", None)
+        open_id = str(getattr(id_obj, "open_id", None) or "").strip() if id_obj else ""
+        if key or name or open_id:
+            mentions.append({"key": key, "name": name, "open_id": open_id})
+    return mentions, bool(mentions)
+
+
+def _clean_feishu_mentions(text: str, mentions: list[dict], *, bot_open_id: str | None = None) -> tuple[str, bool]:
+    cleaned = text
+    bot_mentioned = False
+    for m in mentions:
+        key = m.get("key") or ""
+        name = m.get("name") or ""
+        open_id = m.get("open_id") or ""
+        is_bot = bool(bot_open_id and open_id == bot_open_id)
+        if is_bot:
+            bot_mentioned = True
+        if key:
+            if is_bot:
+                cleaned = cleaned.replace(key, "").strip()
+            elif name:
+                cleaned = cleaned.replace(key, f"@{name}")
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned, bot_mentioned
+
+
+def parse_event_rich(data, *, bot_open_id: str | None = None) -> dict | None:
+    """Parse p2p and group Feishu message events including text, image, file, audio, media, post, mentions, and quotes."""
     event = data.event
     message, sender = event.message, event.sender
-    if message.chat_type != "p2p" or sender.sender_type != "user" or not sender.sender_id:
+    chat_type = getattr(message, "chat_type", None) or "p2p"
+    if chat_type not in {"p2p", "group"} or sender.sender_type != "user" or not sender.sender_id:
         return None
     user, mid = sender.sender_id.open_id, message.message_id
     if not user or len(user) > 192 or not mid or len(mid) > 128:
         return None
+    chat_id = str(getattr(message, "chat_id", None) or "").strip()
+    parent_id = str(getattr(message, "parent_id", None) or "").strip()
+    root_id = str(getattr(message, "root_id", None) or "").strip()
+    mentions, has_mentions = _extract_feishu_mentions(message)
     try:
         payload = json.loads(message.content)
     except (TypeError, ValueError):
@@ -590,59 +747,64 @@ def parse_event_rich(data) -> dict | None:
     if not isinstance(payload, dict):
         return None
 
+    def _build_result(text_val: str, media_val: list[dict]) -> dict | None:
+        cleaned_text, bot_mentioned = _clean_feishu_mentions(text_val, mentions, bot_open_id=bot_open_id)
+        if chat_type == "group":
+            # In group chats, respond when @bot is mentioned (or if bot_open_id is unknown and someone was @-mentioned or replied).
+            if bot_open_id:
+                if not bot_mentioned and not parent_id:
+                    return None
+            elif not has_mentions and not parent_id:
+                return None
+        if not cleaned_text and not media_val:
+            return None
+        return {
+            "sender": user,
+            "message_id": mid,
+            "text": cleaned_text[:8000],
+            "media": media_val,
+            "chat_type": chat_type,
+            "chat_id": chat_id,
+            "parent_id": parent_id,
+            "root_id": root_id,
+            "mentions": mentions,
+            "bot_mentioned": bot_mentioned,
+            "links": re.findall(r"https?://[^\s<>\"'\]）)]+", cleaned_text),
+        }
+
     mtype = message.message_type
     if mtype == "text":
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip():
             return None
-        return {"sender": user, "message_id": mid, "text": text.strip()[:8000], "media": []}
+        return _build_result(text.strip(), [])
 
     if mtype == "image":
         image_key = str(payload.get("image_key") or "").strip()
         if not image_key:
             return None
-        return {
-            "sender": user,
-            "message_id": mid,
-            "text": "",
-            "media": [{"kind": "image", "source": "feishu", "message_id": mid, "file_key": image_key, "resource_type": "image", "filename": f"{image_key}.png", "mime_type": "image/png"}],
-        }
+        return _build_result("", [{"kind": "image", "source": "feishu", "message_id": mid, "file_key": image_key, "resource_type": "image", "filename": f"{image_key}.png", "mime_type": "image/png"}])
 
     if mtype == "file":
         file_key = str(payload.get("file_key") or "").strip()
         if not file_key:
             return None
         filename = str(payload.get("file_name") or f"{file_key}.bin").strip()
-        return {
-            "sender": user,
-            "message_id": mid,
-            "text": "",
-            "media": [{"kind": "file", "source": "feishu", "message_id": mid, "file_key": file_key, "resource_type": "file", "filename": filename}],
-        }
+        return _build_result("", [{"kind": "file", "source": "feishu", "message_id": mid, "file_key": file_key, "resource_type": "file", "filename": filename}])
 
     if mtype == "audio":
         file_key = str(payload.get("file_key") or "").strip()
         if not file_key:
             return None
         duration = payload.get("duration")
-        return {
-            "sender": user,
-            "message_id": mid,
-            "text": "",
-            "media": [{"kind": "audio", "source": "feishu", "message_id": mid, "file_key": file_key, "resource_type": "file", "filename": f"{file_key}.opus", "mime_type": "audio/ogg", "duration_ms": duration}],
-        }
+        return _build_result("", [{"kind": "audio", "source": "feishu", "message_id": mid, "file_key": file_key, "resource_type": "file", "filename": f"{file_key}.opus", "mime_type": "audio/ogg", "duration_ms": duration}])
 
     if mtype == "media":
         file_key = str(payload.get("file_key") or "").strip()
         if not file_key:
             return None
         filename = str(payload.get("file_name") or f"{file_key}.mp4").strip()
-        return {
-            "sender": user,
-            "message_id": mid,
-            "text": "",
-            "media": [{"kind": "file", "source": "feishu", "message_id": mid, "file_key": file_key, "resource_type": "file", "filename": filename}],
-        }
+        return _build_result("", [{"kind": "file", "source": "feishu", "message_id": mid, "file_key": file_key, "resource_type": "file", "filename": filename}])
 
     if mtype == "post":
         texts: list[str] = []
@@ -664,26 +826,35 @@ def parse_event_rich(data) -> dict | None:
                     elif tag == "a" and isinstance(elem.get("text"), str):
                         href = elem.get("href") or ""
                         texts.append(f"{elem['text']} ({href})" if href else elem["text"])
+                    elif tag == "at":
+                        uname = str(elem.get("user_name") or elem.get("user_id") or "").strip()
+                        uid = str(elem.get("user_id") or "").strip()
+                        if uid and bot_open_id and uid == bot_open_id:
+                            mentions.append({"key": "", "name": uname, "open_id": uid})
+                        elif uname:
+                            texts.append(f"@{uname}")
                     elif tag == "img" and elem.get("image_key"):
                         ikey = str(elem["image_key"]).strip()
                         media.append({"kind": "image", "source": "feishu", "message_id": mid, "file_key": ikey, "resource_type": "image", "filename": f"{ikey}.png", "mime_type": "image/png"})
+                    elif tag == "media" and elem.get("file_key"):
+                        fkey = str(elem["file_key"]).strip()
+                        media.append({"kind": "file", "source": "feishu", "message_id": mid, "file_key": fkey, "resource_type": "file", "filename": f"{fkey}.mp4"})
                     elif tag == "emotion" and elem.get("emoji_type"):
                         texts.append(f"[表情: {elem['emoji_type']}]")
         joined = "\n".join(t for t in texts if t.strip()).strip()
-        if not joined and not media:
-            return None
-        return {"sender": user, "message_id": mid, "text": joined[:8000], "media": media}
+        return _build_result(joined, media)
 
     if mtype == "sticker":
         file_key = str(payload.get("file_key") or "").strip()
         if not file_key:
             return None
-        return {
-            "sender": user,
-            "message_id": mid,
-            "text": "[表情]",
-            "media": [{"kind": "image", "source": "feishu", "message_id": mid, "file_key": file_key, "resource_type": "image", "filename": f"{file_key}.png", "mime_type": "image/png"}],
-        }
+        return _build_result("[表情]", [{"kind": "image", "source": "feishu", "message_id": mid, "file_key": file_key, "resource_type": "image", "filename": f"{file_key}.png", "mime_type": "image/png"}])
+
+    if mtype == "share_chat" and payload.get("chat_id"):
+        return _build_result(f"[分享群聊: {payload['chat_id']}]", [])
+
+    if mtype == "share_user" and payload.get("user_id"):
+        return _build_result(f"[分享联系人: {payload['user_id']}]", [])
 
     return None
 
@@ -929,10 +1100,20 @@ def run_listener(app_id: str, app_secret: str, *, domain: str = "feishu") -> Non
     import lark_oapi as lark
 
     connection = f"feishu:{app_id}"
+    bot_open_id = get_bot_open_id(app_id, app_secret, domain=domain)
 
     def on_message(data):
-        parsed = parse_event_rich(data)
+        parsed = parse_event_rich(data, bot_open_id=bot_open_id)
         if parsed:
+            reply_context = {
+                "chat_type": parsed.get("chat_type") or "p2p",
+                "chat_id": parsed.get("chat_id") or "",
+                "parent_id": parsed.get("parent_id") or "",
+                "root_id": parsed.get("root_id") or "",
+                "message_id": parsed.get("message_id") or "",
+                "mentions": parsed.get("mentions") or [],
+            }
+            feishu_ctx_json = json.dumps(reply_context, ensure_ascii=False)
             with SessionLocal() as db:
                 retry_sqlite_locked(
                     db,
@@ -942,7 +1123,9 @@ def run_listener(app_id: str, app_secret: str, *, domain: str = "feishu") -> Non
                         parsed["sender"],
                         parsed["message_id"],
                         parsed["text"],
+                        context_token=feishu_ctx_json,
                         media=parsed.get("media") or None,
+                        ref_message_id=parsed.get("parent_id") or None,
                     ),
                     attempts=6,
                     base_delay_seconds=0.2,

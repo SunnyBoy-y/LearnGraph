@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Literal
 
-from fastapi import APIRouter
-from fastapi import Query
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
@@ -316,6 +316,12 @@ def _feishu_status(db, settings, workspace_id: str, user_id: str, private: bool)
             "retry_count": 0,
             "next_retry_in": None,
         }
+    try:
+        from app.services.feishu_oauth import get_feishu_oauth_status
+
+        oauth_status = get_feishu_oauth_status(db, workspace_id=workspace_id, user_id=user_id)
+    except Exception:
+        oauth_status = {"authorized": False, "name": None, "open_id": None, "scope": "", "expires_at": None}
     return {
         "configured": bool(connection),
         "personal_workspace": private,
@@ -326,6 +332,7 @@ def _feishu_status(db, settings, workspace_id: str, user_id: str, private: bool)
         "active_reply_in_progress": _has_active_inbound(db, binding),
         "config_source": "user" if user_cfg is not None else ("env" if connection else None),
         "app_id": user_cfg.app_id if user_cfg is not None else (connection.removeprefix("feishu:") if connection else None),
+        "oauth_status": oauth_status,
         **runtime,
     }
 
@@ -764,6 +771,8 @@ class ChannelHubSendRequest(BaseModel):
     text: str | None = Field(default=None, max_length=16000)
     file_ids: list[str] = Field(default_factory=list, max_length=10)
     attachments: list[ImProactiveAttachmentRequest] = Field(default_factory=list, max_length=10)
+    provider_id: str | None = Field(default=None, max_length=64)
+    model_id: str | None = Field(default=None, max_length=160)
     idempotency_key: str | None = Field(default=None, max_length=128)
 
 
@@ -824,6 +833,8 @@ def hub_send(
         mode=body.mode,
         text=body.text,
         attachments=attachments,
+        provider_id=body.provider_id,
+        model_id=body.model_id,
         idempotency_key=body.idempotency_key,
     )
 
@@ -880,3 +891,79 @@ def hub_retry_message(
         context,
         message_id=message_id,
     )
+
+
+class FeishuOAuthStartRequest(BaseModel):
+    redirect_uri: str | None = Field(default=None, max_length=512)
+    scope: str | None = Field(default=None, max_length=2000)
+
+
+@router.get("/feishu/oauth/status")
+def feishu_oauth_status(db: DB, context: CurrentWorkspace) -> dict:
+    _require_personal_workspace(context)
+    from app.services.feishu_oauth import get_feishu_oauth_status
+
+    return get_feishu_oauth_status(db, workspace_id=context.workspace_id, user_id=context.principal.user_id)
+
+
+@router.post("/feishu/oauth/start")
+def start_feishu_oauth(
+    request: Request,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+    body: FeishuOAuthStartRequest | None = None,
+) -> dict:
+    _require_personal_workspace(context)
+    from app.services.feishu_oauth import build_authorize_url
+
+    redirect_uri = (body.redirect_uri if body and body.redirect_uri else "").strip()
+    if not redirect_uri:
+        redirect_uri = str(request.url_for("feishu_oauth_callback"))
+    return build_authorize_url(
+        db,
+        settings,
+        workspace_id=context.workspace_id,
+        user_id=context.principal.user_id,
+        redirect_uri=redirect_uri,
+        scope=body.scope if body else None,
+    )
+
+
+@router.get("/feishu/oauth/callback", name="feishu_oauth_callback")
+def feishu_oauth_callback(
+    db: DB,
+    settings: AppSettings,
+    code: str = Query(default=""),
+    state: str = Query(default=""),
+    error: str = Query(default=""),
+) -> HTMLResponse:
+    if error:
+        return HTMLResponse(
+            f"<html><body><h3>飞书授权已取消或失败：{error}</h3><script>window.close();</script></body></html>",
+            status_code=400,
+        )
+    if not code or not state:
+        return HTMLResponse("<html><body><h3>缺少授权参数</h3></body></html>", status_code=400)
+    from app.services.feishu_oauth import exchange_code_for_token
+
+    try:
+        token_row = exchange_code_for_token(db, settings, code=code, state=state)
+    except AppError as exc:
+        return HTMLResponse(f"<html><body><h3>授权失败：{exc.message}</h3></body></html>", status_code=exc.status_code)
+    who = token_row.name or token_row.open_id or "飞书用户"
+    return HTMLResponse(
+        f"<html><body style='font-family:sans-serif;padding:32px;text-align:center;'>"
+        f"<h2>飞书办公生态授权成功</h2><p>已授权账号：{who}，可以关闭此窗口并返回 LearnGraph。</p>"
+        f"<script>if(window.opener){{window.opener.postMessage({{type:'feishu-oauth-complete'}},'*');}}setTimeout(()=>window.close(),1200);</script>"
+        f"</body></html>"
+    )
+
+
+@router.delete("/feishu/oauth")
+def delete_feishu_oauth(db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
+    _require_personal_workspace(context)
+    from app.services.feishu_oauth import revoke_feishu_oauth
+
+    revoke_feishu_oauth(db, workspace_id=context.workspace_id, user_id=context.principal.user_id)
+    return _status_payload(db, context, settings)

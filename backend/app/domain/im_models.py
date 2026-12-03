@@ -197,3 +197,65 @@ class ChannelDeliveryRecord(Base, TimestampMixin, WorkspaceScopedMixin):
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class IMQuoteCache(Base, TimestampMixin):
+    """Local cache for quoted IM message text (30d) and media metadata (7d)."""
+
+    __tablename__ = "im_quote_cache"
+    __table_args__ = (
+        UniqueConstraint("connection", "message_id", name="uq_im_quote_cache_msg"),
+        Index("ix_im_quote_cache_conn_exp", "connection", "text_expires_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    connection: Mapped[str] = mapped_column(String(64), index=True)
+    message_id: Mapped[str] = mapped_column(String(128))
+    sender: Mapped[str] = mapped_column(String(192), default="")
+    chat_id: Mapped[str | None] = mapped_column(String(192), nullable=True)
+    text: Mapped[str] = mapped_column(Text, default="")
+    media_json: Mapped[str] = mapped_column(Text, default="")
+    text_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    media_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class IMCommandAudit(Base, TimestampMixin, WorkspaceScopedMixin):
+    """Deterministic audit log for rule-based IM commands that bypass LLM inference."""
+
+    __tablename__ = "im_command_audits"
+    __table_args__ = (
+        Index("ix_im_command_audits_ws_created", "workspace_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    binding_id: Mapped[str] = mapped_column(String(36), index=True)
+    connection: Mapped[str] = mapped_column(String(64))
+    channel: Mapped[str] = mapped_column(String(32))
+    sender: Mapped[str] = mapped_column(String(192))
+    command_name: Mapped[str] = mapped_column(String(64))
+    raw_text: Mapped[str] = mapped_column(Text, default="")
+    args_text: Mapped[str] = mapped_column(Text, default="")
+    result_text: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(24), default="executed")
+
+
+class FeishuUserOAuthToken(Base, TimestampMixin, WorkspaceScopedMixin):
+    """Encrypted per-user Feishu OAuth tokens for user-scoped Docs/Calendar/Task/Mail APIs."""
+
+    __tablename__ = "feishu_user_oauth_tokens"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "user_id", name="uq_feishu_user_oauth_ws_user"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    domain: Mapped[str] = mapped_column(String(16), default="feishu")
+    open_id: Mapped[str | None] = mapped_column(String(192), nullable=True)
+    union_id: Mapped[str | None] = mapped_column(String(192), nullable=True)
+    name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    scope: Mapped[str] = mapped_column(Text, default="")
+    access_token_ciphertext: Mapped[str] = mapped_column(Text)
+    refresh_token_ciphertext: Mapped[str] = mapped_column(Text, default="")
+    secret_algorithm: Mapped[str] = mapped_column(String(64))
+    secret_key_provider: Mapped[str] = mapped_column(String(64))
+    secret_key_version: Mapped[int] = mapped_column(Integer)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    refresh_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

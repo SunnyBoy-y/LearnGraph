@@ -11,6 +11,7 @@ import {
   QrCode,
   RefreshCw,
 } from 'lucide-react'
+import { Link, useInRouterContext } from 'react-router-dom'
 import QRCode from 'qrcode'
 import { ApiError, apiClient } from '@/api/client'
 import { adaptivePollInterval } from '@/lib/network-quality'
@@ -27,6 +28,44 @@ import { SettingsSection } from './settings-primitives'
 const feishuEndpoint = '/im/feishu'
 const wechatEndpoint = '/im/wechat'
 
+const IM_QUICK_COMMANDS: ReadonlyArray<{ cmd: string; alias: string; desc: string }> = [
+  { cmd: '/status', alias: '#状态', desc: '查看渠道、模型、会话与授权状态' },
+  { cmd: '/model', alias: '#模型', desc: '查看可用模型；加模型名可切换（default 恢复）' },
+  { cmd: '/new', alias: '#新对话 / #重置', desc: '开启新对话并清空当前上下文' },
+  { cmd: '/feishu', alias: '#飞书授权', desc: '查看飞书办公生态个人授权状态' },
+  { cmd: '/tts 问题', alias: '用语音回复', desc: '让机器人附带语音条播报回复' },
+  { cmd: '/help', alias: '#帮助', desc: '在微信/飞书中随时呼出完整指令菜单' },
+]
+
+function IMCommandsHintBox({ channelLabel }: { channelLabel: string }) {
+  return (
+    <div className="w-full max-w-md space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">
+          {channelLabel}快捷指令（不消耗 AI，直接回复）
+        </span>
+        <span className="text-[11px] text-muted-foreground">支持 / 或 # 前缀</span>
+      </div>
+      <div className="grid gap-1.5 text-xs">
+        {IM_QUICK_COMMANDS.map((item) => (
+          <div key={item.cmd} className="flex items-start justify-between gap-2 leading-5">
+            <div className="flex shrink-0 flex-wrap items-center gap-1">
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                {item.cmd}
+              </code>
+              <span className="text-muted-foreground">/</span>
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                {item.alias}
+              </code>
+            </div>
+            <span className="text-right text-muted-foreground">{item.desc}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 type ChannelConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'retrying' | 'expired' | 'error'
 
 type FeishuStatus = {
@@ -40,6 +79,14 @@ type FeishuStatus = {
   last_error?: string | null
   retry_count?: number
   next_retry_in?: number | null
+  oauth_status?: {
+    authorized: boolean
+    name?: string | null
+    open_id?: string | null
+    scope?: string
+    expires_at?: string | null
+    expired?: boolean
+  }
 }
 
 type FeishuQrStartResponse = {
@@ -317,6 +364,7 @@ function DisconnectControl({ variant, busy, onDisconnect, label, description }: 
 
 export function IMChannelsSettings({ variant = 'page' }: { variant?: ConnectorVariant } = {}) {
   const { workspaceId } = useAuth()
+  const inRouter = useInRouterContext()
   const [tutorialOpen, setTutorialOpen] = useState(false)
   const [tutorialTab, setTutorialTab] = useState<IMTutorialChannel>('feishu')
 
@@ -327,6 +375,24 @@ export function IMChannelsSettings({ variant = 'page' }: { variant?: ConnectorVa
 
   return (
     <>
+      {variant === 'page' && workspaceId ? (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/30 px-4 py-3 text-sm">
+          <p className="text-muted-foreground">消息收发、会话绑定与连接管理已整合到「渠道」工作台。</p>
+          <Button asChild size="sm" variant="outline">
+            {inRouter ? (
+              <Link to={`/w/${workspaceId}/channels`}>
+                打开渠道中心
+                <ExternalLink className="size-3.5" />
+              </Link>
+            ) : (
+              <a href={`/w/${workspaceId}/channels`}>
+                打开渠道中心
+                <ExternalLink className="size-3.5" />
+              </a>
+            )}
+          </Button>
+        </div>
+      ) : null}
       <FeishuChannelSection key={`feishu-${workspaceId}`} workspaceId={workspaceId} variant={variant} onOpenTutorial={() => openTutorial('feishu')} />
       <WeChatChannelSection key={`wechat-${workspaceId}`} workspaceId={workspaceId} variant={variant} onOpenTutorial={() => openTutorial('wechat')} />
       <IMChannelTutorialDialog open={tutorialOpen} initialTab={tutorialTab} onOpenChange={setTutorialOpen} />
@@ -622,6 +688,51 @@ function FeishuChannelSection({
     }
   }
 
+  useEffect(() => {
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.data && typeof ev.data === 'object' && (ev.data as { type?: string }).type === 'feishu-oauth-complete') {
+        void queryClient.invalidateQueries({ queryKey: ['im-feishu', workspaceId] })
+        toast.success('飞书办公生态个人授权成功')
+      }
+    }
+    window.addEventListener('message', onMsg)
+    return () => window.removeEventListener('message', onMsg)
+  }, [queryClient, workspaceId])
+
+  async function startFeishuOAuth() {
+    setError('')
+    setBusy(true)
+    try {
+      const res = await apiClient.post<{ authorize_url: string }, Record<string, never>>(
+        `${feishuEndpoint}/oauth/start`,
+        {},
+        options,
+      )
+      if (res.authorize_url) {
+        window.open(res.authorize_url, '_blank', 'noopener,noreferrer')
+        toast.success('已打开飞书授权页面，请在浏览器中确认授权')
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '发起飞书个人授权失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function revokeFeishuOAuth() {
+    setError('')
+    setBusy(true)
+    try {
+      const updated = await apiClient.delete<FeishuStatus>(`${feishuEndpoint}/oauth`, options)
+      queryClient.setQueryData(['im-feishu', workspaceId], updated)
+      toast.success('已取消飞书个人授权')
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '取消飞书个人授权失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const data = status.data
   const connStatus = data ? resolveFeishuConnectionStatus(data) : 'disconnected'
 
@@ -782,7 +893,7 @@ function FeishuChannelSection({
                 <div className="flex flex-col items-start gap-2">
                   <p className="flex items-center gap-1.5 text-sm text-foreground">
                     <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
-                    已绑定。问题发送后，会话会出现在 LearnGraph「飞书 · 学习助手」。
+                    已绑定（支持私聊、群聊 @ 机器人、引用回复与 #状态 等固定命令）。
                   </p>
                   <DisconnectControl variant={variant} busy={busy} onDisconnect={() => void act(true)} label="解除绑定" description="飞书私聊将不再同步到当前 LearnGraph 会话。" />
                 </div>
@@ -818,6 +929,34 @@ function FeishuChannelSection({
                 </div>
               )
             )}
+
+            {data.configured && !qrSession && (
+              <div className="w-full max-w-md space-y-2 rounded-lg border border-border/70 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-foreground">飞书办公生态个人授权</span>
+                  <span className="text-xs text-muted-foreground">
+                    {data.oauth_status?.authorized
+                      ? `已授权${data.oauth_status.name ? ` · ${data.oauth_status.name}` : ''}`
+                      : '未授权'}
+                  </span>
+                </div>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  授权后，LearnGraph Agent 可在微信、飞书或网页端为您读写个人云文档、知识库、多维表格、日程与任务。
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" size="sm" variant={data.oauth_status?.authorized ? 'outline' : 'default'} disabled={busy} onClick={() => void startFeishuOAuth()}>
+                    {data.oauth_status?.authorized ? '重新授权' : '授权访问飞书办公生态'}
+                  </Button>
+                  {data.oauth_status?.authorized && (
+                    <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void revokeFeishuOAuth()}>
+                      取消授权
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {data.configured && !qrSession && <IMCommandsHintBox channelLabel="飞书" />}
           </>
         )}
         {error && (
@@ -1112,6 +1251,8 @@ function WeChatChannelSection({
                 </div>
               </div>
             )}
+
+            {data.configured && !qrSession && <IMCommandsHintBox channelLabel="微信" />}
           </>
         )}
         {error && (

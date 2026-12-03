@@ -25,6 +25,7 @@ from app.domain.im_models import (
     IMInbound,
     IMMessageContext,
     IMOutbound,
+    IMQuoteCache,
 )
 from app.domain.migration_models import MaintenanceLock
 from app.domain.models import ChatSession, DurableJob, Message, MessageSubmission, User, Workspace, utc_now
@@ -268,6 +269,113 @@ def _send_ephemeral_notice(
         pass
 
 
+_QUOTE_TEXT_TTL_DAYS = 30
+_QUOTE_MEDIA_TTL_DAYS = 7
+
+
+def cache_quote_message(
+    db: Session,
+    *,
+    connection: str,
+    message_id: str,
+    sender: str,
+    text: str,
+    media: list[dict] | None = None,
+    chat_id: str | None = None,
+) -> None:
+    if not connection or not message_id:
+        return
+    now = utc_now()
+    text_exp = now + timedelta(days=_QUOTE_TEXT_TTL_DAYS)
+    media_exp = now + timedelta(days=_QUOTE_MEDIA_TTL_DAYS)
+    media_json = json.dumps(media, ensure_ascii=False) if media else ""
+    try:
+        with db.begin_nested():
+            existing = db.scalar(
+                select(IMQuoteCache).where(
+                    IMQuoteCache.connection == connection,
+                    IMQuoteCache.message_id == message_id,
+                )
+            )
+            if existing is not None:
+                existing.sender = sender or existing.sender
+                existing.chat_id = chat_id or existing.chat_id
+                if text:
+                    existing.text = text[:8000]
+                    existing.text_expires_at = text_exp
+                if media_json:
+                    existing.media_json = media_json
+                    existing.media_expires_at = media_exp
+            else:
+                db.add(
+                    IMQuoteCache(
+                        connection=connection,
+                        message_id=message_id,
+                        sender=sender[:192],
+                        chat_id=chat_id[:192] if chat_id else None,
+                        text=(text or "")[:8000],
+                        media_json=media_json,
+                        text_expires_at=text_exp,
+                        media_expires_at=media_exp,
+                    )
+                )
+            db.flush()
+    except Exception:
+        pass
+
+
+def restore_quote_from_cache(
+    db: Session,
+    *,
+    connection: str,
+    ref_message_id: str,
+) -> tuple[str, list[dict]]:
+    if not connection or not ref_message_id:
+        return "", []
+    try:
+        cached = db.scalar(
+            select(IMQuoteCache).where(
+                IMQuoteCache.connection == connection,
+                IMQuoteCache.message_id == ref_message_id,
+            )
+        )
+    except Exception:
+        return "", []
+    if cached is None:
+        return "", []
+    now = utc_now()
+    q_text = ""
+    t_exp = cached.text_expires_at.replace(tzinfo=timezone.utc) if cached.text_expires_at.tzinfo is None else cached.text_expires_at
+    if t_exp > now and cached.text:
+        q_text = cached.text
+    q_media: list[dict] = []
+    m_exp = cached.media_expires_at.replace(tzinfo=timezone.utc) if cached.media_expires_at.tzinfo is None else cached.media_expires_at
+    if m_exp > now and cached.media_json:
+        try:
+            parsed = json.loads(cached.media_json)
+            if isinstance(parsed, list):
+                q_media = [m for m in parsed if isinstance(m, dict)]
+        except ValueError:
+            q_media = []
+    return q_text, q_media
+
+
+def _parse_feishu_reply_context(db: Session, row_id: str, fallback_sender: str) -> dict[str, str]:
+    msg_ctx = db.get(IMMessageContext, row_id)
+    if msg_ctx and msg_ctx.context_token and msg_ctx.context_token.lstrip().startswith("{"):
+        try:
+            data = json.loads(msg_ctx.context_token)
+            if isinstance(data, dict) and data.get("chat_type") == "group" and data.get("chat_id"):
+                return {
+                    "receive_id": str(data["chat_id"]),
+                    "receive_id_type": "chat_id",
+                    "reply_message_id": str(data.get("message_id") or ""),
+                }
+        except ValueError:
+            pass
+    return {"receive_id": fallback_sender, "receive_id_type": "open_id", "reply_message_id": ""}
+
+
 def intake(
     db: Session,
     connection: str,
@@ -277,6 +385,7 @@ def intake(
     *,
     context_token: str | None = None,
     media: list[dict] | None = None,
+    ref_message_id: str | None = None,
 ) -> None:
     from app.services.im_media import detect_tts_request
 
@@ -365,7 +474,41 @@ def intake(
     clean_text = "" if is_bind else text
     if not is_bind and text.strip():
         tts_requested, clean_text = detect_tts_request(text)
-    media_json = json.dumps(media, ensure_ascii=False) if (not is_bind and media) else ""
+    merged_media: list[dict] = list(media) if isinstance(media, list) else []
+    if not is_bind and ref_message_id:
+        q_text, q_media = restore_quote_from_cache(db, connection=connection, ref_message_id=ref_message_id)
+        if not q_text and not q_media and connection.startswith("feishu:"):
+            try:
+                from app.core.config import get_settings
+                from app.services.im_feishu import fetch_message_detail
+
+                cfg = feishu_config_for_user(db, user_id=binding.user_id, workspace_id=binding.workspace_id)
+                if cfg is not None and f"feishu:{cfg.app_id}" == connection:
+                    app_secret, domain = decrypt_feishu_credentials(get_settings(), cfg)
+                    detail = fetch_message_detail(ref_message_id, app_id=cfg.app_id, app_secret=app_secret, domain=domain)
+                    if detail:
+                        q_text = detail.get("text") or ""
+                        q_media = detail.get("media") or []
+            except Exception:
+                pass
+        if q_text and "[引用消息:" not in clean_text:
+            clean_text = f"[引用历史消息: {q_text[:1500]}]\n{clean_text}".strip()
+        if q_media:
+            existing_keys = {(m.get("file_key") or m.get("encrypt_query_param") or m.get("filename")) for m in merged_media}
+            for qm in q_media:
+                k = qm.get("file_key") or qm.get("encrypt_query_param") or qm.get("filename")
+                if k not in existing_keys:
+                    merged_media.append(qm)
+    media_json = json.dumps(merged_media, ensure_ascii=False) if (not is_bind and merged_media) else ""
+    if not is_bind:
+        cache_quote_message(
+            db,
+            connection=connection,
+            message_id=message_id,
+            sender=sender,
+            text=clean_text,
+            media=merged_media,
+        )
     try:
         db.flush()
         row = IMInbound(
@@ -389,7 +532,7 @@ def intake(
                 binding=binding,
                 external_message_id=message_id,
                 text=clean_text,
-                media_parts=media if isinstance(media, list) else None,
+                media_parts=merged_media or None,
             )
         DurableQueue(db).enqueue(workspace_id=row.workspace_id, kind="im.process", payload={"id": row.id},
                                  dedupe_key=f"im.process:{row.id}", commit=False)
@@ -443,7 +586,7 @@ def _prepare_inbound_media(
     ctx: WorkspaceContext,
 ) -> tuple[str, list[str]]:
     from app.services.im_feishu import download_message_resource
-    from app.services.im_media import store_im_bytes, transcribe_im_audio
+    from app.services.im_media import _is_silk_bytes, store_im_bytes, transcribe_im_audio
     from app.services.im_wechat import download_media as download_wechat_media
 
     raw_json = (row.media_json or "").strip()
@@ -516,6 +659,12 @@ def _prepare_inbound_media(
                 else:
                     audio_asr_failed = True
             continue
+
+        if kind == "audio" and _is_silk_bytes(raw_bytes):
+            stem, ext = os.path.splitext(filename or "voice")
+            if ext.casefold() != ".silk":
+                filename = f"{stem or 'voice'}.silk"
+            mime_type = "audio/silk"
 
         file_record = store_im_bytes(
             db,
@@ -1063,43 +1212,70 @@ def process(db: Session, settings: Settings, row_id: str) -> bool:
         return False
     binding, ctx = target
     has_media = bool((row.media_json or "").strip())
-    if not row.text.strip() and has_media:
-        # Coalesce an immediately following text follow-up (e.g. image then text within 3s)
-        # so the user's caption/question isn't split into two separate AI turns.
-        next_row = db.scalar(
-            select(IMInbound)
-            .where(
-                IMInbound.binding_id == row.binding_id,
-                IMInbound.status == "queued",
-                IMInbound.id != row.id,
-                (IMInbound.created_at > row.created_at) | ((IMInbound.created_at == row.created_at) & (IMInbound.id > row.id)),
+    from app.services.im_commands import dispatch_im_command, is_deterministic_command
+
+    if (row.text.strip() or has_media) and not is_deterministic_command(row.text):
+        # Coalesce consecutive inbound messages (multi-image, files, voice, text) within a short burst window
+        # so the user's multi-part question isn't split into separate AI turns.
+        following_rows = list(
+            db.scalars(
+                select(IMInbound)
+                .where(
+                    IMInbound.binding_id == row.binding_id,
+                    IMInbound.status == "queued",
+                    IMInbound.id != row.id,
+                    (IMInbound.created_at > row.created_at) | ((IMInbound.created_at == row.created_at) & (IMInbound.id > row.id)),
+                )
+                .order_by(IMInbound.created_at.asc(), IMInbound.id.asc())
+                .limit(10)
             )
-            .order_by(IMInbound.created_at.asc(), IMInbound.id.asc())
-            .limit(1)
         )
-        if next_row is not None and next_row.text.strip() and not (next_row.media_json or "").strip():
-            r_created = row.created_at.replace(tzinfo=timezone.utc) if row.created_at.tzinfo is None else row.created_at
-            n_created = next_row.created_at.replace(tzinfo=timezone.utc) if next_row.created_at.tzinfo is None else next_row.created_at
-            is_cmd = bool(
-                _HELP_RE.match(next_row.text.strip())
-                or _NEW_CHAT_RE.match(next_row.text.strip())
-                or _MODEL_LIST_RE.match(next_row.text.strip())
-                or _MODEL_SWITCH_RE.match(next_row.text.strip())
-            )
-            if not is_cmd and (n_created - r_created) <= timedelta(seconds=8):
-                row.text = next_row.text
+        if following_rows:
+            anchor_time = row.created_at.replace(tzinfo=timezone.utc) if row.created_at.tzinfo is None else row.created_at
+            last_time = anchor_time
+            merged_texts = [row.text.strip()] if row.text.strip() else []
+            merged_media: list[dict] = []
+            if has_media:
+                try:
+                    parsed_m = json.loads(row.media_json)
+                    if isinstance(parsed_m, list):
+                        merged_media.extend(m for m in parsed_m if isinstance(m, dict))
+                except ValueError:
+                    pass
+            absorbed_any = False
+            for next_row in following_rows:
+                n_created = next_row.created_at.replace(tzinfo=timezone.utc) if next_row.created_at.tzinfo is None else next_row.created_at
+                if (n_created - last_time) > timedelta(seconds=3) or (n_created - anchor_time) > timedelta(seconds=8):
+                    break
+                if is_deterministic_command(next_row.text):
+                    break
+                if next_row.text.strip():
+                    merged_texts.append(next_row.text.strip())
+                if (next_row.media_json or "").strip():
+                    try:
+                        nm = json.loads(next_row.media_json)
+                        if isinstance(nm, list):
+                            merged_media.extend(m for m in nm if isinstance(m, dict))
+                    except ValueError:
+                        pass
                 if next_row.tts_requested:
                     row.tts_requested = True
                 next_row.status, next_row.text, next_row.media_json = "processed", "", ""
+                last_time = n_created
+                absorbed_any = True
+            if absorbed_any:
+                row.text = "\n".join(merged_texts)
+                row.media_json = json.dumps(merged_media, ensure_ascii=False) if merged_media else ""
+                has_media = bool(merged_media)
                 db.commit()
+
     if not row.text and not has_media:
-        text = "已绑定 LearnGraph。现在可以直接发送学习问题，发送「/help」可查看支持的指令。"
+        from app.services.im_commands import WELCOME_COMMAND_SUMMARY
+
+        text = WELCOME_COMMAND_SUMMARY
         outbound_media: list[dict] = []
-    elif not has_media and (session_reply := _handle_session_command(db, binding, row.text)) is not None:
-        text = session_reply
-        outbound_media = []
-    elif not has_media and (model_reply := _handle_model_command(db, binding, row.text)) is not None:
-        text = model_reply
+    elif not has_media and (cmd_result := dispatch_im_command(db, binding, row.text)) is not None:
+        text = cmd_result.reply
         outbound_media = []
     else:
         wechat_thinking_timer: threading.Timer | None = None
@@ -1143,12 +1319,15 @@ def process(db: Session, settings: Settings, row_id: str) -> bool:
                         from app.services.im_feishu import send_thinking_card
 
                         app_secret, domain = decrypt_feishu_credentials(settings, cfg)
+                        reply_ctx = _parse_feishu_reply_context(db, row.id, binding.sender)
                         mid = send_thinking_card(
-                            binding.sender,
+                            reply_ctx["receive_id"],
                             row.id,
                             app_id=cfg.app_id,
                             app_secret=app_secret,
                             domain=domain,
+                            receive_id_type=reply_ctx["receive_id_type"],
+                            reply_message_id=reply_ctx["reply_message_id"] or None,
                         )
                         if mid:
                             _store_feishu_placeholder(row.id, mid, db=db)
@@ -1453,12 +1632,20 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
         placeholder_id: str | None = None
         try:
             placeholder_id = _pop_feishu_placeholder(row.id, db=db)
+            reply_ctx = _parse_feishu_reply_context(db, row.id, target[0].sender)
+            target_receive_id = reply_ctx["receive_id"]
+            media_feishu_kwargs = dict(send_kwargs)
+            media_feishu_kwargs["receive_id_type"] = reply_ctx["receive_id_type"]
             if outbound.text.strip():
                 feishu_call_kwargs = dict(send_kwargs)
+                if reply_ctx["receive_id_type"] != "open_id":
+                    feishu_call_kwargs["receive_id_type"] = reply_ctx["receive_id_type"]
+                if reply_ctx["reply_message_id"]:
+                    feishu_call_kwargs["reply_message_id"] = reply_ctx["reply_message_id"]
                 if placeholder_id:
                     feishu_call_kwargs["placeholder_id"] = placeholder_id
                 outbound.receipt = send_feishu_text(
-                    target[0].sender,
+                    target_receive_id,
                     outbound.text,
                     row.id,
                     **feishu_call_kwargs,
@@ -1473,11 +1660,11 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                     resolved_settings,
                     target[1],
                     is_wechat=False,
-                    sender=target[0].sender,
+                    sender=target_receive_id,
                     row_id=row.id,
                     media_items=media_items,
                     wechat_kwargs={},
-                    feishu_kwargs=send_kwargs,
+                    feishu_kwargs=media_feishu_kwargs,
                 )
                 if media_receipt:
                     outbound.receipt = media_receipt
@@ -1486,10 +1673,11 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                 raise
             try:
                 send_feishu_text(
-                    target[0].sender,
+                    target_receive_id,
                     "回复或附件发送失败（可能超出飞书平台限制），请在 LearnGraph 网页端查看完整内容。",
                     f"fail-{row.id}",
                     placeholder_id=placeholder_id,
+                    receive_id_type=reply_ctx["receive_id_type"],
                     **send_kwargs,
                 )
             except Exception:
@@ -1505,6 +1693,15 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
             )
         else:
             outbound.status, outbound.text, outbound.media_json = "sent", "", ""
+            if outbound.receipt:
+                cache_quote_message(
+                    db,
+                    connection=row.connection,
+                    message_id=outbound.receipt,
+                    sender="assistant",
+                    text=outbound.text,
+                    media=media_items,
+                )
             update_outbound_delivery_status(
                 db,
                 external_message_id=f"im_outbound:{row.id}",

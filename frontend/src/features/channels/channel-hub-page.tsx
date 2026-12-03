@@ -18,6 +18,7 @@ import {
   LoaderCircle,
   Menu,
   MessageCircle,
+  Mic,
   MoreHorizontal,
   Paperclip,
   Plus,
@@ -49,8 +50,11 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { DictationBar } from '@/components/chat/dictation-bar'
+import { CompactModelPicker } from '@/components/shared/compact-model-picker'
 import { useAuth } from '@/features/auth/auth-context-value'
 import { IMChannelsSettings } from '@/features/settings/im-channels-settings'
+import { useComposerDictation } from '@/hooks/use-composer-dictation'
 import { toast } from '@/lib/notifications'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import { cn } from '@/lib/utils'
@@ -260,6 +264,10 @@ export function ChannelHubPage() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [createAgentOpen, setCreateAgentOpen] = useState(false)
   const [sendMode, setSendMode] = useState<'agent' | 'direct'>('agent')
+  const [selectedModel, setSelectedModel] = useState<{ providerId: string; modelId: string }>({
+    providerId: '',
+    modelId: '',
+  })
   const [draftText, setDraftText] = useState('')
   const [quotedDraft, setQuotedDraft] = useState<QuotedDraft | null>(null)
   const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([])
@@ -339,6 +347,13 @@ export function ChannelHubPage() {
     }
   }, [activeConversation, selectedId])
 
+  useEffect(() => {
+    setSelectedModel({
+      providerId: activeConversation?.preferred_provider_id ?? '',
+      modelId: activeConversation?.preferred_model_id ?? '',
+    })
+  }, [activeConversation?.id, activeConversation?.preferred_provider_id, activeConversation?.preferred_model_id])
+
   const messagesQuery = useQuery({
     queryKey: workspaceQueryKey(
       workspaceId,
@@ -413,9 +428,9 @@ export function ChannelHubPage() {
   }, [activeConversation?.id, messages, scrollToBottom])
 
   const sendMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (textOverride?: string) => {
       if (!activeConversation) throw new Error('请先选择一个渠道')
-      const trimmedDraft = draftText.trim()
+      const trimmedDraft = (textOverride ?? draftText).trim()
       const composedText = quotedDraft
         ? `> ${quotedDraft.text.replace(/\s+/g, ' ').slice(0, 120)}\n\n${trimmedDraft}`.trim()
         : trimmedDraft
@@ -427,6 +442,8 @@ export function ChannelHubPage() {
           kind: 'auto',
           filename: f.filename,
         })),
+        provider_id: sendMode === 'agent' && selectedModel.providerId ? selectedModel.providerId : undefined,
+        model_id: sendMode === 'agent' && selectedModel.modelId ? selectedModel.modelId : undefined,
         idempotency_key: `hub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       })
     },
@@ -520,11 +537,25 @@ export function ChannelHubPage() {
     navigate(`/w/${workspaceId}/channels/${encodeURIComponent(conv.id)}`, { replace: true })
   }
 
-  function handleSubmit() {
+  function handleSubmit(textOverride?: string) {
     if (sendMutation.isPending) return
-    if (!draftText.trim() && pendingFiles.length === 0) return
-    sendMutation.mutate()
+    const nextText = textOverride ?? draftText
+    if (!nextText.trim() && pendingFiles.length === 0) return
+    sendMutation.mutate(textOverride)
   }
+
+  const dictation = useComposerDictation({
+    workspaceId,
+    draft: draftText,
+    onDraftChange: setDraftText,
+    onSendRequest: (finalText) => {
+      if (activeConversation?.can_send && !sendMutation.isPending && finalText.trim()) {
+        handleSubmit(finalText)
+      }
+    },
+    disabled: !activeConversation?.can_send || sendMutation.isPending,
+    scopeKey: `channel-hub:${activeConversation?.id ?? 'none'}`,
+  })
 
   function openMessageContextMenu(
     message: ChannelMessageItem,
@@ -1048,7 +1079,21 @@ export function ChannelHubPage() {
                       </div>
                     ) : null}
 
-                    <div className="rounded-xl border border-border bg-background px-3 py-2 transition-colors focus-within:border-foreground/30">
+                    <div
+                      className={cn(
+                        'chat-composer-anchor rounded-xl border border-border bg-background px-3 py-2 transition-colors focus-within:border-foreground/30',
+                        dictation.active && 'is-dictating',
+                      )}
+                    >
+                      {dictation.active ? (
+                        <DictationBar
+                          finalizing={dictation.finalizing}
+                          level={dictation.level}
+                          onCancel={dictation.cancelDictation}
+                          onSend={dictation.sendDictation}
+                          onStop={dictation.stopDictation}
+                        />
+                      ) : null}
                       {quotedDraft ? (
                         <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-muted/60 px-2.5 py-1 text-xs text-muted-foreground">
                           <span className="min-w-0 flex-1 truncate">
@@ -1090,7 +1135,10 @@ export function ChannelHubPage() {
                       ) : null}
 
                       <Textarea
-                        className="min-h-[38px] max-h-[140px] resize-none border-0 bg-transparent px-0.5 py-0.5 text-[13.5px] leading-snug shadow-none focus-visible:ring-0"
+                        className={cn(
+                          'min-h-[38px] max-h-[140px] resize-none border-0 bg-transparent px-0.5 py-0.5 text-[13.5px] leading-snug shadow-none focus-visible:ring-0',
+                          dictation.active && 'pb-12',
+                        )}
                         disabled={!activeConversation.can_send || sendMutation.isPending}
                         onChange={(e) => setDraftText(e.target.value)}
                         onKeyDown={(e) => {
@@ -1110,7 +1158,7 @@ export function ChannelHubPage() {
                         value={draftText}
                       />
 
-                      <div className="mt-1.5 flex items-center justify-between gap-2">
+                      <div aria-hidden={dictation.active || undefined} className={cn('mt-1.5 flex items-center justify-between gap-2', dictation.active && 'invisible')}>
                         <div className="flex items-center gap-1.5">
                           <input
                             className="hidden"
@@ -1175,22 +1223,48 @@ export function ChannelHubPage() {
                               </DropdownMenuRadioGroup>
                             </DropdownMenuContent>
                           </DropdownMenu>
+
+                          {sendMode === 'agent' ? (
+                            <CompactModelPicker
+                              workspaceId={workspaceId}
+                              providerId={selectedModel.providerId}
+                              modelId={selectedModel.modelId}
+                              onChange={setSelectedModel}
+                              disabled={!activeConversation.can_send || sendMutation.isPending}
+                              ariaLabel="选择渠道对话模型"
+                            />
+                          ) : null}
                         </div>
-                        <Button
-                          aria-label="发送"
-                          className="rounded-full"
-                          disabled={!canSubmit}
-                          onClick={handleSubmit}
-                          size="icon-sm"
-                          title={sendMode === 'agent' ? 'AI 处理后发送' : '直接发送'}
-                          type="button"
-                        >
-                          {sendMutation.isPending ? (
-                            <LoaderCircle className="size-4 animate-spin" />
-                          ) : (
-                            <ArrowUp className="size-4" />
-                          )}
-                        </Button>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            aria-label={dictation.isListening ? '停止语音输入' : '开始语音输入'}
+                            aria-pressed={dictation.isListening}
+                            className="chat-composer__microphone"
+                            disabled={!activeConversation.can_send || sendMutation.isPending}
+                            onClick={dictation.toggleDictation}
+                            size="icon-sm"
+                            title={dictation.isListening ? '停止语音输入' : '语音输入'}
+                            type="button"
+                            variant="ghost"
+                          >
+                            <Mic className="size-4" />
+                          </Button>
+                          <Button
+                            aria-label="发送"
+                            className="rounded-full"
+                            disabled={!canSubmit}
+                            onClick={() => handleSubmit()}
+                            size="icon-sm"
+                            title={sendMode === 'agent' ? 'AI 处理后发送' : '直接发送'}
+                            type="button"
+                          >
+                            {sendMutation.isPending ? (
+                              <LoaderCircle className="size-4 animate-spin" />
+                            ) : (
+                              <ArrowUp className="size-4" />
+                            )}
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   </div>

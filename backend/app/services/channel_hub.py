@@ -825,6 +825,8 @@ def send_hub_message(
     mode: str,
     text: str | None = None,
     attachments: list[dict[str, Any]] | None = None,
+    provider_id: str | None = None,
+    model_id: str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     from app.domain.schemas.chat import MessageCreateRequest, SessionCreateRequest
@@ -884,12 +886,14 @@ def send_hub_message(
         }
 
     # mode == "agent": run Agent in the channel's associated AgentSession, then deliver adapted output.
+    effective_provider_id = (provider_id or "").strip() or binding.preferred_provider_id
+    effective_model_id = (model_id or "").strip() or binding.preferred_model_id
     service = build_chat_service(
         db,
         workspace_context=ctx,
         settings=settings,
-        model_id=binding.preferred_model_id,
-        provider_id=binding.preferred_provider_id,
+        model_id=effective_model_id,
+        provider_id=effective_provider_id,
         agent_mode=True,
         search_route="auto",
     )
@@ -931,10 +935,10 @@ def send_hub_message(
         "web_search": True,
         "search_route": "auto",
     }
-    if binding.preferred_model_id:
-        req_kwargs["model_id"] = binding.preferred_model_id
-    if binding.preferred_provider_id:
-        req_kwargs["provider_id"] = binding.preferred_provider_id
+    if effective_model_id:
+        req_kwargs["model_id"] = effective_model_id
+    if effective_provider_id:
+        req_kwargs["provider_id"] = effective_provider_id
 
     for _ in service.create_stream(
         session_id,

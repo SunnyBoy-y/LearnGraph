@@ -148,9 +148,20 @@ export function IMChannelTutorialDialog({
             </section>
 
             <section className="rounded-lg border border-border/60 bg-muted/20 p-3.5 text-xs leading-5 text-muted-foreground">
+              <p className="mb-1.5 font-medium text-foreground">快捷指令（/ 或 # 前缀，不消耗 AI）</p>
+              <ul className="list-disc space-y-1 pl-4">
+                <li><code className="text-foreground">/help</code> 或 <code className="text-foreground">#帮助</code>：在飞书聊天框随时查看完整指令菜单。</li>
+                <li><code className="text-foreground">/status</code> 或 <code className="text-foreground">#状态</code>：查看当前通道、模型、会话与飞书生态授权状态。</li>
+                <li><code className="text-foreground">/model</code> / <code className="text-foreground">/model 模型名</code> 或 <code className="text-foreground">#切换模型 模型名</code>：查看或切换当前对话模型（<code className="text-foreground">default</code> 恢复默认）。</li>
+                <li><code className="text-foreground">/new</code> / <code className="text-foreground">#新对话</code> / <code className="text-foreground">#重置</code>：清空上下文并开启新对话。</li>
+                <li><code className="text-foreground">/feishu</code> 或 <code className="text-foreground">#飞书授权</code>：检查飞书云文档/日历/任务个人授权状态；<code className="text-foreground">/tts 问题</code> 可附带语音播报回复。</li>
+              </ul>
+            </section>
+
+            <section className="rounded-lg border border-border/60 bg-muted/20 p-3.5 text-xs leading-5 text-muted-foreground">
               <p className="mb-1.5 font-medium text-foreground">注意事项</p>
               <ul className="list-disc space-y-1 pl-4">
-                <li>仅支持个人工作区；群聊消息与图片/文件等非文本消息会被忽略。</li>
+                <li>支持个人工作区下的私聊及群聊（群聊中 <code className="text-foreground">@机器人</code> 或回复机器人消息即可触发），支持语音、图片、文件、视频、链接与引用上下文还原。</li>
                 <li>若所在企业限制了一键创建自建应用，请使用「方式二：手动配置」。</li>
                 <li>二维码或绑定码均有时效，超时后点击刷新重新生成即可。</li>
                 <li>切勿将 App Secret 或绑定码分享给他人；在网页端发出的新消息不会主动推送到飞书。</li>
@@ -189,9 +200,20 @@ export function IMChannelTutorialDialog({
             </section>
 
             <section className="rounded-lg border border-border/60 bg-muted/20 p-3.5 text-xs leading-5 text-muted-foreground">
+              <p className="mb-1.5 font-medium text-foreground">快捷指令（/ 或 # 前缀，不消耗 AI）</p>
+              <ul className="list-disc space-y-1 pl-4">
+                <li><code className="text-foreground">/help</code> 或 <code className="text-foreground">#帮助</code>：在微信聊天框随时查看完整指令菜单。</li>
+                <li><code className="text-foreground">/status</code> 或 <code className="text-foreground">#状态</code>：查看当前渠道、模型、会话与飞书生态授权状态。</li>
+                <li><code className="text-foreground">/model</code> / <code className="text-foreground">/model 模型名</code> 或 <code className="text-foreground">#切换模型 模型名</code>：查看或切换当前对话模型（<code className="text-foreground">default</code> 恢复默认）。</li>
+                <li><code className="text-foreground">/new</code> / <code className="text-foreground">#新对话</code> / <code className="text-foreground">#重置</code>：清空上下文并开启新对话。</li>
+                <li><code className="text-foreground">/tts 问题</code> 或「用语音回复」：附带微信 SILK 语音条播报回复。</li>
+              </ul>
+            </section>
+
+            <section className="rounded-lg border border-border/60 bg-muted/20 p-3.5 text-xs leading-5 text-muted-foreground">
               <p className="mb-1.5 font-medium text-foreground">注意事项与常见问题</p>
               <ul className="list-disc space-y-1 pl-4">
-                <li>仅支持个人工作区下的私聊文本问答，群聊及非文本消息暂不处理。</li>
+                <li>支持个人工作区下的私聊文字、语音条、图片、文件、视频、链接及引用消息上下文还原；多条连续消息会在短窗口内自动合并。</li>
                 <li>单个微信机器人凭据仅允许一个在线监听端拉取消息，避免同时在多个服务重复登录同一机器人。</li>
                 <li>若微信侧登录态过期，状态栏会提示「登录已失效」，点击「重新扫码登录」即可恢复，历史网页会话不会丢失。</li>
                 <li>长回复会自动分段发送以适配微信单条消息长度限制；你可以随时点击「退出登录」停止监听并清除已保存凭据。</li>
