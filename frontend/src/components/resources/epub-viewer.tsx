@@ -4,6 +4,13 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { openEpub, type EpubBook } from "@/lib/epub";
 import type { SeekableFile } from "@/lib/seekable-file";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { SandboxedHtmlFrame } from "./sandboxed-html-frame";
 
 export function EpubViewer({ source, filename }: { source: SeekableFile; filename: string }) {
@@ -38,9 +45,22 @@ export function EpubViewer({ source, filename }: { source: SeekableFile; filenam
     <div className="flex min-h-[36rem] flex-col" data-preview-kind="epub">
       <div className="file-preview-toolbar">
         <Button aria-label="上一章" disabled={!book || index === 0} onClick={() => setIndex((value) => value - 1)} size="icon-sm" variant="ghost"><ChevronLeft /></Button>
-        <select aria-label="EPUB 章节目录" className="min-w-0 flex-1 rounded border bg-background p-1 text-sm" value={index} onChange={(event) => setIndex(Number(event.target.value))} disabled={!book}>
-          {book?.chapters.map((item, ordinal) => <option value={ordinal} key={`${item.path}:${ordinal}`}>{item.title}</option>)}
-        </select>
+        <Select
+          disabled={!book}
+          value={String(index)}
+          onValueChange={(value) => setIndex(Number(value))}
+        >
+          <SelectTrigger aria-label="EPUB 章节目录" className="h-8 min-w-0 flex-1 text-sm">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {book?.chapters.map((item, ordinal) => (
+              <SelectItem value={String(ordinal)} key={`${item.path}:${ordinal}`}>
+                {item.title}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <span className="text-xs tabular-nums">{book ? `${index + 1} / ${book.chapters.length}` : ""}</span>
         <Button aria-label="下一章" disabled={!book || index >= book.chapters.length - 1} onClick={() => setIndex((value) => value + 1)} size="icon-sm" variant="ghost"><ChevronRight /></Button>
       </div>

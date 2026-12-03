@@ -98,6 +98,58 @@ def test_converter_unavailable_is_explicit(client, register_user, auth_headers, 
     assert result.json()["error"]["code"] == "office_preview_unavailable"
 
 
+def test_playable_audio_stream_transcodes_silk_in_ogg_and_silk_files(client, register_user, auth_headers):
+    from app.services.im_media import encode_pcm_to_silk
+
+    pcm_silence = b"\x00\x00" * 2400  # 100ms of 24kHz 16-bit mono PCM
+    silk_bytes = encode_pcm_to_silk(pcm_silence, sample_rate=24_000)
+    assert silk_bytes and silk_bytes.startswith(b"\x02#!SILK_V3")
+
+    token, workspace, _, _ = register_user("silkstream")
+    headers = auth_headers(token, workspace)
+
+    for filename, mime in (("7532720031601277192_0.ogg", "audio/ogg"), ("reply.silk", "audio/silk")):
+        record = upload(client, headers, filename, silk_bytes, mime)
+        ticket = client.get(f"/api/v1/files/{record['id']}/stream-ticket", headers=headers).json()["ticket"]
+
+        raw = client.get(f"/api/v1/files/{record['id']}/stream?ticket={ticket}")
+        assert raw.status_code == 200
+        assert raw.content == silk_bytes
+
+        playable = client.get(f"/api/v1/files/{record['id']}/stream?ticket={ticket}&playable=1")
+        assert playable.status_code == 200, playable.text
+        assert playable.headers["content-type"].startswith("audio/wav")
+        assert playable.content[:4] == b"RIFF" and playable.content[8:12] == b"WAVE"
+
+        ranged = client.get(
+            f"/api/v1/files/{record['id']}/stream?ticket={ticket}&playable=1",
+            headers={"Range": "bytes=0-11"},
+        )
+        assert ranged.status_code == 206
+        assert ranged.content[:4] == b"RIFF" and ranged.content[8:12] == b"WAVE"
+        assert ranged.headers["content-range"] == f"bytes 0-11/{len(playable.content)}"
+
+        delete = client.post(
+            f"/api/v1/files/{record['id']}/delete",
+            headers=headers,
+            json={"confirmation_text": filename},
+        )
+        assert delete.status_code == 200, delete.text
+        assert client.get(f"/api/v1/files/{record['id']}/stream?ticket={ticket}&playable=1").status_code == 404
+
+
+def test_playable_audio_stream_keeps_native_ogg_passthrough(client, register_user, auth_headers):
+    token, workspace, _, _ = register_user("nativeogg")
+    headers = auth_headers(token, workspace)
+    ogg_payload = b"OggS\x00\x02" + b"\x00" * 32
+    record = upload(client, headers, "voice.opus", ogg_payload, "audio/ogg")
+    ticket = client.get(f"/api/v1/files/{record['id']}/stream-ticket", headers=headers).json()["ticket"]
+    response = client.get(f"/api/v1/files/{record['id']}/stream?ticket={ticket}&playable=1")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("audio/ogg")
+    assert response.content == ogg_payload
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("extension, mime, expected", [
     ("doc", "application/msword", "Reader audit Word baseline"),

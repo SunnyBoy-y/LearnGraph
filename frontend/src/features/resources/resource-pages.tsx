@@ -5,13 +5,15 @@ import { renameFile } from "@/api/files";
 import { Pencil } from "lucide-react";
 import {
   useCallback,
-  lazy,
-  Suspense,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -19,7 +21,6 @@ import {
   Archive,
   ArrowDownWideNarrow,
   ChevronDown,
-  ChevronRight,
   Download,
   File,
   FileImage,
@@ -34,6 +35,7 @@ import {
   Globe2,
   HardDrive,
   LoaderCircle,
+  Menu,
   MoreHorizontal,
   RefreshCcw,
   Search,
@@ -71,7 +73,6 @@ import {
   uploadFile,
 } from "@/api";
 import { FileDiagnosticsDialog } from "@/components/resources/file-diagnostics-dialog";
-import { FilePreviewContent } from "@/components/resources/file-preview-content";
 import { SourceAssociationDialog } from "@/components/resources/source-association-dialog";
 import { SourceDetailDialog } from "@/components/resources/source-detail-dialog";
 import { PaperSearchPanel } from "@/features/resources/paper-panels";
@@ -101,6 +102,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -121,11 +123,24 @@ import type { FileParserCapability, FileRecord } from "@/types/files";
 import type { SourceRecord } from "@/types/workflow";
 import { FileSessionPicker } from "./file-session-picker";
 import { FileGraphLinks } from "./file-graph-links";
+import { FileWorkspace, type FileWorkspaceView } from "./file-workspace";
 import "./file-library.css";
 
-const DocumentChatPanel = lazy(() => import("./document-chat-panel").then((module) => ({ default: module.DocumentChatPanel })));
-const clearDocumentSelection = () => {};
 const LIBRARY_FILE_DRAG_TYPE = "application/x-learngraph-library-files";
+const MIN_LIST_WIDTH = 220;
+const MAX_LIST_WIDTH = 560;
+const DEFAULT_LIST_WIDTH = 300;
+const DEFAULT_CHAT_WIDTH = 360;
+
+function readStoredWidth(key: string, fallback: number, min: number, max: number) {
+  try {
+    const parsed = Number(window.localStorage.getItem(key));
+    if (Number.isFinite(parsed) && parsed >= min && parsed <= max) return Math.round(parsed);
+  } catch {
+    // Ignore storage read failures.
+  }
+  return fallback;
+}
 
 const FILE_PAGE_SIZE = 20;
 const FILE_PAGE_SIZES = [20, 40, 60];
@@ -319,11 +334,11 @@ function FileThumbnail({ file }: { file: FileRecord }) {
   const format = uploadExtension(file.original_name).slice(1).toUpperCase();
   const archive = fileCategory(file) === "archive";
   return (
-    <span className={`file-library-tone file-library-tone--${fileTones[fileCategory(file)]} grid h-27 w-full place-items-center overflow-hidden rounded-md`}>
+    <span className={`file-library-tone file-library-tone--${fileTones[fileCategory(file)]} grid ${isImage ? "h-24" : "h-20"} w-full place-items-center overflow-hidden rounded-md`}>
       {url && !failed ? (
         <img alt="" className="size-full min-h-0 object-contain" decoding="async" loading="lazy" onError={() => setFailedId(file.id)} src={url} />
       ) : (
-        <span aria-hidden="true" className="relative grid h-18 w-14 place-items-center">
+        <span aria-hidden="true" className="relative grid h-14 w-11 place-items-center">
           <svg className="size-full" fill="none" viewBox="0 0 56 72">
             <path className="fill-card stroke-current" d="M8 3h27l13 13v49H8z" strokeWidth="1.25" />
             <path d="M35 3v13h13" stroke="currentColor" strokeWidth="1.25" />
@@ -402,12 +417,32 @@ function SourcesPageContent() {
   const originFilter = readOption("origin", originFilters.map(({ value }) => value), "all");
   const fileSort = readOption("sort", fileSorts.map(([value]) => value), "recent");
   const fileSearch = params.get("q") ?? "";
-  const viewMode = params.get("view") === "list" ? "list" : "grid";
+  const [isNarrowViewport, setIsNarrowViewport] = useState(
+    () => typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 767px)").matches),
+  );
+  useEffect(() => {
+    const mq = window.matchMedia?.("(max-width: 767px)");
+    if (!mq) return;
+    const onChange = (event: MediaQueryListEvent) => setIsNarrowViewport(event.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+  const viewParam = params.get("view");
+  const viewMode: "list" | "grid" =
+    viewParam === "list" || viewParam === "grid"
+      ? viewParam
+      : isNarrowViewport
+        ? "list"
+        : "grid";
   const pageParam = params.get("page");
   const pageNumber = Number(pageParam);
   const filePage = pageParam && /^\d+$/.test(pageParam) && Number.isSafeInteger(pageNumber) && pageNumber > 0 ? pageNumber : 1;
   const sizeParam = params.get("pageSize");
   const pageSize = FILE_PAGE_SIZES.find((size) => String(size) === sizeParam) ?? FILE_PAGE_SIZE;
+  const pageRootRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const resultsScrollRef = useRef<HTMLDivElement>(null);
+  const savedListScrollTopRef = useRef(0);
   const listTop = useRef<HTMLDivElement>(null);
   const scrollAfterChange = useRef(false);
   const updateParams = (changes: Record<string, string>, replace = false) => {
@@ -423,19 +458,86 @@ function SourcesPageContent() {
   const setOriginFilter = (value: OriginFilter) => updateParams({ origin: value === "all" ? "" : value, page: "1" });
   const setFileSort = (value: FileSort) => updateParams({ sort: value === "recent" ? "" : value, page: "1" });
   const setFileSearch = (value: string) => updateParams({ q: value, page: "1" }, true);
-  const setViewMode = (value: "list" | "grid") => updateParams({ view: value === "grid" ? "" : value });
+  const setViewMode = (value: "list" | "grid") => updateParams({ view: value });
   const [multiSelect, setMultiSelect] = useState(false);
   const inspectedId = params.get("preview");
   const inspectorTrigger = useRef<HTMLElement | null>(null);
   const inspectorClose = useRef<HTMLButtonElement>(null);
   const previewTimer = useRef<number | undefined>(undefined);
+  const longPressCleanupRef = useRef<(() => void) | undefined>(undefined);
   const [infoId, setInfoId] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ file: FileRecord; name: string } | null>(null);
   const [chatFileIds, setChatFileIds] = useState<string[]>([]);
   const [chatOpen, setChatOpen] = useState(false);
+  const [workspaceView, setWorkspaceView] = useState<FileWorkspaceView>("preview");
   const [chatSessionId, setChatSessionId] = useState("");
   const [sessionPickerFiles, setSessionPickerFiles] = useState<string[]>([]);
-  useEffect(() => () => window.clearTimeout(previewTimer.current), [libraryUrl]);
+  const [addChatFilesOpen, setAddChatFilesOpen] = useState(false);
+  const [addChatFileQuery, setAddChatFileQuery] = useState("");
+  const [listCollapsed, setListCollapsed] = useState(false);
+  const [listWidth, setListWidth] = useState(() =>
+    readStoredWidth("lg-library-list-width", DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH, MAX_LIST_WIDTH),
+  );
+  const [chatWidth, setChatWidth] = useState(() =>
+    readStoredWidth("lg-library-chat-width", DEFAULT_CHAT_WIDTH, 280, 560),
+  );
+  const handleListWidthChange = useCallback((width: number) => {
+    setListWidth(width);
+    try {
+      window.localStorage.setItem("lg-library-list-width", String(width));
+    } catch {
+      // Ignore storage write failures.
+    }
+  }, []);
+  const handleChatWidthChange = useCallback((width: number) => {
+    setChatWidth(width);
+    try {
+      window.localStorage.setItem("lg-library-chat-width", String(width));
+    } catch {
+      // Ignore storage write failures.
+    }
+  }, []);
+  useEffect(() => () => {
+    window.clearTimeout(previewTimer.current);
+    longPressCleanupRef.current?.();
+  }, [libraryUrl]);
+
+  // Fit the full-height library workbench to the visual viewport when mobile soft keyboard opens.
+  useLayoutEffect(() => {
+    const main = pageRootRef.current?.closest<HTMLElement>(".workspace-main--sources");
+    const viewport = window.visualViewport;
+    if (!main || !viewport) return;
+    let frame = 0;
+    const clear = () => {
+      main.style.removeProperty("--library-visible-height");
+      main.style.removeProperty("--library-bottom-safe-area");
+    };
+    const update = () => {
+      frame = 0;
+      if (Math.abs(viewport.scale - 1) > 0.01) { clear(); return; }
+      const bottom = viewport.height + viewport.offsetTop;
+      const height = bottom - Math.max(0, main.getBoundingClientRect().top);
+      if (height <= 0) { clear(); return; }
+      main.style.setProperty("--library-visible-height", `${Math.floor(height)}px`);
+      if (document.documentElement.clientHeight - bottom > 80) {
+        main.style.setProperty("--library-bottom-safe-area", "0px");
+      } else {
+        main.style.removeProperty("--library-bottom-safe-area");
+      }
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    update();
+    viewport.addEventListener("resize", schedule);
+    viewport.addEventListener("scroll", schedule);
+    window.addEventListener("resize", schedule);
+    return () => {
+      viewport.removeEventListener("resize", schedule);
+      viewport.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      cancelAnimationFrame(frame);
+      clear();
+    };
+  }, []);
 
   const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(
     () => new Set(),
@@ -664,8 +766,8 @@ function SourcesPageContent() {
     if (pendingLibraryReturn?.url === libraryUrl) {
       const { mainTop, documentTop } = pendingLibraryReturn;
       pendingLibraryReturn = undefined;
-      const main = list.closest<HTMLElement>(".workspace-main");
-      if (main) main.scrollTop = mainTop;
+      const scroller = resultsScrollRef.current ?? list.closest<HTMLElement>(".workspace-main");
+      if (scroller) scroller.scrollTop = mainTop;
       if (document.scrollingElement) document.scrollingElement.scrollTop = documentTop;
       return;
     }
@@ -680,7 +782,7 @@ function SourcesPageContent() {
     const returnSearch = returnParams.size ? `?${returnParams}` : "";
     pendingLibraryReturn = {
       url: pathname + returnSearch,
-      mainTop: listTop.current?.closest<HTMLElement>(".workspace-main")?.scrollTop ?? 0,
+      mainTop: resultsScrollRef.current?.scrollTop ?? listTop.current?.closest<HTMLElement>(".workspace-main")?.scrollTop ?? 0,
       documentTop: document.scrollingElement?.scrollTop ?? 0,
     };
     window.clearTimeout(previewTimer.current);
@@ -689,8 +791,24 @@ function SourcesPageContent() {
     navigate(`/w/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(fileId)}?${query}`);
   };
 
+  const restoreListScroll = () => {
+    requestAnimationFrame(() => {
+      if (resultsScrollRef.current) {
+        resultsScrollRef.current.scrollTop = savedListScrollTopRef.current;
+      }
+    });
+  };
   const closeInspector = () => {
     updateParams({ preview: "" }, true);
+    setListCollapsed(false);
+    restoreListScroll();
+    (inspectorTrigger.current ?? listTop.current?.querySelector<HTMLElement>('[aria-pressed="true"]'))?.focus({ preventScroll: true });
+  };
+  const closeWorkspace = () => {
+    updateParams({ preview: "" }, true);
+    setChatOpen(false);
+    setListCollapsed(false);
+    restoreListScroll();
     (inspectorTrigger.current ?? listTop.current?.querySelector<HTMLElement>('[aria-pressed="true"]'))?.focus({ preventScroll: true });
   };
   useEscapeKey(Boolean(inspectedId || chatOpen), () => {
@@ -698,6 +816,92 @@ function SourcesPageContent() {
     if (chatOpen) setChatOpen(false);
     else closeInspector();
   });
+
+  const clampListWidth = useCallback((value: number) => {
+    const containerWidth = bodyRef.current?.clientWidth ?? 0;
+    const dynamicMax =
+      containerWidth > 0
+        ? Math.min(MAX_LIST_WIDTH, Math.max(MIN_LIST_WIDTH, containerWidth - 340))
+        : MAX_LIST_WIDTH;
+    return Math.max(MIN_LIST_WIDTH, Math.min(dynamicMax, Math.round(value)));
+  }, []);
+
+  const beginListResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      event.preventDefault();
+      const pointerId = event.pointerId;
+      const startX = event.clientX;
+      const startWidth = listWidth;
+      const handle = event.currentTarget;
+      const previousSelect = document.body.style.userSelect;
+      document.body.style.userSelect = "none";
+      document.body.classList.add("is-resizing");
+      handle.dataset.resizing = "true";
+      try {
+        handle.setPointerCapture?.(pointerId);
+      } catch {
+        // Ignore pointer capture errors in unsupported environments.
+      }
+
+      const cleanup = () => {
+        document.body.style.userSelect = previousSelect;
+        document.body.classList.remove("is-resizing");
+        delete handle.dataset.resizing;
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", cancel);
+        window.removeEventListener("keydown", onEscape);
+        window.removeEventListener("blur", cancel);
+      };
+      const onMove = (native: globalThis.PointerEvent) => {
+        if (native.pointerId !== pointerId) return;
+        const next = clampListWidth(startWidth + (native.clientX - startX));
+        pageRootRef.current?.style.setProperty("--library-list-width", `${next}px`);
+      };
+      const finish = (native?: globalThis.PointerEvent) => {
+        if (native && native.pointerId !== pointerId) return;
+        cleanup();
+        if (native) handleListWidthChange(clampListWidth(startWidth + (native.clientX - startX)));
+      };
+      const cancel = () => {
+        cleanup();
+        pageRootRef.current?.style.setProperty("--library-list-width", `${startWidth}px`);
+      };
+      const onEscape = (native: globalThis.KeyboardEvent) => {
+        if (native.key !== "Escape") return;
+        native.preventDefault();
+        native.stopImmediatePropagation();
+        cancel();
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", cancel);
+      window.addEventListener("keydown", onEscape);
+      window.addEventListener("blur", cancel);
+    },
+    [clampListWidth, handleListWidthChange, listWidth],
+  );
+  const onListResizeKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const step = event.shiftKey ? 48 : 16;
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        handleListWidthChange(clampListWidth(listWidth + step));
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        handleListWidthChange(clampListWidth(listWidth - step));
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        handleListWidthChange(MIN_LIST_WIDTH);
+      } else if (event.key === "End") {
+        event.preventDefault();
+        handleListWidthChange(clampListWidth(MAX_LIST_WIDTH));
+      }
+    },
+    [clampListWidth, handleListWidthChange, listWidth],
+  );
 
   useEffect(() => {
     // 资料库整页接管拖入：dragover/drop 默认行为必须拦掉，否则浏览器会直接打开文件
@@ -836,9 +1040,28 @@ function SourcesPageContent() {
   const infoFile = files.data.find((file) => file.id === infoId);
   const chatFiles = chatFileIds.flatMap((id) => files.data.find((file) => file.id === id) ?? []);
   const openFileChat = (items: FileRecord[], targetSessionId?: string) => {
+    if (resultsScrollRef.current && !inspectedFile && !chatOpen) {
+      savedListScrollTopRef.current = resultsScrollRef.current.scrollTop;
+    }
     setChatFileIds(items.map((file) => file.id));
     if (targetSessionId !== undefined) setChatSessionId(targetSessionId);
     setChatOpen(true);
+    setWorkspaceView("chat");
+  };
+  const openChatForWorkspaceFile = (file: FileRecord) => {
+    setChatFileIds((current) => {
+      if (current.includes(file.id)) return current;
+      return [file.id];
+    });
+    setChatOpen(true);
+  };
+  const handleWorkspaceViewChange = (nextView: FileWorkspaceView) => {
+    if (nextView === "preview" && !inspectedFile && chatFiles[0]) {
+      updateParams({ preview: chatFiles[0].id }, true);
+    } else if (nextView === "chat" && inspectedFile) {
+      openChatForWorkspaceFile(inspectedFile);
+    }
+    setWorkspaceView(nextView);
   };
   const pickSession = (items: FileRecord[]) => setSessionPickerFiles(items.map((file) => file.id));
   const fileTarget = (file: FileRecord, preview = false): ContextTarget => ({
@@ -855,7 +1078,7 @@ function SourcesPageContent() {
           disabled: removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some(item => activeFileIds.has(item.id)), run: () => setBatchDeleteOpen(true) },
       ];
       return [
-        { id: "preview", label: preview ? "完整阅读" : "预览", icon: <Maximize2 />, run: () => preview ? openDocument(file.id) : updateParams({ preview: file.id }, true) },
+        { id: "preview", label: preview ? "完整阅读" : "预览", icon: <Maximize2 />, run: () => preview ? openDocument(file.id) : (setWorkspaceView("preview"), updateParams({ preview: file.id }, true)) },
         { id: "ask", label: "围绕此文件提问", icon: <Sparkles />, run: () => openFileChat([file]) },
         { id: "attach", label: "添加到会话", icon: <Paperclip />, run: () => pickSession([file]) },
         ...(!preview ? [{ id: "select", label: "选择多个文件", icon: <SquareCheck />, run: () => { setMultiSelect(true); toggleFileSelected(file.id, true, false); } }] : []),
@@ -870,22 +1093,70 @@ function SourcesPageContent() {
   });
   const quickActions = (file: FileRecord) => (
     <div className="file-library-quick-actions" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-      <Button aria-label={`提问 ${file.original_name}`} title="提问" onClick={() => openFileChat([file])} size="icon-sm" variant="ghost"><Sparkles className="size-4" /></Button>
+      <Button aria-label={`提问 ${file.original_name}`} className="file-library-quick-ask" title="提问" onClick={() => openFileChat([file])} size="icon-sm" variant="ghost"><Sparkles className="size-4" /></Button>
       <Button {...contextMenu.trigger(fileTarget(file))} aria-label={`打开 ${file.original_name} 的更多操作`} size="icon-sm" variant="ghost"><MoreHorizontal className="size-4" /></Button>
     </div>
   );
-  const filePointerHandlers = (file: FileRecord) => ({
-    draggable: true,
-    onDragStart: (event: React.DragEvent<HTMLElement>) => {
-      window.clearTimeout(previewTimer.current);
-      event.dataTransfer.effectAllowed = "copy";
-      event.dataTransfer.setData(LIBRARY_FILE_DRAG_TYPE, JSON.stringify(selectedFileIds.has(file.id) ? selectedFiles.map((item) => item.id) : [file.id]));
-    },
-    ...contextMenu.bind(fileTarget(file)),
-    onDoubleClick: (event: React.MouseEvent<HTMLElement>) => {
-      if (!multiSelect && !(event.target as HTMLElement).closest('[role="checkbox"]')) openDocument(file.id);
-    },
-  });
+  const filePointerHandlers = (file: FileRecord) => {
+    const contextBind = contextMenu.bind(fileTarget(file));
+    return {
+      draggable: true,
+      onDragStart: (event: React.DragEvent<HTMLElement>) => {
+        window.clearTimeout(previewTimer.current);
+        event.dataTransfer.effectAllowed = "copy";
+        event.dataTransfer.setData(LIBRARY_FILE_DRAG_TYPE, JSON.stringify(selectedFileIds.has(file.id) ? selectedFiles.map((item) => item.id) : [file.id]));
+      },
+      "data-context-target": (contextBind as { "data-context-target"?: string })["data-context-target"],
+      onContextMenu: (contextBind as { onContextMenu?: (event: React.MouseEvent<HTMLElement>) => void }).onContextMenu,
+      onKeyDown: (contextBind as { onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void }).onKeyDown,
+      onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
+        if (!event.isPrimary || event.pointerType !== "touch" || event.button !== 0 || multiSelect) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest('[role="checkbox"], [data-context-trigger], .file-library-quick-actions')) return;
+        longPressCleanupRef.current?.();
+        const doc = event.currentTarget.ownerDocument;
+        const { pointerId, clientX: startX, clientY: startY } = event;
+        const cancel = () => {
+          window.clearTimeout(timer);
+          doc.removeEventListener("pointermove", onMove, true);
+          doc.removeEventListener("pointerup", cancel, true);
+          doc.removeEventListener("pointercancel", cancel, true);
+          doc.removeEventListener("scroll", cancel, true);
+          longPressCleanupRef.current = undefined;
+        };
+        const onMove = (next: globalThis.PointerEvent) => {
+          if (next.pointerId === pointerId && Math.hypot(next.clientX - startX, next.clientY - startY) > 8) cancel();
+        };
+        const timer = window.setTimeout(() => {
+          cancel();
+          setMultiSelect(true);
+          toggleFileSelected(file.id, true, false);
+          const clearSuppress = () => {
+            window.clearTimeout(expiry);
+            doc.removeEventListener("click", suppress, true);
+            doc.removeEventListener("pointerdown", clearSuppress, true);
+          };
+          const suppress = (click: globalThis.MouseEvent) => {
+            if (click.detail === 0) return;
+            click.preventDefault();
+            click.stopImmediatePropagation();
+            clearSuppress();
+          };
+          const expiry = window.setTimeout(clearSuppress, 800);
+          doc.addEventListener("click", suppress, true);
+          doc.addEventListener("pointerdown", clearSuppress, true);
+        }, 460);
+        longPressCleanupRef.current = cancel;
+        doc.addEventListener("pointermove", onMove, true);
+        doc.addEventListener("pointerup", cancel, true);
+        doc.addEventListener("pointercancel", cancel, true);
+        doc.addEventListener("scroll", cancel, true);
+      },
+      onDoubleClick: (event: React.MouseEvent<HTMLElement>) => {
+        if (!multiSelect && !(event.target as HTMLElement).closest('[role="checkbox"]')) openDocument(file.id);
+      },
+    };
+  };
   const chooseFiles = () => inputRef.current?.click();
   const toggleMultiSelect = () => {
     setMultiSelect(!multiSelect);
@@ -918,6 +1189,10 @@ function SourcesPageContent() {
     if (clickCount > 1) return;
     inspectorTrigger.current = trigger.matches("button") ? trigger : trigger.querySelector("button");
     const show = () => {
+      if (resultsScrollRef.current && !inspectedFile && !chatOpen) {
+        savedListScrollTopRef.current = resultsScrollRef.current.scrollTop;
+      }
+      setWorkspaceView("preview");
       updateParams({ preview: file.id }, true);
       if (window.matchMedia?.("(max-width: 767px)").matches) requestAnimationFrame(() => inspectorClose.current?.focus());
     };
@@ -942,8 +1217,24 @@ function SourcesPageContent() {
   const selectAllFiltered = () => {
     setSelectedFileIds(new Set(allFilteredIds));
   };
+  const workspaceActive = Boolean(inspectedFile || (chatOpen && chatFiles.length > 0));
+  const activeFilterCount = (fileFilter !== "all" ? 1 : 0) + (typeFilter !== "all" ? 1 : 0);
+  const workspacePrimaryFile = inspectedFile ?? chatFiles[0];
+  const normalizedAddQuery = addChatFileQuery.trim().toLocaleLowerCase();
+  const addableFiles = addChatFilesOpen
+    ? files.data.filter(
+        (item) => !normalizedAddQuery || item.original_name.toLocaleLowerCase().includes(normalizedAddQuery),
+      )
+    : [];
+
   return (
-    <PageFrame className="file-library-page max-w-[1600px] gap-3 pb-16">
+    <div
+      className="file-library-page"
+      data-list-collapsed={listCollapsed && workspaceActive}
+      data-workspace-open={workspaceActive}
+      ref={pageRootRef}
+      style={{ "--library-list-width": `${listWidth}px` } as CSSProperties}
+    >
       {dropActive
         ? createPortal(
             <div
@@ -972,12 +1263,30 @@ function SourcesPageContent() {
             document.body,
           )
         : null}
-      <PageIntro title="资料库" actions={
-        <Button className="h-9 shrink-0" disabled={upload.isPending} onClick={chooseFiles} size="sm">
+
+      {/* Unified single-row top header: mobile nav menu + title + upload button */}
+      <header className="file-library-header">
+        <div className="flex min-w-0 items-center gap-2">
+          <Button
+            aria-label="打开导航菜单"
+            className="lg:hidden"
+            onClick={() => window.dispatchEvent(new CustomEvent("learngraph:open-mobile-nav"))}
+            size="icon-sm"
+            type="button"
+            variant="ghost"
+          >
+            <Menu className="size-5" />
+          </Button>
+          <h1 data-page-title className="truncate text-lg font-semibold tracking-tight sm:text-xl">
+            资料库
+          </h1>
+        </div>
+        <Button className="h-8 shrink-0 sm:h-9" disabled={upload.isPending} onClick={chooseFiles} size="sm">
           {upload.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <UploadCloud className="size-4" />}
           {upload.isPending ? "上传中…" : "上传资料"}
         </Button>
-      } />
+      </header>
+
       <Input
         className="hidden"
         multiple
@@ -989,340 +1298,510 @@ function SourcesPageContent() {
         type="file"
       />
 
-      <div className="file-library-body" data-preview={Boolean(inspectedFile)} data-chat={chatOpen && chatFiles.length > 0}>
-      <div className="file-library-results min-w-0">
-        {/* 文件来源是一级分类导航：只表达"这批文件从哪来"，不再叠加第二层状态导航。 */}
-        <nav aria-label="文件来源" className="file-library-origin">
-          {originFilters.map(({ value, label, icon: Icon }) => (
-            <button
-              aria-current={originFilter === value ? "page" : undefined}
-              className="file-library-origin__tab"
-              key={value}
-              onClick={() => setOriginFilter(value)}
-              type="button"
-            >
-              {Icon ? <Icon aria-hidden="true" className="size-3.5" /> : null}
-              <span className="truncate">{label}</span>
-              <span className="file-library-origin__count tabular-nums">{originCounts[value] ?? 0}</span>
-            </button>
-          ))}
-        </nav>
-
-        {/* 搜索、筛选、类型、排序、视图、多选合成一条工具栏。 */}
-        <div className="file-library-toolbar">
-          <ClearableSearchInput
-            aria-label="搜索资料"
-            containerClassName="min-w-[180px] flex-1"
-            inputClassName="h-9"
-            onChange={setFileSearch}
-            placeholder="搜索文件名"
-            value={fileSearch}
-          />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                aria-label="筛选资料"
-                className="h-9 shrink-0"
-                variant={fileFilter === "all" ? "outline" : "secondary"}
-              >
-                <SlidersHorizontal className="size-4" />
-                筛选
-                {fileFilter === "all" ? null : (
-                  <span className="text-xs font-normal">{indexStatuses[fileFilter].label}</span>
-                )}
-                <ChevronDown className="size-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuLabel>索引状态</DropdownMenuLabel>
-              {statusFilterMenu.map((filter) => (
-                <DropdownMenuItem key={filter} onSelect={() => setFileFilter(filter)}>
-                  <span className="flex-1">{filter === "all" ? "全部" : indexStatuses[filter].label}</span>
-                  <span className="text-xs tabular-nums text-muted-foreground">{counts[filter]}</span>
-                  {fileFilter === filter ? <span aria-label="已选" className="ml-1">✓</span> : null}
-                </DropdownMenuItem>
+      <div
+        className="file-library-body"
+        data-chat={chatOpen && chatFiles.length > 0}
+        data-list-collapsed={listCollapsed && workspaceActive}
+        data-preview={Boolean(inspectedFile)}
+        data-workspace-open={workspaceActive}
+        ref={bodyRef}
+      >
+        <div className="file-library-results min-w-0" ref={resultsScrollRef}>
+          <div className="file-library-results__inner">
+            {/* 文件来源：横向可滑动，不强制换行，豁免侧栏手势避免冲突。 */}
+            <nav aria-label="文件来源" className="file-library-origin" data-drawer-swipe="ignore">
+              {originFilters.map(({ value, label, icon: Icon }) => (
+                <button
+                  aria-current={originFilter === value ? "page" : undefined}
+                  className="file-library-origin__tab"
+                  key={value}
+                  onClick={() => setOriginFilter(value)}
+                  type="button"
+                >
+                  {Icon ? <Icon aria-hidden="true" className="size-3.5" /> : null}
+                  <span className="truncate">{label}</span>
+                  <span className="file-library-origin__count tabular-nums">{originCounts[value] ?? 0}</span>
+                </button>
               ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                aria-label="按文件类型筛选"
-                className="h-9 shrink-0"
-                variant={typeFilter === "all" ? "outline" : "secondary"}
-              >
-                {fileCategories.find(([value]) => value === typeFilter)?.[1]}
-                <ChevronRight className="size-3.5 rotate-90" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {fileCategories.map(([value, label]) => (
-                <DropdownMenuItem key={value} onSelect={() => setTypeFilter(value)}>
-                  <span className="flex-1">{label}</span>
-                  {typeFilter === value ? <span aria-label="已选">✓</span> : null}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button aria-label={`排序：${fileSorts.find(([value]) => value === fileSort)?.[1]}`} className="h-9 shrink-0" variant="outline">
-                <ArrowDownWideNarrow className="size-4" />
-                {fileSorts.find(([value]) => value === fileSort)?.[1]}
-                <ChevronDown className="size-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {fileSorts.map(([value, label]) => (
-                <DropdownMenuItem key={value} onSelect={() => setFileSort(value)}>
-                  <span className="flex-1">{label}</span>
-                  {fileSort === value ? <span aria-label="已选">✓</span> : null}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <div role="group" aria-label="资料显示方式" className="flex shrink-0 gap-0.5 rounded-lg border p-0.5">
-            <Button aria-label="列表视图" aria-pressed={viewMode === "list"} size="icon-sm" variant={viewMode === "list" ? "secondary" : "ghost"} onClick={() => setViewMode("list")}><List className="size-4" /></Button>
-            <Button aria-label="网格视图" aria-pressed={viewMode === "grid"} size="icon-sm" variant={viewMode === "grid" ? "secondary" : "ghost"} onClick={() => setViewMode("grid")}><LayoutGrid className="size-4" /></Button>
-          </div>
-          <Button aria-pressed={multiSelect} className="h-9 shrink-0" onClick={toggleMultiSelect} size="sm" variant={multiSelect ? "secondary" : "outline"}>
-            <SquareCheck className="size-4" />{multiSelect ? "退出多选" : "多选"}
-          </Button>
-        </div>
+            </nav>
 
-        {/* 数量与容量只是一句低强调的说明；用过的筛选条件才变成可移除的标签。 */}
-        <div className="file-library-meta">
-          <span aria-label={`共 ${filteredFiles.length} 个文件，占用 ${bytes(storageBytes)}`} className="file-library-stats">
-            <HardDrive aria-hidden="true" className="size-3.5" />
-            {filteredFiles.length} 个文件 · {bytes(storageBytes)}
-          </span>
-          {hasActiveFilters ? (
-            <div aria-label="已应用的筛选" className="flex flex-wrap items-center gap-1.5">
-              {originFilter !== "all" ? (
-                <FileFilterChip
-                  label={`来源：${originFilters.find(({ value }) => value === originFilter)?.label ?? originFilter}`}
-                  onClear={() => setOriginFilter("all")}
-                />
-              ) : null}
-              {fileFilter !== "all" ? (
-                <FileFilterChip label={`状态：${indexStatuses[fileFilter].label}`} onClear={() => setFileFilter("all")} />
-              ) : null}
-              {typeFilter !== "all" ? (
-                <FileFilterChip
-                  label={`类型：${fileCategories.find(([value]) => value === typeFilter)?.[1] ?? typeFilter}`}
-                  onClear={() => setTypeFilter("all")}
-                />
-              ) : null}
-              {fileSearch.trim() ? (
-                <FileFilterChip label={`搜索：${fileSearch.trim()}`} onClear={() => setFileSearch("")} />
-              ) : null}
-              <Button className="h-6 px-1.5 text-xs text-muted-foreground" onClick={resetLibraryFilters} size="xs" variant="ghost">
-                清除筛选
-              </Button>
-            </div>
-          ) : null}
-        </div>
-
-      {multiSelect && pageFileIds.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="flex w-fit items-center gap-2 text-sm">
-            <Checkbox
-              aria-label="全选当前页"
-              checked={allPageSelected || (somePageSelected ? "indeterminate" : false)}
-              onCheckedChange={(value) => togglePageSelection(value === true)}
-            />
-            全选当前页
-          </label>
-          {filteredFiles.length > pageFileIds.length ? (
-            <Button
-              onClick={() => (allFilteredSelected ? setSelectedFileIds(new Set()) : selectAllFiltered())}
-              size="xs"
-              type="button"
-              variant="link"
-            >
-              {allFilteredSelected
-                ? "取消全选筛选结果"
-                : `选择全部 ${filteredFiles.length} 个筛选结果`}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {selectedFiles.length > 0 ? (
-        <div aria-label="批量操作" className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/35 px-3 py-2">
-          <span aria-live="polite" className="mr-1 text-xs font-medium tabular-nums">
-            已选 {selectedFiles.length} 项
-            {otherPageSelectedCount > 0 ? `（本页 ${selectedOnPageCount} 项，其他页 ${otherPageSelectedCount} 项）` : ""}
-          </span>
-          <Button onClick={() => openFileChat(selectedFiles)} size="xs"><Sparkles /> 联合提问</Button>
-          <Button onClick={() => pickSession(selectedFiles)} size="xs" variant="outline"><Paperclip /> 添加到会话</Button>
-          <Button disabled={download.isPending || batchDownload.isPending} onClick={() => batchDownload.mutate(selectedFiles)} size="xs" variant="outline">
-            {batchDownload.isPending ? <LoaderCircle className="animate-spin" /> : <Download />} 批量下载
-          </Button>
-          <Button disabled={indexBusy || !selectedToIndex.length} onClick={() => batchParse.mutate(selectedToIndex.map((file) => file.id))} size="xs" variant="outline">
-            <RefreshCcw className={batchParse.isPending ? "animate-spin" : ""} /> 批量建索引{selectedToIndex.length ? ` (${selectedToIndex.length})` : ""}
-          </Button>
-          <Button disabled={indexBusy || !selectedToRetry.length} onClick={() => batchParse.mutate(selectedToRetry.map((file) => file.id))} size="xs" variant="outline">
-            <RefreshCcw className={batchParse.isPending ? "animate-spin" : ""} /> 批量重新解析{selectedToRetry.length ? ` (${selectedToRetry.length})` : ""}
-          </Button>
-          <Button disabled={removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some((file) => activeFileIds.has(file.id))} onClick={() => setBatchDeleteOpen(true)} size="xs" variant="destructive">
-            <Trash2 /> 批量删除
-          </Button>
-          {batchFileIds.length > MAX_BATCH_DELETE_FILES ? <span className="text-xs text-muted-foreground">每次最多删除 {MAX_BATCH_DELETE_FILES} 个文件</span> : null}
-          <Button onClick={() => setSelectedFileIds(new Set())} size="xs" variant="ghost">取消选择</Button>
-        </div>
-      ) : null}
-
-      <div ref={listTop} className="scroll-mt-3">
-        {pagedFiles.length > 0 && (viewMode === "grid" ? (
-          <div className="file-library-grid grid gap-3">
-            {pagedFiles.map((file) => {
-              const isSelected = selectedFileIds.has(file.id);
-              return (
-                <article {...filePointerHandlers(file)} key={file.id} className={`file-library-card group relative flex min-w-0 flex-col rounded-xl border bg-card p-2 transition-colors ${isSelected || inspectedId === file.id ? "border-ring ring-1 ring-ring" : "hover:border-foreground/25"}`}>
-                  {multiSelect ? <Checkbox className="absolute left-4 top-4 z-10 bg-background" aria-label={`选择 ${file.original_name}`} checked={isSelected} onClickCapture={(event) => { fileShiftRef.current = event.shiftKey; }} onCheckedChange={(value) => toggleFileSelected(file.id, value === true)} /> : null}
-                  <button type="button" aria-label={`查看 ${file.original_name}`} aria-pressed={multiSelect ? isSelected : inspectedId === file.id} className="file-library-thumbnail block w-full rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey)}><FileThumbnail file={file} /></button>
-                  <button type="button" aria-pressed={multiSelect ? isSelected : inspectedId === file.id} className="file-library-name file-library-card-name line-clamp-2 min-h-10 min-w-0 px-1 pt-1.5 text-left text-sm leading-5 font-medium hover:underline" title={file.original_name} onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey)}>{file.original_name}</button>
-                  <p className="file-library-card-meta truncate px-1 text-xs text-muted-foreground">{uploadExtension(file.original_name).slice(1).toUpperCase() || fileType(file)} · {bytes(file.size_bytes)}</p>
-                  {quickActions(file)}
-                </article>
-              );
-            })}
-          </div>
-        ) : <div className="file-library-table-wrap rounded-xl border bg-card">
-          <table className="file-library-table w-full table-fixed text-left text-sm">
-            <thead className="bg-muted/35 text-xs text-muted-foreground">
-              <tr>
-                {multiSelect ? <th className="w-11 rounded-tl-xl px-3 py-2.5" scope="col"><span className="sr-only">选择</span></th> : null}
-                <th data-file-col="name" className={`${multiSelect ? "px-2" : "rounded-tl-xl pl-4 pr-2"} py-2.5 font-medium`} scope="col">文件名称</th>
-                <th className="w-23 px-2 py-2.5 font-medium" scope="col">类型</th>
-                <th className="w-23 px-2 py-2.5 font-medium" scope="col">大小</th>
-                <th className="w-25 px-2 py-2.5 font-medium" scope="col">索引状态</th>
-                <th className="w-31 px-2 py-2.5 font-medium" scope="col">上传时间</th>
-                <th className="w-18 rounded-tr-xl" scope="col"><span className="sr-only">更多操作</span></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {pagedFiles.map((file) => {
-                const isSelected = selectedFileIds.has(file.id);
-                return (
-                  <tr {...filePointerHandlers(file)} className={`h-[52px] cursor-pointer transition-colors hover:bg-muted/40 ${isSelected || inspectedId === file.id ? "bg-muted/35" : ""}`} key={file.id} onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey)}>
-                    {multiSelect ? (
-                      <td data-file-col="select" className="px-3 py-1" onClick={(event) => event.stopPropagation()}>
-                        <Checkbox aria-label={`选择 ${file.original_name}`} checked={isSelected} onClickCapture={(event) => { fileShiftRef.current = event.shiftKey; }} onCheckedChange={(value) => toggleFileSelected(file.id, value === true)} />
-                      </td>
+            {/* 搜索 + 合并后的统一筛选菜单（索引状态 + 文件类型） */}
+            <div className="file-library-toolbar">
+              <ClearableSearchInput
+                aria-label="搜索资料"
+                containerClassName="min-w-0 flex-1"
+                inputClassName="h-9"
+                onChange={setFileSearch}
+                placeholder="搜索文件名"
+                value={fileSearch}
+              />
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    aria-label="筛选资料"
+                    className="h-9 shrink-0 gap-1.5"
+                    variant={activeFilterCount > 0 ? "secondary" : "outline"}
+                  >
+                    <SlidersHorizontal className="size-4" />
+                    <span className="hidden sm:inline">筛选</span>
+                    {activeFilterCount > 0 ? (
+                      <span className="inline-flex size-4 items-center justify-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground tabular-nums">
+                        {activeFilterCount}
+                      </span>
                     ) : null}
-                    <td data-file-col="name" className={multiSelect ? "px-2 py-1" : "pl-4 pr-2 py-1"}>
-                      <button aria-pressed={multiSelect ? isSelected : inspectedId === file.id} className="flex w-full min-w-0 items-center gap-2 rounded-sm text-left font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={(event) => { event.stopPropagation(); activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey); }} title={file.original_name} type="button">
-                        <FileIcon file={file} />
-                        <span className="file-library-name line-clamp-2 min-w-0 leading-5">{file.original_name}</span>
-                      </button>
-                    </td>
-                    <td data-file-col="type" className="truncate px-2 py-1 text-xs text-muted-foreground" title={fileType(file)}>{fileType(file)}</td>
-                    <td data-file-col="size" className="whitespace-nowrap px-2 py-1 text-xs tabular-nums text-muted-foreground">{bytes(file.size_bytes)}</td>
-                    <td data-file-col="status" className="px-2 py-1" onClick={(event) => event.stopPropagation()}>
-                      {indexStatus(file) !== "attachment" ? <IndexStatusButton status={indexStatus(file)} onClick={() => setDiagnosticFile(file)} /> : <span className="text-muted-foreground">—</span>}
-                    </td>
-                    <td data-file-col="time" className="whitespace-nowrap px-2 py-1 text-xs tabular-nums text-muted-foreground"><time dateTime={file.created_at} title={file.created_at}>{formatUploadTime(file.created_at)}</time></td>
-                    <td data-file-col="actions" className="px-1 py-1 text-right" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>{quickActions(file)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>)}
-        {!files.data.length ? (
-          <div className="grid min-h-48 place-items-center p-6 text-center">
-            <div>
-              <Archive className="mx-auto size-7 text-muted-foreground" />
-              <p className="mt-2 text-sm font-medium">还没有资料</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                上传文件后，存储与解析状态会显示在这里。
-              </p>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="max-h-[70dvh] w-60 overflow-y-auto">
+                  <DropdownMenuLabel>索引状态</DropdownMenuLabel>
+                  {statusFilterMenu.map((filter) => (
+                    <DropdownMenuItem key={filter} onSelect={() => setFileFilter(filter)}>
+                      <span className="flex-1">{filter === "all" ? "全部" : indexStatuses[filter].label}</span>
+                      <span className="text-xs tabular-nums text-muted-foreground">{counts[filter]}</span>
+                      {fileFilter === filter ? <span aria-label="已选" className="ml-1">✓</span> : null}
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel>文件类型</DropdownMenuLabel>
+                  {fileCategories.map(([value, label]) => (
+                    <DropdownMenuItem key={value} onSelect={() => setTypeFilter(value)}>
+                      <span className="flex-1">{label}</span>
+                      {typeFilter === value ? <span aria-label="已选" className="ml-1">✓</span> : null}
+                    </DropdownMenuItem>
+                  ))}
+                  {activeFilterCount > 0 ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onSelect={() => updateParams({ status: "", type: "", page: "1" })}>
+                        <span className="text-muted-foreground">重置筛选条件</span>
+                      </DropdownMenuItem>
+                    </>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
-          </div>
-        ) : !filteredFiles.length ? (
-          <div className="grid min-h-48 place-items-center p-6 text-center">
-            <div>
-              <Search className="mx-auto size-7 text-muted-foreground" />
-              <p className="mt-2 text-sm font-medium">没有符合条件的资料</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                调整状态筛选或文件名后重试。
-              </p>
-              <Button
-                className="mt-3"
-                onClick={() => updateParams({ status: "", origin: "", type: "", q: "", page: "1" })}
-                size="xs"
-                variant="outline"
-              >
-                清除筛选
-              </Button>
+
+            {/* 数量、排序、视图切换合并在同一行 */}
+            <div className="file-library-controls">
+              <span aria-label={`共 ${filteredFiles.length} 个文件，占用 ${bytes(storageBytes)}`} className="file-library-stats min-w-0 truncate">
+                <HardDrive aria-hidden="true" className="size-3.5 shrink-0" />
+                <span className="truncate">
+                  {filteredFiles.length} 个文件
+                  <span className="file-library-stats-size hidden sm:inline"> · {bytes(storageBytes)}</span>
+                </span>
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      aria-label={`排序：${fileSorts.find(([value]) => value === fileSort)?.[1]}`}
+                      className="h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      size="xs"
+                      variant="ghost"
+                    >
+                      <ArrowDownWideNarrow className="size-3.5" />
+                      <span>{fileSorts.find(([value]) => value === fileSort)?.[1]}</span>
+                      <ChevronDown className="size-3" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    {fileSorts.map(([value, label]) => (
+                      <DropdownMenuItem key={value} onSelect={() => setFileSort(value)}>
+                        <span className="flex-1">{label}</span>
+                        {fileSort === value ? <span aria-label="已选">✓</span> : null}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <div role="group" aria-label="资料显示方式" className="flex shrink-0 gap-0.5 rounded-md border p-0.5">
+                  <Button
+                    aria-label="列表视图"
+                    aria-pressed={viewMode === "list"}
+                    className="size-6"
+                    onClick={() => setViewMode("list")}
+                    size="icon-xs"
+                    variant={viewMode === "list" ? "secondary" : "ghost"}
+                  >
+                    <List className="size-3.5" />
+                  </Button>
+                  <Button
+                    aria-label="网格视图"
+                    aria-pressed={viewMode === "grid"}
+                    className="size-6"
+                    onClick={() => setViewMode("grid")}
+                    size="icon-xs"
+                    variant={viewMode === "grid" ? "secondary" : "ghost"}
+                  >
+                    <LayoutGrid className="size-3.5" />
+                  </Button>
+                </div>
+                <Button
+                  aria-pressed={multiSelect}
+                  className="hidden h-7 shrink-0 gap-1 px-2 text-xs sm:inline-flex"
+                  onClick={toggleMultiSelect}
+                  size="xs"
+                  variant={multiSelect ? "secondary" : "ghost"}
+                >
+                  <SquareCheck className="size-3.5" />
+                  {multiSelect ? "退出多选" : "多选"}
+                </Button>
+              </div>
             </div>
+
+            {/* 已应用的筛选条件：仅在用户筛选后展示可移除标签 */}
+            {hasActiveFilters ? (
+              <div aria-label="已应用的筛选" className="file-library-chips">
+                {originFilter !== "all" ? (
+                  <FileFilterChip
+                    label={`来源：${originFilters.find(({ value }) => value === originFilter)?.label ?? originFilter}`}
+                    onClear={() => setOriginFilter("all")}
+                  />
+                ) : null}
+                {fileFilter !== "all" ? (
+                  <FileFilterChip label={`状态：${indexStatuses[fileFilter].label}`} onClear={() => setFileFilter("all")} />
+                ) : null}
+                {typeFilter !== "all" ? (
+                  <FileFilterChip
+                    label={`类型：${fileCategories.find(([value]) => value === typeFilter)?.[1] ?? typeFilter}`}
+                    onClear={() => setTypeFilter("all")}
+                  />
+                ) : null}
+                {fileSearch.trim() ? (
+                  <FileFilterChip label={`搜索：${fileSearch.trim()}`} onClear={() => setFileSearch("")} />
+                ) : null}
+                <Button className="h-6 px-1.5 text-xs text-muted-foreground" onClick={resetLibraryFilters} size="xs" variant="ghost">
+                  清除筛选
+                </Button>
+              </div>
+            ) : null}
+
+            {/* 多选上下文操作栏 */}
+            {multiSelect || selectedFiles.length > 0 ? (
+              <div aria-label="批量操作" className="file-library-batch-bar">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {pageFileIds.length > 0 ? (
+                      <label className="flex w-fit items-center gap-2 text-xs font-medium">
+                        <Checkbox
+                          aria-label="全选当前页"
+                          checked={allPageSelected || (somePageSelected ? "indeterminate" : false)}
+                          onCheckedChange={(value) => togglePageSelection(value === true)}
+                        />
+                        全选当前页
+                      </label>
+                    ) : null}
+                    <span aria-live="polite" className="text-xs font-medium tabular-nums text-muted-foreground">
+                      已选 {selectedFiles.length} 项
+                      {otherPageSelectedCount > 0 ? `（本页 ${selectedOnPageCount} 项，其他页 ${otherPageSelectedCount} 项）` : ""}
+                    </span>
+                    {filteredFiles.length > pageFileIds.length ? (
+                      <Button
+                        className="h-auto p-0 text-xs"
+                        onClick={() => (allFilteredSelected ? setSelectedFileIds(new Set()) : selectAllFiltered())}
+                        size="xs"
+                        type="button"
+                        variant="link"
+                      >
+                        {allFilteredSelected ? "取消全选筛选结果" : `选择全部 ${filteredFiles.length} 个筛选结果`}
+                      </Button>
+                    ) : null}
+                  </div>
+                  <Button onClick={exitFileMultiSelect} size="xs" variant="ghost">
+                    完成
+                  </Button>
+                </div>
+                {selectedFiles.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
+                    <Button onClick={() => openFileChat(selectedFiles)} size="xs"><Sparkles className="size-3.5" /> 联合提问</Button>
+                    <Button onClick={() => pickSession(selectedFiles)} size="xs" variant="outline"><Paperclip className="size-3.5" /> 添加到会话</Button>
+                    <Button disabled={download.isPending || batchDownload.isPending} onClick={() => batchDownload.mutate(selectedFiles)} size="xs" variant="outline">
+                      {batchDownload.isPending ? <LoaderCircle className="size-3.5 animate-spin" /> : <Download className="size-3.5" />} 批量下载
+                    </Button>
+                    <Button disabled={indexBusy || !selectedToIndex.length} onClick={() => batchParse.mutate(selectedToIndex.map((file) => file.id))} size="xs" variant="outline">
+                      <RefreshCcw className={batchParse.isPending ? "size-3.5 animate-spin" : "size-3.5"} /> 批量建索引{selectedToIndex.length ? ` (${selectedToIndex.length})` : ""}
+                    </Button>
+                    <Button disabled={indexBusy || !selectedToRetry.length} onClick={() => batchParse.mutate(selectedToRetry.map((file) => file.id))} size="xs" variant="outline">
+                      <RefreshCcw className={batchParse.isPending ? "size-3.5 animate-spin" : "size-3.5"} /> 批量重新解析{selectedToRetry.length ? ` (${selectedToRetry.length})` : ""}
+                    </Button>
+                    <Button disabled={removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some((file) => activeFileIds.has(file.id))} onClick={() => setBatchDeleteOpen(true)} size="xs" variant="destructive">
+                      <Trash2 className="size-3.5" /> 批量删除
+                    </Button>
+                    {batchFileIds.length > MAX_BATCH_DELETE_FILES ? <span className="text-xs text-muted-foreground">每次最多删除 {MAX_BATCH_DELETE_FILES} 个文件</span> : null}
+                    <Button onClick={() => setSelectedFileIds(new Set())} size="xs" variant="ghost">取消选择</Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div ref={listTop} className="scroll-mt-3">
+              {pagedFiles.length > 0 && (viewMode === "grid" ? (
+                <div className="file-library-grid grid gap-2.5">
+                  {pagedFiles.map((file) => {
+                    const isSelected = selectedFileIds.has(file.id);
+                    const isActive = inspectedId === file.id;
+                    return (
+                      <article
+                        {...filePointerHandlers(file)}
+                        key={file.id}
+                        className={`file-library-card group relative flex min-w-0 flex-col rounded-lg border bg-card p-2 transition-colors ${isSelected || isActive ? "border-primary/60 bg-primary/[0.04] ring-1 ring-primary/30" : "hover:border-foreground/25"}`}
+                      >
+                        {multiSelect ? <Checkbox className="absolute left-3 top-3 z-10 bg-background" aria-label={`选择 ${file.original_name}`} checked={isSelected} onClickCapture={(event) => { fileShiftRef.current = event.shiftKey; }} onCheckedChange={(value) => toggleFileSelected(file.id, value === true)} /> : null}
+                        <button type="button" aria-label={`查看 ${file.original_name}`} aria-pressed={multiSelect ? isSelected : isActive} className="file-library-thumbnail block w-full rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey)}><FileThumbnail file={file} /></button>
+                        <button type="button" aria-pressed={multiSelect ? isSelected : isActive} className="file-library-name file-library-card-name line-clamp-2 min-h-9 min-w-0 px-1 pt-1.5 text-left text-sm leading-5 font-medium hover:underline" title={file.original_name} onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey)}>{file.original_name}</button>
+                        <p className="file-library-card-meta truncate px-1 text-xs text-muted-foreground">{uploadExtension(file.original_name).slice(1).toUpperCase() || fileType(file)} · {bytes(file.size_bytes)}</p>
+                        {quickActions(file)}
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="file-library-table-wrap rounded-lg border bg-card">
+                  <table className="file-library-table w-full table-fixed text-left text-sm">
+                    <thead className="bg-muted/35 text-xs text-muted-foreground">
+                      <tr>
+                        {multiSelect ? <th className="w-11 rounded-tl-lg px-3 py-2.5" scope="col"><span className="sr-only">选择</span></th> : null}
+                        <th data-file-col="name" className={`${multiSelect ? "px-2" : "rounded-tl-lg pl-4 pr-2"} py-2.5 font-medium`} scope="col">文件名称</th>
+                        <th className="w-22 px-2 py-2.5 font-medium" scope="col">类型</th>
+                        <th className="w-22 px-2 py-2.5 font-medium" scope="col">大小</th>
+                        <th className="w-24 px-2 py-2.5 font-medium" scope="col">索引状态</th>
+                        <th className="w-30 px-2 py-2.5 font-medium" scope="col">上传时间</th>
+                        <th className="w-18 rounded-tr-lg" scope="col"><span className="sr-only">更多操作</span></th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {pagedFiles.map((file) => {
+                        const isSelected = selectedFileIds.has(file.id);
+                        const isActive = inspectedId === file.id;
+                        const shortExt = uploadExtension(file.original_name).slice(1).toUpperCase() || fileType(file);
+                        return (
+                          <tr
+                            {...filePointerHandlers(file)}
+                            className={`file-library-row cursor-pointer transition-colors hover:bg-muted/40 ${isSelected || isActive ? "bg-primary/[0.06]" : ""}`}
+                            key={file.id}
+                            onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey)}
+                          >
+                            {multiSelect ? (
+                              <td data-file-col="select" className="px-3 py-1" onClick={(event) => event.stopPropagation()}>
+                                <Checkbox aria-label={`选择 ${file.original_name}`} checked={isSelected} onClickCapture={(event) => { fileShiftRef.current = event.shiftKey; }} onCheckedChange={(value) => toggleFileSelected(file.id, value === true)} />
+                              </td>
+                            ) : null}
+                            <td data-file-col="name" className={multiSelect ? "px-2 py-1" : "pl-4 pr-2 py-1"}>
+                              <button
+                                aria-pressed={multiSelect ? isSelected : isActive}
+                                className="flex w-full min-w-0 items-center gap-2.5 rounded-sm text-left font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey);
+                                }}
+                                title={file.original_name}
+                                type="button"
+                              >
+                                <FileIcon file={file} />
+                                <span className="min-w-0 flex-1">
+                                  <span className="file-library-name block truncate text-sm leading-5">{file.original_name}</span>
+                                  <span className="file-library-row-submeta">{shortExt} · {bytes(file.size_bytes)}</span>
+                                </span>
+                              </button>
+                            </td>
+                            <td data-file-col="type" className="truncate px-2 py-1 text-xs text-muted-foreground" title={fileType(file)}>{fileType(file)}</td>
+                            <td data-file-col="size" className="whitespace-nowrap px-2 py-1 text-xs tabular-nums text-muted-foreground">{bytes(file.size_bytes)}</td>
+                            <td data-file-col="status" className="px-2 py-1" onClick={(event) => event.stopPropagation()}>
+                              {indexStatus(file) !== "attachment" ? <IndexStatusButton status={indexStatus(file)} onClick={() => setDiagnosticFile(file)} /> : <span className="text-muted-foreground">—</span>}
+                            </td>
+                            <td data-file-col="time" className="whitespace-nowrap px-2 py-1 text-xs tabular-nums text-muted-foreground"><time dateTime={file.created_at} title={file.created_at}>{formatUploadTime(file.created_at)}</time></td>
+                            <td data-file-col="actions" className="px-1 py-1 text-right" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>{quickActions(file)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
+              {!files.data.length ? (
+                <div className="grid min-h-48 place-items-center p-6 text-center">
+                  <div>
+                    <Archive className="mx-auto size-7 text-muted-foreground" />
+                    <p className="mt-2 text-sm font-medium">还没有资料</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      上传文件后，存储与解析状态会显示在这里。
+                    </p>
+                  </div>
+                </div>
+              ) : !filteredFiles.length ? (
+                <div className="grid min-h-48 place-items-center p-6 text-center">
+                  <div>
+                    <Search className="mx-auto size-7 text-muted-foreground" />
+                    <p className="mt-2 text-sm font-medium">没有符合条件的资料</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      调整状态筛选或文件名后重试。
+                    </p>
+                    <Button
+                      className="mt-3"
+                      onClick={() => updateParams({ status: "", origin: "", type: "", q: "", page: "1" })}
+                      size="xs"
+                      variant="outline"
+                    >
+                      清除筛选
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-3 pb-4">
+                  <Pagination
+                    page={safePage} pageSize={pageSize} total={filteredFiles.length} sizes={FILE_PAGE_SIZES}
+                    onPageChange={(page) => {
+                      scrollAfterChange.current = true;
+                      updateParams({ page: String(page), pageSize: String(pageSize) });
+                    }}
+                    onPageSizeChange={(size) => {
+                      scrollAfterChange.current = true;
+                      updateParams({ page: "1", pageSize: String(size) });
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            {sources.data?.length ? (
+              <div className="mt-4 pb-6">
+                <WebSourcesSection
+                  onInspect={(source) => setSourceDetail(source)}
+                  onRequestDelete={(source) => {
+                    removeSource.reset();
+                    setSourceDeleteTarget(source);
+                  }}
+                  sources={sources.data}
+                />
+              </div>
+            ) : null}
+            {sources.isError ? (
+              <Surface className="mt-4 p-5" role="alert">
+                <p className="text-sm text-destructive">无法读取网页资料：{sources.error.message}</p>
+              </Surface>
+            ) : null}
           </div>
-        ) : (
-          <div className="mt-3">
-            <Pagination
-              page={safePage} pageSize={pageSize} total={filteredFiles.length} sizes={FILE_PAGE_SIZES}
-              onPageChange={(page) => {
-                scrollAfterChange.current = true;
-                updateParams({ page: String(page), pageSize: String(pageSize) });
-              }}
-              onPageSizeChange={(size) => {
-                scrollAfterChange.current = true;
-                updateParams({ page: "1", pageSize: String(size) });
-              }}
-            />
-          </div>
-        )}
-      </div>
-      </div>
-      {inspectedFile ? (
-        <aside aria-label="快速预览" className="file-library-preview" {...contextMenu.bind(fileTarget(inspectedFile, true))}>
-          <header className="file-library-pane-header">
-            <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={inspectedFile.original_name}>{inspectedFile.original_name}</h2>
-            <Button aria-label="围绕此文件提问" title="提问" onClick={() => openFileChat([inspectedFile])} size="icon-sm" variant="ghost"><Sparkles /></Button>
-            <Button aria-label="完整阅读" title="完整阅读" onClick={() => openDocument(inspectedFile.id)} size="icon-sm" variant="ghost"><Maximize2 /></Button>
-            <Button aria-label="文件信息" title="文件信息" onClick={() => setInfoId(inspectedFile.id)} size="icon-sm" variant="ghost"><Info /></Button>
-            <Button aria-label="下载" title="下载" disabled={download.isPending || batchDownload.isPending} onClick={() => download.mutate(inspectedFile)} size="icon-sm" variant="ghost"><Download /></Button>
-            <Button ref={inspectorClose} aria-label="关闭快速预览" title="关闭" onClick={closeInspector} size="icon-sm" variant="ghost"><X /></Button>
-          </header>
-          <div className="file-library-preview-content">
-            <FilePreviewContent fileId={inspectedFile.id} filename={inspectedFile.original_name} mimeType={inspectedFile.mime_type} fileSize={inspectedFile.size_bytes} />
-          </div>
-        </aside>
-      ) : null}
-      {chatFiles.length ? (
-        <aside aria-label="文件对话" className="file-library-chat" hidden={!chatOpen}
-          onDragOver={(event) => {
-            if (event.dataTransfer.types.includes(LIBRARY_FILE_DRAG_TYPE)) {
-              event.preventDefault();
-              event.dataTransfer.dropEffect = "copy";
+        </div>
+
+        {/* Desktop resizable splitter between File List and FileWorkspace */}
+        {workspaceActive && !listCollapsed ? (
+          <div
+            aria-label="调整文件列表栏宽度"
+            aria-orientation="vertical"
+            aria-valuemax={MAX_LIST_WIDTH}
+            aria-valuemin={MIN_LIST_WIDTH}
+            aria-valuenow={Math.round(listWidth)}
+            aria-valuetext={`${Math.round(listWidth)} 像素`}
+            className="file-library-resizer file-library-resizer--list"
+            onDoubleClick={() => handleListWidthChange(DEFAULT_LIST_WIDTH)}
+            onKeyDown={onListResizeKeyDown}
+            onPointerDown={beginListResize}
+            role="separator"
+            tabIndex={0}
+            title="拖动调整文件列表宽度（双击恢复默认）"
+          />
+        ) : null}
+
+        {/* Unified FileWorkspace: shares file/chat state across mobile, tablet, and desktop */}
+        {workspaceActive ? (
+          <FileWorkspace
+            activeView={workspaceView}
+            allFiles={files.data}
+            chatFiles={chatFiles}
+            chatOpen={chatOpen}
+            chatSessionId={chatSessionId}
+            chatWidth={chatWidth}
+            closeButtonRef={inspectorClose}
+            downloadPending={download.isPending || batchDownload.isPending}
+            dragType={LIBRARY_FILE_DRAG_TYPE}
+            inspectedFile={inspectedFile}
+            listCollapsed={listCollapsed}
+            moreTriggerProps={workspacePrimaryFile ? contextMenu.trigger(fileTarget(workspacePrimaryFile, true)) : undefined}
+            onActiveViewChange={handleWorkspaceViewChange}
+            onAddFilesToChat={() => {
+              setAddChatFileQuery("");
+              setAddChatFilesOpen(true);
+            }}
+            onBack={closeWorkspace}
+            onChatWidthChange={handleChatWidthChange}
+            onCloseChat={() => setChatOpen(false)}
+            onClosePreview={closeInspector}
+            onDownload={(file) => download.mutate(file)}
+            onDropLibraryFiles={(ids) =>
+              setChatFileIds((current) => [...new Set([...current, ...ids])])
             }
-          }}
-          onDrop={(event) => {
-            const data = event.dataTransfer.getData(LIBRARY_FILE_DRAG_TYPE);
-            if (!data) return;
-            event.preventDefault();
-            try {
-              const ids: unknown = JSON.parse(data);
-              if (Array.isArray(ids)) setChatFileIds((current) => [...new Set([...current, ...files.data.filter((file) => ids.includes(file.id)).map((file) => file.id)])]);
-            } catch { /* Ignore invalid drag data. */ }
-          }}>
-          <header className="file-library-pane-header">
-            <h2 className="flex-1 text-sm font-semibold">文件对话</h2>
-            <Button aria-label="选择已有会话" title="选择已有会话" onClick={() => pickSession(chatFiles)} size="icon-sm" variant="ghost"><Paperclip /></Button>
-            <Button aria-label="关闭文件对话" onClick={() => setChatOpen(false)} size="icon-sm" variant="ghost"><X /></Button>
-          </header>
-          <div className="min-h-0 flex-1 overflow-hidden">
-            <Suspense fallback={<LoadingState />}>
-              <DocumentChatPanel file={chatFiles[0]} additionalFiles={chatFiles.slice(1)} workspaceId={workspaceId} sessionId={chatSessionId} onSessionChange={setChatSessionId} onClearSelection={clearDocumentSelection} selection={null}
-                onIndexFile={(file) => { if (!indexBusy && canIndex(file)) parse.mutate(file.id); else setDiagnosticFile(file); }}
-                onRemoveFile={(id) => setChatFileIds((current) => current.filter((fileId) => fileId !== id))} />
-            </Suspense>
-          </div>
-        </aside>
-      ) : null}
+            onIndexFile={(file) => {
+              if (!indexBusy && canIndex(file)) parse.mutate(file.id);
+              else setDiagnosticFile(file);
+            }}
+            onOpenChatForFile={(file) => openChatForWorkspaceFile(file)}
+            onOpenFullReader={(file) => openDocument(file.id)}
+            onPickSession={() => pickSession(chatFiles)}
+            onRemoveChatFile={(id) =>
+              setChatFileIds((current) => current.filter((fileId) => fileId !== id))
+            }
+            onSessionChange={setChatSessionId}
+            onShowInfo={(file) => setInfoId(file.id)}
+            onToggleListCollapsed={() => setListCollapsed((current) => !current)}
+            previewContextMenuProps={inspectedFile ? contextMenu.bind(fileTarget(inspectedFile, true)) : undefined}
+            workspaceId={workspaceId}
+          />
+        ) : null}
       </div>
+
+      {/* Add additional files to current file conversation context */}
+      <Dialog onOpenChange={setAddChatFilesOpen} open={addChatFilesOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>添加资料到当前对话</DialogTitle>
+            <DialogDescription>勾选要一起加入对话上下文的文件。</DialogDescription>
+          </DialogHeader>
+          <ClearableSearchInput
+            aria-label="搜索要添加的资料"
+            onChange={setAddChatFileQuery}
+            placeholder="搜索文件名"
+            value={addChatFileQuery}
+          />
+          <div className="max-h-[45dvh] space-y-1 overflow-y-auto pr-1">
+            {addableFiles.length ? (
+              addableFiles.map((item) => {
+                const included = chatFileIds.includes(item.id);
+                return (
+                  <label
+                    className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-sm transition-colors hover:bg-muted/50"
+                    key={item.id}
+                  >
+                    <Checkbox
+                      aria-label={`引用 ${item.original_name}`}
+                      checked={included}
+                      onCheckedChange={(checked) => {
+                        setChatFileIds((current) => {
+                          if (checked === true) return [...new Set([...current, item.id])];
+                          if (current.length <= 1) return current;
+                          return current.filter((id) => id !== item.id);
+                        });
+                      }}
+                    />
+                    <FileIcon file={item} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{item.original_name}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {fileType(item)} · {bytes(item.size_bytes)}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })
+            ) : (
+              <p className="py-6 text-center text-sm text-muted-foreground">没有匹配的资料</p>
+            )}
+          </div>
+          <div className="flex justify-end">
+            <Button onClick={() => setAddChatFilesOpen(false)} size="sm" type="button">
+              完成（已选 {chatFileIds.length} 个）
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
       {renameTarget && <Dialog open onOpenChange={(open) => { if (!open && !rename.isPending) setRenameTarget(null); }}>
         <DialogContent>
           <DialogHeader><DialogTitle>重命名文件</DialogTitle><DialogDescription>修改文件名，保留原有扩展名。</DialogDescription></DialogHeader>
@@ -1355,6 +1834,11 @@ function SourcesPageContent() {
               ) : null}
               <dt>知识索引</dt><dd>{indexStatuses[indexStatus(infoFile)].label}</dd>
             </dl>
+            {resolveFilePreviewKind(infoFile.original_name, infoFile.mime_type) === "html" ? (
+              <p className="rounded-md border bg-muted/35 px-3 py-2 text-xs text-muted-foreground">
+                安全提示：HTML 内联脚本在隔离沙箱中运行，宿主页面访问已禁用。
+              </p>
+            ) : null}
             <details className="file-library-inspector__notes">
               <summary>索引状态说明</summary>
               <p className={`mt-2 text-xs ${indexStatuses[indexStatus(infoFile)].color}`}>{indexStatuses[indexStatus(infoFile)].description}</p>
@@ -1424,21 +1908,6 @@ function SourcesPageContent() {
           }}
           open
         />
-      ) : null}
-      {sources.data?.length ? (
-        <WebSourcesSection
-          onInspect={(source) => setSourceDetail(source)}
-          onRequestDelete={(source) => {
-            removeSource.reset();
-            setSourceDeleteTarget(source);
-          }}
-          sources={sources.data}
-        />
-      ) : null}
-      {sources.isError ? (
-        <Surface className="p-5" role="alert">
-          <p className="text-sm text-destructive">无法读取网页资料：{sources.error.message}</p>
-        </Surface>
       ) : null}
       {sourceDetail ? (
         <SourceDetailDialog
@@ -1577,7 +2046,7 @@ function SourcesPageContent() {
           </div>
         </DialogContent>
       </Dialog>
-    </PageFrame>
+    </div>
   );
 }
 

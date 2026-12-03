@@ -16,6 +16,10 @@ describe("file preview routing", () => {
   it("uses the RTF parser for RTF documents", () => {
     expect(resolveFilePreviewKind("notes.rtf", "application/rtf")).toBe("rtf");
   });
+  it.each(["reply.silk", "voice.amr", "7532720031601277192_0.ogg", "note.opus"])("routes %s to the audio player even with a generic MIME", (filename) => {
+    expect(resolveFilePreviewKind(filename, "application/octet-stream")).toBe("audio");
+    expect(resolveFilePreviewKind(filename)).toBe("audio");
+  });
 });
 
 

@@ -84,4 +84,29 @@ describe("document chat model selector", () => {
     await waitFor(() => expect(listProviders).toHaveBeenCalled());
     expect(screen.getByRole("button", { name: "选择响应模式、思考力度和模型" })).toBeDisabled();
   });
+
+  it("renders a single compact header and displays the referenced filename once inside the composer", async () => {
+    const onPickSession = vi.fn();
+    const onAddFiles = vi.fn();
+    renderWithProviders(
+      <DocumentChatPanel
+        compactHeader
+        file={file}
+        onAddFiles={onAddFiles}
+        onClearSelection={vi.fn()}
+        onPickSession={onPickSession}
+        onSessionChange={vi.fn()}
+        selection={null}
+        sessionId=""
+        workspaceId={file.workspace_id}
+      />,
+    );
+    const sessionSwitcher = await screen.findByRole("button", { name: "切换关联会话" });
+    await userEvent.click(sessionSwitcher);
+    expect(onPickSession).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText(file.original_name)).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "添加其他资料到对话" }));
+    expect(onAddFiles).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("一起阅读这份资料")).toBeInTheDocument();
+  });
 });

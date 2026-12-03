@@ -81,11 +81,42 @@
 }
 .document-learning-chat-dock__inner { display: flex; height: 100%; min-height: 0; flex-direction: column; }
 .document-learning-chat-dock__chat { min-height: 0; flex: 1; }
-.document-learning-workspace .document-learning-chat-dock[data-open="false"] { display: none; }
 
 .document-learning-image { flex: 1; min-height: 20rem; }
 
+/* 图片查看页锁定在视口高度内，放大时仅在图片舞台内部滚动，底部工具栏始终可见。 */
+.document-learning-page[data-surface="image"] {
+  display: flex;
+  flex-direction: column;
+  height: calc(100svh - 3.5rem);
+  overflow: hidden;
+}
+.document-learning-page[data-surface="image"] > header {
+  flex: none;
+}
+@media (min-width: 1024px) {
+  .document-learning-page[data-surface="image"] {
+    height: 100svh;
+  }
+}
+.document-learning-workspace[data-surface="image"] {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.document-learning-workspace[data-surface="image"] .document-pane-tabs {
+  position: static;
+  flex: none;
+}
+.document-learning-workspace[data-surface="image"] .document-learning-main {
+  overflow: hidden;
+}
+.document-learning-workspace[data-surface="image"] .document-learning-image {
+  min-height: 0;
+}
+
 @container learning (min-width: 46rem) {
+  .document-learning-workspace .document-learning-chat-dock[data-open="false"] { display: none; }
   .document-pane-tabs { display: none; }
   .document-learning-body { grid-template-columns: minmax(0, 1fr) minmax(20rem, 26rem); }
   /* 宽屏下查看区始终可见，data-pane-active 只服务窄屏单面板。 */

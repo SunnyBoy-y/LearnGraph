@@ -110,4 +110,14 @@ describe('sandboxed HTML preview security policy', () => {
     expect(policy).toContain('img-src data: blob:;')
     expect(policy).not.toMatch(/https?:/)
   })
+
+  it('injects responsive baseline defaults without weakening CSP or overriding author styles', () => {
+    const doc = preview('<html><head><style>body{color:#123456}</style></head><body><h1>https://example.com/very-long-url</h1></body></html>')
+    const baseStyle = doc.head.querySelector('style:first-of-type')?.textContent ?? ''
+    expect(baseStyle).toContain('overflow-wrap:anywhere')
+    expect(baseStyle).toContain('img,video,svg{max-width:100%;height:auto}')
+    expect(baseStyle).toContain('pre{overflow-x:auto}')
+    expect(doc.head.querySelector('meta[name="viewport"]')?.getAttribute('content')).toBe('width=device-width,initial-scale=1')
+    expect(doc.head.querySelector('style:last-of-type')?.textContent).toBe('body{color:#123456}')
+  })
 })

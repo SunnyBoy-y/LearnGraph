@@ -84,7 +84,7 @@ export function resolveFilePreviewKind(
   if (["doc", "xls", "ppt", "odt", "ods", "odp"].includes(extension) || ["application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint"].includes(mime)) return "legacy-office";
   if (extension === "rtf" || ["application/rtf", "text/rtf"].includes(mime)) return "rtf";
   if (delimitedTextSeparator(filename, mime)) return "spreadsheet";
-  if (mime.startsWith("audio/") || ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"].includes(extension)) return "audio";
+  if (mime.startsWith("audio/") || ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "silk", "amr"].includes(extension)) return "audio";
   if (mime.startsWith("video/") || ["mp4", "webm", "mov", "mkv", "m4v"].includes(extension)) return "video";
   if (mime.startsWith("image/") || ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"].includes(extension)) return "image";
   if (["text/html", "application/xhtml+xml"].includes(mime) || ["html", "htm", "xhtml"].includes(extension)) return "html";

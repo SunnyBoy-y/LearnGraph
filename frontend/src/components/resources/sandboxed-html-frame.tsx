@@ -13,6 +13,7 @@ export function SandboxedHtmlFrame({
   html,
   title,
   className,
+  wrapperClassName,
   network = false,
   offline = false,
   scripts = true,
@@ -25,6 +26,7 @@ export function SandboxedHtmlFrame({
   html: string;
   title: string;
   className?: string;
+  wrapperClassName?: string;
   network?: boolean;
   offline?: boolean;
   scripts?: boolean;
@@ -69,7 +71,7 @@ export function SandboxedHtmlFrame({
       ? { height: adaptiveHeight ?? initialHeight }
       : undefined;
   return (
-    <div className="flex min-h-0 flex-1 flex-col" ref={rootRef}>
+    <div className={wrapperClassName ?? "flex min-h-0 min-w-0 flex-1 flex-col"} ref={rootRef}>
       <iframe
         className={className}
         ref={iframeRef}

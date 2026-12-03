@@ -20,9 +20,9 @@ export const SANDBOXED_HTML_PREVIEW_CSP = [
 ].join("; ");
 
 const DEFAULT_PREVIEW_STYLE =
-  "html,body{margin:0;min-height:100%;font-family:system-ui,sans-serif;color:#171717;background:#fff}*{box-sizing:border-box}";
+  "html,body{margin:0;min-height:100%;font-family:system-ui,sans-serif;color:#171717;background:#fff;overflow-wrap:anywhere}*{box-sizing:border-box}img,video,svg{max-width:100%;height:auto}pre{overflow-x:auto}";
 const DEFAULT_AUTO_SIZE_PREVIEW_STYLE =
-  "html,body{margin:0;height:auto;min-height:0;font-family:system-ui,sans-serif;color:#171717;background:#fff}*{box-sizing:border-box}";
+  "html,body{margin:0;height:auto;min-height:0;font-family:system-ui,sans-serif;color:#171717;background:#fff;overflow-wrap:anywhere}*{box-sizing:border-box}img,video,svg{max-width:100%;height:auto}pre{overflow-x:auto}";
 
 /** Inline control channel used by the host preview pause controller. */
 export const PREVIEW_CONTROL_SHIM = `<script>(function(){

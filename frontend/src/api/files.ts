@@ -57,9 +57,18 @@ export function readFileRange(fileId: string, start: number, end: number, option
   return apiClient.getByteRange(`/files/${encodeURIComponent(fileId)}/${officePreview ? "preview.pdf" : "content"}`, start, end, options);
 }
 
-export async function fileStreamUrl(fileId: string, options: ApiRequestOptions = {}) {
-  const { ticket } = await apiClient.get<{ ticket: string }>(`/files/${encodeURIComponent(fileId)}/stream-ticket`, options);
-  return `${apiClient.baseUrl.replace(/\/$/, "")}/files/${encodeURIComponent(fileId)}/stream?ticket=${encodeURIComponent(ticket)}`;
+export async function fileStreamUrl(
+  fileId: string,
+  options: ApiRequestOptions & { playable?: boolean } = {},
+) {
+  const { playable, ...requestOptions } = options;
+  const { ticket } = await apiClient.get<{ ticket: string }>(
+    `/files/${encodeURIComponent(fileId)}/stream-ticket`,
+    requestOptions,
+  );
+  const query = new URLSearchParams({ ticket });
+  if (playable) query.set("playable", "1");
+  return `${apiClient.baseUrl.replace(/\/$/, "")}/files/${encodeURIComponent(fileId)}/stream?${query.toString()}`;
 }
 
 /** Exact name + SHA-256 match for chat upload reuse (no re-store). */

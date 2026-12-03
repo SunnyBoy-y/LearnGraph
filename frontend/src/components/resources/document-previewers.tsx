@@ -1,13 +1,17 @@
 import {
+  memo,
   useEffect,
   useId,
+  useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { ChevronLeft, ChevronRight, LoaderCircle, ZoomIn } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, LoaderCircle, Maximize2, Minimize2, ZoomIn } from "lucide-react";
+import { createPortal } from "react-dom";
 import type {
   PDFDocumentLoadingTask,
   PDFDocumentProxy,
@@ -17,7 +21,15 @@ import type {
 import type { Cell, Workbook, Worksheet } from "exceljs";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
+import { InlineImageViewer } from "@/components/resources/inline-image-viewer";
 import { relativeHtmlResources } from "@/lib/sandboxed-html-preview";
 import type { HeightMode } from "@/lib/artifact-frame-size";
 import { SandboxedHtmlFrame } from "./sandboxed-html-frame";
@@ -77,6 +89,63 @@ export type EmbeddedImageHandler = (image: { blob: Blob; filename: string; locat
 
 export type PdfBackgroundTheme = "paper" | "warm" | "night";
 
+export interface PdfPageRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PdfOutlineEntry {
+  title: string;
+  depth: number;
+  page: number;
+  rect?: PdfPageRect;
+}
+
+type PdfDestination = string | unknown[];
+
+async function resolvePdfPage(pdf: PDFDocumentProxy, destination: PdfDestination) {
+  const target = (typeof destination === "string" ? await pdf.getDestination(destination) : destination)?.[0];
+  const index = typeof target === "number" ? target :
+    target && typeof target === "object" && "num" in target && "gen" in target &&
+    typeof target.num === "number" && typeof target.gen === "number"
+      ? await pdf.getPageIndex({ num: target.num, gen: target.gen }) : -1;
+  return Number.isInteger(index) && index >= 0 && index < pdf.numPages ? index + 1 : undefined;
+}
+
+async function readPdfOutline(pdf: PDFDocumentProxy, signal: AbortSignal) {
+  const result: PdfOutlineEntry[] = [];
+  type OutlineItem = Awaited<ReturnType<PDFDocumentProxy["getOutline"]>>[number];
+  async function visit(items: OutlineItem[], depth: number): Promise<void> {
+    for (const item of items) {
+      if (signal.aborted) return;
+      try {
+        const dest = typeof item.dest === "string" ? await pdf.getDestination(item.dest) : item.dest;
+        const target = dest?.[0];
+        const index = typeof target === "number" ? target : target ? await pdf.getPageIndex(target) : -1;
+        if (index >= 0 && index < pdf.numPages) {
+          const entry: PdfOutlineEntry = { title: item.title, depth, page: index + 1 };
+          const mode = dest?.[1]?.name;
+          const top = mode === "XYZ" ? dest?.[3] : mode === "FitH" || mode === "FitBH" ? dest?.[2] : null;
+          if (typeof top === "number" && Number.isFinite(top)) {
+            const page = await pdf.getPage(index + 1);
+            const viewport = page.getViewport({ scale: 1 });
+            const [left, vertical] = viewport.convertToViewportPoint(mode === "XYZ" && typeof dest?.[2] === "number" ? dest[2] : page.view[0], top);
+            entry.rect = { x: Math.max(0, Math.min(1, left / viewport.width)), y: Math.max(0, Math.min(1, vertical / viewport.height)), width: 0, height: 0 };
+          }
+          result.push(entry);
+        }
+      } catch {
+        // A malformed destination must not hide the rest of the outline.
+      }
+      await visit(item.items ?? [], depth + 1);
+    }
+  }
+  await visit(await pdf.getOutline() ?? [], 0);
+  return result;
+}
+
 
 export interface PdfDocumentViewerProps {
   blob?: Blob;
@@ -84,7 +153,15 @@ export interface PdfDocumentViewerProps {
   pageNumber: number;
   scale: number;
   theme: PdfBackgroundTheme;
+  highlights?: readonly PdfPageRect[];
+  continuous?: boolean;
+  highlightsByPage?: Readonly<Record<number, readonly PdfPageRect[]>>;
+  onVisiblePageChange?: (page: number) => void;
+  jumpTo?: { rect?: PdfPageRect };
   onDocument?: (pages: number) => void;
+  onOutline?: (entries: PdfOutlineEntry[]) => void;
+  thumbnailHost?: HTMLElement | null;
+  onThumbnailSelect?: (page: number) => void;
   onTextSelection?: TextSelectionHandler;
 }
 
@@ -127,9 +204,26 @@ function reportSelection(
   locatorHint?: DocumentLocatorHint,
 ) {
   const text = selectionWithin(container);
+  if (!text) return;
   const selection = window.getSelection();
-  const firstLineRect = selection?.rangeCount ? selection.getRangeAt(0).getClientRects()[0] : undefined;
-  if (text) onTextSelection?.(text, locatorHint, firstLineRect);
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
+  const rects = range ? Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0) : [];
+  const firstLineRect = rects[0];
+  if (typeof locatorHint?.page === "number" && firstLineRect) {
+    const page = container.getBoundingClientRect();
+    if (page.width > 0 && page.height > 0) {
+      locatorHint = {
+        ...locatorHint,
+        bounding_rects: rects.slice(0, 200).map((rect) => ({
+          x: (rect.left - page.left) / page.width,
+          y: (rect.top - page.top) / page.height,
+          width: rect.width / page.width,
+          height: rect.height / page.height,
+        })),
+      };
+    }
+  }
+  onTextSelection?.(text, locatorHint, firstLineRect);
 }
 
 
@@ -152,23 +246,26 @@ function ViewerState({ children, error = false }: { children: ReactNode; error?:
 }
 
 
-export function PdfDocumentViewer({
+export const PdfDocumentViewer = memo(function PdfDocumentViewer({
   blob,
   source,
   pageNumber,
   scale,
   theme,
+  highlights,
+  continuous,
+  highlightsByPage,
+  onVisiblePageChange,
+  jumpTo,
   onDocument,
+  onOutline,
+  thumbnailHost,
+  onThumbnailSelect,
   onTextSelection,
 }: PdfDocumentViewerProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const pageRef = useRef<HTMLDivElement>(null);
-  const textLayerRef = useRef<HTMLDivElement>(null);
   const onDocumentRef = useRef(onDocument);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [pageError, setPageError] = useState("");
-  const [rendering, setRendering] = useState(false);
   const [passwordRequest, setPasswordRequest] = useState<{ submit: (password: string) => void; incorrect: boolean } | null>(null);
   const [password, setPassword] = useState("");
   const passwordInputId = useId();
@@ -252,6 +349,223 @@ export function PdfDocumentViewer({
   }, [blob, source]);
 
   useEffect(() => {
+    if (!pdf || !onOutline) return;
+    const controller = new AbortController();
+    void readPdfOutline(pdf, controller.signal).then((entries) => {
+      if (!controller.signal.aborted) onOutline(entries);
+    }).catch(() => {
+      if (!controller.signal.aborted) onOutline([]);
+    });
+    return () => controller.abort();
+  }, [onOutline, pdf]);
+
+  if (passwordRequest) return (
+    <form className="mx-auto flex min-h-[24rem] max-w-sm flex-col justify-center gap-3 p-6" onSubmit={(event) => {
+      event.preventDefault();
+      const request = passwordRequest;
+      setPasswordRequest(null);
+      setPassword("");
+      request.submit(password);
+    }}>
+      <label htmlFor={passwordInputId} className="text-sm font-medium">此 PDF 需要打开密码</label>
+      <Input id={passwordInputId} aria-label="PDF 打开密码" autoComplete="off" autoFocus className="h-9" onChange={(event) => setPassword(event.target.value)} type="password" value={password} />
+      {passwordRequest.incorrect ? <p className="text-sm text-destructive" role="alert">密码不正确，请重试。</p> : null}
+      <Button disabled={!password} type="submit">打开 PDF</Button>
+    </form>
+  );
+  if (loadError) return <ViewerState error>{loadError}</ViewerState>;
+  if (!pdf) return <ViewerState>正在读取 PDF 原始文件...</ViewerState>;
+
+  const page = Math.min(pdf.numPages, Math.max(1, pageNumber));
+  if (continuous) {
+    return <>
+      <ContinuousPdfPages pdf={pdf} pageNumber={page} scale={scale} theme={theme} highlightsByPage={highlightsByPage}
+        jumpTo={jumpTo} onVisiblePageChange={onVisiblePageChange} onTextSelection={onTextSelection} />
+      {thumbnailHost && onThumbnailSelect ? createPortal(
+        <nav aria-label="PDF 页面缩略图" className="grid grid-cols-2 gap-2 py-2">
+          {Array.from({ length: pdf.numPages }, (_, index) => (
+            <PdfThumbnail key={index} pdf={pdf} page={index + 1} current={index + 1 === page} onSelect={onThumbnailSelect} />
+          ))}
+        </nav>, thumbnailHost,
+      ) : null}
+    </>;
+  }
+  return (
+    <div className="document-pdf-surface" data-theme={theme}>
+      <PdfPage pdf={pdf} pageNumber={page} scale={scale} highlights={highlights} jumpTo={jumpTo} onTextSelection={onTextSelection} />
+    </div>
+  );
+});
+
+const PdfThumbnail = memo(function PdfThumbnail({ pdf, page, current, onSelect }: {
+  pdf: PDFDocumentProxy;
+  page: number;
+  current: boolean;
+  onSelect: (page: number) => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof IntersectionObserver === "undefined") return;
+    let active = true;
+    let task: ReturnType<PDFPageProxy["render"]> | undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) return;
+      observer.disconnect();
+      void pdf.getPage(page).then(async (sourcePage) => {
+        if (!active) return;
+        const base = sourcePage.getViewport({ scale: 1 });
+        const viewport = sourcePage.getViewport({ scale: Math.min(128 / base.width, 180 / base.height) });
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        task = sourcePage.render({ canvas, viewport });
+        await task.promise;
+      }).catch(() => undefined);
+    });
+    observer.observe(canvas);
+    return () => {
+      active = false;
+      observer.disconnect();
+      task?.cancel();
+    };
+  }, [pdf, page]);
+  return <button type="button" aria-label={"转到第 " + page + " 页"} aria-current={current ? "page" : undefined}
+    className="grid min-w-0 justify-items-center gap-1 rounded border p-1 text-xs hover:bg-muted aria-[current=page]:border-primary" onClick={() => onSelect(page)}>
+    <canvas ref={canvasRef} aria-hidden="true" className="h-24 w-full bg-white object-contain" />
+    <span>{page}</span>
+  </button>;
+});
+
+function ContinuousPdfPages({ pdf, pageNumber, scale, theme, highlightsByPage, jumpTo, onVisiblePageChange, onTextSelection }: Pick<PdfDocumentViewerProps, "pageNumber" | "scale" | "theme" | "highlightsByPage" | "jumpTo" | "onVisiblePageChange" | "onTextSelection"> & { pdf: PDFDocumentProxy }) {
+  const surface = useRef<HTMLDivElement>(null);
+  const [heights, setHeights] = useState<Record<number, number>>({});
+  const [scrollTop, setScrollTop] = useState(0);
+  const [height, setHeight] = useState(720);
+  const [internalJump, setInternalJump] = useState<{ page: number }>();
+  const lastInternalJump = useRef<typeof internalJump>(undefined);
+  const visiblePage = useRef(pageNumber);
+  const previous = useRef<{ offsets: number[]; page: number; jump: typeof jumpTo }>(undefined);
+  const offsets = useMemo(() => {
+    const positions = [0];
+    for (let page = 1; page <= pdf.numPages; page++) {
+      positions.push(positions[page - 1] + (heights[page] ?? heights[1] ?? 820) * scale + 20);
+    }
+    return positions;
+  }, [pdf, heights, scale]);
+  const pageAt = (position: number, positions = offsets) => {
+    let left = 0;
+    let right = positions.length - 1;
+    while (right - left > 1) {
+      const middle = (left + right) >> 1;
+      if (positions[middle] <= position) left = middle;
+      else right = middle;
+    }
+    return left + 1;
+  };
+  useLayoutEffect(() => {
+    const element = surface.current;
+    if (!element) return;
+    const measure = () => { if (element.clientHeight > 0) setHeight(element.clientHeight); };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const element = surface.current;
+    if (!element) return;
+    const last = previous.current;
+    previous.current = { offsets, page: pageNumber, jump: jumpTo };
+    const explicitJump = jumpTo && jumpTo !== last?.jump;
+    const linkedPage = internalJump !== lastInternalJump.current ? internalJump?.page : undefined;
+    lastInternalJump.current = internalJump;
+    const requested = !last || (pageNumber !== last.page && pageNumber !== visiblePage.current) || explicitJump || linkedPage;
+    if (requested) {
+      const target = linkedPage ?? pageNumber;
+      const targetY = explicitJump ? jumpTo.rect?.y ?? 0 : 0;
+      element.scrollTop = offsets[target - 1] + targetY * (offsets[target] - offsets[target - 1] - 20);
+      visiblePage.current = target;
+      if (linkedPage) onVisiblePageChange?.(target);
+    } else if (offsets !== last.offsets) {
+      const page = pageAt(scrollTop, last.offsets);
+      const fraction = (scrollTop - last.offsets[page - 1]) / (last.offsets[page] - last.offsets[page - 1]);
+      element.scrollTop = offsets[page - 1] + fraction * (offsets[page] - offsets[page - 1]);
+    }
+    setScrollTop(element.scrollTop);
+  }, [offsets, pageNumber, jumpTo, internalJump, onVisiblePageChange]);
+  const followLink = useCallback((page: number) => setInternalJump({ page }), []);
+  const onPageSize = useCallback((page: number, naturalHeight: number) => {
+    setHeights((current) => current[page] === naturalHeight ? current : { ...current, [page]: naturalHeight });
+  }, []);
+  const first = Math.max(1, pageAt(scrollTop) - 1);
+  const last = Math.min(pdf.numPages, pageAt(scrollTop + height) + 1);
+  return (
+    <div ref={surface} className="document-pdf-surface document-pdf-surface--continuous" data-theme={theme}
+      tabIndex={0} aria-label="PDF 阅读区" onScroll={(event) => {
+        const top = event.currentTarget.scrollTop;
+        setScrollTop(top);
+        const page = pageAt(top + Math.min(48, height / 4));
+        if (page !== visiblePage.current) {
+          visiblePage.current = page;
+          onVisiblePageChange?.(page);
+        }
+      }}>
+      <div className="relative min-w-full" style={{ height: offsets[pdf.numPages] + Math.max(0, height - 48) }}>
+        {Array.from({ length: last - first + 1 }, (_, index) => {
+          const page = first + index;
+          return (
+            <div key={page} className="absolute inset-x-0" style={{ top: offsets[page - 1] }}>
+              <PdfPage pdf={pdf} pageNumber={page} scale={scale} highlights={highlightsByPage?.[page]} onPageSize={onPageSize} onTextSelection={onTextSelection} onFollowLink={followLink} />
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jumpTo, onTextSelection, onPageSize, onFollowLink }: {
+  pdf: PDFDocumentProxy;
+  pageNumber: number;
+  scale: number;
+  highlights?: PdfDocumentViewerProps["highlights"];
+  jumpTo?: PdfDocumentViewerProps["jumpTo"];
+  onTextSelection?: TextSelectionHandler;
+  onPageSize?: (page: number, height: number) => void;
+  onFollowLink?: (page: number) => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const textLayerRef = useRef<HTMLDivElement>(null);
+  const [pageError, setPageError] = useState("");
+  const [rendered, setRendered] = useState(false);
+  const [links, setLinks] = useState<Array<{ id: string; rect: PdfPageRect; destination: PdfDestination }>>([]);
+  const rendering = !rendered;
+
+  useEffect(() => {
+    if (!onFollowLink) return;
+    let active = true;
+    void pdf.getPage(pageNumber).then(async (page) => {
+      const viewport = page.getViewport({ scale: 1 });
+      const annotations = await page.getAnnotations({ intent: "display" });
+      if (!active) return;
+      setLinks(annotations.flatMap((annotation) => {
+        const destination: unknown = annotation.dest;
+        if (annotation.subtype !== "Link" || !Array.isArray(annotation.rect) ||
+            (typeof destination !== "string" && !Array.isArray(destination))) return [];
+        const [left, top, right, bottom] = viewport.convertToViewportRectangle(annotation.rect);
+        if (![left, top, right, bottom].every(Number.isFinite)) return [];
+        return [{ id: String(annotation.id), destination, rect: {
+          x: Math.min(left, right) / viewport.width, y: Math.min(top, bottom) / viewport.height,
+          width: Math.abs(right - left) / viewport.width, height: Math.abs(bottom - top) / viewport.height,
+        } }];
+      }));
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [pdf, pageNumber, onFollowLink]);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     const pageElement = pageRef.current;
     const textContainer = textLayerRef.current;
@@ -261,9 +575,9 @@ export function PdfDocumentViewer({
     let page: PDFPageProxy | null = null;
     let renderTask: ReturnType<PDFPageProxy["render"]> | null = null;
     let textLayer: TextLayer | null = null;
-    const effectivePage = Math.min(pdf.numPages, Math.max(1, pageNumber));
+    const effectivePage = pageNumber;
     setPageError("");
-    setRendering(true);
+    setRendered(false);
     textContainer.replaceChildren();
 
     void loadPdfjs()
@@ -273,6 +587,7 @@ export function PdfDocumentViewer({
         if (cancelled) return;
         page = loadedPage;
         const viewport = loadedPage.getViewport({ scale });
+        onPageSize?.(pageNumber, viewport.height / scale);
         const outputScale = window.devicePixelRatio || 1;
         const context = canvas.getContext("2d", { alpha: false });
         if (!context) throw new Error("浏览器无法创建 PDF Canvas");
@@ -303,7 +618,7 @@ export function PdfDocumentViewer({
         await Promise.all([task.promise, textLayer.render()]);
       })
       .then(() => {
-        if (!cancelled) setRendering(false);
+        if (!cancelled) setRendered(true);
       })
       .catch((reason: unknown) => {
         if (
@@ -313,7 +628,7 @@ export function PdfDocumentViewer({
         ) {
           return;
         }
-        setRendering(false);
+
         setPageError(reason instanceof Error ? reason.message : "PDF 页面渲染失败");
       });
 
@@ -323,43 +638,48 @@ export function PdfDocumentViewer({
       textLayer?.cancel();
       page?.cleanup();
     };
-  }, [pageNumber, pdf, scale]);
+  }, [onPageSize, pageNumber, pdf, scale]);
 
-  if (passwordRequest) return (
-    <form className="mx-auto flex min-h-[24rem] max-w-sm flex-col justify-center gap-3 p-6" onSubmit={(event) => {
-      event.preventDefault();
-      const request = passwordRequest;
-      setPasswordRequest(null);
-      setPassword("");
-      request.submit(password);
-    }}>
-      <label htmlFor={passwordInputId} className="text-sm font-medium">此 PDF 需要打开密码</label>
-      <input id={passwordInputId} aria-label="PDF 打开密码" autoComplete="off" autoFocus className="rounded-md border bg-background px-3 py-2 text-sm" onChange={(event) => setPassword(event.target.value)} type="password" value={password} />
-      {passwordRequest.incorrect ? <p className="text-sm text-destructive" role="alert">密码不正确，请重试。</p> : null}
-      <Button disabled={!password} type="submit">打开 PDF</Button>
-    </form>
-  );
-  if (loadError) return <ViewerState error>{loadError}</ViewerState>;
-  if (!pdf) return <ViewerState>正在读取 PDF 原始文件...</ViewerState>;
+  useEffect(() => {
+    if (!jumpTo || rendering || !pdf || pageError) return;
+    const frame = requestAnimationFrame(() => {
+      pageRef.current?.querySelector("[data-pdf-jump]")?.scrollIntoView?.({ block: "center", inline: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [jumpTo, rendering, pdf, pageError]);
 
   return (
-    <div className="document-pdf-surface" data-theme={theme}>
+    <div>
       <div
-        aria-label={`PDF 第 ${Math.min(pdf.numPages, Math.max(1, pageNumber))} 页`}
+        aria-label={`PDF 第 ${pageNumber} 页`}
         className="document-pdf-page"
-        onMouseUp={(event) =>
+        onMouseUp={(event) => {
           reportSelection(event.currentTarget, onTextSelection, {
-            page: Math.min(pdf.numPages, Math.max(1, pageNumber)),
-          })
-        }
+            page: pageNumber,
+          });
+        }}
         ref={pageRef}
       >
         <canvas aria-hidden="true" ref={canvasRef} />
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+          {highlights?.map((rect, index) => (
+            <div key={index} className="absolute bg-amber-400/35" style={{ left: rect.x * 100 + "%", top: rect.y * 100 + "%", width: rect.width * 100 + "%", height: rect.height * 100 + "%" }} />
+          ))}
+          {jumpTo ? <div data-pdf-jump className="absolute" style={{ left: (jumpTo.rect?.x ?? 0) * 100 + "%", top: (jumpTo.rect?.y ?? 0) * 100 + "%" }} /> : null}
+        </div>
         <div className="document-pdf-text-layer" ref={textLayerRef} />
-        {rendering ? (
+        {onFollowLink && !rendering && links.map(({ id, destination, rect }) => (
+          <button key={id} type="button" aria-label="跳转到文内引用" title="跳转到文内引用"
+            className="absolute z-[2] cursor-pointer hover:bg-primary/10 focus-visible:outline focus-visible:outline-primary"
+            style={{ left: rect.x * 100 + "%", top: rect.y * 100 + "%", width: rect.width * 100 + "%", height: rect.height * 100 + "%" }}
+            onClick={() => void resolvePdfPage(pdf, destination).then((page) => {
+              if (page !== undefined) onFollowLink(page);
+            }).catch(() => undefined)} />
+        ))}
+        {rendering && !pageError ? (
           <div className="document-pdf-loading" role="status">
             <LoaderCircle className="size-4 animate-spin" />
-            <span>正在渲染第 {Math.min(pdf.numPages, Math.max(1, pageNumber))} 页</span>
+            <span>正在渲染第 {pageNumber} 页</span>
           </div>
         ) : null}
       </div>
@@ -368,7 +688,7 @@ export function PdfDocumentViewer({
       ) : null}
     </div>
   );
-}
+});
 
 
 function sanitizeWordOutput(...roots: HTMLElement[]) {
@@ -971,12 +1291,17 @@ export function BlobImage({
   url,
   alt,
   zoomable = false,
+  interactive = false,
+  isSvg = false,
 }: {
   blob?: Blob;
   url?: string;
   alt: string;
   /** 允许点击放大（复用共享灯箱）。 */
   zoomable?: boolean;
+  /** 直接在当前预览容器内支持滚轮缩放、拖拽平移与悬浮工具条。 */
+  interactive?: boolean;
+  isSvg?: boolean;
 }) {
   const [source, setSource] = useState("");
   const [zoomOpen, setZoomOpen] = useState(false);
@@ -992,6 +1317,10 @@ export function BlobImage({
   }, [blob, url]);
 
   if (!source) return <ViewerState>正在读取图片原始文件...</ViewerState>;
+  if (interactive) {
+    const svg = isSvg || blob?.type === "image/svg+xml" || /\.svgz?$/i.test(alt);
+    return <InlineImageViewer alt={alt} isSvg={svg} src={source} />;
+  }
   if (decodeError) return <ViewerState error>当前浏览器无法解码此图片格式，请下载后查看。</ViewerState>;
   const image = (
     <img
@@ -1071,6 +1400,7 @@ export function HtmlDocumentViewer({
   blob,
   filename,
   hideHeader = false,
+  compactHeader = false,
   autoHeight = false,
   heightMode = "auto",
   initialHeight = 320,
@@ -1080,6 +1410,7 @@ export function HtmlDocumentViewer({
   blob: Blob;
   filename: string;
   hideHeader?: boolean;
+  compactHeader?: boolean;
   autoHeight?: boolean;
   heightMode?: HeightMode;
   initialHeight?: number;
@@ -1087,54 +1418,156 @@ export function HtmlDocumentViewer({
   expanded?: boolean;
 }) {
   const [mode, setMode] = useState<"preview" | "source">("preview");
+  const [viewScale, setViewScale] = useState<"fit" | "original">("fit");
+  const [fullscreen, setFullscreen] = useState(false);
   const { text: sourceText, error, loading } = useDocumentText(blob);
   const missingResources = useMemo(() => relativeHtmlResources(sourceText), [sourceText]);
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setFullscreen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [fullscreen]);
+
+  const showCompact = compactHeader || fullscreen;
+  const viewScaleLabel = viewScale === "fit" ? "适应宽度" : "原始尺寸";
 
   return (
     <div
       className={
-        autoHeight
-          ? expanded
-            ? "flex min-h-0 flex-1 flex-col"
-            : "flex min-h-0 flex-col"
-          : "flex h-full min-h-[36rem] flex-col"
+        fullscreen
+          ? "fixed inset-0 z-50 flex h-dvh w-screen min-h-0 min-w-0 flex-col bg-background"
+          : autoHeight
+            ? expanded
+              ? "flex min-h-0 min-w-0 flex-1 flex-col"
+              : "flex min-h-0 min-w-0 flex-col"
+            : compactHeader
+              ? "flex h-full min-h-0 min-w-0 flex-1 flex-col"
+              : "flex h-full min-h-[36rem] min-w-0 flex-col"
       }
+      data-html-scale={viewScale}
     >
       {!hideHeader ? (
-        <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-2 border-b bg-background/95 p-2 backdrop-blur">
-          <div className="flex rounded-lg border p-0.5" role="group" aria-label="HTML 查看模式">
-            <button
-              aria-pressed={mode === "preview"}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                mode === "preview"
-                  ? "bg-secondary text-secondary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-              onClick={() => setMode("preview")}
-              type="button"
-            >
-              预览
-            </button>
-            <button
-              aria-pressed={mode === "source"}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                mode === "source"
-                  ? "bg-secondary text-secondary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-              onClick={() => setMode("source")}
-              type="button"
-            >
-              源码
-            </button>
+        showCompact ? (
+          <div className="sticky top-0 z-10 flex h-9 shrink-0 items-center justify-between gap-2 border-b bg-background/95 px-3 backdrop-blur">
+            <div className="flex min-w-0 items-center gap-3">
+              {fullscreen ? (
+                <span className="max-w-[40vw] truncate text-xs font-medium text-foreground" title={filename}>
+                  {filename}
+                </span>
+              ) : null}
+              <div className="flex items-center gap-1" role="group" aria-label="HTML 查看模式">
+                <button
+                  aria-pressed={mode === "preview"}
+                  className={`rounded-md px-2 py-1 text-xs transition-colors ${
+                    mode === "preview"
+                      ? "bg-muted font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                  onClick={() => setMode("preview")}
+                  type="button"
+                >
+                  预览
+                </button>
+                <button
+                  aria-pressed={mode === "source"}
+                  className={`rounded-md px-2 py-1 text-xs transition-colors ${
+                    mode === "source"
+                      ? "bg-muted font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                  onClick={() => setMode("source")}
+                  type="button"
+                >
+                  源码
+                </button>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {mode === "preview" ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      aria-label={`视图缩放：${viewScaleLabel}`}
+                      className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                      type="button"
+                    >
+                      <span>{viewScaleLabel}</span>
+                      <ChevronDown aria-hidden="true" className="size-3" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-36">
+                    <DropdownMenuItem onSelect={() => setViewScale("fit")}>
+                      <span className="flex-1">适应宽度</span>
+                      {viewScale === "fit" ? <span aria-label="已选">✓</span> : null}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setViewScale("original")}>
+                      <span className="flex-1">原始尺寸</span>
+                      {viewScale === "original" ? <span aria-label="已选">✓</span> : null}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setFullscreen((current) => !current)}>
+                      <span className="flex-1">{fullscreen ? "退出全屏" : "全屏查看"}</span>
+                      {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : null}
+              {fullscreen ? (
+                <Button
+                  aria-label="退出全屏"
+                  onClick={() => setFullscreen(false)}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Minimize2 className="size-3.5" />
+                </Button>
+              ) : null}
+            </div>
           </div>
-          <span className="truncate text-xs text-muted-foreground" title={filename}>
-            {filename}
-          </span>
-          <span className="text-[10px] text-muted-foreground">
-            内联脚本在隔离沙箱中运行；网络已启用，宿主页面访问已禁用
-          </span>
-        </div>
+        ) : (
+          <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-2 border-b bg-background/95 p-2 backdrop-blur">
+            <div className="flex rounded-lg border p-0.5" role="group" aria-label="HTML 查看模式">
+              <button
+                aria-pressed={mode === "preview"}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  mode === "preview"
+                    ? "bg-secondary text-secondary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+                onClick={() => setMode("preview")}
+                type="button"
+              >
+                预览
+              </button>
+              <button
+                aria-pressed={mode === "source"}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  mode === "source"
+                    ? "bg-secondary text-secondary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+                onClick={() => setMode("source")}
+                type="button"
+              >
+                源码
+              </button>
+            </div>
+            <span className="truncate text-xs text-muted-foreground" title={filename}>
+              {filename}
+            </span>
+            <span className="text-[10px] text-muted-foreground">
+              内联脚本在隔离沙箱中运行；网络已启用，宿主页面访问已禁用
+            </span>
+          </div>
+        )
       ) : null}
       {error ? (
         <p className="document-viewer-error p-4" role="alert">
@@ -1151,23 +1584,40 @@ export function HtmlDocumentViewer({
         </pre>
       ) : null}
       {mode === "preview" && !loading && !error ? (
-        <SandboxedHtmlFrame
-          autoHeight={autoHeight}
+        <div
           className={
-            autoHeight
-              ? expanded
-                ? "min-h-0 w-full flex-1 border-0 bg-white"
-                : "w-full border-0 bg-white"
-              : "min-h-[36rem] w-full flex-1 border-0 bg-white"
+            viewScale === "original"
+              ? "flex min-h-0 min-w-0 flex-1 overflow-auto"
+              : "flex min-h-0 min-w-0 flex-1 flex-col overflow-auto"
           }
-          expanded={expanded}
-          heightMode={heightMode}
-          html={sourceText}
-          initialHeight={initialHeight}
-          maxHeight={maxHeight}
-          network
-          title={`预览 ${filename}`}
-        />
+        >
+          <SandboxedHtmlFrame
+            autoHeight={autoHeight && !fullscreen}
+            className={
+              viewScale === "original"
+                ? "block h-full min-h-full w-[max(100%,960px)] shrink-0 border-0 bg-white"
+                : autoHeight && !fullscreen
+                  ? expanded
+                    ? "block min-h-0 w-full flex-1 border-0 bg-white"
+                    : "block w-full border-0 bg-white"
+                  : compactHeader || fullscreen
+                    ? "block h-full min-h-0 w-full flex-1 border-0 bg-white"
+                    : "block min-h-[36rem] w-full flex-1 border-0 bg-white"
+            }
+            expanded={expanded || fullscreen}
+            heightMode={heightMode}
+            html={sourceText}
+            initialHeight={initialHeight}
+            maxHeight={maxHeight}
+            network
+            title={`预览 ${filename}`}
+            wrapperClassName={
+              viewScale === "original"
+                ? "flex min-h-full min-w-[max(100%,960px)] flex-1 flex-col"
+                : "flex min-h-0 min-w-0 flex-1 flex-col"
+            }
+          />
+        </div>
       ) : null}
     </div>
   );

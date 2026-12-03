@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -26,6 +26,7 @@ import {
   WordDocumentViewer,
   type EmbeddedImageHandler,
   type PdfBackgroundTheme,
+  type PdfDocumentViewerProps,
   type TextSelectionHandler,
 } from "@/components/resources/document-previewers";
 
@@ -69,7 +70,10 @@ export interface FilePreviewCanvasProps {
   onTextSelection?: TextSelectionHandler;
   /** 图片预览是否支持点击放大（复用共享灯箱）。 */
   imageZoom?: boolean;
+  /** 图片预览是否在当前框内直接支持滚轮缩放、拖拽平移与工具条。 */
+  imageInteractive?: boolean;
   hideHtmlHeader?: boolean;
+  htmlCompactHeader?: boolean;
   htmlAutoHeight?: boolean;
   htmlHeightMode?: HeightMode;
   htmlInitialHeight?: number;
@@ -77,15 +81,21 @@ export interface FilePreviewCanvasProps {
   htmlExpanded?: boolean;
   audioDetails?: ReactNode;
   pdfPage?: number;
+  pdfHighlights?: PdfDocumentViewerProps["highlights"];
+  pdfHighlightsByPage?: PdfDocumentViewerProps["highlightsByPage"];
+  onPdfVisiblePageChange?: PdfDocumentViewerProps["onVisiblePageChange"];
+  pdfJumpTo?: PdfDocumentViewerProps["jumpTo"];
+  onPdfOutline?: PdfDocumentViewerProps["onOutline"];
+  pdfThumbnailHost?: HTMLElement | null;
   onPdfPageChange?: (page: number) => void;
   onPdfPageCountChange?: (count: number) => void;
 }
 
-export function FilePreviewCanvas(props: FilePreviewCanvasProps) {
+export const FilePreviewCanvas = memo(function FilePreviewCanvas(props: FilePreviewCanvasProps) {
   // A new document must not inherit page, password, error or zoom state.
   const documentKey = `${props.source ? filePreviewBlobKey(props.source) : props.blob ? filePreviewBlobKey(props.blob) : props.mediaUrl ?? "empty"}:${props.filename}:${props.mimeType ?? ""}`;
   return <FilePreviewDocument key={documentKey} {...props} />;
-}
+});
 
 function FilePreviewDocument({
   blob,
@@ -97,7 +107,9 @@ function FilePreviewDocument({
   onEmbeddedImage,
   onTextSelection,
   imageZoom = false,
+  imageInteractive = false,
   hideHtmlHeader = false,
+  htmlCompactHeader = false,
   htmlAutoHeight = false,
   htmlHeightMode,
   htmlInitialHeight,
@@ -105,6 +117,12 @@ function FilePreviewDocument({
   htmlExpanded = false,
   audioDetails,
   pdfPage,
+  pdfHighlights,
+  pdfHighlightsByPage,
+  onPdfVisiblePageChange,
+  pdfJumpTo,
+  onPdfOutline,
+  pdfThumbnailHost,
   onPdfPageChange,
   onPdfPageCountChange,
 }: FilePreviewCanvasProps) {
@@ -120,9 +138,23 @@ function FilePreviewDocument({
     if (pdfPage === undefined) setInternalPageNumber(resolved);
     onPdfPageChange?.(resolved);
   };
+  const handlePdfDocument = useCallback((pages: number) => {
+    setPageCount(pages);
+    onPdfPageCountChange?.(pages);
+    if (pdfPage === undefined) {
+      setInternalPageNumber((page) => Math.min(page, pages));
+    } else if (pdfPage > pages) {
+      onPdfPageChange?.(pages);
+    }
+  }, [onPdfPageChange, onPdfPageCountChange, pdfPage]);
 
+  const isSvg = mimeType.toLowerCase().includes("svg") || /\.svgz?$/i.test(filename);
   return (
-    <div className={cn("file-preview-canvas min-h-0 min-w-0", className)} data-preview-kind={kind}>
+    <div
+      className={cn("file-preview-canvas min-h-0 min-w-0", className)}
+      data-image-interactive={kind === "image" && imageInteractive ? "true" : undefined}
+      data-preview-kind={kind}
+    >
       {kind === "pdf" ? (
         <>
           <div className="file-preview-toolbar">
@@ -155,12 +187,16 @@ function FilePreviewDocument({
           <PdfDocumentViewer
             blob={blob}
             source={seekable}
-            onDocument={(pages) => {
-              setPageCount(pages);
-              onPdfPageCountChange?.(pages);
-              setPageNumber((page) => Math.min(page, pages));
-            }}
+            onDocument={handlePdfDocument}
+            onOutline={onPdfOutline}
+            thumbnailHost={pdfThumbnailHost}
+            onThumbnailSelect={onPdfPageChange}
             onTextSelection={onTextSelection}
+            highlights={pdfHighlights}
+            continuous={Boolean(onPdfVisiblePageChange)}
+            highlightsByPage={pdfHighlightsByPage}
+            onVisiblePageChange={onPdfVisiblePageChange}
+            jumpTo={pdfJumpTo}
             pageNumber={pageNumber}
             scale={scale}
             theme={pdfTheme}
@@ -185,13 +221,21 @@ function FilePreviewDocument({
         <VideoPreview blob={blob} url={mediaUrl} filename={filename} />
       ) : kind === "image" ? (
         /* 图片高度交给真实宽高比决定，不再占用统一的固定容器。 */
-        <div className="document-image-preview">
-          <BlobImage alt={filename} blob={blob} url={mediaUrl} zoomable={imageZoom} />
+        <div className={cn("document-image-preview", imageInteractive && "document-image-preview--interactive")}>
+          <BlobImage
+            alt={filename}
+            blob={blob}
+            interactive={imageInteractive}
+            isSvg={isSvg}
+            url={mediaUrl}
+            zoomable={imageZoom}
+          />
         </div>
       ) : kind === "html" && blob ? (
         <HtmlDocumentViewer
           autoHeight={htmlAutoHeight}
           blob={blob}
+          compactHeader={htmlCompactHeader}
           expanded={htmlExpanded}
           filename={filename}
           heightMode={htmlHeightMode}

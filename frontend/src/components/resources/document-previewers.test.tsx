@@ -219,6 +219,22 @@ describe("document text readers", () => {
     expect(expandedFrame).toHaveClass("flex-1");
   });
 
+  it("supports compact workspace toolbar with fit-width, original-size, and fullscreen without weakening sandbox", async () => {
+    render(
+      <HtmlDocumentViewer
+        blob={new Blob(["<h1>https://example.com/long-url</h1>"])}
+        compactHeader
+        filename="note.html"
+      />,
+    );
+    const frame = await screen.findByTitle("预览 note.html");
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    expect(screen.queryByText("note.html")).toBeNull();
+    expect(screen.queryByText(/内联脚本在隔离沙箱中运行/)).toBeNull();
+    expect(screen.getByRole("button", { name: "视图缩放：适应宽度" })).toBeInTheDocument();
+    expect(frame.closest("[data-html-scale]")).toHaveAttribute("data-html-scale", "fit");
+  });
+
   it("uses the workbook grid for quoted CSV fields, line breaks and literal formulas", async () => {
     const csv = 'name,note,value\r\n"A,B","two\nlines","=1+1"\r\n"say ""hi""",end,42';
     render(<ExcelWorkbookViewer blob={new Blob([csv], { type: "text/csv" })} filename="data.csv" />);

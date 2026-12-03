@@ -407,13 +407,38 @@ def file_stream_ticket(file_id: str, db: DB, context: CurrentWorkspace, settings
 
 
 @router.get("/{file_id}/stream")
-def stream_file(file_id: str, request: Request, db: DB, settings: AppSettings,
-                ticket: Annotated[str, Query(min_length=1, max_length=4096)]) -> Response:
+def stream_file(
+    file_id: str,
+    request: Request,
+    db: DB,
+    settings: AppSettings,
+    ticket: Annotated[str, Query(min_length=1, max_length=4096)],
+    playable: Annotated[bool, Query()] = False,
+) -> Response:
     value = read_file_stream_ticket(settings, file_id, ticket)
     # Reuse ordinary session, membership and file ACL checks on every range,
     # including logout/revocation. The scoped ticket is never a login token.
     principal = current_principal(HTTPAuthorizationCredentials(scheme="Bearer", credentials=value["bearer"]), db)
     context = workspace_context(request, value["workspace"], principal, db)
+    if playable:
+        from app.services.chat_attachment_policy import is_audio_attachment
+
+        _require_file_access(db, context, file_id, "read")
+        file_service = service(db, context, settings)
+        record = file_service.content_record(file_id)
+        if is_audio_attachment(record):
+            wav_path = FilePreviewService(
+                db, context.workspace_id, context.principal.user_id, settings
+            ).playable_audio_wav(record, file_service.storage)
+            if wav_path is not None:
+                return FileResponse(
+                    wav_path,
+                    media_type="audio/wav",
+                    headers={
+                        "Cache-Control": "private, no-store",
+                        "X-Content-Type-Options": "nosniff",
+                    },
+                )
     return download_file(file_id, request, db, context, settings)
 
 

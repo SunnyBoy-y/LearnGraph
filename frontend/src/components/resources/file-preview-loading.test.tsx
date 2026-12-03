@@ -28,12 +28,20 @@ describe("bounded shared preview loading", () => {
     expect(downloadFile).not.toHaveBeenCalled();
   });
 
-  it("streams remote media through a scoped URL", async () => {
-    vi.mocked(fileStreamUrl).mockResolvedValue("/files/audio/stream?ticket=scoped");
+  it("streams remote audio through a playable scoped URL", async () => {
+    vi.mocked(fileStreamUrl).mockResolvedValue("/files/audio/stream?ticket=scoped&playable=1");
     render(<FilePreviewContent fileId="audio" filename="large.mp3" />);
-    expect(await screen.findByTestId("reader")).toHaveAttribute("data-media", "/files/audio/stream?ticket=scoped");
+    expect(await screen.findByTestId("reader")).toHaveAttribute("data-media", "/files/audio/stream?ticket=scoped&playable=1");
+    expect(fileStreamUrl).toHaveBeenCalledWith("audio", expect.objectContaining({ playable: true }));
     expect(downloadFile).not.toHaveBeenCalled();
     expect(getFile).not.toHaveBeenCalled();
+  });
+
+  it("streams remote video without audio playable transcoding", async () => {
+    vi.mocked(fileStreamUrl).mockResolvedValue("/files/video/stream?ticket=scoped");
+    render(<FilePreviewContent fileId="video" filename="clip.mp4" />);
+    expect(await screen.findByTestId("reader")).toHaveAttribute("data-media", "/files/video/stream?ticket=scoped");
+    expect(fileStreamUrl).toHaveBeenCalledWith("video", expect.objectContaining({ playable: false }));
   });
 
   it("only uploads a local legacy document on click and aborts on close", async () => {

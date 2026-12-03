@@ -5,7 +5,7 @@ import { downloadFile, fileStreamUrl, listSessionArchive, readSessionArchiveEntr
 import { getMaterialReadingSummary, updateMaterialReadingState } from "@/api/node-resources";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
 import { FilePreviewContent } from "@/components/resources/file-preview-content";
-import type { TextSelectionPayload } from "@/components/resources/document-previewers";
+import type { TextSelectionHandler } from "@/components/resources/document-previewers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { resolveFilePreviewKind } from "@/lib/file-preview";
@@ -104,7 +104,7 @@ function BlobPreview({
   pdfPage?: number;
   onPdfPageChange?: (page: number) => void;
   onPdfPageCountChange?: (count: number) => void;
-  onTextSelection?: (selection: TextSelectionPayload) => void;
+  onTextSelection?: TextSelectionHandler;
 }) {
   if (svgFile(name, mime)) return blob.size > 5 * MIB ? <p role="alert">SVG 超过 5 MiB，请下载后查看。</p> : <SvgFileView blob={blob} name={name} />;
   const kind = resolveFilePreviewKind(name, mime);
@@ -297,17 +297,10 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file }: { worksp
     return () => window.clearTimeout(saveTimerRef.current);
   }, [file.file_id, isPdfLike, pdfPage, totalPages]);
 
-  const handleTextSelection = (payload: TextSelectionPayload) => {
-    const text = payload.text.replace(/\s+/g, " ").trim();
+  const handleTextSelection: TextSelectionHandler = (value) => {
+    const text = value.trim();
     if (!text) return;
     setSelectedText(text);
-    workspaceContextBridge.setSelection({
-      resource_id: resourceId,
-      title: file.filename,
-      text,
-      location: isPdfLike ? { page: pdfPage, ...(totalPages > 0 ? { total_pages: totalPages } : {}) } : {},
-      pinned: false,
-    });
   };
 
   const dispatchSelectionAction = (action: "explain" | "ask" | "quote") => {
@@ -453,7 +446,7 @@ export function SessionFilePreview({
   pdfPage?: number;
   onPdfPageChange?: (page: number) => void;
   onPdfPageCountChange?: (count: number) => void;
-  onTextSelection?: (selection: TextSelectionPayload) => void;
+  onTextSelection?: TextSelectionHandler;
 }) {
   const svg = svgFile(file.filename, file.mime_type);
   const zip = zipFile(file.filename, file.mime_type);

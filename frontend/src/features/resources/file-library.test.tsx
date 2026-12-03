@@ -227,4 +227,95 @@ describe("file library", () => {
     await waitFor(() => expect(parseFile).toHaveBeenCalledWith("3"));
     expect(await dialog.findByRole("button", { name: "重新解析" })).toBeEnabled();
   });
+
+  it("merges file type filtering into the unified filter menu and preserves workspace state across preview/chat switching", async () => {
+    vi.mocked(listFiles).mockResolvedValueOnce([
+      file(1, { original_name: "exploration-note.html", mime_type: "text/html" }),
+      file(2, { original_name: "photo.png", mime_type: "image/png", parse_capability: "attachment_only" }),
+    ]);
+    const user = userEvent.setup();
+    mount();
+    await screen.findByRole("button", { name: "查看 exploration-note.html" });
+
+    // File type filter is merged inside the unified filter menu.
+    await user.click(screen.getByRole("button", { name: "筛选资料" }));
+    const menu = within(await screen.findByRole("menu"));
+    await user.click(menu.getByRole("menuitem", { name: /图片/ }));
+    expect(screen.getByRole("button", { name: "移除筛选 类型：图片" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "photo.png" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "exploration-note.html" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "清除筛选" }));
+
+    // Open HTML file in unified FileWorkspace and switch between Preview and AI Chat without unmounting.
+    await user.click(screen.getByRole("button", { name: "查看 exploration-note.html" }));
+    const preview = await screen.findByRole("complementary", { name: "快速预览" });
+    expect(within(preview).getByText("内容：exploration-note.html")).toBeInTheDocument();
+
+    // Check HTML sandbox notice is tucked inside File Info dialog.
+    await user.click(within(preview).getByRole("button", { name: "文件信息" }));
+    const infoDialog = within(await screen.findByRole("dialog", { name: "文件信息" }));
+    expect(infoDialog.getByText(/HTML 内联脚本在隔离沙箱中运行/)).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    // Switch to AI Chat via unified tablist; preview stays mounted and chat receives the current file.
+    const tablist = within(screen.getByRole("tablist", { name: "工作台视图" }));
+    await user.click(tablist.getByRole("tab", { name: "AI 对话" }));
+    expect(await screen.findByTestId("file-chat-context")).toHaveTextContent("exploration-note.html");
+    expect(screen.getByRole("complementary", { name: "快速预览" })).toHaveAttribute("data-pane-active", "false");
+
+    // Switch back to Preview; chat stays mounted.
+    await user.click(tablist.getByRole("tab", { name: "文件预览" }));
+    expect(screen.getByRole("complementary", { name: "快速预览" })).toHaveAttribute("data-pane-active", "true");
+    expect(screen.getByTestId("file-chat-context")).toBeInTheDocument();
+
+    // Return to library closes workspace.
+    await user.click(screen.getByRole("button", { name: "返回资料库" }));
+    expect(screen.queryByRole("complementary", { name: "快速预览" })).not.toBeInTheDocument();
+  });
+
+  it("defaults to compact list view on mobile viewports", async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query.includes("767px"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as typeof window.matchMedia;
+    try {
+      mount();
+      await screen.findByRole("table");
+      expect(screen.getByRole("button", { name: "列表视图" })).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("resizes the left file list pane by dragging, keyboard, and double-click reset", async () => {
+    window.localStorage.removeItem("lg-library-list-width");
+    mount();
+    await screen.findByRole("button", { name: "查看 notes-21.md" });
+    fireEvent.click(screen.getByRole("button", { name: "查看 notes-21.md" }));
+    const resizer = await screen.findByRole("separator", { name: "调整文件列表栏宽度" });
+    const pageRoot = document.querySelector(".file-library-page") as HTMLElement;
+    expect(pageRoot.style.getPropertyValue("--library-list-width")).toBe("300px");
+
+    fireEvent.pointerDown(resizer, { pointerId: 1, pointerType: "mouse", button: 0, clientX: 300 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 410 });
+    expect(pageRoot.style.getPropertyValue("--library-list-width")).toBe("410px");
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 410 });
+    expect(window.localStorage.getItem("lg-library-list-width")).toBe("410");
+    expect(resizer).toHaveAttribute("aria-valuenow", "410");
+
+    fireEvent.keyDown(resizer, { key: "ArrowLeft" });
+    expect(pageRoot.style.getPropertyValue("--library-list-width")).toBe("394px");
+    expect(window.localStorage.getItem("lg-library-list-width")).toBe("394");
+
+    fireEvent.doubleClick(resizer);
+    expect(pageRoot.style.getPropertyValue("--library-list-width")).toBe("300px");
+    expect(window.localStorage.getItem("lg-library-list-width")).toBe("300");
+  });
 });

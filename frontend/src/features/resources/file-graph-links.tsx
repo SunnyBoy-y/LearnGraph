@@ -39,7 +39,7 @@ export function FileGraphLinks({ fileId }: { fileId: string }) {
               {linked.map((graph) => <Link className="block break-words hover:underline" key={graph.id} to={`../graphs/${graph.id}`}>{graph.title} ›</Link>)}
               {available.length ? (
                 <form className="flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); if (graphId && !link.isPending) link.mutate(); }}>
-                  <select aria-label="选择学习图谱" className="h-8 min-w-32 flex-1 rounded-md border bg-background px-2" value={graphId} onChange={(event) => setGraphId(event.target.value)}>
+                  <select aria-label="选择学习图谱" className="h-8 min-w-32 flex-1 rounded-lg border border-input bg-background px-2.5 text-sm" value={graphId} onChange={(event) => setGraphId(event.target.value)}>
                     <option value="">选择图谱</option>
                     {available.map((graph) => <option key={graph.id} value={graph.id}>{graph.title}</option>)}
                   </select>

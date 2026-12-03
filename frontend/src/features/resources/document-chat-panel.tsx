@@ -15,6 +15,7 @@ import {
   FileText,
   LoaderCircle,
   MessageSquareText,
+  Mic,
   Plus,
   Square,
   X,
@@ -55,6 +56,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { DictationBar } from "@/components/chat/dictation-bar";
+import { useComposerDictation } from "@/hooks/use-composer-dictation";
+import { cn } from "@/lib/utils";
 import { discoverProviderModels, listProviders } from "@/api/providers";
 import {
   capabilityThinkingModes,
@@ -79,6 +83,7 @@ import {
 } from "@/api/sessions";
 import { lookupFile, uploadFile } from "@/api/files";
 import { ApiError } from "@/api/client";
+import { fileQuestionSuggestions, resolveFileCapabilities } from "@/lib/file-capabilities";
 import { hashFileSha256 } from "@/lib/file-hash";
 import { requiresLearningIndex } from "@/lib/file-preview";
 import { useSessionDetail } from "@/lib/session-queries";
@@ -115,17 +120,25 @@ export type DocumentChatPreferences = Pick<
 
 interface DocumentChatPanelProps {
   autoSubmitSeed?: boolean;
+  compactHeader?: boolean;
+  closeClassName?: string;
   embeddedImages?: Array<{ id: string; blob: Blob; filename: string; locator: Record<string, unknown> }>;
   file: FileRecord;
   additionalFiles?: FileRecord[];
+  onAddFiles?: () => void;
+  onClose?: () => void;
+  onPickSession?: () => void;
   onRemoveFile?: (id: string) => void;
   onIndexFile?: (file: FileRecord) => void;
   onSendToFullChat?: (content: string, preferences: DocumentChatPreferences) => Promise<void> | void;
   onRemoveEmbeddedImage?: (id: string) => void;
   onClearSelection: () => void;
+  onRemoveSelection?: (selection: PendingDocumentSelection) => void;
+  onLocateSelection?: (selection: PendingDocumentSelection) => void;
   onSessionChange: (sessionId: string) => void;
   questionSeed?: { id: string; text: string };
   selection: PendingDocumentSelection | null;
+  additionalSelections?: readonly PendingDocumentSelection[];
   sessionId: string;
   /** 尚未开始对话时的提问建议；按当前文件能力生成。 */
   suggestions?: string[];
@@ -224,19 +237,27 @@ function messageParts(message: Message): MessagePart[] {
 
 export function DocumentChatPanel({
   autoSubmitSeed = false,
+  compactHeader = false,
+  closeClassName,
   embeddedImages = [],
   file,
   additionalFiles = [],
+  onAddFiles,
+  onClose,
+  onPickSession,
   onRemoveFile,
   onIndexFile,
   onSendToFullChat,
   onRemoveEmbeddedImage,
   onClearSelection,
+  onRemoveSelection,
+  onLocateSelection,
   onSessionChange,
   questionSeed,
   selection,
+  additionalSelections,
   sessionId,
-  suggestions = [],
+  suggestions,
   workspaceId,
 }: DocumentChatPanelProps) {
   const navigate = useNavigate();
@@ -439,7 +460,8 @@ export function DocumentChatPanel({
         ? current
         : `请解释这段内容：${selection.selected_text.slice(0, 600)}`,
     );
-    requestAnimationFrame(() => composerRef.current?.focus());
+    const frame = requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
   }, [selection]);
 
   useEffect(() => {
@@ -487,8 +509,15 @@ export function DocumentChatPanel({
     },
   ) {
     event?.preventDefault();
-    const content = contentOverride?.trim() || draft.trim();
-    if (!content || status === "submitted" || status === "streaming") return;
+    const question = contentOverride?.trim() || draft.trim();
+    if (!question || status === "submitted" || status === "streaming") return;
+    const excerpts = additionalSelections?.map((item, index) =>
+      ["原文片段 " + (index + 2) + " · " + item.locator_label, item.selected_text].join("\n")) ?? [];
+    const content = [question, ...excerpts].join("\n\n");
+    if (Array.from(content).length > 50_000) {
+      toast.error("问题和引用超过 50,000 字符，请减少引用后重试。");
+      return;
+    }
     if (onSendToFullChat) {
       setStatus("submitted");
       try {
@@ -858,6 +887,21 @@ export function DocumentChatPanel({
   );
   const sessionClosed = activeSession?.status === "closed";
   const busy = status === "submitted" || status === "streaming";
+  const composerDisabled = onSendToFullChat
+    ? false
+    : !activeProvider || sessionClosed || unavailableSession;
+  const dictation = useComposerDictation({
+    workspaceId,
+    draft,
+    onDraftChange: setDraft,
+    onSendRequest: (finalText) => {
+      if (!busy && !composerDisabled && finalText.trim()) {
+        void send(undefined, finalText);
+      }
+    },
+    disabled: busy || composerDisabled,
+    scopeKey: `document:${file.id}:${sessionId || "new"}`,
+  });
 
   const modelMenu = (
     <GenerationConfigMenu
@@ -916,58 +960,127 @@ export function DocumentChatPanel({
     />
   );
 
+  const effectiveSuggestions = useMemo(() => {
+    if (suggestions && suggestions.length > 0) return suggestions;
+    return fileQuestionSuggestions(
+      resolveFileCapabilities(file.original_name, file.mime_type, file.parse_capability),
+    ).slice(0, 2);
+  }, [file.mime_type, file.original_name, file.parse_capability, suggestions]);
+
   return (
     <section className="document-chat-panel flex h-full min-h-0 flex-col bg-background" aria-label="文档学习对话">
-      <header className="flex h-12 flex-none items-center gap-2 border-b px-3">
-        <MessageSquareText className="size-4" />
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-xs font-semibold">文档学习对话</h2>
-          <p className="truncate text-[10px] text-muted-foreground">
-            {activeProvider ? `${activeProvider.display_name} · 已保存的对话` : "尚未配置对话模型"}
-          </p>
-        </div>
-        {modelMenu}
-        <Button
-          aria-label="在完整会话画布中打开"
-          disabled={busy}
-          onClick={() =>
-            void expandToFullChat().catch((error: Error) => toast.error(error.message))
-          }
-          size="icon-xs"
-          variant="ghost"
-        >
-          <ExternalLink className="size-3.5" />
-        </Button>
-        <Button
-          aria-label="新建文档学习对话"
-          disabled={busy}
-          onClick={() => onSessionChange("")}
-          size="icon-xs"
-          variant="ghost"
-        >
-          <Plus className="size-3.5" />
-        </Button>
-      </header>
+      {compactHeader ? (
+        <header className="flex h-11 flex-none items-center gap-1.5 border-b px-3">
+          {onPickSession ? (
+            <button
+              aria-label="切换关联会话"
+              className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-md py-1 text-left text-xs font-medium text-foreground transition-colors hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              disabled={busy}
+              onClick={onPickSession}
+              title={activeSession?.title || "文档学习对话"}
+              type="button"
+            >
+              <span className="truncate">{activeSession?.title || "文档学习对话"}</span>
+              <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            </button>
+          ) : (
+            <h2 className="min-w-0 flex-1 truncate text-xs font-semibold">
+              {activeSession?.title || "文档学习对话"}
+            </h2>
+          )}
+          {modelMenu}
+          <Button
+            aria-label="在完整会话画布中打开"
+            disabled={busy}
+            onClick={() =>
+              void expandToFullChat().catch((error: Error) => toast.error(error.message))
+            }
+            size="icon-xs"
+            title="在完整会话画布中打开"
+            variant="ghost"
+          >
+            <ExternalLink className="size-3.5" />
+          </Button>
+          <Button
+            aria-label="新建文档学习对话"
+            disabled={busy}
+            onClick={() => onSessionChange("")}
+            size="icon-xs"
+            title="新建对话"
+            variant="ghost"
+          >
+            <Plus className="size-3.5" />
+          </Button>
+          {onClose ? (
+            <Button
+              aria-label="关闭文件对话"
+              className={closeClassName}
+              onClick={onClose}
+              size="icon-xs"
+              title="关闭对话"
+              variant="ghost"
+            >
+              <X className="size-3.5" />
+            </Button>
+          ) : null}
+        </header>
+      ) : (
+        <header className="flex h-12 flex-none items-center gap-2 border-b px-3">
+          <MessageSquareText className="size-4" />
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-xs font-semibold">{activeSession?.title || "文档学习对话"}</h2>
+            <p className="truncate text-[10px] text-muted-foreground">
+              {activeProvider ? `${activeProvider.display_name} · 已保存的对话` : "尚未配置对话模型"}
+            </p>
+          </div>
+          {modelMenu}
+          <Button
+            aria-label="在完整会话画布中打开"
+            disabled={busy}
+            onClick={() =>
+              void expandToFullChat().catch((error: Error) => toast.error(error.message))
+            }
+            size="icon-xs"
+            variant="ghost"
+          >
+            <ExternalLink className="size-3.5" />
+          </Button>
+          <Button
+            aria-label="新建文档学习对话"
+            disabled={busy}
+            onClick={() => onSessionChange("")}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <Plus className="size-3.5" />
+          </Button>
+        </header>
+      )}
 
-      {selection ? (
-        <div className="flex flex-none gap-2 border-b bg-muted/35 px-3 py-2 text-[11px]">
+      {selection ? <div className="max-h-40 shrink-0 overflow-auto" aria-label="阅读上下文">
+        {[selection, ...(additionalSelections ?? [])].map((selection, index) => (
+        <div key={index} className="flex gap-2 border-b bg-muted/35 px-3 py-2 text-[11px]">
           <FileText className="mt-0.5 size-3.5 flex-none text-primary" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <strong className="truncate">{selection.locator_label || "整文件上下文"}</strong>
               <span className="text-muted-foreground">
-                {selection.chunk_id ? "已校验后发送" : "以整文件 + 选区提示发送"}
+                {index === 0 && selection.chunk_id ? "发送时校验" : "原文片段"}
               </span>
             </div>
             <p className="mt-1 line-clamp-3 leading-4 text-muted-foreground">
               {selection.selected_text}
             </p>
+            {onLocateSelection && typeof selection.locator.page === "number" ? (
+              <button type="button" className="mt-1 text-primary hover:underline" onClick={() => onLocateSelection(selection)}>定位原文</button>
+            ) : null}
           </div>
-          <Button aria-label="清除文档选区" onClick={onClearSelection} size="icon-xs" variant="ghost">
+          <Button aria-label="移除原文引用" onClick={() => onRemoveSelection ? onRemoveSelection(selection) : onClearSelection()} size="icon-xs" variant="ghost">
             <X className="size-3" />
           </Button>
         </div>
-      ) : null}
+        ))}
+      </div> : null}
 
       <Conversation className="min-h-0 flex-1">
         <PartUIStateProvider
@@ -994,18 +1107,22 @@ export function DocumentChatPanel({
               <Button onClick={() => onSessionChange("")} size="sm" variant="outline">开始新对话</Button>
             </ConversationEmptyState>
           ) : null}
-          {!messages.length && !history.isPending && !unavailableSession ? (
-            <ConversationEmptyState
-              className="min-h-56 px-5"
-              description="当前文件已作为对话上下文，直接提问即可。"
-              icon={<MessageSquareText className="size-5" />}
-              title="围绕这个文件开始学习"
-            >
-              {suggestions.length ? (
-                <div className="mt-3 flex w-full flex-col gap-1.5">
-                  {suggestions.map((suggestion) => (
+          {!messages.length && !(history.isPending && Boolean(sessionId)) && !unavailableSession ? (
+            <ConversationEmptyState className="min-h-56 px-5">
+              <div className="text-primary">
+                <MessageSquareText className="size-6" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-foreground">一起阅读这份资料</h3>
+                <p className="text-xs text-muted-foreground">
+                  可以针对当前资料中的任何内容提问。
+                </p>
+              </div>
+              {effectiveSuggestions.length ? (
+                <div className="mt-2 flex w-full max-w-xs flex-col gap-2">
+                  {effectiveSuggestions.map((suggestion) => (
                     <Button
-                      className="h-auto justify-start whitespace-normal py-2 text-left text-xs font-normal"
+                      className="h-auto justify-center whitespace-normal rounded-lg py-2 text-center text-xs font-normal"
                       disabled={(!activeProvider && !onSendToFullChat) || busy || sessionClosed || unavailableSession}
                       key={suggestion}
                       onClick={() => void send(undefined, suggestion)}
@@ -1159,7 +1276,14 @@ export function DocumentChatPanel({
               }
               void send(undefined, answer);
             };
-            const renderPart = (part: MessagePart) => (
+            const renderPart = (part: MessagePart) => {
+              const data = part.data;
+              const locator = data?.locator;
+              const localLocator = part.type === "document_selection" && data?.file_id === file.id &&
+                locator && typeof locator === "object" && "page" in locator && typeof locator.page === "number"
+                ? locator as Record<string, unknown> : null;
+              return (
+              <div key={part.id} className="contents">
               <ChatStreamPartRenderer
                 interactive={interactive}
                 key={part.id}
@@ -1172,7 +1296,19 @@ export function DocumentChatPanel({
                   (part.status === "streaming" || part.status === "pending")
                 }
               />
-            );
+              {localLocator && onLocateSelection ? (
+                <button type="button" className="self-start px-2 py-1 text-xs text-primary hover:underline" onClick={() => onLocateSelection({
+                  file_id: file.id,
+                  document_revision_id: String(data?.document_revision_id ?? ""),
+                  chunk_id: typeof data?.chunk_id === "string" ? data.chunk_id : null,
+                  locator: localLocator,
+                  locator_label: String(data?.locator_label ?? ""),
+                  selected_text: part.content ?? "",
+                })}>定位原文</button>
+              ) : null}
+              </div>
+              );
+            };
             const renderAnswerParts = (answerParts: MessagePart[]) =>
               groupAnswerParts(answerParts).map((group) => {
                 if (group.kind === "question_set") {
@@ -1285,7 +1421,7 @@ export function DocumentChatPanel({
         <ConversationScrollButton />
       </Conversation>
 
-      <form className="document-chat-composer flex-none border-t p-3" onSubmit={(event) => void send(event)}>
+      <form className="document-chat-composer flex-none border-t bg-background px-3 pt-2.5 pb-[max(0.75rem,var(--library-bottom-safe-area,env(safe-area-inset-bottom,0px)))]" onSubmit={(event) => void send(event)}>
         {!providers.isPending && !activeProvider ? (
           <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-amber-800">
             <span>没有可用的真实模型 Provider。</span>
@@ -1302,13 +1438,6 @@ export function DocumentChatPanel({
         {sessionClosed ? (
           <p className="mb-2 text-[11px] text-muted-foreground">该会话已结束。新建对话后可继续询问。</p>
         ) : null}
-        <div aria-label="引用的文件" className="mb-2 flex max-h-24 flex-wrap items-start gap-1 overflow-auto">
-          {referencedFiles.map((item, index) => <div className="inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/25 px-2 py-1 text-xs" key={item.id}>
-            <FileText className="size-3.5 shrink-0" />
-            <span className="truncate" title={item.original_name}>{item.original_name}</span>
-            {onRemoveFile && index > 0 ? <Button aria-label={`移除 ${item.original_name}`} onClick={() => onRemoveFile(item.id)} size="icon-xs" type="button" variant="ghost"><X /></Button> : null}
-          </div>)}
-        </div>
         {needsIndex && onIndexFile ? <Button className="mb-2" size="xs" type="button" variant="outline" onClick={() => onIndexFile(needsIndex)}>建立索引：{needsIndex.original_name}</Button> : null}
         {embeddedImages.length ? (
           <div className="document-chat-attachments" aria-label="待发送图片">
@@ -1323,15 +1452,41 @@ export function DocumentChatPanel({
             ))}
           </div>
         ) : null}
-        <div className="relative rounded-md border bg-background focus-within:ring-1 focus-within:ring-ring">
+        <div className={cn("chat-composer-anchor rounded-xl border bg-background transition-shadow focus-within:border-ring focus-within:ring-1 focus-within:ring-ring", dictation.active && "is-dictating")}>
+          {dictation.active ? (
+            <DictationBar
+              finalizing={dictation.finalizing}
+              level={dictation.level}
+              onCancel={dictation.cancelDictation}
+              onSend={dictation.sendDictation}
+              onStop={dictation.stopDictation}
+            />
+          ) : null}
+          <div aria-label="引用的文件" className="flex max-h-20 flex-wrap items-center gap-1 overflow-auto px-2.5 pt-2">
+            {referencedFiles.map((item, index) => (
+              <div className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/60 px-2 py-0.5 text-xs text-foreground" key={item.id}>
+                <FileText className="size-3 shrink-0 text-muted-foreground" />
+                <span className="truncate" title={item.original_name}>{item.original_name}</span>
+                {onRemoveFile && (index > 0 || referencedFiles.length > 1) ? (
+                  <button
+                    aria-label={`移除 ${item.original_name}`}
+                    className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    onClick={() => onRemoveFile(item.id)}
+                    type="button"
+                  >
+                    <X className="size-3" />
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </div>
           <Textarea
             aria-label="询问当前文档"
-            className="min-h-20 resize-none border-0 pb-11 shadow-none focus-visible:ring-0"
-            disabled={
-              onSendToFullChat
-                ? false
-                : !activeProvider || sessionClosed || unavailableSession
-            }
+            className={cn(
+              "min-h-14 resize-none border-0 bg-transparent px-3 py-2 text-sm shadow-none focus-visible:ring-0",
+              dictation.active && "pb-14",
+            )}
+            disabled={composerDisabled}
             onChange={(event) => setDraft(event.currentTarget.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
@@ -1339,32 +1494,61 @@ export function DocumentChatPanel({
                 void send();
               }
             }}
-            placeholder="询问选区、公式、表格或当前文档…"
+            placeholder="询问这份资料中的内容…"
             ref={composerRef}
             value={draft}
           />
-          <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-2">
-            <span className="truncate text-[10px] text-muted-foreground">
-              {selection ? selection.locator_label : file.original_name}
-            </span>
-            {status === "submitted" || status === "streaming" ? (
-              <Button aria-label="停止生成" onClick={() => void stop()} size="icon-sm" type="button" variant="secondary">
-                <Square className="size-3.5" color="#111" fill="#111" strokeWidth={0} />
-              </Button>
-            ) : (
+          <div aria-hidden={dictation.active || undefined} className={cn("flex items-center justify-between gap-2 px-2.5 pb-2", dictation.active && "invisible")}>
+            <div className="flex min-w-0 items-center gap-1.5">
+              {onAddFiles ? (
+                <Button
+                  aria-label="添加其他资料到对话"
+                  className="size-7 rounded-lg text-muted-foreground hover:text-foreground"
+                  onClick={onAddFiles}
+                  size="icon-xs"
+                  title="添加其他资料到对话"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Plus className="size-4" />
+                </Button>
+              ) : null}
+              {selection ? (
+                <span className="truncate text-[11px] text-muted-foreground">
+                  {selection.locator_label}
+                </span>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-1">
               <Button
-                aria-label="发送文档问题"
-                disabled={
-                  !draft.trim() ||
-                  (!onSendToFullChat &&
-                    (!activeProvider || sessionClosed || unavailableSession))
-                }
+                aria-label={dictation.isListening ? "停止语音输入" : "开始语音输入"}
+                aria-pressed={dictation.isListening}
+                className="chat-composer__microphone size-8 rounded-lg text-muted-foreground hover:text-foreground"
+                disabled={busy || composerDisabled}
+                onClick={dictation.toggleDictation}
                 size="icon-sm"
-                type="submit"
+                title={dictation.isListening ? "停止语音输入" : "语音输入"}
+                type="button"
+                variant="ghost"
               >
-                {status === "error" ? <ArrowUp className="size-4" /> : <ArrowUp className="size-4" />}
+                <Mic className="size-4" />
               </Button>
-            )}
+              {status === "submitted" || status === "streaming" ? (
+                <Button aria-label="停止生成" className="size-8 rounded-lg" onClick={() => void stop()} size="icon-sm" type="button" variant="secondary">
+                  <Square className="size-3.5" color="#111" fill="#111" strokeWidth={0} />
+                </Button>
+              ) : (
+                <Button
+                  aria-label="发送文档问题"
+                  className="size-8 rounded-lg"
+                  disabled={!draft.trim() || composerDisabled}
+                  size="icon-sm"
+                  type="submit"
+                >
+                  <ArrowUp className="size-4" />
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       </form>

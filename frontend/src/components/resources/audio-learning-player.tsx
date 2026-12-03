@@ -2,6 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Pause, Play, RotateCcw, Volume2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
 import { usePreviewPause } from "@/lib/preview-pause-controller";
@@ -28,6 +35,9 @@ export function AudioLearningPlayer({ blob, url, filename }: { blob?: Blob; url?
 
   useEffect(() => {
     setPlaybackError("");
+    setPlaying(false);
+    setDuration(0);
+    setCurrentTime(0);
     if (url) { setSource(url); return; }
     if (!blob) return;
     const objectUrl = URL.createObjectURL(blob);
@@ -70,6 +80,11 @@ export function AudioLearningPlayer({ blob, url, filename }: { blob?: Blob; url?
   const progress = duration ? currentTime / duration : 0;
   const activeBars = useMemo(() => Math.floor(progress * peaks.length), [peaks.length, progress]);
 
+  function syncDuration(media: HTMLAudioElement) {
+    const next = media.duration;
+    setDuration(Number.isFinite(next) && next > 0 ? next : 0);
+  }
+
   function seek(ratio: number) {
     const audio = audioRef.current;
     if (!audio || !duration) return;
@@ -80,11 +95,19 @@ export function AudioLearningPlayer({ blob, url, filename }: { blob?: Blob; url?
   return (
     <section className="audio-learning-player" aria-label={`音频播放器 ${filename}`} ref={playerRef}>
       <audio
+        onCanPlay={() => setPlaybackError("")}
         onError={() => setPlaybackError("当前浏览器无法解码此音频，请下载后使用本地播放器查看。")}
-        onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
+        onDurationChange={(event) => syncDuration(event.currentTarget)}
         onEnded={() => setPlaying(false)}
+        onLoadedMetadata={(event) => {
+          setPlaybackError("");
+          syncDuration(event.currentTarget);
+        }}
         onPause={() => setPlaying(false)}
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          setPlaybackError("");
+          setPlaying(true);
+        }}
         onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
         preload="metadata"
         ref={audioRef}
@@ -118,6 +141,7 @@ export function AudioLearningPlayer({ blob, url, filename }: { blob?: Blob; url?
       {!peaks.length ? (
         <Slider
           aria-label="音频播放位置"
+          className="audio-learning-player__timeline"
           max={Math.max(1, duration)}
           onValueChange={([value]) => seek(value / Math.max(1, duration))}
           step={0.1}
@@ -135,6 +159,10 @@ export function AudioLearningPlayer({ blob, url, filename }: { blob?: Blob; url?
             if (systemPaused) {
               toggleSystemPause();
             } else if (audio.paused) {
+              setPlaybackError("");
+              if (audio.error) {
+                audio.load();
+              }
               void audio.play().catch(() => setPlaybackError("音频播放失败，请检查文件格式或重试。"));
             } else {
               audio.pause();
@@ -161,17 +189,25 @@ export function AudioLearningPlayer({ blob, url, filename }: { blob?: Blob; url?
         />
         <label>
           <span className="sr-only">播放速度</span>
-          <select
-            aria-label="播放速度"
-            onChange={(event) => {
-              const value = Number(event.currentTarget.value);
+          <Select
+            onValueChange={(raw) => {
+              const value = Number(raw);
               setRate(value);
               if (audioRef.current) audioRef.current.playbackRate = value;
             }}
-            value={rate}
+            value={String(rate)}
           >
-            {[0.75, 1, 1.25, 1.5, 2].map((value) => <option key={value} value={value}>{value}x</option>)}
-          </select>
+            <SelectTrigger aria-label="播放速度" className="h-8 w-[76px] text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {[0.75, 1, 1.25, 1.5, 2].map((value) => (
+                <SelectItem key={value} value={String(value)}>
+                  {value}x
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </label>
       </div>
     </section>

@@ -51,7 +51,10 @@ function useFilePreview({ fileId, blob, url, fileSize, filename, mimeType = "", 
       if (blob) {
         if (kind === "pdf" || kind === "epub") return { ...base, source: blobFileSource(blob) };
         if (MEDIA_KINDS.has(kind)) {
-          objectUrl = URL.createObjectURL(blob);
+          const mediaBlob = kind === "image" && !blob.type && /\.svg$/i.test(filename)
+            ? blob.slice(0, blob.size, "image/svg+xml")
+            : blob;
+          objectUrl = URL.createObjectURL(mediaBlob);
           return { ...base, mediaUrl: objectUrl, blob: kind === "audio" && blob.size <= 4 * 1024 * 1024 ? blob : undefined };
         }
         if (kind === "legacy-office" || (blob.size > PREVIEW_BUFFER_LIMIT && office)) return { ...base, needsUpload: true };
@@ -77,7 +80,7 @@ function useFilePreview({ fileId, blob, url, fileSize, filename, mimeType = "", 
       if (kind === "pdf" || kind === "epub" || kind === "legacy-office") {
         return { filename: kind === "legacy-office" ? `${filename}.pdf` : filename, mimeType: kind === "legacy-office" ? "application/pdf" : base.mimeType, source: await remoteFileSource(fileId, controller.signal, kind === "legacy-office") };
       }
-      if (MEDIA_KINDS.has(kind)) return { ...base, mediaUrl: await fileStreamUrl(fileId, { signal: controller.signal }) };
+      if (MEDIA_KINDS.has(kind)) return { ...base, mediaUrl: await fileStreamUrl(fileId, { signal: controller.signal, playable: kind === "audio" }) };
       if (kind === "unsupported") return base;
       const size = fileSize ?? (await getFile(fileId, { signal: controller.signal })).size_bytes;
       if (size > PREVIEW_BUFFER_LIMIT) {

@@ -5,6 +5,7 @@ import { getPaperBibtex, readPaper, savePaper, searchPapers } from "@/api/papers
 import { SourceAssociationDialog } from "@/components/resources/source-association-dialog";
 import { useCopyFeedback } from "@/components/shared/copy-feedback";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -157,7 +158,7 @@ export function PaperSearchPanel({ workspaceId }: { workspaceId: string }) {
             <SelectTrigger aria-label="论文排序" className="w-auto"><SelectValue /></SelectTrigger>
             <SelectContent><SelectItem value="relevance">相关性优先</SelectItem><SelectItem value="newest">最新优先</SelectItem></SelectContent>
           </Select>
-          <label className="flex items-center gap-2 py-2 text-sm"><input type="checkbox" checked={openAccess} onChange={(e) => setOpenAccess(e.target.checked)} />仅开放获取</label>
+          <label className="flex cursor-pointer items-center gap-2 py-2 text-sm"><Checkbox checked={openAccess} onCheckedChange={(checked) => setOpenAccess(checked === true)} /><span>仅开放获取</span></label>
         </div>
       </details>
     </form>
