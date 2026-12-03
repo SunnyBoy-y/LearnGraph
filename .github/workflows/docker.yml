@@ -12,6 +12,8 @@ on:
       - "updater/**"
       - "docker/**"
       - "frontend/**"
+      - "runtime-libs/**"
+      - "scripts/sync-runtime-libs.mjs"
       - "backend/app/**"
       - "backend/sandbox/**"
       - "backend/pyproject.toml"
@@ -33,6 +35,8 @@ on:
       - "updater/**"
       - "docker/**"
       - "frontend/**"
+      - "runtime-libs/**"
+      - "scripts/sync-runtime-libs.mjs"
       - "backend/app/**"
       - "backend/sandbox/**"
       - "backend/pyproject.toml"
@@ -49,27 +53,31 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   docker:
     name: Build and smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Refuse local or shared runners before checkout
         run: |
           set -eu
           [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ -z "${ACT:-}" ] \
             || { echo "Docker smoke requires a disposable GitHub-hosted runner; checkout refused" >&2; exit 1; }
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.release.tag_name || github.ref }}
+          persist-credentials: false
 
       - name: Require fresh isolated Docker daemon
         run: python -m updater.tests.ci_docker_isolation
 
       - name: Lowercase image name
-        run: echo "IMAGE_NAME=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/learngraph" >> "$GITHUB_ENV"
+        run: echo "IMAGE_NAME=ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/learngraph" >> "$GITHUB_ENV"
 
       - name: Release version and database compatibility
         env:
@@ -90,7 +98,7 @@ jobs:
           PY
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Compose file is valid
         run: docker compose -f docker-compose.yml config >/dev/null
@@ -98,9 +106,12 @@ jobs:
       - name: Sandbox override is valid
         run: docker compose -f docker-compose.yml -f docker-compose.sandbox.yml config >/dev/null
 
+      - name: Updater override is valid
+        run: docker compose -f docker-compose.yml -f docker-compose.updater.yml config >/dev/null
+
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
@@ -114,14 +125,14 @@ jobs:
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./Dockerfile
@@ -195,7 +206,10 @@ jobs:
           done
           # Exactly three resident roles; provisioning is an explicit profile.
           [ "$(docker compose ps --status running --services | wc -l)" -eq 3 ]
-          ! docker compose ps --status running --services | grep -qx database-migration-agent
+          if docker compose ps --status running --services | grep -qx database-migration-agent; then
+            echo "database-migration-agent must not run in the default profile" >&2
+            exit 1
+          fi
           docker compose exec -T app python -m app.container_runtime health
           # The egress network must exist on the host Docker Engine and be
           # internal (dynamic sandbox containers join it by name).
@@ -208,7 +222,7 @@ jobs:
 
       - name: Push image
         if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./Dockerfile
@@ -227,13 +241,16 @@ jobs:
   sandboxd:
     name: sandboxd control plane
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - name: Refuse local or shared runners before checkout
         run: |
           set -eu
           [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ -z "${ACT:-}" ] \
             || { echo "Docker smoke requires a disposable GitHub-hosted runner; checkout refused" >&2; exit 1; }
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Require fresh isolated Docker daemon
         run: python -m updater.tests.ci_docker_isolation
