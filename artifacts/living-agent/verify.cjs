@@ -20,7 +20,9 @@ const { chromium } = loadPlaywright();
 const outputDir = __dirname;
 const workspaceId = 'qa-living';
 const port = 5218;
-const baseUrl = `http://127.0.0.1:${port}/w/${workspaceId}/companion`;
+const origin = process.env.LIVING_AGENT_QA_ORIGIN || `http://127.0.0.1:${port}`;
+const baseUrl = `${origin}/w/${workspaceId}/companion`;
+const screenshotDir = process.env.LIVING_AGENT_QA_OUTPUT || outputDir;
 const birthdayHtml = fs.readFileSync(path.join(outputDir, 'birthday-surprise-preview.html'), 'utf-8');
 const svgs = JSON.parse(fs.readFileSync(path.join(outputDir, 'svgs.json'), 'utf-8'));
 
@@ -93,6 +95,14 @@ const mockState = {
 };
 
 const mockActivities = [
+  {
+    id: 'comic-1', activity_type: 'create', title: '图谱画成了小漫画',
+    summary: '你最近修改了图谱「概念之间」3 次。', artifact_id: 'art-comic',
+    artifact_filename: 'mimi-learning-comic.svg', artifact_origin: 'contextual_comic',
+    detail: { svg_preview: '<svg viewBox="0 0 320 140"><rect width="320" height="140" fill="#e6f3ed"/><path d="M34 76 Q50 8 82 76 T131 77 M184 70 L225 39 L274 85" stroke="#276755" stroke-width="4" fill="none"/><text x="28" y="121" fill="#243f36">先把线头找出来</text></svg>', source: { kind: 'graph_revision', id: 'graph-demo' } },
+    channel_delivered: 'none', delivery_status: 'not_sent', tokens_used: 320, affect_snapshot: {},
+    created_at: '2026-11-29T07:55:00Z',
+  },
   {
     id: 'act-1',
     activity_type: 'gift',
@@ -196,7 +206,7 @@ async function waitForServer(url, timeoutMs = 15000) {
 }
 
 (async () => {
-  const previewProc = spawn(
+  const previewProc = process.env.LIVING_AGENT_QA_ORIGIN ? null : spawn(
     process.execPath,
     [
       path.resolve(outputDir, '../../frontend/node_modules/vite/bin/vite.js'),
@@ -210,7 +220,8 @@ async function waitForServer(url, timeoutMs = 15000) {
     { cwd: path.resolve(outputDir, '../../frontend'), stdio: 'ignore' },
   );
   try {
-    await waitForServer(`http://127.0.0.1:${port}/`);
+    fs.mkdirSync(screenshotDir, { recursive: true });
+    await waitForServer(`${origin}/`);
     const browser = await chromium.launch({ channel: 'msedge', headless: true });
     const errors = [];
 
@@ -352,34 +363,28 @@ async function waitForServer(url, timeoutMs = 15000) {
       return page;
     }
 
-    // 1. Desktop 1440px - Daily view + Settings tab
-    const desktop = await setupPage({ width: 1440, height: 900 });
-    await desktop.goto(baseUrl, { waitUntil: 'networkidle' });
-    await desktop.waitForSelector('.living-header', { timeout: 10000 });
-    await desktop.screenshot({ path: path.join(outputDir, 'desktop-daily.png'), fullPage: false });
-
-    await desktop.getByRole('button', { name: /日记本/ }).click();
-    await desktop.waitForSelector('.living-diary-entries', { timeout: 5000 });
-    await desktop.screenshot({ path: path.join(outputDir, 'desktop-diary.png'), fullPage: true });
-
-    await desktop.getByRole('button', { name: /数字档案/ }).click();
-    await desktop.waitForSelector('.living-profile-hero', { timeout: 5000 });
-    await desktop.screenshot({ path: path.join(outputDir, 'desktop-profile.png'), fullPage: false });
-
-    await desktop.getByRole('button', { name: /自由活动设置/ }).click();
-    await desktop.waitForSelector('.living-settings-grid', { timeout: 5000 });
-    await desktop.screenshot({ path: path.join(outputDir, 'desktop-settings.png'), fullPage: false });
-
-    // 2. Mobile 390px - Daily view
-    const mobile = await setupPage({ width: 390, height: 844 });
-    await mobile.goto(baseUrl, { waitUntil: 'networkidle' });
-    await mobile.waitForSelector('.living-header', { timeout: 10000 });
-    await mobile.screenshot({ path: path.join(outputDir, 'mobile-daily.png'), fullPage: false });
+    for (const [label, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844]]) {
+      const page = await setupPage({ width, height });
+      await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+      await page.getByRole('button', { name: /收藏与礼物/ }).click();
+      const card = page.locator('.living-gift-card').filter({ hasText: '图谱画成了小漫画' });
+      const image = card.getByRole('img');
+      await image.scrollIntoViewIfNeeded();
+      await image.evaluate((el) => el.decode());
+      if (!(await image.evaluate((el) => el.naturalWidth > 0))) throw new Error('Comic did not decode');
+      const link = await card.getByRole('link', { name: '查看学习记录' }).getAttribute('href');
+      if (link !== `/w/${workspaceId}/graphs/graph-demo`) throw new Error(`Wrong source: ${link}`);
+      await page.screenshot({ path: path.join(screenshotDir, `${label}-comic.png`), fullPage: true });
+      await page.getByRole('button', { name: '关于我' }).click();
+      const consent = page.getByRole('switch', { name: '学习小漫画' });
+      if (await consent.getAttribute('aria-checked') !== 'false') throw new Error('Consent should default off');
+      await page.close();
+    }
 
     await browser.close();
     console.log(JSON.stringify({ ok: errors.length === 0, errors }));
     if (errors.length > 0) process.exitCode = 1;
   } finally {
-    previewProc.kill();
+    previewProc?.kill();
   }
 })();

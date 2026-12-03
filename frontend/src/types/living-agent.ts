@@ -37,6 +37,9 @@ export interface LivingAgentTodayStats {
   daily_run_limit: number
   proactive_sent_today: number
   daily_proactive_limit: number
+  verified_deliveries_today?: number
+  cost_per_delivery_tokens?: number
+  token_accounting_mode?: string
 }
 
 export interface LivingAgentInterest {
@@ -81,6 +84,7 @@ export interface LivingAgentState {
   enabled: boolean
   autonomy_exploration_enabled: boolean
   autonomy_gifts_enabled: boolean
+  contextual_creativity_enabled?: boolean
   autonomy_reflection_enabled: boolean
   proactive_frequency: ProactiveFrequency
   allowed_channels: Array<'wechat' | 'feishu'>
@@ -92,6 +96,7 @@ export interface LivingAgentState {
   daily_proactive_limit: number
   current_status: string
   status_note: string
+  avatar_motion_state?: 'idle' | 'curious' | 'sleeping' | 'happy' | 'focusing' | 'shy' | string
   affect: AffectStateView
   current_interests: LivingAgentInterest[]
   active_intention_ids?: string[]
@@ -116,10 +121,19 @@ export interface LivingAgentState {
     explorations?: number
     shared_memories?: number
   }
+  last_signal_at?: string | null
+  last_signal_reason?: string
   last_heartbeat_at?: string | null
   last_reflection_at?: string | null
   last_proactive_at?: string | null
   next_wake_at?: string | null
+}
+
+export interface CompanionInteractResponse {
+  reply: string
+  avatar_action: string
+  tokens_used: number
+  state: LivingAgentState
 }
 
 export interface AgentIdentitySummary {
@@ -160,6 +174,7 @@ export interface LivingAgentSettingsPatch {
   enabled?: boolean
   autonomy_exploration_enabled?: boolean
   autonomy_gifts_enabled?: boolean
+  contextual_creativity_enabled?: boolean
   autonomy_reflection_enabled?: boolean
   proactive_frequency?: ProactiveFrequency
   allowed_channels?: Array<'wechat' | 'feishu'>

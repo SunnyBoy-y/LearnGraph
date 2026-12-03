@@ -47,6 +47,9 @@ class LivingAgentTodayStatsView(BaseModel):
     daily_run_limit: int = 5
     proactive_sent_today: int = 0
     daily_proactive_limit: int = 2
+    verified_deliveries_today: int = 0
+    cost_per_delivery_tokens: int = 0
+    token_accounting_mode: str = "measured"
 
 
 class LivingAgentStateView(BaseModel):
@@ -68,6 +71,7 @@ class LivingAgentStateView(BaseModel):
     enabled: bool
     autonomy_exploration_enabled: bool
     autonomy_gifts_enabled: bool
+    contextual_creativity_enabled: bool = False
     autonomy_reflection_enabled: bool
     proactive_frequency: str
     allowed_channels: list[str] = Field(default_factory=list)
@@ -79,6 +83,7 @@ class LivingAgentStateView(BaseModel):
     daily_proactive_limit: int
     current_status: str
     status_note: str
+    avatar_motion_state: str = "idle"
     affect: AffectStateView
     current_interests: list[dict[str, Any]] = Field(default_factory=list)
     active_intention_ids: list[str] = Field(default_factory=list)
@@ -89,6 +94,8 @@ class LivingAgentStateView(BaseModel):
     channel_status: dict[str, Any] = Field(default_factory=dict)
     outbox_pending_count: int = 0
     profile_counts: dict[str, int] = Field(default_factory=dict)
+    last_signal_at: datetime | None = None
+    last_signal_reason: str = ""
     last_heartbeat_at: datetime | None = None
     last_reflection_at: datetime | None = None
     last_proactive_at: datetime | None = None
@@ -107,6 +114,7 @@ class LivingAgentSettingsPatch(BaseModel):
     enabled: bool | None = None
     autonomy_exploration_enabled: bool | None = None
     autonomy_gifts_enabled: bool | None = None
+    contextual_creativity_enabled: bool | None = None
     autonomy_reflection_enabled: bool | None = None
     proactive_frequency: ProactiveFrequency | None = None
     allowed_channels: list[Literal["wechat", "feishu"]] | None = None
@@ -313,6 +321,18 @@ class SocialReflectionRequest(BaseModel):
     user_message: str = Field(min_length=1, max_length=2000)
     kind: Literal["auto", "criticism", "praise", "boundary"] = "auto"
     prior_agreement: str | None = Field(default=None, max_length=400)
+
+
+class CompanionInteractRequest(BaseModel):
+    interaction_type: Literal["chat", "pet", "poke"] = "chat"
+    message: str | None = Field(default=None, max_length=600)
+
+
+class CompanionInteractResponse(BaseModel):
+    reply: str
+    avatar_action: str = "happy"
+    tokens_used: int = 0
+    state: LivingAgentStateView
 
 
 class AgentEmotionEventView(BaseModel):

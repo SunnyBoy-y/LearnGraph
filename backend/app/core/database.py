@@ -2097,6 +2097,8 @@ def _apply_sqlite_additive_migrations(connection: Any = None) -> None:
             "active_intention_ids_json": "JSON NOT NULL DEFAULT '[]'",
             "behavior_policies_json": "JSON NOT NULL DEFAULT '[]'",
             "state_version": "INTEGER NOT NULL DEFAULT 1",
+            "last_signal_at": "DATETIME",
+            "last_signal_reason": "VARCHAR(160) NOT NULL DEFAULT ''",
         },
         "agent_intentions": {
             "agent_identity_id": "VARCHAR(64)",

@@ -17,6 +17,7 @@ from app.domain.living_agent_models import (
 from app.domain.models import ChatSession, utc_now
 from app.domain.schemas.living_agent import DiaryPerspectiveView, LivingAgentDiaryView
 from app.services.living_agent_affect import normalize_affect
+from app.services.living_agent_creative import is_noisy_interest_topic
 
 MOTIVATION_TYPES = (
     "curiosity",
@@ -65,7 +66,8 @@ def ensure_self_interests(state: AgentSelfState) -> list[dict[str, Any]]:
         return list(state.current_interests_json)
     normalized: list[dict[str, Any]] = []
     for item in raw:
-        if not isinstance(item, dict) or not str(item.get("topic") or "").strip():
+        topic = str(item.get("topic") or "").strip() if isinstance(item, dict) else ""
+        if not topic or is_noisy_interest_topic(topic):
             continue
         entry = dict(item)
         entry.setdefault("origin", "user")
@@ -83,6 +85,7 @@ def evolve_interest_after_exploration(
     topic: str,
     *,
     found_novel: bool = True,
+    finding_note: str | None = None,
 ) -> None:
     """Interest lifecycle: deepen on novel findings, saturate/decay on repetition."""
     interests = ensure_self_interests(state)
@@ -100,12 +103,15 @@ def evolve_interest_after_exploration(
             item["novelty"] = round(max(0.15, novelty - 0.28), 3)
             item["weight"] = round(max(0.20, weight - 0.22), 3)
             item["stage"] = "saturated" if item["weight"] >= 0.28 else "dropped"
-            item["note"] = "连续探索了几次，暂时没有更多新发现，先放一放换点新鲜方向。"
+            item["note"] = finding_note or "这个方向暂时沉淀得差不多了，先放一放，留出精力看点新东西。"
         else:
             item["novelty"] = round(max(0.35, novelty - 0.10), 3)
             item["weight"] = round(min(0.95, weight + 0.06), 3)
             item["stage"] = "exploring"
-            item["note"] = f"刚完成了第 {streak} 次自主探索，顺着新线索继续保持关注。"
+            item["note"] = (
+                finding_note
+                or f"最近围绕「{topic.strip()[:28]}」又攒下了一点新想法，准备找时间继续琢磨。"
+            )
         item["updated_at"] = now_iso
         break
     state.current_interests_json = sorted(

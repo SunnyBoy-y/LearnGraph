@@ -12,6 +12,8 @@ import {
   Zap,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import {
   getRsiGrowthOverview,
@@ -242,18 +244,17 @@ export function RsiGrowthPanel({ initialOverview, previewMode = false }: RsiGrow
           </h3>
         </div>
         <div className="rsi-sim-bar">
-          <input
+          <Input
             className="rsi-sim-input"
             value={simInput}
             onChange={(e) => setSimInput(e.target.value)}
             placeholder="输入一句测试消息，如：快点给我结论 / 图文并茂详细分析这篇论文"
             aria-label="测试情境输入"
           />
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-            <input
-              type="checkbox"
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+            <Checkbox
               checked={simStudying}
-              onChange={(e) => setSimStudying(e.target.checked)}
+              onCheckedChange={(checked) => setSimStudying(checked === true)}
             />
             晚间学习中
           </label>

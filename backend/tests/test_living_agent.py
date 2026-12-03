@@ -462,6 +462,7 @@ class TestLivingAgent(TestCase):
         state = get_or_create_self_state(
             self.db, workspace_id=self.workspace_id, user_id=self.user_id
         )
+        state.budget_date_key = "2026-11-29"
         state.tokens_used_today = state.daily_token_budget
         self.db.commit()
         ok, reason = evaluate_heartbeat_gate(
@@ -599,3 +600,118 @@ class TestLivingAgent(TestCase):
         self.assertEqual(memoir.diary_entry.illustration_kind, "milestone_compare")
         diaries = router.list_illustrated_diary_entries(self.db, self.ctx, limit=24)
         self.assertGreaterEqual(len(diaries), 4)
+
+    def test_m0_no_new_signal_gate_and_nest_interact(self) -> None:
+        from app.domain.schemas.living_agent import CompanionInteractRequest
+        from app.services.living_agent_runtime import interact_with_companion
+
+        state = get_or_create_self_state(
+            self.db, workspace_id=self.workspace_id, user_id=self.user_id
+        )
+        now = datetime(2026, 11, 29, 6, 0, tzinfo=timezone.utc)
+        state.last_heartbeat_at = now - timedelta(minutes=10)
+        state.last_signal_at = now - timedelta(minutes=20)
+        self.db.commit()
+
+        # Within 30 min cooldown -> cooldown_active
+        ok_cd, reason_cd = evaluate_heartbeat_gate(self.db, state, force=False, now=now)
+        self.assertFalse(ok_cd)
+        self.assertEqual(reason_cd, "cooldown_active")
+
+        # After cooldown but no fresh signal and no active intentions -> no_new_signal
+        later = now + timedelta(minutes=35)
+        ok_sig, reason_sig = evaluate_heartbeat_gate(self.db, state, force=False, now=later)
+        self.assertFalse(ok_sig)
+        self.assertEqual(reason_sig, "no_new_signal")
+
+        # Direct zero-LLM pet interaction updates last_signal_at and returns happy avatar_action
+        pet_res = interact_with_companion(
+            self.db,
+            self.settings,
+            workspace_id=self.workspace_id,
+            user_id=self.user_id,
+            req=CompanionInteractRequest(interaction_type="pet"),
+        )
+        self.assertEqual(pet_res.tokens_used, 0)
+        self.assertEqual(pet_res.avatar_action, "happy")
+        self.assertEqual(pet_res.state.avatar_motion_state, "happy")
+
+        # Fresh signal now unlocks the gate
+        ok_after, reason_after = evaluate_heartbeat_gate(
+            self.db,
+            get_or_create_self_state(self.db, workspace_id=self.workspace_id, user_id=self.user_id),
+            force=False,
+            now=datetime.now(timezone.utc) + timedelta(minutes=45),
+        )
+        self.assertTrue(ok_after)
+        self.assertEqual(reason_after, "ready")
+
+    def test_behavioral_eval_workspace_signals_and_creative_guardrails(self) -> None:
+        from app.domain.models import Goal, Graph, GraphRevision
+        from app.services.living_agent_creative import (
+            decide_autonomous_episode,
+            extract_workspace_context_signals,
+            sanitize_creative_svg,
+            validate_creative_html,
+        )
+
+        now = datetime.now(timezone.utc)
+        goal = Goal(
+            id="goal-1",
+            workspace_id=self.workspace_id,
+            title="本体图谱研究",
+            raw_prompt="研究本体图谱结构与演化",
+        )
+        self.db.add(goal)
+        graph = Graph(
+            id="graph-1",
+            workspace_id=self.workspace_id,
+            goal_id=goal.id,
+            title="Agent 记忆本体图",
+            revision=6,
+        )
+        self.db.add(graph)
+        for i in range(4):
+            self.db.add(
+                GraphRevision(
+                    id=f"gn-{i}",
+                    workspace_id=self.workspace_id,
+                    graph_id=graph.id,
+                    resource_id=f"node-{i}",
+                    revision=i + 1,
+                    actor_id=self.user_id if i < 3 else "other-user",
+                    created_at=now - timedelta(minutes=1),
+                )
+            )
+        self.db.commit()
+
+        signals = extract_workspace_context_signals(
+            self.db, self.workspace_id, user_id=self.user_id, now=now, since=now - timedelta(days=1),
+        )
+        self.assertEqual([s["kind"] for s in signals], ["graph_revision"])
+        self.assertIn("3 次", signals[0]["clue"])
+        self.assertTrue(any("Agent 记忆本体图" in s["clue"] for s in signals))
+
+        # 2. Creative guardrails reject XSS/external scripts
+        self.assertIsNone(sanitize_creative_svg('<svg><script>alert(1)</script></svg>'))
+        self.assertIsNotNone(sanitize_creative_svg('<svg><circle cx="10" cy="10" r="5"/></svg>'))
+        self.assertIsNone(validate_creative_html('<html><script src="https://evil.com/x.js"></script></html>'))
+        self.assertIsNotNone(validate_creative_html('<div>ok</div>'))
+
+        # 3. Low remaining budget forces zero-token rest
+        state = get_or_create_self_state(
+            self.db, workspace_id=self.workspace_id, user_id=self.user_id
+        )
+        state.tokens_used_today = state.daily_token_budget - 100
+        self.db.commit()
+        decision = decide_autonomous_episode(
+            self.db,
+            self.settings,
+            state,
+            candidates=[],
+            recent_activities=[],
+        )
+        self.assertIsNotNone(decision)
+        assert decision is not None
+        self.assertEqual(decision.action, "rest")
+        self.assertEqual(decision.tokens_estimate, 0)

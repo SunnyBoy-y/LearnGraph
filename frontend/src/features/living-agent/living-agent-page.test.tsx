@@ -7,12 +7,15 @@ import * as api from '@/api/living-agent'
 import { LivingAgentPage } from './living-agent-page'
 
 vi.mock('@/api/living-agent', () => ({
+  listAgentIdentities: vi.fn(),
+  createAgentIdentity: vi.fn(),
   getLivingAgentState: vi.fn(),
   updateLivingAgentSettings: vi.fn(),
   listLivingAgentActivities: vi.fn(),
   listLivingAgentGifts: vi.fn(),
   listLivingAgentIntentions: vi.fn(),
   listLivingAgentMemories: vi.fn(),
+  listLivingAgentEvents: vi.fn(),
   getLivingAgentDiary: vi.fn(),
   listIllustratedDiaryEntries: vi.fn(),
   listEmotionEvents: vi.fn(),
@@ -21,6 +24,7 @@ vi.mock('@/api/living-agent', () => ({
   createLifeMemoir: vi.fn(),
   triggerLivingAgentHeartbeat: vi.fn(),
   triggerLivingAgentSurprise: vi.fn(),
+  interactWithCompanion: vi.fn(),
   submitLivingActivityFeedback: vi.fn(),
   approveLivingIntention: vi.fn(),
   dismissLivingIntention: vi.fn(),
@@ -121,6 +125,23 @@ function renderPage() {
 describe('LivingAgentPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(api.listAgentIdentities).mockResolvedValue([
+      {
+        id: 'state-1',
+        identity_name: '咪咪',
+        avatar_color: 'amber',
+        is_default: true,
+        user_callname: '主人',
+        relationship_mode: 'pet',
+        persona_archetype: 'mischievous',
+        companion_style: 'humorous',
+        bio_text: '一只喜欢研究奇怪网页的小猫。',
+        enabled: true,
+        current_status: 'exploring',
+        bound_channels: ['wechat'],
+      },
+    ])
+    vi.mocked(api.listLivingAgentEvents).mockResolvedValue([])
     vi.mocked(api.getLivingAgentState).mockResolvedValue(MOCK_STATE)
     vi.mocked(api.listLivingAgentActivities).mockResolvedValue(MOCK_ACTIVITIES)
     vi.mocked(api.listLivingAgentGifts).mockResolvedValue(MOCK_ACTIVITIES)
@@ -195,33 +216,97 @@ describe('LivingAgentPage', () => {
     vi.mocked(api.listEmotionEvents).mockResolvedValue([])
   })
 
-  it('renders daily status, real activity timeline, and switches to settings/gifts tabs', async () => {
+  it('renders character cover, 5 converged tabs, memoir slideshow, and runtime details drawer', async () => {
     renderPage()
-    expect(await screen.findByText(/TA 的日常 · LearnGraph/)).toBeInTheDocument()
+    expect(await screen.findByText('你好，我是LearnGraph。')).toBeInTheDocument()
+    expect(vi.mocked(api.getLivingAgentState)).toHaveBeenCalledWith(undefined)
     expect(screen.getByText('知识迷宫小游戏')).toBeInTheDocument()
-    expect(screen.getByText('已通过微信送达')).toBeInTheDocument()
+    expect(screen.getByText('已通过微信分享')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /自由活动设置/ }))
-    expect(await screen.findByText('让 TA 自由活动')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /毒舌/ }))
+    // Engineering metrics live inside Runtime Details drawer, not on primary home
+    fireEvent.click(screen.getByRole('button', { name: /运行详情/ }))
+    expect(await screen.findByText(/运行详情 · LearnGraph/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('dialog', { name: '运行详情' }).querySelector('button') as HTMLElement)
+
+    // About tab holds profile + autonomy settings
+    fireEvent.click(screen.getByRole('button', { name: /^关于我/ }))
+    expect(await screen.findByText('自由活动与打扰边界')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^毒舌/ }))
     await waitFor(() => {
-      expect(vi.mocked(api.updateLivingAgentSettings).mock.calls[0]?.[0]).toEqual({
-        companion_style: 'sharp',
-      })
+      expect(vi.mocked(api.updateLivingAgentSettings)).toHaveBeenCalledWith(
+        { companion_style: 'sharp' },
+        undefined,
+      )
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /TA 的记忆与意图/ }))
+    // Growth tab shows narrative timeline, memoir slideshow & shared memories
+    fireEvent.click(screen.getByRole('button', { name: /^成长/ }))
+    expect(await screen.findByText(/成长历程/)).toBeInTheDocument()
     expect(await screen.findByText('送出了知识迷宫')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '记忆中心' })).toHaveAttribute('href', '/w/ws-1/memory')
+    expect(screen.getByRole('link', { name: '前往记忆中心' })).toHaveAttribute('href', '/w/ws-1/memory')
 
-    fireEvent.click(screen.getByRole('button', { name: /TA 的日记/ }))
+    // Diary tab renders illustrated entries & 3-perspective view
+    fireEvent.click(screen.getByRole('button', { name: /^日记/ }))
     expect(await screen.findByText('今天偷偷做了点没什么用的东西。')).toBeInTheDocument()
     expect(await screen.findByText('今天超级开心！！！奖励自己一朵大红花')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '回顾' })).toHaveAttribute('href', '/w/ws-1/reflections')
     fireEvent.click(screen.getByRole('tab', { name: '我们的故事' }))
     expect(await screen.findByText('把零散对话攒成了共同记忆。')).toBeInTheDocument()
+  })
 
-    fireEvent.click(screen.getByRole('button', { name: /数字档案/ }))
-    expect(await screen.findByText(/认识你的新伙伴/)).toBeInTheDocument()
+  it('shows adoption ritual when onboarding is incomplete and supports zero-LLM pet interaction', async () => {
+    vi.mocked(api.getLivingAgentState).mockResolvedValueOnce({
+      ...MOCK_STATE,
+      onboarding_completed: false,
+      avatar_motion_state: 'idle',
+    })
+    vi.mocked(api.interactWithCompanion).mockResolvedValue({
+      reply: '呼噜呼噜~ 主人回来啦。',
+      avatar_action: 'happy',
+      tokens_used: 0,
+      state: { ...MOCK_STATE, avatar_motion_state: 'happy' },
+    })
+
+    renderPage()
+    expect(await screen.findByLabelText('相遇与领养仪式')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /摸摸头/ }))
+    await waitFor(() => {
+      expect(vi.mocked(api.interactWithCompanion)).toHaveBeenCalledWith(
+        { interaction_type: 'pet' },
+        undefined,
+      )
+    })
+    expect(await screen.findByText('呼噜呼噜~ 主人回来啦。')).toBeInTheDocument()
+  })
+
+  it('fetches shared artifact HTML and renders it via sandboxed srcDoc when opening preview modal', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('<!doctype html><html><body><h1>知识迷宫内容</h1></body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }),
+    )
+    try {
+      renderPage()
+      const previewBtn = await screen.findByRole('button', { name: /看看这个小作品/ })
+      fireEvent.click(previewBtn)
+
+      const dialog = await screen.findByRole('dialog', { name: '知识迷宫小游戏' })
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          '/api/v1/artifact-share/tok-maze',
+          expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        )
+      })
+      const iframe = await waitFor(() => {
+        const frame = dialog.querySelector('iframe')
+        expect(frame).not.toBeNull()
+        return frame as HTMLIFrameElement
+      })
+      expect(iframe.getAttribute('sandbox')).toBe('allow-scripts')
+      expect(iframe.getAttribute('srcdoc')).toContain('知识迷宫内容')
+    } finally {
+      fetchMock.mockRestore()
+    }
   })
 })

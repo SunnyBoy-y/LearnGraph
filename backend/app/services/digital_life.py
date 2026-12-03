@@ -647,8 +647,10 @@ def generate_life_memoir_slides(
 <style>
   :root {{ --bg:#f7f3ea; --card:#fffdf8; --ink:#2e261d; --muted:#746552; --line:#e4dac7; --accent:#b97f3b; }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:var(--ink); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }}
-  .deck {{ max-width:780px; width:100%; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:28px 32px; box-shadow:0 18px 46px rgba(60,44,20,.08); }}
+  body {{ margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:var(--ink); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:clamp(12px, 4vw, 24px); overflow-wrap:anywhere; }}
+  img, video, svg {{ max-width:100%; height:auto; }}
+  pre {{ overflow-x:auto; }}
+  .deck {{ max-width:780px; width:100%; min-width:0; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:clamp(18px, 4vw, 28px) clamp(16px, 4vw, 32px); box-shadow:0 18px 46px rgba(60,44,20,.08); }}
   .slide {{ display:none; min-height:360px; }}
   .slide.active {{ display:block; }}
   .idx {{ font-size:12px; color:var(--accent); font-weight:700; margin-bottom:8px; }}

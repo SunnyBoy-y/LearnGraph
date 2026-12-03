@@ -122,8 +122,10 @@ def _render_birthday_html(identity_name: str, memories: list[str], topics: list[
 <style>
   :root {{ --bg:#faf6ee; --ink:#2c251e; --muted:#746757; --accent:#c48b3f; --card:#fffdf8; --line:#e8dfd1; }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:var(--ink); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }}
-  .wrap {{ max-width:680px; width:100%; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:32px 28px; box-shadow:0 18px 50px rgba(68,49,24,.08); text-align:center; }}
+  body {{ margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:var(--ink); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:clamp(12px, 4vw, 24px); overflow-wrap:anywhere; }}
+  img, video, svg {{ max-width:100%; height:auto; }}
+  pre {{ overflow-x:auto; }}
+  .wrap {{ max-width:680px; width:100%; min-width:0; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:clamp(18px, 4vw, 32px) clamp(16px, 4vw, 28px); box-shadow:0 18px 50px rgba(68,49,24,.08); text-align:center; }}
   .cat {{ width:86px; height:86px; margin:0 auto 14px; border-radius:24px; background:#efe5d4; display:grid; place-items:center; font-size:40px; transition:transform .25s ease; }}
   .cat.happy {{ transform:scale(1.08) rotate(-4deg); }}
   h1 {{ margin:6px 0 8px; font-size:30px; letter-spacing:0; }}
@@ -199,12 +201,14 @@ def _render_knowledge_maze_html(identity_name: str, topics: list[str]) -> str:
 <style>
   :root {{ --bg:#f4f7f2; --ink:#223026; --muted:#5c6f61; --accent:#4e7a5b; --card:#ffffff; --line:#d8e3d6; }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:var(--ink); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }}
-  .board {{ max-width:680px; width:100%; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:28px; box-shadow:0 16px 40px rgba(34,48,38,.07); }}
+  body {{ margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:var(--ink); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:clamp(12px, 4vw, 24px); overflow-wrap:anywhere; }}
+  img, video, svg {{ max-width:100%; height:auto; }}
+  pre {{ overflow-x:auto; }}
+  .board {{ max-width:680px; width:100%; min-width:0; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:clamp(16px, 4vw, 28px); box-shadow:0 16px 40px rgba(34,48,38,.07); }}
   h1 {{ margin:0 0 6px; font-size:24px; }}
   .desc {{ margin:0 0 20px; color:var(--muted); font-size:14px; }}
-  .path {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }}
-  .node {{ text-align:left; border:1px solid var(--line); background:#f9fbf8; border-radius:12px; padding:14px; cursor:pointer; transition:border-color .2s, background .2s; }}
+  .path {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:12px; }}
+  .node {{ min-width:0; text-align:left; border:1px solid var(--line); background:#f9fbf8; border-radius:12px; padding:14px; cursor:pointer; transition:border-color .2s, background .2s; }}
   .node.visited {{ border-color:var(--accent); background:#eaf3ec; }}
   .step {{ display:block; font-size:12px; color:var(--accent); font-weight:700; margin-bottom:4px; }}
   .name {{ font-size:14px; font-weight:600; color:var(--ink); }}
@@ -266,14 +270,16 @@ def _render_research_or_milestone_html(
 <style>
   :root {{ --bg:#f7f8fa; --ink:#1f242d; --muted:#5c6473; --accent:#2d6a8e; --card:#fff; --line:#e2e6ee; }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:var(--ink); padding:28px 20px; }}
-  .wrap {{ max-width:740px; margin:0 auto; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:28px; }}
+  body {{ margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:var(--ink); padding:clamp(12px, 4vw, 28px) clamp(12px, 4vw, 20px); overflow-wrap:anywhere; }}
+  img, video, svg {{ max-width:100%; height:auto; }}
+  pre {{ overflow-x:auto; }}
+  .wrap {{ max-width:740px; width:100%; min-width:0; margin:0 auto; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:clamp(16px, 4vw, 28px); }}
   .badge {{ display:inline-block; font-size:12px; font-weight:600; color:var(--accent); background:#e9f3f8; padding:4px 10px; border-radius:999px; margin-bottom:10px; }}
-  h1 {{ margin:0 0 8px; font-size:24px; }}
-  .sub {{ margin:0 0 22px; color:var(--muted); font-size:14px; line-height:1.6; }}
-  .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin-bottom:20px; }}
-  .card {{ border:1px solid var(--line); border-radius:10px; padding:14px; background:#fbfcfd; }}
-  .card h3 {{ margin:0 0 6px; font-size:15px; }}
+  h1 {{ margin:0 0 8px; font-size:clamp(20px, 5vw, 24px); line-height:1.35; overflow-wrap:anywhere; }}
+  .sub {{ margin:0 0 22px; color:var(--muted); font-size:14px; line-height:1.6; overflow-wrap:anywhere; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:12px; margin-bottom:20px; }}
+  .card {{ min-width:0; border:1px solid var(--line); border-radius:10px; padding:14px; background:#fbfcfd; }}
+  .card h3 {{ margin:0 0 6px; font-size:15px; overflow-wrap:anywhere; }}
   .card p {{ margin:0; font-size:13px; color:var(--muted); line-height:1.55; }}
   .notes {{ border-top:1px solid var(--line); padding-top:16px; font-size:13.5px; color:var(--muted); }}
   .notes ul {{ margin:8px 0 0; padding-left:18px; line-height:1.7; }}

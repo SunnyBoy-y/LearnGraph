@@ -150,6 +150,8 @@ class AgentSelfState(Base, TimestampMixin, WorkspaceScopedMixin):
     # Live runtime status
     current_status: Mapped[str] = mapped_column(String(32), default="resting")
     status_note: Mapped[str] = mapped_column(String(240), default="安静待着，等一个值得琢磨的新念头。")
+    last_signal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_signal_reason: Mapped[str] = mapped_column(String(160), default="")
     last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_reflection_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_proactive_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

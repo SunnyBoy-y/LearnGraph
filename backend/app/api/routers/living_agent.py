@@ -24,6 +24,8 @@ from app.domain.schemas.living_agent import (
     AgentIdentityCreateRequest,
     AgentIdentitySummaryView,
     AgentIntentionView,
+    CompanionInteractRequest,
+    CompanionInteractResponse,
     CompanionOnboardingRequest,
     HeartbeatTriggerRequest,
     HeartbeatTriggerResponse,
@@ -50,6 +52,7 @@ from app.services.living_agent_runtime import (
     flush_delivery_outbox,
     get_living_agent_diary,
     get_or_create_self_state,
+    interact_with_companion,
     list_agent_identities,
     run_heartbeat_cycle,
     serialize_activity,
@@ -170,20 +173,17 @@ def list_living_agent_activities(
 def list_living_agent_gifts(
     db: DB,
     context: CurrentWorkspace,
+    agent_identity_id: str | None = Query(default=None),
     limit: int = Query(default=24, ge=1, le=100),
 ) -> list[AgentActivityLogView]:
-    rows = list(
-        db.scalars(
-            select(AgentActivityLog)
-            .where(
-                AgentActivityLog.workspace_id == context.workspace_id,
-                AgentActivityLog.user_id == context.principal.user_id,
-                AgentActivityLog.artifact_id.is_not(None),
-            )
-            .order_by(AgentActivityLog.created_at.desc())
-            .limit(limit)
-        )
+    stmt = select(AgentActivityLog).where(
+        AgentActivityLog.workspace_id == context.workspace_id,
+        AgentActivityLog.user_id == context.principal.user_id,
+        AgentActivityLog.artifact_id.is_not(None),
     )
+    if isinstance(agent_identity_id, str) and agent_identity_id.strip():
+        stmt = stmt.where(AgentActivityLog.agent_identity_id == agent_identity_id.strip())
+    rows = list(db.scalars(stmt.order_by(AgentActivityLog.created_at.desc()).limit(limit)))
     return [serialize_activity(row) for row in rows]
 
 
@@ -210,19 +210,16 @@ def post_activity_feedback(
 def list_living_agent_intentions(
     db: DB,
     context: CurrentWorkspace,
+    agent_identity_id: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
 ) -> list[AgentIntentionView]:
-    rows = list(
-        db.scalars(
-            select(AgentIntention)
-            .where(
-                AgentIntention.workspace_id == context.workspace_id,
-                AgentIntention.user_id == context.principal.user_id,
-            )
-            .order_by(AgentIntention.created_at.desc())
-            .limit(limit)
-        )
+    stmt = select(AgentIntention).where(
+        AgentIntention.workspace_id == context.workspace_id,
+        AgentIntention.user_id == context.principal.user_id,
     )
+    if isinstance(agent_identity_id, str) and agent_identity_id.strip():
+        stmt = stmt.where(AgentIntention.agent_identity_id == agent_identity_id.strip())
+    rows = list(db.scalars(stmt.order_by(AgentIntention.created_at.desc()).limit(limit)))
     return [serialize_intention(row) for row in rows]
 
 
@@ -338,19 +335,16 @@ def read_living_agent_diary(
 def list_living_agent_events(
     db: DB,
     context: CurrentWorkspace,
+    agent_identity_id: str | None = Query(default=None),
     limit: int = Query(default=40, ge=1, le=200),
 ) -> list[AgentActivityEventView]:
-    rows = list(
-        db.scalars(
-            select(AgentActivityEvent)
-            .where(
-                AgentActivityEvent.workspace_id == context.workspace_id,
-                AgentActivityEvent.user_id == context.principal.user_id,
-            )
-            .order_by(AgentActivityEvent.created_at.desc())
-            .limit(limit)
-        )
+    stmt = select(AgentActivityEvent).where(
+        AgentActivityEvent.workspace_id == context.workspace_id,
+        AgentActivityEvent.user_id == context.principal.user_id,
     )
+    if isinstance(agent_identity_id, str) and agent_identity_id.strip():
+        stmt = stmt.where(AgentActivityEvent.agent_identity_id == agent_identity_id.strip())
+    rows = list(db.scalars(stmt.order_by(AgentActivityEvent.created_at.desc()).limit(limit)))
     return [serialize_event(row) for row in rows]
 
 
@@ -412,6 +406,24 @@ def onboard_companion(
     }
 
 
+@router.post("/interact", response_model=CompanionInteractResponse)
+def interact_living_agent(
+    payload: CompanionInteractRequest,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+    agent_identity_id: str | None = Query(default=None),
+) -> CompanionInteractResponse:
+    return interact_with_companion(
+        db,
+        settings,
+        workspace_id=context.workspace_id,
+        user_id=context.principal.user_id,
+        req=payload,
+        agent_identity_id=agent_identity_id,
+    )
+
+
 @router.get("/diary-entries", response_model=list[AgentDiaryEntryView])
 def list_illustrated_diary_entries(
     db: DB,
@@ -433,19 +445,16 @@ def list_illustrated_diary_entries(
 def list_emotion_events(
     db: DB,
     context: CurrentWorkspace,
+    agent_identity_id: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
 ) -> list[AgentEmotionEventView]:
-    rows = list(
-        db.scalars(
-            select(AgentEmotionEvent)
-            .where(
-                AgentEmotionEvent.workspace_id == context.workspace_id,
-                AgentEmotionEvent.user_id == context.principal.user_id,
-            )
-            .order_by(AgentEmotionEvent.created_at.desc())
-            .limit(limit)
-        )
+    stmt = select(AgentEmotionEvent).where(
+        AgentEmotionEvent.workspace_id == context.workspace_id,
+        AgentEmotionEvent.user_id == context.principal.user_id,
     )
+    if isinstance(agent_identity_id, str) and agent_identity_id.strip():
+        stmt = stmt.where(AgentEmotionEvent.agent_identity_id == agent_identity_id.strip())
+    rows = list(db.scalars(stmt.order_by(AgentEmotionEvent.created_at.desc()).limit(limit)))
     return [serialize_emotion_event(row) for row in rows]
 
 
@@ -533,6 +542,7 @@ def trigger_living_agent_surprise(
     db: DB,
     context: CurrentWorkspace,
     settings: AppSettings,
+    agent_identity_id: str | None = Query(default=None),
 ) -> SurpriseTriggerResponse:
     return trigger_surprise_gift(
         db,
@@ -540,4 +550,5 @@ def trigger_living_agent_surprise(
         workspace_id=context.workspace_id,
         user_id=context.principal.user_id,
         req=payload,
+        agent_identity_id=agent_identity_id,
     )
