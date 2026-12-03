@@ -18,6 +18,8 @@ ReflectionNarrativeForm = Literal[
     "comic_note",
     "sharp_review",
     "short_note",
+    "magazine",
+    "timeline_story",
 ]
 ReflectionPerspective = Literal["you", "me", "us"]
 ReflectionMemoryCategory = Literal[
@@ -30,9 +32,24 @@ ReflectionMemoryCategory = Literal[
 ]
 ReflectionShareChannel = Literal["wechat", "feishu"]
 
+ReflectionJournalTheme = Literal[
+    "paper",
+    "editorial",
+    "minimal",
+    "warm_letter",
+    "sketch",
+]
+ReflectionJournalLayout = Literal[
+    "single_column",
+    "editorial_split",
+    "letter",
+    "quiet_note",
+    "timeline_focus",
+]
+
 
 class ReflectionDiaryBlock(BaseModel):
-    """Flexible rich-media block inside a free-form autonomous agent diary."""
+    """Flexible rich-media block inside a free-form generative personal journal."""
 
     id: str = ""
     kind: Literal[
@@ -45,13 +62,34 @@ class ReflectionDiaryBlock(BaseModel):
         "autonomous_plan",
         "strategy_proposal",
         "divider",
+        "quote",
+        "timeline",
+        "chart",
+        "two_column",
+        "html_canvas",
+        "magic_card",
     ]
     title: str = ""
     markdown: str = ""
     svg: str = ""
+    html: str = ""
     caption: str = ""
     tone: str = "neutral"
     data: dict[str, Any] = Field(default_factory=dict)
+
+
+class ReflectionJournalDocument(BaseModel):
+    """AI-authored free-form journal document rendered on the generative canvas."""
+
+    schema_version: int = 1
+    title: str = ""
+    subtitle: str = ""
+    date_label: str = ""
+    issue_label: str = ""
+    theme: ReflectionJournalTheme = "paper"
+    layout: ReflectionJournalLayout = "single_column"
+    reading_note: str = ""
+    content_blocks: list[ReflectionDiaryBlock] = Field(default_factory=list)
 
 
 class ReflectionAutonomousIntentionView(BaseModel):
@@ -241,6 +279,7 @@ class ReflectionReportDetailView(BaseModel):
     narrative_form: ReflectionNarrativeForm = "observation"
     perspectives_used: list[ReflectionPerspective] = Field(default_factory=list)
     blocks: list[ReflectionDiaryBlock] = Field(default_factory=list)
+    journal_document: ReflectionJournalDocument | None = None
     autonomous_intentions: list[ReflectionAutonomousIntentionView] = Field(default_factory=list)
     strategy_proposals: list[ReflectionStrategyProposalView] = Field(default_factory=list)
     continuity_refs: list[ReflectionContinuityRef] = Field(default_factory=list)

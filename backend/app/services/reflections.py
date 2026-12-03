@@ -53,6 +53,7 @@ from app.domain.schemas.reflections import (
     ReflectionFollowupResponse,
     ReflectionGenerateRequest,
     ReflectionGoalDriftItem,
+    ReflectionJournalDocument,
     ReflectionKnowledgeNode,
     ReflectionMemorableMoment,
     ReflectionNotesUpdateRequest,
@@ -170,10 +171,29 @@ _VALID_BLOCK_KINDS = frozenset(
         "autonomous_plan",
         "strategy_proposal",
         "divider",
+        "quote",
+        "timeline",
+        "chart",
+        "two_column",
+        "html_canvas",
+        "magic_card",
     }
 )
 _VALID_NARRATIVE_FORMS = frozenset(
-    {"observation", "essay", "letter", "comic_note", "sharp_review", "short_note"}
+    {
+        "observation",
+        "essay",
+        "letter",
+        "comic_note",
+        "sharp_review",
+        "short_note",
+        "magazine",
+        "timeline_story",
+    }
+)
+_VALID_JOURNAL_THEMES = frozenset({"paper", "editorial", "minimal", "warm_letter", "sketch"})
+_VALID_JOURNAL_LAYOUTS = frozenset(
+    {"single_column", "editorial_split", "letter", "quiet_note", "timeline_focus"}
 )
 _VALID_MEMORY_CATEGORIES = frozenset(
     {
@@ -196,7 +216,128 @@ def _sanitize_inline_svg(raw_svg: str) -> str:
     cleaned = re.sub(r"<script[\s\S]*?</script>", "", text, flags=re.IGNORECASE)
     cleaned = re.sub(r"\son[a-z]+\s*=\s*(['\"]).*?\1", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"javascript:", "", cleaned, flags=re.IGNORECASE)
-    return cleaned[:12000]
+    return cleaned[:16000]
+
+
+def _sanitize_sandbox_html(raw_html: str) -> str:
+    text = (raw_html or "").strip()
+    if not text:
+        return ""
+    # Keep bounded HTML for isolated iframe rendering; strip obvious script tags for static canvas blocks.
+    cleaned = re.sub(r"<script[\s\S]*?</script>", "", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\son[a-z]+\s*=\s*(['\"]).*?\1", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"javascript:", "", cleaned, flags=re.IGNORECASE)
+    return cleaned[:24000]
+
+
+def _normalize_diary_block(
+    item: Any,
+    idx: int,
+    *,
+    depth: int = 0,
+) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    b_kind = str(item.get("kind") or "").strip()
+    if b_kind not in _VALID_BLOCK_KINDS:
+        return None
+    if b_kind == "two_column" and depth >= 1:
+        return None
+    b_svg = _sanitize_inline_svg(str(item.get("svg") or "")) if b_kind in {"illustration", "diagram"} else ""
+    if b_kind == "illustration" and not b_svg:
+        return None
+    b_html = _sanitize_sandbox_html(str(item.get("html") or "")) if b_kind == "html_canvas" else ""
+    if b_kind == "html_canvas" and not b_html:
+        return None
+    raw_data = dict(item.get("data") or {}) if isinstance(item.get("data"), dict) else {}
+    if b_kind == "two_column":
+        left_raw = raw_data.get("left")
+        right_raw = raw_data.get("right")
+        left_blocks = [
+            blk
+            for sub_i, sub in enumerate(left_raw[:4] if isinstance(left_raw, list) else [])
+            if (blk := _normalize_diary_block(sub, sub_i, depth=depth + 1)) is not None
+        ]
+        right_blocks = [
+            blk
+            for sub_i, sub in enumerate(right_raw[:4] if isinstance(right_raw, list) else [])
+            if (blk := _normalize_diary_block(sub, sub_i, depth=depth + 1)) is not None
+        ]
+        if not left_blocks and not right_blocks:
+            return None
+        ratio = str(raw_data.get("ratio") or "balanced")
+        if ratio not in {"balanced", "wide_left", "wide_right"}:
+            ratio = "balanced"
+        raw_data = {"ratio": ratio, "left": left_blocks, "right": right_blocks}
+    return ReflectionDiaryBlock(
+        id=str(item.get("id") or f"blk-{idx + 1}"),
+        kind=b_kind,  # type: ignore[arg-type]
+        title=_truncate(str(item.get("title") or ""), 120),
+        markdown=str(item.get("markdown") or "")[:3600],
+        svg=b_svg,
+        html=b_html,
+        caption=_truncate(str(item.get("caption") or ""), 240),
+        tone=str(item.get("tone") or "neutral")[:24],
+        data=raw_data,
+    ).model_dump()
+
+
+def _format_issue_label(period_type: ReflectionPeriodType, period_key: str) -> str:
+    if period_type == "daily" and len(period_key) == 10 and period_key[-2:].isdigit():
+        return f"个人回顾 / {period_key[-2:].zfill(3)}"
+    if period_type == "weekly":
+        return f"周度特辑 / {period_key}"
+    if period_type == "monthly":
+        return f"月度专刊 / {period_key}"
+    return f"个人回顾 / {period_key}"
+
+
+def _build_quiet_horizon_svg() -> str:
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 190" fill="none">'
+        '<circle cx="485" cy="64" r="38" fill="#E3C792"/>'
+        '<path d="M0 165 Q175 88 355 152 Q510 92 680 144 L680 190 L0 190 Z" fill="#DDE4D6"/>'
+        '<path d="M0 174 Q165 138 310 176 Q495 128 680 168 L680 190 L0 190 Z" fill="#AABBA1"/>'
+        '<line x1="138" y1="92" x2="138" y2="146" stroke="#7E8D76" stroke-width="3" stroke-linecap="round"/>'
+        '<line x1="138" y1="112" x2="122" y2="96" stroke="#7E8D76" stroke-width="2.5" stroke-linecap="round"/>'
+        '<line x1="138" y1="110" x2="156" y2="90" stroke="#7E8D76" stroke-width="2.5" stroke-linecap="round"/>'
+        '<line x1="566" y1="104" x2="566" y2="146" stroke="#7E8D76" stroke-width="2.5" stroke-linecap="round"/>'
+        '<line x1="566" y1="120" x2="552" y2="108" stroke="#7E8D76" stroke-width="2.2" stroke-linecap="round"/>'
+        "</svg>"
+    )
+
+
+def _build_exploration_blocks_svg(left_label: str, right_label: str) -> str:
+    safe_left = _truncate(left_label or "灵光一闪", 14).replace("<", "").replace(">", "").replace("&", "")
+    safe_right = _truncate(right_label or "亲手验证", 14).replace("<", "").replace(">", "").replace("&", "")
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 230" fill="none">'
+        '<g stroke="#E5E1D6" stroke-width="1">'
+        '<line x1="40" y1="30" x2="640" y2="30"/><line x1="40" y1="75" x2="640" y2="75"/>'
+        '<line x1="40" y1="120" x2="640" y2="120"/><line x1="40" y1="165" x2="640" y2="165"/>'
+        '<line x1="40" y1="210" x2="640" y2="210"/>'
+        '<line x1="100" y1="20" x2="100" y2="215"/><line x1="220" y1="20" x2="220" y2="215"/>'
+        '<line x1="340" y1="20" x2="340" y2="215"/><line x1="460" y1="20" x2="460" y2="215"/>'
+        '<line x1="580" y1="20" x2="580" y2="215"/>'
+        "</g>"
+        '<ellipse cx="340" cy="196" rx="140" ry="16" fill="#E6E1D3"/>'
+        '<g stroke="#6C5B47" stroke-width="1.4" stroke-linejoin="round">'
+        '<polygon points="240,124 310,84 380,124 310,164" fill="#A5BC94"/>'
+        '<polygon points="240,124 310,164 310,204 240,164" fill="#B59B7E"/>'
+        '<polygon points="380,124 310,164 310,204 380,164" fill="#9A8064"/>'
+        '<polygon points="310,84 380,44 450,84 380,124" fill="#9EB88C"/>'
+        '<polygon points="310,84 380,124 380,164 310,124" fill="#B09678"/>'
+        '<polygon points="450,84 380,124 380,164 450,124" fill="#8E755B"/>'
+        '<polygon points="292,56 350,24 408,56 350,88" fill="#B4CA9F"/>'
+        '<polygon points="292,56 350,88 350,124 292,92" fill="#BA9F82"/>'
+        '<polygon points="408,56 350,88 350,124 408,92" fill="#9B8267"/>'
+        "</g>"
+        '<path d="M168 62 Q218 48 265 78" stroke="#7A8A73" stroke-width="1.5" stroke-dasharray="5 5"/>'
+        '<path d="M518 72 Q482 106 432 118" stroke="#7A8A73" stroke-width="1.5" stroke-dasharray="5 5"/>'
+        f'<text x="64" y="66" fill="#5D594F" font-size="14" font-family="sans-serif">{safe_left}</text>'
+        f'<text x="498" y="62" fill="#5D594F" font-size="14" font-family="sans-serif">{safe_right}</text>'
+        "</svg>"
+    )
 
 
 def _infer_memory_category(record_kind: str, raw_category: str | None = None) -> str:
@@ -1691,9 +1832,9 @@ class ReflectionService:
             else "调侃仅针对具体行为、决策与工作习惯，严禁攻击人格、外貌或能力。"
         )
         period_guidance = {
-            "daily": "每日回顾（归属于 LearnGraph 用户）：聚焦今天完成了哪些任务、学习了哪些知识、有什么收获和不足。语气可专业也可轻度幽默，但不使用小猫/宠物人格自称。",
-            "weekly": "每周回顾（归属于 LearnGraph 用户）：串联跨日进展、知识脉络与习惯复盘（不要把「侧边对话」「学习助手」这种通用标题当成循环），保持专业清晰且有启发。",
-            "monthly": "月度成长分析（归属于 LearnGraph 用户）：总结本月关键产出、长期目标推进与方法论沉淀，并撰写一段真诚清晰的月度复盘信(letter_text)，不使用宠物/陪伴角色自称。",
+            "daily": "每日个人回顾：像一位敏锐的私人杂志编辑与老朋友，替用户发现今天真正值得留存的线索、转折、收获或小吐槽。",
+            "weekly": "每周个人特辑：串联跨日进展、知识脉络、反复出现的行为模式与前后呼应（不要把「侧边对话」「学习助手」这种通用标题当成循环）。",
+            "monthly": "月度个人专刊：以长焦视角回望本月关键变化、真实沉淀与习惯演进，并撰写一段真诚清晰的月度复盘信(letter_text)。",
         }[period_type]
 
         compact_context = {
@@ -1731,8 +1872,14 @@ class ReflectionService:
                 for r in activity["sub_reports"][:10]
             ],
             "prior_diaries": [
-                {"period_key": r.period_key, "headline": r.headline, "summary": _truncate(r.summary, 140)}
-                for r in activity["prior_reports"][:3]
+                {
+                    "period_key": r.period_key,
+                    "headline": r.headline,
+                    "summary": _truncate(r.summary, 160),
+                    "narrative_form": str((r.payload_json or {}).get("narrative_form") or ""),
+                    "layout": str(((r.payload_json or {}).get("journal_document") or {}).get("layout") or ""),
+                }
+                for r in activity["prior_reports"][:5]
             ],
             "agent_own_activities": [
                 {
@@ -1763,43 +1910,59 @@ class ReflectionService:
                 for m in activity["recent_agent_memories"][:5]
             ],
             "weekly_loops": activity["weekly_loops"],
+            "on_this_day": activity["on_this_day"],
             "goal_drift": activity["goal_drift"],
             "manual_notes": _truncate(activity["manual_notes"], 600),
         }
 
         prompt = (
-            f"你是 {identity_name}，一个在 LearnGraph 中持续运行的自主智能体，正在写今天的观察日记。\n"
+            "你是 LearnGraph 的个人回顾编辑（拥有观察、评论、插画与杂志排版能力的私人日记作者）。\n"
+            "核心定位：回顾不是数据看板，不是固定栏目填空，而是一本每天都不一样的个人回顾日记。\n"
             f"任务：{period_guidance}\n"
-            f"风格要求：{style_preset.label}（{style_preset.description}）。{soften_note}\n"
-            "铁律：\n"
-            "1. 你是这篇日记的真正编辑者：自由决定文章结构、叙述视角（you=观察用户 / me=记录自己真实的探索与思考 / us=我们共同的经历）、语气与节奏。幽默和洞察自然融入正文，绝不要写成机械填表式的后台报表，不要重复套话。\n"
-            "2. 严格基于下方真实数据写作：禁止虚构用户线下经历、禁止虚构你实际未执行过的任务、禁止把计划中(pending)的自主意图说成已完成。如果今天用户没有上线但你有真实 agent_own_activities，就诚实写「我的一天」。\n"
-            "3. 候选记忆(candidates)必须区分 memory_category（short_term_state | factual_memory | long_term_preference | shared_experience | agent_experience | behavior_strategy），只能提炼自真实证据，绝不把你的主观评价当成用户事实。\n"
-            "4. 自主意图(autonomous_intentions)和行为策略提案(strategy_proposals)都是可选的（没必要时返回空数组 []）；不要为了凑数硬造任务。\n"
-            "5. 严格输出一个 JSON 对象，不要输出额外解释。JSON 字段：\n"
+            f"基础底色：{style_preset.label}（{style_preset.description}）。{soften_note}\n"
+            "创作原则（必须遵守）：\n"
+            "1. 自主选题与排版：根据今天真实发生的事情，自由决定主题、标题、篇幅、版式(layout)、视觉基调(theme)和内容块组合，不要套用固定模板。尽量避免与 prior_diaries 最近一篇使用完全相同的 layout 和结构。\n"
+            "2. 有话则长，无话则短：探索欲旺盛的一天可以做杂志风图文混排、绘制主题 SVG 插画或事件时间线；忙碌打转的一天只需一个循环图和一段真正有价值的反思；平淡安静的一天只需 2-3 句留白短记（不要为了填满页面强行凑洞察、统计数字或金句）。\n"
+            "3. 克制与真实：有值得可视化的内容才画图/图表；有值得吐槽的才自然融入叙事；有值得记录的原话才引用；没有实际成果绝不虚构；禁止虚构用户线下经历或把 pending 意图说成已完成。不要使用小猫/宠物自称。\n"
+            "4. 跨时间连续性：如果 prior_diaries 或 on_this_day 里有前后呼应的线索（例如之前反复提过的问题今天终于推进了，或某个模式再次出现），请自然地在正文里点出来。\n"
+            "5. 底层协议分离：stats/evidence_refs/candidates/strategy_proposals 等继续作为结构化内部字段返回，但不要在 journal_document 里强行逐条照搬。\n"
+            "6. 严格输出一个 JSON 对象，不要输出额外解释。JSON 字段：\n"
             '{\n'
-            '  "author_name": "日记署名抬头，如「本猫的观察日记」或「咪咪的观察日记」",\n'
-            '  "author_signature": "文末落款，如「—— 一只对人类行为感到困惑的猫」",\n'
-            '  "narrative_form": "observation|essay|letter|comic_note|sharp_review|short_note",\n'
+            '  "author_name": "简短栏目名，如「个人回顾」「周度观察」「月度来信」",\n'
+            '  "author_signature": "可选文末轻落款，如「来自今天的学习与探索记录」或留空",\n'
+            '  "narrative_form": "observation|essay|letter|comic_note|sharp_review|short_note|magazine|timeline_story",\n'
             '  "perspectives_used": ["you", "me", "us"],\n'
-            '  "headline": "一句有故事感和个人视角的主标题（10-36字）",\n'
+            '  "headline": "一句有编辑感和故事感的主标题（8-32字）",\n'
             '  "summary": "2-3句自然概述（供列表与时间线预览）",\n'
-            '  "blocks": [\n'
-            '    {"kind": "prose", "title": "可选小标题", "markdown": "自然流畅的Markdown段落，可包含加粗与引用"},\n'
-            '    {"kind": "callout", "markdown": "一句值得留下的追问或洞察", "tone": "emphasis"},\n'
-            '    {"kind": "metrics_strip", "title": "可选引言如：今天，我们留下了不少东西。", "data": {"items": [{"value": "14", "label": "场对话"}]}},\n'
-            '    {"kind": "artifact_highlight", "data": {"items": [{"title": "事件/实验名", "description": "简短观察", "icon": "window|cubes|sparkles|book", "session_id": "可选"}]}},\n'
-            '    {"kind": "diagram", "title": "可选小标题如：我发现了一个有意思的规律。", "caption": "引言说明", "data": {"nodes": ["提出问题", "理解原理", "要求 Demo", "探索边界"], "loop_label": "发现新的问题，再继续探索"}},\n'
-            '    {"kind": "autonomous_plan", "title": "本猫的自主计划", "caption": "由今日观察产生的自主探索意图", "data": {"title": "具体探索目标", "status_label": "待执行"}}\n'
-            '  ],\n'
+            '  "journal_document": {\n'
+            '    "title": "与主标题一致或更具杂志感的大标题",\n'
+            '    "subtitle": "可选副标题/导语",\n'
+            '    "issue_label": "如 个人回顾 / 029 或留空",\n'
+            '    "theme": "paper|editorial|minimal|warm_letter|sketch",\n'
+            '    "layout": "single_column|editorial_split|letter|quiet_note|timeline_focus",\n'
+            '    "reading_note": "可选文末轻注，如「普通的一天，也值得留存。」或「来自今天的学习与探索记录」",\n'
+            '    "content_blocks": [\n'
+            '      {"kind": "prose", "title": "可选小标题", "markdown": "自然流畅的Markdown段落，可包含加粗与引用", "tone": "neutral|warm|muted"},\n'
+            '      {"kind": "illustration", "svg": "<svg viewBox=\\"0 0 680 220\\">...</svg>", "caption": "可选图注（有画面感时才画）"},\n'
+            '      {"kind": "two_column", "data": {"ratio": "balanced|wide_left|wide_right", "left": [], "right": []}},\n'
+            '      {"kind": "quote", "markdown": "值得留存的原话", "caption": "来源/语境", "data": {"speaker": "user|assistant", "session_id": "可选"}},\n'
+            '      {"kind": "callout", "markdown": "一句洞察、吐槽或明日轻建议", "caption": "可选", "tone": "emphasis|gentle|humorous"},\n'
+            '      {"kind": "diagram", "title": "可选", "caption": "可选", "data": {"style": "cycle|flow", "center_title": "可选中心词", "center_subtitle": "可选副词", "nodes": ["节点1", "节点2", "节点3", "节点4"], "loop_label": "可选回环说明"}},\n'
+            '      {"kind": "timeline", "title": "可选", "data": {"items": [{"time": "节点", "title": "事件", "detail": "简述", "session_id": "可选"}]}},\n'
+            '      {"kind": "chart", "title": "可选", "caption": "可选", "data": {"chart_type": "bars", "items": [{"label": "主题", "value": 42, "unit": "%", "tone": "sage|slate|ochre|plum|teal"}]}},\n'
+            '      {"kind": "metrics_strip", "data": {"items": [{"value": "14", "label": "场对话"}], "keywords": ["好奇心", "动手"]}},\n'
+            '      {"kind": "artifact_highlight", "data": {"items": [{"title": "事件/实验名", "description": "简短观察", "icon": "window|cubes|sparkles|book", "session_id": "可选"}]}},\n'
+            '      {"kind": "divider"}\n'
+            '    ]\n'
+            '  },\n'
             '  "takeaways": [{"title": "收获标题", "detail": "具体说明", "session_id": "可选来源会话ID"}],\n'
-            '  "roast_text": "1-2句凝练调侃（与正文呼应）",\n'
-            '  "reflection_text": "1-2句关于明天的轻盈收尾（不要给焦虑的人列十项待办）",\n'
-            '  "letter_text": "仅月报填写：一封有温度的AI长视角信件，日报周报留空字符串",\n'
-            '  "daily_quote": {"text": "当天最值得记住的一句原话", "speaker": "user", "context": "语境", "session_id": "会话ID"},\n'
-            '  "memorable_moment": {"title": "名场面标题", "description": "简短描述", "session_id": "会话ID"},\n'
+            '  "roast_text": "1-2句凝练调侃（无值得吐槽时留空字符串）",\n'
+            '  "reflection_text": "1-2句轻盈收尾（无必要时留空字符串）",\n'
+            '  "letter_text": "仅月报填写：一封有温度的长视角信件，日报周报留空字符串",\n'
+            '  "daily_quote": {"text": "当天最值得记住的一句原话（无则设为null）", "speaker": "user", "context": "语境", "session_id": "会话ID"},\n'
+            '  "memorable_moment": {"title": "名场面标题（无则设为null）", "description": "简短描述", "session_id": "会话ID"},\n'
             '  "candidates": [{"title": "候选记忆标题", "content": "具体事实或偏好", "record_kind": "preference_memory|semantic_memory|procedural_memory|episodic_memory", "memory_category": "short_term_state|factual_memory|long_term_preference|shared_experience|agent_experience|behavior_strategy", "confidence": 0.78, "session_id": "证据会话ID", "excerpt": "证据摘录"}],\n'
-            '  "autonomous_intentions": [{"title": "低风险自主探索任务", "motivation_note": "为什么我想自己去研究这件事", "kind": "explore_topic|create_demo|research_notes", "topic_key": "简短英文或中文主题键", "estimated_tokens": 3500}],\n'
+            '  "autonomous_intentions": [{"title": "低风险自主探索任务（没必要返回空数组）", "motivation_note": "为什么值得后续探索", "kind": "explore_topic|create_demo|research_notes", "topic_key": "简短英文或中文主题键", "estimated_tokens": 3500}],\n'
             '  "strategy_proposals": [{"policy_key": "唯一短键如prefer_interactive_demo", "title": "行为策略标题", "summary": "观察到的模式与拟调整的服务方式", "executor_type": "prompt|action|tool|context|schedule", "instruction_md": "具体可验证的行为规则", "confidence": 0.74}],\n'
             '  "share_snippet": "适合发到微信或飞书的一段自然短消息（3-5句，口语化，不是报告摘要）"\n'
             '}\n'
@@ -1828,6 +1991,7 @@ class ReflectionService:
         return self._normalize_synthesized_output(
             parsed=parsed,
             period_type=period_type,
+            period_key=period_key,
             activity=activity,
             memory_feedback_enabled=memory_feedback_enabled,
         )
@@ -1837,6 +2001,7 @@ class ReflectionService:
         *,
         parsed: dict[str, Any],
         period_type: ReflectionPeriodType,
+        period_key: str = "",
         activity: dict[str, Any],
         memory_feedback_enabled: bool,
     ) -> dict[str, Any]:
@@ -1917,38 +2082,26 @@ class ReflectionService:
                     }
                 )
 
-        # Normalize free-form diary blocks
-        raw_blocks = parsed.get("blocks")
+        # Normalize free-form journal document & blocks
+        raw_journal = parsed.get("journal_document") if isinstance(parsed.get("journal_document"), dict) else {}
+        raw_blocks = (
+            raw_journal.get("content_blocks")
+            if isinstance(raw_journal.get("content_blocks"), list)
+            else parsed.get("blocks")
+        )
         blocks: list[dict[str, Any]] = []
         if isinstance(raw_blocks, list):
             for idx, item in enumerate(raw_blocks[:16]):
-                if not isinstance(item, dict):
-                    continue
-                b_kind = str(item.get("kind") or "").strip()
-                if b_kind not in _VALID_BLOCK_KINDS:
-                    continue
-                b_svg = _sanitize_inline_svg(str(item.get("svg") or "")) if b_kind == "illustration" else ""
-                if b_kind == "illustration" and not b_svg:
-                    continue
-                blocks.append(
-                    ReflectionDiaryBlock(
-                        id=str(item.get("id") or f"blk-{idx + 1}"),
-                        kind=b_kind,  # type: ignore[arg-type]
-                        title=_truncate(str(item.get("title") or ""), 120),
-                        markdown=str(item.get("markdown") or "")[:3000],
-                        svg=b_svg,
-                        caption=_truncate(str(item.get("caption") or ""), 240),
-                        tone=str(item.get("tone") or "neutral")[:24],
-                        data=dict(item.get("data") or {}) if isinstance(item.get("data"), dict) else {},
-                    ).model_dump()
-                )
+                normalized = _normalize_diary_block(item, idx)
+                if normalized is not None:
+                    blocks.append(normalized)
 
         author_name = _truncate(
-            str(parsed.get("author_name") or "LearnGraph · 每日回顾"),
+            str(parsed.get("author_name") or "个人回顾"),
             64,
         )
         author_signature = _truncate(
-            str(parsed.get("author_signature") or "—— LearnGraph 学习与工作回顾"),
+            str(parsed.get("author_signature") or ""),
             80,
         )
         narrative_form = str(parsed.get("narrative_form") or "observation")
@@ -1959,7 +2112,7 @@ class ReflectionService:
             p for p in raw_perspectives if isinstance(p, str) and p in {"you", "me", "us"}
         ] or (["me"] if not activity["sessions"] and activity["agent_activities"] else ["you", "us"])
 
-        headline = _truncate(str(parsed.get("headline") or ""), 120)
+        headline = _truncate(str(parsed.get("headline") or raw_journal.get("title") or ""), 120)
         summary = _truncate(str(parsed.get("summary") or ""), 600)
         roast_text = _truncate(str(parsed.get("roast_text") or ""), 600)
         reflection_text = _truncate(str(parsed.get("reflection_text") or ""), 600)
@@ -1976,6 +2129,48 @@ class ReflectionService:
                 daily_quote=daily_quote,
                 activity=activity,
             )
+
+        journal_theme = str(raw_journal.get("theme") or "").strip()
+        if journal_theme not in _VALID_JOURNAL_THEMES:
+            journal_theme = (
+                "warm_letter"
+                if narrative_form == "letter"
+                else "minimal"
+                if narrative_form == "short_note"
+                else "editorial"
+                if narrative_form == "sharp_review"
+                else "paper"
+            )
+        journal_layout = str(raw_journal.get("layout") or "").strip()
+        if journal_layout not in _VALID_JOURNAL_LAYOUTS:
+            journal_layout = (
+                "letter"
+                if narrative_form == "letter"
+                else "quiet_note"
+                if narrative_form == "short_note"
+                else "timeline_focus"
+                if narrative_form == "timeline_story"
+                else "editorial_split"
+                if narrative_form == "magazine"
+                else "single_column"
+            )
+        journal_document = ReflectionJournalDocument(
+            schema_version=1,
+            title=_truncate(str(raw_journal.get("title") or headline), 120),
+            subtitle=_truncate(str(raw_journal.get("subtitle") or ""), 240),
+            date_label=_truncate(str(raw_journal.get("date_label") or ""), 64),
+            issue_label=_truncate(
+                str(raw_journal.get("issue_label") or _format_issue_label(period_type, period_key)),
+                48,
+            ),
+            theme=journal_theme,  # type: ignore[arg-type]
+            layout=journal_layout,  # type: ignore[arg-type]
+            reading_note=_truncate(
+                str(raw_journal.get("reading_note") or author_signature),
+                160,
+            ),
+            content_blocks=[ReflectionDiaryBlock.model_validate(b) for b in blocks],
+        ).model_dump()
 
         share_snippet = _truncate(
             str(parsed.get("share_snippet") or f"{headline}\n\n{summary}"),
@@ -2001,11 +2196,12 @@ class ReflectionService:
             "evidence_refs": activity["evidence_refs"],
             "suggested_followups": self._suggested_followups(period_type),
             "author_name": author_name,
-            "author_badge": self_state.identity_name or "咪咪",
+            "author_badge": "",
             "author_signature": author_signature,
             "narrative_form": narrative_form,
             "perspectives_used": perspectives_used,
             "blocks": blocks,
+            "journal_document": journal_document,
             "continuity_refs": activity["continuity_refs"],
             "share_snippet": share_snippet,
             "autonomous_intentions": [],
@@ -2309,13 +2505,79 @@ class ReflectionService:
             reflection_final = "明天如果你上线，随时可以把这些探索结果拎出来接着聊。"
             perspectives_used = ["me"]
             narrative_form = "short_note"
+            journal_theme = "minimal"
+            journal_layout = "quiet_note"
+            author_name_final = f"{identity_name}的观察日记"
+            reading_note = "来自今天的后台自主探索记录"
+        elif period_type == "monthly":
+            headline_final = headlines[effective_style]
+            summary_final = summary
+            roast_final = roasts[effective_style]
+            reflection_final = reflection_text
+            perspectives_used = ["you", "us"] + (["me"] if agent_activities or activity["unfinished_intentions"] else [])
+            narrative_form = "letter"
+            journal_theme = "warm_letter"
+            journal_layout = "letter"
+            author_name_final = "月度专刊"
+            reading_note = "写给这一个月走过的路"
+        elif activity["activity_level"] == "light" and len(sessions) <= 2 and not activity["weekly_loops"]:
+            headline_final = "今天，没有什么大事发生。"
+            summary_final = "只聊了几次天，顺手翻看了一些东西，也没有急着立新的计划。"
+            roast_final = ""
+            reflection_final = "那就记到这里吧。不是每一天都需要有突破，也不是每一页日记都必须写满。"
+            perspectives_used = ["you", "us"]
+            narrative_form = "short_note"
+            journal_theme = "minimal"
+            journal_layout = "quiet_note"
+            author_name_final = "个人回顾"
+            reading_note = "普通的一天，也值得留存。"
+        elif activity["weekly_loops"] or (stats.get("pending_validations", 0) >= 3 and stats.get("design_decisions", 0) == 0):
+            headline_final = "今天很忙，但有几个问题似乎一直在原地打转。"
+            summary_final = summary
+            roast_final = roasts[effective_style]
+            reflection_final = reflection_text
+            perspectives_used = ["you", "us"] + (["me"] if agent_activities or activity["unfinished_intentions"] else [])
+            narrative_form = "sharp_review"
+            journal_theme = "editorial"
+            journal_layout = "single_column"
+            author_name_final = "个人回顾"
+            reading_note = "观察与建议，不代表已经确认的行为规律。"
         else:
             headline_final = headlines[effective_style]
             summary_final = summary
             roast_final = roasts[effective_style]
             reflection_final = reflection_text
             perspectives_used = ["you", "us"] + (["me"] if agent_activities or activity["unfinished_intentions"] else [])
-            narrative_form = "letter" if period_type == "monthly" else "observation"
+            prior_reports: list[ReflectionReport] = activity.get("prior_reports") or []
+            prev_form = (
+                str((prior_reports[0].payload_json or {}).get("narrative_form") or "")
+                if prior_reports
+                else ""
+            )
+            if period_type == "weekly" or (len(sessions) >= 4 and prev_form == "magazine"):
+                narrative_form = "timeline_story"
+                journal_theme = "sketch"
+                journal_layout = "timeline_focus"
+                author_name_final = "周度特辑" if period_type == "weekly" else "个人回顾"
+                reading_note = "按时间顺着今天走过的轨迹整理"
+            elif len(sessions) >= 3 and prev_form != "magazine":
+                narrative_form = "magazine"
+                journal_theme = "paper"
+                journal_layout = "editorial_split"
+                author_name_final = "个人回顾"
+                reading_note = "来自今天的学习与探索记录"
+            elif activity["manual_notes"] or (stats.get("design_decisions", 0) >= 1 and prev_form != "essay"):
+                narrative_form = "essay"
+                journal_theme = "warm_letter"
+                journal_layout = "letter"
+                author_name_final = "个人回顾"
+                reading_note = "记下今天想清楚的一件事"
+            else:
+                narrative_form = "observation"
+                journal_theme = "paper" if prev_form != "observation" else "editorial"
+                journal_layout = "single_column"
+                author_name_final = "个人回顾"
+                reading_note = "来自今天的学习与探索记录"
 
         editorial_blocks = self._build_default_editorial_blocks(
             headline=headline_final,
@@ -2327,12 +2589,25 @@ class ReflectionService:
             daily_quote=daily_quote,
             activity=activity,
             agent_only_day=agent_only_day,
+            narrative_form=narrative_form,
         )
         author_signature = {
-            "gentle": f"—— 一直安静陪着你的 {identity_name}",
-            "sharp": f"—— 嘴硬但替你盯着主线的 {identity_name}",
-            "professional": f"—— {identity_name} · 观察记录",
-        }.get(effective_style, f"—— 对人类行为充满好奇的 {identity_name}")
+            "gentle": reading_note,
+            "sharp": reading_note,
+            "professional": reading_note,
+        }.get(effective_style, reading_note)
+
+        journal_document = ReflectionJournalDocument(
+            schema_version=1,
+            title=headline_final,
+            subtitle="",
+            date_label="",
+            issue_label=_format_issue_label(period_type, period_key),
+            theme=journal_theme,  # type: ignore[arg-type]
+            layout=journal_layout,  # type: ignore[arg-type]
+            reading_note=reading_note,
+            content_blocks=[ReflectionDiaryBlock.model_validate(b) for b in editorial_blocks],
+        ).model_dump()
 
         share_snippet = (
             f"今天记了一笔：《{headline_final}》\n"
@@ -2342,12 +2617,13 @@ class ReflectionService:
 
         payload.update(
             {
-                "author_name": f"{identity_name}的观察日记",
-                "author_badge": identity_name,
+                "author_name": author_name_final,
+                "author_badge": "",
                 "author_signature": author_signature,
                 "narrative_form": narrative_form,
                 "perspectives_used": perspectives_used,
                 "blocks": editorial_blocks,
+                "journal_document": journal_document,
                 "continuity_refs": activity["continuity_refs"],
                 "share_snippet": _truncate(share_snippet, 500),
                 "autonomous_intentions": [],
@@ -2381,12 +2657,14 @@ class ReflectionService:
         daily_quote: dict[str, Any] | None,
         activity: dict[str, Any],
         agent_only_day: bool = False,
+        narrative_form: str = "observation",
     ) -> list[dict[str, Any]]:
         blocks: list[dict[str, Any]] = []
         stats = activity["stats"]
         agent_activities: list[AgentActivityLog] = activity.get("agent_activities") or []
         unfinished_intentions: list[AgentIntention] = activity.get("unfinished_intentions") or []
         prior_reports: list[ReflectionReport] = activity.get("prior_reports") or []
+        focus_areas: list[dict[str, Any]] = activity.get("focus_areas") or []
 
         if agent_only_day:
             blocks.append(
@@ -2417,25 +2695,211 @@ class ReflectionService:
                 )
             return blocks
 
+        # Quiet day: serene minimal horizon + short honest note, no forced stats/filler
+        if narrative_form == "short_note":
+            blocks.append(
+                ReflectionDiaryBlock(
+                    id="blk-quiet-art",
+                    kind="illustration",
+                    svg=_build_quiet_horizon_svg(),
+                    tone="minimal",
+                ).model_dump()
+            )
+            blocks.append(
+                ReflectionDiaryBlock(
+                    id="blk-quiet-body",
+                    kind="prose",
+                    markdown="\n\n".join(p for p in [summary, reflection_text] if p),
+                ).model_dump()
+            )
+            return blocks
+
+        # Loop / busy day: cycle diagram + focused reflection + one concrete next step
+        if narrative_form == "sharp_review":
+            blocks.append(
+                ReflectionDiaryBlock(
+                    id="blk-loop-open",
+                    kind="prose",
+                    markdown=summary,
+                ).model_dump()
+            )
+            blocks.append(
+                ReflectionDiaryBlock(
+                    id="blk-loop-diagram",
+                    kind="diagram",
+                    data={
+                        "style": "cycle",
+                        "center_title": "反复推进",
+                        "center_subtitle": "缺少明确验收点",
+                        "nodes": ["发现问题", "提出方案", "继续修改", "再次发现问题"],
+                    },
+                ).model_dump()
+            )
+            if roast_text:
+                blocks.append(
+                    ReflectionDiaryBlock(
+                        id="blk-loop-insight",
+                        kind="prose",
+                        markdown=roast_text,
+                    ).model_dump()
+                )
+            if reflection_text:
+                blocks.append(
+                    ReflectionDiaryBlock(
+                        id="blk-loop-next",
+                        kind="callout",
+                        title="明天不妨只做一件事",
+                        markdown=reflection_text,
+                        tone="emphasis",
+                    ).model_dump()
+                )
+            return blocks
+
+        # Rich exploration day: magazine illustration + narrative + compact metrics + quote/highlights
+        if narrative_form == "magazine":
+            left_lbl = focus_areas[0]["label"] if len(focus_areas) > 0 else "概念探索"
+            right_lbl = focus_areas[1]["label"] if len(focus_areas) > 1 else "动手验证"
+            blocks.append(
+                ReflectionDiaryBlock(
+                    id="blk-mag-split",
+                    kind="two_column",
+                    data={
+                        "ratio": "wide_left",
+                        "left": [
+                            ReflectionDiaryBlock(
+                                id="blk-mag-open",
+                                kind="prose",
+                                markdown=summary,
+                            ).model_dump()
+                        ],
+                        "right": [
+                            ReflectionDiaryBlock(
+                                id="blk-mag-art",
+                                kind="illustration",
+                                svg=_build_exploration_blocks_svg(left_lbl, right_lbl),
+                            ).model_dump()
+                        ],
+                    },
+                ).model_dump()
+            )
+
+        # Timeline story: chronological session/episode trail + optional focus chart
+        if narrative_form == "timeline_story":
+            blocks.append(
+                ReflectionDiaryBlock(
+                    id="blk-tl-open",
+                    kind="prose",
+                    markdown=summary,
+                ).model_dump()
+            )
+            timeline_items = [
+                {
+                    "time": _as_utc(s.created_at).strftime("%H:%M"),
+                    "title": s.title or "对话记录",
+                    "detail": _truncate(s.activity_summary or "", 90),
+                    "session_id": s.id,
+                }
+                for s in (activity.get("sessions") or [])[:5]
+            ]
+            if timeline_items:
+                blocks.append(
+                    ReflectionDiaryBlock(
+                        id="blk-tl-list",
+                        kind="timeline",
+                        title="今天的推进轨迹",
+                        data={"items": timeline_items},
+                    ).model_dump()
+                )
+            if focus_areas:
+                blocks.append(
+                    ReflectionDiaryBlock(
+                        id="blk-tl-chart",
+                        kind="chart",
+                        title="注意力分布",
+                        data={
+                            "chart_type": "bars",
+                            "items": [
+                                {
+                                    "label": fa["label"],
+                                    "value": fa["percentage"],
+                                    "unit": "%",
+                                    "tone": fa.get("color_token") or "sage",
+                                }
+                                for fa in focus_areas[:4]
+                            ],
+                        },
+                    ).model_dump()
+                )
+            if reflection_text:
+                blocks.append(
+                    ReflectionDiaryBlock(
+                        id="blk-tl-close",
+                        kind="callout",
+                        markdown=reflection_text,
+                        tone="gentle",
+                    ).model_dump()
+                )
+            return blocks
+
+        # Essay / reflective letter: warm prose + quote + continuity
+        if narrative_form == "essay":
+            blocks.append(
+                ReflectionDiaryBlock(
+                    id="blk-essay-body",
+                    kind="prose",
+                    tone="warm",
+                    markdown="\n\n".join(p for p in [summary, reflection_text] if p),
+                ).model_dump()
+            )
+            if daily_quote and daily_quote.get("text"):
+                blocks.append(
+                    ReflectionDiaryBlock(
+                        id="blk-essay-quote",
+                        kind="quote",
+                        markdown=f"「{daily_quote['text']}」",
+                        caption=str(daily_quote.get("context") or ""),
+                        data={
+                            "speaker": daily_quote.get("speaker", "user"),
+                            "session_id": (daily_quote.get("evidence_ref") or {}).get("session_id"),
+                        },
+                    ).model_dump()
+                )
+            if prior_reports:
+                prev = prior_reports[0]
+                blocks.append(
+                    ReflectionDiaryBlock(
+                        id="blk-essay-cont",
+                        kind="prose",
+                        tone="muted",
+                        markdown=f"顺着前一篇（{prev.period_key} · 《{prev.headline}》）往下看，今天的节奏更聚焦了一些。",
+                    ).model_dump()
+                )
+            return blocks
+
         opening_parts = [summary]
-        if roast_text:
-            opening_parts.append(roast_text)
-        blocks.append(
-            ReflectionDiaryBlock(
-                id="blk-opening",
-                kind="prose",
-                markdown="\n\n".join(p for p in opening_parts if p),
-            ).model_dump()
-        )
+        if narrative_form != "magazine":
+            if roast_text:
+                opening_parts.append(roast_text)
+            blocks.append(
+                ReflectionDiaryBlock(
+                    id="blk-opening",
+                    kind="prose",
+                    markdown="\n\n".join(p for p in opening_parts if p),
+                ).model_dump()
+            )
 
         if daily_quote and daily_quote.get("text"):
             blocks.append(
                 ReflectionDiaryBlock(
                     id="blk-quote",
-                    kind="callout",
+                    kind="quote",
                     markdown=f"「{daily_quote['text']}」",
                     caption=str(daily_quote.get("context") or ""),
                     tone="emphasis",
+                    data={
+                        "speaker": daily_quote.get("speaker", "user"),
+                        "session_id": (daily_quote.get("evidence_ref") or {}).get("session_id"),
+                    },
                 ).model_dump()
             )
 
@@ -2445,13 +2909,13 @@ class ReflectionService:
                 ReflectionDiaryBlock(
                     id="blk-metrics",
                     kind="metrics_strip",
-                    title="今天，我们留下了不少东西。",
                     data={
                         "items": [
                             {"value": str(stats.get("session_count", 0)), "label": "场对话"},
-                            {"value": str(stats.get("message_count", 0)), "label": "条消息往返"},
-                            {"value": str(stats.get("discussed_topics", 0)), "label": "个讨论主题"},
-                        ]
+                            {"value": str(stats.get("message_count", 0)), "label": "条消息"},
+                            {"value": str(stats.get("discussed_topics", 0)), "label": "个主题"},
+                        ],
+                        "keywords": [fa["label"] for fa in focus_areas[:3] if fa.get("label")],
                     },
                 ).model_dump()
             )
@@ -2471,6 +2935,16 @@ class ReflectionService:
                             for idx, item in enumerate(takeaways[:3])
                         ]
                     },
+                ).model_dump()
+            )
+
+        if roast_text and narrative_form == "magazine":
+            blocks.append(
+                ReflectionDiaryBlock(
+                    id="blk-roast-note",
+                    kind="callout",
+                    markdown=roast_text,
+                    tone="humorous",
                 ).model_dump()
             )
 
@@ -2885,6 +3359,45 @@ class ReflectionService:
         perspectives_used = [
             p for p in (payload.get("perspectives_used") or []) if p in {"you", "me", "us"}
         ]
+        raw_journal = payload.get("journal_document")
+        journal_doc: ReflectionJournalDocument | None = None
+        if isinstance(raw_journal, dict):
+            try:
+                journal_doc = ReflectionJournalDocument.model_validate(raw_journal)
+                if not journal_doc.content_blocks and raw_blocks:
+                    journal_doc.content_blocks = raw_blocks
+            except Exception:
+                journal_doc = None
+        elif raw_blocks:
+            inferred_theme = (
+                "warm_letter"
+                if narrative_form == "letter"
+                else "minimal"
+                if narrative_form == "short_note"
+                else "editorial"
+                if narrative_form == "sharp_review"
+                else "paper"
+            )
+            inferred_layout = (
+                "letter"
+                if narrative_form == "letter"
+                else "quiet_note"
+                if narrative_form == "short_note"
+                else "editorial_split"
+                if narrative_form == "magazine"
+                else "single_column"
+            )
+            journal_doc = ReflectionJournalDocument(
+                schema_version=1,
+                title=row.headline,
+                subtitle="",
+                date_label="",
+                issue_label=_format_issue_label(row.period_type, row.period_key),  # type: ignore[arg-type]
+                theme=inferred_theme,  # type: ignore[arg-type]
+                layout=inferred_layout,  # type: ignore[arg-type]
+                reading_note=str(payload.get("author_signature") or ""),
+                content_blocks=raw_blocks,
+            )
         return ReflectionReportDetailView(
             id=row.id,
             period_type=row.period_type,  # type: ignore[arg-type]
@@ -2958,6 +3471,7 @@ class ReflectionService:
             narrative_form=narrative_form,  # type: ignore[arg-type]
             perspectives_used=perspectives_used,  # type: ignore[arg-type]
             blocks=raw_blocks,
+            journal_document=journal_doc,
             autonomous_intentions=raw_intentions,
             strategy_proposals=raw_strategies,
             continuity_refs=raw_continuity,

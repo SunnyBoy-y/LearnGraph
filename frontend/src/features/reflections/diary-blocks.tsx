@@ -1,20 +1,50 @@
+import { createElement, useMemo, type ReactNode } from "react";
 import {
   AppWindow,
+  ArrowUpRight,
   BookOpen,
   Box,
   Check,
   LoaderCircle,
+  Quote,
   RotateCcw,
   Sparkles,
   Target,
 } from "lucide-react";
 
 import { IncrementalMarkdown } from "@/components/ai-elements/incremental-markdown";
+import { MagicCardHost } from "@/components/chat/magic-card-host";
+import { parseViewBoxAspectRatio } from "@/components/chat/svg-block";
+import { SandboxedHtmlFrame } from "@/components/resources/sandboxed-html-frame";
 import { Button } from "@/components/ui/button";
+import { parseIllustrationSvg, type IllustrationNode } from "@/lib/safe-illustration";
 import type {
   ReflectionDiaryBlock,
   ReflectionStrategyProposal,
 } from "@/types/reflections";
+
+function renderSafeSvgNode(node: IllustrationNode | string, key: number): ReactNode {
+  return typeof node === "string"
+    ? node
+    : createElement(node.tag, { ...node.attrs, key }, ...node.children.map(renderSafeSvgNode));
+}
+
+function SafeJournalSvg({ svg, label }: { svg: string; label?: string }) {
+  const tree = useMemo(() => parseIllustrationSvg(svg), [svg]);
+  const aspectRatio = parseViewBoxAspectRatio(tree?.attrs.viewBox);
+  if (!tree) return null;
+  return createElement(
+    "svg",
+    {
+      ...tree.attrs,
+      role: "img",
+      "aria-label": label || "日记插画",
+      preserveAspectRatio: "xMidYMid meet",
+      style: aspectRatio ? { aspectRatio } : undefined,
+    },
+    ...tree.children.map(renderSafeSvgNode),
+  );
+}
 
 export function DiaryCatEmblem() {
   return (
@@ -91,7 +121,7 @@ function HighlightThumb({ icon }: { icon?: string }) {
   }
   return (
     <div className="diary-highlight-thumb tone-slate" aria-hidden="true">
-      <AppWindow className="h-5 w-5 text-slate-600" />
+      <AppWindow className="h-5 w-5 text-muted-foreground" />
     </div>
   );
 }
@@ -103,6 +133,7 @@ interface DiaryBlockStreamProps {
   onApplyStrategy?: (changesetId: string) => void;
   onRollbackStrategy?: (changesetId: string) => void;
   onOpenSession?: (sessionId: string) => void;
+  nested?: boolean;
 }
 
 export function DiaryBlockStream({
@@ -112,6 +143,7 @@ export function DiaryBlockStream({
   onApplyStrategy,
   onRollbackStrategy,
   onOpenSession,
+  nested = false,
 }: DiaryBlockStreamProps) {
   const strategyById = new Map(
     strategyProposals
@@ -120,7 +152,7 @@ export function DiaryBlockStream({
   );
 
   return (
-    <div className="diary-block-stream">
+    <div className={`diary-block-stream ${nested ? "is-nested" : ""}`}>
       {blocks.map((block, index) => {
         const key = block.id || `block-${index}`;
         const data = (block.data || {}) as Record<string, unknown>;
@@ -131,11 +163,13 @@ export function DiaryBlockStream({
 
         if (block.kind === "illustration" && block.svg) {
           return (
-            <figure key={key} className="diary-illustration-frame">
-              <div
-                className="diary-illustration-svg"
-                dangerouslySetInnerHTML={{ __html: block.svg }}
-              />
+            <figure
+              key={key}
+              className={`diary-illustration-frame ${block.tone === "minimal" ? "is-minimal" : ""}`}
+            >
+              <div className="diary-illustration-svg">
+                <SafeJournalSvg svg={block.svg} label={block.caption || block.title || "主题插画"} />
+              </div>
               {block.caption && (
                 <figcaption className="diary-illustration-caption">
                   {block.caption}
@@ -145,11 +179,44 @@ export function DiaryBlockStream({
           );
         }
 
+        if (block.kind === "two_column" && !nested) {
+          const left = Array.isArray(data.left) ? (data.left as ReflectionDiaryBlock[]) : [];
+          const right = Array.isArray(data.right) ? (data.right as ReflectionDiaryBlock[]) : [];
+          const ratio = typeof data.ratio === "string" ? data.ratio : "balanced";
+          if (left.length === 0 && right.length === 0) return null;
+          return (
+            <section key={key} className={`diary-two-column is-${ratio}`}>
+              <div className="diary-two-column-pane">
+                <DiaryBlockStream
+                  blocks={left}
+                  strategyProposals={strategyProposals}
+                  strategyBusyId={strategyBusyId}
+                  onApplyStrategy={onApplyStrategy}
+                  onRollbackStrategy={onRollbackStrategy}
+                  onOpenSession={onOpenSession}
+                  nested
+                />
+              </div>
+              <div className="diary-two-column-pane">
+                <DiaryBlockStream
+                  blocks={right}
+                  strategyProposals={strategyProposals}
+                  strategyBusyId={strategyBusyId}
+                  onApplyStrategy={onApplyStrategy}
+                  onRollbackStrategy={onRollbackStrategy}
+                  onOpenSession={onOpenSession}
+                  nested
+                />
+              </div>
+            </section>
+          );
+        }
+
         if (block.kind === "prose") {
           return (
             <section
               key={key}
-              className={`diary-prose-block ${block.tone === "warm" ? "is-warm" : ""}`}
+              className={`diary-prose-block ${block.tone === "warm" ? "is-warm" : block.tone === "muted" ? "is-muted" : ""}`}
             >
               {block.title && <h3 className="diary-subheading">{block.title}</h3>}
               {block.markdown && (
@@ -161,12 +228,49 @@ export function DiaryBlockStream({
           );
         }
 
-        if (block.kind === "callout") {
+        if (block.kind === "quote") {
+          const sessionId = typeof data.session_id === "string" ? data.session_id : "";
           return (
-            <div
-              key={key}
-              className={`diary-callout-block ${block.tone === "emphasis" ? "is-emphasis" : ""}`}
-            >
+            <blockquote key={key} className="diary-quote-block">
+              <Quote className="diary-quote-icon h-4 w-4" aria-hidden="true" />
+              <div className="diary-quote-body">
+                {block.markdown && (
+                  <div className="diary-quote-text">
+                    <IncrementalMarkdown text={block.markdown} />
+                  </div>
+                )}
+                {(block.caption || (sessionId && onOpenSession)) && (
+                  <footer className="diary-quote-footer">
+                    {block.caption && <span>{block.caption}</span>}
+                    {sessionId && onOpenSession && (
+                      <button
+                        type="button"
+                        className="diary-inline-link"
+                        onClick={() => onOpenSession(sessionId)}
+                      >
+                        回看对话
+                        <ArrowUpRight className="h-3 w-3" />
+                      </button>
+                    )}
+                  </footer>
+                )}
+              </div>
+            </blockquote>
+          );
+        }
+
+        if (block.kind === "callout") {
+          const toneClass =
+            block.tone === "emphasis"
+              ? "is-emphasis"
+              : block.tone === "humorous"
+                ? "is-humorous"
+                : block.tone === "gentle"
+                  ? "is-gentle"
+                  : "";
+          return (
+            <div key={key} className={`diary-callout-block ${toneClass}`}>
+              {block.title && <div className="diary-callout-title">{block.title}</div>}
               {block.markdown && (
                 <div className="diary-callout-text">
                   <IncrementalMarkdown text={block.markdown} />
@@ -183,22 +287,152 @@ export function DiaryBlockStream({
           const items = Array.isArray(data.items)
             ? (data.items as Array<{ value?: string; label?: string }>)
             : [];
-          if (items.length === 0) return null;
+          const keywords = Array.isArray(data.keywords)
+            ? (data.keywords as string[]).filter((k) => typeof k === "string" && k.trim())
+            : [];
+          if (items.length === 0 && keywords.length === 0) return null;
           return (
             <section key={key} className="diary-metrics-section">
               {block.title && <h3 className="diary-subheading">{block.title}</h3>}
-              <div className="diary-metrics-strip">
+              <div className={`diary-metrics-strip ${keywords.length > 0 ? "has-keywords" : ""}`}>
                 {items.map((item, idx) => (
                   <div key={`${item.label}-${idx}`} className="diary-metric-item">
                     <span className="diary-metric-value">{item.value ?? "0"}</span>
                     <span className="diary-metric-label">{item.label ?? ""}</span>
                   </div>
                 ))}
+                {keywords.length > 0 && (
+                  <div className="diary-metric-keywords">
+                    <span className="diary-metric-label">今日关键词</span>
+                    <div className="diary-keyword-tags">
+                      {keywords.map((kw) => (
+                        <span key={kw} className="diary-keyword-tag">
+                          {kw}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
           );
         }
 
+        if (block.kind === "timeline") {
+          const items = Array.isArray(data.items)
+            ? (data.items as Array<{
+                time?: string;
+                title?: string;
+                detail?: string;
+                session_id?: string;
+              }>)
+            : [];
+          if (items.length === 0) return null;
+          return (
+            <section key={key} className="diary-timeline-section">
+              {block.title && <h3 className="diary-subheading">{block.title}</h3>}
+              <ol className="diary-timeline-list">
+                {items.map((item, idx) => (
+                  <li
+                    key={`${item.title}-${idx}`}
+                    className={`diary-timeline-item ${item.session_id && onOpenSession ? "is-clickable" : ""}`}
+                    onClick={() => {
+                      if (item.session_id && onOpenSession) {
+                        onOpenSession(item.session_id);
+                      }
+                    }}
+                  >
+                    <span className="diary-timeline-dot" aria-hidden="true" />
+                    <div className="diary-timeline-body">
+                      <div className="diary-timeline-head">
+                        {item.time && <span className="diary-timeline-time">{item.time}</span>}
+                        {item.title && <span className="diary-timeline-title">{item.title}</span>}
+                      </div>
+                      {item.detail && <p className="diary-timeline-detail">{item.detail}</p>}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          );
+        }
+
+        if (block.kind === "chart") {
+          const items = Array.isArray(data.items)
+            ? (data.items as Array<{
+                label?: string;
+                value?: number;
+                unit?: string;
+                tone?: string;
+              }>)
+            : [];
+          if (items.length === 0) return null;
+          const maxVal = Math.max(
+            1,
+            ...items.map((it) => (typeof it.value === "number" && Number.isFinite(it.value) ? it.value : 0)),
+          );
+          return (
+            <section key={key} className="diary-chart-section">
+              {block.title && <h3 className="diary-subheading">{block.title}</h3>}
+              {block.caption && <p className="diary-diagram-lead">{block.caption}</p>}
+              <div className="diary-chart-bars">
+                {items.map((item, idx) => {
+                  const val = typeof item.value === "number" && Number.isFinite(item.value) ? item.value : 0;
+                  const pct = Math.max(4, Math.min(100, Math.round((val / maxVal) * 100)));
+                  const tone = typeof item.tone === "string" ? item.tone : "sage";
+                  return (
+                    <div key={`${item.label}-${idx}`} className="diary-chart-row">
+                      <span className="diary-chart-label" title={item.label || ""}>
+                        {item.label || ""}
+                      </span>
+                      <div className="diary-chart-track">
+                        <div
+                          className={`diary-chart-fill tone-${tone}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <span className="diary-chart-val">
+                        {val}
+                        {item.unit ?? ""}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        }
+
+        if (block.kind === "html_canvas" && block.html) {
+          const height =
+            typeof data.height === "number" && data.height >= 120 && data.height <= 640
+              ? data.height
+              : 260;
+          return (
+            <figure key={key} className="diary-html-canvas">
+              {block.title && <h3 className="diary-subheading">{block.title}</h3>}
+              <SandboxedHtmlFrame
+                html={block.html}
+                title={block.title || "日记视觉画布"}
+                className="diary-html-frame"
+                scripts={false}
+                offline
+                initialHeight={height}
+              />
+              {block.caption && (
+                <figcaption className="diary-illustration-caption">{block.caption}</figcaption>
+              )}
+            </figure>
+          );
+        }
+
+        if (block.kind === "magic_card") {
+          return (
+            <section key={key} className="diary-magic-card-wrap">
+              <MagicCardHost data={data} hideHeader={Boolean(data.hide_header)} />
+            </section>
+          );
+        }
         if (block.kind === "artifact_highlight") {
           const items = Array.isArray(data.items)
             ? (data.items as Array<{
@@ -246,7 +480,54 @@ export function DiaryBlockStream({
             ? (data.nodes as string[]).filter(Boolean)
             : [];
           const loopLabel = typeof data.loop_label === "string" ? data.loop_label : "";
+          const style = typeof data.style === "string" ? data.style : "flow";
+          const centerTitle = typeof data.center_title === "string" ? data.center_title : "";
+          const centerSubtitle =
+            typeof data.center_subtitle === "string" ? data.center_subtitle : "";
           if (nodes.length === 0) return null;
+          if (style === "cycle" && nodes.length >= 3) {
+            const top = nodes[0];
+            const right = nodes[1];
+            const bottom = nodes[2];
+            const left = nodes[3] || "";
+            return (
+              <section key={key} className="diary-diagram-section">
+                {block.title && <h3 className="diary-subheading">{block.title}</h3>}
+                {block.caption && <p className="diary-diagram-lead">{block.caption}</p>}
+                <div className="diary-cycle-diagram" role="img" aria-label={centerTitle || "循环关系图"}>
+                  <svg className="diary-cycle-ring" viewBox="0 0 360 220" aria-hidden="true">
+                    <ellipse
+                      cx="180"
+                      cy="110"
+                      rx="116"
+                      ry="78"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeDasharray="6 6"
+                    />
+                  </svg>
+                  <span className="diary-cycle-node is-top">{top}</span>
+                  <span className="diary-cycle-node is-right">{right}</span>
+                  <span className="diary-cycle-node is-bottom">{bottom}</span>
+                  {left && <span className="diary-cycle-node is-left">{left}</span>}
+                  {(centerTitle || centerSubtitle) && (
+                    <div className="diary-cycle-center">
+                      {centerTitle && <div className="diary-cycle-center-title">{centerTitle}</div>}
+                      {centerSubtitle && (
+                        <div className="diary-cycle-center-sub">{centerSubtitle}</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {block.markdown && (
+                  <div className="diary-prose-markdown mt-3">
+                    <IncrementalMarkdown text={block.markdown} />
+                  </div>
+                )}
+              </section>
+            );
+          }
           return (
             <section key={key} className="diary-diagram-section">
               {block.title && <h3 className="diary-subheading">{block.title}</h3>}

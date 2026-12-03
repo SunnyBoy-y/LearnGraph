@@ -383,3 +383,212 @@ def test_autonomous_diary_blocks_agent_only_day_and_generic_loop_filter(reflecti
     assert applied.status == "applied"
     rolled = svc.rollback_strategy_proposal(day2_report.id, cs_id)
     assert rolled.status == "rolled_back"
+
+
+def test_generative_journal_document_normalization_and_varied_days(reflection_db: Session):
+    svc = ReflectionService(reflection_db, "ws1", "u1")
+
+    # 1. Quiet light day (1 session, 1 message) -> minimal quiet_note without forced stats wall
+    quiet_day = datetime(2026, 12, 3, 6, 0, tzinfo=timezone.utc)
+    reflection_db.add_all(
+        [
+            ChatSession(id="q1", workspace_id="ws1", title="随手聊聊", created_at=quiet_day, updated_at=quiet_day),
+            Message(id="qm1", workspace_id="ws1", session_id="q1", role="user", content="今天看了一会儿书", created_at=quiet_day, updated_at=quiet_day),
+        ]
+    )
+    reflection_db.commit()
+
+    quiet_report = svc.generate(ReflectionGenerateRequest(period_type="daily", period_key="2026-12-03"))
+    assert quiet_report.journal_document is not None
+    assert quiet_report.journal_document.layout == "quiet_note"
+    assert quiet_report.journal_document.theme == "minimal"
+    assert all(b.kind != "metrics_strip" for b in quiet_report.journal_document.content_blocks)
+
+    # 2. Rich exploration day (3 sessions) -> editorial_split magazine layout
+    rich_day = datetime(2026, 12, 4, 6, 0, tzinfo=timezone.utc)
+    for idx, title in enumerate(["流式 HTML 渲染原理", "ITSM 服务管理笔记", "Three.js 第一人称沙盒"]):
+        sid = f"r-{idx}"
+        reflection_db.add(ChatSession(id=sid, workspace_id="ws1", title=title, created_at=rich_day + timedelta(hours=idx), updated_at=rich_day + timedelta(hours=idx)))
+        reflection_db.add(Message(id=f"rm-{idx}-u", workspace_id="ws1", session_id=sid, role="user", content=f"我们来深入拆解 {title}", created_at=rich_day + timedelta(hours=idx), updated_at=rich_day + timedelta(hours=idx)))
+        reflection_db.add(Message(id=f"rm-{idx}-a", workspace_id="ws1", session_id=sid, role="assistant", content=f"好的，这里有一个 {title} 的交互示例。", created_at=rich_day + timedelta(hours=idx, minutes=1), updated_at=rich_day + timedelta(hours=idx, minutes=1)))
+    reflection_db.commit()
+
+    rich_report = svc.generate(ReflectionGenerateRequest(period_type="daily", period_key="2026-12-04"))
+    assert rich_report.journal_document is not None
+    assert rich_report.journal_document.layout == "editorial_split"
+    assert rich_report.journal_document.theme == "paper"
+    assert rich_report.journal_document.layout != quiet_report.journal_document.layout
+
+    # 3. AI-authored journal_document normalization sanitizes SVG/HTML and preserves nested two_column
+    activity = svc._collect_activity(
+        period_type="daily",
+        period_key="2026-12-04",
+        period_start=rich_day - timedelta(hours=6),
+        period_end=rich_day + timedelta(hours=18),
+        excluded_session_ids=set(),
+        manual_notes="",
+    )
+    normalized = svc._normalize_synthesized_output(
+        parsed={
+            "headline": "本来只想学点东西，结果造了一个世界。",
+            "summary": "从流式 HTML 到 Three.js。",
+            "narrative_form": "magazine",
+            "journal_document": {
+                "title": "本来只想学点东西，结果造了一个世界。",
+                "theme": "paper",
+                "layout": "editorial_split",
+                "issue_label": "个人回顾 / 029",
+                "reading_note": "来自今天的学习与探索记录",
+                "content_blocks": [
+                    {
+                        "kind": "two_column",
+                        "data": {
+                            "ratio": "wide_left",
+                            "left": [{"kind": "prose", "markdown": "今天的探索路线多少有点离谱。"}],
+                            "right": [
+                                {
+                                    "kind": "illustration",
+                                    "svg": '<svg viewBox="0 0 100 100" onload="alert(1)"><script>alert(2)</script><rect width="100" height="100"/></svg>',
+                                }
+                            ],
+                        },
+                    },
+                    {
+                        "kind": "html_canvas",
+                        "html": "<div><script>evil()</script><p>safe note</p></div>",
+                    },
+                    {
+                        "kind": "timeline",
+                        "data": {"items": [{"time": "10:00", "title": "流式 HTML", "detail": "做了对比模拟器"}]},
+                    },
+                ],
+            },
+        },
+        period_type="daily",
+        period_key="2026-12-04",
+        activity=activity,
+        memory_feedback_enabled=True,
+    )
+    jdoc = normalized["payload"]["journal_document"]
+    assert jdoc["issue_label"] == "个人回顾 / 029"
+    assert len(jdoc["content_blocks"]) == 3
+    right_svg = jdoc["content_blocks"][0]["data"]["right"][0]["svg"]
+    assert "<script" not in right_svg.lower()
+    assert "onload" not in right_svg.lower()
+    assert "<script" not in jdoc["content_blocks"][1]["html"].lower()
+
+
+def test_seven_consecutive_days_generate_distinct_matching_expressions(reflection_db: Session):
+    """Acceptance check: 7 consecutive days produce varied forms/layouts matching actual activity."""
+    svc = ReflectionService(reflection_db, "ws1", "u1")
+    base = datetime(2026, 12, 10, 4, 0, tzinfo=timezone.utc)
+    scenarios = [
+        # Day 1: light quiet day
+        ("2026-12-10", [("随便聊聊", ["今天散了会儿步"])], "", []),
+        # Day 2: rich exploration day (3 topics -> magazine / editorial_split)
+        (
+            "2026-12-11",
+            [
+                ("流式 HTML 渲染", ["做一个流式渲染模拟器"]),
+                ("ITSM 服务台", ["整理事件与变更流程"]),
+                ("Three.js 沙盒", ["做一个第一人称方块世界"]),
+            ],
+            "",
+            [],
+        ),
+        # Day 3: heavy multi-session day right after magazine (4 topics -> timeline_story)
+        (
+            "2026-12-12",
+            [
+                ("早上排查缓存", ["查看缓存命中率"]),
+                ("中午讨论路由", ["简化页面切换路径"]),
+                ("下午压测并发", ["记录响应延迟分布"]),
+                ("晚上复盘日志", ["汇总错误码归因"]),
+            ],
+            "",
+            [],
+        ),
+        # Day 4: reflective day with manual offline notes (-> essay / letter)
+        (
+            "2026-12-13",
+            [("阅读方法论", ["如何定义足够好的验收标准"])],
+            "线下整理了半小时读书笔记，决定下周只收敛两个核心模块。",
+            [],
+        ),
+        # Day 5: loop/busy day with repeated topic (-> sharp_review + cycle diagram)
+        (
+            "2026-12-14",
+            [
+                ("侧边栏信息密度优化", ["先改一版导航间距"]),
+                ("侧边栏信息密度优化", ["再调一下折叠态表现"]),
+                ("侧边栏信息密度优化", ["又觉得图标层级还能再改"]),
+            ],
+            "",
+            [],
+        ),
+        # Day 6: standard observation day (2 full sessions)
+        (
+            "2026-12-15",
+            [
+                ("向量检索调优", ["测试召回率", "对比重排阈值", "记录评估结果"]),
+                ("提示词结构梳理", ["去掉冗余约束", "保留核心原则"]),
+            ],
+            "",
+            [],
+        ),
+        # Day 7: another quiet light day
+        ("2026-12-16", [("午间随笔", ["今天只翻了两页资料"])], "", []),
+    ]
+
+    generated_forms: list[str] = []
+    generated_layouts: list[str] = []
+    generated_block_signatures: list[tuple[str, ...]] = []
+
+    for day_offset, (day_key, sessions_spec, manual_notes, _extra) in enumerate(scenarios):
+        day_dt = base + timedelta(days=day_offset)
+        for s_idx, (title, msgs) in enumerate(sessions_spec):
+            sid = f"d7-{day_offset}-{s_idx}"
+            s_dt = day_dt + timedelta(hours=s_idx)
+            reflection_db.add(
+                ChatSession(
+                    id=sid,
+                    workspace_id="ws1",
+                    title=title,
+                    activity_summary=msgs[0],
+                    created_at=s_dt,
+                    updated_at=s_dt,
+                )
+            )
+            for m_idx, text in enumerate(msgs):
+                reflection_db.add(
+                    Message(
+                        id=f"m7-{day_offset}-{s_idx}-{m_idx}",
+                        workspace_id="ws1",
+                        session_id=sid,
+                        role="user",
+                        content=text,
+                        created_at=s_dt + timedelta(minutes=m_idx),
+                        updated_at=s_dt + timedelta(minutes=m_idx),
+                    )
+                )
+        reflection_db.commit()
+
+        rep = svc.generate(
+            ReflectionGenerateRequest(
+                period_type="daily",
+                period_key=day_key,
+                manual_notes=manual_notes or None,
+            )
+        )
+        assert rep.status == "ready"
+        assert rep.journal_document is not None
+        generated_forms.append(rep.narrative_form)
+        generated_layouts.append(rep.journal_document.layout)
+        generated_block_signatures.append(
+            tuple(b.kind for b in rep.journal_document.content_blocks)
+        )
+
+    # Should produce at least 4 distinct narrative forms and 4 distinct block compositions across 7 days
+    assert len(set(generated_forms)) >= 4
+    assert len(set(generated_layouts)) >= 4
+    assert len(set(generated_block_signatures)) >= 4

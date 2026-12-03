@@ -281,12 +281,95 @@ describe("ReflectionsPage", () => {
     expect(screen.getByText("—— 一只对人类行为感到困惑的猫")).toBeInTheDocument();
 
     // Expand collapsible auxiliary drawer and apply RSI strategy
-    fireEvent.click(screen.getByRole("button", { name: /查看活动统计、原始证据与记忆变化/ }));
+    fireEvent.click(screen.getByRole("button", { name: /查看原始记录/ }));
     const applyBtn = await screen.findByRole("button", { name: /启用策略/ });
     fireEvent.click(applyBtn);
 
     await waitFor(() => {
       expect(applyStrategyMock).toHaveBeenCalledWith("rep-editorial-1", "cs-1");
     });
+  });
+
+  it("renders generative journal_document with two_column, cycle diagram, quote, timeline, and chart", async () => {
+    const generativeDetail = {
+      ...mockDetail,
+      id: "rep-gen-1",
+      headline: "本来只想学点东西，结果造了一个世界。",
+      journal_document: {
+        schema_version: 1,
+        title: "本来只想学点东西，结果造了一个世界。",
+        issue_label: "个人回顾 / 029",
+        theme: "paper" as const,
+        layout: "editorial_split" as const,
+        reading_note: "来自今天的学习与探索记录",
+        content_blocks: [
+          {
+            id: "g1",
+            kind: "two_column" as const,
+            data: {
+              ratio: "wide_left",
+              left: [{ id: "g1-l", kind: "prose", markdown: "今天的探索路线多少有点离谱。" }],
+              right: [
+                {
+                  id: "g1-r",
+                  kind: "quote",
+                  markdown: "「像一个拿着锤子逛科技馆的人。」",
+                  caption: "今日观察",
+                },
+              ],
+            },
+          },
+          {
+            id: "g2",
+            kind: "diagram" as const,
+            data: {
+              style: "cycle",
+              center_title: "反复优化",
+              center_subtitle: "尚未验证最终效果",
+              nodes: ["发现问题", "提出方案", "继续修改", "再次发现问题"],
+            },
+          },
+          {
+            id: "g3",
+            kind: "timeline" as const,
+            data: {
+              items: [
+                { time: "上午", title: "研究流式 HTML", detail: "做了可切换对比模拟器" },
+              ],
+            },
+          },
+          {
+            id: "g4",
+            kind: "chart" as const,
+            title: "时间分配",
+            data: {
+              items: [{ label: "前端探索", value: 60, unit: "%", tone: "sage" }],
+            },
+          },
+        ],
+      },
+    };
+    getReflectionMock.mockResolvedValue(generativeDetail);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/w/ws-1/reflections"]}>
+          <Routes>
+            <Route path="/w/:workspaceId/reflections" element={<ReflectionsPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("本来只想学点东西，结果造了一个世界。");
+    expect(screen.getByText("个人回顾 / 029")).toBeInTheDocument();
+    expect(screen.getByText("今天的探索路线多少有点离谱。")).toBeInTheDocument();
+    expect(screen.getByText("反复优化")).toBeInTheDocument();
+    expect(screen.getByText("研究流式 HTML")).toBeInTheDocument();
+    expect(screen.getByText("前端探索")).toBeInTheDocument();
+    expect(screen.getByText("来自今天的学习与探索记录")).toBeInTheDocument();
   });
 });

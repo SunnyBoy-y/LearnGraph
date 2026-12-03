@@ -5,6 +5,7 @@ import {
   BookOpenText,
   Brain,
   CalendarDays,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -16,6 +17,7 @@ import {
   LoaderCircle,
   Mail,
   MessageSquarePlus,
+  Mic,
   Network,
   NotebookPen,
   Quote,
@@ -49,6 +51,12 @@ import {
 } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { DictationBar } from "@/components/chat/dictation-bar";
+import { CompactModelPicker } from "@/components/shared/compact-model-picker";
+import { useComposerDictation } from "@/hooks/use-composer-dictation";
+import { setSessionComposerPrefs } from "@/lib/session-composer-prefs";
+import { cn } from "@/lib/utils";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   Dialog,
   DialogContent,
@@ -73,7 +81,7 @@ import type {
   ReflectionStyle,
 } from "@/types/reflections";
 
-import { DiaryBlockStream, DiaryCatEmblem } from "./diary-blocks";
+import { DiaryBlockStream } from "./diary-blocks";
 import "./reflections.css";
 
 const WEEKDAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"];
@@ -111,8 +119,8 @@ function formatEditorialDate(periodType: ReflectionPeriodType, periodKey: string
   if (periodType === "daily" && /^\d{4}-\d{2}-\d{2}$/.test(periodKey)) {
     const [y, m, d] = periodKey.split("-").map(Number);
     const dt = new Date(y, m - 1, d);
-    const weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
-    return `${y}.${String(m).padStart(2, "0")}.${String(d).padStart(2, "0")} · ${weekdays[dt.getDay()]}`;
+    const weekdays = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+    return `${y}.${String(m).padStart(2, "0")}.${String(d).padStart(2, "0")}  ${weekdays[dt.getDay()]}`;
   }
   return formatChinesePeriodDate(periodType, periodKey);
 }
@@ -178,6 +186,10 @@ export function ReflectionsPage() {
   const [notesOpen, setNotesOpen] = useState(false);
   const [notesDraft, setNotesDraft] = useState("");
   const [followupInput, setFollowupInput] = useState("");
+  const [followupModel, setFollowupModel] = useState<{ providerId: string; modelId: string }>({
+    providerId: "",
+    modelId: "",
+  });
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
   const [auxExpanded, setAuxExpanded] = useState(false);
   const [auxTab, setAuxTab] = useState<"memory" | "evidence" | "chat">("memory");
@@ -376,6 +388,12 @@ export function ReflectionsPage() {
       createReflectionFollowup(input.reportId, input.prompt),
     onSuccess: (res) => {
       setFollowupInput("");
+      if (followupModel.providerId || followupModel.modelId) {
+        setSessionComposerPrefs(res.session_id, {
+          providerId: followupModel.providerId || undefined,
+          modelId: followupModel.modelId || undefined,
+        });
+      }
       navigate(`/w/${workspaceId}/chat/${res.session_id}`);
       window.setTimeout(() => {
         window.dispatchEvent(
@@ -386,6 +404,19 @@ export function ReflectionsPage() {
       }, 180);
     },
     onError: (err: Error) => toast.error(err.message || "发起追问对话失败"),
+  });
+
+  const followupDictation = useComposerDictation({
+    workspaceId,
+    draft: followupInput,
+    onDraftChange: setFollowupInput,
+    onSendRequest: (finalText) => {
+      if (activeReport && !followupMutation.isPending && finalText.trim()) {
+        followupMutation.mutate({ reportId: activeReport.id, prompt: finalText.trim() });
+      }
+    },
+    disabled: followupMutation.isPending || !activeReport,
+    scopeKey: `reflections-followup:${activeReport?.id ?? "none"}`,
   });
 
   const shareMutation = useMutation({
@@ -499,13 +530,32 @@ export function ReflectionsPage() {
     : [];
   const activePreset = prefsQuery.data?.style_presets.find((p) => p.id === prefStyle);
   const monthOffset = getMonthGridOffset(calYear, calMonth);
-  const isEditorialDiary = Boolean(activeReport?.blocks && activeReport.blocks.length > 0);
+  const journalDoc = activeReport?.journal_document ?? null;
+  const journalBlocks =
+    journalDoc?.content_blocks && journalDoc.content_blocks.length > 0
+      ? journalDoc.content_blocks
+      : (activeReport?.blocks ?? []);
+  const isEditorialDiary = journalBlocks.length > 0;
+  const journalTheme = journalDoc?.theme || "paper";
+  const journalLayout = journalDoc?.layout || "single_column";
+  const journalTitle = journalDoc?.title || activeReport?.headline || "";
+  const journalSubtitle = journalDoc?.subtitle || "";
+  const journalDateLabel =
+    journalDoc?.date_label ||
+    (activeReport ? formatEditorialDate(activeReport.period_type, activeReport.period_key) : "");
+  const journalIssueLabel =
+    journalDoc?.issue_label ||
+    activeReport?.author_name ||
+    (activeReport ? REPORT_TITLE_LABELS[activeReport.period_type] : "");
+  const journalReadingNote = journalDoc?.reading_note || activeReport?.author_signature || "";
   const pendingAuxCount =
     pendingCandidates.length +
     (activeReport?.strategy_proposals?.filter((s) => s.status === "validated").length ?? 0);
 
   return (
-    <div className="reflections-shell">
+    <div
+      className={`reflections-shell ${isEditorialDiary && journalLayout === "editorial_split" ? "is-wide-canvas" : ""}`}
+    >
       {/* Minimal Top Navigation Bar (Single-Column Reading Flow) */}
       <nav className="reflections-topbar" aria-label="日记导航">
         <div className="reflections-topbar-left">
@@ -787,38 +837,25 @@ export function ReflectionsPage() {
             </div>
           </section>
         ) : (
-          <article className={`reflections-report-card ${isEditorialDiary ? "is-editorial" : ""}`}>
+          <article
+            className={`reflections-report-card ${isEditorialDiary ? "is-editorial journal-canvas" : ""}`}
+            data-journal-theme={isEditorialDiary ? journalTheme : undefined}
+            data-journal-layout={isEditorialDiary ? journalLayout : undefined}
+          >
             {isEditorialDiary ? (
-              /* Editorial Author Header */
-              <header className="diary-author-header">
-                <div className="diary-author-meta">
-                  <DiaryCatEmblem />
-                  <div className="min-w-0">
-                    <div className="diary-author-name-row">
-                      <span className="diary-author-name">
-                        {activeReport.author_name || REPORT_TITLE_LABELS[activeReport.period_type]}
-                      </span>
-                    </div>
-                    <div className="diary-author-date">
-                      {formatEditorialDate(activeReport.period_type, activeReport.period_key)}
-                    </div>
-                  </div>
+              /* Editorial Journal Masthead */
+              <header className="journal-masthead">
+                <div className="journal-masthead-left">
+                  <span className="journal-masthead-date">{journalDateLabel}</span>
+                  {journalIssueLabel && (
+                    <span className="journal-masthead-issue">{journalIssueLabel}</span>
+                  )}
                 </div>
                 <div className="diary-header-actions">
                   <Button
                     size="icon"
                     variant="ghost"
-                    className="h-9 w-9"
-                    title="分享日记片段到微信/飞书"
-                    aria-label="分享日记片段"
-                    onClick={() => setShareOpen(true)}
-                  >
-                    <Share2 className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-9 w-9"
+                    className="h-8 w-8"
                     title="补充线下记录"
                     aria-label="补充线下记录"
                     onClick={() => setNotesOpen(true)}
@@ -828,7 +865,17 @@ export function ReflectionsPage() {
                   <Button
                     size="icon"
                     variant="ghost"
-                    className="h-9 w-9"
+                    className="h-8 w-8"
+                    title="分享日记片段到微信/飞书"
+                    aria-label="分享日记片段"
+                    onClick={() => setShareOpen(true)}
+                  >
+                    <Share2 className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-8 w-8"
                     title="重新生成日记"
                     aria-label="重新生成日记"
                     disabled={generateMutation.isPending}
@@ -900,9 +947,12 @@ export function ReflectionsPage() {
 
             {isEditorialDiary ? (
               <div className="diary-editorial-body">
-                <h2 className="diary-editorial-headline">{activeReport.headline}</h2>
+                <div className="journal-title-group">
+                  <h1 className="diary-editorial-headline">{journalTitle}</h1>
+                  {journalSubtitle && <p className="journal-subtitle">{journalSubtitle}</p>}
+                </div>
                 <DiaryBlockStream
-                  blocks={activeReport.blocks || []}
+                  blocks={journalBlocks}
                   strategyProposals={activeReport.strategy_proposals || []}
                   strategyBusyId={strategyBusyId}
                   onApplyStrategy={(changesetId) =>
@@ -913,39 +963,54 @@ export function ReflectionsPage() {
                   }
                   onOpenSession={(sessionId) => navigate(`/w/${workspaceId}/chat/${sessionId}`)}
                 />
-                {activeReport.author_signature && (
-                  <div className="diary-signature">{activeReport.author_signature}</div>
+                {journalReadingNote && (
+                  <div className="diary-signature">{journalReadingNote}</div>
                 )}
 
-                {/* Collapsible Auxiliary Drawer: Stats, Raw Evidence, Memory & Autonomy */}
+                {/* Quiet Utility Footer + On-Demand Collapsible Drawer */}
                 <div className="diary-aux-footer">
-                  <button
-                    type="button"
-                    className="diary-aux-toggle"
-                    aria-expanded={auxExpanded}
-                    onClick={() => {
-                      setAuxExpanded((prev) => {
-                        const next = !prev;
-                        if (next) {
-                          setAuxTab(pendingAuxCount > 0 ? "memory" : "evidence");
-                        }
-                        return next;
-                      });
-                    }}
-                  >
-                    <span className="diary-aux-toggle-left">
-                      <History className="h-4 w-4" />
-                      <span>查看活动统计、原始证据与记忆变化</span>
-                      {pendingAuxCount > 0 && (
-                        <span className="diary-aux-badge">{pendingAuxCount} 项待确认</span>
-                      )}
+                  <div className="journal-utility-bar">
+                    <span className="journal-utility-meta">
+                      {activeReport.stats.session_count > 0
+                        ? `${activeReport.stats.session_count} 场对话 · ${activeReport.stats.message_count} 条消息`
+                        : "当日活动记录"}
                     </span>
-                    {auxExpanded ? (
-                      <ChevronDown className="h-4 w-4 text-muted-foreground" />
-                    ) : (
-                      <ChevronRight className="h-4 w-4 text-muted-foreground" />
-                    )}
-                  </button>
+                    <div className="journal-utility-actions">
+                      {pendingAuxCount > 0 && (
+                        <button
+                          type="button"
+                          className="diary-aux-badge-btn"
+                          onClick={() => {
+                            setAuxTab("memory");
+                            setAuxExpanded(true);
+                          }}
+                        >
+                          {pendingAuxCount} 项待确认
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="diary-aux-toggle-inline"
+                        aria-expanded={auxExpanded}
+                        onClick={() => {
+                          setAuxExpanded((prev) => {
+                            const next = !prev;
+                            if (next) {
+                              setAuxTab(pendingAuxCount > 0 ? "memory" : "evidence");
+                            }
+                            return next;
+                          });
+                        }}
+                      >
+                        <span>{auxExpanded ? "收起原始记录" : "查看原始记录"}</span>
+                        {auxExpanded ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
 
                   {auxExpanded && (
                     <div className="diary-aux-drawer">
@@ -1326,7 +1391,7 @@ export function ReflectionsPage() {
                           ))}
                         </div>
                         <form
-                          className="reflections-followup-bar"
+                          className={cn("reflections-followup-bar chat-composer-anchor", followupDictation.active && "is-dictating")}
                           onSubmit={(e) => {
                             e.preventDefault();
                             if (!followupInput.trim()) return;
@@ -1336,19 +1401,53 @@ export function ReflectionsPage() {
                             });
                           }}
                         >
-                          <Input
-                            value={followupInput}
-                            onChange={(e) => setFollowupInput(e.target.value)}
-                            placeholder="顺着今天的日记聊下去…"
-                          />
-                          <Button
-                            type="submit"
-                            size="icon"
-                            disabled={!followupInput.trim() || followupMutation.isPending}
-                            aria-label="发送追问"
-                          >
-                            <Send className="h-4 w-4" />
-                          </Button>
+                          {followupDictation.active ? (
+                            <DictationBar
+                              finalizing={followupDictation.finalizing}
+                              level={followupDictation.level}
+                              onCancel={followupDictation.cancelDictation}
+                              onSend={followupDictation.sendDictation}
+                              onStop={followupDictation.stopDictation}
+                            />
+                          ) : (
+                            <>
+                              <Input
+                                className="min-w-0 flex-1"
+                                value={followupInput}
+                                onChange={(e) => setFollowupInput(e.target.value)}
+                                placeholder="顺着今天的日记聊下去…"
+                              />
+                              <CompactModelPicker
+                                workspaceId={workspaceId}
+                                providerId={followupModel.providerId}
+                                modelId={followupModel.modelId}
+                                onChange={setFollowupModel}
+                                disabled={followupMutation.isPending}
+                                ariaLabel="选择追问对话模型"
+                              />
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="chat-composer__microphone"
+                                disabled={followupMutation.isPending}
+                                onClick={followupDictation.toggleDictation}
+                                aria-label={followupDictation.isListening ? "停止语音输入" : "开始语音输入"}
+                                aria-pressed={followupDictation.isListening}
+                                title={followupDictation.isListening ? "停止语音输入" : "语音输入"}
+                              >
+                                <Mic className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                type="submit"
+                                size="icon"
+                                disabled={!followupInput.trim() || followupMutation.isPending}
+                                aria-label="发送追问"
+                              >
+                                <Send className="h-4 w-4" />
+                              </Button>
+                            </>
+                          )}
                         </form>
                       </section>
                         </div>
@@ -1606,117 +1705,136 @@ export function ReflectionsPage() {
                 </section>
               )}
 
-              {/* Candidate Memories Confirmation (Real Memory Feedback Loop) */}
-              {activeReport.candidates.length > 0 && (
-                <section className="reflections-section">
-                  <h3 className="reflections-section-title">
-                    <Brain className="h-4 w-4" />
-                    发现了 {activeReport.candidates.length} 条候选记忆
-                  </h3>
-                  <div className="reflections-candidate-list">
-                    {activeReport.candidates.map((cand) => {
-                      const checked = selectedCandidateIds.includes(cand.id);
-                      return (
-                        <div key={cand.id} className="reflections-candidate-row">
-                          <div className="reflections-candidate-main">
-                            {cand.status === "pending" ? (
-                              <Checkbox
-                                checked={checked}
-                                onCheckedChange={(val) => {
-                                  setSelectedCandidateIds((prev) =>
-                                    val
-                                      ? [...prev, cand.id]
-                                      : prev.filter((id) => id !== cand.id),
-                                  );
-                                }}
-                              />
-                            ) : cand.status === "confirmed" ? (
-                              <Check className="mt-0.5 h-4 w-4 text-emerald-600" />
-                            ) : (
-                              <X className="mt-0.5 h-4 w-4 text-muted-foreground" />
-                            )}
-                            <div className="min-w-0 flex-1">
-                              <div className="reflections-candidate-title">{cand.title}</div>
-                              <div className="reflections-candidate-meta">{cand.content}</div>
-                              {cand.evidence_refs[0]?.session_title && (
-                                <div className="reflections-candidate-meta">
-                                  证据来源：会话「{cand.evidence_refs[0].session_title}」
+              {/* Merged collapsible drawer for candidate memories + evidence refs */}
+              {(activeReport.candidates.length > 0 || activeReport.evidence_refs.length > 0) && (
+                <details
+                  className="reflections-section rounded-xl border border-border/70 bg-muted/20 px-4 py-3"
+                  open={pendingCandidates.length > 0}
+                >
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium">
+                    <span className="inline-flex items-center gap-2">
+                      <Brain className="h-4 w-4" />
+                      引用与记忆
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {activeReport.candidates.length > 0 ? `候选记忆 ${activeReport.candidates.length} 条` : null}
+                      {activeReport.candidates.length > 0 && activeReport.evidence_refs.length > 0 ? " · " : null}
+                      {activeReport.evidence_refs.length > 0 ? `原始会话引用 ${activeReport.evidence_refs.length} 条` : null}
+                    </span>
+                  </summary>
+                  <div className="mt-3 space-y-4">
+                    {activeReport.candidates.length > 0 && (
+                      <div>
+                        <h3 className="reflections-section-title">
+                          <Brain className="h-4 w-4" />
+                          发现了 {activeReport.candidates.length} 条候选记忆
+                        </h3>
+                        <div className="reflections-candidate-list">
+                          {activeReport.candidates.map((cand) => {
+                            const checked = selectedCandidateIds.includes(cand.id);
+                            return (
+                              <div key={cand.id} className="reflections-candidate-row">
+                                <div className="reflections-candidate-main">
+                                  {cand.status === "pending" ? (
+                                    <Checkbox
+                                      checked={checked}
+                                      onCheckedChange={(val) => {
+                                        setSelectedCandidateIds((prev) =>
+                                          val
+                                            ? [...prev, cand.id]
+                                            : prev.filter((id) => id !== cand.id),
+                                        );
+                                      }}
+                                    />
+                                  ) : cand.status === "confirmed" ? (
+                                    <Check className="mt-0.5 h-4 w-4 text-emerald-600" />
+                                  ) : (
+                                    <X className="mt-0.5 h-4 w-4 text-muted-foreground" />
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="reflections-candidate-title">{cand.title}</div>
+                                    <div className="reflections-candidate-meta">{cand.content}</div>
+                                    {cand.evidence_refs[0]?.session_title && (
+                                      <div className="reflections-candidate-meta">
+                                        证据来源：会话「{cand.evidence_refs[0].session_title}」
+                                      </div>
+                                    )}
+                                    {cand.conflict_summary && (
+                                      <div className="reflections-candidate-meta text-amber-600">
+                                        {cand.conflict_summary}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
-                              )}
-                              {cand.conflict_summary && (
-                                <div className="reflections-candidate-meta text-amber-600">
-                                  {cand.conflict_summary}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                          {cand.status === "pending" && (
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              title="忽略此候选记忆"
-                              aria-label="忽略此候选记忆"
-                              onClick={() =>
-                                dismissCandidateMutation.mutate({
-                                  reportId: activeReport.id,
-                                  candidateId: cand.id,
-                                })
-                              }
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </Button>
-                          )}
+                                {cand.status === "pending" && (
+                                  <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    title="忽略此候选记忆"
+                                    aria-label="忽略此候选记忆"
+                                    onClick={() =>
+                                      dismissCandidateMutation.mutate({
+                                        reportId: activeReport.id,
+                                        candidateId: cand.id,
+                                      })
+                                    }
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
-                      );
-                    })}
-                  </div>
-                  {pendingCandidates.length > 0 && (
-                    <Button
-                      variant="outline"
-                      className="reflections-confirm-btn"
-                      disabled={
-                        selectedCandidateIds.length === 0 || confirmCandidatesMutation.isPending
-                      }
-                      onClick={() =>
-                        confirmCandidatesMutation.mutate({
-                          reportId: activeReport.id,
-                          ids: selectedCandidateIds,
-                        })
-                      }
-                    >
-                      {confirmCandidatesMutation.isPending ? (
-                        <LoaderCircle className="mr-1.5 h-4 w-4 animate-spin" />
-                      ) : (
-                        <Check className="mr-1.5 h-4 w-4" />
-                      )}
-                      确认 {selectedCandidateIds.length} 条记忆并写入长期记忆
-                    </Button>
-                  )}
-                </section>
-              )}
+                        {pendingCandidates.length > 0 && (
+                          <Button
+                            variant="outline"
+                            className="reflections-confirm-btn"
+                            disabled={
+                              selectedCandidateIds.length === 0 || confirmCandidatesMutation.isPending
+                            }
+                            onClick={() =>
+                              confirmCandidatesMutation.mutate({
+                                reportId: activeReport.id,
+                                ids: selectedCandidateIds,
+                              })
+                            }
+                          >
+                            {confirmCandidatesMutation.isPending ? (
+                              <LoaderCircle className="mr-1.5 h-4 w-4 animate-spin" />
+                            ) : (
+                              <Check className="mr-1.5 h-4 w-4" />
+                            )}
+                            确认 {selectedCandidateIds.length} 条记忆并写入长期记忆
+                          </Button>
+                        )}
+                      </div>
+                    )}
 
-              {/* Evidence Traceability */}
-              {activeReport.evidence_refs.length > 0 && (
-                <section className="reflections-section">
-                  <h3 className="reflections-section-title">评价依据（原始会话引用）</h3>
-                  <div className="reflections-chip-row">
-                    {activeReport.evidence_refs
-                      .filter((ref) => ref.session_id)
-                      .slice(0, 8)
-                      .map((ref, idx) => (
-                        <button
-                          key={`${ref.session_id}-${idx}`}
-                          type="button"
-                          className="reflections-chip"
-                          title={ref.excerpt}
-                          onClick={() => navigate(`/w/${workspaceId}/chat/${ref.session_id}`)}
-                        >
-                          <MessageSquarePlus className="h-3 w-3" />
-                          {ref.session_title || "查看原始会话"}
-                        </button>
-                      ))}
+                    {activeReport.evidence_refs.length > 0 && (
+                      <div>
+                        <h3 className="reflections-section-title">评价依据（原始会话引用）</h3>
+                        <div className="reflections-chip-row">
+                          {activeReport.evidence_refs
+                            .filter((ref) => ref.session_id)
+                            .slice(0, 8)
+                            .map((ref, idx) => (
+                              <button
+                                key={`${ref.session_id}-${idx}`}
+                                type="button"
+                                className="reflections-chip"
+                                title={ref.excerpt}
+                                onClick={() => navigate(`/w/${workspaceId}/chat/${ref.session_id}`)}
+                              >
+                                <MessageSquarePlus className="h-3 w-3" />
+                                {ref.session_title || "查看原始会话"}
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </section>
+                </details>
               )}
 
               {/* Continue Conversation with AI */}
@@ -1738,7 +1856,7 @@ export function ReflectionsPage() {
                   ))}
                 </div>
                 <form
-                  className="reflections-followup-bar"
+                  className={cn("reflections-followup-bar chat-composer-anchor", followupDictation.active && "is-dictating")}
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (!followupInput.trim()) return;
@@ -1748,19 +1866,53 @@ export function ReflectionsPage() {
                     });
                   }}
                 >
-                  <Input
-                    value={followupInput}
-                    onChange={(e) => setFollowupInput(e.target.value)}
-                    placeholder="追问 AI：例如「你为什么会对我做出这个评价？」"
-                  />
-                  <Button
-                    type="submit"
-                    size="icon"
-                    disabled={!followupInput.trim() || followupMutation.isPending}
-                    aria-label="发送追问"
-                  >
-                    <Send className="h-4 w-4" />
-                  </Button>
+                  {followupDictation.active ? (
+                    <DictationBar
+                      finalizing={followupDictation.finalizing}
+                      level={followupDictation.level}
+                      onCancel={followupDictation.cancelDictation}
+                      onSend={followupDictation.sendDictation}
+                      onStop={followupDictation.stopDictation}
+                    />
+                  ) : (
+                    <>
+                      <Input
+                        className="min-w-0 flex-1"
+                        value={followupInput}
+                        onChange={(e) => setFollowupInput(e.target.value)}
+                        placeholder="追问 AI：例如「你为什么会对我做出这个评价？」"
+                      />
+                      <CompactModelPicker
+                        workspaceId={workspaceId}
+                        providerId={followupModel.providerId}
+                        modelId={followupModel.modelId}
+                        onChange={setFollowupModel}
+                        disabled={followupMutation.isPending}
+                        ariaLabel="选择追问对话模型"
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="chat-composer__microphone"
+                        disabled={followupMutation.isPending}
+                        onClick={followupDictation.toggleDictation}
+                        aria-label={followupDictation.isListening ? "停止语音输入" : "开始语音输入"}
+                        aria-pressed={followupDictation.isListening}
+                        title={followupDictation.isListening ? "停止语音输入" : "语音输入"}
+                      >
+                        <Mic className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        type="submit"
+                        size="icon"
+                        disabled={!followupInput.trim() || followupMutation.isPending}
+                        aria-label="发送追问"
+                      >
+                        <Send className="h-4 w-4" />
+                      </Button>
+                    </>
+                  )}
                 </form>
               </section>
               </div>
@@ -1899,19 +2051,17 @@ export function ReflectionsPage() {
             {/* Style Picker + Live Preview */}
             <div className="flex flex-col gap-2">
               <Label className="text-sm font-semibold">AI 回顾风格</Label>
-              <div className="flex flex-col gap-2">
+              <RadioGroup
+                className="flex flex-col gap-2"
+                value={prefStyle}
+                onValueChange={(value) => setPrefStyle(value as typeof prefStyle)}
+              >
                 {(prefsQuery.data?.style_presets ?? []).map((preset) => (
                   <label
                     key={preset.id}
-                    className={`reflections-style-option ${prefStyle === preset.id ? "is-selected" : ""}`}
+                    className={`reflections-style-option cursor-pointer ${prefStyle === preset.id ? "is-selected" : ""}`}
                   >
-                    <input
-                      type="radio"
-                      name="reflection-style"
-                      checked={prefStyle === preset.id}
-                      onChange={() => setPrefStyle(preset.id)}
-                      className="mt-1"
-                    />
+                    <RadioGroupItem value={preset.id} className="mt-1" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 text-sm font-medium">
                         <span>{preset.label}</span>
@@ -1925,7 +2075,7 @@ export function ReflectionsPage() {
                     </div>
                   </label>
                 ))}
-              </div>
+              </RadioGroup>
               {activePreset && (
                 <div className="reflections-style-preview">
                   <div className="mb-1 text-xs text-muted-foreground">实时风格预览</div>

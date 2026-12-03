@@ -9,7 +9,9 @@ export type ReflectionNarrativeForm =
   | "letter"
   | "comic_note"
   | "sharp_review"
-  | "short_note";
+  | "short_note"
+  | "magazine"
+  | "timeline_story";
 export type ReflectionPerspective = "you" | "me" | "us";
 export type ReflectionMemoryCategory =
   | "short_term_state"
@@ -20,6 +22,20 @@ export type ReflectionMemoryCategory =
   | "behavior_strategy";
 export type ReflectionShareChannel = "wechat" | "feishu";
 
+export type ReflectionJournalTheme =
+  | "paper"
+  | "editorial"
+  | "minimal"
+  | "warm_letter"
+  | "sketch";
+
+export type ReflectionJournalLayout =
+  | "single_column"
+  | "editorial_split"
+  | "letter"
+  | "quiet_note"
+  | "timeline_focus";
+
 export type ReflectionDiaryBlockKind =
   | "prose"
   | "illustration"
@@ -29,7 +45,13 @@ export type ReflectionDiaryBlockKind =
   | "diagram"
   | "autonomous_plan"
   | "strategy_proposal"
-  | "divider";
+  | "divider"
+  | "quote"
+  | "timeline"
+  | "chart"
+  | "two_column"
+  | "html_canvas"
+  | "magic_card";
 
 export interface ReflectionDiaryBlock {
   id: string;
@@ -37,9 +59,22 @@ export interface ReflectionDiaryBlock {
   title?: string;
   markdown?: string;
   svg?: string;
+  html?: string;
   caption?: string;
   tone?: string;
   data?: Record<string, unknown>;
+}
+
+export interface ReflectionJournalDocument {
+  schema_version?: number;
+  title: string;
+  subtitle?: string;
+  date_label?: string;
+  issue_label?: string;
+  theme?: ReflectionJournalTheme;
+  layout?: ReflectionJournalLayout;
+  reading_note?: string;
+  content_blocks: ReflectionDiaryBlock[];
 }
 
 export interface ReflectionAutonomousIntention {
@@ -223,6 +258,7 @@ export interface ReflectionReportDetail {
   narrative_form?: ReflectionNarrativeForm;
   perspectives_used?: ReflectionPerspective[];
   blocks?: ReflectionDiaryBlock[];
+  journal_document?: ReflectionJournalDocument | null;
   autonomous_intentions?: ReflectionAutonomousIntention[];
   strategy_proposals?: ReflectionStrategyProposal[];
   continuity_refs?: ReflectionContinuityRef[];
