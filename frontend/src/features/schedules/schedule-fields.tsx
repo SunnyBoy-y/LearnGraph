@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { ScheduleConditions } from "./schedule-conditions";
 import type { ScheduledTask, ScheduledTaskInput, ScheduleMode, TriggerKind } from "@/types/schedules";
-const selectClass="h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
+const selectClass="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm";
 
 export function parseUtcDate(value: string): Date {
   // Treat naive ISO-8601 timestamps (without Z or +/-HH:MM) as UTC.
@@ -47,7 +48,7 @@ export function ScheduleFields({form,onChange,eventTypes,conditionPaths}:{form:S
       {mode==="once" ? <div className="space-y-3"><div className="flex gap-2"><Button type="button" size="sm" variant={onceInput==="delay" ? "secondary":"outline"} onClick={()=>{setOnceInput("delay");onChange({...form,run_at:null,delay_seconds:600});}}>多久后</Button><Button type="button" size="sm" variant={onceInput==="date" ? "secondary":"outline"} onClick={()=>{setOnceInput("date");field("delay_seconds",null);}}>指定时间</Button></div>{onceInput==="delay" ? <div className="space-y-2"><Label htmlFor="schedule-delay">延迟（秒）</Label><Input id="schedule-delay" type="number" min={1} max={31536000} value={form.delay_seconds ?? 600} onChange={e=>onChange({...form,delay_seconds:Number(e.target.value),run_at:null})}/></div> : <div className="space-y-2"><Label htmlFor="schedule-date">本地日期时间</Label><Input id="schedule-date" required type="datetime-local" value={localDate(form.run_at)} onChange={e=>{if(e.target.value)onChange({...form,run_at:new Date(e.target.value).toISOString(),delay_seconds:null});}}/></div>}</div> : null}
       {mode==="interval" ? <div className="space-y-2"><Label htmlFor="schedule-interval">每隔多少秒</Label><Input id="schedule-interval" required type="number" min={10} max={31536000} value={form.interval_seconds ?? 3600} onChange={e=>field("interval_seconds",Number(e.target.value))}/></div> : null}
       {mode==="daily" || mode==="weekly" ? <div className="space-y-2"><Label htmlFor="schedule-time">触发时间</Label><Input id="schedule-time" required type="time" value={form.time_of_day ?? "09:00"} onChange={e=>field("time_of_day",e.target.value)}/></div> : null}
-      {mode==="weekly" ? <fieldset><legend className="mb-2 text-sm font-medium">星期</legend><div className="flex flex-wrap gap-3">{"一二三四五六日".split("").map((day,index)=><label key={day} className="flex items-center gap-1 text-sm"><input type="checkbox" checked={(form.weekdays ?? []).includes(index)} onChange={e=>field("weekdays",e.target.checked ? [...form.weekdays ?? [],index]:(form.weekdays ?? []).filter(value=>value!==index))}/>周{day}</label>)}</div></fieldset> : null}
+      {mode==="weekly" ? <fieldset><legend className="mb-2 text-sm font-medium">星期</legend><div className="flex flex-wrap gap-3">{"一二三四五六日".split("").map((day,index)=><label key={day} className="flex cursor-pointer items-center gap-1.5 text-sm"><Checkbox checked={(form.weekdays ?? []).includes(index)} onCheckedChange={checked=>field("weekdays",checked === true ? [...form.weekdays ?? [],index]:(form.weekdays ?? []).filter(value=>value!==index))}/><span>周{day}</span></label>)}</div></fieldset> : null}
       {mode === "cron" && <div className="space-y-2 rounded-lg border p-3">
         <Label htmlFor="schedule-cron">自定义时间规则</Label>
         <Input id="schedule-cron" dir="ltr" required value={form.cron_expression} onChange={event => field("cron_expression", event.target.value)} aria-describedby="schedule-cron-help" />

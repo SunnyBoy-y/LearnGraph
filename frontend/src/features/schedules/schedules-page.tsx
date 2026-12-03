@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CalendarClock, History, MoreHorizontal, Pause, Pencil, Play, Square, SquareCheck, Trash2, X } from "lucide-react";
 import { Dialog as Drawer } from "radix-ui";
-import { listSessions } from "@/api/sessions";
+import { createSession, listSessions } from "@/api/sessions";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { toast } from '@/lib/notifications';
@@ -22,6 +22,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { useAuth } from "@/features/auth/auth-context-value";
 import { useListSelection } from "@/lib/list-selection";
+import { setSessionComposerPrefs } from "@/lib/session-composer-prefs";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import { adaptivePollInterval } from "@/lib/network-quality";
 import type { ScheduledTask, ScheduledTaskInput, TaskKind } from "@/types/schedules";
@@ -29,7 +30,7 @@ import { ScheduleFields, inputOnly, parseUtcDate } from "./schedule-fields";
 import { ScheduleDiscovery } from "./schedule-discovery";
 import "./schedules.css";
 
-const selectClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
+const selectClass = "h-9 w-full rounded-lg border border-input bg-background px-3 text-sm";
 const statusText: Record<string, string> = { running: "执行中", succeeded: "成功", failed: "失败", denied: "权限失效", skipped: "已跳过" };
 const isFailure = (status: string | null) => status === "failed" || status === "denied";
 const cadence = (task: ScheduledTask) => task.schedule_summary
@@ -115,10 +116,30 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
   const invalidate = () => client.invalidateQueries({ queryKey: scheduleKey(workspaceId) });
   const action = useMutation({ mutationFn: async ({ kind, task }: { kind: "toggle" | "run" | "delete" | "cancel"; task: ScheduledTask }) => {
     if (kind === "toggle") return updateScheduledTask(task.id, { enabled: !task.enabled });
-    if (kind === "run") return runScheduledTask(task.id);
+    if (kind === "run") {
+      const prompt = task.prompt?.trim();
+      if (task.task_type === "prompt" && prompt) {
+        const title = task.name ? `定时任务：${task.name}`.slice(0, 240) : "定时任务";
+        const session = await createSession({ title }, { headers: { "X-Workspace-ID": workspaceId } });
+        return { redirected: true as const, sessionId: session.id, prompt };
+      }
+      return runScheduledTask(task.id);
+    }
     if (kind === "cancel") return cancelScheduledTask(task.id);
     return deleteScheduledTask(task.id);
-  }, onSuccess: async (_, { kind, task }) => { await invalidate();
+  }, onSuccess: async (result, { kind, task }) => {
+    if (kind === "run" && result && typeof result === "object" && "redirected" in result && result.redirected) {
+      setSessionComposerPrefs(result.sessionId, {
+        responseMode: task.agent_mode === false ? "fast" : "agentic",
+        generationMode: "text",
+        ...(typeof task.web_search === "boolean" ? { searchRoute: task.web_search ? "auto" : "disabled" } : {}),
+        ...(task.provider_id ? { providerId: task.provider_id } : {}),
+        ...(task.model_id ? { modelId: task.model_id } : {}),
+      });
+      void navigate(`/w/${workspaceId}/chat/${result.sessionId}`, { state: { pendingPrompt: result.prompt } });
+      return;
+    }
+    await invalidate();
     const options = { scope: `${workspaceId}:${task.id}`, context: task.name };
     if (kind === "run") toast.info("已受理执行请求", options);
     else if (kind === "cancel") toast.info("已请求停止，等待执行器确认", options);

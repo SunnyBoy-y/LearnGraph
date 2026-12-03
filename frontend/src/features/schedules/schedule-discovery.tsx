@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowUp, ChevronDown, Plus, RefreshCw } from "lucide-react";
+import { ArrowUp, ChevronDown, Mic, Plus, RefreshCw } from "lucide-react";
 import { TaskRecommendationCard } from "./task-recommendation-card";
 import { useQuery } from "@tanstack/react-query";
 import { generateScheduleSuggestions } from "@/api/schedules";
@@ -9,7 +9,11 @@ import { toast } from "@/lib/notifications";
 import { createSession } from "@/api/sessions";
 import { PromptInput, PromptInputSubmit, PromptInputTextarea } from "@/components/ai-elements/prompt-input";
 import { Button } from "@/components/ui/button";
+import { DictationBar } from "@/components/chat/dictation-bar";
+import { CompactModelPicker } from "@/components/shared/compact-model-picker";
+import { useComposerDictation } from "@/hooks/use-composer-dictation";
 import { setSessionComposerPrefs } from "@/lib/session-composer-prefs";
+import { cn } from "@/lib/utils";
 
 export function ScheduleDiscovery({ workspaceId, onManualCreate, children }: { workspaceId: string; onManualCreate: (opener: HTMLButtonElement) => void; children?: ReactNode }) {
   const navigate = useNavigate();
@@ -17,6 +21,10 @@ export function ScheduleDiscovery({ workspaceId, onManualCreate, children }: { w
   const [expanded, setExpanded] = useState(true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [selectedModel, setSelectedModel] = useState<{ providerId: string; modelId: string }>({
+    providerId: "",
+    modelId: "",
+  });
   const textarea = useRef<HTMLTextAreaElement>(null);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => { request.current?.abort(); }, []);
@@ -50,7 +58,12 @@ export function ScheduleDiscovery({ workspaceId, onManualCreate, children }: { w
         signal: controller.signal, headers: { "X-Workspace-ID": workspaceId },
       });
       if (controller.signal.aborted) return false;
-      setSessionComposerPrefs(session.id, { responseMode: "agentic", generationMode: "text" });
+      setSessionComposerPrefs(session.id, {
+        responseMode: "agentic",
+        generationMode: "text",
+        providerId: selectedModel.providerId || undefined,
+        modelId: selectedModel.modelId || undefined,
+      });
       const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       void navigate(`/w/${workspaceId}/chat/${session.id}`, {
         state: { pendingPrompt: `请创建并保存以下定时任务，缺少必要信息时先向我确认。时区：${timezone}。\n\n${prompt}` },
@@ -67,22 +80,79 @@ export function ScheduleDiscovery({ workspaceId, onManualCreate, children }: { w
     }
   };
 
+  const dictation = useComposerDictation({
+    workspaceId,
+    draft,
+    onDraftChange: (value) => {
+      setDraft(value);
+      setError("");
+    },
+    onSendRequest: (finalText) => {
+      if (!pending && finalText.trim()) void submit(finalText);
+    },
+    disabled: pending,
+    scopeKey: `schedule-discovery:${workspaceId}`,
+  });
+
   return <>
     <div className="schedule-discovery">
-      <PromptInput className="schedule-composer" maxFiles={0}
-        onError={() => setError("请在任务对话中添加附件")}
-        onSubmit={({ text }) => submit(text)}>
-        <PromptInputTextarea ref={textarea} aria-label="安排任务" placeholder="你希望我定期做什么？" rows={1} maxLength={32000}
-          value={draft} disabled={pending} onChange={event => { setDraft(event.target.value); setError(""); }} />
-        <div className="schedule-composer__toolbar">
-          <Button type="button" variant="ghost" size="icon" className="schedule-composer__add" aria-label="新建任务" title="手动设置任务" disabled={pending} onClick={event => onManualCreate(event.currentTarget)}>
-            <Plus className="size-5" />
-          </Button>
-          <PromptInputSubmit className="schedule-composer__send" aria-label="发送任务" disabled={pending || !draft.trim()} status={pending ? "submitted" : "ready"}>
-            {pending ? undefined : <ArrowUp className="size-5" />}
-          </PromptInputSubmit>
-        </div>
-      </PromptInput>
+      <div className={cn("chat-composer-anchor", dictation.active && "is-dictating")}>
+        {dictation.active ? (
+          <DictationBar
+            finalizing={dictation.finalizing}
+            level={dictation.level}
+            onCancel={dictation.cancelDictation}
+            onSend={dictation.sendDictation}
+            onStop={dictation.stopDictation}
+          />
+        ) : null}
+        <PromptInput aria-hidden={dictation.active || undefined} className="schedule-composer" maxFiles={0}
+          onError={() => setError("请在任务对话中添加附件")}
+          onSubmit={({ text }) => submit(text)}>
+          <PromptInputTextarea
+            ref={textarea}
+            aria-label="安排任务"
+            className={cn(dictation.active && "pb-14")}
+            placeholder="你希望我定期做什么？"
+            rows={1}
+            maxLength={32000}
+            value={draft}
+            disabled={pending}
+            onChange={event => { setDraft(event.target.value); setError(""); }}
+          />
+          <div className={cn("schedule-composer__toolbar", dictation.active && "invisible")}>
+            <Button type="button" variant="ghost" size="icon" className="schedule-composer__add" aria-label="新建任务" title="手动设置任务" disabled={pending} onClick={event => onManualCreate(event.currentTarget)}>
+              <Plus className="size-5" />
+            </Button>
+            <div className="flex items-center gap-1">
+              <CompactModelPicker
+                workspaceId={workspaceId}
+                providerId={selectedModel.providerId}
+                modelId={selectedModel.modelId}
+                onChange={setSelectedModel}
+                disabled={pending}
+                ariaLabel="选择定时任务对话模型"
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="chat-composer__microphone"
+                aria-label={dictation.isListening ? "停止语音输入" : "开始语音输入"}
+                aria-pressed={dictation.isListening}
+                title={dictation.isListening ? "停止语音输入" : "语音输入"}
+                disabled={pending}
+                onClick={dictation.toggleDictation}
+              >
+                <Mic className="size-4" />
+              </Button>
+              <PromptInputSubmit className="schedule-composer__send" aria-label="发送任务" disabled={pending || !draft.trim()} status={pending ? "submitted" : "ready"}>
+                {pending ? undefined : <ArrowUp className="size-5" />}
+              </PromptInputSubmit>
+            </div>
+          </div>
+        </PromptInput>
+      </div>
       {error ? <p role="alert" className="mt-3 text-sm text-destructive">{error}</p> : null}
     </div>
     {children}

@@ -87,7 +87,6 @@ import { MemoryDiagnosticsSheet } from './components/memory-diagnostics-sheet'
 import { MemoryPendingConfirmationPanel } from './components/memory-pending-confirmation-panel'
 import { MemoryReport, type MemoryReportSelection } from './components/memory-report'
 import { MemoryReportComposer } from './components/memory-report-composer'
-import { MemorySettingsDialog } from './components/memory-settings-dialog'
 import { MemoryTrashDialog } from './components/memory-trash-dialog'
 import {
   completeMemoryProcess,
@@ -156,7 +155,6 @@ export function MemoryPage() {
   const navigate = useNavigate()
   const { workspaceId = '' } = useParams()
   const [tab, setTab] = useState<MemoryTab>('report')
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const [trashOpen, setTrashOpen] = useState(false)
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   const [draft, setDraft] = useState('')
@@ -550,7 +548,7 @@ export function MemoryPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-48">
-                  <DropdownMenuItem onSelect={() => setSettingsOpen(true)}>
+                  <DropdownMenuItem onSelect={() => navigate('../settings/memory')}>
                     <Settings2 className="size-3.5" />记忆设置
                   </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => setTrashOpen(true)}>
@@ -587,7 +585,7 @@ export function MemoryPage() {
         >
           <TabsList className="h-9 max-w-full justify-start overflow-x-auto">
             <TabsTrigger className="px-3" value="report">
-              学习报告
+              导师画像
             </TabsTrigger>
             <TabsTrigger className="px-3" value="all">
               全部记忆
@@ -717,14 +715,6 @@ export function MemoryPage() {
         </DialogContent>
       </Dialog>
 
-      <MemorySettingsDialog
-        exportBusy={exportArchive.isPending}
-        onExport={() => exportArchive.mutate()}
-        onOpenChange={setSettingsOpen}
-        onOpenGovernance={() => navigate('../settings/memory')}
-        onOpenTrash={() => setTrashOpen(true)}
-        open={settingsOpen}
-      />
       <MemoryTrashDialog
         busy={restore.isPending || restoreMany.isPending}
         items={deletedMemories}

@@ -2,7 +2,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AnimatePresence, motion } from 'motion/react'
 import { useReducedMotionPreference } from '@/lib/motion-preferences'
 import { cn } from '@/lib/utils'
-import { ArrowUp, Check, ChevronDown, LoaderCircle, Pencil, Search } from 'lucide-react'
+import { ArrowUp, Check, ChevronDown, LoaderCircle, Mic, Pencil, Search } from 'lucide-react'
 
 import {
   FEATURE_MODEL_DEFAULT,
@@ -27,7 +27,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { DictationBar } from '@/components/chat/dictation-bar'
 import { Input } from '@/components/ui/input'
+import { useAuth } from '@/features/auth/auth-context-value'
+import { useComposerDictation } from '@/hooks/use-composer-dictation'
 import '../memory-report-composer.css'
 import type { MemoryReportSelection } from './memory-report'
 
@@ -172,9 +175,20 @@ export function MemoryReportComposer({
   providerId: string
   selection: MemoryReportSelection | null
 }) {
+  const { workspaceId } = useAuth()
   const reducedMotion = useReducedMotionPreference()
   const localTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [expanded, setExpanded] = useState(false)
+  const dictation = useComposerDictation({
+    workspaceId: workspaceId ?? '',
+    draft,
+    onDraftChange,
+    onSendRequest: (finalText) => {
+      if (!busy && finalText.trim()) void onSubmit(finalText)
+    },
+    disabled: busy,
+    scopeKey: 'memory-report-composer',
+  })
 
   const syncHeight = useCallback(() => {
     const el = localTextareaRef.current
@@ -250,45 +264,67 @@ export function MemoryReportComposer({
         ) : null}
       </AnimatePresence>
 
-      <PromptInput
-        className={cn('chat-composer memory-report-composer', expanded && 'is-expanded')}
-        onSubmit={async ({ text }) => {
-          if (!text.trim()) return false
-          return (await onSubmit(text)) !== false
-        }}
-      >
-        <PromptInputBody>
-          <PromptInputTextarea
-            aria-label="告诉 AI 导师需要记住、修改或忘记什么"
-            className="chat-composer__textarea memory-report-composer__textarea"
-            disabled={busy}
-            maxLength={2000}
-            onChange={(event) => onDraftChange(event.currentTarget.value)}
-            placeholder="告诉 AI 导师需要记住、修改或忘记什么……"
-            ref={(node) => {
-              localTextareaRef.current = node
-              inputRef.current = node
-            }}
-            value={draft}
+      <div className={cn('chat-composer-anchor', dictation.active && 'is-dictating')}>
+        {dictation.active ? (
+          <DictationBar
+            finalizing={dictation.finalizing}
+            level={dictation.level}
+            onCancel={dictation.cancelDictation}
+            onSend={dictation.sendDictation}
+            onStop={dictation.stopDictation}
           />
-        </PromptInputBody>
-        <InputGroupAddon align="inline-end" className="chat-composer__end">
-          <MemoryModelPicker
-            disabled={busy}
-            modelId={modelId}
-            onChange={onModelChange}
-            providerId={providerId}
-          />
-          <PromptInputSubmit
-            aria-label={busy ? '正在整理记忆' : '提交记忆'}
-            className="chat-composer__submit"
-            disabled={busy || !draft.trim()}
-            status={busy ? 'submitted' : 'ready'}
-          >
-            {busy ? <LoaderCircle className="size-3.5 animate-spin" /> : <ArrowUp className="size-4" />}
-          </PromptInputSubmit>
-        </InputGroupAddon>
-      </PromptInput>
+        ) : null}
+        <PromptInput
+          aria-hidden={dictation.active || undefined}
+          className={cn('chat-composer memory-report-composer', expanded && 'is-expanded')}
+          onSubmit={async ({ text }) => {
+            if (!text.trim()) return false
+            return (await onSubmit(text)) !== false
+          }}
+        >
+          <PromptInputBody>
+            <PromptInputTextarea
+              aria-label="告诉 AI 导师需要记住、修改或忘记什么"
+              className="chat-composer__textarea memory-report-composer__textarea"
+              disabled={busy}
+              maxLength={2000}
+              onChange={(event) => onDraftChange(event.currentTarget.value)}
+              placeholder="告诉 AI 导师需要记住、修改或忘记什么……"
+              ref={(node) => {
+                localTextareaRef.current = node
+                inputRef.current = node
+              }}
+              value={draft}
+            />
+          </PromptInputBody>
+          <InputGroupAddon align="inline-end" className="chat-composer__end">
+            <MemoryModelPicker
+              disabled={busy}
+              modelId={modelId}
+              onChange={onModelChange}
+              providerId={providerId}
+            />
+            <PromptInputButton
+              aria-label={dictation.isListening ? '停止语音输入' : '开始语音输入'}
+              aria-pressed={dictation.isListening}
+              className="chat-composer__microphone"
+              disabled={busy}
+              onClick={dictation.toggleDictation}
+              title={dictation.isListening ? '停止语音输入' : '语音输入'}
+            >
+              <Mic className="size-[18px]" />
+            </PromptInputButton>
+            <PromptInputSubmit
+              aria-label={busy ? '正在整理记忆' : '提交记忆'}
+              className="chat-composer__submit"
+              disabled={busy || !draft.trim()}
+              status={busy ? 'submitted' : 'ready'}
+            >
+              {busy ? <LoaderCircle className="size-3.5 animate-spin" /> : <ArrowUp className="size-4" />}
+            </PromptInputSubmit>
+          </InputGroupAddon>
+        </PromptInput>
+      </div>
     </div>
   )
 }

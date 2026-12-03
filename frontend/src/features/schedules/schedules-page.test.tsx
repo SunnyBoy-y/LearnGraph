@@ -44,6 +44,40 @@ describe("SchedulesPage", () => {
     await user.click(screen.getByRole("switch", { name: "启用计划：Daily report" }));
     await waitFor(() => expect(api.updateScheduledTask).toHaveBeenCalledWith("task",{enabled:false}));
   });
+  it("opens a new chat session and hands off the prompt when running a prompt task immediately", async () => {
+    const promptTask: ScheduledTask = {
+      ...task,
+      id: "prompt-task",
+      name: "每日科技新闻",
+      task_type: "prompt",
+      prompt: "整理今日科技与行业重点新闻",
+      agent_mode: true,
+      web_search: true,
+    };
+    vi.mocked(api.listScheduledTasks).mockResolvedValue([promptTask]);
+    vi.mocked(createSession).mockResolvedValue({ id: "run-chat-1" } as Session);
+    function LocationProbe() {
+      const location = useLocation();
+      return <output data-testid="run-location">{JSON.stringify({ path: location.pathname, state: location.state })}</output>;
+    }
+    renderWithProviders(<><SchedulesPage /><LocationProbe /></>);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "更多操作 每日科技新闻" }));
+    await user.click(await screen.findByRole("menuitem", { name: "立即运行" }));
+    await waitFor(() => expect(createSession).toHaveBeenCalledWith(
+      { title: "定时任务：每日科技新闻" },
+      { headers: { "X-Workspace-ID": "ws-one" } },
+    ));
+    expect(api.runScheduledTask).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByTestId("run-location")).toHaveTextContent("/w/ws-one/chat/run-chat-1"));
+    const location = JSON.parse(screen.getByTestId("run-location").textContent!);
+    expect(location.state.pendingPrompt).toBe("整理今日科技与行业重点新闻");
+    expect(getSessionComposerPrefs("run-chat-1")).toMatchObject({
+      responseMode: "agentic",
+      searchRoute: "auto",
+      generationMode: "text",
+    });
+  });
   it("shows real execution history and errors", async () => {
     vi.mocked(api.listScheduledTasks).mockResolvedValue([task]);
     vi.mocked(api.listScheduledTaskRuns).mockResolvedValue([{id:"run",task_id:"task",status:"failed",trigger:"scheduled",started_at:task.created_at,scheduled_for:task.created_at,finished_at:task.created_at,result_json:{},error_code:"permission_denied",error_message:"授权已失效"}]);

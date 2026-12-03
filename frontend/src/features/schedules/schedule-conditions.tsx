@@ -22,7 +22,7 @@ export function ScheduleConditions({ conditions, onChange, paths, required }: {
         <Label htmlFor={`condition-path-${index}`}>条件 {index + 1} 的字段</Label>
         <Input id={`condition-path-${index}`} required value={condition.path} list="schedule-condition-paths" onChange={event => update({ path: event.target.value })} placeholder="例如 payload.score" />
         <Label htmlFor={`condition-op-${index}`}>比较方式</Label>
-        <select id={`condition-op-${index}`} className="h-9 rounded-md border bg-background px-2 text-sm" value={condition.op} onChange={event => update({ op: event.target.value as EventPredicate["op"] })}>
+        <select id={`condition-op-${index}`} className="h-9 rounded-lg border border-input bg-background px-2.5 text-sm" value={condition.op} onChange={event => update({ op: event.target.value as EventPredicate["op"] })}>
           {Object.entries(operators).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
         {condition.op !== "exists" && <ConditionValue id={`condition-value-${index}`} value={condition.value} list={condition.op === "in"} onChange={value => update({ value })} />}
@@ -46,11 +46,11 @@ function ConditionValue({ id, value, list, onChange }: { id: string; value: unkn
   const kind = typeof value === "number" ? "number" : typeof value === "boolean" ? "boolean" : value === null ? "null" : typeof value === "object" ? "structured" : "string";
   return <>
     <Label htmlFor={`${id}-kind`}>值类型</Label>
-    <select id={`${id}-kind`} className="h-9 rounded-md border bg-background px-2 text-sm" value={kind} onChange={event => onChange({ number: 0, boolean: true, null: null, string: "" }[event.target.value])}>
+    <select id={`${id}-kind`} className="h-9 rounded-lg border border-input bg-background px-2.5 text-sm" value={kind} onChange={event => onChange({ number: 0, boolean: true, null: null, string: "" }[event.target.value])}>
       <option value="string">文本</option><option value="number">数字</option><option value="boolean">是 / 否</option><option value="null">空值</option>
       {kind === "structured" && <option value="structured">已保存的结构化值</option>}
     </select>
-    {kind === "boolean" ? <select aria-label="条件值" className="h-9 rounded-md border bg-background px-2 text-sm" value={String(value)} onChange={event => onChange(event.target.value === "true")}><option value="true">是</option><option value="false">否</option></select> :
+    {kind === "boolean" ? <select aria-label="条件值" className="h-9 rounded-lg border border-input bg-background px-2.5 text-sm" value={String(value)} onChange={event => onChange(event.target.value === "true")}><option value="true">是</option><option value="false">否</option></select> :
       kind === "structured" ? <Input aria-label="已保存的条件值" readOnly value={JSON.stringify(value)} /> :
       kind !== "null" && <Input id={id} aria-label="条件值" type={kind === "number" ? "number" : "text"} step={kind === "number" ? "any" : undefined} value={String(value ?? "")} onChange={event => onChange(kind === "number" ? Number(event.target.value) : event.target.value)} />}
   </>;
