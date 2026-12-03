@@ -19,15 +19,25 @@ import { scheduleSessionRefresh } from '@/lib/session-refresh'
 
 const archiveScope: SessionScope = { archived_only: true, roots_only: false, pinned_first: false }
 
-export function ArchivedSessionsPage() {
+export function ArchivedSessionsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { workspaceId = '' } = useParams()
-  return <WorkspaceArchive key={workspaceId} workspaceId={workspaceId} />
+  return <WorkspaceArchive key={workspaceId} workspaceId={workspaceId} embedded={embedded} />
 }
 
-function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
+function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: string; embedded?: boolean }) {
   const client = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
-  const activeTab = searchParams.get('tab') === 'projects' ? 'projects' : 'sessions'
+  const activeTab = (embedded ? searchParams.get('archiveTab') : searchParams.get('tab')) === 'projects' ? 'projects' : 'sessions'
+  const setArchiveTab = (next: 'sessions' | 'projects') => {
+    if (embedded) {
+      const updated = new URLSearchParams(searchParams)
+      if (next === 'projects') updated.set('archiveTab', 'projects')
+      else updated.delete('archiveTab')
+      setSearchParams(updated, { replace: true })
+    } else {
+      setSearchParams(next === 'projects' ? { tab: 'projects' } : {}, { replace: true })
+    }
+  }
   const [search, setSearch] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'single'; session: SessionSummary }
@@ -184,7 +194,7 @@ function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
   const busy = restore.isPending || restoreProj.isPending || batchRestore.isPending || confirmDelete.isPending
 
   return (
-    <PageFrame>
+    <PageFrame className={embedded ? 'px-0 py-0' : undefined}>
       <PageIntro
         actions={
           activeTab === 'sessions' && sessions.length ? (
@@ -205,7 +215,7 @@ function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
         <Button
           aria-selected={activeTab === 'sessions'}
           onClick={() => {
-            setSearchParams({}, { replace: true })
+            setArchiveTab('sessions')
           }}
           role="tab"
           size="sm"
@@ -216,7 +226,7 @@ function WorkspaceArchive({ workspaceId }: { workspaceId: string }) {
         <Button
           aria-selected={activeTab === 'projects'}
           onClick={() => {
-            setSearchParams({ tab: 'projects' }, { replace: true })
+            setArchiveTab('projects')
           }}
           role="tab"
           size="sm"

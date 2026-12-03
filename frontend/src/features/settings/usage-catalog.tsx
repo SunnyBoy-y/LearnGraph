@@ -16,6 +16,7 @@ import { ClearableSearchInput } from "@/components/shared/clearable-search-input
 import { Pagination } from "@/components/shared/pagination";
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
@@ -612,8 +613,8 @@ export function CatalogPanel({
               </div>
               <label className="grid gap-1 text-sm">
                 计价条件
-                <textarea
-                  className="rounded-md border bg-background p-2 font-mono text-xs"
+                <Textarea
+                  className="font-mono text-xs"
                   defaultValue={JSON.stringify(draft.conditions ?? {}, null, 2)}
                   name="conditions"
                   rows={3}
@@ -621,8 +622,8 @@ export function CatalogPanel({
               </label>
               <label className="grid gap-1 text-sm">
                 非 Token 单位价格
-                <textarea
-                  className="rounded-md border bg-background p-2 font-mono text-xs"
+                <Textarea
+                  className="font-mono text-xs"
                   defaultValue={JSON.stringify(draft.rates_by_unit ?? {}, null, 2)}
                   name="rates_by_unit"
                   rows={2}

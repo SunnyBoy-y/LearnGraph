@@ -1,7 +1,6 @@
 import type { ComponentType } from "react";
 
 import {
-  Archive,
   Bot,
   Brain,
   Database,
@@ -26,7 +25,6 @@ export type SettingsNavItem = {
 export const settingsNav: SettingsNavItem[] = [
   { label: "通用与个性化", icon: Palette, path: "settings/general", section: "使用体验" },
   { label: "对话与学习", icon: MessageSquareText, path: "settings/conversation", section: "使用体验" },
-  { label: "已归档会话", icon: Archive, path: "settings/archived-sessions", section: "使用体验" },
   { label: "记忆与检索", icon: Brain, path: "settings/memory", section: "使用体验" },
   { label: "语音与音频", icon: RadioTower, path: "settings/voice", section: "使用体验" },
   { label: "模型与服务", icon: Bot, path: "settings/models", section: "能力配置" },
@@ -40,6 +38,7 @@ export const settingsNav: SettingsNavItem[] = [
 export const legacySettingsRoutes: Record<string, string> = {
   updates: "about?tab=updates",
   providers: "models", usage: "models?tab=usage",
+  "archived-sessions": "conversation?tab=archived",
   "voice-relay": "voice?tab=relay", personalization: "general",
   extensions: "tools", "search-fetch": "tools?tab=search", research: "tools?tab=search",
   egress: "tools?tab=search", "access-approvals": "tools?tab=search",

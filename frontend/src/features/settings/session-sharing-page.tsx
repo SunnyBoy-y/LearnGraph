@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, Eye, Link2, MessageSquareShare, ShieldOff, SquareCheck } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { toast } from '@/lib/notifications';
 
 import {
@@ -37,6 +37,12 @@ import { useAuth } from "@/features/auth/auth-context-value";
 import { useListSelection } from "@/lib/list-selection";
 import { workspaceQueryKey } from "@/lib/query-keys";
 
+const SharedCardPagesPanel = lazy(() =>
+  import("@/features/artifacts/artifacts-page").then((module) => ({
+    default: module.SharedCardPagesPanel,
+  })),
+);
+
 function formatDate(value: string | null | undefined): string {
   if (!value) return "—";
   const date = new Date(value);
@@ -57,6 +63,14 @@ function shareStatus(share: SessionShareManagementView): string {
 export function SessionSharingPage() {
   const { workspaceId } = useAuth();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const shareKind = searchParams.get("shareKind") === "artifacts" ? "artifacts" : "sessions";
+  const setShareKind = (next: "sessions" | "artifacts") => {
+    const updated = new URLSearchParams(searchParams);
+    if (next === "artifacts") updated.set("shareKind", "artifacts");
+    else updated.delete("shareKind");
+    setSearchParams(updated, { replace: true });
+  };
   const [search, setSearch] = useState("");
   const [revokeTarget, setRevokeTarget] =
     useState<SessionShareManagementView | null>(null);
@@ -155,10 +169,40 @@ export function SessionSharingPage() {
   return (
     <PageFrame>
       <PageIntro
-        description="管理通过只读链接分享的会话。取消分享会立即让链接失效并移出这里；快照、阅读次数和审计记录仍会保留。"
+        description="统一管理工作区中通过外链分享的会话与产物页面。取消分享会立即让链接失效。"
         eyebrow="Sessions & Sharing"
-        title="会话与分享"
+        title="外部分享管理"
       />
+
+      <div aria-label="分享类型切换" className="mb-4 flex items-center gap-1 border-b pb-2" role="tablist">
+        <Button
+          aria-selected={shareKind === "sessions"}
+          onClick={() => setShareKind("sessions")}
+          role="tab"
+          size="sm"
+          type="button"
+          variant={shareKind === "sessions" ? "secondary" : "ghost"}
+        >
+          已分享会话{rows.length ? ` (${rows.length})` : ""}
+        </Button>
+        <Button
+          aria-selected={shareKind === "artifacts"}
+          onClick={() => setShareKind("artifacts")}
+          role="tab"
+          size="sm"
+          type="button"
+          variant={shareKind === "artifacts" ? "secondary" : "ghost"}
+        >
+          已分享产物
+        </Button>
+      </div>
+
+      {shareKind === "artifacts" ? (
+        <Suspense fallback={<LoadingState />}>
+          <SharedCardPagesPanel workspaceId={workspaceId} />
+        </Suspense>
+      ) : (
+      <>
 
       <MetricStrip
         items={[
@@ -354,6 +398,8 @@ export function SessionSharingPage() {
           </div>
         )}
       </Surface>
+      </>
+      )}
 
       <AlertDialog
         onOpenChange={(open) => {

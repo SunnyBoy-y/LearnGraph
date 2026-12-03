@@ -3,6 +3,7 @@ import { listSettings, updateSetting } from "@/api";
 import { ErrorState, LoadingState } from '@/components/shared/page-elements';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Input } from "@/components/ui/input";
 import { currentWorkspaceQueryKey } from "@/lib/query-keys";
 import type { AsrHotword } from "@/lib/workspace-settings";
 import { CHAT_ASR_HOTWORDS_SETTING_KEY, CHAT_ASR_LANGUAGE_SETTING_KEY, CHAT_ASR_VAD_ADAPTIVE_SETTING_KEY, CHAT_ASR_VAD_MODE_SETTING_KEY, CHAT_DICTATION_CLEANUP_SETTING_KEY, isAsrVadAdaptive, isChatDictationCleanupEnabled, readAsrHotwords, readAsrLanguage, readAsrVadMode } from "@/lib/workspace-settings";
@@ -146,7 +147,7 @@ function VoiceInputSettingsForm() {
                         ×
                       </button>
                     </span>))}
-                  <input disabled={saveAsrHotwords.isPending} aria-label="新增 ASR 热词" className="h-7 w-44 rounded-md border bg-transparent px-2 text-xs outline-none focus:border-primary" onChange={(event) => setHotwordDraft(event.target.value)} onKeyDown={(event) => {
+                  <Input disabled={saveAsrHotwords.isPending} aria-label="新增 ASR 热词" className="h-7 w-44 px-2 text-xs" onChange={(event) => setHotwordDraft(event.target.value)} onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || saveAsrHotwords.isPending) return;
             if (event.key !== "Enter")
                 return;

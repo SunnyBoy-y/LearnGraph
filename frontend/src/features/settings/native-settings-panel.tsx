@@ -5,6 +5,7 @@ import { applyNativeSetting, readNativeSettings, type NativeSetting, type Settin
 import { listSettings } from "@/api/settings";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { SearchableFeatureModelSelect } from "@/components/shared/feature-model-select";
 import { Switch } from "@/components/ui/switch";
 import { applyAppearance, COLOR_THEMES, DEFAULT_APPEARANCE } from "@/lib/appearance";
@@ -105,9 +106,22 @@ function ControlRow({ control, suggestion, disabled, onApply }: {
           customColor={control.custom_color ?? DEFAULT_APPEARANCE.customColor} disabled={disabled} onChange={apply} />
       : control.component === "radio" ? <fieldset disabled={disabled} className="space-y-2">
         <legend className="font-medium">{control.label}</legend>
-        <div className="flex flex-wrap gap-x-4 gap-y-2">{control.options.map((option) => <label className="flex items-center gap-2" key={String(option.value)}>
-          <input type="radio" name={id} checked={control.value === option.value} onChange={() => apply(option.value)} />{option.label}
-        </label>)}</div>
+        <RadioGroup
+          className="flex flex-wrap gap-x-4 gap-y-2"
+          disabled={disabled}
+          value={String(control.value ?? "")}
+          onValueChange={(next) => {
+            const option = control.options.find((item) => String(item.value) === next);
+            if (option) apply(option.value);
+          }}
+        >
+          {control.options.map((option) => (
+            <label className="flex cursor-pointer items-center gap-2" key={String(option.value)}>
+              <RadioGroupItem value={String(option.value)} />
+              <span>{option.label}</span>
+            </label>
+          ))}
+        </RadioGroup>
       </fieldset> : control.component === "model_picker" ? <div className="min-w-0">
         <p className="font-medium">{control.label}</p>
         <SearchableFeatureModelSelect ariaLabel={control.label} disabled={disabled} onValueChange={(next) => edit(next === "automatic" ? "" : next)}
@@ -117,7 +131,7 @@ function ControlRow({ control, suggestion, disabled, onApply }: {
         <label htmlFor={id} className="font-medium">{control.label}</label>
         {control.component === "switch" ? <Switch id={id} checked={control.value === true} disabled={disabled} onCheckedChange={apply} />
           : control.component === "number_input" ? <Input id={id} className="w-36" inputMode="decimal" maxLength={40} value={value} disabled={disabled} onChange={(event) => edit(event.target.value)} />
-          : <select id={id} className="min-w-0 max-w-full rounded-md border bg-background px-2 py-1.5 text-foreground" value={manual ? value : saved} disabled={disabled}
+          : <select id={id} className="h-8 min-w-0 max-w-full rounded-lg border border-input bg-background px-2.5 text-sm text-foreground" value={manual ? value : saved} disabled={disabled}
               onChange={(event) => {
                 const option = control.options.find((item) => String(item.value) === event.target.value);
                 if (option) manual ? edit(String(option.value)) : apply(option.value);

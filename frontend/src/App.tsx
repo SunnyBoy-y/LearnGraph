@@ -51,7 +51,6 @@ const ToolsSettingsPage = lazyWithRetry(() => import('@/features/settings/settin
 const WorkspaceSettingsPage = lazyWithRetry(() => import('@/features/settings/settings-center-pages').then(m => ({ default: m.WorkspaceSettingsPage })))
 const DataSettingsPage = lazyWithRetry(() => import('@/features/settings/settings-center-pages').then(m => ({ default: m.DataSettingsPage })))
 const MemorySettingsPage = lazyWithRetry(() => import('@/features/settings/memory-settings-page').then(m => ({ default: m.MemorySettingsPage })))
-const ArchivedSessionsPage = lazyWithRetry(() => import('@/features/settings/archived-sessions-page').then(m => ({ default: m.ArchivedSessionsPage })))
 const ConversationSettingsPage = lazyWithRetry(() => import('@/features/settings/conversation-settings-page').then(m => ({ default: m.ConversationSettingsPage })))
 const AccountSettingsPage = lazyWithRetry(() => import('@/features/settings/account-settings-page').then(m => ({ default: m.AccountSettingsPage })))
 const AboutPage = lazyWithRetry(() => import('@/features/settings/settings-center-pages').then((module) => ({ default: module.AboutSettingsPage })))
@@ -146,6 +145,7 @@ function LegacySettingsRedirect({ target }: { target: string }) {
   const [path, query = ''] = target.split('?')
   const search = new URLSearchParams(location.search)
   if (path === 'tools' && search.has('tab')) { search.set('extensionTab', search.get('tab')!); search.delete('tab') }
+  if (path === 'conversation' && search.get('tab') === 'projects') { search.set('archiveTab', 'projects'); search.delete('tab') }
   for (const [key, value] of new URLSearchParams(query)) search.set(key, value)
   return <Navigate replace to={`/w/${workspaceId}/settings/${path}?${search}${location.hash}`} />
 }
@@ -196,7 +196,6 @@ function AppRoutes() {
         <Route element={<Navigate replace to="general" />} path="settings" />
         <Route element={<PersonalizationPage />} path="settings/general" />
         <Route element={<ConversationSettingsPage />} path="settings/conversation" />
-        <Route element={<ArchivedSessionsPage />} path="settings/archived-sessions" />
         <Route element={<MemorySettingsPage />} path="settings/memory" />
         <Route element={<VoiceSettingsPage />} path="settings/voice" />
         <Route element={<ModelSettingsPage />} path="settings/models" />

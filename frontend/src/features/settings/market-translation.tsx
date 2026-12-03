@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Languages, Loader2 } from "lucide-react";
 import { FEATURE_MODEL_DEFAULT, SearchableFeatureModelSelect, parseFeatureModelValue, useFeatureModelChoices } from "@/components/shared/feature-model-select";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { currentWorkspaceQueryKey } from "@/lib/query-keys";
 
 const LANGUAGES = [["zh-CN", "简体中文"], ["zh-TW", "繁體中文"], ["en", "English"], ["ja", "日本語"], ["ko", "한국어"], ["fr", "Français"], ["de", "Deutsch"], ["es", "Español"], ["ru", "Русский"], ["pt-BR", "Português"], ["custom", "自定义语言"]];
@@ -43,10 +44,10 @@ export function MarketTranslationControls<T extends TranslationResult>({ control
     <div className="flex flex-wrap items-center gap-2">
       <Languages className="size-4 text-muted-foreground" />
       <label htmlFor={id} className="text-xs font-medium">翻译为</label>
-      <select id={id} value={c.language} onChange={(event) => { c.setLanguage(event.target.value); c.setShowTranslation(true); }} className="h-8 max-w-full rounded-md border bg-background px-2 text-xs">
+      <select id={id} value={c.language} onChange={(event) => { c.setLanguage(event.target.value); c.setShowTranslation(true); }} className="h-8 max-w-full rounded-lg border border-input bg-background px-2.5 text-xs">
         {LANGUAGES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
-      {c.language === "custom" && <input aria-label="自定义目标语言代码" placeholder="语言代码，如 it 或 ar" value={c.customLocale} onChange={(event) => { c.setCustomLocale(event.target.value); c.setShowTranslation(true); }} className="h-8 w-40 max-w-full rounded-md border bg-background px-2 text-xs" />}
+      {c.language === "custom" && <Input aria-label="自定义目标语言代码" placeholder="语言代码，如 it 或 ar" value={c.customLocale} onChange={(event) => { c.setCustomLocale(event.target.value); c.setShowTranslation(true); }} className="h-8 w-40 max-w-full text-xs" />}
       <Button size="sm" variant="outline" disabled={disabled || c.translation.isFetching || !/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(c.targetLocale) || c.targetLocale.length > 32} onClick={() => { c.setShowTranslation(true); void c.translation.refetch(); }}>
         {c.translation.isFetching && <Loader2 className="size-3 animate-spin" />}{c.translation.isFetching ? "模型翻译中…" : c.translation.isError ? "重试翻译" : "模型翻译"}
       </Button>

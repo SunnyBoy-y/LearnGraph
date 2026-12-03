@@ -275,8 +275,9 @@ describe('settings information architecture', () => {
     expect(updateMemoryEnhancement).not.toHaveBeenCalled()
   })
 
-  it('has an archive category and unique configuration ownership metadata', () => {
-    expect(settingsNav).toContainEqual(expect.objectContaining({ label: '已归档会话', path: 'settings/archived-sessions', section: '使用体验' }))
+  it('merges archive under conversation settings and keeps unique configuration ownership metadata', () => {
+    expect(settingsNav).toContainEqual(expect.objectContaining({ label: '对话与学习', path: 'settings/conversation', section: '使用体验' }))
+    expect(legacySettingsRoutes['archived-sessions']).toBe('conversation?tab=archived')
     expect(settingsNav.at(-1)?.label).toBe('关于')
     expect(new Set(settingsNav.map(item => item.section).filter(Boolean))).toEqual(new Set(['使用体验', '能力配置', '管理']))
     expect(new Set(settingsCatalog.map(item => item.settingId)).size).toBe(settingsCatalog.length)

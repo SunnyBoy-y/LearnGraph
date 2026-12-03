@@ -4,6 +4,7 @@ import { toast } from '@/lib/notifications';
 import { apiClient } from "@/api/client";
 import type { MCPServer } from "@/types/extensions";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -25,7 +26,7 @@ export function McpContentControls({ server }: { server: MCPServer }) {
   },onError:(e:Error)=>setError(e.message)});
   if (!choices.length) return null;
   return <Dialog><DialogTrigger asChild><Button size="xs" variant="outline">资源与提示</Button></DialogTrigger><DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-xl"><DialogHeader><DialogTitle>{server.display_name}：资源与提示</DialogTitle><DialogDescription>仅访问已审核范围；调用结果进入审计记录。</DialogDescription></DialogHeader>
-    <Label>能力<select className="mt-2 h-9 w-full rounded-md border bg-background px-3 text-sm" value={index} onChange={e=>{setIndex(Number(e.target.value));run.reset();setError("");}}>{choices.map((c,i)=><option key={c.kind+c.id} value={i}>{c.kind === "resource" ? "资源" : "提示"}：{c.id}</option>)}</select></Label>
+    <Label>能力<select className="mt-2 h-9 w-full rounded-lg border border-input bg-background px-3 text-sm" value={index} onChange={e=>{setIndex(Number(e.target.value));run.reset();setError("");}}>{choices.map((c,i)=><option key={c.kind+c.id} value={i}>{c.kind === "resource" ? "资源" : "提示"}：{c.id}</option>)}</select></Label>
     <Label>参数 / URI 模板变量（JSON）<Textarea className="mt-2 font-mono" dir="ltr" value={args} onChange={e=>setArgs(e.target.value)} /></Label>
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
     <Button disabled={run.isPending} onClick={()=>{setError("");run.mutate();}}>{run.isPending ? "调用中…" : "调用"}</Button>
@@ -55,7 +56,7 @@ export function McpStdioControls({ server, onChanged }: { server: MCPServer; onC
     <Label>启动 argv（JSON）<Textarea className="mt-2 font-mono" dir="ltr" value={argv} onChange={e=>{setArgv(e.target.value);setReview(false);}} /></Label>
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
     <Button disabled={change.isPending} variant="outline" onClick={()=>{setError("");change.mutate(false);}}>登记启动规范</Button>
-    <label className="flex items-start gap-2 text-sm"><input className="mt-1" type="checkbox" checked={review} onChange={e=>setReview(e.target.checked)} />我已审核服务端登记的镜像和命令，确认允许其在沙箱中执行。</label>
+    <label className="flex cursor-pointer items-start gap-2 text-sm"><Checkbox className="mt-0.5" checked={review} onCheckedChange={checked=>setReview(checked === true)} /><span>我已审核服务端登记的镜像和命令，确认允许其在沙箱中执行。</span></label>
     <Button disabled={change.isPending || !review || !matchesRegistered || !server.launch_spec_hash} onClick={()=>{setError("");change.mutate(true);}}>审批已登记规范</Button>
   </DialogContent></Dialog>;
 }

@@ -7,6 +7,7 @@ import { commitConfigPreview, getConfigSources, previewConfigSources, type Confi
 import { discoverProviderModels, importCcSwitchProviders } from '@/api/providers';
 import { currentWorkspaceQueryKey } from '@/lib/query-keys';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { parseConnectionFile, type FileConnection } from './provider-import-file';
@@ -199,13 +200,13 @@ export function ImportProviderPopover() {
       </div> : <>
         <div className="provider-import-tools">
           <div className="relative"><Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" /><Input ref={searchInput} aria-label="搜索连接" placeholder="搜索名称或地址" className="h-9 pl-9" value={search} onChange={event => setSearch(event.target.value)} /></div>
-          <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-muted-foreground"><label className="flex items-center gap-2"><input type="checkbox" checked={onlyAvailable} onChange={event => setOnlyAvailable(event.target.checked)} />仅显示可导入</label><button type="button" className="hover:text-foreground disabled:opacity-50" disabled={busy || !selectable.length} onClick={() => setSelected(current => allVisibleSelected ? current.filter(id => !selectable.some(item => item.id === id)) : [...new Set([...current, ...selectable.map(item => item.id)])])}>{allVisibleSelected ? '取消全选' : '全选'}</button></div>
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-muted-foreground"><label className="flex cursor-pointer items-center gap-2"><Checkbox checked={onlyAvailable} onCheckedChange={checked => setOnlyAvailable(checked === true)} /><span>仅显示可导入</span></label><button type="button" className="hover:text-foreground disabled:opacity-50" disabled={busy || !selectable.length} onClick={() => setSelected(current => allVisibleSelected ? current.filter(id => !selectable.some(item => item.id === id)) : [...new Set([...current, ...selectable.map(item => item.id)])])}>{allVisibleSelected ? '取消全选' : '全选'}</button></div>
         </div>
         <div className="provider-import-list" aria-label="可导入连接" aria-busy={scanning}>
           {scanning ? <p className="provider-import-empty"><Loader2 className="size-4 animate-spin" />正在查找连接…</p> : visible.length ? visible.map(item => {
             const reason = unavailableReason(item);
             return <label key={item.id} className={`provider-import-connection ${reason ? 'is-unavailable' : ''}`} title={reason}>
-              <input type="checkbox" aria-label={`选择 ${item.name}`} disabled={busy || Boolean(reason)} checked={selected.includes(item.id)} onChange={event => setSelected(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} />
+              <Checkbox aria-label={`选择 ${item.name}`} disabled={busy || Boolean(reason)} checked={selected.includes(item.id)} onCheckedChange={checked => setSelected(current => checked === true ? [...current, item.id] : current.filter(id => id !== item.id))} />
               <span className="min-w-0 flex-1"><strong>{item.name}</strong><span title={reason ?? item.base_url}>{reason ?? item.base_url}</span></span>
               {selected.includes(item.id) ? <Check className="size-3.5 shrink-0" aria-hidden="true" /> : null}
             </label>;

@@ -18,6 +18,7 @@ import type { UsageScope } from "@/api/usage";
 import { StatePill } from "@/components/shared/page-elements";
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -400,7 +401,7 @@ export function BudgetPanel({
                 <label className="grid gap-1 text-sm">
                   周期
                   <select
-                    className="h-9 rounded-md border bg-background px-2"
+                    className="h-9 rounded-lg border border-input bg-background px-2.5 text-sm"
                     name="period"
                   >
                     <option value="calendar_month_utc">自然月 UTC</option>
@@ -419,13 +420,12 @@ export function BudgetPanel({
               name="hard_limit"
               value={policy?.hard_limit}
             />
-            <label className="flex items-center gap-2 text-sm">
-              <input
+            <label className="flex cursor-pointer items-center gap-2 text-sm">
+              <Checkbox
                 defaultChecked={policy?.enabled ?? true}
                 name="enabled"
-                type="checkbox"
               />
-              启用
+              <span>启用</span>
             </label>
             <Button disabled={save.isPending} type="submit">
               保存预算
@@ -498,9 +498,9 @@ export function EmailPanel({ scope }: { scope: UsageScope }) {
               save.mutate(new FormData(event.currentTarget));
             }}
           >
-            <label className="flex items-center gap-2 text-sm sm:col-span-2">
-              <input defaultChecked={config.enabled} name="enabled" type="checkbox" />
-              启用邮件通知
+            <label className="flex cursor-pointer items-center gap-2 text-sm sm:col-span-2">
+              <Checkbox defaultChecked={config.enabled} name="enabled" />
+              <span>启用邮件通知</span>
             </label>
             {(
               [
@@ -519,7 +519,7 @@ export function EmailPanel({ scope }: { scope: UsageScope }) {
             <label className="grid gap-1 text-sm">
               安全连接
               <select
-                className="h-9 rounded-md border bg-background px-2"
+                className="h-9 rounded-lg border border-input bg-background px-2.5 text-sm"
                 defaultValue={config.smtp_security}
                 name="security"
               >
@@ -537,9 +537,9 @@ export function EmailPanel({ scope }: { scope: UsageScope }) {
                 type="password"
               />
             </label>
-            <label className="flex items-center gap-2 text-sm">
-              <input name="clear_password" type="checkbox" />
-              清除已存密码
+            <label className="flex cursor-pointer items-center gap-2 text-sm">
+              <Checkbox name="clear_password" />
+              <span>清除已存密码</span>
             </label>
             <div className="flex flex-wrap gap-2 sm:col-span-2">
               <Button disabled={save.isPending} size="sm" type="submit">

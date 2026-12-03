@@ -6,6 +6,13 @@ import type { UsageFilters } from "@/api/usage";
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { Button } from "@/components/ui/button";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -152,18 +159,21 @@ export function UsageEventsPanel({
             })}
           </div>
 
-          <select
-            aria-label="归档筛选"
-            className="h-8 rounded-md border bg-background px-2 text-xs"
-            onChange={(event) =>
-              onArchivedChange(event.target.value as "exclude" | "include" | "only")
+          <Select
+            onValueChange={(value) =>
+              onArchivedChange(value as "exclude" | "include" | "only")
             }
             value={archived}
           >
-            <option value="exclude">未归档</option>
-            <option value="include">包含归档</option>
-            <option value="only">已归档</option>
-          </select>
+            <SelectTrigger aria-label="归档筛选" className="h-8 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="exclude">未归档</SelectItem>
+              <SelectItem value="include">包含归档</SelectItem>
+              <SelectItem value="only">已归档</SelectItem>
+            </SelectContent>
+          </Select>
 
           <DateRangeControl
             endAt={filters.end_at}

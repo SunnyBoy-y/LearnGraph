@@ -18,10 +18,12 @@ import {
 } from "@/api/voice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 
 /**
  * Deployment-wide voice relay (Cloudflare or generic TURN).
@@ -313,9 +315,9 @@ export function VoiceRelayPage() {
         {mode === "manual" || stunFallback ? (
           <div className="space-y-2 rounded-md border p-3">
             <Label htmlFor="voice-relay-stun-urls">手动 STUN 地址池</Label>
-            <textarea
+            <Textarea
               id="voice-relay-stun-urls"
-              className="min-h-28 w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs"
+              className="min-h-28 font-mono text-xs"
               rows={4}
               value={stunText}
               onChange={(event) => setStunText(event.target.value)}
@@ -335,9 +337,9 @@ export function VoiceRelayPage() {
           <div className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="voice-relay-turn-urls">TURN 服务地址</Label>
-              <textarea
+              <Textarea
                 id="voice-relay-turn-urls"
-                className="min-h-28 w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs"
+                className="min-h-28 font-mono text-xs"
                 rows={4}
                 value={turnText}
                 onChange={(event) => setTurnText(event.target.value)}
@@ -418,13 +420,12 @@ export function VoiceRelayPage() {
             <Label>中继传输方式</Label>
             {ALL_TRANSPORTS.map((item) => (
               <div className="flex items-center gap-2" key={item}>
-                <input
+                <Checkbox
                   checked={transports.includes(item)}
-                  className="h-4 w-4 accent-foreground"
                   id={`voice-relay-transport-${item}`}
-                  onChange={(event) => {
+                  onCheckedChange={(checked) => {
                     setTransports((current) => {
-                      const next = event.target.checked
+                      const next = checked === true
                         ? [...current, item]
                         : current.filter((value) => value !== item);
                       if (next.length === 0) return current;
@@ -432,7 +433,6 @@ export function VoiceRelayPage() {
                       return next;
                     });
                   }}
-                  type="checkbox"
                 />
                 <Label
                   className="cursor-pointer font-normal"

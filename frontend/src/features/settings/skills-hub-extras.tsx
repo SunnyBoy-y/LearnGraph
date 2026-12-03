@@ -41,6 +41,7 @@ import {
 } from "@/components/shared/page-elements";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -435,14 +436,14 @@ export function LocalProbePanel({ onInstalled, configureOnly = false }: { onInst
       value.allowed_roots.every((path) => saved.allowed_roots.includes(path));
     return <div className="space-y-3 text-sm">
       {dialog}
-      <label className="flex items-center gap-2"><input type="checkbox" checked={value.enabled} disabled={updateProbe.isPending}
-        onChange={(event) => setDraft({ ...value, enabled: event.currentTarget.checked })} />启用本机 Skill 只读扫描</label>
+      <label className="flex cursor-pointer items-center gap-2"><Checkbox checked={value.enabled} disabled={updateProbe.isPending}
+        onCheckedChange={(checked) => setDraft({ ...value, enabled: checked === true })} /><span>启用本机 Skill 只读扫描</span></label>
       <p className="text-xs text-muted-foreground">只扫描选中的目录。已有配置未指定目录时，旧规则会使用默认候选目录；重新启用或保存时请明确选择范围。</p>
       <fieldset className="space-y-2" disabled={updateProbe.isPending}>
         <legend className="mb-1 font-medium">允许扫描的目录</legend>
-        {[...paths].map(([path, label]) => <label className="flex items-start gap-2" key={path}>
-          <input type="checkbox" checked={value.allowed_roots.includes(path)} onChange={(event) => setDraft({ ...value,
-            allowed_roots: event.currentTarget.checked ? [...value.allowed_roots, path] : value.allowed_roots.filter((item) => item !== path),
+        {[...paths].map(([path, label]) => <label className="flex cursor-pointer items-start gap-2" key={path}>
+          <Checkbox className="mt-0.5" checked={value.allowed_roots.includes(path)} disabled={updateProbe.isPending} onCheckedChange={(checked) => setDraft({ ...value,
+            allowed_roots: checked === true ? [...value.allowed_roots, path] : value.allowed_roots.filter((item) => item !== path),
           })} /><span className="min-w-0">{label}<span className="block break-all text-xs text-muted-foreground">{path}</span></span>
         </label>)}
         {paths.size === 0 && <p>没有可选的现有目录。</p>}

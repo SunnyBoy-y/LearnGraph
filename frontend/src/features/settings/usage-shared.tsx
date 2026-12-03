@@ -7,6 +7,13 @@ import { ErrorState, LoadingState } from "@/components/shared/page-elements";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import type { Provider } from "@/types/providers";
 import type { BillingCurrency } from "@/types/usage";
@@ -54,15 +61,21 @@ export function CurrencySelect({
   className?: string;
 }) {
   return (
-    <select
-      aria-label="计费币种"
-      className={cn("h-8 w-[84px] rounded-lg border border-input bg-background px-2 text-xs font-medium", className)}
-      onChange={(event) => onChange(event.target.value === "CNY" ? "CNY" : "USD")}
+    <Select
+      onValueChange={(value) => onChange(value === "CNY" ? "CNY" : "USD")}
       value={currency}
     >
-      <option value="USD">USD</option>
-      <option value="CNY">CNY</option>
-    </select>
+      <SelectTrigger
+        aria-label="计费币种"
+        className={cn("h-8 w-[84px] text-xs font-medium", className)}
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="USD">USD</SelectItem>
+        <SelectItem value="CNY">CNY</SelectItem>
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -285,19 +298,22 @@ export function AdvancedFilterPopover({
         <div className="space-y-3">
           <label className="grid gap-1 text-xs text-muted-foreground">
             服务连接
-            <select
-              aria-label="筛选服务连接"
-              className="h-8 w-full rounded-md border bg-background px-2 text-xs text-foreground"
-              onChange={(event) => onChangeFilter("provider_id", event.target.value)}
-              value={filters.provider_id ?? ""}
+            <Select
+              onValueChange={(value) => onChangeFilter("provider_id", value === "__all__" ? "" : value)}
+              value={filters.provider_id || "__all__"}
             >
-              <option value="">全部连接</option>
-              {providerOptions.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger aria-label="筛选服务连接" className="h-8 w-full text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">全部连接</SelectItem>
+                {providerOptions.map((item) => (
+                  <SelectItem key={item.id} value={item.id}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </label>
           <label className="grid gap-1 text-xs text-muted-foreground">
             模型
@@ -317,19 +333,22 @@ export function AdvancedFilterPopover({
           </label>
           <label className="grid gap-1 text-xs text-muted-foreground">
             功能
-            <select
-              aria-label="筛选功能"
-              className="h-8 w-full rounded-md border bg-background px-2 text-xs text-foreground"
-              onChange={(event) => onChangeFilter("feature", event.target.value)}
-              value={filters.feature ?? ""}
+            <Select
+              onValueChange={(value) => onChangeFilter("feature", value === "__all__" ? "" : value)}
+              value={filters.feature || "__all__"}
             >
-              <option value="">全部功能</option>
-              {featureOptions.map((feature) => (
-                <option key={feature} title={feature} value={feature}>
-                  {formatFeatureLabel(feature)}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger aria-label="筛选功能" className="h-8 w-full text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">全部功能</SelectItem>
+                {featureOptions.map((feature) => (
+                  <SelectItem key={feature} value={feature}>
+                    {formatFeatureLabel(feature)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </label>
         </div>
         <div className="flex justify-end border-t pt-2.5">
@@ -389,7 +408,7 @@ export function ScopeFields({
       <label className="grid gap-1 text-sm">
         服务连接
         <select
-          className="h-9 w-full rounded-md border bg-background px-2"
+          className="h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
           defaultValue={providerId}
           name="provider_id"
           required

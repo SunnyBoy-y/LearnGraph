@@ -587,7 +587,7 @@ export function InstallMcpDialog({
               />
             </Label>
           </div>
-          <Label>传输方式<select className="mt-2 h-9 w-full rounded-md border bg-background px-3 text-sm" value={transport} onChange={event => setTransport(event.target.value as "streamable_http" | "stdio")}><option value="streamable_http">Streamable HTTP</option><option value="stdio">stdio（隔离沙箱）</option></select></Label>
+          <Label>传输方式<select className="mt-2 h-9 w-full rounded-lg border border-input bg-background px-3 text-sm" value={transport} onChange={event => setTransport(event.target.value as "streamable_http" | "stdio")}><option value="streamable_http">Streamable HTTP</option><option value="stdio">stdio（隔离沙箱）</option></select></Label>
           <Label>
             Endpoint URL
             <Input
@@ -761,7 +761,7 @@ function InvokeMcpDialog({
         <Label>
           工具
           <select
-            className="mt-2 h-9 w-full rounded-md border bg-background px-3 text-sm"
+            className="mt-2 h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
             onChange={(event) => setTool(event.currentTarget.value)}
             value={tool}
           >

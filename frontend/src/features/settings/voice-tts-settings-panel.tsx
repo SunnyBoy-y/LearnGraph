@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Minus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Slider } from "@/components/ui/slider";
 import { apiClient } from "@/api/client";
 import { useAuth } from "@/features/auth/auth-context-value";
 import { useSettingsDirty } from "@/lib/settings-dirty";
@@ -10,7 +18,6 @@ import { defaultVoiceTTS, systemVoiceSupported, voiceTTSPreferencePath, type Voi
 import { SettingRow, SettingsSection } from "./settings-primitives";
 
 const sample = "你好，我是 LearnGraph 的语音助手。今天想学习什么？";
-const selectClass = "min-w-0 max-w-full rounded-md border bg-background px-2 py-1.5 text-sm";
 const description: Record<VoiceTTSEngine, string> = {
   volcengine: "默认的云端高质量流式播报，沿用工作区的火山引擎配置。",
   "browser-native": "无需配置、无需下载模型，也无需 TTS API Key。音色与离线能力取决于当前设备。",
@@ -133,32 +140,64 @@ function VoiceTTSSettingsForm({ workspaceId }: { workspaceId: string }) {
       : preference.scope.enabled ? "正在读取语音设置…" : "登录后可管理语音设置。"}</div> : <>
     <fieldset disabled={saving} className="space-y-3">
     <SettingRow title="语音引擎" description={description[settings.engine]}>
-      <select aria-label="语音引擎" className={selectClass} value={settings.engine}
-        onChange={(event) => change({ engine: event.target.value as VoiceTTSSettings["engine"] })}>
-        <option value="volcengine">火山引擎</option>
-        <option value="browser-native">系统语音</option>
-        <option value="browser-kokoro">本地 AI 语音</option>
-      </select>
+      <Select
+        disabled={saving}
+        value={settings.engine}
+        onValueChange={(value) => change({ engine: value as VoiceTTSSettings["engine"] })}
+      >
+        <SelectTrigger aria-label="语音引擎" className="min-w-36">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="volcengine">火山引擎</SelectItem>
+          <SelectItem value="browser-native">系统语音</SelectItem>
+          <SelectItem value="browser-kokoro">本地 AI 语音</SelectItem>
+        </SelectContent>
+      </Select>
     </SettingRow>
     {isBrowser && <>
       <SettingRow title="音色" description={!isKokoro && !voices.some((voice) => voice.lang.startsWith("zh")) ? "浏览器尚未报告中文音色；如不能正常播报，可先安装系统中文语音包。" : undefined}>
-        {isKokoro ? <select aria-label="音色" className={selectClass} value={settings.kokoroVoice}
-          onChange={(event) => change({ kokoroVoice: event.target.value as VoiceTTSSettings["kokoroVoice"] })}>
-          <option value="zf_001">中文女声 1（默认）</option>
-          <option value="zf_002">中文女声 2</option>
-          <option value="zf_003">中文女声 3</option>
-          <option value="zm_009">中文男声 1</option>
-          <option value="zm_010">中文男声 2</option>
-        </select> : <select aria-label="音色" className={`${selectClass} w-40`} value={settings.systemVoice}
-          onChange={(event) => change({ systemVoice: event.target.value })}>
-          <option value="">自动选择（本地优先）</option>
-          {voices.map((voice) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}{voice.localService ? "（本地）" : "（在线）"}</option>)}
-        </select>}
+        {isKokoro ? (
+          <Select
+            disabled={saving}
+            value={settings.kokoroVoice}
+            onValueChange={(value) => change({ kokoroVoice: value as VoiceTTSSettings["kokoroVoice"] })}
+          >
+            <SelectTrigger aria-label="音色" className="min-w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="zf_001">中文女声 1（默认）</SelectItem>
+              <SelectItem value="zf_002">中文女声 2</SelectItem>
+              <SelectItem value="zf_003">中文女声 3</SelectItem>
+              <SelectItem value="zm_009">中文男声 1</SelectItem>
+              <SelectItem value="zm_010">中文男声 2</SelectItem>
+            </SelectContent>
+          </Select>
+        ) : (
+          <Select
+            disabled={saving}
+            value={settings.systemVoice || "__auto__"}
+            onValueChange={(value) => change({ systemVoice: value === "__auto__" ? "" : value })}
+          >
+            <SelectTrigger aria-label="音色" className="w-44">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__auto__">自动选择（本地优先）</SelectItem>
+              {voices.map((voice) => (
+                <SelectItem key={voice.voiceURI} value={voice.voiceURI}>
+                  {voice.name}{voice.localService ? "（本地）" : "（在线）"}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
       </SettingRow>
       <SettingRow title="语速" description={`${settings.rate.toFixed(2)}×`}>
-        <div className="flex w-44 max-w-full flex-col gap-1">
-          <input aria-label="语速" type="range" min="0.75" max="1.4" step="0.05" value={settings.rate}
-            onChange={(event) => change({ rate: Number(event.target.value) })} />
+        <div className="flex w-44 max-w-full flex-col gap-1.5 pt-1">
+          <Slider aria-label="语速" min={0.75} max={1.4} step={0.05} value={[settings.rate]}
+            onValueChange={([next]) => { if (next !== undefined) change({ rate: next }); }} />
           <div className="flex justify-between text-[11px] text-muted-foreground">
             <span>慢</span><span>正常</span><span>快</span>
           </div>
