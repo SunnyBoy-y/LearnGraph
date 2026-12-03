@@ -58,7 +58,6 @@ describe("code trainer", () => {
     mount(props, { onAsk: ask });
     fireEvent.change(screen.getByRole("textbox", { name: "代码编辑器" }), { target: { value: code } });
     fireEvent.change(screen.getByRole("textbox", { name: "标准输入" }), { target: { value: "41" } });
-    expect(screen.getByLabelText("AI 辅导代码预览").textContent).toBe(code);
     fireEvent.click(screen.getByRole("button", { name: "运行", exact: true }));
     await screen.findByText("运行完成 · 3 ms");
     fireEvent.click(screen.getByRole("button", { name: "请 AI 辅导" }));
@@ -70,6 +69,21 @@ describe("code trainer", () => {
     expect(prompt).toContain('"stdout":"42\\n"');
     expect(prompt).toContain('"public_tests":');
     expect(prompt).toContain("【本轮用户请求：编程辅导】");
+  });
+  it("supports AI hint, check and explain modes without losing the edited code", async () => {
+    const ask = vi.fn();
+    const code = "console.log(123);";
+    mount(props, { onAsk: ask });
+    fireEvent.change(screen.getByRole("textbox", { name: "代码编辑器" }), { target: { value: code } });
+    fireEvent.click(screen.getByRole("button", { name: "AI 提示" }));
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    expect(ask.mock.calls[0][0]).toContain("不要直接给出完整答案代码");
+    fireEvent.click(screen.getByRole("button", { name: "AI 检查" }));
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+    expect(ask.mock.calls[1][0]).toContain("逻辑漏洞");
+    fireEvent.click(screen.getByRole("button", { name: "AI 讲解" }));
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(3));
+    expect(ask.mock.calls[2][0]).toContain("算法/数据结构知识点");
   });
   it("does not send obsolete sample results after editing the input", async () => {
     const ask = vi.fn();

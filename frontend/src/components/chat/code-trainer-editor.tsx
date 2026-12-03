@@ -3,11 +3,22 @@ import type { ReactNode } from "react";
 import type * as Monaco from "monaco-editor/editor/editor.api";
 import { Columns2, Maximize2, Minimize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useStreamUIState } from "@/lib/stream-ui-local-state";
 
 type MonacoModule = typeof import("@/lib/code-trainer-monaco");
-type Props = { value: string; language: string; readOnly: boolean; onChange: (code: string) => void; split: boolean; onSplitChange: (split: boolean) => void; problem: ReactNode };
-export function CodeTrainerEditor({ value, language, readOnly, onChange, split, onSplitChange, problem }: Props) {
+type Props = {
+  value: string;
+  language: string;
+  readOnly: boolean;
+  onChange: (code: string) => void;
+  split: boolean;
+  onSplitChange: (split: boolean) => void;
+  problem: ReactNode;
+  toolbarLead?: ReactNode;
+  toolbarTrail?: ReactNode;
+};
+export function CodeTrainerEditor({ value, language, readOnly, onChange, split, onSplitChange, problem, toolbarLead, toolbarTrail }: Props) {
   const shell = useRef<HTMLDivElement>(null);
   const left = useRef<HTMLDivElement>(null);
   const module = useRef<MonacoModule | null>(null);
@@ -95,10 +106,12 @@ export function CodeTrainerEditor({ value, language, readOnly, onChange, split, 
   }, [fullscreen]);
 
   return <div ref={shell} className={`code-ide${fullscreen ? " code-ide--fullscreen" : ""}`} aria-label="代码工作台">
-    <div className="code-ide__toolbar"><span>{language} · {split ? "左题目 · 右代码" : "代码编辑"}</span>
-      <label title="关闭智能补全后，语言关键词补全仍始终开启"><input type="checkbox" checked={smart} onChange={event => setSmart(event.target.checked)} />智能补全</label>
+    <div className="code-ide__toolbar">
+      {toolbarLead ? <div className="code-ide__toolbar-lead">{toolbarLead}</div> : <span>{language} · {split ? "左题目 · 右代码" : "代码编辑"}</span>}
+      <label className="flex cursor-pointer items-center gap-1.5" title="关闭智能补全后，语言关键词补全仍始终开启"><Checkbox checked={smart} onCheckedChange={checked => setSmart(checked === true)} /><span>智能补全</span></label>
       <Button size="xs" variant="ghost" aria-pressed={split} onClick={() => onSplitChange(!split)}><Columns2 className="size-3.5" />{split ? "关闭分屏" : "左右分屏"}</Button>
       <Button size="xs" variant="ghost" aria-pressed={fullscreen} onClick={() => setFullscreen(current => !current)}>{fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}{fullscreen ? "退出全屏" : "全屏"}</Button>
+      {toolbarTrail}
     </div>
     <div className={`code-ide__panes${split ? " code-ide__panes--split" : ""}`}>
       <aside className="code-ide__problem" aria-label="题目与公开样例" hidden={!split}>{problem}</aside>
