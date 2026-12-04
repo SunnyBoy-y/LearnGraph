@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { listDocumentRevisions, listFiles, parseFile } from "@/api";
+import { listDocumentRevisions, listFiles, parseFile, pollParseJob, uploadFile } from "@/api";
+import { downloadFile } from "@/api/files";
 import { renderWithProviders } from "@/test/render";
 import type { FileRecord } from "@/types/files";
 import { SourcesPage } from "./resource-pages";
@@ -18,6 +19,12 @@ vi.mock("@/api", async (importOriginal) => ({
   listFileReferences: vi.fn(async () => []),
   listDocumentRevisions: vi.fn(async () => []),
   parseFile: vi.fn(),
+  pollParseJob: vi.fn(),
+  uploadFile: vi.fn(),
+}));
+vi.mock("@/api/files", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/files")>()),
+  downloadFile: vi.fn(),
 }));
 vi.mock("./document-chat-panel", () => ({
   DocumentChatPanel: ({ file, additionalFiles = [], sessionId }: { file: FileRecord; additionalFiles?: FileRecord[]; sessionId: string }) => (
@@ -91,6 +98,63 @@ describe("file library", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "搜索资料" }), { target: { value: "notes" } });
     expect(screen.getByText("第 1–60 项 · 共 85 项")).toBeInTheDocument();
     expect(listFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the open file visible when search filters it out", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<SourcesPage />, { initialEntries: ["/w/ws/sources?preview=21"] });
+    expect(await screen.findByText("内容：notes-21.md")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索资料" }), { target: { value: "nothing-matches" } });
+    expect(screen.getByText("没有符合条件的资料")).toBeInTheDocument();
+    expect(screen.getByText("内容：notes-21.md")).toBeInTheDocument();
+    await user.click(within(screen.getByRole("complementary", { name: "快速预览" })).getByRole("button", { name: "关闭快速预览" }));
+    expect(screen.queryByText("内容：notes-21.md")).not.toBeInTheDocument();
+  });
+
+  it("keeps a batch uploading after the last-started file finishes, then refreshes once", async () => {
+    let finishFirst!: (record: FileRecord) => void;
+    vi.mocked(uploadFile)
+      .mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValueOnce(file(23));
+    const user = userEvent.setup();
+    const { container } = mount();
+    await screen.findByRole("button", { name: "上传资料" });
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    await user.upload(input, [new File(["slow"], "slow.md"), new File(["fast"], "fast.md")]);
+    expect(await screen.findByText("上传 · 已处理 1/2")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "上传中…" })).toBeDisabled();
+    expect(listFiles).toHaveBeenCalledTimes(1);
+    finishFirst(file(22));
+    expect(await screen.findByText("上传 · 已处理 2/2")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "上传资料" })).toBeEnabled());
+    expect(listFiles).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the exact file and reason when indexing fails", async () => {
+    vi.mocked(pollParseJob).mockRejectedValueOnce(new Error("解析器不可用"));
+    const user = userEvent.setup();
+    mount();
+    await screen.findByRole("button", { name: "查看 notes-21.md" });
+    await user.click(screen.getByRole("button", { name: "多选", exact: true }));
+    await user.click(screen.getByRole("checkbox", { name: "选择 notes-21.md" }));
+    await user.click(screen.getByRole("button", { name: /批量建索引/ }));
+    expect(await screen.findByText("批量索引 · 已处理 1/1 · 1 项失败")).toBeInTheDocument();
+    expect(screen.getByText("解析器不可用").closest("li")).toHaveTextContent("notes-21.md");
+  });
+
+  it("offers individual download for a file too large to package", async () => {
+    vi.mocked(listFiles).mockResolvedValueOnce([file(21, { size_bytes: 21 * 1024 * 1024 })]);
+    const user = userEvent.setup();
+    mount();
+    await screen.findByRole("button", { name: "查看 notes-21.md" });
+    await user.click(screen.getByRole("button", { name: "多选", exact: true }));
+    await user.click(screen.getByRole("checkbox", { name: "选择 notes-21.md" }));
+    await user.click(screen.getByRole("button", { name: "批量下载" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "批量下载" }));
+    await user.click(dialog.getByRole("button", { name: "打包 ZIP" }));
+    expect(await dialog.findByText("超过剩余打包容量，请单独下载此文件。")).toBeInTheDocument();
+    expect(await dialog.findByRole("button", { name: "单独下载" })).toBeEnabled();
+    expect(downloadFile).not.toHaveBeenCalled();
   });
 
   it("starts in a paginated grid and sorts across the entire collection", async () => {

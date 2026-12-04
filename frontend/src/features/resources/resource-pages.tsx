@@ -1,7 +1,7 @@
 import { useFileStreamUrl } from "@/hooks/use-file-stream-url";
 import { ContextMenuProvider, useContextMenu } from "@/components/shared/context-menu";
 import type { ContextTarget } from "@/components/shared/context-actions";
-import { renameFile } from "@/api/files";
+import { downloadFile as readDownloadFile, renameFile } from "@/api/files";
 import { Pencil } from "lucide-react";
 import {
   useCallback,
@@ -62,7 +62,6 @@ import {
   fetchSource,
   getFileBatchDeleteImpact,
   getFileDeleteImpact,
-  getFileStorageSummary,
   getSourceDeleteImpact,
   listFileParserCapabilities,
   listFiles,
@@ -81,7 +80,7 @@ import { DeleteImpactDialog } from "@/components/shared/delete-impact-dialog";
 import { ResearchDomainAllowlistEditor } from "@/components/shared/domain-allowlist-editor";
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { applyRangeSelection, useEscapeKey, useListSelection } from "@/lib/list-selection";
-import { downloadViaNative, toAbsoluteApiUrl } from "@/lib/native-download";
+import { downloadViaNative, nativeDownloadSupported, saveBlobViaNative, toAbsoluteApiUrl } from "@/lib/native-download";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import { resolveFilePreviewKind } from "@/lib/file-preview";
 import {
@@ -114,6 +113,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -124,6 +124,7 @@ import type { SourceRecord } from "@/types/workflow";
 import { FileSessionPicker } from "./file-session-picker";
 import { FileGraphLinks } from "./file-graph-links";
 import { FileWorkspace, type FileWorkspaceView } from "./file-workspace";
+import { notifyLibraryBatch, runLibraryBatch, type LibraryBatchItem } from "./library-batch";
 import "./file-library.css";
 
 const LIBRARY_FILE_DRAG_TYPE = "application/x-learngraph-library-files";
@@ -143,6 +144,7 @@ function readStoredWidth(key: string, fallback: number, min: number, max: number
 }
 
 const FILE_PAGE_SIZE = 20;
+const MAX_LIBRARY_ZIP_BYTES = 18 * 1024 * 1024;
 const FILE_PAGE_SIZES = [20, 40, 60];
 const MAX_BATCH_DELETE_FILES = 100; // FileBatchSelection API limit.
 
@@ -326,15 +328,59 @@ function FileIcon({ file }: { file: FileRecord }) {
   return <span aria-hidden="true" className={`file-library-tone file-library-tone--${fileTones[category]} grid size-8 shrink-0 place-items-center rounded-md`}><DisplayIcon className="size-4" /></span>;
 }
 
+async function saveLibraryZip(blob: Blob) {
+  const name = "资料库.zip";
+  if (nativeDownloadSupported()) {
+    if (!(await saveBlobViaNative(blob, name))) toast.error("无法保存压缩包，请单独下载文件。");
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+function LibraryBatchProgress({ title, items, onDismiss }: { title: string; items: LibraryBatchItem[]; onDismiss: () => void }) {
+  if (!items.length) return null;
+  const finished = items.filter(({ phase }) => phase === "done" || phase === "failed").length;
+  const failed = items.filter(({ phase }) => phase === "failed").length;
+  return (
+    <details className="mb-2 rounded-md border px-3 py-2 text-sm" open={failed > 0 || undefined}>
+      <summary className="cursor-pointer">
+        <span role="status">{title} · 已处理 {finished}/{items.length}{failed ? ` · ${failed} 项失败` : ""}</span>
+      </summary>
+      <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">
+        {items.map((item) => <li key={item.id} className="break-all">{item.name} · <span className={item.phase === "failed" ? "text-destructive" : "text-muted-foreground"}>{item.detail}</span></li>)}
+      </ul>
+      {finished === items.length ? <Button size="xs" variant="ghost" onClick={onDismiss}>收起{title}结果</Button> : null}
+    </details>
+  );
+}
+
 function FileThumbnail({ file }: { file: FileRecord }) {
   const isImage = fileCategory(file) === "image";
-  const { source: url, failed: streamFailed } = useFileStreamUrl(isImage ? file.id : undefined);
+  const thumbnailRef = useRef<HTMLSpanElement>(null);
+  const [nearViewport, setNearViewport] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    const element = thumbnailRef.current;
+    if (!element || !isImage || nearViewport) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setNearViewport(true);
+    }, { rootMargin: "160px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [isImage, nearViewport]);
+  const { source: url, failed: streamFailed } = useFileStreamUrl(isImage && nearViewport ? file.id : undefined);
   const [failedId, setFailedId] = useState("");
   const failed = failedId === file.id || streamFailed;
   const format = uploadExtension(file.original_name).slice(1).toUpperCase();
   const archive = fileCategory(file) === "archive";
   return (
-    <span className={`file-library-tone file-library-tone--${fileTones[fileCategory(file)]} grid ${isImage ? "h-24" : "h-20"} w-full place-items-center overflow-hidden rounded-md`}>
+    <span ref={thumbnailRef} className={`file-library-tone file-library-tone--${fileTones[fileCategory(file)]} grid ${isImage ? "h-24" : "h-20"} w-full place-items-center overflow-hidden rounded-md`}>
       {url && !failed ? (
         <img alt="" className="size-full min-h-0 object-contain" decoding="async" loading="lazy" onError={() => setFailedId(file.id)} src={url} />
       ) : (
@@ -561,10 +607,6 @@ function SourcesPageContent() {
   // 全局拖入检测：鼠标松开前显示整页“拖入文件”遮罩
   const [dropActive, setDropActive] = useState(false);
   const files = useQuery({ queryKey: workspaceQueryKey(workspaceId, "files"), queryFn: () => listFiles() });
-  const storageSummary = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "files-storage-summary"),
-    queryFn: getFileStorageSummary,
-  });
   const parserCapabilities = useQuery({
     queryKey: ["file-parser-capabilities"],
     queryFn: listFileParserCapabilities,
@@ -573,32 +615,41 @@ function SourcesPageContent() {
     queryKey: ["source-records"],
     queryFn: listSourceRecords,
   });
+  const [uploadItems, setUploadItems] = useState<LibraryBatchItem[]>([]);
+  const [indexItems, setIndexItems] = useState<LibraryBatchItem[]>([]);
+  const [downloadItems, setDownloadItems] = useState<LibraryBatchItem[]>([]);
+  const [downloadTargets, setDownloadTargets] = useState<FileRecord[]>([]);
+  const [downloadOpen, setDownloadOpen] = useState(false);
+  const uploadInFlight = useRef(false);
   const upload = useMutation({
-    mutationFn: (file: File) => uploadFile(file, { source: "library_upload" }),
-    onSuccess: (file) => {
-      toast.success(`${file.original_name} 已安全存储`);
-      void Promise.all([
-        queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") }),
-        queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files-storage-summary") }),
-      ]);
+    mutationFn: async (items: File[]) => {
+      const batch = items.map((file, index) => ({ file, id: String(index), name: file.name }));
+      const result = await runLibraryBatch(batch, 3, async ({ file }, report) => {
+        await uploadFile(file, {
+          source: "library_upload",
+          onProgress: ({ percent }) => report(percent > 0 && percent < 100 ? `上传中 ${percent}%` : "上传中"),
+        });
+      }, setUploadItems, "已存储");
+      if (result.completed) await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
+      notifyLibraryBatch(result, "已存储", "上传失败");
     },
-    onError: (error) => toast.error(error.message),
+    onSettled: () => { uploadInFlight.current = false; },
   });
   const uploadRef = useRef(upload.mutate);
-  useEffect(() => {
-    uploadRef.current = upload.mutate;
-  }, [upload.mutate]);
-  // 稳定的上传入口，供整页拖入监听器复用
+  useEffect(() => { uploadRef.current = upload.mutate; }, [upload.mutate]);
   const uploadFiles = useCallback((selectedFiles: FileList | File[]) => {
-    for (const file of Array.from(selectedFiles)) {
-      if (BLOCKED_UPLOAD_EXTENSIONS.has(uploadExtension(file.name))) {
-        toast.error(
-          `「${file.name}」属于可执行文件/脚本/磁盘镜像，资料库不接受此类文件。`,
-        );
-        continue;
-      }
-      uploadRef.current(file);
+    if (uploadInFlight.current) {
+      toast.info("当前批次还在上传，请完成后再添加文件。");
+      return;
     }
+    const allowed = Array.from(selectedFiles).filter((file) => {
+      if (!BLOCKED_UPLOAD_EXTENSIONS.has(uploadExtension(file.name))) return true;
+      toast.error(`「${file.name}」属于可执行文件、脚本或磁盘镜像，无法上传。`);
+      return false;
+    });
+    if (!allowed.length) return;
+    uploadInFlight.current = true;
+    uploadRef.current(allowed);
   }, []);
   const downloadFile = async (file: FileRecord) => {
     if (downloadViaNative(
@@ -619,22 +670,40 @@ function SourcesPageContent() {
   });
   const batchDownload = useMutation({
     mutationFn: async (selected: FileRecord[]) => {
-      let requested = 0;
-      for (const file of selected) {
+      const { BlobReader, BlobWriter, ZipWriter } = await import("@zip.js/zip.js");
+      const archive = new ZipWriter(new BlobWriter("application/zip"));
+      const usedNames = new Set<string>();
+      let remaining = MAX_LIBRARY_ZIP_BYTES;
+      const result = await runLibraryBatch(selected.map((file) => ({ id: file.id, name: file.original_name, size: file.size_bytes })), 1, async ({ id, name, size }, report) => {
+        if (size > remaining) throw new Error("超过剩余打包容量，请单独下载此文件。");
+        report("正在读取文件");
+        let blob: Blob;
         try {
-          await downloadFile(file);
-          requested++;
-        } catch {
-          // Continue requesting the other selected files if a ticket request fails.
+          blob = await readDownloadFile(id, {}, remaining);
+        } catch (error) {
+          if (error instanceof Error && error.message.includes("超过直接预览限制")) {
+            throw new Error("超过剩余打包容量，请单独下载此文件。");
+          }
+          throw error;
         }
-      }
-      return { requested, failed: selected.length - requested };
+        const base = name.replace(/[\\/\\\\]/g, "_").replace(/^\.+$/, "_") || "文件";
+        let entry = base;
+        for (let suffix = 2; usedNames.has(entry.toLowerCase()); suffix++) entry = `${suffix}-${base}`;
+        await archive.add(entry, new BlobReader(blob), { level: 0 });
+        usedNames.add(entry.toLowerCase());
+        remaining -= blob.size;
+      }, setDownloadItems, "已加入压缩包");
+      const blob = await archive.close();
+      return result.completed > 0 ? blob : undefined;
     },
-    onSuccess: ({ requested, failed }) => {
-      if (failed) toast.warning(`已请求下载 ${requested} 项，${failed} 项无法发起下载`);
-      else toast.info(`已请求下载 ${requested} 项。如有提示，请允许此站点下载多个文件。`);
-    },
+    onError: (error) => toast.error(error.message),
   });
+  const openBatchDownload = (selected: FileRecord[]) => {
+    batchDownload.reset();
+    setDownloadItems([]);
+    setDownloadTargets(selected);
+    setDownloadOpen(true);
+  };
   const invalidateFileIndex = (fileId: string) => Promise.all([
     queryClient.invalidateQueries({ queryKey: ["file-chunks", fileId] }),
     queryClient.invalidateQueries({ queryKey: ["file-references", fileId] }),
@@ -649,31 +718,18 @@ function SourcesPageContent() {
     },
   });
   const batchParse = useMutation({
-    mutationFn: async (fileIds: string[]) => {
-      const failed: string[] = [];
-      // Bound concurrent submissions and polling when selections span multiple pages.
-      let cursor = 0;
-      await Promise.all(Array.from({ length: Math.min(4, fileIds.length) }, async () => {
-        while (cursor < fileIds.length) {
-          const fileId = fileIds[cursor++];
-          try {
-            await pollParseJob(await parseFile(fileId));
-          } catch (error) {
-            failed.push(error instanceof Error ? error.message : "解析任务失败");
-          }
-        }
-      }));
-      return { completed: fileIds.length - failed.length, failed };
+    mutationFn: async (filesToParse: FileRecord[]) => {
+      const targets = filesToParse.map((file) => ({ id: file.id, name: file.original_name }));
+      return runLibraryBatch(targets, 4, async ({ id }, report) => {
+        report("解析中");
+        await pollParseJob(await parseFile(id));
+      }, setIndexItems, "已完成索引");
     },
-    onSuccess: ({ completed, failed }) => {
-      if (!failed.length) toast.success(`已完成 ${completed} 个文件索引`);
-      else if (completed) toast.warning(`已完成 ${completed} 个文件索引，${failed.length} 个失败`);
-      else toast.error(`批量索引失败：${failed[0]}`);
-    },
-    onSettled: async (_result, _error, fileIds) => {
+    onSuccess: (result) => notifyLibraryBatch(result, "已完成索引", "解析失败"),
+    onSettled: async (_result, _error, targets) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") }),
-        ...fileIds.map(invalidateFileIndex),
+        ...targets.map(({ id }) => invalidateFileIndex(id)),
       ]);
     },
   });
@@ -969,40 +1025,61 @@ function SourcesPageContent() {
     onError: (error) => toast.error(error.message),
   });
 
+  const currentIndexItems = useMemo(() => new Map(indexItems.map((item) => [item.id, item])), [indexItems]);
+  const activeFileIds = useMemo(() => {
+    const ids = new Set(indexItems.filter(({ phase }) => phase === "running" || phase === "queued").map(({ id }) => id));
+    if (parse.isPending) ids.add(parse.variables);
+    return ids;
+  }, [indexItems, parse.isPending, parse.variables]);
+  const indexStatus = useCallback((file: FileRecord): IndexStatus => {
+    const item = currentIndexItems.get(file.id);
+    if (batchParse.isPending && item?.phase === "done") return "indexed";
+    if (batchParse.isPending && item?.phase === "failed") return "failed";
+    if (item?.phase === "queued") return "pending";
+    return fileStatus(file, activeFileIds.has(file.id));
+  }, [activeFileIds, batchParse.isPending, currentIndexItems]);
+  const libraryRecords = files.data;
+  const fileById = useMemo(() => new Map(libraryRecords?.map((file) => [file.id, file])), [libraryRecords]);
+  const originCounts = useMemo(() => {
+    const result: Record<string, number> = { all: 0, learning: 0, conversation: 0, generated: 0 };
+    for (const file of libraryRecords ?? []) {
+      result.all++;
+      const origin = fileOrigin(file);
+      result[origin] = (result[origin] ?? 0) + 1;
+    }
+    return result;
+  }, [libraryRecords]);
+  const { counts, filteredFiles } = useMemo(() => {
+    const counts: Record<FileFilter, number> = { all: 0, indexed: 0, attachment: 0, pending: 0, processing: 0, failed: 0, unavailable: 0 };
+    const search = fileSearch.trim().toLocaleLowerCase();
+    const matches: FileRecord[] = [];
+    for (const file of libraryRecords ?? []) {
+      if (originFilter !== "all" && fileOrigin(file) !== originFilter) continue;
+      const status = indexStatus(file);
+      counts.all++;
+      counts[status]++;
+      if (fileFilter !== "all" && status !== fileFilter) continue;
+      if (typeFilter !== "all" && fileCategory(file) !== typeFilter) continue;
+      if (search && !file.original_name.toLocaleLowerCase().includes(search)) continue;
+      matches.push(file);
+    }
+    return { counts, filteredFiles: matches.sort((a, b) => compareFiles(a, b, fileSort)) };
+  }, [libraryRecords, originFilter, fileSearch, fileFilter, typeFilter, fileSort, indexStatus]);
+  const selectedFiles = useMemo(() => (libraryRecords ?? []).filter((file) => selectedFileIds.has(file.id)), [libraryRecords, selectedFileIds]);
+  const storageBytes = useMemo(() => (libraryRecords ?? []).reduce((sum, file) => sum + file.size_bytes, 0), [libraryRecords]);
+
   if (files.isPending)
     return (
       <PageFrame>
         <LoadingState />
       </PageFrame>
     );
-  if (files.isError)
+  if (files.isError && !files.data)
     return (
       <PageFrame>
         <ErrorState message={files.error.message} />
       </PageFrame>
     );
-  const activeFileIds = new Set(batchParse.isPending ? batchParse.variables : []);
-  if (parse.isPending) activeFileIds.add(parse.variables);
-  const indexStatus = (file: FileRecord) => fileStatus(file, activeFileIds.has(file.id));
-  const originFiles = files.data.filter((file) => originFilter === "all" || fileOrigin(file) === originFilter);
-  const counts: Record<FileFilter, number> = { all: originFiles.length, indexed: 0, attachment: 0, pending: 0, processing: 0, failed: 0, unavailable: 0 };
-  const normalizedFileSearch = fileSearch.trim().toLocaleLowerCase();
-  const filteredFiles = originFiles.filter((file) => {
-    const status = indexStatus(file);
-    counts[status]++;
-    return (fileFilter === "all" || status === fileFilter) &&
-      (typeFilter === "all" || fileCategory(file) === typeFilter) &&
-      (!normalizedFileSearch || file.original_name.toLocaleLowerCase().includes(normalizedFileSearch));
-  }).sort((a, b) => compareFiles(a, b, fileSort));
-  const originCounts = files.data.reduce<Record<string, number>>(
-    (acc, file) => {
-      acc.all = (acc.all ?? 0) + 1;
-      const origin = fileOrigin(file);
-      acc[origin] = (acc[origin] ?? 0) + 1;
-      return acc;
-    },
-    { all: 0, learning: 0, conversation: 0, generated: 0 },
-  );
   const hasActiveFilters =
     originFilter !== "all" ||
     fileFilter !== "all" ||
@@ -1031,14 +1108,12 @@ function SourcesPageContent() {
     return !isAttachmentOnlyFile(file) && available !== false &&
       (status === "pending" || status === "failed" || (status === "unavailable" && available === true));
   };
-  const selectedFiles = files.data.filter((file) => selectedFileIds.has(file.id));
   const selectedToIndex = selectedFiles.filter((file) => ["pending", "unavailable"].includes(indexStatus(file)) && canIndex(file));
   const selectedToRetry = selectedFiles.filter((file) => indexStatus(file) === "failed" && canIndex(file));
-  const currentDiagnosticFile = files.data.find((file) => file.id === diagnosticFile?.id);
-  const storageBytes = storageSummary.data?.total_bytes ?? files.data.reduce((sum, file) => sum + file.size_bytes, 0);
-  const inspectedFile = filteredFiles.find((file) => file.id === inspectedId);
-  const infoFile = files.data.find((file) => file.id === infoId);
-  const chatFiles = chatFileIds.flatMap((id) => files.data.find((file) => file.id === id) ?? []);
+  const currentDiagnosticFile = diagnosticFile ? fileById.get(diagnosticFile.id) : undefined;
+  const inspectedFile = inspectedId ? fileById.get(inspectedId) : undefined;
+  const infoFile = infoId ? fileById.get(infoId) : undefined;
+  const chatFiles = chatFileIds.flatMap((id) => fileById.get(id) ?? []);
   const openFileChat = (items: FileRecord[], targetSessionId?: string) => {
     if (resultsScrollRef.current && !inspectedFile && !chatOpen) {
       savedListScrollTopRef.current = resultsScrollRef.current.scrollTop;
@@ -1071,9 +1146,9 @@ function SourcesPageContent() {
       if (!preview && selectedFileIds.has(file.id) && selectedFiles.length > 1) return [
         { id: "ask", label: "联合提问", icon: <Sparkles />, run: () => openFileChat(selectedFiles) },
         { id: "attach", label: "添加到会话", icon: <Paperclip />, run: () => pickSession(selectedFiles) },
-        { id: "download", label: "批量下载", icon: <Download />, disabled: download.isPending || batchDownload.isPending, run: () => batchDownload.mutate(selectedFiles) },
-        { id: "index", label: "批量建索引", icon: <RefreshCcw />, disabled: indexBusy || !selectedToIndex.length, run: () => batchParse.mutate(selectedToIndex.map(item => item.id)) },
-        { id: "retry", label: "批量重新解析", icon: <RefreshCcw />, disabled: indexBusy || !selectedToRetry.length, run: () => batchParse.mutate(selectedToRetry.map(item => item.id)) },
+        { id: "download", label: "批量下载", icon: <Download />, disabled: download.isPending || batchDownload.isPending, run: () => openBatchDownload(selectedFiles) },
+        { id: "index", label: "批量建索引", icon: <RefreshCcw />, disabled: indexBusy || !selectedToIndex.length, run: () => batchParse.mutate(selectedToIndex) },
+        { id: "retry", label: "批量重新解析", icon: <RefreshCcw />, disabled: indexBusy || !selectedToRetry.length, run: () => batchParse.mutate(selectedToRetry) },
         { id: "delete", label: "批量删除", icon: <Trash2 />, destructive: true,
           disabled: removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some(item => activeFileIds.has(item.id)), run: () => setBatchDeleteOpen(true) },
       ];
@@ -1253,7 +1328,7 @@ function SourcesPageContent() {
                   {upload.isPending ? "上传中…" : "拖入文件"}
                 </strong>
                 <span className="text-sm text-muted-foreground">
-                  松开鼠标即上传，文件会被安全解析并存储。
+                  文件会先存入资料库。需要 AI 检索内容时，可再为支持的文件建立索引。
                 </span>
                 <span className="text-xs text-muted-foreground">
                   支持 PDF、Word、Excel、Markdown 等格式；不可解析的文件仍会安全存储。
@@ -1513,13 +1588,13 @@ function SourcesPageContent() {
                   <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
                     <Button onClick={() => openFileChat(selectedFiles)} size="xs"><Sparkles className="size-3.5" /> 联合提问</Button>
                     <Button onClick={() => pickSession(selectedFiles)} size="xs" variant="outline"><Paperclip className="size-3.5" /> 添加到会话</Button>
-                    <Button disabled={download.isPending || batchDownload.isPending} onClick={() => batchDownload.mutate(selectedFiles)} size="xs" variant="outline">
+                    <Button disabled={download.isPending || batchDownload.isPending} onClick={() => openBatchDownload(selectedFiles)} size="xs" variant="outline">
                       {batchDownload.isPending ? <LoaderCircle className="size-3.5 animate-spin" /> : <Download className="size-3.5" />} 批量下载
                     </Button>
-                    <Button disabled={indexBusy || !selectedToIndex.length} onClick={() => batchParse.mutate(selectedToIndex.map((file) => file.id))} size="xs" variant="outline">
+                    <Button disabled={indexBusy || !selectedToIndex.length} onClick={() => batchParse.mutate(selectedToIndex)} size="xs" variant="outline">
                       <RefreshCcw className={batchParse.isPending ? "size-3.5 animate-spin" : "size-3.5"} /> 批量建索引{selectedToIndex.length ? ` (${selectedToIndex.length})` : ""}
                     </Button>
-                    <Button disabled={indexBusy || !selectedToRetry.length} onClick={() => batchParse.mutate(selectedToRetry.map((file) => file.id))} size="xs" variant="outline">
+                    <Button disabled={indexBusy || !selectedToRetry.length} onClick={() => batchParse.mutate(selectedToRetry)} size="xs" variant="outline">
                       <RefreshCcw className={batchParse.isPending ? "size-3.5 animate-spin" : "size-3.5"} /> 批量重新解析{selectedToRetry.length ? ` (${selectedToRetry.length})` : ""}
                     </Button>
                     <Button disabled={removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some((file) => activeFileIds.has(file.id))} onClick={() => setBatchDeleteOpen(true)} size="xs" variant="destructive">
@@ -1532,6 +1607,8 @@ function SourcesPageContent() {
               </div>
             ) : null}
 
+            <LibraryBatchProgress title="上传" items={uploadItems} onDismiss={() => setUploadItems([])} />
+            <LibraryBatchProgress title="批量索引" items={indexItems} onDismiss={() => setIndexItems([])} />
             <div ref={listTop} className="scroll-mt-3">
               {pagedFiles.length > 0 && (viewMode === "grid" ? (
                 <div className="file-library-grid grid gap-2.5">
@@ -1746,6 +1823,34 @@ function SourcesPageContent() {
           />
         ) : null}
       </div>
+
+      <Dialog open={downloadOpen} onOpenChange={(open) => { if (!batchDownload.isPending) setDownloadOpen(open); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>批量下载</DialogTitle>
+            <DialogDescription>每个 ZIP 最多打包 18 MB 的资料。也可以逐个下载文件。</DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-[45dvh] space-y-2 overflow-y-auto" aria-label="下载文件">
+            {downloadTargets.map((file, index) => {
+              const item = downloadItems[index];
+              return <li key={file.id} className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="break-all text-sm">{file.original_name}</p>
+                  <p className={`text-xs ${item?.phase === "failed" ? "text-destructive" : "text-muted-foreground"}`}>{item?.detail ?? bytes(file.size_bytes)}</p>
+                </div>
+                {!batchDownload.isPending ? <Button size="xs" variant="outline" disabled={download.isPending} onClick={() => download.mutate(file)}>单独下载</Button> : null}
+              </li>;
+            })}
+          </ul>
+          {batchDownload.isPending ? <p role="status" className="text-sm">正在打包，已处理 {downloadItems.filter(({ phase }) => phase === "done" || phase === "failed").length}/{downloadTargets.length} 项</p> : null}
+          <DialogFooter>
+            <Button variant="outline" disabled={batchDownload.isPending} onClick={() => setDownloadOpen(false)}>关闭</Button>
+            {batchDownload.data ? <Button onClick={() => void saveLibraryZip(batchDownload.data!)}>保存 ZIP</Button> : (
+              <Button disabled={batchDownload.isPending} onClick={() => batchDownload.mutate(downloadTargets)}>打包 ZIP</Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Add additional files to current file conversation context */}
       <Dialog onOpenChange={setAddChatFilesOpen} open={addChatFilesOpen}>
