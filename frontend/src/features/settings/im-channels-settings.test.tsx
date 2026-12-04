@@ -43,6 +43,29 @@ describe('IMChannelsSettings', () => {
     vi.restoreAllMocks()
   })
 
+  it('distinguishes an identity-only token and requests only the selected reading permissions', async () => {
+    const setup = {
+      redirect_uri: 'https://learn.example.test/api/v1/im/feishu/oauth/callback',
+      developer_url: 'https://open.feishu.cn/app/cli_test/safe',
+      permissions_url: 'https://open.feishu.cn/app/cli_test/auth',
+      read_scopes: { drive: 'drive:drive:readonly', document: 'docx:document:readonly', task: 'task:task:read', calendar: 'calendar:calendar:readonly' },
+    }
+    vi.spyOn(apiClient, 'get').mockImplementation(async path => path.endsWith('/oauth/setup') ? setup : {
+      configured: path === '/im/feishu', personal_workspace: true, bound: true,
+      app_id: 'cli_test', config_source: 'user',
+      oauth_status: { authorized: true, scope: 'auth:user.id:read', read_permissions: {} },
+    })
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ ...setup, authorize_url: 'https://accounts.feishu.cn/open-apis/authen/v1/authorize', expires_in: 600 })
+    const user = userEvent.setup()
+    renderPanel()
+    expect(await screen.findByText('账号已连接，缺少读取权限')).toBeVisible()
+    expect(await screen.findByRole('link', { name: '打开飞书权限管理' })).toHaveAttribute('href', setup.permissions_url)
+    await user.click(screen.getByRole('checkbox', { name: '任务' }))
+    await user.click(screen.getByRole('checkbox', { name: '日历' }))
+    await user.click(screen.getByRole('button', { name: '重新授权' }))
+    expect(post).toHaveBeenCalledWith('/im/feishu/oauth/start', { read_features: ['drive', 'document'] }, expect.anything())
+  })
+
   it('shows the exact callback, opens authorization through a link, and refreshes the account status', async () => {
     const setup = {
       redirect_uri: 'https://learn.example.test/api/v1/im/feishu/oauth/callback',

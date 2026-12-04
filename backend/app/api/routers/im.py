@@ -898,6 +898,7 @@ def hub_retry_message(
 class FeishuOAuthStartRequest(BaseModel):
     redirect_uri: str | None = Field(default=None, max_length=512)
     scope: str | None = Field(default=None, max_length=2000)
+    read_features: list[Literal["drive", "document", "task", "calendar"]] | None = Field(default=None, min_length=1, max_length=4)
 
 
 def _feishu_callback_url(request: Request, settings: AppSettings) -> str:
@@ -969,6 +970,7 @@ def start_feishu_oauth(
         user_id=context.principal.user_id,
         redirect_uri=redirect_uri,
         scope=body.scope if body else None,
+        read_features=body.read_features if body else None,
     )
 
 

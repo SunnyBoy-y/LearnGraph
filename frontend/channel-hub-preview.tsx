@@ -6,6 +6,7 @@ import './src/index.css'
 import { apiClient } from '@/api/client'
 import { AuthContext, type AuthContextValue } from '@/features/auth/auth-context-value'
 import { ChannelHubPage } from '@/features/channels/channel-hub-page'
+import { IMChannelsSettings } from '@/features/settings/im-channels-settings'
 import type { ChannelConversationSummary, ChannelMessageItem } from '@/api/channels'
 import type { AgentIdentitySummary } from '@/types/living-agent'
 
@@ -559,8 +560,16 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
       }
     }
   }
+  if (path === '/im/feishu/oauth/setup') {
+    return {
+      redirect_uri: `${location.origin}/api/v1/im/feishu/oauth/callback`,
+      developer_url: 'https://open.feishu.cn/app', permissions_url: 'https://open.feishu.cn/app',
+      read_scopes: { drive: 'drive:drive:readonly', document: 'docx:document:readonly', task: 'task:task:read', calendar: 'calendar:calendar:readonly' },
+    }
+  }
   if (path === '/im/feishu') {
-    return { configured: true, personal_workspace: true, bound: true, connection_status: 'connected' }
+    return { configured: true, personal_workspace: true, bound: true, connection_status: 'connected', app_id: 'cli_preview', config_source: 'user',
+      oauth_status: { authorized: true, scope: 'auth:user.id:read', read_permissions: {} } }
   }
   if (path === '/im/wechat') {
     return { configured: true, personal_workspace: true, bound: true, connection_status: 'connected', session_expired: false }
@@ -711,11 +720,19 @@ const queryClient = new QueryClient({
   return {}
 }
 
+const previewFeishuPermissions = new URLSearchParams(location.search).has('feishu-permissions')
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <div className="h-dvh w-screen overflow-hidden bg-background">
+    <div className={previewFeishuPermissions ? 'h-dvh overflow-auto bg-background' : 'h-dvh w-screen overflow-hidden bg-background'}>
       <QueryClientProvider client={queryClient}>
         <AuthContext.Provider value={mockAuth}>
+          {previewFeishuPermissions ? (
+            <main className="mx-auto max-w-3xl space-y-4 p-5 sm:p-8">
+              <h1 className="text-lg font-semibold">飞书读取权限 · 演示</h1>
+              <IMChannelsSettings />
+            </main>
+          ) : (
           <MemoryRouter initialEntries={['/w/ws-preview/channels']}>
             <Routes>
               <Route element={<ChannelHubPage />} path="/w/:workspaceId/channels" />
@@ -730,6 +747,7 @@ createRoot(document.getElementById('root')!).render(
               />
             </Routes>
           </MemoryRouter>
+          )}
         </AuthContext.Provider>
       </QueryClientProvider>
     </div>

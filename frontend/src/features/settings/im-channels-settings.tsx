@@ -86,6 +86,7 @@ type FeishuStatus = {
     scope?: string
     expires_at?: string | null
     expired?: boolean
+    read_permissions?: Partial<Record<FeishuReadFeature, boolean>>
   }
 }
 
@@ -101,7 +102,14 @@ type FeishuOAuthSetup = {
   redirect_uri: string
   developer_url: string
   scope: string
+  permissions_url?: string
+  read_scopes?: Record<FeishuReadFeature, string>
 }
+
+const FEISHU_READ_FEATURES = [
+  ['drive', '云空间列表'], ['document', '云文档正文'], ['task', '任务'], ['calendar', '日历'],
+] as const
+type FeishuReadFeature = typeof FEISHU_READ_FEATURES[number][0]
 
 type FeishuQrPollResponse = {
   status: 'pending' | 'confirmed' | 'denied' | 'expired' | 'error'
@@ -423,6 +431,7 @@ function FeishuChannelSection({
   const [appId, setAppId] = useState('')
   const [appSecret, setAppSecret] = useState('')
   const [oauthLink, setOAuthLink] = useState<{ url: string; expiresAt: number } | null>(null)
+  const [readFeatures, setReadFeatures] = useState<FeishuReadFeature[]>(() => FEISHU_READ_FEATURES.map(([key]) => key))
   const [qrSession, setQrSession] = useState<{
     sessionId: string
     qrUrl: string
@@ -446,6 +455,8 @@ function FeishuChannelSection({
     },
   })
   const data = status.data
+  const grantedReads = FEISHU_READ_FEATURES.filter(([key]) => data?.oauth_status?.read_permissions?.[key]).length
+  const partialReadGrant = data?.oauth_status?.authorized && data.oauth_status.read_permissions && grantedReads < FEISHU_READ_FEATURES.length
   const connStatus = data ? resolveFeishuConnectionStatus(data) : 'disconnected'
   const oauthSetup = useQuery({
     queryKey: ['im-feishu-oauth-setup', workspaceId, data?.app_id],
@@ -720,13 +731,15 @@ function FeishuChannelSection({
     setBusy(true)
     setOAuthLink(null)
     try {
-      const res = await apiClient.post<FeishuOAuthSetup & { authorize_url: string; expires_in: number }, Record<string, never>>(
+      const res = await apiClient.post<FeishuOAuthSetup & { authorize_url: string; expires_in: number }, { read_features: FeishuReadFeature[] }>(
         `${feishuEndpoint}/oauth/start`,
-        {},
+        { read_features: readFeatures },
         options,
       )
       queryClient.setQueryData<FeishuOAuthSetup>(['im-feishu-oauth-setup', workspaceId, data?.app_id], {
+        ...queryClient.getQueryData<FeishuOAuthSetup>(['im-feishu-oauth-setup', workspaceId, data?.app_id]),
         redirect_uri: res.redirect_uri, developer_url: res.developer_url, scope: res.scope,
+        permissions_url: res.permissions_url,
       })
       const url = new URL(res.authorize_url)
       if (url.origin !== 'https://accounts.feishu.cn' && url.origin !== 'https://accounts.larksuite.com') {
@@ -955,13 +968,33 @@ function FeishuChannelSection({
                   <span className="text-xs font-medium text-foreground">飞书办公生态个人授权</span>
                   <span className="text-xs text-muted-foreground">
                     {data.oauth_status?.authorized
-                      ? `已授权${data.oauth_status.name ? ` · ${data.oauth_status.name}` : ''}`
+                      ? `${partialReadGrant ? (grantedReads ? '部分读取权限已开通' : '账号已连接，缺少读取权限') : '已授权'}${data.oauth_status.name ? ` · ${data.oauth_status.name}` : ''}`
                       : data.oauth_status?.expired ? '授权已过期' : '未授权'}
                   </span>
                 </div>
                 <p className="text-xs leading-5 text-muted-foreground">
-                  办公功能取决于飞书应用已开通、且你实际同意的权限。
+                  勾选需要读取的内容。请先在飞书应用的权限管理中开通对应的用户权限，再重新授权。
                 </p>
+                {oauthSetup.data?.read_scopes && (
+                  <fieldset className="grid gap-1.5 text-xs">
+                    <legend className="mb-1 font-medium">读取权限</legend>
+                    {FEISHU_READ_FEATURES.map(([key, label]) => (
+                      <label key={key} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <input type="checkbox" aria-label={label} checked={readFeatures.includes(key)} disabled={busy} onChange={event => {
+                          const checked = event.currentTarget.checked
+                          setReadFeatures(previous => checked ? [...previous, key] : previous.filter(value => value !== key))
+                          setOAuthLink(null)
+                        }} />
+                        <span>{label}</span>
+                        <span className="text-muted-foreground">{data.oauth_status?.read_permissions?.[key] ? '已授予' : '未授予'}</span>
+                        <code className="break-all text-muted-foreground">{oauthSetup.data?.read_scopes?.[key]}</code>
+                      </label>
+                    ))}
+                    {oauthSetup.data.permissions_url && (
+                      <a href={oauthSetup.data.permissions_url} target="_blank" rel="noopener noreferrer" className="w-fit font-medium underline underline-offset-2">打开飞书权限管理</a>
+                    )}
+                  </fieldset>
+                )}
                 {oauthSetup.data ? (
                   <details open={data.oauth_status?.authorized ? undefined : true} className="space-y-2 text-xs leading-5">
                     <summary className="cursor-pointer font-medium">飞书重定向 URL</summary>
@@ -986,7 +1019,7 @@ function FeishuChannelSection({
                   <p role="alert" className="text-xs text-destructive">{oauthSetup.error instanceof ApiError ? oauthSetup.error.message : '无法读取飞书重定向 URL。'}</p>
                 ) : null}
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" size="sm" variant={oauthLink || data.oauth_status?.authorized ? 'outline' : 'default'} disabled={busy} onClick={() => void startFeishuOAuth()}>
+                  <Button type="button" size="sm" variant={oauthLink || data.oauth_status?.authorized ? 'outline' : 'default'} disabled={busy || !readFeatures.length} onClick={() => void startFeishuOAuth()}>
                     {oauthLink ? '重新生成链接' : data.oauth_status?.authorized ? '重新授权' : '授权访问飞书办公生态'}
                   </Button>
                   {oauthLink && (

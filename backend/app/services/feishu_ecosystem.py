@@ -100,7 +100,24 @@ def _feishu_request(
     code = payload.get("code") if isinstance(payload, dict) else None
     if resp.status_code >= 400 or (code is not None and code != 0):
         msg = str((payload or {}).get("msg") or f"HTTP {resp.status_code}")
-        if code in {99991663, 99991664, 99991668, 99991671, 99991672}:
+        if code in {99991672, 99991679}:
+            if code == 99991679 and "user access token not supported" in msg.lower():
+                raise AppError(403, "feishu_identity_not_supported", "此飞书接口不支持用户身份。", {"feishu_code": code, "identity": used_identity})
+            error = payload.get("error")
+            violations = error.get("permission_violations") if isinstance(error, dict) else None
+            scopes = [v["subject"] for v in (violations or []) if isinstance(v, dict) and isinstance(v.get("subject"), str)]
+            if not scopes:
+                match = re.search(r"\[([a-zA-Z0-9_:., ,]+)\]", msg)
+                scopes = [item.strip() for item in match[1].split(",") if ":" in item] if match else []
+            if code == 99991679:
+                guidance = "当前飞书账号没有授予所需的用户权限。请在飞书应用开通相应用户权限后，回到 LearnGraph 的飞书设置选择所需权限并重新授权。切换机器人身份不能读取个人内容。"
+                error_code = "feishu_user_scope_required"
+            else:
+                guidance = "飞书应用未开通此接口所需权限。请在飞书开发者后台为对应身份开通权限并发布应用。"
+                error_code = "feishu_app_scope_required"
+            required = f" 所需权限（任选其一）：{', '.join(scopes)}。" if scopes else ""
+            raise AppError(403, error_code, guidance + required, {"feishu_code": code, "identity": used_identity, "required_scopes": scopes})
+        if code in {99991663, 99991664, 99991668, 99991671}:
             raise AppError(
                 403,
                 "feishu_permission_denied",
@@ -553,6 +570,13 @@ def execute(runtime, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="POST", path="/calendar/v4/calendars/primary", identity=identity)
         if action == "list_calendars":
             return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="GET", path="/calendar/v4/calendars", identity=identity)
+        if action == "list_events" and cal_id == "primary":
+            result = _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="POST", path="/calendar/v4/calendars/primary", identity=identity)
+            calendars = (result["data"] or {}).get("calendars") or []
+            calendar = (calendars[0].get("calendar") or {}) if calendars else {}
+            cal_id = str(calendar.get("calendar_id") or "")
+            if not cal_id:
+                raise AppError(422, "feishu_calendar_id_required", "飞书未返回主日历 ID，请先列出日历并指定目标日历。")
         if action == "list_events":
             return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="GET", path=f"/calendar/v4/calendars/{cal_id}/events", identity=identity, params={"start_time": arguments.get("start_time"), "end_time": arguments.get("end_time"), "page_size": 50})
         if action == "create_event":

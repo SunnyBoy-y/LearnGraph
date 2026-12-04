@@ -20,6 +20,13 @@ from app.services.im_feishu import accounts_base, open_api_base
 from app.services.provider_secrets import decrypt_secret_fields, encrypt_provider_secret
 
 OAUTH_STATE_TTL_SECONDS = 600
+READ_PERMISSIONS = {
+    "drive": ("drive:drive:readonly", "drive:drive", "space:document:retrieve"),
+    "document": ("docx:document:readonly", "docx:document"),
+    "task": ("task:task:read", "task:task:write"),
+    "calendar": ("calendar:calendar:readonly", "calendar:calendar", "calendar:calendar.event:read"),
+}
+DEFAULT_READ_SCOPES = " ".join(scopes[0] for scopes in READ_PERMISSIONS.values())
 
 
 class _OAuthStateStore:
@@ -81,6 +88,7 @@ def build_authorize_url(
     user_id: str,
     redirect_uri: str,
     scope: str | None = None,
+    read_features: list[str] | None = None,
 ) -> dict:
     app_id, _app_secret, domain = _resolve_feishu_app(db, settings, workspace_id=workspace_id, user_id=user_id)
     state = _oauth_states.issue(
@@ -93,9 +101,10 @@ def build_authorize_url(
         "response_type": "code",
         "state": state,
     }
-    scopes = _requested_scopes(settings, scope)
+    scopes = _requested_scopes(settings, scope, read_features)
     if scopes:
         params["scope"] = scopes
+        params["prompt"] = "consent"
     return {
         "authorize_url": f"{base}/open-apis/authen/v1/authorize?{urlencode(params)}",
         "expires_in": OAUTH_STATE_TTL_SECONDS,
@@ -104,15 +113,30 @@ def build_authorize_url(
     }
 
 
-def _requested_scopes(settings: Settings, scope: str | None = None) -> str:
-    return " ".join(dict.fromkeys((settings.feishu_oauth_scopes if scope is None else scope).split()))
+def _requested_scopes(settings: Settings, scope: str | None = None, read_features: list[str] | None = None) -> str:
+    default_scopes = settings.feishu_oauth_scopes.strip() or DEFAULT_READ_SCOPES
+    if read_features is not None:
+        defaults = default_scopes.split()
+        return " ".join(dict.fromkeys(
+            [next((s for s in READ_PERMISSIONS[name] if s in defaults), READ_PERMISSIONS[name][0]) for name in read_features]
+            + [s for s in defaults if s == "offline_access"]
+        ))
+    return " ".join(dict.fromkeys((default_scopes if scope is None else scope).split()))
+
+
+def read_permissions(scope: str) -> dict[str, bool]:
+    granted = set(scope.split())
+    return {name: bool(granted.intersection(scopes)) for name, scopes in READ_PERMISSIONS.items()}
 
 
 def _oauth_setup(app_id: str, domain: str, redirect_uri: str, scope: str) -> dict:
+    developer_app = f"{open_api_base(domain).removesuffix('/open-apis')}/app/{app_id}"
     return {
         "redirect_uri": redirect_uri,
-        "developer_url": f"{open_api_base(domain).removesuffix('/open-apis')}/app/{app_id}/safe",
+        "developer_url": f"{developer_app}/safe",
+        "permissions_url": f"{developer_app}/auth",
         "scope": scope,
+        "read_scopes": {name: next((item for item in scopes if item in scope.split()), scopes[0]) for name, scopes in READ_PERMISSIONS.items()},
         "domain": domain,
     }
 
@@ -383,7 +407,7 @@ def get_feishu_oauth_status(db: Session, *, workspace_id: str, user_id: str) -> 
         )
     )
     if row is None:
-        return {"authorized": False, "name": None, "open_id": None, "scope": "", "expires_at": None}
+        return {"authorized": False, "name": None, "open_id": None, "scope": "", "expires_at": None, "read_permissions": read_permissions("")}
     now = utc_now()
     exp = _as_utc(row.expires_at)
     expired = exp <= now and not _can_refresh(row, now)
@@ -392,6 +416,7 @@ def get_feishu_oauth_status(db: Session, *, workspace_id: str, user_id: str) -> 
         "name": row.name,
         "open_id": row.open_id,
         "scope": row.scope,
+        "read_permissions": read_permissions(row.scope or "") if not expired else read_permissions(""),
         "expires_at": exp.isoformat(),
         "expired": expired,
     }

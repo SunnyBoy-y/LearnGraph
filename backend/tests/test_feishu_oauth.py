@@ -16,7 +16,7 @@ from app.core.database import Base
 from app.core.errors import AppError
 from app.domain.im_models import FeishuUserOAuthToken
 from app.domain.models import utc_now
-from app.services import feishu_oauth as oauth
+from app.services import feishu_ecosystem as ecosystem, feishu_oauth as oauth
 
 
 CALLBACK_PATH = "/api/v1/im/feishu/oauth/callback"
@@ -68,7 +68,11 @@ def test_setup_and_start_agree_on_public_redirect_and_configured_scopes(monkeypa
     with TestClient(app, base_url="http://localhost:5188") as client:
         started = client.post("/api/v1/im/feishu/oauth/start", json={}).json()
         assert started["redirect_uri"] == f"http://localhost:5188{CALLBACK_PATH}"
-        assert "scope" not in parse_qs(urlsplit(started["authorize_url"]).query)
+        assert parse_qs(urlsplit(started["authorize_url"]).query)["scope"] == [oauth.DEFAULT_READ_SCOPES]
+        started = client.post("/api/v1/im/feishu/oauth/start", json={"read_features": ["drive", "document"]}).json()
+        params = parse_qs(urlsplit(started["authorize_url"]).query)
+        assert params["scope"] == ["drive:drive:readonly docx:document:readonly"]
+        assert params["prompt"] == ["consent"]
 
 
 def test_oauth_v3_exchange_rotates_credentials_and_preserves_account(db, settings, monkeypatch):
@@ -95,6 +99,8 @@ def test_oauth_v3_exchange_rotates_credentials_and_preserves_account(db, setting
     scope = {"workspace_id": "ws", "user_id": "user"}
     start = oauth.build_authorize_url(db, settings, redirect_uri=PUBLIC_CALLBACK, **scope)
     row = oauth.exchange_code_for_token(db, settings, code="mock-code", state=start["state"])
+    status = oauth.get_feishu_oauth_status(db, **scope)
+    assert status["authorized"] and not any(status["read_permissions"].values())
     first_refresh = row.refresh_token_ciphertext
     assert oauth.get_valid_user_access_token(db, settings, **scope) == ("second-access", "feishu")
     assert calls == ["authorization_code", "refresh_token"]
@@ -105,3 +111,44 @@ def test_oauth_v3_exchange_rotates_credentials_and_preserves_account(db, setting
     with pytest.raises(AppError, match="已过期"):
         oauth.get_valid_user_access_token(db, settings, **scope)
     assert calls == ["authorization_code", "refresh_token"]
+
+
+def test_drive_read_reports_missing_user_consent_and_succeeds_after_grant(monkeypatch):
+    monkeypatch.setattr(ecosystem, "_resolve_token", lambda *a, **kw: ("user-token", "feishu", "user"))
+    real_client = httpx.Client
+    granted = False
+
+    def respond(request):
+        assert request.url.path == "/open-apis/drive/v1/files"
+        assert request.headers["authorization"] == "Bearer user-token"
+        if granted:
+            return httpx.Response(200, json={"code": 0, "data": {"files": [{"name": "可访问的文档"}]}})
+        return httpx.Response(200, json={"code": 99991679, "msg": "required one of these privileges: [drive:drive, drive:drive:readonly, space:document:retrieve]"})
+
+    monkeypatch.setattr(ecosystem.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs))
+    runtime = SimpleNamespace(extensions=SimpleNamespace(db=None), settings=None, workspace_id="ws", actor_id="user")
+    args = {"action": "list_files"}
+    with pytest.raises(AppError) as error:
+        ecosystem.execute(runtime, "feishu_drive_wiki", args)
+    assert error.value.code == "feishu_user_scope_required"
+    assert "drive:drive:readonly" in error.value.details["required_scopes"]
+    granted = True
+    result = ecosystem.execute(runtime, "feishu_drive_wiki", args)
+    assert result["identity"] == "user"
+    assert result["data"]["files"][0]["name"] == "可访问的文档"
+
+
+def test_list_events_resolves_default_calendar(monkeypatch):
+    paths = []
+
+    def request(*args, path, **kwargs):
+        paths.append(path)
+        if path.endswith("/primary"):
+            return {"data": {"calendars": [{"calendar": {"calendar_id": "actual-calendar"}}]}}
+        return {"data": {"items": [{"summary": "示例日程"}]}}
+
+    monkeypatch.setattr(ecosystem, "_feishu_request", request)
+    runtime = SimpleNamespace(extensions=SimpleNamespace(db=None), settings=None, workspace_id="ws", actor_id="user")
+    result = ecosystem.execute(runtime, "feishu_calendar_manage", {"action": "list_events"})
+    assert paths == ["/calendar/v4/calendars/primary", "/calendar/v4/calendars/actual-calendar/events"]
+    assert result["data"]["items"][0]["summary"] == "示例日程"

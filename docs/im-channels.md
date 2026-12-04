@@ -24,7 +24,7 @@
 
 1. 在 LearnGraph 的「飞书办公生态个人授权」下复制「飞书重定向 URL」，点「安全设置」进入对应的飞书应用，把完整地址加入「开发配置 → 安全设置 → 重定向 URL」。协议、域名、端口、路径、末尾斜杠必须与页面显示一致。飞书报 **20029** 时，先检查这一项。
 2. 反向代理改写域名、协议或端口时，在服务端设置 `LEARNGRAPH_FEISHU_OAUTH_REDIRECT_URI`，例如 `https://learngraph.example.com/api/v1/im/feishu/oauth/callback`，重启 LearnGraph 后复制页面显示的新地址。Docker 部署在根目录 `.env` 配置并重建 `app` 容器；源码部署在 `backend/.env` 配置。
-3. 在飞书应用「权限管理」中开通所需的用户权限并按租户要求发布。`LEARNGRAPH_FEISHU_OAUTH_SCOPES` 用空格分隔，只请求已开通的权限，例如 `offline_access docx:document:readonly`。未配置时不请求额外权限；需要自动续期时，须开通并请求 `offline_access`。飞书报 **20027** 时，检查应用是否已开通请求的权限。
+3. 在「读取权限」里勾选需要的功能，点「打开飞书权限管理」，按页面列出的 scope 开通**用户身份**权限，并按租户要求发布。默认选项为云空间列表、云文档正文、任务、日历；只开通部分功能时取消其他选项。部署者可通过 `LEARNGRAPH_FEISHU_OAUTH_SCOPES` 提供同一功能的替代 scope；需要自动续期时，须开通并配置 `offline_access`。飞书报 **20027** 表示应用尚未开通所请求的权限；**99991679** 表示账号尚未授予接口所需权限，应重新授权。
 4. 在 LearnGraph 生成链接后点击「前往飞书授权」。飞书回调成功后，关闭新标签页并返回 LearnGraph；也可以点击「刷新授权状态」。
 
 ## 个人微信接入（ClawBot / iLink）
