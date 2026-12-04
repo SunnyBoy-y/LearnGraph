@@ -470,9 +470,19 @@ def _price_entry(
     values: dict[str, Any],
     conditions: dict[str, Any],
     as_of: str,
+    default_currency: Any,
 ) -> dict[str, Any] | None:
+    from app.core.money import amount_text, currency_code
+
+    declared_currency = values.get("currency", default_currency)
+    if not isinstance(declared_currency, str):
+        return None
+    try:
+        currency = currency_code(declared_currency)
+    except ValueError:
+        return None
+
     def number(name: str) -> str | None:
-        from app.core.money import amount_text
         value = values.get(name)
         if value is not None:
             try:
@@ -497,7 +507,7 @@ def _price_entry(
         "catalog_id": f"mdev:{record.get('provider')}:{key}{suffix}",
         "provider_key": str(record.get("provider") or "models.dev"),
         "model_id": str(record.get("id") or key),
-        "currency": str(values.get("currency") or record.get("currency") or "USD").upper().replace("RMB", "CNY"),
+        "currency": currency,
         "native_input_per_million": input_price,
         "native_cached_input_per_million": cached,
         "native_cache_write_per_million": cache_write,
@@ -514,6 +524,9 @@ def _entries_for_record(record: dict[str, Any], key: str, as_of: str) -> list[di
     cost = record.get("cost")
     if not isinstance(cost, dict):
         return []
+    # models.dev v1 uses USD when no currency is declared. A context tier
+    # belongs to the same price card and inherits its denomination by default.
+    base_currency = cost.get("currency", record.get("currency", "USD"))
     tiers = [
         tier
         for tier in (cost.get("tiers") or [])
@@ -541,6 +554,7 @@ def _entries_for_record(record: dict[str, Any], key: str, as_of: str) -> list[di
         values=cost,
         conditions=base_conditions,
         as_of=as_of,
+        default_currency=base_currency,
     )
     if base is not None:
         entries.append(base)
@@ -559,6 +573,7 @@ def _entries_for_record(record: dict[str, Any], key: str, as_of: str) -> list[di
             values=tier,
             conditions=conditions,
             as_of=as_of,
+            default_currency=base_currency,
         )
         if entry is not None:
             entries.append(entry)

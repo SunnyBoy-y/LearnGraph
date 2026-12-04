@@ -5,12 +5,16 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.core.database import Base
+from app.core.config import Settings
+from app.core.errors import AppError
 from app.domain.models import ProviderConfig, Workspace
 from app.providers import models_dev
+from app.providers.factory import embedding_provider_for_workspace
 from app.providers.remote.anthropic import AnthropicMessagesProvider
 from app.providers.remote.deepseek import DeepSeekChatProvider
 from app.providers.remote.openai import OpenAIResponsesProvider
-from app.services.billing import BillingQuote, BillingService
+from app.services.billing import MANUAL_PRICE_SOURCE, BillingQuote, BillingService
+from app.services.management import UsageService
 
 
 NOW = datetime(2026, 11, 23, 5, tzinfo=timezone.utc)  # Monday 13:00 in Beijing
@@ -146,3 +150,71 @@ def test_same_model_fallback_has_its_own_channel_tariff(billing, monkeypatch):
     assert (first.input_per_million, event.provider_id, event.cost_amount) == ('1', 'international', '9')
     assert quote(billing, 'unbound', 'shared').price_version_id is None
     assert models_dev.price_entry_for_model('shared', 0, provider_key='qwen') is None
+
+
+def test_missing_holiday_calendar_keeps_currency_and_limits_budget_scope(billing):
+    add_provider(billing, 'deepseek', 'https://api.deepseek.com')
+    billing.create_budget_policy(name='USD cap', currency='USD', hard_limit='0')
+    peak = NOW.replace(hour=6)
+    decision = quote(billing, 'deepseek', 'deepseek-flash', 1000, now=peak)
+    assert (decision.currency, decision.price_version_id, decision.projected_amount) == ('CNY', None, None)
+    event = settle(billing, decision, {'input_tokens': 1000, 'output_tokens': 10})
+    assert (event.currency, event.cost_amount) == ('CNY', None)
+    summary = UsageService(billing.db, 'w').summary(currency='CNY')
+    assert (summary.unpriced_events, summary.unknown_currency_events) == (1, 0)
+    billing.create_budget_policy(name='CNY cap', currency='CNY', hard_limit='10')
+    with pytest.raises(AppError) as exc:
+        quote(billing, 'deepseek', 'deepseek-flash', 1000, now=peak)
+    assert exc.value.code == 'usage_price_required'
+
+
+def test_beijing_dashscope_embedding_uses_reviewed_cny_card_only_on_direct_endpoint(billing):
+    add_provider(billing, 'beijing', 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+    add_provider(billing, 'intl', 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1')
+    add_provider(billing, 'relay', 'https://relay.invalid/v1', pricing_provider_key='alibaba-cn')
+    for provider_id, currency, amount in [('beijing', 'CNY', '0.0005'), ('intl', None, None), ('relay', None, None)]:
+        decision = billing.preflight_model_call(provider_id=provider_id, model_id='text-embedding-v4',
+            feature='memory_embedding', estimated_input_tokens=1000, estimated_output_tokens=0,
+            remote_capability=True, now=NOW)
+        event = settle(billing, decision, {'input_tokens': 1000, 'output_tokens': 0})
+        assert (event.currency, event.cost_amount) == (currency, amount)
+
+
+@pytest.mark.parametrize('url,model,remote', [
+    ('http://127.0.0.1:11434/v1', 'qwen3-embedding:0.6b', False),
+    ('http://127.0.0.1:11434/v1', 'embedding:cloud', True),
+    ('https://ollama.example/v1', 'qwen3-embedding:0.6b', True),
+])
+def test_local_ollama_embedding_is_non_billable(billing, url, model, remote):
+    billing.db.add(ProviderConfig(id='ollama', workspace_id='w', provider_type='ollama_embedding',
+        base_url=url, display_name='Ollama', capabilities={}, remote_capability=True, enabled=True))
+    billing.db.commit()
+    provider = embedding_provider_for_workspace(billing.db, 'w', Settings(), provider_id='ollama', model_id=model)
+    decision = billing.preflight_model_call(provider_id=provider.provider_id, model_id=provider.model_id,
+        feature='memory_embedding', estimated_input_tokens=100, estimated_output_tokens=0,
+        remote_capability=provider.remote_capability, now=NOW)
+    event = settle(billing, decision, {'input_tokens': 100, 'output_tokens': 0})
+    assert (event.cost_status, event.cost_amount) == (('unpriced', None) if remote else ('non_billable', '0'))
+
+
+@pytest.mark.parametrize('raw_amount,raw_currency,currency,issue', [
+    ('0.125', None, None, 'currency_missing'),
+    ('0.125', 'EUR', None, 'currency_unsupported'),
+    ('NaN', 'CNY', 'CNY', 'amount_invalid'),
+    (None, 'CNY', 'CNY', 'amount_missing'),
+])
+def test_incomplete_supplier_report_settles_as_unknown_and_can_be_corrected(billing, raw_amount, raw_currency, currency, issue):
+    add_provider(billing, 'search', 'https://search.invalid', billing_currency='USD')
+    billing.create_price(provider_id='search', model_id='web-search', feature='web_search',
+        currency='USD', input_per_million='0', output_per_million='0', fixed_per_call='0.25',
+        effective_at=NOW, source=MANUAL_PRICE_SOURCE)
+    decision = billing.preflight_model_call(provider_id='search', model_id='web-search', feature='web_search',
+        estimated_input_tokens=0, estimated_output_tokens=0, remote_capability=True, now=NOW)
+    assert decision.projected_amount == '0.25'
+    event = billing.record_usage(decision, input_tokens=0, output_tokens=0, attempt=1,
+        usage_reported=False, provider_reported_cost_amount=raw_amount, provider_reported_currency=raw_currency)
+    assert (event.currency, event.cost_amount, event.record_stage, event.reserved_amount) == (currency, None, 'settled', None)
+    assert event.pricing_snapshot['provider_report_issue'] == issue
+    corrected = billing.record_usage(decision, input_tokens=0, output_tokens=0, attempt=1,
+        usage_reported=False, provider_reported_cost_amount='0.125', provider_reported_currency='RMB')
+    assert (corrected.id, corrected.currency, corrected.cost_amount) == (event.id, 'CNY', '0.125')

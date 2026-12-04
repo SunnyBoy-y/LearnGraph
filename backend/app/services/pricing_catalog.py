@@ -238,6 +238,11 @@ def official_price_entries(vendor: str | None, model_id: str, base_url: str | No
             if item["provider_key"] == vendor and item["model_id"] == model:
                 add(item["native_input_per_million"], item["native_output_per_million"],
                     item["native_cached_input_per_million"], source=GEMINI, conditions=item["conditions"])
+    elif (vendor, host) == ("alibaba-cn", "dashscope.aliyuncs.com") and model in {
+        "text-embedding-v1", "text-embedding-v2", "text-embedding-v3", "text-embedding-v4",
+    } and capabilities.get("region") in (None, "", "cn-beijing"):
+        item = next(item for item in PRICING_CATALOG if item["provider_key"] == "qwen" and item["model_id"] == model)
+        add(item["native_input_per_million"], item["native_output_per_million"], None, currency="CNY", source=QWEN)
     elif ((vendor, host, model) == ("deepseek", "api.deepseek.com", "deepseek-flash")
           or ((vendor, host) == ("alibaba-cn", "dashscope.aliyuncs.com")
               and model in {"deepseek-v4.1-flash", "deepseek-v4.1-flash-1017"}

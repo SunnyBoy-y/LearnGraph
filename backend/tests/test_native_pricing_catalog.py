@@ -32,6 +32,20 @@ def test_old_offline_snapshot_is_bound_to_its_actual_provider(monkeypatch):
     assert models_dev.price_entry_for_model("shared", 1, provider_key="relay") is None
 
 
+def test_context_tiers_inherit_base_cost_currency_and_invalid_currency_is_not_usd(monkeypatch):
+    snapshot = models_dev.build_snapshot({"relay": {"models": {
+        "tiered": {"id": "tiered", "cost": {"currency": " rmb ", "input": 1, "output": 2,
+            "tiers": [{"tier": {"type": "context", "size": 1000}, "input": 3, "output": 4}]}},
+        "unsupported": {"id": "unsupported", "cost": {"currency": "EUR", "input": 1, "output": 2}},
+        "blank": {"id": "blank", "cost": {"currency": "", "input": 1, "output": 2}},
+    }}}, origin="test", fetched_at="2026-10-11")
+    monkeypatch.setattr(models_dev, "get_snapshot", lambda: snapshot)
+    assert [(entry["model_id"], entry["currency"]) for entry in models_dev.pricing_entries()] == [
+        ("tiered", "CNY"), ("tiered", "CNY"),
+    ]
+    assert models_dev.price_entry_for_model("tiered", 1001, provider_key="relay", currency="CNY")["native_input_per_million"] == "3"
+
+
 def test_network_catalog_keeps_exact_prices_after_cache_reload(monkeypatch, tmp_path):
     import httpx
 

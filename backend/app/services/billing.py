@@ -271,9 +271,8 @@ class BillingService:
         quote = BillingQuote(provider_id, model_id, feature, True, currency_code(declared) if declared else None,
                              quoted_at=current.isoformat(), workspace_id=self.workspace_id, durable_reservation=durable_reservation)
         if configured:
-            quote.tariffs = self._freeze_tariffs(configured, model_id, feature, current)
-            if quote.tariffs and quote.currency is None:
-                quote.currency = quote.tariffs[0]["rates"]["currency"]
+            quote.tariffs, tariff_currency = self._freeze_tariffs(configured, model_id, feature, current)
+            quote.currency = quote.currency or tariff_currency
             inp = max(0, estimated_input_tokens)
             quote = quote.for_input(inp)
             if quote.price_version_id:
@@ -442,7 +441,8 @@ class BillingService:
             quote.input_per_million, quote.cached_input_per_million, quote.cache_write_per_million,
             quote.output_per_million, quote.fixed_per_call, *quote.cache_write_rates.values(), *quote.rates_by_unit.values()))
         actual_usage_available = usage_reported or (zero_tariff and not (quote.tariffs and len(quote.tariffs) > 1)) or (bool(units) and not tokens_required)
-        actual_report_available = provider_reported_cost_amount is not None or (actual_usage_available and quote.price_version_id is not None)
+        actual_report_available = (provider_reported_cost_amount is not None or provider_reported_currency is not None
+            or (actual_usage_available and quote.price_version_id is not None))
         if event and event.record_stage == "settled" and (event.cost_amount is not None or not actual_report_available):
             self.db.commit()
             return event
@@ -453,13 +453,27 @@ class BillingService:
                     model_id=quote.model_id, feature=quote.feature, idempotency_key=key, created_at=utc_now()))
             event.idempotency_key = key
         currency = quote.currency
+        report_issue = None
         if not quote.remote_capability:
             amount, status, source = "0", "non_billable", "non_billable"
-        elif provider_reported_cost_amount is not None:
-            if not provider_reported_currency:
-                raise AppError(422, "reported_currency_required", "Provider-reported money requires its native currency")
-            currency = currency_code(provider_reported_currency)
-            amount, status, source = amount_text(provider_reported_cost_amount), "provider_reported", "provider_reported"
+        elif provider_reported_cost_amount is not None or provider_reported_currency is not None:
+            # A malformed supplier report must not fail an otherwise successful
+            # call or cause money to be booked under the quote's currency.
+            raw_currency = provider_reported_currency if isinstance(provider_reported_currency, str) else ""
+            try:
+                currency = currency_code(raw_currency)
+            except ValueError:
+                currency = None
+                report_issue = "currency_unsupported" if raw_currency.strip() else "currency_missing"
+            try:
+                reported_amount = amount_text(provider_reported_cost_amount)
+            except ValueError:
+                reported_amount = None
+                report_issue = report_issue or ("amount_missing" if provider_reported_cost_amount is None else "amount_invalid")
+            if report_issue:
+                amount, status, source = None, "unpriced", "unknown"
+            else:
+                amount, status, source = reported_amount, "provider_reported", "provider_reported"
         elif quote.price_version_id and actual_usage_available:
             breakdown = self._cost_components(quote, inp, out, cached, created, units) if valid_cache_usage else None
             amount = sum_amounts(breakdown.values()) if breakdown is not None else None
@@ -470,7 +484,7 @@ class BillingService:
         event.currency, event.cost_amount, event.cost_status, event.amount_source = currency, amount, status, source
         event.record_stage, event.attempt = "settled", max(1, int(attempt))
         # Retain the conservative authorization until unknown spend is resolved.
-        event.reserved_amount = quote.projected_amount if amount is None else None
+        event.reserved_amount = quote.projected_amount if amount is None and currency == quote.currency else None
         event.input_tokens, event.output_tokens = inp, out
         event.cached_input_tokens, event.cache_creation_input_tokens = cached, created
         event.reasoning_tokens, event.total_tokens = min(out, max(0, int(reasoning_tokens))), inp+out
@@ -479,6 +493,10 @@ class BillingService:
         if quote.tariffs is not None:
             event.pricing_snapshot = {**event.pricing_snapshot, "settled_at": utc_now().isoformat(),
                 "cost_components": breakdown, "ordinary_input_tokens": inp - cached - created if valid_cache_usage else None}
+        if report_issue:
+            event.pricing_snapshot = {**event.pricing_snapshot, "provider_report_issue": report_issue,
+                "provider_reported_currency": raw_currency.strip()[:16] or None,
+                "provider_reported_amount": reported_amount}
         event.reservation_expires_at = None
         self.db.flush()
         self.db.commit()
@@ -592,7 +610,7 @@ class BillingService:
             and self._conditions_match(price.conditions or {}, None, provider)
             and not (price.conditions or {}).get("native_unpriced")]
 
-    def _freeze_tariffs(self, provider: ProviderConfig, model_id: str, feature: str, now: datetime) -> list[dict[str, Any]]:
+    def _freeze_tariffs(self, provider: ProviderConfig, model_id: str, feature: str, now: datetime) -> tuple[list[dict[str, Any]], str | None]:
         capabilities = provider.capabilities or {}
         declared = capabilities.get("billing_currency")
         vendor = self._provider_catalog_key(provider)
@@ -612,6 +630,7 @@ class BillingService:
                 boundaries.add(int(conditions["max_input_tokens"]) + 1)
         starts = sorted(point for point in boundaries if point >= 0)
         tariffs = []
+        currencies = set()
         for index, start in enumerate(starts):
             maximum = starts[index + 1] - 1 if index + 1 < len(starts) else None
             overrides = [price for price in manual if self._conditions_match(price.conditions or {}, start)]
@@ -627,6 +646,7 @@ class BillingService:
                     continue
                 price = self._seed_default_catalog_price(provider.id, model_id, feature, now, choices[0], persisted)
             conditions = dict(price.conditions or {})
+            currencies.add(price.currency)
             multiplier = self._price_multiplier(price, now)
             if multiplier is None:
                 continue
@@ -640,9 +660,9 @@ class BillingService:
                     "time_band": ("peak" if decimal_amount(multiplier) != 1 else "off_peak") if conditions.get("peak_windows") else None,
                     "pricing_time_basis": "preflight"},
             )})
-        if len({tariff["rates"]["currency"] for tariff in tariffs}) > 1:
+        if len(currencies) > 1:
             raise AppError(409, "pricing_currency_ambiguous", "Select the provider's native billing currency before execution")
-        return tariffs
+        return tariffs, next(iter(currencies), None)
 
     @staticmethod
     def _select_manual_price(candidates: list[PriceVersion], model_id: str, feature: str) -> PriceVersion:
