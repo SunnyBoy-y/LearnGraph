@@ -165,7 +165,9 @@ class MemoryOutboxWorker:
 
     def _claim_eligibility(self, now):
         if not self.strict_leases:
-            return MemoryProjectionOutbox.status.in_(("queued", "failed", "leased"))
+            return or_(MemoryProjectionOutbox.status.in_(("queued", "failed")), and_(
+                MemoryProjectionOutbox.status == "leased", MemoryProjectionOutbox.lease_until < now,
+            ))
         return and_(
             MemoryProjectionOutbox.available_at <= now,
             or_(
@@ -241,6 +243,9 @@ class MemoryOutboxWorker:
     @staticmethod
     def retry(db: Session, outbox_id: str) -> bool:
         now = utc_now()
+        item = db.get(MemoryProjectionOutbox, outbox_id)
+        if item is None:
+            return False
         result = db.execute(
             update(MemoryProjectionOutbox)
             .where(
@@ -258,6 +263,7 @@ class MemoryOutboxWorker:
                 available_at=now,
                 lease_owner=None,
                 lease_until=None,
+                payload_json={**(item.payload_json or {}), "force_projection": True},
             )
             .execution_options(synchronize_session=False)
         )

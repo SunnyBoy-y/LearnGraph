@@ -114,6 +114,7 @@ def list_memories(
     ] = None,
     session_id: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
     include_content: Annotated[bool, Query()] = False,
+    pending_group: Literal["needs_confirmation", "disputed", "inferred"] | None = None,
 ) -> list[MemoryView]:
     return service(db, context, settings).list(
         zone=zone,
@@ -121,6 +122,7 @@ def list_memories(
         namespace=namespace,
         session_id=session_id,
         include_content=include_content,
+        pending_group=pending_group,
     )
 
 
@@ -156,6 +158,35 @@ def list_memory_views(
         include_content=include_content,
         window=resolve_occurrence_window(time_query=time_query, start_at=start_at, end_at=end_at, timezone_name=timezone_name),
     )
+
+
+@router.get("/management/counts")
+def memory_management_counts(db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
+    return service(db, context, settings).management_counts()
+
+
+@router.get("/management/page")
+def memory_management_page(
+    db: DB, context: CurrentWorkspace, settings: AppSettings,
+    page: Annotated[int, Query(ge=1)] = 1,
+    size: Annotated[int, Query(ge=1, le=100)] = 20,
+    category: Annotated[str | None, Query(max_length=60)] = None,
+    search: Annotated[str, Query(max_length=1000)] = "",
+    group: Literal["all", "current", "archive"] = "all",
+) -> dict:
+    return service(db, context, settings).management_page(
+        page=page, size=size, category=category, search=search.strip(), group=group,
+    )
+
+
+@router.get("/management/selection")
+def memory_management_selection(
+    db: DB, context: CurrentWorkspace, settings: AppSettings,
+    category: Annotated[str | None, Query(max_length=60)] = None,
+    search: Annotated[str, Query(max_length=1000)] = "",
+    group: Literal["all", "current", "archive"] = "all",
+) -> list[dict]:
+    return service(db, context, settings).management_selection(category=category, search=search.strip(), group=group)
 
 
 @router.get("/timeline", response_model=MemoryTimelineView)
@@ -324,8 +355,9 @@ def refresh_memory_profile(
     db: DB,
     context: CurrentWorkspace,
     settings: AppSettings,
+    force: bool = True,
 ) -> MemoryProfileView:
-    return profile_service(db, context, settings).refresh_profile(force=True)
+    return profile_service(db, context, settings).refresh_profile(force=force)
 
 
 @router.post("/profile/intents", response_model=MemoryProfileIntentResult)

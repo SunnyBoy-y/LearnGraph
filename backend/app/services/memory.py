@@ -13,7 +13,7 @@ from uuid import uuid4
 from urllib.parse import quote
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from sqlalchemy import func, or_, select, update as sql_update
+from sqlalchemy import String, case, func, literal, or_, select, union_all, update as sql_update
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
@@ -101,6 +101,12 @@ RECOVERY_WINDOW = timedelta(minutes=30)
 DELETION_AUDIT_RETENTION = timedelta(days=7)
 MEMORY_POLICY_KEY = "memory.shared_policy"
 MEMORY_PROVIDER_EPOCH_KEY = "memory.provider_epoch"
+
+_MEMORY_CATEGORY_LABELS = {
+    "learning_preference": "学习偏好", "teacher_focus": "学习目标", "goal_constraint": "学习目标",
+    "misconception": "常见误区", "strategy_effectiveness": "有效学习策略", "decision": "重要决定",
+    "ai_observation": "当前状态", "event_summary": "学习记录", "semantic_memory": "稳定偏好",
+}
 
 _LEDGER_STATUSES = {"active", "superseded", "retracted", "deleted"}
 _TEMPORAL_STATUSES = {
@@ -339,7 +345,40 @@ class MemoryService:
                 record, canonical, previous_provider_id=previous_provider_id,
                 previous_binding_id=previous_binding_id))
             return
+        from app.domain.memory_event_models import MemoryEvent, MemoryProjectionOutbox
+
+        completed_kind = "mem0" if self.provider.remote_capability else "markdown"
+        owner = f"inline:{uuid4()}"
+        job_id = None
         try:
+            # Claim this exact revision before the external write, so the
+            # durable worker cannot dispatch the same projection in parallel.
+            job = self.db.execute(select(MemoryProjectionOutbox.id, MemoryProjectionOutbox.status).join(
+                MemoryEvent, MemoryEvent.event_id == MemoryProjectionOutbox.event_id,
+            ).where(
+                MemoryProjectionOutbox.workspace_id == self.workspace_id,
+                MemoryProjectionOutbox.aggregate_id == record.id,
+                MemoryProjectionOutbox.projection_kind == completed_kind,
+                MemoryEvent.idempotency_key.startswith(f"memory:{record.id}:{canonical.revision}:"),
+            ).order_by(MemoryProjectionOutbox.created_at.desc()).limit(1)).first()
+            if job is not None:
+                claimed = self.db.execute(sql_update(MemoryProjectionOutbox).where(
+                    MemoryProjectionOutbox.id == job.id, MemoryProjectionOutbox.status.in_(("queued", "failed")),
+                ).values(status="leased", lease_owner=owner, lease_until=utc_now() + timedelta(seconds=120),
+                         lease_generation=MemoryProjectionOutbox.lease_generation + 1))
+                if claimed.rowcount != 1:
+                    self.db.rollback()
+                    return
+                job_id = job.id
+                self.db.commit()
+            self.db.refresh(record)
+            if record.state != "active" or record.revision != canonical.revision:
+                if job_id is not None:
+                    self.db.execute(sql_update(MemoryProjectionOutbox).where(
+                        MemoryProjectionOutbox.id == job_id, MemoryProjectionOutbox.lease_owner == owner,
+                    ).values(status="queued", lease_owner=None, lease_until=None))
+                    self.db.commit()
+                return
             binding_id = (
                 record.provider_binding_id
                 if record.provider_id == self.provider.provider_id
@@ -393,24 +432,18 @@ class MemoryService:
             if journal is not None:
                 journal.provider_id = self.provider.provider_id
                 journal.provider_record_id = result.provider_record_id
-            from app.domain.memory_event_models import MemoryProjectionOutbox
-
-            completed_kind = (
-                "mem0" if self.provider.remote_capability else "markdown"
-            )
-            queued_jobs = self.db.scalars(
-                select(MemoryProjectionOutbox).where(
-                    MemoryProjectionOutbox.aggregate_id == record.id,
-                    MemoryProjectionOutbox.projection_kind == completed_kind,
-                    MemoryProjectionOutbox.status.in_(("queued", "failed")),
-                )
-            ).all()
-            for job in queued_jobs:
-                job.status = "succeeded"
-                job.last_error = ""
+            if job_id is not None:
+                self.db.execute(sql_update(MemoryProjectionOutbox).where(
+                    MemoryProjectionOutbox.id == job_id, MemoryProjectionOutbox.lease_owner == owner,
+                ).values(status="succeeded", last_error="", lease_owner=None, lease_until=None))
             self.db.commit()
         except Exception:
             self.db.rollback()
+            if job_id is not None:
+                self.db.execute(sql_update(MemoryProjectionOutbox).where(
+                    MemoryProjectionOutbox.id == job_id, MemoryProjectionOutbox.lease_owner == owner,
+                ).values(status="queued", lease_owner=None, lease_until=None))
+                self.db.commit()
             logger.warning(
                 "Memory %s committed locally; provider projection remains queued",
                 record.id,
@@ -1057,6 +1090,7 @@ class MemoryService:
         namespace: str | None = None,
         session_id: str | None = None,
         include_content: bool = False,
+        pending_group: str | None = None,
     ) -> list[MemoryView]:
         self.purge_expired()
         statement = self.memories.query().where(MemoryRecord.state == state)
@@ -1066,6 +1100,8 @@ class MemoryService:
             statement = statement.where(MemoryRecord.namespace == namespace)
         if session_id:
             statement = statement.where(MemoryRecord.session_id == session_id)
+        if pending_group:
+            statement = statement.where(self._pending_filter(MemoryRecord, pending_group))
         records = self.db.scalars(statement.order_by(MemoryRecord.updated_at.desc())).all()
         views = [
             self._view(item, include_content=include_content and item.state == "active")
@@ -1110,6 +1146,123 @@ class MemoryService:
                      and window.matches_memory(item.event_at, item.temporal_semantics or {})]
             views.sort(key=lambda item: (_as_utc(item.event_at) if item.event_at else datetime.min.replace(tzinfo=timezone.utc), item.id), reverse=True)
         return views
+
+    def _management_rows(self, *, with_text: bool = False):
+        record, document = MemoryRecord, MemorySearchDocument
+        kind = func.coalesce(func.nullif(record.record_kind, ""), record.atom_kind)
+        legacy = select(record.id.label("id"), literal(0).label("projection"),
+                        record.updated_at.label("updated_at"), record.zone.label("zone"),
+                        record.atom_schema_version.label("schema_version"), kind.label("kind"))
+        event = select(document.target_id, literal(1), document.updated_at, document.zone,
+                       literal(1), document.memory_type)
+        if with_text:
+            revision = select(MemoryRevision.id).where(
+                MemoryRevision.workspace_id == self.workspace_id, MemoryRevision.memory_id == record.id,
+            ).order_by(MemoryRevision.revision.desc()).limit(1).correlate(record).scalar_subquery()
+            legacy = legacy.add_columns(record.title.label("title"), MemoryRevision.title.label("revision_title"),
+                                        MemoryRevision.content.label("body")).outerjoin(MemoryRevision, MemoryRevision.id == revision)
+            event = event.add_columns(document.subject, literal(None, String()), document.content)
+        legacy = legacy.where(record.workspace_id == self.workspace_id, record.state == "active")
+        event = event.where(
+            document.target_type == "memory", document.tenant_id == self.workspace.tenant_id,
+            document.workspace_id == self.workspace_id, document.status == "active",
+            or_(document.subject_user_id.is_(None), document.subject_user_id == self.actor_id),
+            ~select(record.id).where(record.workspace_id == self.workspace_id, record.id == document.target_id).exists(),
+        )
+        return union_all(legacy, event).subquery()
+
+    def management_counts(self) -> dict:
+        rows = self._management_rows()
+        total = current = archived = legacy = 0
+        categories: dict[str, dict[str, int]] = {"all": {}, "current": {}, "archive": {}}
+        for kind, zone, version, count in self.db.execute(select(
+            rows.c.kind, rows.c.zone, rows.c.schema_version, func.count(),
+        ).group_by(rows.c.kind, rows.c.zone, rows.c.schema_version)):
+            name = _MEMORY_CATEGORY_LABELS.get(kind, "其他记忆")
+            bucket = "archive" if zone == "archive" else "current"
+            for group in ("all", bucket):
+                categories[group][name] = categories[group].get(name, 0) + count
+            total += count
+            archived += count if bucket == "archive" else 0
+            current += count if bucket == "current" else 0
+            legacy += count if not version else 0
+        scoped = self.memories.query().where(MemoryRecord.state == "active").subquery()
+        inferred = self._pending_filter(scoped.c, "inferred")
+        pending = self.db.execute(select(
+            func.count().filter(scoped.c.lifecycle_status == "needs_confirmation"),
+            func.count().filter(scoped.c.lifecycle_status == "disputed"), func.count().filter(inferred),
+        ).select_from(scoped)).one()
+        drafts = self.db.scalar(select(func.count()).select_from(self.drafts.query().where(MemoryDraft.status == "PENDING").subquery()))
+        return {"total": total, "current": current, "archived": archived, "legacy": legacy,
+                "categories": categories, "pending": dict(zip(("needs_confirmation", "disputed", "inferred", "drafts"), (*pending, drafts or 0)))}
+
+    @staticmethod
+    def _pending_filter(record, group: str):
+        if group != "inferred":
+            return record.lifecycle_status == group
+        return ((record.assertion_type == "inferred")
+                & func.coalesce(record.lifecycle_status, "active").not_in(("retracted", "forgotten"))
+                & func.coalesce(record.ledger_status, "active").not_in(("retracted", "superseded", "forgotten")))
+
+    def management_page(self, *, page: int, size: int, category: str | None, search: str, group: str, selection_only: bool = False) -> dict:
+        if search:
+            # The old list lazily imports Markdown-only legacy revisions. Do the
+            # same only for records that still lack a revision before searching.
+            missing = self.db.scalars(self.memories.query().where(
+                MemoryRecord.state == "active", ~select(MemoryRevision.id).where(
+                    MemoryRevision.workspace_id == self.workspace_id, MemoryRevision.memory_id == MemoryRecord.id,
+                ).exists(),
+            )).all()
+            for record in missing:
+                self._ensure_revision(record)
+            if missing:
+                self.db.commit()
+        rows = self._management_rows(with_text=bool(search))
+        statement = select(rows.c.id, rows.c.projection).select_from(rows)
+        label = case(_MEMORY_CATEGORY_LABELS, value=rows.c.kind, else_="其他记忆")
+        if category:
+            statement = statement.where(label == category)
+        if group == "current":
+            statement = statement.where(rows.c.zone != "archive")
+        elif group == "archive":
+            statement = statement.where(rows.c.zone == "archive")
+        if search:
+            text = (rows.c.title + " " + case(
+                (rows.c.projection == 0, literal("# ") + func.trim(func.coalesce(rows.c.revision_title, ""))
+                 + "\n\n" + func.rtrim(func.coalesce(rows.c.body, "")) + "\n"),
+                else_=func.coalesce(rows.c.body, ""),
+            ) + " " + label)
+            statement = statement.where(func.lower(text).contains(search.lower(), autoescape=True))
+        total = self.db.scalar(select(func.count()).select_from(statement.subquery())) or 0
+        page = min(page, max(1, (total + size - 1) // size))
+        keys = self.db.execute(statement.order_by(rows.c.projection, rows.c.updated_at.desc(), rows.c.id)
+                               .offset((page - 1) * size).limit(size)).all()
+        if selection_only:
+            if total > size:
+                raise AppError(422, "memory_selection_too_large", "Select a smaller group of memories")
+            return {"items": [{"id": item, "view_source": "event" if projection else "record"}
+                              for item, projection in keys]}
+        record_ids = [item.id for item in keys if item.projection == 0]
+        document_ids = [item.id for item in keys if item.projection == 1]
+        records = {item.id: item for item in self.db.scalars(self.memories.query().where(
+            MemoryRecord.id.in_(record_ids), MemoryRecord.state == "active"))} if record_ids else {}
+        docs = {item.target_id: item for item in self.db.scalars(select(MemorySearchDocument).where(
+            MemorySearchDocument.workspace_id == self.workspace_id, MemorySearchDocument.target_type == "memory",
+            MemorySearchDocument.status == "active", MemorySearchDocument.target_id.in_(document_ids),
+            or_(MemorySearchDocument.subject_user_id.is_(None), MemorySearchDocument.subject_user_id == self.actor_id),
+        ))} if document_ids else {}
+        items = []
+        for item, projection in keys:
+            if projection and item in docs:
+                items.append(self._search_document_view(docs[item], include_content=True))
+            elif not projection and item in records:
+                items.append(self._view(records[item], include_content=True))
+        if any(self.db.is_modified(item) for item in records.values()):
+            self.db.commit()
+        return {"items": items, "page": page, "total": total}
+
+    def management_selection(self, *, category: str | None = None, search: str = "", group: str = "all") -> list[dict]:
+        return self.management_page(page=1, size=10_000, category=category, search=search, group=group, selection_only=True)["items"]
 
     def timeline(self, *, window: OccurrenceWindow, limit: int = 80) -> dict:
         memories = self.list_views(window=window, include_content=True)[:limit]

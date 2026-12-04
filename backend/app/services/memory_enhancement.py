@@ -33,6 +33,8 @@ import math
 import re
 import threading
 import time
+from collections import OrderedDict
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -517,6 +519,50 @@ def _model_key(provider_id: str, model_id: str) -> str:
     return f"{provider_id}:{model_id}"
 
 
+_QUERY_VECTORS = OrderedDict()
+_QUERY_VECTOR_LOCK = threading.Lock()
+_QUERY_INFLIGHT = {}
+
+
+@contextmanager
+def _query_vector_slot(workspace_id, provider, text):
+    # Only vectors and digests live in the cache. The provider identity includes
+    # request routing configuration; credentials are hashed, never retained here.
+    config_digest = hashlib.sha256(repr((
+        getattr(provider, "_base_url", None), getattr(provider, "dimensions", None),
+        getattr(provider, "_extra_headers", None), getattr(provider, "_api_key", None),
+    )).encode()).digest()
+    key = (workspace_id, type(provider), provider.provider_id, provider.model_id,
+           config_digest, hashlib.sha256(text.encode()).digest())
+    with _QUERY_VECTOR_LOCK:
+        entry = _QUERY_INFLIGHT.setdefault(key, [threading.Lock(), 0])
+        entry[1] += 1
+    try:
+        with entry[0]:
+            with _QUERY_VECTOR_LOCK:
+                hit = _QUERY_VECTORS.get(key)
+                if hit is not None and hit[0] <= time.monotonic():
+                    del _QUERY_VECTORS[key]
+                    hit = None
+                if hit is not None:
+                    _QUERY_VECTORS.move_to_end(key)
+
+            def store(vector):
+                if vector and all(math.isfinite(value) for value in vector):
+                    with _QUERY_VECTOR_LOCK:
+                        _QUERY_VECTORS[key] = (time.monotonic() + 120, tuple(vector))
+                        _QUERY_VECTORS.move_to_end(key)
+                        while len(_QUERY_VECTORS) > 256:
+                            _QUERY_VECTORS.popitem(last=False)
+
+            yield (list(hit[1]) if hit else None), store
+    finally:
+        with _QUERY_VECTOR_LOCK:
+            entry[1] -= 1
+            if not entry[1]:
+                del _QUERY_INFLIGHT[key]
+
+
 def _cosine(a: list[float], b: list[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
@@ -646,43 +692,47 @@ def semantic_boosts_for_records(
             return {}
         query_snippet = query[:_QUERY_CHAR_CAP]
         stale_texts = _memory_texts(db, workspace_id, stale) if stale else {}
-        billing = BillingService(db, workspace_id, "system:memory-embedding")
-        try:
-            quote = billing.preflight_model_call(
-                provider_id=provider.provider_id,
-                model_id=provider.model_id,
-                feature="memory_embedding",
-                estimated_input_tokens=estimate_tokens(query_snippet)
-                + sum(estimate_tokens(text) for text in stale_texts.values()),
-                estimated_output_tokens=0,
-                remote_capability=True,
-            )
-        except AppError:
-            # Budget exhausted: degrade to heuristic recall instead of billing.
-            return {}
-        # Release preflight writes BEFORE the long embed call.
-        db.commit()
-        started_at = time.monotonic()
-        if stale:
-            vectors = provider.embed([stale_texts[record.id] for record in stale])
-            used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
-            _upsert_embeddings(db, workspace_id, model_key, stale, vectors, existing)
-            db.commit()
-            for record, vector in zip(stale, vectors):
-                fresh[record.id] = vector
-        query_vector = provider.embed([query_snippet])[0]
-        used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
-        billing.record_usage(
-            quote,
-            input_tokens=used_tokens,
-            output_tokens=0,
-            attempt=current_lease().attempt if current_lease() else 1,
-            latency_ms=int((time.monotonic() - started_at) * 1000),
-            usage_reported=used_tokens > 0,
-        )
-        quote = None
-        db.commit()
-        _record_embedding_success(workspace_id, provider.provider_id, provider.model_id)
+        with _query_vector_slot(workspace_id, provider, query_snippet) as (query_vector, store):
+            if stale or query_vector is None:
+                billing = BillingService(db, workspace_id, "system:memory-embedding")
+                try:
+                    quote = billing.preflight_model_call(
+                        provider_id=provider.provider_id,
+                        model_id=provider.model_id,
+                        feature="memory_embedding",
+                        estimated_input_tokens=(estimate_tokens(query_snippet) if query_vector is None else 0)
+                        + sum(estimate_tokens(text) for text in stale_texts.values()),
+                        estimated_output_tokens=0,
+                        remote_capability=bool(getattr(provider, "remote_capability", True)),
+                    )
+                except AppError:
+                    # Budget exhausted: degrade to heuristic recall instead of billing.
+                    return {}
+                # Release preflight writes BEFORE the long embed call.
+                db.commit()
+                started_at = time.monotonic()
+                if stale:
+                    vectors = provider.embed([stale_texts[record.id] for record in stale])
+                    used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
+                    _upsert_embeddings(db, workspace_id, model_key, stale, vectors, existing)
+                    db.commit()
+                    for record, vector in zip(stale, vectors):
+                        fresh[record.id] = vector
+                if query_vector is None:
+                    query_vector = provider.embed([query_snippet])[0]
+                    used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
+                    store(query_vector)
+                billing.record_usage(
+                    quote,
+                    input_tokens=used_tokens,
+                    output_tokens=0,
+                    attempt=current_lease().attempt if current_lease() else 1,
+                    latency_ms=int((time.monotonic() - started_at) * 1000),
+                    usage_reported=used_tokens > 0,
+                )
+                quote = None
+                db.commit()
+                _record_embedding_success(workspace_id, provider.provider_id, provider.model_id)
         weight = float(embedding_cfg.get("semantic_weight") or 0.8)
         boosts: dict[str, float] = {}
         for memory_id, vector in fresh.items():
@@ -766,58 +816,62 @@ def semantic_boosts_for_documents(
         if not fresh and not stale:
             return {}
         query_snippet = query[:_QUERY_CHAR_CAP]
-        billing = BillingService(db, workspace_id, "system:memory-embedding")
-        try:
-            quote = billing.preflight_model_call(
-                provider_id=provider.provider_id,
-                model_id=provider.model_id,
-                feature="memory_embedding",
-                estimated_input_tokens=estimate_tokens(query_snippet)
-                + sum(
-                    estimate_tokens(f"{doc.subject}\n{doc.content}")
-                    for doc in stale
-                ),
-                estimated_output_tokens=0,
-                remote_capability=True,
-            )
-        except AppError:
-            return {}
-        # Release preflight writes BEFORE the long embed call.
-        db.commit()
-        started_at = time.monotonic()
-        if stale:
-            vectors = provider.embed(
-                [f"{doc.subject}\n{doc.content}"[:_MEMORY_TEXT_CHAR_CAP] for doc in stale]
-            )
-            used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
-            for document, vector in zip(stale, vectors):
-                row = existing.get(document.target_id)
-                if row is None:
-                    row = MemoryEmbedding(
-                        workspace_id=workspace_id,
-                        memory_id=document.target_id,
-                        model_key=model_key,
+        with _query_vector_slot(workspace_id, provider, query_snippet) as (query_vector, store):
+            if stale or query_vector is None:
+                billing = BillingService(db, workspace_id, "system:memory-embedding")
+                try:
+                    quote = billing.preflight_model_call(
+                        provider_id=provider.provider_id,
+                        model_id=provider.model_id,
+                        feature="memory_embedding",
+                        estimated_input_tokens=(estimate_tokens(query_snippet) if query_vector is None else 0)
+                        + sum(
+                            estimate_tokens(f"{doc.subject}\n{doc.content}")
+                            for doc in stale
+                        ),
+                        estimated_output_tokens=0,
+                        remote_capability=bool(getattr(provider, "remote_capability", True)),
                     )
-                    db.add(row)
-                    existing[document.target_id] = row
-                row.content_hash = document.content_hash
-                row.dim = len(vector)
-                row.vector = vector
-                fresh[document.target_id] = vector
-            db.commit()
-        query_vector = provider.embed([query_snippet])[0]
-        used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
-        billing.record_usage(
-            quote,
-            input_tokens=used_tokens,
-            output_tokens=0,
-            attempt=current_lease().attempt if current_lease() else 1,
-            latency_ms=int((time.monotonic() - started_at) * 1000),
-            usage_reported=used_tokens > 0,
-        )
-        quote = None
-        db.commit()
-        _record_embedding_success(workspace_id, provider.provider_id, provider.model_id)
+                except AppError:
+                    return {}
+                # Release preflight writes BEFORE the long embed call.
+                db.commit()
+                started_at = time.monotonic()
+                if stale:
+                    vectors = provider.embed(
+                        [f"{doc.subject}\n{doc.content}"[:_MEMORY_TEXT_CHAR_CAP] for doc in stale]
+                    )
+                    used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
+                    for document, vector in zip(stale, vectors):
+                        row = existing.get(document.target_id)
+                        if row is None:
+                            row = MemoryEmbedding(
+                                workspace_id=workspace_id,
+                                memory_id=document.target_id,
+                                model_key=model_key,
+                            )
+                            db.add(row)
+                            existing[document.target_id] = row
+                        row.content_hash = document.content_hash
+                        row.dim = len(vector)
+                        row.vector = vector
+                        fresh[document.target_id] = vector
+                    db.commit()
+                if query_vector is None:
+                    query_vector = provider.embed([query_snippet])[0]
+                    used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
+                    store(query_vector)
+                billing.record_usage(
+                    quote,
+                    input_tokens=used_tokens,
+                    output_tokens=0,
+                    attempt=current_lease().attempt if current_lease() else 1,
+                    latency_ms=int((time.monotonic() - started_at) * 1000),
+                    usage_reported=used_tokens > 0,
+                )
+                quote = None
+                db.commit()
+                _record_embedding_success(workspace_id, provider.provider_id, provider.model_id)
         weight = float(embedding_cfg.get("semantic_weight") or 0.8)
         boosts: dict[str, float] = {}
         for document_id, vector in fresh.items():
@@ -921,7 +975,7 @@ def reindex_memory_embeddings(
             feature="memory_embedding",
             estimated_input_tokens=sum(estimate_tokens(text) for text in texts.values()),
             estimated_output_tokens=0,
-            remote_capability=True,
+            remote_capability=bool(getattr(provider, "remote_capability", True)),
         )
         # Release preflight writes BEFORE the long embed call.
         db.commit()
@@ -1261,35 +1315,32 @@ def _user_evidence_for_messages(
     messages: list[Message],
 ) -> dict[str, MemoryEvidence]:
     by_message: dict[str, MemoryEvidence] = {}
-    for message in messages:
-        content = (message.content or "").strip()
-        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-        evidence = db.scalar(
-            select(MemoryEvidence).where(
-                MemoryEvidence.workspace_id == workspace_id,
-                MemoryEvidence.source_kind == "user_statement",
-                MemoryEvidence.source_id == message.id,
-                MemoryEvidence.content_hash == digest,
-                MemoryEvidence.deleted_at.is_(None),
-            )
+    unique_messages = {message.id: message for message in messages}
+    payloads = {item: ((message.content or "").strip(), message)
+                for item, message in unique_messages.items()}
+    hashes = {item: hashlib.sha256(content.encode("utf-8")).hexdigest()
+              for item, (content, _) in payloads.items()}
+    for evidence in db.scalars(select(MemoryEvidence).where(
+        MemoryEvidence.workspace_id == workspace_id,
+        MemoryEvidence.source_kind == "user_statement",
+        MemoryEvidence.source_id.in_(list(payloads)),
+        MemoryEvidence.deleted_at.is_(None),
+    )):
+        if evidence.content_hash == hashes[evidence.source_id]:
+            by_message.setdefault(evidence.source_id, evidence)
+    for item, (content, message) in payloads.items():
+        if item in by_message:
+            continue
+        eligible = bool(direct_user_assertions(content))
+        evidence = MemoryEvidence(
+            workspace_id=workspace_id, source_kind="user_statement", source_id=item,
+            message_id=item, authorship="user", observed_at=message.created_at,
+            content_hash=hashes[item], excerpt=content[:1_200], profile_eligible=eligible,
+            eligibility_reason="direct_user_assertion" if eligible else "requires_source_review",
         )
-        if evidence is None:
-            eligible = bool(direct_user_assertions(content))
-            evidence = MemoryEvidence(
-                workspace_id=workspace_id,
-                source_kind="user_statement",
-                source_id=message.id,
-                message_id=message.id,
-                authorship="user",
-                observed_at=message.created_at,
-                content_hash=digest,
-                excerpt=content[:1_200],
-                profile_eligible=eligible,
-                eligibility_reason="direct_user_assertion" if eligible else "requires_source_review",
-            )
-            db.add(evidence)
-            db.flush()
-        by_message[message.id] = evidence
+        db.add(evidence)
+        by_message[item] = evidence
+    db.flush()
     return by_message
 
 
@@ -1570,11 +1621,6 @@ def extract_session_memories(
         db, workspace.id, session_id, query_text=batch_query_text
     )
     known_ids = {record.id for record in existing_records}
-    # Exact deduplication is not restricted to the prompt's active memory window.
-    known_hashes = set(db.scalars(select(MemoryRecord.content_hash).where(
-        MemoryRecord.workspace_id == workspace.id, MemoryRecord.state == "active",
-        (MemoryRecord.namespace == "workspace") | (MemoryRecord.session_id == session_id),
-    )).all())
     pending_draft_rows = list(
         db.execute(
             select(MemoryDraft.memory_type, MemoryDraft.title, MemoryDraft.content)
@@ -1737,6 +1783,20 @@ def extract_session_memories(
     from app.services.memory import _content_hash
 
     proposals = payload.get("memories") if isinstance(payload, dict) else None
+    # Match against the entire eligible scope, but only read hashes that this
+    # bounded response could actually write.
+    proposal_hashes = set()
+    for proposal in (proposals or [])[:_EXTRACTION_MAX_PROPOSALS]:
+        if isinstance(proposal, dict) and str(proposal.get("operation") or "CREATE").strip().upper() == "CREATE":
+            content = str(proposal.get("content") or "").strip()[:4_000]
+            title = str(proposal.get("title") or "").strip()[:240]
+            quote_title = str(proposal.get("source_quote") or "").strip()[:60]
+            proposal_hashes.update(_content_hash(candidate, content) for candidate in (title, quote_title) if candidate)
+    known_hashes = set(db.scalars(select(MemoryRecord.content_hash).where(
+        MemoryRecord.workspace_id == workspace.id, MemoryRecord.state == "active",
+        (MemoryRecord.namespace == "workspace") | (MemoryRecord.session_id == session_id),
+        MemoryRecord.content_hash.in_(proposal_hashes),
+    ))) if proposal_hashes else set()
     drafts_created = 0
     auto_committed = 0
     skipped = 0

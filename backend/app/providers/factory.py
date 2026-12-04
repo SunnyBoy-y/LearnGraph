@@ -32,6 +32,7 @@ from app.providers.catalog import (
     provider_type_spec,
 )
 from app.providers.host_service_resolver import (
+    is_loopback_url,
     HOST_BRIDGE_TOKEN_HEADER,
     is_loopback_url,
     read_bridge_token,
@@ -1635,6 +1636,10 @@ def embedding_provider_for_workspace(
             base_url=_resolve_provider_base_url(settings, provider.provider_type, provider.base_url),
             api_key=api_key,
             extra_headers=extra_headers,
+            remote_capability=not (
+                is_ollama_provider_type(provider.provider_type) and is_loopback_url(provider.base_url)
+                and not resolved_model.casefold().endswith(("-cloud", ":cloud"))
+            ),
         )
     return OpenAICompatibleEmbeddingProvider(
         provider_id=provider.id,

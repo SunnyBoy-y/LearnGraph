@@ -44,6 +44,47 @@ def test_memory_crud_cycle(client, register_user, auth_headers):
     assert r.status_code == 200, r.text
 
 
+def test_management_finds_memory_beyond_300_without_loading_all_bodies(client, register_user, auth_headers):
+    from datetime import timedelta
+
+    from app.core.database import SessionLocal
+    from app.domain.models import MemoryRecord, MemoryRevision, utc_now
+
+    token, ws, _, _ = register_user()
+    headers = auth_headers(token, ws)
+    now = utc_now()
+    with SessionLocal() as db:
+        db.add_all([
+            MemoryRecord(id=f"page-test-{i}", workspace_id=ws, title=f"学习记忆 {i}",
+                         zone="archive" if i == 0 else "recent", record_kind="semantic_memory",
+                         content_hash=f"hash-{i}", relative_path="",
+                         updated_at=now + timedelta(seconds=i), revision=1, state="active")
+            for i in range(301)
+        ])
+        db.flush()
+        db.add_all([
+            MemoryRevision(workspace_id=ws, memory_id=f"page-test-{i}", revision=1,
+                           operation="ADD", title=f"学习记忆 {i}", content="罕见细节 %_" if i == 0 else "示例",
+                           content_hash=f"hash-{i}", actor_id="test", zone="archive" if i == 0 else "recent")
+            for i in range(301)
+        ])
+        db.commit()
+    counts = client.get("/api/v1/memory/management/counts", headers=headers)
+    assert counts.status_code == 200, counts.text
+    assert (counts.json()["total"], counts.json()["current"], counts.json()["archived"]) == (301, 300, 1)
+    page = client.get("/api/v1/memory/management/page", headers=headers)
+    assert page.status_code == 200, page.text
+    assert len(page.json()["items"]) == 20
+    last = client.get("/api/v1/memory/management/page", headers=headers, params={"page": 16})
+    assert [item["id"] for item in last.json()["items"]] == ["page-test-0"]
+    match = client.get("/api/v1/memory/management/page", headers=headers,
+                       params={"group": "archive", "search": "罕见细节 %_", "category": "稳定偏好"})
+    assert match.status_code == 200, match.text
+    assert [item["id"] for item in match.json()["items"]] == ["page-test-0"]
+    selection = client.get("/api/v1/memory/management/selection", headers=headers, params={"group": "archive"})
+    assert selection.json() == [{"id": "page-test-0", "view_source": "record"}]
+
+
 def test_memory_drafts_list(client, register_user, auth_headers):
     token, ws, _, _ = register_user()
     r = client.get("/api/v1/memory/drafts", headers=auth_headers(token, ws))

@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { EmptyState } from '@/components/shared/page-elements'
+import { EmptyState, ErrorState, LoadingState } from '@/components/shared/page-elements'
 import { useListSelection } from '@/lib/list-selection'
 import type { MemoryEntry } from '@/types/memory'
 import { formatMemoryTime } from '../memory-display'
@@ -22,6 +22,8 @@ import { formatMemoryTime } from '../memory-display'
  */
 export function MemoryTrashDialog({
   busy,
+  loading = false,
+  error,
   items,
   open,
   onOpenChange,
@@ -29,6 +31,8 @@ export function MemoryTrashDialog({
   onRestoreMany,
 }: {
   busy: boolean
+  loading?: boolean
+  error?: string
   items: MemoryEntry[]
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -73,7 +77,7 @@ export function MemoryTrashDialog({
             删除的记忆会在这里保留 30 分钟，可以直接恢复；超过窗口后正文会被不可逆销毁。
           </DialogDescription>
         </DialogHeader>
-        {items.length ? (
+        {loading ? <LoadingState /> : error ? <ErrorState message={error} /> : items.length ? (
           <div className="space-y-3">
             {recoverableIds.length > 0 ? (
               <div

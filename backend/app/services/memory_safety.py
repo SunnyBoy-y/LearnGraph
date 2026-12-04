@@ -9,11 +9,11 @@ import hashlib
 import re
 import unicodedata
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
-from app.domain.models import MemoryEvidence, MemoryRecord, Message
+from app.domain.models import MemoryEvidence, MemoryRecord, MemoryRevision, Message
 from app.services.memory_sensitive_filter import SensitiveDataFilter
 from app.services.memory_usage import evidence_has_preference
 
@@ -104,10 +104,48 @@ def profile_statement_supported(text: str, statement: str) -> bool:
     )
 
 
-def profile_source_reason(db: Session, workspace_id: str, evidence_ids: list[str], content: str, *, require_verbatim: bool = True) -> str | None:
-    rows = list(db.scalars(select(MemoryEvidence).where(
+class MemorySourceBatch:
+    """Request-local snapshot of current versions and their source rows."""
+
+    def __init__(self, db: Session, records: list[MemoryRecord]):
+        self.revisions = {}
+        self.evidence = {}
+        self.messages = {}
+        workspace_ids = {record.workspace_id for record in records}
+        for workspace_id in workspace_ids:
+            scoped = [record for record in records if record.workspace_id == workspace_id]
+            versions = {record.id: record.revision for record in scoped}
+            for revision in db.scalars(select(MemoryRevision).where(
+                MemoryRevision.workspace_id == workspace_id,
+                tuple_(MemoryRevision.memory_id, MemoryRevision.revision).in_(list(versions.items())),
+            ).execution_options(populate_existing=True)):
+                self.revisions[revision.memory_id] = revision
+            evidence_ids = sorted({item for record in scoped for item in record.evidence_ids or []})
+            rows = []
+            for start in range(0, len(evidence_ids), 400):
+                rows.extend(db.scalars(select(MemoryEvidence).where(
+                    MemoryEvidence.workspace_id == workspace_id,
+                    MemoryEvidence.id.in_(evidence_ids[start:start + 400]),
+                ).execution_options(populate_existing=True)))
+            self.evidence.update({(workspace_id, row.id): row for row in rows})
+            message_ids = sorted({row.message_id for row in rows if row.message_id})
+            for start in range(0, len(message_ids), 400):
+                self.messages.update({(workspace_id, row.id): row for row in db.scalars(select(Message).where(
+                    Message.workspace_id == workspace_id, Message.id.in_(message_ids[start:start + 400]),
+                ).execution_options(populate_existing=True))})
+
+
+def _evidence_rows(db, workspace_id, evidence_ids, batch):
+    if batch is not None:
+        return [batch.evidence[workspace_id, item] for item in dict.fromkeys(evidence_ids)
+                if (workspace_id, item) in batch.evidence]
+    return list(db.scalars(select(MemoryEvidence).where(
         MemoryEvidence.workspace_id == workspace_id, MemoryEvidence.id.in_(evidence_ids),
     ).execution_options(populate_existing=True)))
+
+
+def profile_source_reason(db: Session, workspace_id: str, evidence_ids: list[str], content: str, *, require_verbatim: bool = True, batch: MemorySourceBatch | None = None) -> str | None:
+    rows = _evidence_rows(db, workspace_id, evidence_ids, batch)
     if not evidence_ids or {row.id for row in rows} != set(evidence_ids):
         return "unknown_user_evidence"
     for evidence in rows:
@@ -128,12 +166,11 @@ def extraction_source_reason(
     db: Session, workspace_id: str, evidence_ids: list[str], *,
     content: str, source_quote: str, session_id: str | None = None,
     require_verbatim: bool = True,
+    batch: MemorySourceBatch | None = None,
 ) -> str | None:
     if not evidence_ids:
         return "missing_user_evidence"
-    rows = list(db.scalars(select(MemoryEvidence).where(
-        MemoryEvidence.workspace_id == workspace_id, MemoryEvidence.id.in_(evidence_ids),
-    ).execution_options(populate_existing=True)))
+    rows = _evidence_rows(db, workspace_id, evidence_ids, batch)
     if {row.id for row in rows} != set(evidence_ids):
         return "unknown_user_evidence"
     safe_sources = []
@@ -141,7 +178,7 @@ def extraction_source_reason(
         if evidence.deleted_at or not evidence.profile_eligible or evidence.authorship != "user" or evidence.source_kind != "user_statement":
             return "untrusted_user_evidence"
         if evidence.message_id:
-            message = db.scalar(select(Message).where(
+            message = batch.messages.get((workspace_id, evidence.message_id)) if batch is not None else db.scalar(select(Message).where(
                 Message.id == evidence.message_id, Message.workspace_id == workspace_id,
             ).execution_options(populate_existing=True))
             if message is None or message.role != "user" or message.status != "completed" or (session_id and message.session_id != session_id):
@@ -175,7 +212,7 @@ def extraction_source_reason(
     return None
 
 
-def record_source_reason(db: Session, record: MemoryRecord, content: str, *, strict_legacy: bool = False) -> str | None:
+def record_source_reason(db: Session, record: MemoryRecord, content: str, *, strict_legacy: bool = False, batch: MemorySourceBatch | None = None) -> str | None:
     reason = unsafe_memory_reason(f"{record.title}\n{content}")
     if reason:
         return reason
@@ -185,43 +222,37 @@ def record_source_reason(db: Session, record: MemoryRecord, content: str, *, str
     if record.source in {"draft:memory_extraction", "draft:user_profile_intent"}:
         # A later explicit edit replaces the model attribution. Only the actual
         # server-created edit evidence can authorize this, not a JSON flag.
-        confirmed = db.scalar(select(MemoryEvidence.id).where(
-            MemoryEvidence.workspace_id == record.workspace_id,
-            MemoryEvidence.id.in_(list(record.evidence_ids or [])),
-            MemoryEvidence.source_kind == "user_memory_edit",
-            MemoryEvidence.authorship == "user", MemoryEvidence.profile_eligible.is_(True),
-            MemoryEvidence.deleted_at.is_(None), MemoryEvidence.content_hash == record.content_hash,
-        ))
+        confirmed = any(row.source_kind == "user_memory_edit" and row.authorship == "user"
+                        and row.profile_eligible and row.deleted_at is None and row.content_hash == record.content_hash
+                        for row in _evidence_rows(db, record.workspace_id, record.evidence_ids or [], batch))
         if confirmed:
             return None
         # Old records predate admission proofs. Missing proof is an audit/review
         # signal, not proof of falsehood. Still enforce all live source checks.
         require_verbatim = strict_legacy or provenance.get("admission_version") == 1
         if record.source == "draft:user_profile_intent":
-            return profile_source_reason(db, record.workspace_id, list(record.evidence_ids or []), content, require_verbatim=require_verbatim)
+            return profile_source_reason(db, record.workspace_id, list(record.evidence_ids or []), content, require_verbatim=require_verbatim, batch=batch)
         return extraction_source_reason(
             db, record.workspace_id, list(record.evidence_ids or []), content=content,
             source_quote=str((record.structured_payload or {}).get("source_quote") or ""),
             require_verbatim=require_verbatim,
+            batch=batch,
         )
     return None
 
 
-def record_preference_verified(db: Session, record: MemoryRecord, content: str) -> bool:
+def record_preference_verified(db: Session, record: MemoryRecord, content: str, *, batch: MemorySourceBatch | None = None) -> bool:
     if record.source.startswith("user"):
         return True
-    rows = db.scalars(select(MemoryEvidence).where(
-        MemoryEvidence.workspace_id == record.workspace_id,
-        MemoryEvidence.id.in_(list(record.evidence_ids or [])),
-        MemoryEvidence.authorship == "user", MemoryEvidence.profile_eligible.is_(True),
-        MemoryEvidence.deleted_at.is_(None),
-    )).all()
+    rows = _evidence_rows(db, record.workspace_id, record.evidence_ids or [], batch)
     for evidence in rows:
+        if evidence.authorship != "user" or not evidence.profile_eligible or evidence.deleted_at is not None:
+            continue
         if evidence.source_kind == "user_memory_edit" and evidence.content_hash == record.content_hash:
             return True
         source = evidence.excerpt
         if evidence.message_id:
-            message = db.get(Message, evidence.message_id)
+            message = batch.messages.get((record.workspace_id, evidence.message_id)) if batch is not None else db.get(Message, evidence.message_id)
             if message is None or message.workspace_id != record.workspace_id or message.role != "user":
                 continue
             source = message.content or ""

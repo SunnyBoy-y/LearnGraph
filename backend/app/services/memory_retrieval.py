@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import and_, or_, select, text
-from app.domain.models import MemoryRecord, MemoryRevision
+from app.domain.models import MemoryRecord
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -22,7 +22,7 @@ from app.services.memory_projector import (
     normalize_bm25_score,
     probe_memory_search_fts_capability,
 )
-from app.services.memory_safety import record_source_reason, unsafe_memory_reason, record_preference_verified
+from app.services.memory_safety import MemorySourceBatch, record_source_reason, unsafe_memory_reason, record_preference_verified
 from app.services.memory_usage import memory_usage, lexical_relevance, classify_memory
 
 
@@ -150,8 +150,9 @@ class MemoryHybridRetriever:
         except Exception:
             embedding_enabled = False
         stream = self.db.execute(statement)
-        try:
-            for document, record in stream:
+
+        def preliminary_rows(rows):
+            for document, record in rows:
                 if document.target_type == "memory" and record is None:
                     projection = document.metadata_json or {}
                     if projection.get("temporal_status") in {"cancelled", "rescheduled", "lapsed_unverified", "expired"} or projection.get("summary_eligibility") == "excluded":
@@ -189,17 +190,25 @@ class MemoryHybridRetriever:
                 if not preliminary.allowed:
                     excluded["irrelevant" if preliminary.reason == "irrelevant_to_current_request" else "usage_policy"] += 1
                     continue
+                yield document, record, policy, usage_type, temporal_match
+
+        def bounded_rows():
+            for rows in stream.partitions(128):
+                eligible = list(preliminary_rows(rows))
+                records = {record.id: record for _, record, *_ in eligible if record is not None}
+                batch = MemorySourceBatch(self.db, list(records.values()))
+                for document, record, policy, usage_type, temporal_match in eligible:
+                    yield document, record, policy, usage_type, temporal_match, batch
+
+        try:
+            for document, record, policy, usage_type, temporal_match, batch in bounded_rows():
                 if document.target_type == "memory" and record is not None:
-                    revision = self.db.scalar(select(MemoryRevision).where(
-                        MemoryRevision.workspace_id == record.workspace_id,
-                        MemoryRevision.memory_id == record.id,
-                        MemoryRevision.revision == record.revision,
-                    ))
-                    if revision is None or not revision.content or revision.content != document.content or record_source_reason(self.db, record, revision.content):
+                    revision = batch.revisions.get(record.id)
+                    if revision is None or not revision.content or revision.content != document.content or record_source_reason(self.db, record, revision.content, batch=batch):
                         excluded["unsafe_source"] += 1
                         continue
                 is_preference = classify_memory(document.content, usage_type)["role"] == "preference"
-                verified = (record_preference_verified(self.db, record, document.content) if record else False) if is_preference else True
+                verified = (record_preference_verified(self.db, record, document.content, batch=batch) if record else False) if is_preference else True
                 applicability = memory_usage(
                     query, document.content, memory_type=usage_type, policy=policy,
                     same_task=bool(scope.task_id and document.task_id == scope.task_id),

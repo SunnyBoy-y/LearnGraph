@@ -168,7 +168,7 @@ class MemoryJobLease:
                      next_attempt_at=None if success else utc_now() + timedelta(seconds=delay)))
             db.commit()
 
-def claim_memory_job(db, *, workspace_id, kind, resource_id, window_key, force=False):
+def claim_memory_job(db, *, workspace_id, kind, resource_id, window_key, force=False, reopen_done=False):
     bind = db.get_bind()
     job_id = job_id_for(workspace_id, kind, resource_id)
     now, token = utc_now(), str(uuid4())
@@ -186,13 +186,13 @@ def claim_memory_job(db, *, workspace_id, kind, resource_id, window_key, force=F
             return None, 'busy'
         same_window = row.window_key == window_key
         if same_window:
-            if row.status == 'done':
+            if row.status == 'done' and not reopen_done:
                 return None, 'already_processed'
             if _aware(row.next_attempt_at) and _aware(row.next_attempt_at) > now:
                 return None, 'retry_backoff'
             if row.attempt_count >= MAX_ATTEMPTS and not force:
                 return None, 'retry_exhausted'
-        attempts = row.attempt_count + 1 if same_window else 1
+        attempts = row.attempt_count + 1 if same_window and row.status != 'done' else 1
         if same_window and force and row.attempt_count >= MAX_ATTEMPTS:
             attempts = 1  # Explicit operator retry, only after the cooldown.
         checkpoint = dict(row.checkpoint or {})
@@ -254,15 +254,27 @@ def guarded_session_job(kind):
                     ContextSummary.workspace_id == workspace.id, ContextSummary.session_id == session_id,
                     ContextSummary.kind == 'model').order_by(ContextSummary.version.desc()).limit(1))
                 # Success changes version; failures cannot reset on each appended turn.
-                first = db.scalar(select(Message).where(Message.workspace_id == workspace.id,
+                first = db.execute(select(Message.id, Message.content).where(Message.workspace_id == workspace.id,
                     Message.session_id == session_id, Message.status == 'completed')
-                    .order_by(Message.created_at, Message.id).limit(1))
+                    .order_by(Message.created_at, Message.id).limit(1)).first()
+                # The summary lease remains session-wide. A cheap source stamp
+                # is also kept for successful no-op sweeps; a new message,
+                # edit, removal or tool-part change invalidates it.
+                from sqlalchemy import func
+                stamp = db.execute(select(func.count(Message.id), func.max(Message.updated_at)).where(
+                    Message.workspace_id == workspace.id, Message.session_id == session_id,
+                    Message.role.in_(['user', 'assistant']), Message.status == 'completed',
+                )).one()
                 source = [getattr(latest, 'version', 0), getattr(first, 'id', None), getattr(first, 'content', '')]
                 config = load_enhancement_config(db, workspace.id)
                 window = hashlib.sha256(json.dumps([source, config], sort_keys=True, default=str).encode()).hexdigest()
+                summary_stamp = [window, stamp[0], str(stamp[1])]
+                if not force and job and (job.checkpoint or {}).get('summary_noop') == summary_stamp:
+                    return {'status': 'fresh'}
             db.commit()
             lease, status = claim_memory_job(db, workspace_id=workspace.id, kind=kind,
-                resource_id=session_id, window_key=window, force=force)
+                resource_id=session_id, window_key=window, force=force,
+                reopen_done=kind == 'summarization' and (force or bool((job.checkpoint or {}).get('summary_noop') if job else False)))
             if lease is None:
                 return {'status': status, 'drafts_created': 0}
             token = _current.set(lease)
@@ -274,6 +286,9 @@ def guarded_session_job(kind):
                 result = fn(db, workspace, session_id, settings, **kwargs)
                 status = result.get('status', 'error')
                 success = status in {'ok', 'partial', 'no_new_messages', 'session_deleted', 'model_outcome_unknown'}
+                if kind == 'summarization' and status in {'fresh', 'fresh_enough', 'too_short', 'below_threshold'}:
+                    lease.save_checkpoint(db, {'summary_noop': summary_stamp})
+                    success = True
                 # Cheap skips are not permanent: configuration/thresholds can change.
                 db.commit()
                 lease.finish(success=success, status=status)

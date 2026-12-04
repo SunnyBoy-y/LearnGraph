@@ -31,10 +31,12 @@ class OpenAICompatibleEmbeddingProvider:
         timeout_seconds: float = 30.0,
         extra_headers: dict[str, str] | None = None,
         transport: httpx.BaseTransport | None = None,
+        remote_capability: bool = True,
     ) -> None:
         self.provider_id = provider_id
         self.model_id = model_id
         self.available = True
+        self.remote_capability = remote_capability
         # Token usage of the most recent embed() call, in the same shape the
         # chat adapters use so BillingService can record it uniformly.
         self.last_usage: dict[str, int] = {}

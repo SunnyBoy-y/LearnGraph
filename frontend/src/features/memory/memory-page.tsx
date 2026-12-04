@@ -13,13 +13,14 @@ import {
   exportMemoryMarkdown,
   getCurrentUser,
   getGraph,
+  getMemory,
+  getMemoryManagementCounts,
   getMemoryEnhancement,
   getMemoryProfile,
   listGoals,
   listGraphs,
   listMemories,
   listMemoryTypes,
-  listMemoryViews,
   listSessions,
   migrateLegacyMemoryAtoms,
   refreshMemoryProfile,
@@ -164,8 +165,8 @@ export function MemoryPage() {
   const autoRefreshAttemptedRef = useRef(false)
 
   const memories = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, 'memory', 'views'),
-    queryFn: () => listMemoryViews({ include_content: true }),
+    queryKey: workspaceQueryKey(workspaceId, 'memory', 'management-counts'),
+    queryFn: getMemoryManagementCounts,
   })
   const profile = useQuery({
     queryKey: workspaceQueryKey(workspaceId, 'memory', 'profile'),
@@ -185,10 +186,10 @@ export function MemoryPage() {
   const graphs = useQuery({ queryKey: workspaceQueryKey(workspaceId, 'graphs'), queryFn: listGraphs })
   const deleted = useQuery({
     queryKey: workspaceQueryKey(workspaceId, 'memory', 'deleted'),
-    queryFn: async () => [
-      ...(await listMemories({ state: 'deleted' })),
-      ...(await listMemories({ state: 'destroyed' })),
-    ],
+    enabled: trashOpen,
+    queryFn: async () => (await Promise.all([
+      listMemories({ state: 'deleted' }), listMemories({ state: 'destroyed' }),
+    ])).flat(),
   })
   const sessions = useQuery({ queryKey: workspaceQueryKey(workspaceId, 'sessions'), queryFn: listSessions })
   // /auth/me deliberately opts out of X-Workspace-ID, so it belongs to the identity namespace.
@@ -196,7 +197,7 @@ export function MemoryPage() {
     queryKey: identityQueryKey(authStore.getSession()?.userId, 'current-user'),
     queryFn: getCurrentUser,
   })
-  const { total: pendingCount } = usePendingMemorySummary()
+  const { total: pendingCount } = usePendingMemorySummary(workspaceId)
 
   const composerPath = '/user-preferences/memory-composer'
   type ComposerPreference = { model: { provider_id: string; model_id: string } | null }
@@ -311,7 +312,7 @@ export function MemoryPage() {
     },
   })
   const regenerateProfile = useMutation({
-    mutationFn: (_vars?: { silent?: boolean } | void) => refreshMemoryProfile(),
+    mutationFn: (vars?: { silent?: boolean } | void) => refreshMemoryProfile(!(vars && vars.silent)),
     onSuccess: async (result, vars) => {
       const silent = Boolean(vars && vars.silent)
       queryClient.setQueryData(workspaceQueryKey(workspaceId, 'memory', 'profile'), result)
@@ -421,14 +422,14 @@ export function MemoryPage() {
     triggerRefreshProfile,
   ])
 
-  if (memories.isPending || profile.isPending || deleted.isPending || sessions.isPending) {
+  if (memories.isPending || profile.isPending || sessions.isPending) {
     return (
       <PageFrame>
         <LoadingState />
       </PageFrame>
     )
   }
-  const firstError = memories.error ?? profile.error ?? deleted.error ?? sessions.error
+  const firstError = memories.error ?? profile.error ?? sessions.error
   if (firstError) {
     return (
       <PageFrame>
@@ -437,7 +438,7 @@ export function MemoryPage() {
     )
   }
 
-  const activeMemories = memories.data ?? []
+  const memoryCounts = memories.data
   const deletedMemories = deleted.data ?? []
   const sessionList = sessions.data ?? []
   const goalList = goals.data ?? []
@@ -502,11 +503,10 @@ export function MemoryPage() {
    * 报告正文里的“忘记这件事”：先用 atom_ids（lg_memory_id）精确定位到真实记忆，
    * 再走一次可恢复的软删除。定位不到时不做任何破坏性操作，只提示去「全部记忆」处理。
    */
-  function forgetSelection(target: MemoryReportSelection) {
-    const ids = new Set(target.atomIds)
-    const matches = activeMemories.filter(
-      (item) => ids.has(item.lg_memory_id) && item.view_source !== 'event',
-    )
+  async function forgetSelection(target: MemoryReportSelection) {
+    const ids = [...new Set(target.atomIds)]
+    const results = await Promise.allSettled(ids.map((id) => getMemory(id)))
+    const matches = results.flatMap((result) => result.status === 'fulfilled' && result.value.state === 'active' && result.value.view_source !== 'event' ? [result.value] : [])
     if (!matches.length) {
       setSelection(null)
       toast.info('没有找到与这句话对应的可删除记忆，可以在「全部记忆」中逐条处理')
@@ -534,7 +534,7 @@ export function MemoryPage() {
                 刷新报告
               </Button>
               <Button
-                disabled={exportArchive.isPending || !activeMemories.length}
+                disabled={exportArchive.isPending || !memoryCounts?.total}
                 onClick={() => exportArchive.mutate()}
                 size="sm"
                 variant="outline"
@@ -590,7 +590,7 @@ export function MemoryPage() {
             <TabsTrigger className="px-3" value="all">
               全部记忆
               <span className="ml-1.5 font-mono text-[10px] text-muted-foreground tabular-nums">
-                {activeMemories.length}
+                {memoryCounts?.total ?? 0}
               </span>
             </TabsTrigger>
             <TabsTrigger className="px-3" value="pending">
@@ -607,7 +607,7 @@ export function MemoryPage() {
             <MemoryReport
               busy={composerBusy}
               legacyCount={
-                activeMemories.filter((item) => (item.atom_schema_version ?? 0) === 0).length
+                memoryCounts?.legacy ?? 0
               }
               onForgetSelection={forgetSelection}
               onMigrate={() => migrateAtoms.mutateAsync().then(() => undefined)}
@@ -635,7 +635,7 @@ export function MemoryPage() {
                   workspaceId={workspaceId}
                 />
               }
-              items={activeMemories}
+              counts={memoryCounts}
               onDelete={(id) => remove.mutate([id])}
               onDeleteMany={(ids) => remove.mutateAsync(ids).then(() => undefined)}
               onRestoreRevision={(item, revision) =>
@@ -656,6 +656,7 @@ export function MemoryPage() {
             <MemoryPendingConfirmationPanel
               onRequestCorrection={requestCorrection}
               sessions={sessionList}
+              workspaceId={workspaceId}
             />
           </TabsContent>
         </Tabs>
@@ -717,6 +718,8 @@ export function MemoryPage() {
 
       <MemoryTrashDialog
         busy={restore.isPending || restoreMany.isPending}
+        loading={deleted.isPending}
+        error={deleted.error?.message}
         items={deletedMemories}
         onOpenChange={setTrashOpen}
         onRestore={(id) => restore.mutate(id)}

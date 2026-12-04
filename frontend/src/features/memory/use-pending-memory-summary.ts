@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
-import { listMemoryDrafts, listMemories } from '@/api'
+import { getMemoryManagementCounts } from '@/api'
+import { workspaceQueryKey } from '@/lib/query-keys'
 import type { MemoryEntry } from '@/types/memory'
 
 type PendingGroup = 'drafts' | 'needs_confirmation' | 'disputed' | 'inferred'
@@ -22,35 +23,15 @@ export function matchesPendingGroup(item: MemoryEntry, group: PendingGroup): boo
   return item.lifecycle_status === group
 }
 
-/**
- * 待确认记忆的分组计数。
- *
- * 与 MemoryPendingConfirmationPanel 共用同一组 query key（['memory-pending'] /
- * ['memory-drafts']），因此页面徽标、报告底部提醒与面板之间不会重复请求。
- */
-export function usePendingMemorySummary() {
-  const active = useQuery({
-    queryKey: ['memory-pending'],
-    queryFn: () => listMemories({ state: 'active', include_content: true }),
+/** Counts are fetched without loading memory or draft bodies. */
+export function usePendingMemorySummary(workspaceId?: string) {
+  const { data } = useQuery({
+    queryKey: workspaceQueryKey(workspaceId ?? '', 'memory', 'management-counts'),
+    queryFn: () => getMemoryManagementCounts(),
+    enabled: Boolean(workspaceId),
   })
-  const drafts = useQuery({
-    queryKey: ['memory-drafts'],
-    queryFn: () => listMemoryDrafts({ status: 'PENDING' }),
-  })
-
   return useMemo(() => {
-    const items = active.data ?? []
-    const draftItems = drafts.data ?? []
-    const counts = {
-      drafts: draftItems.length,
-      needs_confirmation: items.filter((item) => matchesPendingGroup(item, 'needs_confirmation'))
-        .length,
-      disputed: items.filter((item) => matchesPendingGroup(item, 'disputed')).length,
-      inferred: items.filter((item) => matchesPendingGroup(item, 'inferred')).length,
-    }
-    return {
-      counts,
-      total: counts.drafts + counts.needs_confirmation + counts.disputed + counts.inferred,
-    }
-  }, [active.data, drafts.data])
+    const counts = data?.pending ?? { drafts: 0, needs_confirmation: 0, disputed: 0, inferred: 0 }
+    return { counts, total: Object.values(counts).reduce((sum, count) => sum + count, 0) }
+  }, [data])
 }

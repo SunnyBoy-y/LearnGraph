@@ -16,5 +16,6 @@ class EmbeddingProviderPort(Protocol):
     provider_id: str
     model_id: str
     available: bool
+    remote_capability: bool
 
     def embed(self, texts: list[str]) -> list[list[float]]: ...

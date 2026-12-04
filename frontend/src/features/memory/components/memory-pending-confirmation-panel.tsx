@@ -538,9 +538,11 @@ function PendingMemoryCard({
 export function MemoryPendingConfirmationPanel({
   sessions = [],
   onRequestCorrection,
+  workspaceId,
 }: {
   sessions?: Session[]
   onRequestCorrection?: (text: string) => void
+  workspaceId?: string
 }) {
   const queryClient = useQueryClient()
   const [group, setGroup] = useState<PendingGroup>('drafts')
@@ -554,15 +556,24 @@ export function MemoryPendingConfirmationPanel({
     anchorRef.current = null
   }, [])
   useEscapeKey(selectedIds.size > 0, clearSelection)
-  const { counts, total } = usePendingMemorySummary()
   const active = useQuery({
-    queryKey: ['memory-pending'],
-    queryFn: () => listMemories({ state: 'active', include_content: true }),
+    queryKey: ['memory-pending', workspaceId ?? '', workspaceId ? group : 'all'],
+    queryFn: () => listMemories({ state: 'active', include_content: true, ...(workspaceId && group !== 'drafts' ? { pending_group: group } : {}) }),
+    enabled: !workspaceId || group !== 'drafts',
   })
   const drafts = useQuery({
-    queryKey: ['memory-drafts'],
+    queryKey: ['memory-drafts', workspaceId ?? ''],
     queryFn: () => listMemoryDrafts({ status: 'PENDING' }),
+    enabled: !workspaceId || group === 'drafts',
   })
+  const summary = usePendingMemorySummary(workspaceId)
+  const counts = workspaceId ? summary.counts : {
+    drafts: drafts.data?.length ?? 0,
+    needs_confirmation: (active.data ?? []).filter((item) => matchesPendingGroup(item, 'needs_confirmation')).length,
+    disputed: (active.data ?? []).filter((item) => matchesPendingGroup(item, 'disputed')).length,
+    inferred: (active.data ?? []).filter((item) => matchesPendingGroup(item, 'inferred')).length,
+  }
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0)
 
   const items =
     group === 'drafts'

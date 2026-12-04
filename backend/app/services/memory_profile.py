@@ -54,7 +54,8 @@ from app.services.memory_projector import (
 )
 from app.services.temporal_normalizer import TemporalNormalizer
 from app.services.token_estimate import estimate_tokens
-from app.services.memory_safety import record_source_reason, unsafe_memory_reason, profile_statement_supported, record_preference_verified
+from app.services.memory_safety import MemorySourceBatch, record_source_reason, unsafe_memory_reason, profile_statement_supported, record_preference_verified
+from app.services.memory_job_guard import claim_memory_job
 from app.services.memory_usage import classify_memory
 
 
@@ -239,8 +240,8 @@ def _visible_atom_query(workspace_id: str, owner_subject_id: str | None = None):
 
 
 def _eligible_profile_records(
-    db: Session, workspace_id: str, owner_subject_id: str | None = None
-) -> list[MemoryRecord]:
+    db: Session, workspace_id: str, owner_subject_id: str | None = None, *, with_sources: bool = False,
+) -> list[MemoryRecord] | tuple[list[MemoryRecord], MemorySourceBatch]:
     """Return current atoms backed by at least one live trusted evidence row."""
 
     candidates = list(db.scalars(_profile_atom_query(workspace_id, owner_subject_id)).all())
@@ -250,19 +251,9 @@ def _eligible_profile_records(
         for evidence_id in (record.evidence_ids or [])
         if evidence_id
     }
-    if not evidence_ids:
-        return []
-    trusted_ids = set(
-        db.scalars(
-            select(MemoryEvidence.id).where(
-                MemoryEvidence.workspace_id == workspace_id,
-                MemoryEvidence.id.in_(evidence_ids),
-                MemoryEvidence.profile_eligible.is_(True),
-                MemoryEvidence.authorship == "user",
-                MemoryEvidence.deleted_at.is_(None),
-            )
-        ).all()
-    )
+    batch = MemorySourceBatch(db, candidates if evidence_ids else [])
+    trusted_ids = {row.id for row in batch.evidence.values()
+                   if row.profile_eligible and row.authorship == "user" and row.deleted_at is None}
     records = [
         record
         for record in candidates
@@ -270,18 +261,15 @@ def _eligible_profile_records(
     ]
     safe_records = []
     for record in records:
-        revision = db.scalar(select(MemoryRevision).where(
-            MemoryRevision.workspace_id == workspace_id,
-            MemoryRevision.memory_id == record.id, MemoryRevision.revision == record.revision,
-        ))
-        if revision and revision.content and not record_source_reason(db, record, revision.content):
+        revision = batch.revisions.get(record.id)
+        if revision and revision.content and not record_source_reason(db, record, revision.content, batch=batch):
             role = classify_memory(revision.content, record.record_kind)["role"]
             if role in {"task_episode", "hypothesis"}:
                 continue
-            if role == "preference" and not record_preference_verified(db, record, revision.content):
+            if role == "preference" and not record_preference_verified(db, record, revision.content, batch=batch):
                 continue
             safe_records.append(record)
-    return safe_records
+    return (safe_records, batch) if with_sources else safe_records
 
 
 def _atom_fingerprint(records: list[MemoryRecord]) -> str:
@@ -970,22 +958,15 @@ class MemoryProfileService:
         self, *, require_evidence: bool = True
     ) -> tuple[list[MemoryRecord], list[dict[str, Any]]]:
         if require_evidence:
-            records = _eligible_profile_records(self.db, self.workspace_id, self.actor_id)
+            records, batch = _eligible_profile_records(self.db, self.workspace_id, self.actor_id, with_sources=True)
         else:
             records = list(
                 self.db.scalars(_visible_atom_query(self.workspace_id, self.actor_id)).all()
             )
+            batch = MemorySourceBatch(self.db, records)
         payloads: list[dict[str, Any]] = []
         for record in records:
-            revision = self.db.scalar(
-                select(MemoryRevision)
-                .where(
-                    MemoryRevision.workspace_id == self.workspace_id,
-                    MemoryRevision.memory_id == record.id,
-                    MemoryRevision.revision == record.revision,
-                )
-                .limit(1)
-            )
+            revision = batch.revisions.get(record.id)
             if revision is None or not revision.content:
                 continue
             payloads.append(
@@ -1059,13 +1040,25 @@ class MemoryProfileService:
             cooldown = _profile_failure_cooldown(attempts, permanent)
             if failed_at is not None and utc_now() - failed_at < cooldown:
                 return self._profile_view(latest)
+        lease, _ = claim_memory_job(
+            self.db, workspace_id=self.workspace_id, kind="profile_refresh",
+            resource_id=self.actor_id, window_key=str(uuid4()), force=force,
+        )
+        if lease is None:
+            return self.get_profile()
         try:
-            return self._refresh_profile(
-                force=force, provider_id=provider_id, model_id=model_id
+            result = self._refresh_profile(
+                force=force, provider_id=provider_id, model_id=model_id, lease=lease,
             )
+            self.db.commit()
+            lease.finish(success=True, status="ok")
+            return result
         except Exception as exc:
             self.db.rollback()
-            self._note_refresh_failure(exc)
+            try:
+                self._note_refresh_failure(exc)
+            finally:
+                lease.finish(success=False, status="error", error=str(exc))
             raise
 
     def _refresh_profile(
@@ -1074,6 +1067,7 @@ class MemoryProfileService:
         force: bool = False,
         provider_id: str | None = None,
         model_id: str | None = None,
+        lease=None,
     ) -> MemoryProfileView:
         records, atoms = self._atom_payloads()
         if not atoms:
@@ -1083,12 +1077,13 @@ class MemoryProfileService:
                 status="empty",
             )
         fingerprint = _atom_fingerprint(records)
+        selected_provider_id, selected_model_id = self._model_selection(provider_id, model_id)
         current = self.db.scalar(
             select(MemoryProfileSnapshot)
             .where(
                 MemoryProfileSnapshot.workspace_id == self.workspace_id,
                 MemoryProfileSnapshot.owner_subject_id == self.actor_id,
-                MemoryProfileSnapshot.status == "ready",
+                MemoryProfileSnapshot.status.in_(("ready", "stale")),
             )
             .order_by(MemoryProfileSnapshot.version.desc())
             .limit(1)
@@ -1096,12 +1091,19 @@ class MemoryProfileService:
         if (
             current is not None
             and current.source_fingerprint == fingerprint
+            and current.markdown.strip()
+            and current.prompt_version == PROFILE_PROMPT_VERSION
+            and (not selected_model_id or current.model_id == selected_model_id)
+            and not current.stale_reason.startswith("refresh_failed")
             and not force
         ):
+            if current.status == "stale":
+                if lease is not None:
+                    lease.fence(self.db)
+                current.status = "ready"
+                current.stale_reason = ""
+                self.db.commit()
             return self._profile_view(current)
-        selected_provider_id, selected_model_id = self._model_selection(
-            provider_id, model_id
-        )
         if not selected_provider_id or not selected_model_id:
             # 未配置记忆提取/摘要模型：与 get_profile 一致降级为无模型的
             # 原子快照视图，而不是抛出 memory_profile_model_unconfigured，
@@ -1305,6 +1307,8 @@ class MemoryProfileService:
             )
         # The model ran outside the write transaction. A conversation may have
         # been deleted meanwhile; never publish a summary of forgotten atoms.
+        if lease is not None:
+            lease.fence(self.db)
         from sqlalchemy import update
 
         self.db.execute(update(MemoryRecord).where(

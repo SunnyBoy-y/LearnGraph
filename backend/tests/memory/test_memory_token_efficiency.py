@@ -394,6 +394,37 @@ def test_embedding_failure_releases_reservation_and_opens_circuit_breaker(
     enhancement.reset_embedding_circuit_breaker()
 
 
+def test_repeated_query_uses_the_same_vector_without_a_provider_call(db, monkeypatch):
+    calls = []
+
+    class EmbedProvider:
+        provider_id = "test-cache-provider"
+        model_id = "test-cache-model"
+        remote_capability = False
+        last_usage = {"input_tokens": 4}
+
+        def embed(self, texts):
+            calls.append(texts)
+            return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(enhancement, "embedding_provider_for_workspace", lambda *a, **kw: EmbedProvider())
+    monkeypatch.setattr(enhancement.BillingService, "preflight_model_call", lambda *a, **kw: object())
+    monkeypatch.setattr(enhancement.BillingService, "record_usage", lambda *a, **kw: None)
+    monkeypatch.setattr(enhancement, "load_enhancement_config", lambda *args: {
+        "embedding": {"enabled": True, "provider_id": "test-cache-provider", "model_id": "test-cache-model", "semantic_weight": 0.8},
+    })
+    doc = MemorySearchDocument(target_id="cache-test-doc", content_hash="v1", subject="数据库", content="索引")
+    first = enhancement.semantic_boosts_for_documents(db, WORKSPACE, get_settings(), "缓存测试", [doc])
+    second = enhancement.semantic_boosts_for_documents(db, WORKSPACE, get_settings(), "缓存测试", [doc])
+    assert first == second == {"cache-test-doc": 0.8}
+    assert calls == [["数据库\n索引"], ["缓存测试"]]
+    doc.content_hash = "v2"
+    doc.content = "索引和事务"
+    assert enhancement.semantic_boosts_for_documents(db, WORKSPACE, get_settings(), "缓存测试", [doc]) == first
+    assert calls[-1:] == [["数据库\n索引和事务"]]
+    assert len(calls) == 3
+
+
 def test_scheduler_skips_ready_profile_with_stale_history_and_skips_eval_workspaces(
     db: Session,
 ) -> None:

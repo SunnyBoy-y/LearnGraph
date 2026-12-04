@@ -79,6 +79,11 @@ class MemoryProviderProjector:
             )
             .order_by(MemoryProviderBinding.revision.desc())
         )
+        if (not (item.payload_json or {}).get("force_projection")
+                and binding is not None and binding.binding_status == "verified"
+                and binding.revision == record.revision and binding.source_content_hash == record.content_hash
+                and binding.target_readback_hash == record.content_hash):
+            return
         result = provider.upsert(
             CanonicalMemory(
                 memory_id=record.id,

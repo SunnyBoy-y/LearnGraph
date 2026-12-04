@@ -39,6 +39,7 @@ export function listMemories(params: {
   namespace?: MemoryNamespace
   session_id?: string
   include_content?: boolean
+  pending_group?: 'needs_confirmation' | 'disputed' | 'inferred'
 } = {}): Promise<MemoryEntry[]> {
   return apiClient.get<MemoryEntry[]>('/memory', { query: params })
 }
@@ -60,6 +61,24 @@ export function listMemoryViews(params: MemoryTimeFilter & {
   include_content?: boolean
 } = {}): Promise<MemoryEntry[]> {
   return apiClient.get<MemoryEntry[]>('/memory/views', { query: { ...params } })
+}
+
+export type MemoryListGroup = 'all' | 'current' | 'archive'
+type MemoryListFilter = { category?: string; search?: string; group?: MemoryListGroup }
+export type MemorySelectionItem = Pick<MemoryEntry, 'id' | 'view_source'>
+export type MemoryManagementCounts = {
+  total: number; current: number; archived: number; legacy: number
+  categories: Record<MemoryListGroup, Record<string, number>>
+  pending: Record<'drafts' | 'needs_confirmation' | 'disputed' | 'inferred', number>
+}
+export function getMemoryManagementCounts(): Promise<MemoryManagementCounts> {
+  return apiClient.get('/memory/management/counts')
+}
+export function listMemoryPage(query: MemoryListFilter & { page: number; size: number }): Promise<{ items: MemoryEntry[]; total: number; page: number }> {
+  return apiClient.get('/memory/management/page', { query })
+}
+export function listMemorySelection(query: MemoryListFilter = {}): Promise<MemorySelectionItem[]> {
+  return apiClient.get('/memory/management/selection', { query })
 }
 
 export function getMemory(memoryId: string, options?: ApiRequestOptions): Promise<MemoryEntry> {
@@ -153,8 +172,8 @@ export function getMemoryProfile(): Promise<MemoryProfile> {
   return apiClient.get<MemoryProfile>('/memory/profile')
 }
 
-export function refreshMemoryProfile(): Promise<MemoryProfile> {
-  return apiClient.post<MemoryProfile>('/memory/profile/refresh')
+export function refreshMemoryProfile(force = true): Promise<MemoryProfile> {
+  return apiClient.post<MemoryProfile>(force ? '/memory/profile/refresh' : '/memory/profile/refresh?force=false')
 }
 
 export function applyMemoryProfileIntent(
