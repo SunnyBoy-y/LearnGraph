@@ -35,9 +35,6 @@ class LenientJSON(TypeDecorator):
         return {}
 
 
-from app.core.database import Base
-
-
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -55,6 +52,10 @@ class TimestampMixin:
 
 class WorkspaceScopedMixin:
     workspace_id: Mapped[str] = mapped_column(String(64), index=True)
+
+
+# The database registers models that import the helpers above during startup.
+from app.core.database import Base
 
 
 class Tenant(Base, TimestampMixin):
