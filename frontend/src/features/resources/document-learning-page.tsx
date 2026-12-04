@@ -1,7 +1,6 @@
 import {
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -40,7 +39,7 @@ import {
   transcribeAudioFile,
 } from "@/api/files";
 import { listProviders } from "@/api/providers";
-import { authStore } from "@/api/auth-store";
+import { createSelectionMark, useReaderMarks, type ReaderMark } from "./reader-marks";
 import type { PdfOutlineEntry, PdfPageRect } from "@/components/resources/document-previewers";
 import { getMaterialReadingSummary, linkNodeResource, updateMaterialReadingState } from "@/api/node-resources";
 import { getGraph, listGraphs } from "@/api/graphs";
@@ -283,15 +282,6 @@ interface ReaderSelection {
   knownChunk?: FileTextChunk;
 }
 
-interface ReaderMark {
-  id: string;
-  page: number;
-  kind: "highlight" | "note" | "bookmark";
-  text: string;
-  note?: string;
-  rects: PdfPageRect[];
-}
-
 function ReaderGraphDialog({ fileId, workspaceId, mark, onClose }: {
   fileId: string;
   workspaceId: string;
@@ -381,24 +371,10 @@ function DocumentLearningWorkspace() {
   const [branchSelection, setBranchSelection] = useState<PendingDocumentSelection | null>(null);
   const [selectionCopied, setSelectionCopied] = useState(false);
   const [pageNumber, setPageNumber] = useState(1);
-  const account = authStore.getSession()?.userId ?? "local";
-  const marksKey = "lg:pdf-marks:" + JSON.stringify([account, workspaceId, fileId]);
-  const [marks, setMarks] = useState<ReaderMark[]>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(marksKey) ?? "[]");
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
+  const { marks, saveMarks, highlightsByPage } = useReaderMarks(workspaceId, fileId);
   const [jumpTo, setJumpTo] = useState<{ rect?: PdfPageRect }>();
   const [noteDraft, setNoteDraft] = useState<{ mark: ReaderMark; text: string }>();
   const [graphMark, setGraphMark] = useState<ReaderMark>();
-  const highlightsByPage = useMemo(() => {
-    const byPage: Record<number, PdfPageRect[]> = {};
-    for (const mark of marks) (byPage[mark.page] ??= []).push(...mark.rects);
-    return byPage;
-  }, [marks]);
   const [pdfPageCount, setPdfPageCount] = useState(0);
   const [readingReady, setReadingReady] = useState(false);
   const pageChosen = useRef(false);
@@ -706,25 +682,10 @@ function DocumentLearningWorkspace() {
     }
   }
 
-  function saveMarks(next: ReaderMark[]) {
-    try {
-      localStorage.setItem(marksKey, JSON.stringify(next));
-      setMarks(next);
-      return true;
-    } catch {
-      toast.error("无法保存阅读标记");
-      return false;
-    }
-  }
-
   function markSelection(kind: ReaderMark["kind"]) {
-    const page = selected?.locator.page;
-    if (typeof page !== "number" || !selected) return;
-    const rects = selected.locator.bounding_rects;
-    const mark: ReaderMark = {
-      id: createUuid(), page, kind, text: selected.text,
-      rects: Array.isArray(rects) && kind !== "bookmark" ? rects : [],
-    };
+    if (!selected) return;
+    const mark = createSelectionMark(kind, selected.text, selected.locator);
+    if (!mark) return;
     if (kind === "note") {
       setNoteDraft({ mark, text: "" });
       setSelectionMenu(null);

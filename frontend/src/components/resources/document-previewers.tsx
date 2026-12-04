@@ -34,12 +34,14 @@ import { relativeHtmlResources } from "@/lib/sandboxed-html-preview";
 import type { HeightMode } from "@/lib/artifact-frame-size";
 import { SandboxedHtmlFrame } from "./sandboxed-html-frame";
 import { useDocumentText } from "./use-document-text";
+import { bindPdfTextDrag } from "./pdf-text-selection";
 import { LazyStreamdown } from "@/components/ai-elements/lazy-streamdown";
 import { readDocumentBytes, readDocumentText } from "@/lib/document-text";
 import { delimitedTextSeparator } from "@/lib/file-preview";
 import { PREVIEW_RANGE_BYTES, type SeekableFile } from "@/lib/seekable-file";
 
 type PdfJsModule = typeof import("pdfjs-dist");
+type PdfTextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
 
 // F1-2: pdfjs-dist + its worker are heavy; load them only when a PDF viewer
 // actually renders. The worker URL is a separate ?url import resolved by Vite.
@@ -392,7 +394,7 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
   }
   return (
     <div className="document-pdf-surface" data-theme={theme}>
-      <PdfPage pdf={pdf} pageNumber={page} scale={scale} highlights={highlights} jumpTo={jumpTo} onTextSelection={onTextSelection} />
+      <PdfPage pdf={pdf} pageNumber={page} scale={scale} highlights={highlightsByPage?.[page] ?? highlights} jumpTo={jumpTo} onTextSelection={onTextSelection} />
     </div>
   );
 });
@@ -544,6 +546,56 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
   const rendering = !rendered;
 
   useEffect(() => {
+    const layer = textLayerRef.current;
+    const page = pageRef.current;
+    if (!layer || !page || !rendered || !onTextSelection) return;
+
+    let pointerDown = false;
+    let frame = 0;
+    let previous: { start: Node; end: Node; from: number; to: number } | undefined;
+    const report = () => {
+      cancelAnimationFrame(frame);
+      if (pointerDown) return;
+      frame = requestAnimationFrame(() => {
+        const selection = document.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
+        if (!range || range.collapsed || !layer.contains(range.commonAncestorContainer)) {
+          previous = undefined;
+          return;
+        }
+        const { startContainer: start, endContainer: end, startOffset: from, endOffset: to } = range;
+        if (previous?.start === start && previous.end === end && previous.from === from && previous.to === to) return;
+        previous = { start, end, from, to };
+        reportSelection(page, onTextSelection, { page: pageNumber });
+      });
+    };
+    const start = () => {
+      pointerDown = true;
+      previous = undefined;
+    };
+    const finish = () => {
+      if (!pointerDown) return;
+      pointerDown = false;
+      report();
+    };
+    layer.addEventListener("pointerdown", start);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    window.addEventListener("blur", finish);
+    document.addEventListener("selectionchange", report);
+    const unbindDrag = bindPdfTextDrag(layer);
+    return () => {
+      unbindDrag();
+      cancelAnimationFrame(frame);
+      layer.removeEventListener("pointerdown", start);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("blur", finish);
+      document.removeEventListener("selectionchange", report);
+    };
+  }, [onTextSelection, pageNumber, rendered]);
+
+  useEffect(() => {
     if (!onFollowLink) return;
     let active = true;
     void pdf.getPage(pageNumber).then(async (page) => {
@@ -610,9 +662,19 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
           viewport,
         });
         renderTask = task;
+        // PDF.js measures its text in a separate canvas. Give both layers the
+        // same language so the app locale cannot change their fallback fonts.
+        const textContentSource = loadedPage.streamTextContent({ includeMarkedContent: true })
+          .pipeThrough(new TransformStream<PdfTextContent, PdfTextContent>({
+            transform(content, stream) {
+              const lang = content.lang || "und";
+              textContainer.lang = lang;
+              stream.enqueue({ ...content, lang });
+            },
+          }));
         textLayer = new pdfjs.TextLayer({
           container: textContainer,
-          textContentSource: loadedPage.streamTextContent({ includeMarkedContent: true }),
+          textContentSource,
           viewport,
         });
         await Promise.all([task.promise, textLayer.render()]);
@@ -653,11 +715,6 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
       <div
         aria-label={`PDF 第 ${pageNumber} 页`}
         className="document-pdf-page"
-        onMouseUp={(event) => {
-          reportSelection(event.currentTarget, onTextSelection, {
-            page: pageNumber,
-          });
-        }}
         ref={pageRef}
       >
         <canvas aria-hidden="true" ref={canvasRef} />

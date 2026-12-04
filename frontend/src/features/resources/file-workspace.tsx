@@ -21,14 +21,19 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { createPortal } from "react-dom";
 import { toast } from "@/lib/notifications";
 
 import { FilePreviewContent } from "@/components/resources/file-preview-content";
 import type { DocumentLocatorHint } from "@/components/resources/document-previewers";
 import { LoadingState } from "@/components/shared/page-elements";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
+import { resolveFilePreviewKind } from "@/lib/file-preview";
 import type { FileRecord } from "@/types/files";
 import type { PendingDocumentSelection } from "./document-chat-panel";
+import { createSelectionMark, useReaderMarks, type ReaderMark } from "./reader-marks";
 
 const DocumentChatPanel = lazy(() =>
   import("./document-chat-panel").then((module) => ({
@@ -110,9 +115,13 @@ export function FileWorkspace({
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const savedScrollByFileRef = useRef<Map<string, number>>(new Map());
   const [selectionDraft, setSelectionDraft] = useState<PendingDocumentSelection | null>(null);
+  const [selectionAnchor, setSelectionAnchor] = useState<DOMRect>();
+  const selectionToolbarRef = useRef<HTMLDivElement>(null);
   const [activeSelection, setActiveSelection] = useState<PendingDocumentSelection | null>(null);
   const [questionSeed, setQuestionSeed] = useState<{ id: string; text: string } | undefined>();
   const [autoSubmitSeed, setAutoSubmitSeed] = useState(false);
+  const [noteDraft, setNoteDraft] = useState<{ mark: ReaderMark; text: string }>();
+  const { highlightsByPage, saveMarks } = useReaderMarks(workspaceId, inspectedFile?.id ?? "");
 
   const hasChat = chatFiles.length > 0;
   const primaryFile = inspectedFile ?? chatFiles[0];
@@ -145,13 +154,21 @@ export function FileWorkspace({
   // Clear stale text selection draft when switching the previewed file.
   useEffect(() => {
     setSelectionDraft(null);
+    setSelectionAnchor(undefined);
+    setNoteDraft(undefined);
   }, [inspectedFile?.id]);
 
+  useEffect(() => {
+    setActiveSelection((current) => current && chatFiles.some((file) => file.id === current.file_id) ? current : null);
+  }, [chatFiles]);
+
   const handleTextSelection = useCallback(
-    (selectedText: string, locatorHint?: DocumentLocatorHint) => {
+    (selectedText: string, locatorHint?: DocumentLocatorHint, firstLineRect?: DOMRect) => {
       if (!inspectedFile) return;
       const text = selectedText.trim();
-      if (!text) return;
+      const selection = window.getSelection();
+      const rect = firstLineRect ?? (selection?.rangeCount ? selection.getRangeAt(0).getBoundingClientRect() : undefined);
+      if (!text || !rect) return;
       const page = typeof locatorHint?.page === "number" ? `第 ${locatorHint.page} 页` : "";
       const sheet = typeof locatorHint?.sheet === "string" ? `工作表 ${locatorHint.sheet}` : "";
       const slide = typeof locatorHint?.slide === "number" ? `第 ${locatorHint.slide} 页` : "";
@@ -164,38 +181,101 @@ export function FileWorkspace({
         locator_label: locatorLabel,
         selected_text: text,
       });
+      setSelectionAnchor(rect);
     },
     [inspectedFile],
   );
 
   const quoteSelectionToChat = useCallback(
     (explainImmediately: boolean) => {
-      if (!selectionDraft || !inspectedFile) return;
+      if (!selectionDraft || selectionDraft.file_id !== inspectedFile?.id) return;
       setActiveSelection(selectionDraft);
       onOpenChatForFile(inspectedFile);
       onActiveViewChange("chat");
       if (explainImmediately) {
         setQuestionSeed({
           id: `explain-${Date.now()}`,
-          text: `请结合这份资料解释以下内容：\n「${selectionDraft.selected_text.slice(0, 400)}」`,
+          text: "请结合这份资料解释引用的原文。",
         });
         setAutoSubmitSeed(true);
       } else {
         setAutoSubmitSeed(false);
+        setQuestionSeed(undefined);
+      }
+      if (previewScrollRef.current?.contains(window.getSelection()?.anchorNode ?? null)) {
+        window.getSelection()?.removeAllRanges();
       }
       setSelectionDraft(null);
+      setSelectionAnchor(undefined);
     },
     [inspectedFile, onActiveViewChange, onOpenChatForFile, selectionDraft],
   );
 
-  const copySelection = useCallback(() => {
+  const copySelection = useCallback(async () => {
     if (!selectionDraft) return;
-    void navigator.clipboard
-      ?.writeText(selectionDraft.selected_text)
-      .then(() => toast.success("已复制选中内容"))
-      .catch(() => toast.error("复制失败"));
-    setSelectionDraft(null);
+    try {
+      await navigator.clipboard.writeText(selectionDraft.selected_text);
+      toast.success("已复制选中内容");
+    } catch {
+      toast.error("复制失败，请使用浏览器的复制功能重试。");
+    }
   }, [selectionDraft]);
+
+  const dismissSelection = useCallback(() => {
+    if (previewScrollRef.current?.contains(window.getSelection()?.anchorNode ?? null)) {
+      window.getSelection()?.removeAllRanges();
+    }
+    setSelectionDraft(null);
+    setSelectionAnchor(undefined);
+  }, []);
+
+  useLayoutEffect(() => {
+    const toolbar = selectionToolbarRef.current;
+    if (!toolbar || !selectionDraft || !selectionAnchor) return;
+    const viewport = window.visualViewport;
+    const gap = 8;
+    const left = viewport?.offsetLeft ?? 0;
+    const top = viewport?.offsetTop ?? 0;
+    const right = left + (viewport?.width ?? window.innerWidth);
+    const bottom = top + (viewport?.height ?? window.innerHeight);
+    toolbar.style.maxWidth = `${right - left - gap * 2}px`;
+    const { offsetWidth: width, offsetHeight: height } = toolbar;
+    const x = (selectionAnchor.left + selectionAnchor.right - width) / 2;
+    const above = selectionAnchor.top - height - gap;
+    const y = above >= top + gap ? above : selectionAnchor.bottom + gap;
+    toolbar.style.left = `${Math.max(left + gap, Math.min(x, right - width - gap))}px`;
+    toolbar.style.top = `${Math.max(top + gap, Math.min(y, bottom - height - gap))}px`;
+
+    const listeners = new AbortController();
+    const options = { capture: true, signal: listeners.signal };
+    window.addEventListener("pointerdown", (event) => {
+      if (!toolbar.contains(event.target as Node)) dismissSelection();
+    }, options);
+    window.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        dismissSelection();
+      }
+    }, options);
+    window.addEventListener("scroll", dismissSelection, options);
+    window.addEventListener("resize", dismissSelection, options);
+    viewport?.addEventListener("resize", dismissSelection, options);
+    viewport?.addEventListener("scroll", dismissSelection, options);
+    return () => listeners.abort();
+  }, [dismissSelection, selectionAnchor, selectionDraft]);
+
+  function markSelection(kind: "highlight" | "note") {
+    if (!selectionDraft || selectionDraft.file_id !== inspectedFile?.id) return;
+    const mark = createSelectionMark(kind, selectionDraft.selected_text, selectionDraft.locator);
+    if (!mark) return;
+    if (kind === "note") {
+      setNoteDraft({ mark, text: "" });
+      dismissSelection();
+    } else if (saveMarks((current) => [...current, mark])) {
+      dismissSelection();
+      toast.success("已保存高亮");
+    }
+  }
 
   const clearSelection = useCallback(() => {
     setActiveSelection(null);
@@ -275,6 +355,23 @@ export function FileWorkspace({
     }
     onActiveViewChange(view);
   };
+
+  const draft = selectionDraft?.file_id === inspectedFile?.id ? selectionDraft : null;
+  const canMark = draft && inspectedFile && resolveFilePreviewKind(inspectedFile.original_name, inspectedFile.mime_type) === "pdf"
+    && Array.isArray(draft.locator.bounding_rects) && draft.locator.bounding_rects.length > 0;
+  const selectionToolbar = draft && selectionAnchor ? createPortal(
+    <div aria-label="选区操作" className="file-workspace-selection-toolbar" role="toolbar" ref={selectionToolbarRef}
+      onMouseDown={(event) => event.preventDefault()}>
+        <Button onClick={() => void copySelection()} size="xs" type="button" variant="ghost">复制</Button>
+        <Button onClick={() => quoteSelectionToChat(false)} size="xs" type="button" variant="ghost">引用到对话</Button>
+        <Button onClick={() => quoteSelectionToChat(true)} size="xs" type="button" variant="ghost"><Sparkles className="size-3" /> 解释</Button>
+        {canMark ? <>
+          <Button onClick={() => markSelection("highlight")} size="xs" type="button" variant="ghost">高亮</Button>
+          <Button onClick={() => markSelection("note")} size="xs" type="button" variant="ghost">批注</Button>
+        </> : null}
+        <Button aria-label="清除选区提示" onClick={dismissSelection} size="icon-xs" type="button" variant="ghost"><X className="size-3" /></Button>
+    </div>, document.body,
+  ) : null;
 
   return (
     <div
@@ -454,49 +551,12 @@ export function FileWorkspace({
                 htmlCompactHeader
                 imageInteractive
                 mimeType={inspectedFile.mime_type}
+                onPdfPageChange={dismissSelection}
                 onTextSelection={handleTextSelection}
+                pdfHighlightsByPage={highlightsByPage}
               />
             </div>
 
-            {selectionDraft ? (
-              <div
-                aria-label="选区操作"
-                className="file-workspace-selection-bar"
-                role="region"
-              >
-                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                  已选：{selectionDraft.selected_text}
-                </span>
-                <Button
-                  onClick={() => quoteSelectionToChat(true)}
-                  size="xs"
-                  type="button"
-                  variant="secondary"
-                >
-                  <Sparkles className="size-3" /> 解释
-                </Button>
-                <Button
-                  onClick={() => quoteSelectionToChat(false)}
-                  size="xs"
-                  type="button"
-                  variant="outline"
-                >
-                  引用到对话
-                </Button>
-                <Button onClick={copySelection} size="xs" type="button" variant="ghost">
-                  复制
-                </Button>
-                <Button
-                  aria-label="清除选区提示"
-                  onClick={() => setSelectionDraft(null)}
-                  size="icon-xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  <X className="size-3" />
-                </Button>
-              </div>
-            ) : null}
           </aside>
         ) : null}
 
@@ -553,6 +613,7 @@ export function FileWorkspace({
                   closeClassName="hidden lg:inline-flex"
                   compactHeader
                   file={chatFiles[0]}
+                  libraryLayout
                   onAddFiles={onAddFilesToChat}
                   onClearSelection={clearSelection}
                   onClose={onCloseChat}
@@ -570,6 +631,28 @@ export function FileWorkspace({
           </aside>
         ) : null}
       </div>
+      {selectionToolbar}
+      <Dialog open={Boolean(noteDraft)} onOpenChange={(open) => { if (!open) setNoteDraft(undefined); }}>
+        {noteDraft ? <DialogContent className="sm:max-w-md">
+          <DialogTitle>添加阅读批注</DialogTitle>
+          <DialogDescription>第 {noteDraft.mark.page} 页</DialogDescription>
+          <blockquote className="max-h-32 overflow-auto border-l-2 pl-3 text-sm whitespace-pre-wrap text-muted-foreground">{noteDraft.mark.text}</blockquote>
+          <form className="grid gap-3" onSubmit={(event) => {
+            event.preventDefault();
+            const note = noteDraft.text.trim();
+            if (!note || !saveMarks((current) => [...current, { ...noteDraft.mark, note }])) return;
+            setNoteDraft(undefined);
+            dismissSelection();
+            toast.success("已保存批注，可在完整阅读的标记列表中查看");
+          }}>
+            <Textarea aria-label="批注内容" placeholder="写下你的想法…" value={noteDraft.text} onChange={(event) => setNoteDraft({ ...noteDraft, text: event.currentTarget.value })} />
+            <div className="flex justify-end gap-2">
+              <Button onClick={() => setNoteDraft(undefined)} size="sm" type="button" variant="outline">取消</Button>
+              <Button disabled={!noteDraft.text.trim()} size="sm" type="submit">保存批注</Button>
+            </div>
+          </form>
+        </DialogContent> : null}
+      </Dialog>
     </div>
   );
 }

@@ -81,7 +81,7 @@ import {
   listSessionMessages,
   streamSessionMessage,
 } from "@/api/sessions";
-import { lookupFile, uploadFile } from "@/api/files";
+import { listDocumentRevisions, lookupFile, uploadFile } from "@/api/files";
 import { ApiError } from "@/api/client";
 import { fileQuestionSuggestions, resolveFileCapabilities } from "@/lib/file-capabilities";
 import { hashFileSha256 } from "@/lib/file-hash";
@@ -119,6 +119,7 @@ export type DocumentChatPreferences = Pick<
 >;
 
 interface DocumentChatPanelProps {
+  libraryLayout?: boolean;
   autoSubmitSeed?: boolean;
   compactHeader?: boolean;
   closeClassName?: string;
@@ -237,6 +238,7 @@ function messageParts(message: Message): MessagePart[] {
 
 export function DocumentChatPanel({
   autoSubmitSeed = false,
+  libraryLayout = false,
   compactHeader = false,
   closeClassName,
   embeddedImages = [],
@@ -351,6 +353,7 @@ export function DocumentChatPanel({
     selectedModel?.capabilities?.thinking_required === true;
   const activeSession = sessions.data;
   const referencedFiles = [file, ...additionalFiles];
+  const visibleFileChips = libraryLayout && !additionalFiles.length ? [] : referencedFiles;
   const needsIndex = referencedFiles.find((item) => item.parse_status !== "indexed" && requiresLearningIndex(item.original_name, item.mime_type, item.parse_capability));
   const messages = useMemo(
     () => [...(history.data ?? []), ...localMessages],
@@ -455,14 +458,14 @@ export function DocumentChatPanel({
 
   useEffect(() => {
     if (!selection) return;
-    setDraft((current) =>
+    if (!libraryLayout) setDraft((current) =>
       current.trim()
         ? current
         : `请解释这段内容：${selection.selected_text.slice(0, 600)}`,
     );
     const frame = requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
-  }, [selection]);
+  }, [libraryLayout, selection]);
 
   useEffect(() => {
     if (!questionSeed?.text.trim()) return;
@@ -558,6 +561,25 @@ export function DocumentChatPanel({
       return;
     }
 
+    let revisionId = selection?.document_revision_id;
+    if (selection && !revisionId) {
+      const fileId = selection.file_id;
+      try {
+        const revisions = await queryClient.fetchQuery({
+          queryKey: ["document-revisions", fileId],
+          queryFn: () => listDocumentRevisions(fileId),
+        });
+        revisionId = revisions[0]?.id;
+      } catch {
+        toast.error("无法读取文档版本，请重试。");
+        return;
+      }
+      if (!revisionId) {
+        toast.error("请先为选区所在的文件建立文档索引。");
+        return;
+      }
+    }
+
     let targetSessionId = sessionId;
     if (!targetSessionId) {
       const created = await createSession({
@@ -608,10 +630,10 @@ export function DocumentChatPanel({
       onRemoveEmbeddedImage?.(image.id);
     }
 
-    const documentSelection: DocumentSelectionContext | undefined = selection
+    const documentSelection: DocumentSelectionContext | undefined = selection && revisionId
       ? {
           file_id: selection.file_id,
-          document_revision_id: selection.document_revision_id,
+          document_revision_id: revisionId,
           chunk_id: selection.chunk_id,
           locator: selection.locator,
           selected_text: selection.selected_text,
@@ -967,6 +989,52 @@ export function DocumentChatPanel({
     ).slice(0, 2);
   }, [file.mime_type, file.original_name, file.parse_capability, suggestions]);
 
+  const readingContext = selection ? <div className="max-h-40 shrink-0 overflow-auto" aria-label="阅读上下文">
+        {[selection, ...(additionalSelections ?? [])].map((selection, index) => (
+        <div key={index} className="flex gap-2 border-b bg-muted/35 px-3 py-2 text-[11px]">
+          <FileText className="mt-0.5 size-3.5 flex-none text-primary" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <strong className="truncate">{selection.locator_label || "整文件上下文"}</strong>
+              <span className="text-muted-foreground">
+                {index === 0 && selection.chunk_id ? "发送时校验" : "原文片段"}
+              </span>
+            </div>
+            <p className="mt-1 line-clamp-3 leading-4 text-muted-foreground">
+              {selection.selected_text}
+            </p>
+            {onLocateSelection && typeof selection.locator.page === "number" ? (
+              <button type="button" className="mt-1 text-primary hover:underline" onClick={() => onLocateSelection(selection)}>定位原文</button>
+            ) : null}
+          </div>
+          <Button aria-label="移除原文引用" onClick={() => onRemoveSelection ? onRemoveSelection(selection) : onClearSelection()} size="icon-xs" variant="ghost">
+            <X className="size-3" />
+          </Button>
+        </div>
+        ))}
+      </div> : null;
+
+  const fileChips = visibleFileChips.length ? (
+          <div aria-label="引用的文件" className="flex max-h-20 flex-wrap items-center gap-1 overflow-auto px-2.5 pt-2">
+            {visibleFileChips.map((item, index) => (
+              <div className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/60 px-2 py-0.5 text-xs text-foreground" key={item.id}>
+                <FileText className="size-3 shrink-0 text-muted-foreground" />
+                <span className="truncate" title={item.original_name}>{item.original_name}</span>
+                {onRemoveFile && (index > 0 || referencedFiles.length > 1) ? (
+                  <button
+                    aria-label={`移除 ${item.original_name}`}
+                    className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    onClick={() => onRemoveFile(item.id)}
+                    type="button"
+                  >
+                    <X className="size-3" />
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+  ) : null;
+
   return (
     <section className="document-chat-panel flex h-full min-h-0 flex-col bg-background" aria-label="文档学习对话">
       {compactHeader ? (
@@ -1057,30 +1125,8 @@ export function DocumentChatPanel({
         </header>
       )}
 
-      {selection ? <div className="max-h-40 shrink-0 overflow-auto" aria-label="阅读上下文">
-        {[selection, ...(additionalSelections ?? [])].map((selection, index) => (
-        <div key={index} className="flex gap-2 border-b bg-muted/35 px-3 py-2 text-[11px]">
-          <FileText className="mt-0.5 size-3.5 flex-none text-primary" />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <strong className="truncate">{selection.locator_label || "整文件上下文"}</strong>
-              <span className="text-muted-foreground">
-                {index === 0 && selection.chunk_id ? "发送时校验" : "原文片段"}
-              </span>
-            </div>
-            <p className="mt-1 line-clamp-3 leading-4 text-muted-foreground">
-              {selection.selected_text}
-            </p>
-            {onLocateSelection && typeof selection.locator.page === "number" ? (
-              <button type="button" className="mt-1 text-primary hover:underline" onClick={() => onLocateSelection(selection)}>定位原文</button>
-            ) : null}
-          </div>
-          <Button aria-label="移除原文引用" onClick={() => onRemoveSelection ? onRemoveSelection(selection) : onClearSelection()} size="icon-xs" variant="ghost">
-            <X className="size-3" />
-          </Button>
-        </div>
-        ))}
-      </div> : null}
+      {!libraryLayout && readingContext}
+
 
       <Conversation className="min-h-0 flex-1">
         <PartUIStateProvider
@@ -1421,6 +1467,8 @@ export function DocumentChatPanel({
         <ConversationScrollButton />
       </Conversation>
 
+      {libraryLayout && readingContext}
+      {libraryLayout && fileChips}
       <form className="document-chat-composer flex-none border-t bg-background px-3 pt-2.5 pb-[max(0.75rem,var(--library-bottom-safe-area,env(safe-area-inset-bottom,0px)))]" onSubmit={(event) => void send(event)}>
         {!providers.isPending && !activeProvider ? (
           <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-amber-800">
@@ -1462,24 +1510,7 @@ export function DocumentChatPanel({
               onStop={dictation.stopDictation}
             />
           ) : null}
-          <div aria-label="引用的文件" className="flex max-h-20 flex-wrap items-center gap-1 overflow-auto px-2.5 pt-2">
-            {referencedFiles.map((item, index) => (
-              <div className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/60 px-2 py-0.5 text-xs text-foreground" key={item.id}>
-                <FileText className="size-3 shrink-0 text-muted-foreground" />
-                <span className="truncate" title={item.original_name}>{item.original_name}</span>
-                {onRemoveFile && (index > 0 || referencedFiles.length > 1) ? (
-                  <button
-                    aria-label={`移除 ${item.original_name}`}
-                    className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    onClick={() => onRemoveFile(item.id)}
-                    type="button"
-                  >
-                    <X className="size-3" />
-                  </button>
-                ) : null}
-              </div>
-            ))}
-          </div>
+          {!libraryLayout && fileChips}
           <Textarea
             aria-label="询问当前文档"
             className={cn(

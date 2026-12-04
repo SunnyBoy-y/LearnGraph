@@ -417,15 +417,21 @@
   box-shadow: none;
 }
 
-.file-workspace-selection-bar {
+.file-workspace-selection-toolbar {
+  position: fixed;
+  z-index: 80;
   display: flex;
-  flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  border-top: 1px solid var(--border);
-  background: var(--background);
-  padding: 6px 10px;
+  gap: 2px;
+  width: max-content;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  padding: 4px;
+  box-shadow: 0 12px 30px rgb(0 0 0 / 15%);
+  user-select: none;
 }
 
 .file-library-chat[hidden] {
