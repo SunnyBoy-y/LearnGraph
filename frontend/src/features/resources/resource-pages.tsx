@@ -463,6 +463,9 @@ function SourcesPageContent() {
   const originFilter = readOption("origin", originFilters.map(({ value }) => value), "all");
   const fileSort = readOption("sort", fileSorts.map(([value]) => value), "recent");
   const fileSearch = params.get("q") ?? "";
+  // Keep in-progress IME text in the input until the composition commits.
+  const [fileSearchDraft, setFileSearchDraft] = useState<string | null>(null);
+  const fileSearchComposing = useRef(false);
   const [isNarrowViewport, setIsNarrowViewport] = useState(
     () => typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 767px)").matches),
   );
@@ -1406,9 +1409,18 @@ function SourcesPageContent() {
                 aria-label="搜索资料"
                 containerClassName="min-w-0 flex-1"
                 inputClassName="h-9"
-                onChange={setFileSearch}
+                onChange={(value) => {
+                  if (fileSearchComposing.current) setFileSearchDraft(value);
+                  else setFileSearch(value);
+                }}
+                onCompositionStart={() => { fileSearchComposing.current = true; }}
+                onCompositionEnd={(event) => {
+                  fileSearchComposing.current = false;
+                  setFileSearchDraft(null);
+                  setFileSearch(event.currentTarget.value);
+                }}
                 placeholder="搜索文件名"
-                value={fileSearch}
+                value={fileSearchDraft ?? fileSearch}
               />
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { listDocumentRevisions, listFiles, parseFile, pollParseJob, uploadFile } from "@/api";
 import { downloadFile } from "@/api/files";
+import { RouteMotion } from "@/components/shared/route-motion";
 import { renderWithProviders } from "@/test/render";
 import type { FileRecord } from "@/types/files";
 import { SourcesPage } from "./resource-pages";
@@ -109,6 +110,49 @@ describe("file library", () => {
     expect(screen.getByText("内容：notes-21.md")).toBeInTheDocument();
     await user.click(within(screen.getByRole("complementary", { name: "快速预览" })).getByRole("button", { name: "关闭快速预览" }));
     expect(screen.queryByText("内容：notes-21.md")).not.toBeInTheDocument();
+  });
+
+  it("keeps the search input focused while URL filters and results update", async () => {
+    const user = userEvent.setup();
+    function SearchParams() { return <output>{useLocation().search}</output>; }
+    renderWithProviders(
+      <RouteMotion><SourcesPage /><SearchParams /></RouteMotion>,
+      { initialEntries: ["/w/ws/sources?view=list&page=2"] },
+    );
+    const search = await screen.findByRole("textbox", { name: "搜索资料" });
+    await user.type(search, "notes-21");
+    expect(search).toHaveValue("notes-21");
+    expect(search).toHaveFocus();
+    expect(screen.getByText("?view=list&page=1&q=notes-21")).toBeInTheDocument();
+    expect(screen.getByText("notes-21.md", { exact: true })).toBeInTheDocument();
+
+    await user.keyboard("z");
+    expect(search).toHaveFocus();
+    expect(screen.getByText("没有符合条件的资料")).toBeInTheDocument();
+    await user.keyboard("{Backspace}");
+    expect(screen.getByText("notes-21.md", { exact: true })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "清空搜索" }));
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("");
+    expect(screen.getByText("?view=list&page=1")).toBeInTheDocument();
+    expect(listFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies a composed search only after the input method commits it", async () => {
+    vi.mocked(listFiles).mockResolvedValueOnce([file(1, { original_name: "研究笔记.md" })]);
+    mount();
+    const search = await screen.findByRole("textbox", { name: "搜索资料" });
+    fireEvent.compositionStart(search);
+    fireEvent.change(search, { target: { value: "yanjiu" } });
+    expect(search).toHaveValue("yanjiu");
+    expect(screen.getByText("研究笔记.md", { exact: true })).toBeInTheDocument();
+    expect(screen.queryByLabelText("已应用的筛选")).not.toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: "研究" } });
+    fireEvent.compositionEnd(search, { data: "研究" });
+    expect(search).toHaveValue("研究");
+    expect(screen.getByText("搜索：研究")).toBeInTheDocument();
   });
 
   it("keeps a batch uploading after the last-started file finishes, then refreshes once", async () => {

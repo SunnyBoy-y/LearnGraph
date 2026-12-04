@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from "react"
-import { useLocation } from "react-router-dom"
+import { matchPath, useLocation } from "react-router-dom"
 
 /**
  * Keeps navigation legible without animating the workspace chrome or blocking
@@ -10,19 +10,18 @@ import { useLocation } from "react-router-dom"
  */
 export function RouteMotion({ children }: { children: ReactNode }) {
   const location = useLocation()
-  // Graph query-string changes (for example selecting a node with `?node=`)
-  // update the current surface in place. Treating them as a new route would
-  // unmount the old outlet before mounting it again, flashing the graph and
-  // losing React Flow camera state.
+  // Graph selection and file library filters update the URL in place.
+  // Remounting on those updates would reset the graph camera or blur the search input.
   const isGraphWorkspaceRoute = /^\/w\/[^/]+\/graphs(?:\/[^/]+)?$/.test(
     location.pathname,
   )
+  const isFileLibraryRoute = matchPath("/w/:workspaceId/sources", location.pathname) !== null
   // Chat owns live stream state and resets session-specific UI itself. Keep
   // that canvas mounted across /chat/new -> /chat/:id and session switches;
   // replacing it here strands SSE updates in the outgoing component until
   // the durable history is fetched after generation finishes.
   const chatWorkspacePath = location.pathname.match(/^(\/w\/[^/]+\/chat)\/[^/]+$/)?.[1]
-  const routeKey = chatWorkspacePath ?? (isGraphWorkspaceRoute
+  const routeKey = chatWorkspacePath ?? (isGraphWorkspaceRoute || isFileLibraryRoute
     ? location.pathname
     : `${location.pathname}${location.search}`)
 
