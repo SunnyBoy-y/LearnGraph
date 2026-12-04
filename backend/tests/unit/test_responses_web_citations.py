@@ -99,6 +99,6 @@ def test_misaligned_offsets_only_get_an_unanchored_source():
     provider = provider_for([delta("streamed"), completion(message(text_part("rewritten", [citation(0, 2)])))])
     assert "".join(provider.stream_answer("Search")) == "streamed"
     assert provider.last_sources[0]["end_indexes"] == []
-    assert render(provider, "streamed") == "streamed\n\n（网页引用：1）"
+    assert render(provider, "streamed") == "streamed"
     different_text = SimpleNamespace(last_citation_text="streamed", last_sources=[{"url": URL, "end_indexes": [2]}])
-    assert render(different_text, "edited") == "edited\n\n（网页引用：1）"
+    assert render(different_text, "edited") == "edited"

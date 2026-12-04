@@ -223,7 +223,7 @@ def test_only_the_request_that_answers_the_users_turn_gets_memory():
     assert answers_the_user_turn([]) is False
 
 
-def test_the_memory_message_lands_with_the_instructions():
+def test_the_memory_message_is_data_before_the_user_request():
     params = {
         "messages": [
             {"role": "system", "content": "sys"},
@@ -231,8 +231,8 @@ def test_the_memory_message_lands_with_the_instructions():
         ]
     }
     _install_memory_injection(params, _recall())
-    assert [item["role"] for item in params["messages"]] == ["system", "system", "user"]
-    assert BLOCK in params["messages"][1]["content"]
+    assert [item["role"] for item in params["messages"]] == ["system", "user", "user"]
+    assert "voice_memory" in params["messages"][1]["content"]
 
 
 def _memory_service(bridge: VoiceMemoryBridge):
@@ -278,8 +278,8 @@ def test_the_request_carries_the_recall_without_touching_the_shared_context():
 
     messages = calls[0]["messages"]
     assert calls[0]["model"] == "tutor"
-    assert messages[0] == {"role": "system", "content": "你是导师"}
-    assert BLOCK in messages[1]["content"]
+    assert messages[0]["role"] == "system" and messages[0]["content"].startswith("你是导师")
+    assert messages[1]["role"] == "user" and "voice_memory" in messages[1]["content"]
     assert messages[-1] == {"role": "user", "content": "我喜欢怎样学习？"}
     # The shared context is what later turns are built from: it must be untouched.
     assert [dict(item) for item in context.get_messages()] == before
@@ -310,8 +310,8 @@ def test_a_background_result_does_not_steal_the_turns_recall():
     asyncio.run(scenario())
 
     assert len(calls) == 2
-    assert all(BLOCK not in str(item.get("content")) for item in calls[0]["messages"])
-    assert any(BLOCK in str(item.get("content")) for item in calls[1]["messages"])
+    assert all('"kind": "voice_memory"' not in str(item.get("content")) for item in calls[0]["messages"])
+    assert any('"kind": "voice_memory"' in str(item.get("content")) for item in calls[1]["messages"])
 
 
 def test_successive_voice_requests_send_prior_dialogue_to_the_provider():

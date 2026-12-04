@@ -149,7 +149,7 @@ def test_same_durable_renderer_lane_in_all_modes(client, register_user, auth_hea
     send(f"/api/v1/sessions/{sid}/messages/{history['id']}/retry", {})
     if mode != "legacy":
         send(f"/api/v1/sessions/{sid}/messages/stream", {"content": "刚才为什么没有图片？", "agent_mode": mode == "agent"})
-        notes = [message.content for message in provider.last_messages if message.role == "system" and "服务端图片资源记录" in (message.content or "")]
+        notes = [message.content for message in provider.last_messages if message.role == "user" and message.context_kind == "image_state"]
         assert len(notes) == 1
         assert '"reason": "disabled"' in notes[0]
         assert "不要把查不到或下载失败说成没有图库权限" in notes[0]
@@ -290,7 +290,7 @@ def test_fast_mode_resolves_images_without_an_agent_runtime(client, register_use
     followup = client.post(f"/api/v1/sessions/{sid}/messages/stream", headers=headers,
                           json={"content": "刚才图片怎么样？", "web_search": False})
     assert followup.status_code == 200
-    note = next(message.content for message in provider.last_messages if message.role == "system" and "服务端图片资源记录" in (message.content or ""))
+    note = next(message.content for message in provider.last_messages if message.role == "user" and message.context_kind == "image_state")
     assert '"reason": "ready"' in note and file_id in note
     assert "https://" not in note and "_data" not in note
     assert "记录未区分具体阶段" in note
@@ -324,7 +324,7 @@ def test_empty_search_is_replayed_as_no_results_not_a_permission_error(client, r
         history = next(item for item in items if item["id"] == events[-1]["message_id"])
         document = next(part for part in history["parts"] if part["type"] == "ui")
         assert document["data"]["blocks"][-1]["fallback_svg"] == FALLBACK_SVG
-    notes = [m.content for m in provider.last_messages if m.role == "system" and "服务端图片资源记录" in (m.content or "")]
+    notes = [m.content for m in provider.last_messages if m.role == "user" and m.context_kind == "image_state"]
     assert len(notes) == 1 and '"reason": "no_results"' in notes[0]
     assert '"state": "unavailable"' in notes[0] and '"files": []' in notes[0]
     assert '"fallback": "svg"' in notes[0]

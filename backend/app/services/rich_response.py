@@ -87,6 +87,13 @@ class UICommandEvent:
     type: str = "ui_command"
 
 
+_RICH_INTENT = re.compile(r"图表|图谱|示意图|配图|图片|流程图|可视化|时间线|画图|作图|原生图文|交互|思维导图|\b(?:charts?|diagrams?|plot|svg|visuali[sz]\w*|timeline|infographic|images?)\b", re.I)
+
+
+def rich_prompt_needed(text: str) -> bool:
+    return bool(_RICH_INTENT.search(text))
+
+
 def _svg_event(command: dict) -> UICommandEvent:
     return UICommandEvent({"_svg": command})
 

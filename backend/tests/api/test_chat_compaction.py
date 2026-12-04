@@ -326,6 +326,7 @@ def test_proactive_in_loop_microcompact_and_split_turn_on_tight_budget(
     with SessionLocal() as db:
         msg = db.get(Message, completed_id)
         trace = msg.provider_trace or {}
-        assert (trace.get("microcompact_cleared") or 0) > 0
-        # Either microcompact kept it below threshold or split-turn also ran if needed
-        assert (trace.get("microcompact_cleared") or 0) >= 2
+        assert (trace.get("microcompact_cleared") or 0) > 0 or (trace.get("in_loop_compactions") or 0) > 0
+        assert all(any(item["role"] == "system" for item in request) for request in provider.histories)
+        assert all(item["role"] == "user" for request in provider.histories for item in request
+                   if (item.get("content") or "").startswith(IN_LOOP_SUMMARY_PREFIX))

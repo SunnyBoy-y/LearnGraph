@@ -791,9 +791,8 @@ class AgentToolRuntime:
                 "function": {
                     "name": "lg_goal_ask",
                     "description": (
-                        "Ask the user a question with an interactive card, never "
-                        "plain text. This is the ONLY way to ask the user while "
-                        "working on a Goal: emit a single_choice / multiple_choice "
+                        "In an interactive channel with cards, ask the user a Goal question with a card. "
+                        "When this tool is unavailable, follow the channel's fallback rules. Emit a single_choice / multiple_choice "
                         "card for selection questions, or fill_blank / "
                         "short_answer_table for open answers. Keep it to one "
                         "question per card and prefer 3-5 options; questions must "
@@ -880,8 +879,7 @@ class AgentToolRuntime:
                         "user submits all answers together; they arrive as the "
                         "next user message. Only ask questions that change the "
                         "Goal boundary, depth, order, or acceptance criteria — "
-                        "never a fixed questionnaire, and never plain-text "
-                        "questions in your reply. One card per batch; keep 3-5 "
+                        "never a fixed questionnaire. One card per batch; keep 3-5 "
                         "options per choice question. After emitting, tell the "
                         "user to answer the card and stop."
                     ),
@@ -3341,7 +3339,8 @@ class AgentToolRuntime:
                     allowed_domains=allowed_domains, chat_session_id=chat_session_id)
             if name in {"im_channel_status", "send_im_message"}:
                 from app.services.im_tools import execute as execute_im_tool
-                return execute_im_tool(self, name, arguments, chat_session_id=chat_session_id)
+                return execute_im_tool(self, name, arguments, chat_session_id=chat_session_id,
+                    source_message_id=source_message_id, require_turn_authorization=True)
             if name in {
                 "feishu_doc_manage",
                 "feishu_drive_wiki",

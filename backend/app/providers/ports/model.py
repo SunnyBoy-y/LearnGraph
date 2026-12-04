@@ -49,6 +49,8 @@ class ProviderChatMessage:
     # reference in MessagePart instead of persisting a base64 data URL or
     # copying user binary data into the chat timeline.
     content_parts: list[dict[str, Any]] = field(default_factory=list)
+    # Internal only: user-authored strings cannot masquerade as host compaction blocks.
+    context_kind: str | None = None
 
     def as_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"role": self.role}

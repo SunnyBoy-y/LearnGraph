@@ -149,13 +149,13 @@ def build_style_instructions(
 
     parts = [
         CORE_INSTRUCTIONS.strip(),
-        BASE_STYLE_PROMPTS[style.base_style].strip(),
-        "# 附加特征",
-        WARMTH_PROMPTS[style.warmth].strip(),
-        ENTHUSIASM_PROMPTS[style.enthusiasm].strip(),
-        HEADINGS_PROMPTS[style.headings_and_lists].strip(),
-        EMOJI_PROMPTS[style.emoji].strip(),
-        VERBOSITY_PROMPTS[style.verbosity].strip(),
+        "# 体裁与语气\n先遵守本轮明确要求的语言、体裁和格式，再应用下列风格。严格格式不加开场、过渡、进度播报或尾注。",
+        BASE_STYLE_PROMPTS[style.base_style].strip() if style.base_style != "default" else "",
+        WARMTH_PROMPTS[style.warmth].strip() if style.warmth else "",
+        ENTHUSIASM_PROMPTS[style.enthusiasm].strip() if style.enthusiasm else "",
+        HEADINGS_PROMPTS[style.headings_and_lists].strip() if style.headings_and_lists else "",
+        EMOJI_PROMPTS[style.emoji].strip() if style.emoji else "",
+        VERBOSITY_PROMPTS[style.verbosity].strip() if style.verbosity else "",
         VERBOSITY_OVERRIDE_NOTE.strip() if style.verbosity <= -1 else "",
         output_rules.strip(),
     ]

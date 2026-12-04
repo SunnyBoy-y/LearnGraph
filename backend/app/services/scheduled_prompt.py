@@ -8,12 +8,30 @@ from app.core.errors import AppError
 from app.domain.models import ChatSession,Message,utc_now
 from app.domain.extension_models import ScheduledExtensionTask as Task,ScheduledExtensionRun as Run
 
+NEEDS_INPUT_TOOL = {"type": "function", "function": {
+    "name": "scheduled_needs_input",
+    "description": "Record that this scheduled execution is blocked on essential information. Then explain the missing items and stop.",
+    "parameters": {"type": "object", "properties": {"missing": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5}}, "required": ["missing"], "additionalProperties": False},
+}}
+
+
+def report_needs_input(raw, *, enabled: bool):
+    try:
+        payload = json.loads(raw) if isinstance(raw, str) else raw
+        missing = payload.get("missing") if isinstance(payload, dict) else None
+    except ValueError:
+        missing = None
+    if not enabled or not isinstance(missing, list) or not 1 <= len(missing) <= 5 or not all(isinstance(x, str) and x.strip() for x in missing):
+        return '{"error":"invalid_scheduled_input_report"}', {"status": "failed", "reason": "invalid_scheduled_input_report"}, []
+    fields = [x.strip()[:300] for x in missing]
+    return json.dumps({"status": "needs_input", "missing": fields}, ensure_ascii=False), {"status": "completed", "scheduled_needs_input": fields}, []
 
 def _needs_user_input(content: str | None) -> bool:
     if not content:
         return False
     first_line = content.lstrip().splitlines()[0].strip() if content.lstrip() else ""
-    return first_line.upper().startswith("[NEEDS_INPUT]")
+    marker, _, _ = first_line.partition(" ")
+    return marker.upper() == "[NEEDS_INPUT]"
 
 
 def execute_prompt(service,task,run,session_factory):
@@ -42,6 +60,7 @@ def execute_prompt(service,task,run,session_factory):
         model_id=task.model_id,agent_mode=task.agent_mode,search_route='auto' if task.web_search else 'disabled')
     chat.prompt_channel='scheduled'
     chat.prompt_interactive=False
+    chat.prompt_timezone=task.timezone
     if not getattr(chat.model_provider,'available',True):
         raise AppError(503,'scheduled_model_unavailable','Configure an available model before running prompt tasks')
     # Every request/tool result remains in normal chat messages/parts. Do not
@@ -114,12 +133,15 @@ def execute_prompt(service,task,run,session_factory):
     if latest is None or latest.status!='completed':
         raise AppError(502,'scheduled_prompt_incomplete','Prompt did not produce a completed response; see its conversation')
     waiting=any(part.get('status')=='pending' and part.get('type') in {'fetch_authorization','egress_authorization','user_confirmation'} for part in latest.parts or [])
-    needs_input=(not waiting) and _needs_user_input(latest.content)
-    failed=waiting or needs_input
+    needs_input=(not waiting) and (
+        any(part.get('type') == 'tool_call' and (part.get('data') or {}).get('tool_name') == 'scheduled_needs_input'
+            and ((part.get('data') or {}).get('output') or {}).get('scheduled_needs_input') for part in latest.parts or [])
+        or _needs_user_input(latest.content)
+    )
     error_code='scheduled_prompt_waiting_approval' if waiting else ('scheduled_prompt_needs_input' if needs_input else None)
     error_message=(
         'Open the result conversation to review the approval request' if waiting
         else ('Open the result conversation to provide the missing information' if needs_input else None)
     )
-    return {'status':'failed' if failed else 'succeeded','chat_session_id':session_id,'message_id':latest.id,
+    return {'status':'waiting_approval' if waiting else ('needs_input' if needs_input else 'succeeded'),'chat_session_id':session_id,'message_id':latest.id,
             'text':latest.content[:24000], 'error_code':error_code, 'error_message':error_message}

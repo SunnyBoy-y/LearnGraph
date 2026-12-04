@@ -22,6 +22,17 @@ const recommendation = { name: "语义层论文跟踪", prompt: "每周五上午
 beforeEach(() => { vi.clearAllMocks();auth.workspaceId="ws-one";vi.mocked(api.generateScheduleSuggestions).mockResolvedValue({ suggestions: [recommendation], metadata: {} });vi.mocked(api.listScheduledTasks).mockResolvedValue([]);vi.mocked(api.listScheduledTaskRuns).mockResolvedValue([]); });
 afterEach(cleanup);
 describe("SchedulesPage", () => {
+  it("distinguishes pending information and pending approval from failures", async () => {
+    vi.mocked(api.listScheduledTasks).mockResolvedValue([
+      { ...task, id: "needs", name: "项目汇总", last_status: "needs_input" },
+      { ...task, id: "approval", name: "外部资料汇总", last_status: "waiting_approval" },
+    ]);
+    renderWithProviders(<SchedulesPage/>);
+    expect(await screen.findByText("待补充信息")).toBeInTheDocument();
+    expect(screen.getByText("待审批")).toBeInTheDocument();
+    expect(screen.queryByText("上次执行失败")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "查看待办" })).toHaveLength(2);
+  });
   it("shows an empty state and creates an editor", async () => {
     renderWithProviders(<SchedulesPage/>);
     expect(await screen.findByRole("region", { name: "推荐任务" })).toBeInTheDocument();

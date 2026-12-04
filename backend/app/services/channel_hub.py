@@ -924,6 +924,16 @@ def send_hub_message(
         conv.default_session_id = session_id
         db.commit()
 
+    from app.services.prompt_context import AgentExecutionContext
+
+    service.set_execution_context(AgentExecutionContext(
+        user_id=ctx.principal.user_id,
+        workspace_id=ctx.workspace_id,
+        session_id=session_id,
+        origin=conv.platform,
+        channel_binding_id=binding.id,
+    ))
+
     file_ids = [
         str(item.get("file_id") or "").strip()
         for item in clean_attachments

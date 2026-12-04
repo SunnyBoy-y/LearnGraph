@@ -176,7 +176,7 @@ def test_prompt_cancellation_is_not_falsely_reported_as_success(env,monkeypatch)
     assert actual.result_json['chat_session_id']
 
 
-def test_prompt_needs_input_marker_is_marked_failed_not_succeeded(env,monkeypatch):
+def test_prompt_needs_input_marker_has_a_distinct_run_status(env,monkeypatch):
     from app.services.chat import ChatService
     from app.providers.ports.model import ProviderStreamEvent
     class Model:
@@ -198,7 +198,7 @@ def test_prompt_needs_input_marker_is_marked_failed_not_succeeded(env,monkeypatc
     execute_run(task.id,run.id,env.settings,env.factory)
     env.db.expire_all()
     actual=env.db.get(Run,run.id)
-    assert actual.status=='failed'
+    assert actual.status=='needs_input'
     assert actual.error_code=='scheduled_prompt_needs_input'
     assert '[NEEDS_INPUT]' in actual.result_json['text']
 

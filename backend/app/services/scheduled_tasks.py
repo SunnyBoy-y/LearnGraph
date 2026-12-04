@@ -326,8 +326,8 @@ def execute_run(task_id, run_id, settings, session_factory, *, recovered=False):
                     MCPInvokeRequest(tool_name=task.tool_name, arguments=task.payload_json)))
             run.result_json = result
             status = result.get("status")
-            run.status = "running" if status in {"pending", "running", "queued"} else "succeeded" if status == "succeeded" else "failed"
-            if run.status == "failed":
+            run.status = "running" if status in {"pending", "running", "queued"} else status if status in {"succeeded", "waiting_approval", "needs_input"} else "failed"
+            if run.status in {"failed", "waiting_approval", "needs_input"}:
                 run.error_code = result.get("error_code") or "scheduled_execution_failed"
                 run.error_message = result.get("error_message") or "The extension did not succeed"
         except AppError as exc:

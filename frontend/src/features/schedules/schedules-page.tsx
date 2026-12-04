@@ -31,8 +31,9 @@ import { ScheduleDiscovery } from "./schedule-discovery";
 import "./schedules.css";
 
 const selectClass = "h-9 w-full rounded-lg border border-input bg-background px-3 text-sm";
-const statusText: Record<string, string> = { running: "执行中", succeeded: "成功", failed: "失败", denied: "权限失效", skipped: "已跳过" };
+const statusText: Record<string, string> = { running: "执行中", succeeded: "成功", failed: "失败", denied: "权限失效", skipped: "已跳过", needs_input: "待补充信息", waiting_approval: "待审批" };
 const isFailure = (status: string | null) => status === "failed" || status === "denied";
+const needsAttention = (status: string | null) => status === "needs_input" || status === "waiting_approval";
 const cadence = (task: ScheduledTask) => task.schedule_summary
   ?.replace(/，剩余 [\d,]+ 次$|，持续运行$/u, "")
   .replace(`（${task.timezone}）`, "")
@@ -382,6 +383,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
               </DropdownMenu>
             </div>
             {isFailure(task.last_status) ? <div className="schedule-task__failure"><span>{task.last_status === "denied" ? "执行权限失效" : "上次执行失败"}</span><span aria-hidden="true"> · </span><button type="button" onClick={event => showInspector(task, "history", event.currentTarget)}>查看原因</button></div> : null}
+            {task.last_status && needsAttention(task.last_status) ? <div><span>{statusText[task.last_status]}</span><span aria-hidden="true"> · </span><button className="underline" type="button" onClick={event => showInspector(task, "history", event.currentTarget)}>查看待办</button></div> : null}
           </li>)}</ul> : <p className="schedule-empty">{filter === "paused" ? "没有已暂停的任务" : filter === "enabled" ? "没有已开启的任务" : "还没有定时任务"}</p>}
       </section>
     </ScheduleDiscovery>
@@ -487,7 +489,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
       </div> : current && inspector?.mode === "history" ? <div key="history" className="schedule-inspector__body">
       {runs.isPending ? <LoadingState /> : runs.isError ? <ErrorState message={runs.error.message} onRetry={() => void runs.refetch()} /> : !runs.data?.length ? <p className="text-sm text-muted-foreground">尚无执行记录</p> : <ul className="space-y-3">{runs.data.map((run, index) => <li key={run.id} className="rounded-xl border p-3 text-sm">
         <div className="flex flex-wrap items-center justify-between gap-2"><strong data-status={run.status}>{statusText[run.status] ?? run.status}</strong><span className="text-muted-foreground">{date(run.started_at, current.timezone, true)} · {run.trigger === "manual" ? "手动" : run.trigger === "scheduled" ? "定时" : "事件"}</span></div>
-        {run.error_message ? <p className="mt-2 break-words text-destructive">{run.error_message}</p> : isFailure(run.status) ? <p className="mt-2 text-muted-foreground">服务端未提供失败原因。</p> : null}
+        {run.error_message ? <p className={`mt-2 break-words ${isFailure(run.status) ? "text-destructive" : "text-muted-foreground"}`}>{run.error_message}</p> : isFailure(run.status) ? <p className="mt-2 text-muted-foreground">服务端未提供失败原因。</p> : null}
         {typeof run.result_json.chat_session_id === "string" ? <Link className="mt-2 block underline" to={`/w/${workspaceId}/chat/${run.result_json.chat_session_id}`}>{run.status === "succeeded" ? "查看结果" : "打开执行会话"}</Link> : null}
         {index === 0 && isFailure(run.status) ? <Button className="mt-2" variant="outline" size="sm" disabled={isBusy || running} onClick={() => action.mutate({ kind: "run", task: current })}>手动重试</Button> : null}
         <details className="mt-3"><summary className="cursor-pointer text-muted-foreground">技术详情</summary><pre dir="ltr" className="mt-2 max-h-64 overflow-auto bg-muted p-3 text-xs">{JSON.stringify({ run_id: run.id, error_code: run.error_code, result: run.result_json }, null, 2)}</pre></details>
