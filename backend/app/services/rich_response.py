@@ -113,21 +113,51 @@ class InlineUIParser:
         self.created: list[str] = []
         self.failed_declaration = False
         self.svg: SvgDeclaration | None = None
+        self.bare_svg_header: str | None = None
         self.svg_line = ""
         self.svg_overflow = False
         self.svg_ids: list[str] = []
 
-    def _svg_line_events(self):
+    def _close_svg(self, *, interrupted: bool = False):
+        if self.svg is None:
+            return
+        svg, self.svg = self.svg, None
+        self.bare_svg_header = None
+        self.svg_line = ""
+        self.svg_overflow = False
+        self.line_head = ""
+        end = svg.finish(interrupted=interrupted)
+        if end["state"] == "removed":
+            self.failed_declaration = True
+            yield self._fallback("")
+        yield _svg_event(end)
+
+    def _svg_line_events(self, newline: str = "\n"):
         if self.svg is None:
             return
         line, self.svg_line = self.svg_line, ""
+        if self.bare_svg_header is not None and not self.svg.view_box:
+            commands = [] if self.svg_overflow else self.svg.feed_line(line)
+            if not commands:
+                yield ProviderStreamEvent("text_delta", content=self.bare_svg_header + line + newline)
+                self.svg = None
+                self.bare_svg_header = None
+            else:
+                block_id = self.svg.block_id
+                self.svg_ids.append(block_id)
+                yield ProviderStreamEvent("text_delta", content=f"\n[[artifact:block_id:{block_id}]]\n")
+                yield _svg_event(commands[0])
+            self.svg_overflow = False
+            return
         if self.svg_overflow:
             self.svg_overflow = False
             self.svg.skipped = True
         elif line.strip() == ":::":
-            yield _svg_event(self.svg.finish())
-            self.svg = None
-            self.line_head = ""
+            yield from self._close_svg()
+        elif self.svg.view_box and line.strip() and not line.lstrip().startswith("{"):
+            yield from self._close_svg(interrupted=self.bare_svg_header is None)
+            # A line beginning with a colon can be the next declaration.
+            yield from self.feed(line + newline)
         else:
             for command in self.svg.feed_line(line):
                 yield _svg_event(command)
@@ -196,6 +226,20 @@ class InlineUIParser:
     def feed(self, text: str):
         out: list[str] = []
         for char in text:
+            # Recover from a missing closer as soon as the next line is prose.
+            if (self.svg is not None and (self.svg.view_box or self.bare_svg_header is not None)
+                and not self.svg_overflow
+                and char not in " \t\r\n{:" and (not self.svg_line or self.svg_line.isspace())):
+                indentation, self.svg_line = self.svg_line, ""
+                if self.svg.view_box:
+                    yield from self._close_svg(interrupted=self.bare_svg_header is None)
+                else:
+                    out.append(self.bare_svg_header)
+                    self.svg = None
+                    self.bare_svg_header = None
+                out.append(indentation)
+                for value in indentation:
+                    self._track(value)
             if self.svg is not None:
                 if char == "\n":
                     yield from self._svg_line_events()
@@ -244,18 +288,21 @@ class InlineUIParser:
                             yield UICommandEvent({"op": "remove", "block_id": self.block_id, "base_revision": self.revision})
                             yield self._fallback(body)
                 continue
-            if self.header or (not self.line_head and self.fence is None and char == ":"):
+            if self.header or (not self.line_head and self.fence is None and char in ":s"):
                 self.header += char
                 if char == "\n":
-                    svg_match = re.fullmatch(r":::svg ([a-zA-Z0-9_-]{1,70})\r?\n", self.header)
+                    svg_match = re.fullmatch(r"(:::)?svg ([a-zA-Z0-9_-]{1,70})\r?\n", self.header)
                     if svg_match and len(self.svg_ids) < 20:
                         if out:
                             yield ProviderStreamEvent("text_delta", content="".join(out)); out.clear()
-                        block_id = "s" + uuid4().hex[:10] + "_" + svg_match[1]
-                        self.svg_ids.append(block_id)
+                        block_id = "s" + uuid4().hex[:10] + "_" + svg_match[2]
                         self.svg = SvgDeclaration(block_id)
+                        if svg_match[1]:
+                            self.svg_ids.append(block_id)
+                            yield ProviderStreamEvent("text_delta", content=f"\n[[artifact:block_id:{block_id}]]\n")
+                        else:
+                            self.bare_svg_header = self.header
                         self.header = ""
-                        yield ProviderStreamEvent("text_delta", content=f"\n[[artifact:block_id:{block_id}]]\n")
                         continue
                     match = re.fullmatch(r":::ui ([a-zA-Z0-9_-]{1,70})(?: (express|json))?\r?\n", self.header)
                     if match and len(self.created) < 20:
@@ -278,7 +325,8 @@ class InlineUIParser:
                 if char == "\n" or len(self.header) > 90 or not (
                     ":::ui ".startswith(self.header)
                     or ":::svg ".startswith(self.header)
-                    or re.fullmatch(r":::svg [a-zA-Z0-9_-]{1,70}\r?", self.header)
+                    or "svg ".startswith(self.header)
+                    or re.fullmatch(r"(?::::)?svg [a-zA-Z0-9_-]{1,70}\r?", self.header)
                     or re.fullmatch(r":::ui [a-zA-Z0-9_-]+(?: (?:e(?:x(?:p(?:r(?:e(?:ss?)?)?)?)?)?|j(?:s(?:o(?:n?)?)?)?)?)?\r?", self.header)
                 ):
                     out.append(self.header)
@@ -293,12 +341,11 @@ class InlineUIParser:
 
     def finish(self):
         if self.svg is not None:
-            if not self.svg_overflow and self.svg_line.strip() == ":::":
-                yield from self._svg_line_events()
-            else:
-                # An unterminated final line may be a truncated JSON node.
-                yield _svg_event(self.svg.finish(interrupted=True))
-                self.svg = None
+            if (self.bare_svg_header is not None or self.svg_line.strip() == ":::"
+                or (self.svg.view_box and (self.svg_line or self.svg_overflow))):
+                yield from self._svg_line_events(newline="")
+            if self.svg is not None:
+                yield from self._close_svg(interrupted=self.bare_svg_header is None)
         if self.body is not None and "".join(self.body_line).strip() == ":::":
             yield from self._close()
         elif self.body is not None:

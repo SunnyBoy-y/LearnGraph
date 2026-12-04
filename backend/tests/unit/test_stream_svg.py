@@ -7,6 +7,44 @@ from app.services.rich_response import InlineUIParser
 from app.services.stream_svg import SvgDeclaration, render_svg_markup
 
 
+@pytest.mark.parametrize('opening, state', [(':::svg', 'partial'), ('svg', 'complete')])
+@pytest.mark.parametrize('chunk_size', [1, 19, 1024])
+def test_svg_with_no_closer_resumes_markdown_and_recognizes_the_next_diagram(opening, state, chunk_size):
+    parser = InlineUIParser()
+    source = '\n'.join([
+        '图前正文', f'{opening} first', '{"viewBox":[0,0,320,160],"title":"第一张图"}',
+        '{"id":"box","tag":"rect"}', '', '{"id":"label","tag":"text","text":"标签"}',
+        ':::svg second', '{"viewBox":[0,0,320,160],"title":"第二张图"}',
+        '{"id":"dot","tag":"circle"}', '  图后正文',
+    ])
+    events = [event for i in range(0, len(source), chunk_size) for event in parser.feed(source[i:i + chunk_size])]
+    assert not list(parser.finish())
+    ops = [event.command['_svg'] for event in events if event.type == 'ui_command']
+    assert [op['op'] for op in ops] == ['start', 'node', 'node', 'end', 'start', 'node', 'end']
+    assert [op['node']['id'] for op in ops if op['op'] == 'node'] == ['box', 'label', 'dot']
+    assert [op['state'] for op in ops if op['op'] == 'end'] == [state, 'partial']
+    prose = ''.join(event.content for event in events if event.type == 'text_delta')
+    assert prose == ''.join([
+        '图前正文\n', *(f"\n[[artifact:block_id:{op['block_id']}]]\n" for op in ops if op['op'] == 'start'),
+        '  图后正文',
+    ])
+
+
+@pytest.mark.parametrize('last_line, node_ids', [
+    ('{"id":"label","tag":"text","text":"标签"}', ['box', 'label']),
+    ('{"id":"label","tag":"text","text":', ['box']),
+])
+def test_unterminated_svg_final_line_emits_only_a_complete_node(last_line, node_ids):
+    parser = InlineUIParser()
+    events = list(parser.feed('\n'.join([
+        ':::svg last', '{"viewBox":[0,0,320,160],"title":"图"}', '{"id":"box","tag":"rect"}', last_line,
+    ]))) + list(parser.finish())
+    ops = [event.command['_svg'] for event in events if event.type == 'ui_command']
+    assert [op['node']['id'] for op in ops if op['op'] == 'node'] == node_ids
+    assert ops[-1]['state'] == 'partial'
+    assert not list(parser.finish())
+
+
 def test_large_svg_streams_300_nodes_and_keeps_trailing_prose():
     parser = InlineUIParser()
     source = '\n'.join([

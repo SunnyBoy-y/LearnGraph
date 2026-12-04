@@ -156,19 +156,25 @@ def test_same_durable_renderer_lane_in_all_modes(client, register_user, auth_hea
 
 
 @pytest.mark.parametrize("mode", ["fast", "legacy", "agent"])
-def test_native_svg_streams_nodes_in_place_and_retries(client, register_user, auth_headers, monkeypatch, mode):
+@pytest.mark.parametrize("opening, closing, state", [
+    (":::svg", ":::\n", "complete"), (":::svg", "", "partial"),
+    ("svg", "\n", "complete"), ("svg", "", "complete"),
+])
+def test_native_svg_streams_nodes_in_place_and_retries(
+    client, register_user, auth_headers, monkeypatch, mode, opening, closing, state
+):
     from app.api.routers import chat as router
 
     class SvgProvider(RichProvider):
         def stream_answer(self, prompt):
             assert ":::svg" in prompt
             yield from (
-                '图前说明。\n:::svg flow\n'
+                f'图前说明。\n{opening} flow\n'
                 '{"viewBox":[0,0,320,180],"title":"流程图"}\n'
-                '{"id":"group","tag":"g"}\n'
+                '{"id":"group","tag":"g"}\n\n'
                 '{"id":"box","parent_id":"group","tag":"rect","attrs":{"width":90,"height":30}}\n'
                 '{"id":"label","parent_id":"group","tag":"text","attrs":{"y":20},"text":"开始"}\n'
-                ':::\n图后说明。'
+                f'{closing}图后说明。'
             )
 
         def stream_chat(self, messages, **kwargs):
@@ -198,6 +204,11 @@ def test_native_svg_streams_nodes_in_place_and_retries(client, register_user, au
         assert [event["svg_operation"] for event in ops] == ["svg.start", "svg.node", "svg.node", "svg.node", "svg.end"]
         assert [len(event["part"]["data"]["nodes"]) for event in ops] == [0, 1, 2, 3, 3]
         assert len({event["part"]["id"] for event in ops}) == 1
+        assert ops[-1]["part"]["data"]["state"] == state
+        assert not any(
+            "viewBox" in event["payload"].get("part", {}).get("content_delta", "")
+            for event in events if event["type"] == "part.delta"
+        )
         return events[-1]["message_id"], ops[-1]["part"]["id"]
 
     mid, svg_id = stream(f"/api/v1/sessions/{sid}/messages/stream", {
@@ -208,7 +219,7 @@ def test_native_svg_streams_nodes_in_place_and_retries(client, register_user, au
     assert [part["type"] for part in parts] == ["text", "svg", "text"]
     assert [part["content"].strip() for part in parts] == ["图前说明。", "流程图", "图后说明。"]
     assert parts[1]["id"] == svg_id and parts[1]["data"]["nodes"][-1]["parent_id"] == "group"
-    assert ":::svg" not in message["content"] and "[[artifact:" not in message["content"]
+    assert "svg flow" not in message["content"] and "[[artifact:" not in message["content"]
     replay = client.get(f"/api/v1/sessions/{sid}/messages/{mid}/events", headers=headers)
     assert replay.status_code == 200 and "svg.node" in replay.text and svg_id in replay.text
     assert stream(f"/api/v1/sessions/{sid}/messages/{mid}/retry", {})[1] != svg_id

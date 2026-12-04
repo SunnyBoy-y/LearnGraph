@@ -59,10 +59,38 @@ def test_invalid_and_incomplete_declarations_fall_back_to_readable_notice(body):
 
 
 def test_literal_examples_inside_code_are_not_interpreted():
-    text = "```text\n:::ui example\n{}\n:::\n```\n普通文字"
+    text = ('```text\n:::ui example\n{}\n:::\n'
+            'svg example\n{"viewBox":[0,0,320,160],"title":"Literal"}\n'
+            '{"id":"label","tag":"text","text":"Example"}\n```\n普通文字')
     events, snapshots = consume(list(text))
     assert not snapshots
     assert "".join(event.content for event in events) == text
+
+
+@pytest.mark.parametrize("text", [
+    "svg example\n普通文字",
+    "svg example\n",
+    "svg example\n  ",
+    'svg example\n{"title":"Ordinary JSON"}\n继续解释。',
+])
+def test_bare_svg_header_requires_a_valid_canvas(text):
+    events, snapshots = consume(list(text))
+    assert not snapshots
+    assert "".join(event.content for event in events) == text
+
+
+def test_unfenced_svg_keeps_valid_nodes_and_hides_invalid_node_source():
+    text = ('svg flow\n{"viewBox":[0,0,320,160],"title":"流程图"}\n'
+            '{"id":"bad","tag":"script"}\n'
+            '{"id":"label","tag":"text","text":"流程"}')
+    parser = InlineUIParser()
+    events = [event for char in text for event in parser.feed(char)] + list(parser.finish())
+    commands = [event.command["_svg"] for event in events if isinstance(event, UICommandEvent)]
+    assert [command["op"] for command in commands] == ["start", "node", "end"]
+    assert commands[1]["node"]["text"] == "流程"
+    assert commands[-1]["state"] == "partial"
+    prose = "".join(event.content for event in events if event.type == "text_delta")
+    assert prose.strip() == f'[[artifact:block_id:{commands[0]["block_id"]}]]'
 
 
 def test_failed_attempt_removes_ui_before_raising_for_retry():
