@@ -556,6 +556,16 @@ def _project_sorting_and_activity(connection: Connection) -> None:
             )
 
 
+def _channel_conversation_visibility(connection: Connection) -> None:
+    from app.domain.im_models import ChannelConversation
+
+    table = ChannelConversation.__table__
+    column = table.c.hidden_from_hub
+    if column.name not in {item["name"] for item in inspect(connection).get_columns(table.name)}:
+        ddl = str(CreateColumn(column).compile(dialect=connection.dialect))
+        connection.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN {ddl}')
+
+
 MIGRATIONS = (
     SchemaMigration("0001_memory_foundation", "Create event-store FTS projection", _memory_foundation),
     SchemaMigration(
@@ -681,6 +691,11 @@ MIGRATIONS = (
         "v1.23.0",
         "Project pinning, manual pinned order, and last_activity_at backfill",
         _project_sorting_and_activity,
+    ),
+    SchemaMigration(
+        "v1.24.0",
+        "Persist deletion of channel conversations",
+        _channel_conversation_visibility,
     ),
 )
 

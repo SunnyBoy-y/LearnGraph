@@ -1341,8 +1341,8 @@ def _apply_sqlite_subapp_persistence_migration() -> None:
 # Current schema revision identifier.  Bump this whenever an additive or
 # destructive migration is applied (via apply_schema_migrations) so the startup
 # check catches stale databases before they cause data integrity issues.
-CURRENT_SCHEMA_REVISION = "v1.21.0"
-CURRENT_SCHEMA_DESCRIPTION = "Temporal event_at projection and search index"
+CURRENT_SCHEMA_REVISION = "v1.24.0"
+CURRENT_SCHEMA_DESCRIPTION = "Persist deletion of channel conversations"
 
 
 def _compute_schema_checksum() -> str:

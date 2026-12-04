@@ -30,6 +30,7 @@ from app.services.im_feishu_manager import feishu_listener_manager
 from app.services.im_wechat import wechat_qr_manager
 from app.services.im_wechat_manager import wechat_listener_manager
 from app.services.channel_hub import (
+    delete_hub_conversation,
     list_hub_conversations,
     list_hub_messages,
     retry_hub_message,
@@ -790,6 +791,22 @@ def hub_conversations(
         workspace_id=context.workspace_id,
         user_id=context.principal.user_id,
     )
+
+
+@router.delete("/hub/conversations/{conversation_id}")
+def hub_delete_conversation(
+    conversation_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+) -> dict:
+    _require_personal_workspace(context)
+    delete_hub_conversation(
+        db,
+        workspace_id=context.workspace_id,
+        user_id=context.principal.user_id,
+        conversation_id=conversation_id,
+    )
+    return {"ok": True}
 
 
 @router.get("/hub/conversations/{conversation_id}/messages")

@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -12,6 +13,7 @@ from app.api.deps import WorkspaceContext
 from app.api.routers.im import (
     ChannelHubSendRequest,
     hub_conversations,
+    hub_delete_conversation,
     hub_messages,
     hub_retry_message,
     hub_send,
@@ -19,6 +21,7 @@ from app.api.routers.im import (
 from app.core.config import Settings
 from app.core.database import Base
 from app.core.errors import AppError
+from app.core.migrations import MIGRATIONS
 from app.core.security import Principal
 from app.domain.im_models import (
     ChannelConversation,
@@ -32,6 +35,7 @@ from app.domain.im_models import (
 )
 from app.domain.models import ChatSession, FileRecord, Tenant, User, Workspace
 from app.services import im_channels as im
+from app.services.channel_hub import create_outbound_channel_message
 from app.services.im_media import store_im_bytes
 from app.services.provider_secrets import encrypt_provider_secret
 
@@ -184,6 +188,63 @@ def test_channel_hub_ledger_persists_inbound_outbound_and_survives_session_delet
     filtered = hub_messages(conv_id, db, ctx, q="学习路线", limit=50)
     assert len(filtered["messages"]) == 1
     assert filtered["messages"][0]["id"] == msgs[2]["id"]
+
+
+def test_channel_hub_delete_clears_history_and_keeps_binding(tmp_path: Path):
+    db, settings, ctx, binding = _make_env(tmp_path)
+    db.connection().exec_driver_sql("PRAGMA foreign_keys=ON")
+    source = ChatSession(id="source", workspace_id="w1", title="来源会话", session_kind="standalone")
+    db.add(source)
+    db.flush()
+    binding.session_id = source.id
+    message, delivery = create_outbound_channel_message(
+        db,
+        binding=binding,
+        text="清理前的消息",
+        media_parts=[{"kind": "file", "filename": "notes.txt"}],
+    )
+    db.commit()
+    conversation_id = message.conversation_id
+    message_id, delivery_id = message.id, delivery.id
+    part_id = db.scalar(select(ChannelMessagePart.id).where(ChannelMessagePart.channel_message_id == message_id))
+
+    with pytest.raises(AppError) as unauthorized:
+        hub_delete_conversation(conversation_id, db, WorkspaceContext(
+            Principal("u2", "bob", "t1", "web", "Bob", False),
+            ctx.workspace,
+            {"workspace.read", "workspace.write"},
+        ))
+    assert unauthorized.value.status_code == 403
+    assert hub_delete_conversation(conversation_id, db, ctx) == {"ok": True}
+    assert hub_delete_conversation(conversation_id, db, ctx) == {"ok": True}
+    db.expire_all()
+    assert db.get(IMBinding, binding.id).session_id == source.id
+    assert db.get(ChatSession, source.id) is not None
+    assert db.get(ChannelMessage, message_id) is None
+    assert db.get(ChannelMessagePart, part_id) is None
+    assert db.scalar(select(ChannelDeliveryRecord).where(ChannelDeliveryRecord.id == delivery_id)) is None
+    assert hub_conversations(db, ctx, settings)["conversations"] == []
+    with pytest.raises(AppError) as missing:
+        hub_messages(conversation_id, db, ctx, q=None, limit=50)
+    assert missing.value.status_code == 404
+
+    im.intake(db, binding.connection, binding.sender, "wx-after-delete", "新消息", context_token="ctx-tok-1")
+    conversations = hub_conversations(db, ctx, settings)["conversations"]
+    assert [(item["id"], item["message_count"]) for item in conversations] == [(conversation_id, 1)]
+    messages = hub_messages(conversation_id, db, ctx, q=None, limit=50)["messages"]
+    assert [item["text"] for item in messages] == ["新消息"]
+
+
+def test_channel_hub_visibility_migration_preserves_existing_conversations():
+    migration = next(item for item in MIGRATIONS if item.revision == "v1.24.0")
+    with create_engine("sqlite://").begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE channel_conversations (id VARCHAR(36) PRIMARY KEY)")
+        connection.exec_driver_sql("INSERT INTO channel_conversations (id) VALUES ('existing')")
+        migration.apply(connection)
+        migration.apply(connection)
+        assert connection.exec_driver_sql(
+            "SELECT hidden_from_hub FROM channel_conversations WHERE id = 'existing'"
+        ).scalar_one() == 0
 
 
 def test_channel_hub_direct_send_partial_failure_and_retry(tmp_path: Path):

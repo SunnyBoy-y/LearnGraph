@@ -128,6 +128,13 @@ export function listChannelHubConversations(options?: ApiRequestOptions) {
   return apiClient.get<ChannelHubConversationsResponse>('/im/hub/conversations', options)
 }
 
+export function deleteChannelHubConversation(conversationId: string, options?: ApiRequestOptions) {
+  return apiClient.delete<{ ok: boolean }>(
+    `/im/hub/conversations/${encodeURIComponent(conversationId)}`,
+    options,
+  )
+}
+
 export function listChannelHubMessages(
   conversationId: string,
   params?: { q?: string; limit?: number },

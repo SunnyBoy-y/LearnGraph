@@ -4,8 +4,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.deps import WorkspaceContext
 from app.core.config import Settings
@@ -126,6 +127,9 @@ def _touch_conversation(
     at: datetime | None = None,
 ) -> None:
     conv.last_message_at = at or utc_now()
+    conv.hidden_from_hub = False
+    # Persist visibility even when the conversation was loaded before a concurrent deletion.
+    flag_modified(conv, "hidden_from_hub")
     preview = format_message_preview(text, media_parts)
     if preview:
         conv.last_message_preview = preview
@@ -543,6 +547,7 @@ def list_hub_conversations(
             .where(
                 ChannelConversation.workspace_id == workspace_id,
                 ChannelConversation.user_id == user_id,
+                ChannelConversation.hidden_from_hub.is_(False),
             )
             .order_by(ChannelConversation.last_message_at.desc(), ChannelConversation.created_at.desc())
         )
@@ -716,6 +721,31 @@ def set_channel_agent_binding(
     }
 
 
+def delete_hub_conversation(
+    db: Session,
+    *,
+    workspace_id: str,
+    user_id: str,
+    conversation_id: str,
+) -> None:
+    # Keep the conversation identity so polling cannot recreate a deleted row
+    # from the still-active binding. Recording a new message shows it again.
+    deleted_id = db.scalar(
+        update(ChannelConversation)
+        .where(
+            ChannelConversation.id == conversation_id,
+            ChannelConversation.workspace_id == workspace_id,
+            ChannelConversation.user_id == user_id,
+        )
+        .values(hidden_from_hub=True, last_message_at=None, last_message_preview="")
+        .returning(ChannelConversation.id)
+    )
+    if deleted_id is None:
+        raise AppError(404, "channel_conversation_not_found", "未找到对应的渠道会话")
+    db.execute(delete(ChannelMessage).where(ChannelMessage.conversation_id == deleted_id))
+    db.commit()
+
+
 def list_hub_messages(
     db: Session,
     *,
@@ -726,7 +756,7 @@ def list_hub_messages(
     limit: int = 80,
 ) -> dict[str, Any]:
     conv = db.get(ChannelConversation, conversation_id)
-    if conv is None or conv.workspace_id != workspace_id or conv.user_id != user_id:
+    if conv is None or conv.workspace_id != workspace_id or conv.user_id != user_id or conv.hidden_from_hub:
         raise AppError(404, "channel_conversation_not_found", "Channel conversation not found")
 
     clamped_limit = max(1, min(limit, 200))
@@ -841,7 +871,7 @@ def send_hub_message(
     )
 
     conv = db.get(ChannelConversation, conversation_id)
-    if conv is None or conv.workspace_id != ctx.workspace_id or conv.user_id != ctx.principal.user_id:
+    if conv is None or conv.workspace_id != ctx.workspace_id or conv.user_id != ctx.principal.user_id or conv.hidden_from_hub:
         raise AppError(404, "channel_conversation_not_found", "Channel conversation not found")
 
     normalized_mode = (mode or "direct").strip().casefold()

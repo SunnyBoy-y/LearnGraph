@@ -41,6 +41,47 @@ describe('ChannelHubPage', () => {
     Element.prototype.scrollIntoView = vi.fn()
   })
 
+  it('confirms deletion, preserves the row on failure, and selects the remaining conversation on success', async () => {
+    const user = userEvent.setup()
+    let conversations = [
+      { id: 'old-feishu', platform: 'feishu', title: '飞书旧会话', bound: false },
+      { id: 'wechat', platform: 'wechat', title: '微信会话', bound: true },
+    ]
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path: string) => {
+      if (path === '/im/hub/conversations') {
+        return { personal_workspace: true, durable_queue_enabled: true, conversations }
+      }
+      if (path.startsWith('/im/hub/conversations/')) {
+        return { conversation_id: path.split('/')[4], messages: [] }
+      }
+      return []
+    })
+    const deleteRequest = vi.spyOn(apiClient, 'delete')
+      .mockRejectedValueOnce(new Error('删除失败'))
+      .mockImplementationOnce(async () => {
+        conversations = conversations.filter((conv) => conv.id !== 'old-feishu')
+        return { ok: true }
+      })
+
+    renderHub('/w/ws-1/channels/old-feishu')
+    const deleteButton = await screen.findByRole('button', { name: '删除会话 飞书旧会话' })
+    await user.click(deleteButton)
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('飞书旧会话')
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    expect(deleteRequest).not.toHaveBeenCalled()
+    expect(deleteButton).toHaveFocus()
+
+    await user.click(deleteButton)
+    await user.click(screen.getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认删除' })).toBeEnabled())
+    expect(deleteRequest).toHaveBeenCalledWith('/im/hub/conversations/old-feishu', undefined)
+
+    await user.click(screen.getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(deleteButton).not.toBeInTheDocument())
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(screen.getByTestId('channel-detail-header')).toHaveTextContent('微信会话')
+  })
+
   it('renders channel list, ledger messages with source attribution, dual-mode send, and retry', async () => {
     const user = userEvent.setup()
 

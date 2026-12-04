@@ -27,9 +27,11 @@ import {
   Search,
   Send,
   Settings2,
+  Trash2,
   X,
 } from 'lucide-react'
 import {
+  deleteChannelHubConversation,
   listChannelHubConversations,
   listChannelHubMessages,
   retryChannelHubMessage,
@@ -39,6 +41,15 @@ import {
 } from '@/api/channels'
 import { listAgentIdentities } from '@/api/living-agent'
 import { uploadFile } from '@/api/files'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
@@ -264,6 +275,7 @@ export function ChannelHubPage() {
   const [mobileShowDetail, setMobileShowDetail] = useState(Boolean(routeConversationId))
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [createAgentOpen, setCreateAgentOpen] = useState(false)
+  const [conversationToDelete, setConversationToDelete] = useState<ChannelConversationSummary | null>(null)
   const [sendMode, setSendMode] = useState<'agent' | 'direct'>('agent')
   const [selectedModel, setSelectedModel] = useState<{ providerId: string; modelId: string }>({
     providerId: '',
@@ -286,6 +298,7 @@ export function ChannelHubPage() {
   const lastConversationIdRef = useRef<string | null>(null)
   const lastMessageTailIdRef = useRef<string | null>(null)
   const longPressTimerRef = useRef<number | null>(null)
+  const deleteTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(searchQuery.trim()), 250)
@@ -315,8 +328,9 @@ export function ChannelHubPage() {
     }
   }, [contextMenu])
 
+  const conversationsKey = workspaceQueryKey(workspaceId, 'channel-hub', 'conversations')
   const conversationsQuery = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, 'channel-hub', 'conversations'),
+    queryKey: conversationsKey,
     queryFn: () => listChannelHubConversations(),
     enabled: Boolean(workspaceId),
     refetchInterval: 15_000,
@@ -370,7 +384,8 @@ export function ChannelHubPage() {
       }),
     enabled: Boolean(workspaceId && activeConversation?.id),
     refetchInterval: activeConversation?.active_reply_in_progress ? 3_000 : 12_000,
-    placeholderData: keepPreviousData,
+    placeholderData: (previous) =>
+      previous?.conversation_id === activeConversation?.id ? previous : undefined,
   })
 
   const messages = messagesQuery.data?.messages ?? []
@@ -427,6 +442,36 @@ export function ChannelHubPage() {
       }
     }
   }, [activeConversation?.id, messages, scrollToBottom])
+
+  const deleteMutation = useMutation({
+    mutationFn: (conversationId: string) => deleteChannelHubConversation(conversationId),
+    onSuccess: async (_result, conversationId) => {
+      await queryClient.cancelQueries({ queryKey: conversationsKey })
+      queryClient.setQueryData<typeof conversationsQuery.data>(conversationsKey, (previous) =>
+        previous && {
+          ...previous,
+          conversations: previous.conversations.filter((conv) => conv.id !== conversationId),
+        },
+      )
+      queryClient.removeQueries({
+        queryKey: workspaceQueryKey(workspaceId, 'channel-hub', 'messages', conversationId),
+      })
+      if (activeConversation?.id === conversationId) {
+        setSelectedId(null)
+        setMobileShowDetail(false)
+        setDraftText('')
+        setQuotedDraft(null)
+        setPendingFiles([])
+      }
+      if (routeConversationId === conversationId) {
+        navigate(`/w/${workspaceId}/channels`, { replace: true })
+      }
+      setConversationToDelete(null)
+      void queryClient.invalidateQueries({ queryKey: conversationsKey })
+      toast.success('已删除渠道会话')
+    },
+    onError: (error) => toast.error(error.message || '删除渠道会话失败'),
+  })
 
   const sendMutation = useMutation({
     mutationFn: async (textOverride?: string) => {
@@ -737,14 +782,15 @@ export function ChannelHubPage() {
                   {conversations.map((conv) => {
                     const selected = activeConversation?.id === conv.id
                     return (
-                      <li key={conv.id}>
+                      <li
+                        className={cn(
+                          'flex items-center rounded-lg pr-1.5 transition-colors',
+                          selected ? 'bg-muted/85' : 'hover:bg-muted/45 focus-within:bg-muted/45',
+                        )}
+                        key={conv.id}
+                      >
                         <button
-                          className={cn(
-                            'flex min-h-[60px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors',
-                            selected
-                              ? 'bg-muted/85 text-foreground'
-                              : 'text-foreground hover:bg-muted/45',
-                          )}
+                          className="flex min-h-[60px] min-w-0 flex-1 items-center gap-2.5 rounded-lg py-2 pr-1.5 pl-2.5 text-left text-foreground"
                           data-testid={`channel-item-${conv.platform}`}
                           onClick={() => handleSelectConversation(conv)}
                           type="button"
@@ -770,6 +816,20 @@ export function ChannelHubPage() {
                             </div>
                           </div>
                         </button>
+                        <Button
+                          aria-label={`删除会话 ${conv.title}`}
+                          className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          onClick={(event) => {
+                            deleteTriggerRef.current = event.currentTarget
+                            setConversationToDelete(conv)
+                          }}
+                          size="icon-sm"
+                          title="删除会话"
+                          type="button"
+                          variant="ghost"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
                       </li>
                     )
                   })}
@@ -1390,6 +1450,41 @@ export function ChannelHubPage() {
           ) : null}
         </DialogContent>
       </Dialog>
+
+      <AlertDialog
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending) setConversationToDelete(null)
+        }}
+        open={Boolean(conversationToDelete)}
+      >
+        <AlertDialogContent onCloseAutoFocus={(event) => {
+          if (deleteTriggerRef.current?.isConnected) {
+            event.preventDefault()
+            deleteTriggerRef.current.focus()
+          }
+        }}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除渠道会话？</AlertDialogTitle>
+            <AlertDialogDescription>
+              将删除「{conversationToDelete?.title}」在渠道中心的通信记录，删除后无法恢复。
+              {conversationToDelete?.bound ? '渠道仍可接收消息，有新消息时会话会重新显示。' : ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteMutation.isPending}>取消</AlertDialogCancel>
+            <Button
+              disabled={deleteMutation.isPending}
+              onClick={() => {
+                if (conversationToDelete) deleteMutation.mutate(conversationToDelete.id)
+              }}
+              type="button"
+              variant="destructive"
+            >
+              {deleteMutation.isPending ? '正在删除…' : '确认删除'}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Reuse existing IMChannelsSettings inside a modal dialog */}
       <Dialog

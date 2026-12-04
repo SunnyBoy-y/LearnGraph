@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.domain.models import Base, LenientJSON, TimestampMixin, WorkspaceScopedMixin, new_id
@@ -123,6 +123,7 @@ class ChannelConversation(Base, TimestampMixin, WorkspaceScopedMixin):
     agent_identity_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_message_preview: Mapped[str] = mapped_column(Text, default="")
+    hidden_from_hub: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class ChannelMessage(Base, TimestampMixin, WorkspaceScopedMixin):

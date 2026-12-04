@@ -41,7 +41,7 @@ const mockIdentities: AgentIdentitySummary[] = [
   },
 ]
 
-const mockConversations: ChannelConversationSummary[] = [
+let mockConversations: ChannelConversationSummary[] = [
   {
     id: 'conv-feishu',
     platform: 'feishu',
@@ -520,6 +520,7 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
 
 // Wire local preview mock handlers onto apiClient for standalone interactive preview
 ;(apiClient as unknown as { get: (path: string) => Promise<unknown> }).get = async (path: string) => {
+  if (path === '/settings') return []
   if (path === '/living-agent/identities') {
     return mockIdentities.map((agent) => ({
       ...agent,
@@ -660,6 +661,15 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
     throw new Error('404 File expired locally')
   }
   return new Blob(['# 架构优化报告\n\n渠道中心统一消息工作台改造完成。'], { type: 'text/markdown' })
+}
+
+apiClient.delete = async <TResponse,>(path: string): Promise<TResponse> => {
+  const match = path.match(/^\/im\/hub\/conversations\/([^/?]+)$/)
+  if (!match) throw new Error('预览不支持此操作')
+  const conversationId = decodeURIComponent(match[1])
+  mockConversations = mockConversations.filter((conv) => conv.id !== conversationId)
+  delete mockMessagesByConv[conversationId]
+  return { ok: true } as TResponse
 }
 
 const mockAuth: AuthContextValue = {
