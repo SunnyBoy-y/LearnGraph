@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from html import escape
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
@@ -898,6 +900,46 @@ class FeishuOAuthStartRequest(BaseModel):
     scope: str | None = Field(default=None, max_length=2000)
 
 
+def _feishu_callback_url(request: Request, settings: AppSettings) -> str:
+    callback = request.url_for("feishu_oauth_callback")
+    callback_path = str(request.app.url_path_for("feishu_oauth_callback"))
+    configured = settings.feishu_oauth_redirect_uri.strip()
+    redirect_uri = configured or str(callback)
+    try:
+        parsed = urlsplit(redirect_uri)
+        if (
+            parsed.scheme in {"http", "https"}
+            and parsed.hostname
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.query
+            and not parsed.fragment
+            and not any(ch.isspace() for ch in redirect_uri)
+            and parsed.path.endswith(callback_path)
+            and not any(ch in redirect_uri for ch in "\\?#")
+        ):
+            return redirect_uri
+    except ValueError:
+        pass
+    raise AppError(
+        500, "feishu_oauth_callback_misconfigured",
+        "飞书授权回调地址无效，请检查服务端的 LEARNGRAPH_FEISHU_OAUTH_REDIRECT_URI 配置。",
+    )
+
+
+@router.get("/feishu/oauth/setup")
+def feishu_oauth_setup(request: Request, db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
+    _require_personal_workspace(context)
+    from app.services.feishu_oauth import get_oauth_setup
+
+    return get_oauth_setup(
+        db, settings,
+        workspace_id=context.workspace_id,
+        user_id=context.principal.user_id,
+        redirect_uri=_feishu_callback_url(request, settings),
+    )
+
+
 @router.get("/feishu/oauth/status")
 def feishu_oauth_status(db: DB, context: CurrentWorkspace) -> dict:
     _require_personal_workspace(context)
@@ -917,9 +959,9 @@ def start_feishu_oauth(
     _require_personal_workspace(context)
     from app.services.feishu_oauth import build_authorize_url
 
-    redirect_uri = (body.redirect_uri if body and body.redirect_uri else "").strip()
-    if not redirect_uri:
-        redirect_uri = str(request.url_for("feishu_oauth_callback"))
+    redirect_uri = _feishu_callback_url(request, settings)
+    if body and body.redirect_uri and body.redirect_uri.strip() != redirect_uri:
+        raise AppError(422, "feishu_oauth_callback_mismatch", "请使用 LearnGraph 设置中显示的飞书授权回调地址。")
     return build_authorize_url(
         db,
         settings,
@@ -927,6 +969,18 @@ def start_feishu_oauth(
         user_id=context.principal.user_id,
         redirect_uri=redirect_uri,
         scope=body.scope if body else None,
+    )
+
+
+def _feishu_callback_page(title: str, message: str, status_code: int = 200) -> HTMLResponse:
+    return HTMLResponse(
+        f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'<title>{escape(title)}</title></head>'
+        f'<body style="font-family:sans-serif;padding:32px;text-align:center">'
+        f'<h2>{escape(title)}</h2><p>{escape(message)}</p></body></html>',
+        status_code=status_code,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
 
 
@@ -938,26 +992,21 @@ def feishu_oauth_callback(
     state: str = Query(default=""),
     error: str = Query(default=""),
 ) -> HTMLResponse:
+    from app.services.feishu_oauth import discard_oauth_state, exchange_code_for_token
+
     if error:
-        return HTMLResponse(
-            f"<html><body><h3>飞书授权已取消或失败：{error}</h3><script>window.close();</script></body></html>",
-            status_code=400,
-        )
+        if not discard_oauth_state(state):
+            return _feishu_callback_page("授权会话已失效", "请返回 LearnGraph 重新发起授权。", 400)
+        return _feishu_callback_page("飞书授权未完成", "你可以关闭此标签页，返回 LearnGraph 重新发起授权。", 400)
     if not code or not state:
-        return HTMLResponse("<html><body><h3>缺少授权参数</h3></body></html>", status_code=400)
-    from app.services.feishu_oauth import exchange_code_for_token
+        return _feishu_callback_page("缺少授权参数", "请返回 LearnGraph 重新发起授权。", 400)
 
     try:
         token_row = exchange_code_for_token(db, settings, code=code, state=state)
     except AppError as exc:
-        return HTMLResponse(f"<html><body><h3>授权失败：{exc.message}</h3></body></html>", status_code=exc.status_code)
+        return _feishu_callback_page("飞书授权失败", exc.message, exc.status_code)
     who = token_row.name or token_row.open_id or "飞书用户"
-    return HTMLResponse(
-        f"<html><body style='font-family:sans-serif;padding:32px;text-align:center;'>"
-        f"<h2>飞书办公生态授权成功</h2><p>已授权账号：{who}，可以关闭此窗口并返回 LearnGraph。</p>"
-        f"<script>if(window.opener){{window.opener.postMessage({{type:'feishu-oauth-complete'}},'*');}}setTimeout(()=>window.close(),1200);</script>"
-        f"</body></html>"
-    )
+    return _feishu_callback_page("飞书办公生态授权成功", f"已授权账号：{who}。可以关闭此标签页并返回 LearnGraph。")
 
 
 @router.delete("/feishu/oauth")

@@ -49,6 +49,11 @@ export default defineConfig(({ mode }) => {
             changeOrigin: true,
           },
         } : {}),
+        '/api/v1/im/feishu/oauth': {
+          target: backendOrigin,
+          // Keep the browser-facing host for OAuth callbacks behind Vite.
+          changeOrigin: false,
+        },
         '/api': {
           target: backendOrigin,
           changeOrigin: true,

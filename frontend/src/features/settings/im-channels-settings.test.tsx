@@ -43,6 +43,38 @@ describe('IMChannelsSettings', () => {
     vi.restoreAllMocks()
   })
 
+  it('shows the exact callback, opens authorization through a link, and refreshes the account status', async () => {
+    const setup = {
+      redirect_uri: 'https://learn.example.test/api/v1/im/feishu/oauth/callback',
+      developer_url: 'https://open.feishu.cn/app/cli_test/safe',
+      scope: '',
+    }
+    let authorized = false
+    vi.spyOn(apiClient, 'get').mockImplementation(async path => {
+      if (path === '/im/feishu/oauth/setup') return setup
+      return {
+        configured: path === '/im/feishu', personal_workspace: true, bound: true,
+        app_id: 'cli_test', config_source: 'user',
+        oauth_status: { authorized, name: authorized ? '测试用户' : null, expires_at: authorized ? '2099-01-01' : null },
+      }
+    })
+    const authorizeUrl = `https://accounts.feishu.cn/open-apis/authen/v1/authorize?redirect_uri=${encodeURIComponent(setup.redirect_uri)}`
+    vi.spyOn(apiClient, 'post').mockResolvedValue({ ...setup, authorize_url: authorizeUrl, expires_in: 600 })
+    const user = userEvent.setup()
+    renderPanel()
+
+    expect(await screen.findByText(setup.redirect_uri)).toBeVisible()
+    expect(screen.getByRole('link', { name: '安全设置' })).toHaveAttribute('href', setup.developer_url)
+    await user.click(screen.getByRole('button', { name: '授权访问飞书办公生态' }))
+    const link = await screen.findByRole('link', { name: '前往飞书授权' })
+    expect(link).toHaveAttribute('href', authorizeUrl)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(screen.getByText('未授权')).toBeVisible()
+    authorized = true
+    await user.click(screen.getByRole('button', { name: '刷新授权状态' }))
+    expect(await screen.findByText('已授权 · 测试用户')).toBeVisible()
+  })
+
   it('starts Feishu QR login, renders QR code, and supports manual config toggle', async () => {
     const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async path => {
       if (path === '/im/feishu') {

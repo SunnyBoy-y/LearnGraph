@@ -173,6 +173,8 @@ services:
       <<: *app-environment
       LEARNGRAPH_FEISHU_APP_ID: ${LEARNGRAPH_FEISHU_APP_ID:-}
       LEARNGRAPH_FEISHU_APP_SECRET: ${LEARNGRAPH_FEISHU_APP_SECRET:-}
+      LEARNGRAPH_FEISHU_OAUTH_REDIRECT_URI: ${LEARNGRAPH_FEISHU_OAUTH_REDIRECT_URI:-}
+      LEARNGRAPH_FEISHU_OAUTH_SCOPES: ${LEARNGRAPH_FEISHU_OAUTH_SCOPES:-}
       # Bridge bearer token mounted from the real machine (written by
       # scripts/host-bridge.mjs). The backend sends it as
       # X-LearnGraph-Host-Bridge-Token on outbound bridge calls. If the file

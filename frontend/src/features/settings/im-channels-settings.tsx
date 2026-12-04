@@ -97,6 +97,12 @@ type FeishuQrStartResponse = {
   interval: number
 }
 
+type FeishuOAuthSetup = {
+  redirect_uri: string
+  developer_url: string
+  scope: string
+}
+
 type FeishuQrPollResponse = {
   status: 'pending' | 'confirmed' | 'denied' | 'expired' | 'error'
   interval?: number
@@ -416,6 +422,7 @@ function FeishuChannelSection({
   const [editingConfig, setEditingConfig] = useState(false)
   const [appId, setAppId] = useState('')
   const [appSecret, setAppSecret] = useState('')
+  const [oauthLink, setOAuthLink] = useState<{ url: string; expiresAt: number } | null>(null)
   const [qrSession, setQrSession] = useState<{
     sessionId: string
     qrUrl: string
@@ -430,6 +437,7 @@ function FeishuChannelSection({
   const status = useQuery({
     queryKey: ['im-feishu', workspaceId],
     queryFn: () => apiClient.get<FeishuStatus>(feishuEndpoint, options),
+    refetchOnWindowFocus: 'always',
     refetchInterval: query => {
       const d = query.state.data
       const conn = d ? resolveFeishuConnectionStatus(d) : 'disconnected'
@@ -437,6 +445,25 @@ function FeishuChannelSection({
       return adaptivePollInterval(ms)
     },
   })
+  const data = status.data
+  const connStatus = data ? resolveFeishuConnectionStatus(data) : 'disconnected'
+  const oauthSetup = useQuery({
+    queryKey: ['im-feishu-oauth-setup', workspaceId, data?.app_id],
+    queryFn: () => apiClient.get<FeishuOAuthSetup>(`${feishuEndpoint}/oauth/setup`, options),
+    enabled: Boolean(data?.personal_workspace && data.configured && !qrSession),
+    staleTime: 60_000,
+    retry: false,
+  })
+
+  useEffect(() => {
+    setOAuthLink(null)
+  }, [workspaceId, data?.app_id, data?.oauth_status?.expires_at])
+
+  useEffect(() => {
+    if (!oauthLink) return
+    const timer = window.setTimeout(() => setOAuthLink(null), Math.max(0, oauthLink.expiresAt - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [oauthLink])
 
   useEffect(() => {
     activeQrSessionIdRef.current = qrSession?.sessionId ?? null
@@ -688,30 +715,24 @@ function FeishuChannelSection({
     }
   }
 
-  useEffect(() => {
-    const onMsg = (ev: MessageEvent) => {
-      if (ev.data && typeof ev.data === 'object' && (ev.data as { type?: string }).type === 'feishu-oauth-complete') {
-        void queryClient.invalidateQueries({ queryKey: ['im-feishu', workspaceId] })
-        toast.success('飞书办公生态个人授权成功')
-      }
-    }
-    window.addEventListener('message', onMsg)
-    return () => window.removeEventListener('message', onMsg)
-  }, [queryClient, workspaceId])
-
   async function startFeishuOAuth() {
     setError('')
     setBusy(true)
+    setOAuthLink(null)
     try {
-      const res = await apiClient.post<{ authorize_url: string }, Record<string, never>>(
+      const res = await apiClient.post<FeishuOAuthSetup & { authorize_url: string; expires_in: number }, Record<string, never>>(
         `${feishuEndpoint}/oauth/start`,
         {},
         options,
       )
-      if (res.authorize_url) {
-        window.open(res.authorize_url, '_blank', 'noopener,noreferrer')
-        toast.success('已打开飞书授权页面，请在浏览器中确认授权')
+      queryClient.setQueryData<FeishuOAuthSetup>(['im-feishu-oauth-setup', workspaceId, data?.app_id], {
+        redirect_uri: res.redirect_uri, developer_url: res.developer_url, scope: res.scope,
+      })
+      const url = new URL(res.authorize_url)
+      if (url.origin !== 'https://accounts.feishu.cn' && url.origin !== 'https://accounts.larksuite.com') {
+        throw new Error('Invalid authorization URL')
       }
+      setOAuthLink({ url: url.href, expiresAt: Date.now() + res.expires_in * 1000 })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '发起飞书个人授权失败')
     } finally {
@@ -724,6 +745,7 @@ function FeishuChannelSection({
     setBusy(true)
     try {
       const updated = await apiClient.delete<FeishuStatus>(`${feishuEndpoint}/oauth`, options)
+      setOAuthLink(null)
       queryClient.setQueryData(['im-feishu', workspaceId], updated)
       toast.success('已取消飞书个人授权')
     } catch (err) {
@@ -732,9 +754,6 @@ function FeishuChannelSection({
       setBusy(false)
     }
   }
-
-  const data = status.data
-  const connStatus = data ? resolveFeishuConnectionStatus(data) : 'disconnected'
 
   return (
     <ConnectorSection title="飞书" description="通过飞书机器人私聊提问，并在 LearnGraph 继续同一条会话。" variant={variant} status={connStatus} pending={status.isPending} failed={status.isError} personal={data?.personal_workspace}>
@@ -937,17 +956,50 @@ function FeishuChannelSection({
                   <span className="text-xs text-muted-foreground">
                     {data.oauth_status?.authorized
                       ? `已授权${data.oauth_status.name ? ` · ${data.oauth_status.name}` : ''}`
-                      : '未授权'}
+                      : data.oauth_status?.expired ? '授权已过期' : '未授权'}
                   </span>
                 </div>
                 <p className="text-xs leading-5 text-muted-foreground">
-                  授权后，LearnGraph Agent 可在微信、飞书或网页端为您读写个人云文档、知识库、多维表格、日程与任务。
+                  办公功能取决于飞书应用已开通、且你实际同意的权限。
                 </p>
+                {oauthSetup.data ? (
+                  <details open={data.oauth_status?.authorized ? undefined : true} className="space-y-2 text-xs leading-5">
+                    <summary className="cursor-pointer font-medium">飞书重定向 URL</summary>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="min-w-0 flex-1 basis-52 select-all break-all rounded bg-muted px-2 py-1">{oauthSetup.data.redirect_uri}</code>
+                      <Button type="button" size="sm" variant="outline" onClick={async () => {
+                        try {
+                          if (oauthSetup.data) await navigator.clipboard.writeText(oauthSetup.data.redirect_uri)
+                          toast.success('已复制重定向 URL')
+                        } catch {
+                          toast.error('复制失败，请选中地址手动复制')
+                        }
+                      }}><Copy className="size-3.5" />复制</Button>
+                    </div>
+                    <p className="text-muted-foreground">
+                      首次授权或遇到飞书错误 20029 时，请在对应应用的{' '}
+                      <a href={oauthSetup.data.developer_url} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline underline-offset-2">安全设置</a>
+                      {' '}添加这条完整地址。
+                    </p>
+                  </details>
+                ) : oauthSetup.isError ? (
+                  <p role="alert" className="text-xs text-destructive">{oauthSetup.error instanceof ApiError ? oauthSetup.error.message : '无法读取飞书重定向 URL。'}</p>
+                ) : null}
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" size="sm" variant={data.oauth_status?.authorized ? 'outline' : 'default'} disabled={busy} onClick={() => void startFeishuOAuth()}>
-                    {data.oauth_status?.authorized ? '重新授权' : '授权访问飞书办公生态'}
+                  <Button type="button" size="sm" variant={oauthLink || data.oauth_status?.authorized ? 'outline' : 'default'} disabled={busy} onClick={() => void startFeishuOAuth()}>
+                    {oauthLink ? '重新生成链接' : data.oauth_status?.authorized ? '重新授权' : '授权访问飞书办公生态'}
                   </Button>
-                  {data.oauth_status?.authorized && (
+                  {oauthLink && (
+                    <>
+                      <Button asChild size="sm">
+                        <a href={oauthLink.url} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-3.5" />前往飞书授权</a>
+                      </Button>
+                      <Button type="button" size="sm" variant="ghost" onClick={() => void status.refetch()}>
+                        <RefreshCw className="size-3.5" />刷新授权状态
+                      </Button>
+                    </>
+                  )}
+                  {(data.oauth_status?.authorized || data.oauth_status?.expired) && (
                     <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void revokeFeishuOAuth()}>
                       取消授权
                     </Button>

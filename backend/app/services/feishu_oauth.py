@@ -1,7 +1,7 @@
 """Feishu User OAuth 2.0 & Dual-Identity Token Manager."""
 from __future__ import annotations
 
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import secrets
 import threading
 import time
@@ -16,20 +16,10 @@ from app.core.errors import AppError
 from app.domain.im_models import FeishuUserOAuthToken, IMChannelConfig
 from app.domain.models import utc_now
 from app.services.im_channels import decrypt_feishu_credentials, feishu_config_for_user
-from app.services.im_feishu import _tenant_token, accounts_base, open_api_base
+from app.services.im_feishu import accounts_base, open_api_base
 from app.services.provider_secrets import decrypt_secret_fields, encrypt_provider_secret
 
-DEFAULT_FEISHU_OAUTH_SCOPES = (
-    "offline_access "
-    "docx:document docx:document:readonly "
-    "drive:drive drive:drive:readonly "
-    "wiki:wiki wiki:wiki:readonly "
-    "bitable:app bitable:app:readonly "
-    "sheets:spreadsheet sheets:spreadsheet:readonly "
-    "calendar:calendar calendar:calendar:readonly "
-    "task:task:read task:task:write task:tasklist:read task:tasklist:write "
-    "contact:user.base:readonly"
-)
+OAUTH_STATE_TTL_SECONDS = 600
 
 
 class _OAuthStateStore:
@@ -39,11 +29,11 @@ class _OAuthStateStore:
         self._lock = threading.Lock()
         self._states: dict[str, dict] = {}
 
-    def issue(self, *, workspace_id: str, user_id: str, redirect_uri: str, domain: str) -> str:
+    def issue(self, *, workspace_id: str, user_id: str, redirect_uri: str, domain: str, app_id: str) -> str:
         state = secrets.token_urlsafe(24)
         now = time.monotonic()
         with self._lock:
-            expired = [k for k, v in self._states.items() if now - v["created_at"] > 600]
+            expired = [k for k, v in self._states.items() if now - v["created_at"] > OAUTH_STATE_TTL_SECONDS]
             for k in expired:
                 self._states.pop(k, None)
             self._states[state] = {
@@ -51,6 +41,7 @@ class _OAuthStateStore:
                 "user_id": user_id,
                 "redirect_uri": redirect_uri,
                 "domain": domain,
+                "app_id": app_id,
                 "created_at": now,
             }
         return state
@@ -60,7 +51,7 @@ class _OAuthStateStore:
             entry = self._states.pop(state, None)
         if not entry:
             return None
-        if time.monotonic() - entry["created_at"] > 600:
+        if time.monotonic() - entry["created_at"] > OAUTH_STATE_TTL_SECONDS:
             return None
         return entry
 
@@ -92,20 +83,47 @@ def build_authorize_url(
     scope: str | None = None,
 ) -> dict:
     app_id, _app_secret, domain = _resolve_feishu_app(db, settings, workspace_id=workspace_id, user_id=user_id)
-    state = _oauth_states.issue(workspace_id=workspace_id, user_id=user_id, redirect_uri=redirect_uri, domain=domain)
+    state = _oauth_states.issue(
+        workspace_id=workspace_id, user_id=user_id, redirect_uri=redirect_uri, domain=domain, app_id=app_id,
+    )
     base = accounts_base(domain)
     params = {
         "client_id": app_id,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": (scope or DEFAULT_FEISHU_OAUTH_SCOPES).strip(),
         "state": state,
     }
+    scopes = _requested_scopes(settings, scope)
+    if scopes:
+        params["scope"] = scopes
     return {
         "authorize_url": f"{base}/open-apis/authen/v1/authorize?{urlencode(params)}",
+        "expires_in": OAUTH_STATE_TTL_SECONDS,
         "state": state,
+        **_oauth_setup(app_id, domain, redirect_uri, scopes),
+    }
+
+
+def _requested_scopes(settings: Settings, scope: str | None = None) -> str:
+    return " ".join(dict.fromkeys((settings.feishu_oauth_scopes if scope is None else scope).split()))
+
+
+def _oauth_setup(app_id: str, domain: str, redirect_uri: str, scope: str) -> dict:
+    return {
+        "redirect_uri": redirect_uri,
+        "developer_url": f"{open_api_base(domain).removesuffix('/open-apis')}/app/{app_id}/safe",
+        "scope": scope,
         "domain": domain,
     }
+
+
+def get_oauth_setup(db: Session, settings: Settings, *, workspace_id: str, user_id: str, redirect_uri: str) -> dict:
+    app_id, _, domain = _resolve_feishu_app(db, settings, workspace_id=workspace_id, user_id=user_id)
+    return _oauth_setup(app_id, domain, redirect_uri, _requested_scopes(settings))
+
+
+def discard_oauth_state(state: str) -> bool:
+    return _oauth_states.pop(state) is not None
 
 
 def _save_token_row(
@@ -155,23 +173,17 @@ def _save_token_row(
         db.add(row)
     else:
         row.domain = domain
-        if open_id:
-            row.open_id = open_id
-        if union_id:
-            row.union_id = union_id
-        if name:
-            row.name = name
-        if scope:
-            row.scope = scope
+        row.open_id = open_id
+        row.union_id = union_id
+        row.name = name
+        row.scope = scope
         row.access_token_ciphertext = enc_access.ciphertext
-        if enc_refresh:
-            row.refresh_token_ciphertext = enc_refresh.ciphertext
+        row.refresh_token_ciphertext = enc_refresh.ciphertext if enc_refresh else ""
         row.secret_algorithm = enc_access.algorithm
         row.secret_key_provider = enc_access.key_provider
         row.secret_key_version = enc_access.key_version
         row.expires_at = exp_at
-        if ref_exp_at:
-            row.refresh_expires_at = ref_exp_at
+        row.refresh_expires_at = ref_exp_at
     db.commit()
     db.refresh(row)
     return row
@@ -190,12 +202,14 @@ def exchange_code_for_token(
     workspace_id = entry["workspace_id"]
     user_id = entry["user_id"]
     app_id, app_secret, domain = _resolve_feishu_app(db, settings, workspace_id=workspace_id, user_id=user_id)
+    if (app_id, domain) != (entry["app_id"], entry["domain"]):
+        raise AppError(400, "feishu_oauth_app_changed", "飞书应用已更换，请重新发起授权。")
     api_base = open_api_base(domain)
     try:
         with httpx.Client(timeout=15, follow_redirects=False) as client:
             resp = client.post(
-                f"{api_base}/authen/v2/oauth/token",
-                json={
+                f"{accounts_base(domain)}/oauth/v3/token",
+                data={
                     "grant_type": "authorization_code",
                     "client_id": app_id,
                     "client_secret": app_secret,
@@ -203,29 +217,18 @@ def exchange_code_for_token(
                     "redirect_uri": entry["redirect_uri"],
                 },
             )
-            data = resp.json() if resp.content else {}
-            if resp.status_code >= 400 or (isinstance(data, dict) and data.get("code", 0) != 0 and not data.get("access_token")):
-                # Fallback to v1 oidc/access_token when v2 is unavailable
-                t_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
-                v1 = client.post(
-                    f"{api_base}/authen/v1/oidc/access_token",
-                    headers={"Authorization": f"Bearer {t_token}"},
-                    json={"grant_type": "authorization_code", "code": code},
-                )
-                v1_data = v1.json() if v1.content else {}
-                if v1.status_code >= 400 or v1_data.get("code", 0) != 0:
-                    msg = str(v1_data.get("msg") or v1_data.get("error_description") or data.get("error_description") or "飞书 OAuth 换取 Token 失败")
-                    raise AppError(422, "feishu_oauth_exchange_failed", msg)
-                token_payload = v1_data.get("data") or {}
-            else:
-                token_payload = data.get("data") if isinstance(data.get("data"), dict) else data
+            token_payload = _token_payload(resp)
+            if token_payload is None:
+                data = resp.json() if resp.content else {}
+                message = data.get("error_description") or data.get("msg") or f"HTTP {resp.status_code}"
+                raise AppError(422, "feishu_oauth_exchange_failed", f"飞书未接受授权：{message}")
 
             access_token = str(token_payload.get("access_token") or "").strip()
             refresh_token = str(token_payload.get("refresh_token") or "").strip()
             if not access_token:
                 raise AppError(422, "feishu_oauth_exchange_failed", "飞书未返回有效的 access_token")
             expires_in = int(token_payload.get("expires_in") or 7200)
-            refresh_expires_in = token_payload.get("refresh_expires_in") or token_payload.get("refresh_token_expires_in")
+            refresh_expires_in = _refresh_expires_in(token_payload)
             scope = str(token_payload.get("scope") or "").strip()
 
             open_id = None
@@ -257,11 +260,37 @@ def exchange_code_for_token(
         access_token=access_token,
         refresh_token=refresh_token,
         expires_in=expires_in,
-        refresh_expires_in=int(refresh_expires_in) if refresh_expires_in else None,
+        refresh_expires_in=refresh_expires_in,
         scope=scope,
         open_id=open_id,
         union_id=union_id,
         name=name,
+    )
+
+
+def _token_payload(response: httpx.Response) -> dict | None:
+    if response.status_code >= 500 or response.status_code == 429:
+        raise AppError(503, "feishu_unavailable", "飞书授权服务暂时不可用，请稍后重试。")
+    data = response.json() if response.content else {}
+    if not isinstance(data, dict):
+        raise ValueError("Invalid Feishu token response")
+    if not response.is_success or data.get("code", 0) != 0 or data.get("error"):
+        return None
+    return data["data"] if isinstance(data.get("data"), dict) else data
+
+
+def _refresh_expires_in(payload: dict) -> int | None:
+    seconds = payload.get("refresh_token_expires_in") or payload.get("refresh_expires_in")
+    return int(seconds) if seconds is not None else None
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _can_refresh(row: FeishuUserOAuthToken, now: datetime) -> bool:
+    return bool(row.refresh_token_ciphertext) and (
+        row.refresh_expires_at is None or _as_utc(row.refresh_expires_at) > now
     )
 
 
@@ -292,11 +321,13 @@ def get_valid_user_access_token(
         key_provider=row.secret_key_provider,
         key_version=row.secret_key_version,
     )
-    exp = row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
-    if exp > utc_now() + timedelta(minutes=5):
+    now = utc_now()
+    exp = _as_utc(row.expires_at)
+    can_refresh = _can_refresh(row, now)
+    if exp > now + timedelta(minutes=5) or (exp > now and not can_refresh):
         return access_token, row.domain or "feishu"
 
-    if not row.refresh_token_ciphertext:
+    if not can_refresh:
         raise AppError(403, "feishu_user_oauth_expired", "飞书个人授权已过期且无刷新凭据，请重新授权。")
     refresh_token = decrypt_secret_fields(
         settings,
@@ -306,21 +337,20 @@ def get_valid_user_access_token(
         key_version=row.secret_key_version,
     )
     app_id, app_secret, domain = _resolve_feishu_app(db, settings, workspace_id=workspace_id, user_id=user_id)
-    api_base = open_api_base(domain)
     try:
         with httpx.Client(timeout=15, follow_redirects=False) as client:
-            t_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
             r_resp = client.post(
-                f"{api_base}/authen/v1/oidc/refresh_access_token",
-                headers={"Authorization": f"Bearer {t_token}"},
-                json={"grant_type": "refresh_token", "refresh_token": refresh_token},
+                f"{accounts_base(domain)}/oauth/v3/token",
+                data={
+                    "grant_type": "refresh_token", "refresh_token": refresh_token,
+                    "client_id": app_id, "client_secret": app_secret,
+                },
             )
-            r_data = r_resp.json() if r_resp.content else {}
-            if r_resp.status_code >= 400 or r_data.get("code", 0) != 0:
+            payload = _token_payload(r_resp)
+            if payload is None:
                 raise AppError(403, "feishu_user_oauth_expired", "飞书个人授权已过期，请在设置中重新授权。")
-            payload = r_data.get("data") or {}
             new_access = str(payload.get("access_token") or "").strip()
-            new_refresh = str(payload.get("refresh_token") or refresh_token).strip()
+            new_refresh = str(payload.get("refresh_token") or "").strip()
             if not new_access:
                 raise AppError(403, "feishu_user_oauth_expired", "飞书刷新授权未返回新 Token，请重新授权。")
             _save_token_row(
@@ -332,8 +362,11 @@ def get_valid_user_access_token(
                 access_token=new_access,
                 refresh_token=new_refresh,
                 expires_in=int(payload.get("expires_in") or 7200),
-                refresh_expires_in=payload.get("refresh_expires_in"),
-                scope=str(payload.get("scope") or row.scope or ""),
+                refresh_expires_in=_refresh_expires_in(payload),
+                scope=str(payload.get("scope", row.scope) or ""),
+                open_id=row.open_id,
+                union_id=row.union_id,
+                name=row.name,
             )
             return new_access, domain
     except AppError:
@@ -351,14 +384,16 @@ def get_feishu_oauth_status(db: Session, *, workspace_id: str, user_id: str) -> 
     )
     if row is None:
         return {"authorized": False, "name": None, "open_id": None, "scope": "", "expires_at": None}
-    exp = row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
+    now = utc_now()
+    exp = _as_utc(row.expires_at)
+    expired = exp <= now and not _can_refresh(row, now)
     return {
-        "authorized": True,
+        "authorized": not expired,
         "name": row.name,
         "open_id": row.open_id,
         "scope": row.scope,
         "expires_at": exp.isoformat(),
-        "expired": exp <= utc_now() and not bool(row.refresh_token_ciphertext),
+        "expired": expired,
     }
 
 

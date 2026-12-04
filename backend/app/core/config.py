@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     # managed TLS termination / reverse proxy in front.
     deployment_profile: str = "personal_desktop"
     app_version: str = Field(default_factory=application_version)
+    # Full public callback URL registered in the Feishu developer console.
+    feishu_oauth_redirect_uri: str = ""
+    # Request only scopes that the deployed Feishu app has enabled.
+    feishu_oauth_scopes: str = ""
     # Independent host process owns Docker; the app only proxies admin requests.
     update_agent_url: str | None = None
     update_agent_token_file: Path | None = None
