@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import create_engine, event as sa_event, text
@@ -52,9 +53,12 @@ def engine(tmp_path):
     reset_sqlite_metrics()
     yield engine
     engine.dispose()
-    # A leaked gate would wedge the whole test process; probe it (non-blocking)
-    # and restore so the assertion itself cannot hang.
-    gate_free = _SQLITE_WRITE_LOCK.acquire(blocking=False)
+    # Other background writers can briefly own the process-wide gate. Bound
+    # the wait, and reject a hold owned by this thread before reentering it.
+    assert _SQLITE_WRITE_LOCK.owner_thread_id() != threading.get_ident(), (
+        "test thread still owns the write gate after engine dispose"
+    )
+    gate_free = _SQLITE_WRITE_LOCK.acquire(timeout=5)
     if gate_free:
         _SQLITE_WRITE_LOCK.release()
     assert gate_free, "write gate leaked after engine dispose"
@@ -168,26 +172,27 @@ def test_reads_are_not_gated(engine) -> None:
     with factory() as db:
         db.execute(text("INSERT INTO gate_rows (value) VALUES ('seed')"))
         db.commit()
-    results: list = []
+    write_started = threading.Event()
+    read_finished = threading.Event()
 
     def holder() -> None:
         with factory() as db:
             db.execute(text("INSERT INTO gate_rows (value) VALUES ('held')"))
-            # Hold the write transaction (and therefore the gate) briefly.
-            time.sleep(0.5)
+            write_started.set()
+            assert read_finished.wait(timeout=10), "reader blocked during the write transaction"
             db.commit()
 
-    t = threading.Thread(target=holder)
-    t.start()
-    time.sleep(0.1)  # holder is inside its write transaction now
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        writer = executor.submit(holder)
+        try:
+            assert write_started.wait(timeout=10), "writer did not start its transaction"
+            with engine.connect() as conn:
+                count = conn.execute(text("SELECT count(*) FROM gate_rows")).scalar()
+        finally:
+            read_finished.set()
+        writer.result(timeout=10)
 
-    # A reader must not block on the gate (WAL readers never block writers).
-    with engine.connect() as conn:
-        results.append(conn.execute(text("SELECT count(*) FROM gate_rows")).scalar())
-    t.join(timeout=10)
-    # The reader returns immediately with the pre-holder snapshot (WAL
-    # semantics): count of the committed seed row, never blocked by the gate.
-    assert results == [1]
+    assert count == 1  # WAL exposes only the committed seed row.
 
 
 def test_rollback_releases_gate(engine) -> None:
