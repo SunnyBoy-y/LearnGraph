@@ -21,7 +21,6 @@ const labels = { submit: "提交", approve: "确认", edit: "提交修改", reje
 const states: Record<string, string> = { queued: "排队中", running: "执行中", pausing: "暂停中", clearing: "清除中", paused: "已暂停", blocked: "等待处理", completed: "已完成", succeeded: "已完成", failed: "执行失败", cancelled: "已取消", budget_exhausted: "已达到轮次上限", unavailable: "任务已不可用" };
 const active = new Set(["queued", "running", "pausing", "clearing", "paused", "blocked"]);
 const text = (value: unknown) => typeof value === "string" ? value : "";
-const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 function FieldControl({ field, value, set }: { field: Field; value: Value; set: (value: Value) => void }) {
   const id = useId();

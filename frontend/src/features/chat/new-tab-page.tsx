@@ -303,7 +303,7 @@ export function NewTabPage({
         kind: 'graph',
         title: graph.title,
         typeLabel: '图谱',
-        timestamp: recentVisits.get(key) ?? toTimestamp(graph.updated_at ?? graph.created_at),
+        timestamp: recentVisits.get(key) ?? toTimestamp(graph.last_studied_at ?? graph.published_at),
         opened: tabOpen('learning'),
         onSelect: () => {
           window.dispatchEvent(new CustomEvent('learngraph:open-learning-project', { detail: { graphId: graph.id, title: graph.title } }))

@@ -57,7 +57,7 @@ export interface RsiGrowthPanelProps {
 
 export function RsiGrowthPanel({ initialOverview, previewMode = false }: RsiGrowthPanelProps) {
   const queryClient = useQueryClient()
-  const { workspaceId } = useParams()
+  const { workspaceId = '' } = useParams()
   const overviewKey = workspaceQueryKey(workspaceId, 'rsi-growth-overview')
   const [executorFilter, setExecutorFilter] = useState<ExecutorType | 'all'>('all')
   const [lifecycleFilter, setLifecycleFilter] = useState<PolicyLifecycle | 'all'>('all')
@@ -69,7 +69,7 @@ export function RsiGrowthPanel({ initialOverview, previewMode = false }: RsiGrow
   const overviewQuery = useQuery({
     queryKey: overviewKey,
     queryFn: getRsiGrowthOverview,
-    enabled: !previewMode,
+    enabled: !previewMode && Boolean(workspaceId),
     initialData: initialOverview,
   })
 

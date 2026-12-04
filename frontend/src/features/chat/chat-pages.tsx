@@ -459,6 +459,7 @@ import type {
   MessagePart,
   MessageRetryRequest,
   MessageSelectionContext,
+  MessageSnapshot,
   Session,
   SessionMessageStreamData,
 } from "@/types/sessions";
