@@ -5,6 +5,7 @@ import {
   decorateSelectionTranslationMarks,
   listSelectionTranslations,
   removeSelectionTranslation,
+  runSelectionTranslationRequest,
   upsertSelectionTranslation,
   type RectBox,
 } from "./selection-translation";
@@ -42,6 +43,37 @@ describe("selection-translation", () => {
 
     removeSelectionTranslation("sess-1", "tr-1");
     expect(listSelectionTranslations("sess-1")).toEqual([]);
+  });
+
+  it("keeps an active request loading and only offers retries after a failure or reload", async () => {
+    const record = {
+      id: "tr-pending",
+      sessionId: "sess-1",
+      sourceMessageId: "msg-1",
+      selectedText: "bottleneck",
+      prefix: "",
+      suffix: "",
+      translatedText: "",
+      status: "loading" as const,
+      createdAt: "2026-12-03T08:00:00Z",
+    };
+    upsertSelectionTranslation(record);
+    expect(listSelectionTranslations("sess-1")[0]).toMatchObject({ status: "error" });
+
+    let reject!: (reason: Error) => void;
+    const pending = runSelectionTranslationRequest(record, () => new Promise((_, onReject) => {
+      reject = onReject;
+    }));
+    const retry = vi.fn(async () => "瓶颈");
+    await runSelectionTranslationRequest(record, retry);
+    expect(retry).not.toHaveBeenCalled();
+    expect(listSelectionTranslations("sess-1")[0]).toMatchObject({ status: "loading" });
+    reject(new Error("服务暂时不可用"));
+    await pending;
+    expect(listSelectionTranslations("sess-1")[0]).toMatchObject({ status: "error", error: "服务暂时不可用" });
+
+    await runSelectionTranslationRequest(record, retry);
+    expect(listSelectionTranslations("sess-1")[0]).toMatchObject({ status: "ready", translatedText: "瓶颈" });
   });
 
   it("decorates single words and multi-element sentences with underline marks", () => {

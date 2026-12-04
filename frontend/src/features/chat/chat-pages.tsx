@@ -295,8 +295,8 @@ import {
   decorateSelectionTranslationMarks,
   listSelectionTranslations,
   removeSelectionTranslation,
+  runSelectionTranslationRequest,
   selectionTranslationRecordsEventName,
-  upsertSelectionTranslation,
   type PopoverPosition,
   type RectBox,
   type SelectionTranslationRecord,
@@ -3041,43 +3041,29 @@ export function ChatCanvasPage() {
   }, [sessionId]);
 
   const runSelectionTranslation = useLatestCallback(
-    async (record: SelectionTranslationRecord) => {
-      upsertSelectionTranslation({
-        ...record,
-        status: "loading",
-        error: undefined,
-      });
-      setSelectionTranslationMarks(listSelectionTranslations(sessionId));
-      try {
+    (record: SelectionTranslationRecord) =>
+      runSelectionTranslationRequest(record, async () => {
+        if (providers.isPending || discoveredModels?.isPending) {
+          throw new Error("对话模型正在加载，请稍后重试");
+        }
+        if (!activeModelProvider || !selectedModel?.remote) {
+          throw new Error("请先选择可用的对话模型，再重试翻译");
+        }
         const result = await translateSelectionText({
           text: record.selectedText,
           prefix: record.prefix,
           suffix: record.suffix,
-          provider_id: activeModelProvider?.id,
-          model_id: selectedModelId || undefined,
+          provider_id: activeModelProvider.id,
+          model_id: selectedModel.id,
+          thinking_mode: effectiveThinkingMode,
         });
-        upsertSelectionTranslation({
-          ...record,
-          translatedText: result.translated_text,
-          status: "ready",
-          error: undefined,
-        });
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "翻译失败，请重试";
-        upsertSelectionTranslation({
-          ...record,
-          status: "error",
-          error: message,
-        });
-      }
-      setSelectionTranslationMarks(listSelectionTranslations(sessionId));
-    },
+        return result.translated_text;
+      }),
   );
 
   const handleTranslateSelection = useCallback(
     (selection: TextSelectionMenu) => {
-      const record = upsertSelectionTranslation({
+      const record: SelectionTranslationRecord = {
         id: createSelectionTranslationId(),
         sessionId,
         sourceMessageId: selection.source_message_id,
@@ -3087,8 +3073,7 @@ export function ChatCanvasPage() {
         translatedText: "",
         status: "loading",
         createdAt: new Date().toISOString(),
-      });
-      setSelectionTranslationMarks(listSelectionTranslations(sessionId));
+      };
       setSelectionMenu(null);
       window.getSelection()?.removeAllRanges();
       setActiveTranslationPopover({ recordId: record.id, anchorEl: null });

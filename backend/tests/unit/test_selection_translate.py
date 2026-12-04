@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
+import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -14,6 +16,8 @@ from app.core.config import Settings, get_settings
 from app.core.database import Base, get_db
 from app.core.security import Principal
 from app.domain import models as m
+from app.providers.model_options import resolve_model_call_options
+from app.providers.remote.openai import OpenAICompatibleChatProvider
 from app.services.chat import ChatService
 
 
@@ -51,15 +55,18 @@ def test_translate_selection_endpoint(monkeypatch):
         )
         settings = Settings(memory_read_mode="legacy")
 
-        provider = SimpleNamespace(
-            provider_id="stub-provider",
-            model_id="stub-model",
-            available=True,
-            remote_capability=True,
-            max_output_tokens=1024,
-            last_usage={"input_tokens": 12, "output_tokens": 4},
-            stream_answer=lambda prompt: ["瓶颈"],
-        )
+        upstream_requests = []
+
+        def translate_upstream(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            upstream_requests.append(body)
+            if body.get("reasoning_effort") != "medium":
+                return httpx.Response(400, json={"error": "This route requires reasoning"})
+            return httpx.Response(200, text=(
+                'data: {"choices":[{"delta":{"content":"瓶颈"},"finish_reason":"stop"}]}\n\n'
+                'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":4}}\n\n'
+                'data: [DONE]\n\n'
+            ))
 
         class StubBilling:
             recorded = []
@@ -67,21 +74,35 @@ def test_translate_selection_endpoint(monkeypatch):
             def record_usage(self, quote, **kwargs):
                 self.recorded.append((quote, kwargs))
 
-        stub_service = ChatService(
-            db,
-            "ws",
-            "alice",
-            provider,
-            tenant_id="tenant",
-            settings=settings,
-        )
-        stub_service.billing = StubBilling()
-        monkeypatch.setattr(
-            stub_service,
-            "_preflight_model_call",
-            lambda *a, **kw: SimpleNamespace(feature="chat_selection_translate"),
-        )
-        monkeypatch.setattr(chat_router, "service", lambda *a, **kw: stub_service)
+        billing = StubBilling()
+        selected = {}
+
+        def build_service(db, context, settings, **kwargs):
+            selected.update(kwargs)
+            provider = OpenAICompatibleChatProvider(
+                provider_id=kwargs["provider_id"],
+                model_id=kwargs["model_id"],
+                base_url="https://model.example/v1",
+                api_key="test",
+                transport=httpx.MockTransport(translate_upstream),
+                call_options=resolve_model_call_options(
+                    {"reasoning_efforts": ["medium"]},
+                    kwargs["model_id"],
+                    thinking_mode=kwargs["thinking_mode"],
+                    search_route=kwargs["search_route"],
+                    prefer_fast=kwargs["prefer_fast"],
+                ),
+            )
+            service = ChatService(db, "ws", "alice", provider, tenant_id="tenant", settings=settings)
+            service.billing = billing
+            monkeypatch.setattr(
+                service,
+                "_preflight_model_call",
+                lambda *a, **kw: SimpleNamespace(feature="chat_selection_translate"),
+            )
+            return service
+
+        monkeypatch.setattr(chat_router, "service", build_service)
 
         app = FastAPI()
         app.include_router(chat_router.router)
@@ -96,6 +117,9 @@ def test_translate_selection_endpoint(monkeypatch):
                 "text": "bottleneck",
                 "prefix": "vocabulary is the biggest ",
                 "suffix": ": if you don't recognize",
+                "provider_id": "stub-provider",
+                "model_id": "stub-model",
+                "thinking_mode": "medium",
             },
         )
         assert resp.status_code == 200
@@ -103,4 +127,16 @@ def test_translate_selection_endpoint(monkeypatch):
         assert data["translated_text"] == "瓶颈"
         assert data["provider_id"] == "stub-provider"
         assert data["model_id"] == "stub-model"
-        assert len(stub_service.billing.recorded) == 1
+        assert selected == {
+            "provider_id": "stub-provider",
+            "model_id": "stub-model",
+            "thinking_mode": "medium",
+            "prefer_fast": True,
+            "search_route": "disabled",
+            "agent_mode": False,
+        }
+        assert len(upstream_requests) == 1
+        assert upstream_requests[0]["model"] == "stub-model"
+        assert upstream_requests[0]["reasoning_effort"] == "medium"
+        assert "tools" not in upstream_requests[0]
+        assert len(billing.recorded) == 1

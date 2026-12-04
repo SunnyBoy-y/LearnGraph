@@ -12,14 +12,11 @@ import {
 } from "lucide-react";
 
 import { LazyStreamdown } from "@/components/ai-elements/lazy-streamdown";
-import {
-  PreviewableMarkdownPre,
-  type MarkdownPreProps,
-} from "@/components/chat/html-code-preview";
+import { PreviewableMarkdownPre } from "@/components/chat/html-code-preview";
 import { StreamUI } from "@/components/chat/stream-ui";
 import { UnifiedArtifactCard } from "@/components/chat/unified-artifact-card";
 import { ExpandableContent } from "@/components/shared/expandable-content";
-import { fetchSharedSession, type SessionSharePublicView } from "@/api/session-sharing";
+import { fetchSharedSession, type SessionShareMessageView, type SessionSharePublicView } from "@/api/session-sharing";
 import { documentMarkdown } from "@/genui/document-export";
 import { stripRawWebCitations } from "@/lib/document-citations";
 import { sandboxedHtmlPreviewDocument } from "@/lib/sandboxed-html-preview";
@@ -33,6 +30,7 @@ const REASONING_KINDS = new Set([
   "reasoning_content",
   "agent_step",
 ]);
+const MARKDOWN_COMPONENTS = { pre: PreviewableMarkdownPre };
 
 interface SourceItem {
   title?: string;
@@ -41,28 +39,47 @@ interface SourceItem {
   quote?: string;
 }
 
-function PartRenderer({ part }: { part: Part }) {
+function cleanMessageText(content: string, role: string) {
+  const text = visibleStreamUIText(content, false);
+  return role === "assistant" ? stripRawWebCitations(text) : text;
+}
+
+function textPartContent(part: Part, role: string) {
+  return TEXT_KINDS.has(String(part.type))
+    ? cleanMessageText(String(part.content ?? ""), role)
+    : "";
+}
+
+function fallbackMessageText(message: SessionShareMessageView) {
+  // The snapshot can contain both the aggregate text and its ordered parts.
+  return message.parts.some((part) => part.type === "text" && textPartContent(part, message.role).trim())
+    ? ""
+    : cleanMessageText(message.content, message.role);
+}
+
+function SharedMessageText({ text }: { text: string }) {
+  if (!text.trim()) return null;
+  return (
+    <div className="share-part share-part--text">
+      <ExpandableContent label="正文" lineLimit={32}>
+        <LazyStreamdown
+          codeHighlight="plain"
+          components={MARKDOWN_COMPONENTS}
+        >
+          {text}
+        </LazyStreamdown>
+      </ExpandableContent>
+    </div>
+  );
+}
+
+function PartRenderer({ part, role }: { part: Part; role: string }) {
   const type = String(part.type ?? "");
   const content = String(part.content ?? "");
   const data = (part.data ?? {}) as Record<string, unknown>;
 
   if (TEXT_KINDS.has(type)) {
-    const cleaned = stripRawWebCitations(visibleStreamUIText(content, false));
-    if (!cleaned.trim()) return null;
-    return (
-      <div className="share-part share-part--text">
-        <ExpandableContent label="正文" lineLimit={32}>
-          <LazyStreamdown
-            codeHighlight="plain"
-            components={{
-              pre: (props: MarkdownPreProps) => <PreviewableMarkdownPre {...props} />,
-            }}
-          >
-            {cleaned}
-          </LazyStreamdown>
-        </ExpandableContent>
-      </div>
-    );
+    return <SharedMessageText text={textPartContent(part, role)} />;
   }
 
   if (type === "ui") {
@@ -210,52 +227,33 @@ export function SessionShareViewPage() {
     });
   }, []);
 
-  const extractMessageText = useCallback((message: SessionSharePublicView["messages"][number]) => {
-    const partTexts = message.parts
-      .map((part) => {
-        const type = String(part.type ?? "");
-        if (TEXT_KINDS.has(type)) {
-          return visibleStreamUIText(String(part.content ?? ""), false);
-        }
-        if (type === "ui") {
-          const snapshot = parseUISnapshot(part.data);
-          return snapshot && snapshot.state !== "removed"
-            ? documentMarkdown(committedNumericPreview(snapshot)).trim()
-            : "";
-        }
-        return "";
-      })
-      .filter((item) => item.trim());
-    const rawBody = partTexts.length
-      ? partTexts.join("\n\n")
-      : visibleStreamUIText(message.content || "", false);
-    return message.role === "assistant" ? stripRawWebCitations(rawBody) : rawBody;
-  }, []);
+  const copyText = useMemo(() => data?.messages.flatMap((message) => {
+    const parts = message.parts.map((part) => {
+      if (part.type === "ui") {
+        const snapshot = parseUISnapshot(part.data);
+        return snapshot && snapshot.state !== "removed"
+          ? documentMarkdown(committedNumericPreview(snapshot)).trim()
+          : "";
+      }
+      return textPartContent(part, message.role);
+    });
+    const body = [fallbackMessageText(message), ...parts].filter((text) => text.trim()).join("\n\n");
+    return body ? [`【${message.role === "user" ? "我" : "AI"}】\n${body}`] : [];
+  }).join("\n\n---\n\n") ?? "", [data]);
 
   const copyAll = useCallback(async () => {
-    if (!data) return;
-    const text = data.messages
-      .map((message) => {
-        const role = message.role === "user" ? "我" : "AI";
-        return `【${role}】\n${extractMessageText(message)}`;
-      })
-      .join("\n\n---\n\n");
+    if (!copyText) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(copyText);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
       // Clipboard unavailable in this context; ignore.
     }
-  }, [data, extractMessageText]);
-
-  const fullText = useMemo(() => {
-    if (!data) return "";
-    return data.messages.map(extractMessageText).filter(Boolean).join("\n\n");
-  }, [data, extractMessageText]);
+  }, [copyText]);
 
   return (
-    <div className="share-view">
+    <div aria-label="会话分享" className="share-view" key={token} role="region" tabIndex={0}>
       <header className="share-view__header">
         <div className="share-view__title">
           <h1>{data?.title || "对话分享"}</h1>
@@ -266,20 +264,20 @@ export function SessionShareViewPage() {
           </span>
         </div>
         <div className="share-view__toolbar">
-          <button onClick={() => setFontScale((value) => Math.max(0.75, value - 0.1))} type="button">
+          <button aria-label="缩小正文" disabled={fontScale <= 0.75} onClick={() => setFontScale((value) => Math.max(0.75, value - 0.1))} type="button">
             <ZoomOut className="size-4" />
           </button>
           <span className="share-view__scale">{Math.round(fontScale * 100)}%</span>
-          <button onClick={() => setFontScale((value) => Math.min(1.5, value + 0.1))} type="button">
+          <button aria-label="放大正文" disabled={fontScale >= 1.5} onClick={() => setFontScale((value) => Math.min(1.5, value + 0.1))} type="button">
             <ZoomIn className="size-4" />
           </button>
-          <button onClick={toggleDark} type="button">
+          <button aria-label={dark ? "切换浅色模式" : "切换深色模式"} onClick={toggleDark} type="button">
             {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
           </button>
-          <button onClick={toggleFullscreen} type="button">
+          <button aria-label={isFullscreen ? "退出全屏" : "进入全屏"} onClick={toggleFullscreen} type="button">
             {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
           </button>
-          <button onClick={() => void copyAll()} type="button">
+          <button disabled={loading || !!error || !copyText} onClick={() => void copyAll()} type="button">
             {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
             {copied ? "已复制" : "复制全文"}
           </button>
@@ -295,12 +293,14 @@ export function SessionShareViewPage() {
             这个链接可能不存在、已被撤销，或已达到查看次数上限。
           </p>
         </div>
+      ) : !data?.messages.length ? (
+        <div className="share-view__state">该分享没有可显示的消息。</div>
       ) : (
-        <div
+        <main
           className="share-view__thread"
-          style={{ fontSize: `${fontScale}rem` }}
+          style={{ fontSize: `${0.875 * fontScale}rem` }}
         >
-          {data?.messages.map((message) => (
+          {data.messages.map((message) => (
             <div
               className={
                 message.role === "user"
@@ -312,34 +312,17 @@ export function SessionShareViewPage() {
               <div className="share-message__role">
                 {message.role === "user" ? "我" : "AI"}
               </div>
-              {message.content ? (
-                <div className="share-part share-part--text">
-                  <ExpandableContent label="正文" lineLimit={32}>
-                    <LazyStreamdown
-                      codeHighlight="plain"
-                      components={{
-                        pre: (props: MarkdownPreProps) => (
-                          <PreviewableMarkdownPre {...props} />
-                        ),
-                      }}
-                    >
-                      {message.role === "assistant" ? stripRawWebCitations(message.content) : message.content}
-                    </LazyStreamdown>
-                  </ExpandableContent>
-                </div>
-              ) : null}
+              <SharedMessageText text={fallbackMessageText(message)} />
               {message.parts.map((part, index) => (
                 <PartRenderer
                   key={String(part.id ?? `part-${index}`)}
                   part={part}
+                  role={message.role}
                 />
               ))}
             </div>
           ))}
-          {data && !fullText.trim() ? (
-            <div className="share-view__state">该分享没有可显示的文本内容。</div>
-          ) : null}
-        </div>
+        </main>
       )}
 
       <footer className="share-view__footer">

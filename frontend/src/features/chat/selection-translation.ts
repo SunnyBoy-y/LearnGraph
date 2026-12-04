@@ -198,7 +198,7 @@ export async function runSelectionTranslationRequest(
   }
   // A completed request must not recreate a mark the user cleared, or copy it
   // into a different account/workspace after a switch.
-  if (currentStorageKey() === scope && (readAll()[record.sessionId] ?? []).some((item) => item.id === record.id)) {
+  if (currentStorageKey() === scope && readAll()[record.sessionId]?.some((item) => item.id === record.id)) {
     upsertSelectionTranslation(result);
   }
 }
