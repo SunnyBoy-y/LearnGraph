@@ -106,8 +106,13 @@ def test_fluent_icons_persist_through_preview_patch_complete_and_replay(
     history = next(item for item in client.get(f"/api/v1/sessions/{sid}/messages", headers=headers).json()["items"]
                    if item["id"] == mid)
     durable = next(part for part in history["parts"] if part["type"] == "ui")
-    # The later artifact reference legitimately resolves the display layout.
-    assert durable["data"] == {**completed, "layout": "block"}
+    # History carries placement metadata added when the artifact is referenced.
+    data = durable["data"]
+    assert data["artifact_registry"]["canonical_id"] == "icons"
+    assert data["artifact_registry"]["placement"] == "referenced"
+    assert {key: value for key, value in data.items() if key not in {"artifact_registry", "title"}} == {
+        **completed, "layout": "block",
+    }
     replay = client.get(f"/api/v1/sessions/{sid}/messages/{mid}/events", headers=headers).json()
     assert any(event.get("payload", {}).get("ui_operation") == "ui.preview" for event in replay)
     replayed = next(event["payload"]["part"]["data"] for event in replay

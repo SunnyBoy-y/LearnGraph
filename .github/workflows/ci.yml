@@ -221,6 +221,16 @@ jobs:
           python-version: "3.12"
       - name: Install test and voice dependencies
         run: uv sync --locked --extra test --extra voice
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: runtime-libs/package-lock.json
+      - name: Build offline runtime libraries
+        working-directory: .
+        run: |
+          npm ci --prefix runtime-libs
+          node scripts/sync-runtime-libs.mjs
       - name: Syntax check
         run: >
           uv run --locked --extra test --extra voice python -c

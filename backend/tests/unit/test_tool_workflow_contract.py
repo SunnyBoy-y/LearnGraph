@@ -107,7 +107,10 @@ def test_runtime_catalog_reduces_schemas_and_specialists_can_be_activated():
     names = {d["function"]["name"] for d in compact}
     assert {"sandbox_exec", "sandbox_read_result", "sandbox_write_file", "lg_capability_search"} <= names
     assert {"create_provider", "sandbox_bash", "sandbox_pipeline"}.isdisjoint(names)
-    assert len(json.dumps(compact)) < len(json.dumps(full)) * 0.7
+    assert "create_provider" not in {d["function"]["name"] for d in full}  # Superseded by settings cards.
+    # Built-in tools shared by both catalogs can grow without reducing the
+    # amount of schema omitted by progressive discovery. Compare bytes saved.
+    assert len(json.dumps(full)) - len(json.dumps(compact)) >= 30_000
     assert all("sandbox_session_id" not in d["function"]["parameters"].get("properties", {})
                for d in compact if d["function"]["name"].startswith("sandbox_"))
     service = object.__new__(MCPAndSkillService)
@@ -116,12 +119,12 @@ def test_runtime_catalog_reduces_schemas_and_specialists_can_be_activated():
     service._authorized_declarative_skills = lambda: []
     service.list_servers = lambda: []
     service._builtin_descriptor = lambda *args: {"capability_id": "x", "name": "x", "family": "builtin_extension", "kind": "builtin_tool"}
-    result = service.search_capabilities("create_provider")
-    assert result["results"][0]["descriptor"]["capability_id"] == "runtime:create_provider"
-    activated = service.activate_capabilities(["runtime:create_provider"])
+    result = service.search_capabilities("sandbox_pipeline")
+    assert result["results"][0]["descriptor"]["capability_id"] == "runtime:sandbox_pipeline"
+    activated = service.activate_capabilities(["runtime:sandbox_pipeline"])
     visible = runtime.definitions(agent_mode_enabled=True, web_search_enabled=False, capability_families=set(),
         activated_capabilities=set(activated["activated_capability_ids"]))
-    assert "create_provider" in {d["function"]["name"] for d in visible}
+    assert "sandbox_pipeline" in {d["function"]["name"] for d in visible}
     print(json.dumps({"catalog_unfiltered_tools": len(full), "catalog_default_tools": len(compact),
         "catalog_unfiltered_bytes": len(json.dumps(full).encode()),
         "catalog_default_bytes": len(json.dumps(compact).encode()), "specialist_activation": "passed"}))

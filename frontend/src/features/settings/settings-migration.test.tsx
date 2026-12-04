@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { authStore } from '@/api/auth-store'
 import { apiClient } from '@/api/client'
 import { renderWithProviders } from '@/test/render'
@@ -26,7 +26,10 @@ vi.mock('@/api/settings', async () => {
   return { listSettings: api.listSettings, updateSetting: api.updateSetting }
 })
 const authState = vi.hoisted(() => ({ workspaceId: 'ws-a', workspaceName: '学习区 A' }))
-vi.mock('@/features/auth/auth-context-value', () => ({ useAuth: () => authState }))
+vi.mock('@/features/auth/auth-context-value', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/auth/auth-context-value')>(),
+  useAuth: () => authState,
+}))
 
 let enhancement: MemoryEnhancement
 let policy: MemoryPolicy
@@ -402,10 +405,12 @@ describe('settings information architecture', () => {
     const reset = await screen.findByRole('button', { name: '恢复默认' })
     expect(reset).toBeDisabled()
     fireEvent.click(screen.getByRole('combobox', { name: '基础风格' }))
-    const options = await screen.findAllByRole('option')
-    fireEvent.click(options.find(option => option.getAttribute('data-state') !== 'checked')!)
+    fireEvent.click(await screen.findByRole('option', { name: '专业可靠' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '保存', exact: true })).toBeEnabled())
-    queryClient.setQueryData<WorkspaceSetting[]>(workspaceQueryKey('ws-a', 'settings'), [{ key: 'ui.preferences', value: { theme: 'dark' }, updated_at: '' }])
+    await act(async () => {
+      queryClient.setQueryData<WorkspaceSetting[]>(workspaceQueryKey('ws-a', 'settings'), [{ key: 'ui.preferences', value: { theme: 'dark' }, updated_at: '' }])
+    })
+    expect(screen.getByRole('combobox', { name: '基础风格' })).toHaveTextContent('专业可靠')
     await waitFor(() => expect(screen.getByRole('button', { name: '保存', exact: true })).toBeEnabled())
     expect(updateSetting).not.toHaveBeenCalled()
   })

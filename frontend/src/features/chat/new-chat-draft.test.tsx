@@ -446,7 +446,7 @@ describe("first message draft promotion", () => {
           delayedHistory.resolve({ items: [], total_count: 0, has_more_before: false });
           await historyRead;
         });
-        expect(screen.getByText(finalText)).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByText(finalText)).toBeInTheDocument());
       }
       expect(commits.every((commit) => !commit.empty)).toBe(true);
       expect(screen.queryByRole("button", { name: "中断回答" })).not.toBeInTheDocument();

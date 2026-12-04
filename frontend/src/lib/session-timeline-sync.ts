@@ -62,7 +62,7 @@ export function timelinePollInterval(sessionId: string, localStreaming: boolean,
     ? VISIBLE_TIMELINE_POLL_MS : false
 }
 
-/** Query function boundary: a GET started while idle may finish after a local SSE has begun. */
+/** A timeline response can arrive after the live stream has updated the query cache. */
 export async function readVisibleSessionTimeline(timeline: ConditionalSessionTimeline, sessionId: string, limit: number, options: {
   signal?: AbortSignal
   previous: readonly Message[]
@@ -71,7 +71,11 @@ export async function readVisibleSessionTimeline(timeline: ConditionalSessionTim
   onPage: (page: MessageListPage) => void
 }): Promise<Message[]> {
   const page = await timeline.read(sessionId, limit, options.signal, options.previous)
-  if (options.isStreaming()) return options.current() ?? [...options.previous]
+  const current = options.current()
+  // The stream can finish and reconcile durable messages before this older GET returns.
+  if (options.isStreaming() || (current !== undefined && current !== options.previous)) {
+    return current ?? [...options.previous]
+  }
   options.onPage(page)
   return page.items
 }

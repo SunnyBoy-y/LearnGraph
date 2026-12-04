@@ -5,12 +5,12 @@ import kotlin.math.roundToInt
 
 /** Source contracts: index.css's final mobile overrides, Radix and tw-animate-css. */
 object WebMotionContract {
-    const val MenuMillis = 100
-    const val DialogMillis = 150
+    const val MenuMillis = 150
+    const val DialogMillis = 260
     const val ButtonMillis = 150
     const val SliderMillis = 120
-    const val LeftDrawerMillis = 320
-    const val RightDrawerMillis = 340
+    const val LeftDrawerMillis = 240
+    const val RightDrawerMillis = 240
     const val DrawerFadeMillis = 180
     const val ReducedDrawerMillis = 140
     const val GraphCloseDelayMillis = 80

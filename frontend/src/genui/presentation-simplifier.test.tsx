@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { parseUISnapshot, type UISnapshot } from "@/lib/stream-ui";
 import { StreamUI } from "@/components/chat/stream-ui";
@@ -57,7 +58,7 @@ describe("presentation simplifier", () => {
   it("exposes compact node explanations locally without canvas tools", () => {
     render(<StreamUI partId="compact" data={snapshot("graph",chain)}/>);
     expect(screen.queryByRole("textbox")).toBeNull();
-    fireEvent.click(screen.getByRole("button",{name:"确认"}));
+    fireEvent.keyDown(screen.getByRole("button",{name:"确认"}), {key:"Enter"});
     expect(screen.getByText("统一口径")).toBeInTheDocument();
     expect(screen.queryByRole("slider")).toBeNull();
   });
@@ -74,33 +75,37 @@ describe("presentation simplifier", () => {
   });
   it("keeps keyboard tooltip focus when pointer-enter follows an automatic scroll", () => {
     const data=snapshot("chart",{props:{title:"趋势",columns:[{key:"v",label:"人数"}]},rows:[{id:"a",label:"5月",values:{v:1200}},{id:"b",label:"10月",values:{v:3180}}]});
-    const {container}=render(<StreamUI partId="keyboard-chart" data={data}/>);
-    const first=screen.getByRole("button",{name:"5月: 人数 1,200"});
-    const last=screen.getByRole("button",{name:"10月: 人数 3,180"});
+    render(<StreamUI partId="keyboard-chart" data={data}/>);
+    const first=screen.getByRole("img",{name:"5月: 人数 1,200"});
+    const last=screen.getByRole("img",{name:"10月: 人数 3,180"});
     fireEvent.focus(last);
     fireEvent.pointerEnter(first);
-    expect(container.querySelector(".stream-ui__tooltip")).toHaveTextContent("10月 · 人数 3,180");
+    expect(within(screen.getByRole("status")).getByText("10月")).toBeInTheDocument();
+    expect(within(screen.getByRole("status")).getByText("3,180")).toBeInTheDocument();
     fireEvent.blur(last);
-    expect(container.querySelector(".stream-ui__tooltip")).toHaveTextContent("5月 · 人数 1,200");
+    expect(within(screen.getByRole("status")).getByText("5月")).toBeInTheDocument();
+    expect(within(screen.getByRole("status")).getByText("1,200")).toBeInTheDocument();
   });
   it("keeps static charts readable despite saved hidden-series and range preferences", () => {
     localStorage.setItem("learngraph.genui.preferences.v1",JSON.stringify({"guest:local:static-chart:chart":{mode:"bar",hidden:["v"],limit:3}}));
     const data=snapshot("chart",{props:{title:"静态趋势",interaction:"static",columns:[{key:"v",label:"人数"}]},rows:Array.from({length:6},(_,i)=>({id:`m${i}`,label:`${i+1}月`,values:{v:i+1}}))});
     const {container}=render(<StreamUI partId="static-chart" data={data}/>);
-    expect(screen.getByRole("button",{name:"1月: 人数 1"})).toBeInTheDocument();
+    expect(screen.getByRole("img",{name:"1月: 人数 1"})).toBeInTheDocument();
     expect(container.querySelector("path[stroke='currentColor']")).toBeInTheDocument();
     expect(screen.queryByText("探索图表")).toBeNull();
     expect(JSON.parse(localStorage.getItem("learngraph.genui.preferences.v1")!)["guest:local:static-chart:chart"].hidden).toEqual(["v"]);
   });
-  it("defaults chart tools to disclosure and highlights only a valid endpoint without inventing zeroes", () => {
+  it("defaults chart tools to disclosure and highlights only a valid endpoint without inventing zeroes", async () => {
     const data=snapshot("chart",{props:{title:"增长",columns:[{key:"v",label:"用户"}]},rows:[{id:"a",label:"5月",values:{v:1200}},{id:"b",label:"6月",values:{}},{id:"c",label:"7月",values:{v:3180}}]});
     const {container}=render(<StreamUI partId="chart-auto" data={data}/>);
     expect(screen.queryByText("可交互")).toBeNull();
-    expect(container.querySelector("details")).not.toHaveAttribute("open");
-    expect(screen.getByText("+165%")).toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:"柱状",exact:true})).toBeNull();
+    expect(screen.getByRole("img",{name:"6月: 用户 —"})).toBeInTheDocument();
     expect(container.querySelector(".stream-ui__endpoint")).toHaveTextContent("3,180");
     expect(container.querySelector("path[stroke='currentColor']")?.getAttribute("d")?.match(/M/g)).toHaveLength(2);
-    fireEvent.click(screen.getByText("探索图表"));
-    expect(screen.getByRole("button",{name:"柱状"})).toBeInTheDocument();
+    const user=userEvent.setup();
+    await user.click(screen.getByRole("button",{name:"更多操作：增长"}));
+    await user.click(screen.getByRole("menuitem",{name:"探索图表"}));
+    expect(screen.getByRole("button",{name:"柱状",exact:true})).toBeInTheDocument();
   });
 });

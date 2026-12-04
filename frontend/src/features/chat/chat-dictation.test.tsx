@@ -24,8 +24,6 @@ describe("composer ASR", () => {
     });
     vi.spyOn(apiClient, "post").mockRejectedValue(new Error("Unexpected write"));
     vi.spyOn(apiClient, "postSse").mockImplementation(() => (async function* () {})());
-    // jsdom does not supply PointerEvent fields consumed by the gesture.
-    vi.stubGlobal("PointerEvent", MouseEvent);
   });
 
   async function open() {
@@ -34,7 +32,7 @@ describe("composer ASR", () => {
     return { ...view, input: view.container.querySelector("textarea")! };
   }
   async function hold(input: HTMLTextAreaElement) {
-    fireEvent.pointerDown(input, { button: 0, clientY: 300, pointerId: 1 });
+    fireEvent.pointerDown(input, { button: 0, clientY: 300, pointerId: 1, pointerType: "mouse" });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 550)); });
     await waitFor(() => expect(startDictationOrchestrator).toHaveBeenCalledOnce());
   }

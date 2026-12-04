@@ -46,6 +46,7 @@ SPEC = {
 
 
 def add_enrollment(db, activity):
+    db.add(GraphNode(id="node", graph_id="graph", workspace_id="ws", label="Test node"))
     package = LearningPackage(id="package", workspace_id="ws", node_id="node",
         build_id="build", fingerprint="fingerprint",
         manifest={"lesson": {"sections": [{"id": "section"}]}},

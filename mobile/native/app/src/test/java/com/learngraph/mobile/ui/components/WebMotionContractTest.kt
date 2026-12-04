@@ -30,7 +30,7 @@ class WebMotionContractTest {
         assertEquals(0, WebMotionContract.duration(WebMotionContract.MenuMillis, true))
         assertEquals(0, WebMotionContract.duration(WebMotionContract.DialogMillis, true))
         assertEquals(140, WebMotionContract.ReducedDrawerMillis)
-        assertEquals(100, WebMotionContract.duration(WebMotionContract.MenuMillis, false))
+        assertEquals(WebMotionContract.MenuMillis, WebMotionContract.duration(WebMotionContract.MenuMillis, false))
     }
 
     @Test fun popupOriginMatchesMeasuredRadixEndTopEntryAndKeepsEachAlignmentDistinct() {
@@ -50,16 +50,21 @@ class WebMotionContractTest {
         val root = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
             .first { File(it, "frontend/src/index.css").isFile }
         val css = File(root, "frontend/src/index.css").readText()
+        val tokens = File(root, "frontend/src/styles/motion.css").readText()
         val menu = File(root, "frontend/src/components/ui/dropdown-menu.tsx").readText()
         val dialog = File(root, "frontend/src/components/ui/dialog.tsx").readText()
-        assertTrue(menu.contains("duration-${WebMotionContract.MenuMillis}"))
-        assertTrue(menu.contains("slide-in-from-top-2"))
+        assertTrue(menu.contains("duration-[var(--motion-menu)]"))
+        assertTrue(tokens.contains("--motion-menu: ${WebMotionContract.MenuMillis}ms;"))
+        assertTrue(menu.contains("slide-in-from-top-1"))
         assertFalse(menu.contains("slide-out-to-"))
-        assertTrue(dialog.contains("duration-${WebMotionContract.DialogMillis}"))
-        assertTrue(dialog.contains("zoom-out-95"))
+        assertTrue(dialog.contains("duration-[var(--motion-dialog)]"))
+        assertTrue(tokens.contains("--motion-dialog: ${WebMotionContract.DialogMillis}ms;"))
+        assertTrue(dialog.contains("zoom-out-[0.97]"))
         assertTrue(dialog.contains("bg-black/12"))
-        assertTrue(css.contains("transform ${WebMotionContract.LeftDrawerMillis}ms"))
-        assertTrue(css.contains("transform ${WebMotionContract.RightDrawerMillis}ms"))
+        assertTrue(css.contains("--lg-sidebar-motion-duration: var(--motion-panel);"))
+        assertTrue(css.contains("transform var(--lg-sidebar-motion-duration)"))
+        assertTrue(tokens.contains("--motion-panel: ${WebMotionContract.LeftDrawerMillis}ms;"))
+        assertEquals(WebMotionContract.LeftDrawerMillis, WebMotionContract.RightDrawerMillis)
         assertTrue(css.contains("transition-duration: ${WebMotionContract.ReducedDrawerMillis}ms !important"))
         assertTrue(css.contains("transition: width .12s ease"))
         assertEquals(120, WebMotionContract.SliderMillis)

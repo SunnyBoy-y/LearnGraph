@@ -39,7 +39,7 @@ describe("Inline HTML presentation", () => {
     Object.defineProperty(wrapper, "offsetHeight", { value: 320 });
     expect(view.container.querySelector("[data-preview-header]")).toBeNull();
     expect(screen.queryByText("暂停运行")).not.toBeInTheDocument();
-    expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts allow-pointer-lock");
 
     fireEvent.click(screen.getByRole("button", { name: "放大预览 学习面板" }));
     expect(screen.getByTitle("学习面板 动态预览")).toBe(frame);

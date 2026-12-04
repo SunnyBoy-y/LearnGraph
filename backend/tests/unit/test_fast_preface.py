@@ -38,7 +38,7 @@ class _FakeFastProvider:
 def _make_service(fast_provider):
     svc = object.__new__(ChatService)
     svc.workspace_id = "ws-test"
-    svc.db = None
+    svc.db = types.SimpleNamespace(commit=lambda: None, get_transaction=lambda: None)
     svc.settings = None
     svc._build_fast_preface_provider = lambda: fast_provider
     svc._preflight_model_call = lambda *args, **kwargs: None

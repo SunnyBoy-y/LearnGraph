@@ -189,6 +189,7 @@ def test_native_search_activity_requires_a_real_upstream_event():
 
 def test_native_search_failure_closes_the_actual_running_activity():
     service = object.__new__(ChatService)
+    service.db = SimpleNamespace(get_transaction=lambda: None)
     service.agent_tool_runtime = None
     activity = {"id": "ws-1", "status": "streaming", "operation": "search", "provider_label": "OpenAI"}
     def stream(*_a, **_k):

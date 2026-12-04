@@ -1,3 +1,4 @@
+from base64 import b64encode
 from types import SimpleNamespace as NS
 from unittest import TestCase
 from unittest.mock import patch
@@ -401,6 +402,7 @@ class TestIMChannels(TestCase):
         self.assertEqual(parsed_post['media'][0]['file_key'], 'img_p1')
 
         # WeChat voice, image, file, and AES-128-ECB roundtrip
+        key = b'0123456789abcdef'
         wx_msg = {
             'message_type': 1,
             'from_user_id': 'u1@im.wechat',
@@ -408,7 +410,7 @@ class TestIMChannels(TestCase):
             'context_token': 'ctx-wx',
             'item_list': [
                 {'type': 2, 'image_item': {'url': 'https://example.com/1.png'}},
-                {'type': 3, 'voice_item': {'encode_type': 6, 'playtime': 1800, 'text': '你好世界', 'media': {'encrypt_query_param': 'enc1', 'aes_key': 'MDEyMzQ1Njc4OWFiY2RlZg=='}}},
+                {'type': 3, 'voice_item': {'encode_type': 6, 'playtime': 1800, 'text': '你好世界', 'media': {'encrypt_query_param': 'enc1', 'aes_key': b64encode(key.hex().encode('ascii')).decode('ascii')}}},
                 {'type': 4, 'file_item': {'file_name': 'report.docx', 'media': {'url': 'https://example.com/report.docx'}}},
             ],
         }

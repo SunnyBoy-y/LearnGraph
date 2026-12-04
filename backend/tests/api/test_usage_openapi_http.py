@@ -22,7 +22,10 @@ PUBLIC_PREFIXES = (
     "/api/v1/openapi.json",
 )
 
-PUBLIC_OPERATIONS = {("GET", "/api/v1/version")}
+PUBLIC_OPERATIONS = {
+    ("GET", "/api/v1/version"),
+    ("GET", "/api/v1/runtime-libs/manifest.json"),
+}
 
 # This single-use browser download is authenticated by an HttpOnly cookie
 # coupled to an unguessable path ticket.  An anonymous request for a made-up
@@ -34,6 +37,8 @@ SCOPED_TICKET_OPERATIONS = {("GET", "/api/v1/migrations/backup/browser/{ticket}"
 # user bearer token; anonymous requests must still be rejected with 403.
 SCOPED_AUTH_OPERATIONS = {
     ("POST", "/api/v1/scheduled-tasks/{task_id}/trigger"): 403,
+    # Feishu redirects a browser without app headers; missing OAuth state is rejected.
+    ("GET", "/api/v1/im/feishu/oauth/callback"): 400,
 }
 
 
@@ -122,7 +127,8 @@ def test_openapi_workspace_endpoints_require_workspace_header(client, register_u
         )):
             continue  # 全局级端点不要求 workspace
         r = client.request(method, path, headers={"Authorization": f"Bearer {token}"})
-        if r.status_code not in (401, 403, 404, 422):
+        expected = SCOPED_AUTH_OPERATIONS.get((method, path))
+        if r.status_code not in ((expected,) if expected is not None else (401, 403, 404, 422)):
             failures.append((method, path, r.status_code))
         checked += 1
     assert not failures, f"{len(failures)} 个端点缺 workspace 头未返回 4xx（首个：{failures[:5]}）"

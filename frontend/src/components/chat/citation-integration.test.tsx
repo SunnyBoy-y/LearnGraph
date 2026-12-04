@@ -1,7 +1,8 @@
 import "@/test/pdfjs-polyfills";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "@/test/render";
+import { workspaceContextBridge } from "@/features/chat/workspace-context-bridge";
 import { MessagePartRenderer } from "./message-part-renderer";
 import type { MessagePart } from "@/types/sessions";
 
@@ -60,7 +61,7 @@ describe("citation Markdown integration", () => {
     expect(await screen.findByRole("link", { name: /Third source/ })).toHaveAttribute("href", "https://three.example/paper");
   });
 
-  it("preserves document locator and chunk navigation in the source card", async () => {
+  it("opens the cited document at its locator in the workspace", async () => {
     const fileId = "12345678-1234-1234-1234-123456789012";
     const part: MessagePart = { ...textPart, content: `依据（依据文件：${fileId}，位置：paragraph:7）` };
     const docs: MessagePart = { ...sourcePart, data: { results: [
@@ -68,7 +69,9 @@ describe("citation Markdown integration", () => {
     ] } };
     renderWithProviders(<MessagePartRenderer part={part} siblingParts={[part, docs]} />);
     fireEvent.click(await screen.findByRole("button", { name: /课程讲义/ }));
-    const link = await screen.findByRole("link", { name: /课程讲义/ });
-    expect(link).toHaveAttribute("href", `/w/ws-test/documents/${fileId}?chunk=chunk-7&locator=paragraph%3A7`);
+    const navigate = vi.spyOn(workspaceContextBridge, "requestNavigateResource").mockImplementation(() => {});
+    const card = await screen.findByRole("dialog");
+    fireEvent.click(within(card).getByRole("button", { name: /课程讲义/ }));
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ fileId, locator: "paragraph:7" }));
   });
 });

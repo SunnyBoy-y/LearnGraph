@@ -415,7 +415,12 @@ def execute_managed_session(settings, job, task, *, emit_event, save_checkpoint)
         verified_scenes = {}
         for key, raw in control.scenes.items():
             try:
-                scene = Snapshot.model_validate(raw)
+                # Persisted message parts can carry presentation metadata outside
+                # the SUIP snapshot schema. Validate the scene itself strictly.
+                scene = Snapshot.model_validate({
+                    name: value for name, value in raw.items()
+                    if name not in {'artifact_registry', 'title'}
+                })
                 collection = {'table':'rows', 'chart':'rows', 'graph':'nodes', 'metric':'items', 'timeline':'items', 'document':'blocks'}[scene.component]
                 if scene.state == 'completed' and getattr(scene, collection):
                     verified_scenes[key] = scene.model_dump(mode='json')

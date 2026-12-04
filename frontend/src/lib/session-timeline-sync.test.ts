@@ -71,17 +71,15 @@ describe('visible conversation conditional synchronization', () => {
     expect(timelinePollInterval('s', false, 'ready')).toBe(2_000)
   })
 
-  it('an idle query already in flight preserves the current cache once a local SSE begins', async () => {
+  it.each([true, false])('an older history request preserves the new cache when the stream is active: %s', async (stillStreaming) => {
     let resolve!: (value: unknown) => void
     const getConditional = vi.fn().mockImplementation(() => new Promise(r => { resolve = r }))
     const timeline = new ConditionalSessionTimeline({ getConditional }, () => 'a:w')
-    let streaming = false
     const previous = [message('a', 'before request')]
     let current = previous
     const onPage = vi.fn()
-    const pending = readVisibleSessionTimeline(timeline, 's', 50, { previous, isStreaming: () => streaming, current: () => current, onPage })
-    // A send starts before the old history GET completes and owns the query cache now.
-    streaming = true
+    const pending = readVisibleSessionTimeline(timeline, 's', 50, { previous, isStreaming: () => stillStreaming, current: () => current, onPage })
+    // The local send has updated the cache; it may already have finished.
     current = [message('a', 'new SSE output'), message('local-user')]
     resolve({ data: page([message('a', 'stale GET output')]), etag: 'stale' })
     expect(await pending).toBe(current)
