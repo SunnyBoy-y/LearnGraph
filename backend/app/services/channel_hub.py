@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.services.experimental_features import living_agent_enabled, require_living_agent_enabled
 from app.domain.im_models import (
     ChannelConversation,
     ChannelDeliveryRecord,
@@ -562,7 +563,7 @@ def list_hub_conversations(
                 AgentSelfState.user_id == user_id,
             )
         )
-    )
+    ) if living_agent_enabled(db, workspace_id) else []
     identity_map = {row.id: row for row in identities}
     items: list[dict[str, Any]] = []
     for conv in convs:
@@ -642,6 +643,7 @@ def set_channel_agent_binding(
     clean_agent_id = (agent_identity_id or "").strip() or None
     agent_row: AgentSelfState | None = None
     if clean_agent_id is not None:
+        require_living_agent_enabled(db, workspace_id)
         agent_row = db.scalar(
             select(AgentSelfState).where(
                 AgentSelfState.id == clean_agent_id,

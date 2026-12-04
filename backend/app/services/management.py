@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 from app.core.config import Settings
 from app.core.database import retry_sqlite_locked
 from app.core.errors import AppError
+from app.services.experimental_features import LIVING_AGENT_EXPERIMENT_KEY
 from app.core.secret_store import SecretStoreUnavailable, secret_store_from_settings
 from app.core.security import SecretCipher, mask_secret
 from app.providers.provider_plan_cache import invalidate_provider_plan_cache
@@ -4621,6 +4622,8 @@ class SettingsService:
                 "This setting is managed through its dedicated endpoint",
             )
         value = payload.value
+        if key == LIVING_AGENT_EXPERIMENT_KEY and type(value) is not bool:
+            raise AppError(422, "invalid_setting_value", f"{key} must be a boolean")
         if key == CHAT_SUGGESTED_PROMPTS_SETTING_KEY:
             try:
                 value = ChatSuggestedPromptsSettingValue.model_validate(value).model_dump()

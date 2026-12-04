@@ -180,7 +180,7 @@ import {
   hasSessionComposerPrefs,
   setSessionComposerPrefs,
 } from "@/lib/session-composer-prefs";
-import { readChatDefaultResponseMode } from "@/lib/workspace-settings";
+import { isLivingAgentExperimentEnabled, readChatDefaultResponseMode } from "@/lib/workspace-settings";
 import {
   readProjectSortMode,
 } from "@/lib/project-sorting";
@@ -564,7 +564,8 @@ function SidebarNav({
   const [deleteConfirming, setDeleteConfirming] = useState(false);
   const base = `/w/${workspaceId}`;
   const nav = primaryNav.slice(0, 5);
-  const moreNav = [...primaryNav.slice(5), ...primaryMoreNav];
+  const showCompanion = !settingsQuery.isError && isLivingAgentExperimentEnabled(settingsQuery.data);
+  const moreNav = [...primaryNav.slice(5), ...primaryMoreNav].filter((item) => item.path !== "companion" || showCompanion);
   const moreActive = moreNav.some((item) => isNavActive(pathname, item));
   const publishProjectContext = useCallback(
     (project: SidebarProject | undefined, sessionId?: string) => {

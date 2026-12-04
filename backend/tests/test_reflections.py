@@ -21,6 +21,7 @@ from app.domain.models import (
     Tenant,
     User,
     Workspace,
+    WorkspaceSetting,
 )
 from app.domain.reflection_models import ReflectionMemoryCandidate, ReflectionReport
 from app.domain.schemas.reflections import (
@@ -29,6 +30,7 @@ from app.domain.schemas.reflections import (
     ReflectionPreferenceUpdateRequest,
 )
 from app.services.reflections import ReflectionService, run_due_auto_reflections
+from app.services.experimental_features import LIVING_AGENT_EXPERIMENT_KEY
 
 
 @pytest.fixture
@@ -280,6 +282,8 @@ def test_reflection_routes_are_mounted_on_fastapi_app():
 
 
 def test_autonomous_diary_blocks_agent_only_day_and_generic_loop_filter(reflection_db: Session):
+    reflection_db.add(WorkspaceSetting(workspace_id="ws1", key=LIVING_AGENT_EXPERIMENT_KEY, value=True))
+    reflection_db.commit()
     from app.domain.living_agent_models import AgentActivityLog, AgentIntention
 
     day_utc = datetime(2026, 11, 28, 6, 0, tzinfo=timezone.utc)

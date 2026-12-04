@@ -39,6 +39,7 @@ Trash2
 import { useEffect,useMemo,useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from '@/lib/notifications';
+import { useExperimentalFeatures } from './use-experimental-features';
 import { AdvancedSettings,SettingRow,SettingsSection } from './settings-primitives';
 function useMemorySettingsPage() {
 const auth = useAuth();
@@ -173,6 +174,7 @@ const selectedEmbeddingProvider = embeddingProviders.find(
 return { memoryEnhancement, memoryPolicy, providers, auth, savePolicy, sessions, setPolicySessionId, policySessionId, sessionPolicy, saveMemoryEnhancement, selectedEmbeddingProvider, cacheInvalidated, reindexEmbeddings, dismissCacheInvalidated, staleModelKeys, pruneEmbeddings };
 }
 export function MemorySettingsPage() {
+    const { livingAgentEnabled } = useExperimentalFeatures();
     const { memoryEnhancement, memoryPolicy, providers, auth, savePolicy, sessions, setPolicySessionId, policySessionId, sessionPolicy, saveMemoryEnhancement, selectedEmbeddingProvider, cacheInvalidated, reindexEmbeddings, dismissCacheInvalidated, staleModelKeys, pruneEmbeddings } = useMemorySettingsPage();
     if (memoryEnhancement.isPending || memoryPolicy.isPending)
         return <LoadingState />;
@@ -318,5 +320,5 @@ export function MemorySettingsPage() {
                   重建索引
                 </Button>
               </div>
-            </div></SettingsSection><SettingsSection title="记忆与摘要入口" description="长期记忆、长对话自动摘要与 TA 的陪伴记忆彼此独立，可按需分别管理或清理。"><div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link to={`/w/${auth.workspaceId}/memory`}>管理工作区长期记忆</Link></Button><Button asChild variant="outline"><Link to={`/w/${auth.workspaceId}/settings/conversation`}>设置长对话自动摘要</Link></Button><Button asChild variant="outline"><Link to={`/w/${auth.workspaceId}/companion`}>管理 TA 的陪伴记忆</Link></Button></div></SettingsSection><AdvancedSettings title="高级检索设置" description="架构状态、事件清单与重放校验"><MemorySettingsExportPanel /></AdvancedSettings></PageFrame>);
+            </div></SettingsSection><SettingsSection title="记忆与摘要入口" description={livingAgentEnabled ? "长期记忆、长对话自动摘要与 TA 的陪伴记忆彼此独立，可按需分别管理或清理。" : "长期记忆和长对话自动摘要可分别管理。"}><div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link to={`/w/${auth.workspaceId}/memory`}>管理工作区长期记忆</Link></Button><Button asChild variant="outline"><Link to={`/w/${auth.workspaceId}/settings/conversation`}>设置长对话自动摘要</Link></Button>{livingAgentEnabled && <Button asChild variant="outline"><Link to={`/w/${auth.workspaceId}/companion`}>管理 TA 的陪伴记忆</Link></Button>}</div></SettingsSection><AdvancedSettings title="高级检索设置" description="架构状态、事件清单与重放校验"><MemorySettingsExportPanel /></AdvancedSettings></PageFrame>);
 }

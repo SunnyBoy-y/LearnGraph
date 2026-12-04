@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { apiClient } from '@/api/client'
 import { ChannelHubPage } from './channel-hub-page'
+import { workspaceQueryKey } from '@/lib/query-keys'
+import { LIVING_AGENT_EXPERIMENT_KEY } from '@/lib/workspace-settings'
 
 vi.mock('@/features/auth/auth-context-value', () => ({
   useAuth: () => ({ workspaceId: 'ws-1', user: { id: 'u-1', username: 'alice' } }),
@@ -18,6 +20,8 @@ function renderHub(initialPath = '/w/ws-1/channels') {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  queryClient.setQueryDefaults(workspaceQueryKey('ws-1', 'settings'), { staleTime: Infinity })
+  queryClient.setQueryData(workspaceQueryKey('ws-1', 'settings'), [{ key: LIVING_AGENT_EXPERIMENT_KEY, value: true }])
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[initialPath]}>

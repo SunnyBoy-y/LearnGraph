@@ -5,11 +5,17 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import String, cast, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
+from app.domain.models import WorkspaceSetting
+from app.services.experimental_features import (
+    LIVING_AGENT_EXPERIMENT_KEY,
+    living_agent_enabled,
+    require_living_agent_enabled,
+)
 from app.domain.living_agent_models import (
     AgentActivityEvent,
     AgentActivityLog,
@@ -484,6 +490,7 @@ def record_living_agent_event(
     agent_identity_id: str | None = None,
 ) -> AgentSelfState:
     """Event-driven hook from chat, IM, or reflection to update affect & enqueue intentions."""
+    require_living_agent_enabled(db, workspace_id)
     state = get_or_create_self_state(
         db,
         workspace_id=workspace_id,
@@ -1251,11 +1258,18 @@ def _run_contextual_creativity(
     attempt.created_at = current
     db.commit()
 
+    if not living_agent_enabled(db, state.workspace_id):
+        attempt.payload_json = {**attempt.payload_json, "outcome": "consent_revoked"}
+        db.commit()
+        return result("experiment_disabled")
     svg, tokens, mode = generate_contextual_comic(db, settings, state, signal)
     db.refresh(state)
     state.tokens_used_today += tokens
     consent_current = (state.special_dates_json or {}).get("contextual_creativity_since")
-    allowed = state.enabled and state.autonomy_gifts_enabled and consent_current == consent
+    allowed = (
+        state.enabled and state.autonomy_gifts_enabled and consent_current == consent
+        and living_agent_enabled(db, state.workspace_id)
+    )
     attempt.payload_json = {**attempt.payload_json, "tokens_used": tokens, "accounting_mode": mode,
                             "outcome": "no_work" if allowed else "consent_revoked"}
     db.commit()
@@ -1298,6 +1312,7 @@ def run_heartbeat_cycle(
     agent_identity_id: str | None = None,
 ) -> HeartbeatTriggerResponse:
     """Execute one full Living Agent heartbeat cycle: Gate -> Score -> Execute/Rest -> Decoupled Outreach."""
+    require_living_agent_enabled(db, workspace_id)
     current = now or utc_now()
     request = req or HeartbeatTriggerRequest()
     state = get_or_create_self_state(
@@ -2187,7 +2202,14 @@ def run_living_agent_heartbeat_sweep(*, settings: Settings | None = None) -> dic
     with SessionLocal() as db:
         states = list(
             db.scalars(
-                select(AgentSelfState).where(AgentSelfState.enabled.is_(True)).limit(50)
+                select(AgentSelfState).where(
+                    AgentSelfState.enabled.is_(True),
+                    select(WorkspaceSetting.id).where(
+                        WorkspaceSetting.workspace_id == AgentSelfState.workspace_id,
+                        WorkspaceSetting.key == LIVING_AGENT_EXPERIMENT_KEY,
+                        cast(WorkspaceSetting.value, String) == "true",
+                    ).exists(),
+                ).limit(50)
             )
         )
         for st in states:

@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.database import Base
 from app.domain.living_agent_models import AgentActivityEvent, AgentDiaryEntry
-from app.domain.models import PracticeSession, Tenant, User, Workspace
+from app.domain.models import PracticeSession, Tenant, User, Workspace, WorkspaceSetting
+from app.services.experimental_features import LIVING_AGENT_EXPERIMENT_KEY
 from app.domain.schemas.living_agent import HeartbeatTriggerRequest
 from app.services.living_agent_creative import (
     AutonomousDecision,
@@ -68,6 +69,7 @@ class TestLivingAgentCreative(TestCase):
                 owner_user_id=self.user_id,
             )
         )
+        self.db.add(WorkspaceSetting(workspace_id=self.workspace_id, key=LIVING_AGENT_EXPERIMENT_KEY, value=True))
         self.db.commit()
 
     def tearDown(self) -> None:

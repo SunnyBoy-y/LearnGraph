@@ -19,6 +19,7 @@ import { lazyWithRetry } from '@/lib/lazy-with-retry'
 import { offlineOutbox } from '@/lib/offline-outbox'
 import { hydratePersistedQueryCache, startPersistedQueryCache } from '@/lib/query-persistence'
 import { VoiceSessionProvider } from '@/features/voice/voice-session-controller'
+import { useExperimentalFeatures } from '@/features/settings/use-experimental-features'
 
 const LoginPage = lazyWithRetry(() => import('@/features/auth/login-page').then((module) => ({ default: module.LoginPage })))
 const ChangePasswordPage = lazyWithRetry(() => import('@/features/auth/change-password-page').then((module) => ({ default: module.ChangePasswordPage })))
@@ -58,6 +59,14 @@ const SchedulesPage = lazyWithRetry(() => import('@/features/schedules/schedules
 const ChannelHubPage = lazyWithRetry(() => import('@/features/channels/channel-hub-page').then(m => ({ default: m.ChannelHubPage })))
 const ArtifactsPage = lazyWithRetry(() => import('@/features/artifacts/artifacts-page').then((module) => ({ default: module.ArtifactsPage })))
 const LivingAgentPage = lazyWithRetry(() => import('@/features/living-agent/living-agent-page').then((module) => ({ default: module.LivingAgentPage })))
+const ExperimentalSettingsPage = lazyWithRetry(() => import('@/features/settings/experimental-settings-page').then(m => ({ default: m.ExperimentalSettingsPage })))
+
+function LivingAgentRoute() {
+  const { workspaceId } = useAuth()
+  const { settings, livingAgentEnabled } = useExperimentalFeatures()
+  if (settings.isPending) return <RouteLoading />
+  return livingAgentEnabled ? <LivingAgentPage /> : <Navigate replace to={`/w/${workspaceId}/home`} />
+}
 const SessionShareViewPage = lazyWithRetry(() => import('@/features/chat/session-share-view').then((module) => ({ default: module.SessionShareViewPage })))
 
 const queryClient = new QueryClient({
@@ -200,6 +209,7 @@ function AppRoutes() {
         <Route element={<VoiceSettingsPage />} path="settings/voice" />
         <Route element={<ModelSettingsPage />} path="settings/models" />
         <Route element={<ToolsSettingsPage />} path="settings/tools" />
+        <Route element={<ExperimentalSettingsPage />} path="settings/experimental" />
         <Route element={<WorkspaceSettingsPage />} path="settings/workspace" />
         <Route element={<AccountSettingsPage />} path="settings/account" />
         <Route element={<DataSettingsPage />} path="settings/data" />
@@ -209,7 +219,7 @@ function AppRoutes() {
         <Route element={<SchedulesPage />} path="schedules" />
         <Route element={<ChannelHubPage />} path="channels" />
         <Route element={<ChannelHubPage />} path="channels/:conversationId" />
-        <Route element={<LivingAgentPage />} path="companion" />
+        <Route element={<LivingAgentRoute />} path="companion" />
         <Route element={<Navigate replace to="../artifacts" />} path="settings/artifacts" />
       </Route>
       <Route element={<NotFound />} path="*" />

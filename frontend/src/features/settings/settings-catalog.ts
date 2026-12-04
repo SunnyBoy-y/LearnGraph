@@ -1,6 +1,6 @@
 /** Audited against the existing forms and API payloads. Metadata never changes persistence keys. */
 export type SettingScope = 'workspace' | 'session' | 'account' | 'device' | 'organization' | 'deployment'
-export type SettingsCategory = 'general' | 'conversation' | 'memory' | 'voice' | 'models' | 'tools' | 'workspace' | 'account' | 'data' | 'about'
+export type SettingsCategory = 'general' | 'conversation' | 'memory' | 'voice' | 'models' | 'tools' | 'experimental' | 'workspace' | 'account' | 'data' | 'about'
 export type SettingMetadata = {
   settingId: string
   title: string
@@ -20,6 +20,7 @@ function entry(settingId: string, title: string, category: SettingsCategory, sec
 }
 
 export const settingsCatalog: SettingMetadata[] = [
+  entry('experiments.living_agent', 'TA 的一生（小猫）', 'experimental', '实验性功能', 'workspace', '实验性功能'),
   entry('stickers', '表情包、关键词检索与自动语义索引', 'conversation', '表情包', 'workspace', '对话与学习', '/stickers/settings'),
   entry('stickers.import', '导入私有表情包与编辑中文描述', 'conversation', '表情包', 'account', '对话与学习', '/stickers/import', 'operation'),
   entry('stickers.market', '表情市场、授权素材预览安装与 ZIP 下载', 'conversation', '表情包', 'account', '对话与学习', '/stickers/market', 'operation'),

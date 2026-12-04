@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.domain.living_agent_models import AgentSelfState
+from app.services.experimental_features import living_agent_enabled
 from app.domain.models import utc_now
 from app.domain.rsi_models import BehavioralSignal, BehaviorPolicy, EvolutionChangeSet
 from app.domain.schemas.rsi import DreamingRunResponse
@@ -60,6 +61,8 @@ def run_dreaming_cycle(
 
     Respects AgentSelfState daily token budget and never modifies kernel safety/auth rules.
     """
+    if not living_agent_enabled(db, workspace_id):
+        return DreamingRunResponse(ran=False, reason="experiment_disabled")
     state = db.scalar(
         select(AgentSelfState).where(
             AgentSelfState.workspace_id == workspace_id,

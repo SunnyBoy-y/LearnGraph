@@ -34,6 +34,8 @@ from app.domain.schemas.living_agent import (
 )
 from app.services import im_channels as im
 from app.services.channel_hub import list_hub_conversations, set_channel_agent_binding
+from app.domain.models import WorkspaceSetting
+from app.services.experimental_features import LIVING_AGENT_EXPERIMENT_KEY
 from app.services.chat import ChatService
 from app.services.digital_life import complete_companion_onboarding
 from app.services.living_agent_affect import build_living_agent_prompt_block
@@ -86,7 +88,7 @@ def _make_env(tmp_path: Path):
         workspace_kind="personal",
         owner_user_id="u1",
     )
-    db.add_all([tenant, user, ws])
+    db.add_all([tenant, user, ws, WorkspaceSetting(workspace_id="ws1", key=LIVING_AGENT_EXPERIMENT_KEY, value=True)])
 
     wx_enc = encrypt_provider_secret(
         settings,

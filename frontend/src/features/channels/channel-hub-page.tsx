@@ -53,6 +53,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { DictationBar } from '@/components/chat/dictation-bar'
 import { CompactModelPicker } from '@/components/shared/compact-model-picker'
 import { useAuth } from '@/features/auth/auth-context-value'
+import { useExperimentalFeatures } from '@/features/settings/use-experimental-features'
 import { IMChannelsSettings } from '@/features/settings/im-channels-settings'
 import { useComposerDictation } from '@/hooks/use-composer-dictation'
 import { toast } from '@/lib/notifications'
@@ -322,11 +323,11 @@ export function ChannelHubPage() {
     placeholderData: keepPreviousData,
   })
 
+  const { livingAgentEnabled } = useExperimentalFeatures()
   const identitiesQuery = useQuery({
     queryKey: workspaceQueryKey(workspaceId, 'living-agent-identities'),
     queryFn: () => listAgentIdentities(),
-    enabled: Boolean(workspaceId),
-    placeholderData: keepPreviousData,
+    enabled: Boolean(workspaceId) && livingAgentEnabled,
   })
 
   const identities = identitiesQuery.data ?? []
@@ -764,7 +765,7 @@ export function ChannelHubPage() {
                                 {conv.last_message_preview || '暂无通信记录'}
                               </p>
                               <span className="shrink-0 rounded bg-muted/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                {conv.agent_identity?.identity_name ?? '专业助手'}
+                                {(livingAgentEnabled && conv.agent_identity?.identity_name) || '专业助手'}
                               </span>
                             </div>
                           </div>
@@ -776,10 +777,10 @@ export function ChannelHubPage() {
               )}
             </div>
 
-            <MyAgentsSidebarSection
+            {livingAgentEnabled && <MyAgentsSidebarSection
               identities={identities}
               onOpenCreate={() => setCreateAgentOpen(true)}
-            />
+            />}
           </aside>
 
           {/* Right column: real communication ledger */}
@@ -834,12 +835,12 @@ export function ChannelHubPage() {
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <ChannelAgentSelector
+                    {livingAgentEnabled && <ChannelAgentSelector
                       conversation={activeConversation}
                       identities={identities}
                       onOpenCreate={() => setCreateAgentOpen(true)}
                       workspaceId={workspaceId}
-                    />
+                    />}
                     {activeConversation.default_session_id ? (
                       <Button asChild size="sm" variant="ghost">
                         <Link to={`/w/${workspaceId}/chat/${activeConversation.default_session_id}`}>
@@ -1413,12 +1414,12 @@ export function ChannelHubPage() {
         </DialogContent>
       </Dialog>
 
-      <CreateAgentIdentityDialog
+      {livingAgentEnabled && <CreateAgentIdentityDialog
         defaultBindConversationId={activeConversation?.id ?? null}
         onOpenChange={setCreateAgentOpen}
         open={createAgentOpen}
         workspaceId={workspaceId}
-      />
+      />}
     </div>
   )
 }

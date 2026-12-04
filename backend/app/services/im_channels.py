@@ -839,6 +839,7 @@ def _answer(
 ) -> str | None:
     from app.services.chat_service_factory import build_chat_service
     from app.domain.living_agent_models import AgentSelfState
+    from app.services.experimental_features import living_agent_enabled
     from app.services.prompt_context import AgentExecutionContext
 
     key = f"im:{row.id}"
@@ -876,7 +877,7 @@ def _answer(
         setattr(service, "_active_im_channel", channel_kind)
     session_id = binding.session_id
     bound_agent_id: str | None = None
-    if binding.agent_identity_id:
+    if binding.agent_identity_id and living_agent_enabled(db, row.workspace_id):
         agent_row = db.scalar(
             select(AgentSelfState).where(
                 AgentSelfState.id == binding.agent_identity_id,

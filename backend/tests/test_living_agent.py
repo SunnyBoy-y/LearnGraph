@@ -7,9 +7,11 @@ from unittest import TestCase
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
+from unittest.mock import patch
 
 from app.core.config import Settings
 from app.core.database import Base
+from app.core.errors import AppError
 from app.api.deps import WorkspaceContext
 from app.core.security import Principal
 from app.domain.im_models import IMBinding, IMChannelConfig, IMChannelState
@@ -30,6 +32,7 @@ from app.domain.models import (
     Tenant,
     User,
     Workspace,
+    WorkspaceSetting,
 )
 from app.domain.reflection_models import ReflectionReport
 from app.domain.schemas.living_agent import (
@@ -46,6 +49,7 @@ from app.services.living_agent_affect import (
     format_channel_outreach_text,
     update_affect_for_trigger,
 )
+from app.services.experimental_features import LIVING_AGENT_EXPERIMENT_KEY
 from app.services.living_agent_runtime import (
     clear_living_agent_memories,
     decide_pending_intention,
@@ -56,6 +60,7 @@ from app.services.living_agent_runtime import (
     is_within_quiet_hours,
     record_living_agent_event,
     run_heartbeat_cycle,
+    run_living_agent_heartbeat_sweep,
     submit_activity_feedback,
     trigger_surprise_gift,
     update_living_agent_settings,
@@ -67,6 +72,43 @@ from app.services.living_agent_motivation import (
 
 
 class TestLivingAgent(TestCase):
+    def test_experiment_gates_sweep_without_overwriting_internal_settings(self) -> None:
+        setting = self.db.scalar(select(WorkspaceSetting).where(
+            WorkspaceSetting.workspace_id == self.workspace_id,
+            WorkspaceSetting.key == LIVING_AGENT_EXPERIMENT_KEY,
+        ))
+        assert setting is not None
+        self.db.delete(setting)
+        self.db.commit()
+        with self.assertRaises(AppError):
+            run_heartbeat_cycle(self.db, self.settings, workspace_id=self.workspace_id,
+                                user_id=self.user_id, req=HeartbeatTriggerRequest(force=True))
+        self.assertIsNone(self.db.scalar(select(AgentSelfState)))
+
+        state = get_or_create_self_state(self.db, workspace_id=self.workspace_id, user_id=self.user_id)
+        state.enabled = True
+        self.db.commit()
+        with patch("app.core.database.SessionLocal", side_effect=lambda: Session(self.engine)), \
+                patch("app.services.living_agent_runtime._run_contextual_creativity") as run:
+            self.assertEqual(run_living_agent_heartbeat_sweep(settings=self.settings), {"checked": 0, "woke": 0})
+            run.assert_not_called()
+            setting = WorkspaceSetting(workspace_id=self.workspace_id, key=LIVING_AGENT_EXPERIMENT_KEY, value=True)
+            self.db.add(setting)
+            state.enabled = False
+            self.db.commit()
+            self.assertEqual(run_living_agent_heartbeat_sweep(settings=self.settings), {"checked": 0, "woke": 0})
+            run.assert_not_called()
+            state.enabled = True
+            self.db.commit()
+            run.return_value.woke = False
+            self.assertEqual(run_living_agent_heartbeat_sweep(settings=self.settings), {"checked": 1, "woke": 0})
+            run.assert_called_once()
+            setting.value = False
+            self.db.commit()
+            self.assertEqual(run_living_agent_heartbeat_sweep(settings=self.settings), {"checked": 0, "woke": 0})
+            run.assert_called_once()
+        self.assertTrue(state.enabled)
+
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
         root = Path(self.tmpdir.name)
@@ -106,6 +148,7 @@ class TestLivingAgent(TestCase):
                 owner_user_id=self.user_id,
             )
         )
+        self.db.add(WorkspaceSetting(workspace_id=self.workspace_id, key=LIVING_AGENT_EXPERIMENT_KEY, value=True))
         self.db.commit()
         ws = self.db.get(Workspace, self.workspace_id)
         assert ws is not None
@@ -637,6 +680,8 @@ class TestLivingAgent(TestCase):
         self.assertEqual(pet_res.state.avatar_motion_state, "happy")
 
         # Fresh signal now unlocks the gate
+        state.quiet_hours_start = "00:00"
+        state.quiet_hours_end = "00:00"
         ok_after, reason_after = evaluate_heartbeat_gate(
             self.db,
             get_or_create_self_state(self.db, workspace_id=self.workspace_id, user_id=self.user_id),

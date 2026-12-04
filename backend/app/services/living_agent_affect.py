@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.services.experimental_features import living_agent_enabled
 
 from app.domain.living_agent_models import (
     AgentAutobiographicalMemory,
@@ -251,7 +252,7 @@ def build_living_agent_prompt_block(
         return ""
 
     clean_identity_id = (agent_identity_id or "").strip()
-    if not clean_identity_id:
+    if not clean_identity_id or not living_agent_enabled(db, workspace_id):
         return ""
 
     state = db.scalar(

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
@@ -44,6 +44,7 @@ from app.services.digital_life import (
     serialize_diary_entry,
     serialize_emotion_event,
 )
+from app.services.experimental_features import require_living_agent_enabled
 from app.services.living_agent_runtime import (
     clear_living_agent_memories,
     create_agent_identity,
@@ -66,7 +67,13 @@ from app.services.living_agent_runtime import (
     update_living_agent_settings,
 )
 
-router = APIRouter(prefix="/living-agent", tags=["living-agent"])
+def _require_experiment(db: DB, context: CurrentWorkspace) -> None:
+    require_living_agent_enabled(db, context.workspace_id)
+
+
+router = APIRouter(
+    prefix="/living-agent", tags=["living-agent"], dependencies=[Depends(_require_experiment)]
+)
 
 
 @router.get("/identities", response_model=list[AgentIdentitySummaryView])

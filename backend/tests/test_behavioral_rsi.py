@@ -25,6 +25,8 @@ from app.domain.schemas.rsi import (
 from app.services.agent_tool_batch import PARALLEL_SAFE_TOOL_NAMES, resolve_rsi_parallel_workers
 from app.services.living_agent_runtime import get_or_create_self_state
 from app.services.rsi_dreaming import run_dreaming_cycle
+from app.domain.models import WorkspaceSetting
+from app.services.experimental_features import LIVING_AGENT_EXPERIMENT_KEY
 from app.services.rsi_evolution import (
     apply_change_set,
     consolidate_policies,
@@ -78,6 +80,7 @@ class TestBehavioralRSI(TestCase):
                 owner_user_id="u1",
             )
         )
+        self.db.add(WorkspaceSetting(workspace_id="w1", key=LIVING_AGENT_EXPERIMENT_KEY, value=True))
         self.db.commit()
         get_or_create_self_state(self.db, workspace_id="w1", user_id="u1")
         self.db.commit()

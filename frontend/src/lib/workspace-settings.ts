@@ -42,6 +42,11 @@ export { CHAT_RESPONSE_STYLE_SETTING_KEY } from "@/lib/response-style";
 /** 语音调试面板（右侧栏「语音延迟」栏目）：未配置时默认关闭。 */
 export const VOICE_DEBUG_PANEL_SETTING_KEY =
   "voice.debug_panel";
+export const LIVING_AGENT_EXPERIMENT_KEY = "experiments.living_agent";
+
+export function isLivingAgentExperimentEnabled(settings: WorkspaceSetting[] | undefined): boolean {
+  return settings?.find((setting) => setting.key === LIVING_AGENT_EXPERIMENT_KEY)?.value === true;
+}
 
 export type ChatFeatureModelSetting = {
   provider_id: string | null;
