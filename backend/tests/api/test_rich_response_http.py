@@ -167,7 +167,10 @@ def test_native_svg_streams_nodes_in_place_and_retries(
 
     class SvgProvider(RichProvider):
         def stream_answer(self, prompt):
-            assert ":::svg" in prompt
+            from app.services.rich_response import REQUIRED_STREAM_SVG_PROMPT
+
+            assert "优先在正文用原生流式 SVG" in prompt
+            assert REQUIRED_STREAM_SVG_PROMPT not in prompt
             yield from (
                 f'图前说明。\n{opening} flow\n'
                 '{"viewBox":[0,0,320,180],"title":"流程图"}\n'
@@ -212,7 +215,7 @@ def test_native_svg_streams_nodes_in_place_and_retries(
         return events[-1]["message_id"], ops[-1]["part"]["id"]
 
     mid, svg_id = stream(f"/api/v1/sessions/{sid}/messages/stream", {
-        "content": "画简图", "agent_mode": mode == "agent", "require_stream_svg": True,
+        "content": "画一张架构图", "agent_mode": mode == "agent",
     })
     message = next(item for item in client.get(f"/api/v1/sessions/{sid}/messages", headers=headers).json()["items"] if item["id"] == mid)
     parts = [part for part in sorted(message["parts"], key=lambda part: part["sequence"]) if part["type"] in {"svg", "text"} and part.get("content", "").strip()]

@@ -3351,6 +3351,7 @@ class ChatService:
                 web_search_results_present,
             ),
             clock_policy(utc_now(), getattr(self, "prompt_timezone", None)),
+            self._frontend_ui_guide_context(current_content) if channel in (None, "chat") else "",
         ]
         if require_stream_svg:
             from app.services.rich_response import REQUIRED_STREAM_SVG_PROMPT
@@ -3937,8 +3938,8 @@ class ChatService:
         needs_rich = require_stream_svg or rich_prompt_needed(current_content)
         static_presentation = IM_POLICY if is_im else (
             RICH_POLICY + (
-                " 需要原生内容时只用本轮提供的 ui_stream，不在正文重复声明。" if agent_mode_enabled else
-                " 需要原生内容时可用 :::ui 声明；普通 Markdown 足够时直接回答。"
+                " 按本轮提供的展示协议绘制正文示意图；交互组件用 ui_stream。" if agent_mode_enabled else
+                " 按本轮提供的展示协议绘制正文示意图；其他原生组件可用 :::ui。"
             )
         )
         style_instructions = "\n\n".join(part for part in (
@@ -3976,13 +3977,14 @@ class ChatService:
             DOCUMENT_CITATION_POLICY if file_ids or document_selection else "",
             search_state(web_search_enabled, web_search_results_present),
             clock_policy(utc_now(), getattr(self, "prompt_timezone", None)),
+            self._frontend_ui_guide_context(current_content),
         ]
         if not is_im and needs_rich:
             dynamic_turn_parts.append(catalog)
             if agent_mode_enabled:
                 dynamic_turn_parts.append(
                     "需要把已发布的产物放进正文时，从实际工具返回复制 ID，使用 "
-                    "[[artifact:file_id:ID]] 或 [[artifact:bundle_id:ID]]。图示、交互组件和文件使用各自的工具。"
+                    "[[artifact:file_id:ID]] 或 [[artifact:bundle_id:ID]]。交互组件和文件使用各自的工具。"
                 )
                 if hint := magic_card_runtime_capabilities_prompt(self.settings):
                     dynamic_turn_parts.append(hint)
@@ -4583,6 +4585,11 @@ class ChatService:
 
         self._toolset_version += 1
         self._tool_definitions_cache.clear()
+
+    def _frontend_ui_guide_context(self, current_content: str) -> str:
+        from app.services.frontend_ui_guide import frontend_ui_guide_context
+
+        return frontend_ui_guide_context(current_content, origin=self._prompt_origin())
 
     def _agent_skill_package_instructions(
         self,

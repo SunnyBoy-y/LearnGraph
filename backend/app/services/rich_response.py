@@ -32,7 +32,7 @@ REQUIRED_STREAM_SVG_PROMPT = """本轮用户已开启「精致解答」。最终
 按原生流式 SVG 协议，在正文合适的位置用独立行 `:::svg 唯一ID` 开始，写画布头和逐行 JSON 节点，再用独立行 `:::` 结束。不要套 Markdown 代码围栏，也不要将图仅作为产物；使用默认的 inline 展示。
 让图直接解释本题的关键关系、步骤、对比或结构；给图和关键元素加清楚的标签。不要用空图、装饰图、占位图，也不要用 Mermaid、图片搜索或纯文本代替这张图。正文继续使用用户的语言，图文互补。"""
 
-_SVG_CATALOG = """流程图、架构图、知识结构图和信息长图可直接用原生 SVG，不需要沙箱、文件或 HTML 卡片。同一张图只交付一次；只有用户要求文件或确实需要持久化时才另走文件流程。
+_SVG_CATALOG = """需要现画独立的正文示意图（如流程图、架构图、结构图）时，优先在正文用原生流式 SVG。无需开启「精致解答」，也无需调用工具。同一张图只交付一次；用户明确要 SVG 源码或文件时，按要求交付。简单问答无需配图。
 在独立行写 :::svg 唯一ID；下一行写 {"viewBox":[0,0,640,320],"title":"图的简短名称"}；然后每行一个完整节点 JSON，最后独立行 :::。可继续普通 Markdown。
 节点示例：{"id":"box","tag":"rect","attrs":{"x":20,"y":40,"width":120,"height":60,"rx":8,"fill":"#dbeafe"}}；节点可写 parent_id（先父后子）、text（仅 text/tspan/title/desc）。标签仅 g/path/rect/circle/ellipse/line/polyline/polygon/text/tspan/title/desc；严禁脚本、事件属性、foreignObject、style、href、url()、图片、外链、滤镜和动画。不要用 Markdown 代码围栏包裹声明。
 """ + f"""逻辑画布宽 80..{NATIVE_MAX_WIDTH}、高 80..{NATIVE_MAX_HEIGHT}，宽/高 {NATIVE_MIN_ASPECT_RATIO}..{NATIVE_MAX_ASPECT_RATIO}；最多 {NATIVE_MAX_NODES} 个节点、8 层，序列化 SVG 源码 UTF-8 硬上限 {NATIVE_MAX_SOURCE_BYTES // 1024} KiB。
@@ -48,7 +48,7 @@ _PRESENTATION_POLICY = presentation_catalog_prompt() + """回答可以自然混�
 检索意图不是照片观察。真实图片返回后，系统以实际来源标题作为图注；alt/caption只填对象名称或“对象示例”，不要预写动作、姿态、场景、颜色、数量或视角。相邻正文也不要用“左图/右图/图中”等表述断言未观察的图片细节，更不能把检索词或SVG设计当作实图事实。可以独立介绍对象的一般特征，明确这是一般知识，不以检索图片作已核验的证据。
 """
 
-_DOCUMENT_CATALOG = """document 的 blocks 为稳定 id、可选 parent_id、type 的平面树（先父后子）。内容类型 paragraph/heading/caption/list/quote/code/math/divider 使用 text；code 可设 language；svg 节点使用 svg（合法静态 SVG 字符串）、可选 alt/caption/label，可在同一 document 内与文字、标题、columns/row/column/grid/card、chart、image 和 divider 自由混排，避免为了双列对比等排版把文字和容器全部画进一张大 SVG。
+_DOCUMENT_CATALOG = """document 的 blocks 为稳定 id、可选 parent_id、type 的平面树（先父后子）。内容类型 paragraph/heading/caption/list/quote/code/math/divider 使用 text；code 可设 language；需要把图嵌入文档分栏、卡片等布局时，可用 svg 节点（svg 字段为合法静态 SVG 字符串，可选 alt/caption/label），与标题、正文、图表等混排。独立正文示意图按上面的流式 SVG 协议输出。
 可选图标示例：{"id":"intro","type":"heading","text":"概览","icon":"fluent:light-bulb"}；section、rail_item与其他普通节点也支持icon。独立图标用{"id":"launch","type":"icon","icon":"fluent:rocket"}，必须有icon且不能包含子节点。props.icon装饰组件标题，metric/timeline的items[].icon装饰条目，不需要每次使用。
 布局 section/stack/row/column/columns/grid/card/media_text/tabs/accordion/figure，可设 label、columns=1..3、align=start|center|end、width=reading|full；最大深度6、160节点、同级40。
 media_text 只是布局；图片必须是另一个 image 子节点，使用 parent_id 关联布局。不要把 query 写在 media_text 等布局节点上，否则校验会提示修正。
@@ -74,7 +74,7 @@ CAPABILITY_CATALOG = _PRESENTATION_POLICY + """本轮原生图文只使用以下
 JSON 格式 {"props":{"title":"内容标题"},"upsert":{"blocks":[...]}}。一个声明只组织一小段内容，前后继续普通 Markdown，不要把整个答案包装成 JSON。
 """ + _SVG_CATALOG + _DOCUMENT_CATALOG
 
-AGENT_CAPABILITY_CATALOG = _PRESENTATION_POLICY + """原生内容统一调用 ui_stream 工具；不要在回答文本中另外声明 UI 或复制工具调用的 JSON，以免重复生成空卡片。
+AGENT_CAPABILITY_CATALOG = _PRESENTATION_POLICY + """交互图表、图片和文档布局使用 ui_stream 工具；独立 SVG 示意图在正文使用 :::svg。不要在正文重复声明已通过工具发布的内容。
 说明性配图使用原生 image_block，可单独挂载或嵌在 document 中。每个图片区给出精确主题 query（多对象用各自 image_items），由服务端异步检索并发布。无需先调用 search_images 或 download_external_image。已有可用的 image_id 时直接引用，不要重复搜图。
 中文景点使用当地名称与城市（例如“宁波 东钱湖 小普陀”）；国际图库可添加同一主题的英文备选关键词或拉丁学名。继续写正文，不要等待图片。需要图表时可单独调用原生图表工具，也可加入 document。
 直接开始调用 mount 输出有用内容，参数会随生成增量预览；无需先在思考中设计整篇页面、罗列全部节点或演算 SVG 坐标，也无需空 mount。按阅读顺序先父后子生成，用简短稳定 id，写完一小节即可继续后面的内容。后续内容按最后结果的 base_revision patch，最后 complete。完成的文档必须含有实际内容；复用已有块只写工具返回的 [[artifact:block_id:ID]] 引用，不再新建空文档。
@@ -87,7 +87,7 @@ class UICommandEvent:
     type: str = "ui_command"
 
 
-_RICH_INTENT = re.compile(r"图表|图谱|示意图|配图|图片|流程图|可视化|时间线|画图|作图|原生图文|交互|思维导图|\b(?:charts?|diagrams?|plot|svg|visuali[sz]\w*|timeline|infographic|images?)\b", re.I)
+_RICH_INTENT = re.compile(r"图表|图谱|示意图|配图|图片|流程图|架构图|结构图|简图|可视化|时间线|画图|作图|原生图文|交互|思维导图|\b(?:charts?|diagrams?|flowcharts?|plot|svg|visuali[sz]\w*|timeline|infographic|images?)\b", re.I)
 
 
 def rich_prompt_needed(text: str) -> bool:

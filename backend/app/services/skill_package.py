@@ -203,6 +203,7 @@ def guess_mime(path: str) -> str:
 
 OFFICIAL_SKILL_SOURCE = "learngraph_system"
 
+FRONTEND_UI_GUIDE_KEY = "frontend-ui-guide"
 SYSTEM_CANVAS_SKILL_KEY = "canvas-emit-trusted-component"
 SYSTEM_CANVAS_SKILL_NAME = "Canvas 可信组件发布"
 SYSTEM_CANVAS_SKILL_VERSION = "1.0.0"
@@ -407,6 +408,19 @@ OFFICIAL_SKILLS: tuple[OfficialSkillSpec, ...] = (
             "lg_schedule_update",
             "lg_learning_mastery_read",
         ),
+    ),
+    OfficialSkillSpec(
+        key=FRONTEND_UI_GUIDE_KEY,
+        display_name="LearnGraph 界面导航",
+        version="1.0.0",
+        dir_name="frontend_ui_guide",
+        description=(
+            "识别 LearnGraph 页面、按钮、图标、入口和功能含义，解释桌面及手机布局；"
+            "含精致解答（精致回答）、回顾、图谱、资料、练习、产物、渠道与设置。"
+        ),
+        grant_reason="official_skill_auto_enable",
+        keywords=("界面", "前端", "按钮", "图标", "入口", "位置", "截图", "导航", "设置"),
+        trigger_phrases=("精致解答", "精致回答", "回顾页面", "按钮在哪", "功能入口"),
     ),
     OfficialSkillSpec(
         key="review-coach",

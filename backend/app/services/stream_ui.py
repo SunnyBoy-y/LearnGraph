@@ -695,7 +695,7 @@ def tool_definitions() -> list[dict]:
             "For document, upsert.blocks is a flat tree with stable id, optional parent_id and type. "
             "Types: paragraph,heading,caption,list,quote,code,math,divider,icon; image,image_group,gallery,figure,svg; "
             "chart,table,graph,diagram,timeline,metric,simulation,interactive; section,stack,row,column,columns,grid,card,media_text,tabs,accordion. "
-            "Multiple independent type=svg nodes (with safe static svg markup, alt, caption) can be composed freely alongside native headings, text, captions, charts, images, dividers, columns, grids and cards inside one document instead of drawing layout text into one giant SVG. "
+            "Use type=svg (safe static svg markup, alt, caption) when a diagram needs to be embedded inside a document layout such as columns, grids or cards. For a standalone diagram in the answer body, prefer the native :::svg stream when provided. "
             "Editorial list parents: feature_list,step_list,status_list; children must be rail_item linked by parent_id, maximum12. "
             "Rail items use label=title,text=Markdown explanation,caption=detail,item_status=pending|active|completed|error (rail_item only). "
             "Icons are optional, not required in every answer. Use icon=fluent:<slug>, e.g. fluent:rocket, fluent:light-bulb, fluent:brain; "
