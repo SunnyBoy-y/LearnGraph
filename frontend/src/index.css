@@ -2134,11 +2134,18 @@ body.is-resizing .workspace-resizer {
 .chat-empty-state__prompt { display: flex; width: 100%; min-height: 52px; max-width: 100%; align-items: center; overflow-wrap: anywhere; border: 0; border-radius: 14px; background: color-mix(in srgb, var(--foreground) 4%, transparent); padding: 12px 14px; color: var(--foreground); font-size: 14px; line-height: 1.4; text-align: left; word-break: break-word; transition: background .16s ease, color .16s ease; }
 .chat-empty-state__prompt:hover:not(:disabled), .chat-empty-state__prompt:focus-visible { background: color-mix(in srgb, var(--foreground) 8%, transparent); color: var(--foreground); }
 .chat-empty-state__prompt:disabled { cursor: wait; opacity: .55; }
-.chat-follow-up-prompts { display: grid; width: min(var(--chat-content-width), calc(100% - 48px)); margin-inline: auto; gap: 10px; border-top: 1px solid var(--border); padding-top: 16px; animation: chat-follow-up-in .18s ease-out; }
-.chat-follow-up-prompts__label { display: flex; align-items: center; gap: 7px; color: var(--muted-foreground); font-size: var(--lg-font-meta); font-weight: 650; }
+.chat-follow-up-prompts { display: grid; width: min(var(--chat-content-width), calc(100% - 48px)); margin-inline: auto; gap: 10px; animation: chat-follow-up-in .18s ease-out; }
+.chat-follow-up-prompts__label { display: flex; align-items: center; gap: 7px; color: var(--muted-foreground); font-size: var(--lg-font-meta); font-weight: 600; }
+/* Keep the normal message gap everywhere except the final row's follow-ups. */
+.chat-messages-content:has(> .chat-message-mount + .chat-follow-up-prompts) {
+  row-gap: 0;
+  > :has(+ :not(.chat-follow-up-prompts)) { margin-block-end: calc(var(--spacing) * 7); }
+  > .chat-follow-up-prompts { margin-block-start: 20px; }
+}
 .chat-suggestions { display: grid; min-width: 0; min-height: 84px; align-content: start; margin-top: 20px; }
 .chat-suggestions .chat-empty-state__prompts { margin-top: 0; }
 .chat-follow-up-prompts .chat-suggestions { margin-top: 0; }
+.chat-follow-up-prompts .chat-empty-state__prompts { gap: 8px; }
 .chat-suggestions__status { display: flex; min-width: 0; min-height: 84px; align-items: center; gap: 8px; color: var(--muted-foreground); font-size: 12px; }
 .chat-suggestions__status--unavailable { justify-content: space-between; color: var(--muted-foreground); }
 .chat-suggestions__status > span { min-width: 0; overflow-wrap: anywhere; }

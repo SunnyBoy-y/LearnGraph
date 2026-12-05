@@ -38,10 +38,11 @@ describe('native process uses the same ThinkingChain and ReasoningSummaryRow as 
     render(<NativeProcessChain parts={parts} siblingParts={parts} state={{ ...state, messageStatus: 'completed' }}
       providerTrace={{ thinking_duration_ms: 65_900, generation_duration_ms: 99_000 }} renderPart={renderPart} />)
     expect(screen.getByRole('button', { name: '展开思维链条' })).toHaveAttribute('data-state', 'closed')
-    expect(screen.getByText('思考了 1m 5s')).toBeInTheDocument()
-    expect(screen.getByText('2 次工具调用')).toBeInTheDocument()
+    expect(screen.getByText('思考了 1 分 5 秒')).toBeInTheDocument()
+    expect(screen.queryByText('2 次工具调用')).not.toBeInTheDocument()
     expect(screen.queryByText('完整历史过程')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '展开思维链条' }))
+    expect(screen.getByText('2 次工具调用')).toBeInTheDocument()
     const row = document.querySelector('.reasoning-summary-row')!
     expect(row).not.toHaveAttribute('data-expanded')
     fireEvent.click(row.querySelector('button')!)
@@ -51,7 +52,7 @@ describe('native process uses the same ThinkingChain and ReasoningSummaryRow as 
   it('keeps expanded reasoning through real deltas and collapses only once at the answer boundary', () => {
     const initial = reasoning()
     const view = render(<NativeProcessChain parts={[initial]} siblingParts={[initial]} state={state} renderPart={renderPart} />)
-    expect(screen.getByText('正在思考 20s')).toBeInTheDocument()
+    expect(screen.getByText('正在思考 20 秒')).toBeInTheDocument()
     expect(document.querySelector('.reasoning-summary-row__summary')).toHaveTextContent('最新的思路')
     const row = document.querySelector('.reasoning-summary-row')!
     fireEvent.click(row.querySelector('button')!)
@@ -64,23 +65,32 @@ describe('native process uses the same ThinkingChain and ReasoningSummaryRow as 
     const answered = { ...state, finalAnswerStarted: true, thinkingDurationMs: 12_700 }
     view.rerender(<NativeProcessChain parts={[delta]} siblingParts={[delta]} state={answered} renderPart={renderPart} />)
     expect(screen.getByRole('button', { name: '展开思维链条' })).toBeInTheDocument()
-    expect(screen.getByText('思考了 12s')).toBeInTheDocument()
+    expect(screen.getByText('正在生成回答')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '展开思维链条' }))
     const next = reasoning(delta.content + '\n最后一段')
     view.rerender(<NativeProcessChain parts={[next]} siblingParts={[next]} state={{ ...answered }} renderPart={renderPart} />)
     expect(screen.getByRole('button', { name: '收起思维链条' })).toBeInTheDocument()
-    expect(screen.getByText('思考了 12s')).toBeInTheDocument()
+    expect(screen.getByText('正在生成回答')).toBeInTheDocument()
+    view.rerender(<NativeProcessChain parts={[next]} siblingParts={[next]} state={{ ...answered, messageStatus: 'completed' }}
+      providerTrace={{ generation_duration_ms: 45_000 }} renderPart={renderPart} />)
+    expect(screen.getByText('思考了 12 秒')).toBeInTheDocument()
   })
 
-  it('respects the collapsed live preference and retains all Web activity chips', () => {
-    const parts: MessagePart[] = [reasoning(),
-      { id: 'search', type: 'tool_call', status: 'streaming', data: { tool_name: 'search_web', input: { query: '真实查询' } } },
-      { id: 'other', type: 'tool_call', status: 'pending', data: { title: '检查资料' } }]
-    render(<NativeProcessChain parts={parts} siblingParts={parts} state={{ ...state, defaultOpen: false }} renderPart={renderPart} />)
-    expect(screen.getByRole('button', { name: '展开思维链条' })).toBeInTheDocument()
-    const chips = Array.from(document.querySelectorAll('.thinking-chain__chip')).map(node => node.textContent)
-    expect(chips).toEqual(['正在思考', '检查资料', 'search 真实查询'])
-    expect(screen.queryByText('正在思考 20s')).not.toBeInTheDocument()
+  it('shows one collapsed status and includes tool time when the stopwatch returns', () => {
+    const base = [reasoning()]
+    const search: MessagePart = { id: 'search', type: 'tool_call', status: 'streaming', data: { tool_name: 'search_web', input: { query: '真实查询' } } }
+    const internal: MessagePart = { id: 'other', type: 'tool_call', status: 'streaming', data: { title: '内部步骤' } }
+    const collapsed = { ...state, defaultOpen: false }
+    const chain = (parts: MessagePart[]) => <NativeProcessChain parts={parts} siblingParts={parts} state={collapsed} renderPart={renderPart} />
+    const view = render(chain([...base, internal]))
+    const trigger = screen.getByRole('button', { name: '展开思维链条' })
+    expect(trigger).toHaveTextContent(/^正在思考 20 秒$/)
+    view.rerender(chain([...base, search, internal]))
+    expect(trigger).toHaveTextContent(/^正在搜索网页$/)
+    act(() => vi.advanceTimersByTime(4_000))
+    expect(trigger).toHaveTextContent(/^正在搜索网页$/)
+    view.rerender(chain([...base, { ...search, status: 'completed' }, internal]))
+    expect(trigger).toHaveTextContent(/^继续思考 24 秒$/)
   })
 
   it('uses the original 400ms terminal fold and server timestamp fallback', () => {
@@ -88,7 +98,7 @@ describe('native process uses the same ThinkingChain and ReasoningSummaryRow as 
     const view = render(<NativeProcessChain parts={[part]} siblingParts={[part]} state={state} renderPart={renderPart} />)
     view.rerender(<NativeProcessChain parts={[part]} siblingParts={[part]} state={{ ...state, messageStatus: 'completed' }}
       providerTrace={{ generation_started_at: '2026-10-18T12:00:00Z', generation_completed_at: '2026-10-18T12:00:09.900Z' }} renderPart={renderPart} />)
-    expect(screen.getByText('思考了 9s')).toBeInTheDocument()
+    expect(screen.getByText('思考了 9 秒')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '收起思维链条' })).toBeInTheDocument()
     act(() => vi.advanceTimersByTime(399))
     expect(screen.getByRole('button', { name: '收起思维链条' })).toBeInTheDocument()
@@ -100,7 +110,7 @@ describe('native process uses the same ThinkingChain and ReasoningSummaryRow as 
     const part = reasoning('已保存的过程', 'completed')
     render(<NativeProcessChain parts={[part]} siblingParts={[part]} state={{ ...state, messageStatus }}
       providerTrace={{ thinking_duration_ms: 2_999 }} renderPart={renderPart} />)
-    expect(screen.getByText(`${label} · 用时 2s`)).toBeInTheDocument()
+    expect(screen.getByText(`${label} 用时 2 秒`)).toBeInTheDocument()
   })
 
   it('lets process controls own horizontal touches instead of forwarding a drawer gesture', () => {

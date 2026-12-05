@@ -25,8 +25,8 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import {
-  currentActivityChips,
   formatThinkingDuration,
+  thinkingActivity,
 } from "@/features/chat/chat-message-parts";
 import { buildProcessStages } from "@/features/chat/process-stages";
 import { cn } from "@/lib/utils";
@@ -36,7 +36,7 @@ import "./thinking-chain.css";
 
 /**
  * Outer ChatGPT-style thinking collapsible with a two-level process timeline:
- * - Level 0 (collapsed): live status / completed duration + activity summary.
+ * - Level 0 (collapsed): one live status or completed thinking duration.
  * - Level 1 (outer open): lightweight vertical timeline of stage titles,
  *   call summaries, and execution statuses (finished stages stay collapsed).
  * - Level 2 (stage open): in-place expansion revealing commentary, reasoning
@@ -70,7 +70,7 @@ export function ThinkingChain({
   finalAnswerStarted?: boolean;
   /** Frozen thinking duration (ms) from `answer.started` / provider_trace. */
   thinkingDurationMs?: number;
-  /** Settled tool-call count shown in the collapsed final header. */
+  /** Settled tool-call count shown in the expanded details. */
   toolCallCount?: number;
   /** Processing-phase default open state (user setting; default collapsed). */
   defaultOpen?: boolean;
@@ -79,7 +79,7 @@ export function ThinkingChain({
   children?: ReactNode;
   className?: string;
 }) {
-  const isStreaming = messageStatus === "streaming";
+  const isStreaming = messageStatus === "streaming" || messageStatus === "submitted" || messageStatus === "pending";
   const isTerminal = !isStreaming;
   const isFailed = messageStatus === "failed" || messageStatus === "cancelled";
   const isFailureStatus = messageStatus === "failed";
@@ -102,7 +102,7 @@ export function ThinkingChain({
     thinkingDurationMs >= 0
       ? Math.floor(thinkingDurationMs / 1_000)
       : undefined;
-  const chips = currentActivityChips(messageStatus, chainParts);
+  const activity = useMemo(() => thinkingActivity(chainParts), [chainParts]);
 
   const stages = useMemo(
     () =>
@@ -146,10 +146,9 @@ export function ThinkingChain({
     }
   }, [parsedStartedAt]);
 
-  // Only run the visible stopwatch while expanded. Each tick derives from wall
-  // clock time, so background-tab throttling cannot make the counter drift.
+  // The stopwatch keeps the same origin when a tool temporarily hides it.
   useEffect(() => {
-    if (!isStreaming || phase !== "thinking" || !open) return;
+    if (phase !== "thinking") return;
     const updateDuration = () => {
       setDurationSec(
         Math.max(0, Math.floor((Date.now() - startTimeRef.current) / 1_000)),
@@ -158,7 +157,7 @@ export function ThinkingChain({
     updateDuration();
     const timer = window.setInterval(updateDuration, 1_000);
     return () => window.clearInterval(timer);
-  }, [isStreaming, phase, open, parsedStartedAt]);
+  }, [phase, parsedStartedAt]);
 
   // Freeze at the final-answer boundary: the backend already measured
   // thinking_duration_ms (reasoning + tool rounds, excluding the answer).
@@ -177,16 +176,17 @@ export function ThinkingChain({
   // elapsed value is only a fallback for legacy responses without timing data.
   useEffect(() => {
     if (isStreaming) return;
-    if (completedDurationSec !== undefined) {
-      setDurationSec(completedDurationSec);
+    const settledDuration = frozenSeconds ?? completedDurationSec;
+    if (settledDuration !== undefined) {
+      setDurationSec(settledDuration);
       return;
     }
-    if (wasStreamingRef.current) {
+    if (!finalAnswerStarted && wasStreamingRef.current) {
       setDurationSec(
-        Math.max(0, Math.round((Date.now() - startTimeRef.current) / 1_000)),
+        Math.max(0, Math.floor((Date.now() - startTimeRef.current) / 1_000)),
       );
     }
-  }, [isStreaming, completedDurationSec]);
+  }, [isStreaming, completedDurationSec, finalAnswerStarted, frozenSeconds]);
 
   // Final-answer boundary: auto-collapse once unless the user manually expanded
   // during streaming. Re-expanding afterwards is also never undone by deltas.
@@ -223,22 +223,13 @@ export function ThinkingChain({
 
   if (!chainParts.length) return null;
 
-  const headerLabel =
-    phase === "thinking" ? (
-      <span className="text-[13px] font-medium text-muted-foreground">
-        {`正在思考${open ? ` ${formatThinkingDuration(durationSec ?? 0)}` : ""}`}
-      </span>
-    ) : isFailed ? (
-      <span className="text-[13px] font-medium text-muted-foreground">
-        {messageStatus === "cancelled"
-          ? `已取消 · 用时 ${formatThinkingDuration(durationSec)}`
-          : `处理失败 · 用时 ${formatThinkingDuration(durationSec)}`}
-      </span>
-    ) : (
-      <span className="text-[13px] font-medium text-muted-foreground">
-        思考了 {formatThinkingDuration(durationSec ?? frozenSeconds)}
-      </span>
-    );
+  const seconds = phase === "thinking" ? durationSec : frozenSeconds ?? (isTerminal ? completedDurationSec : undefined) ?? durationSec;
+  const duration = seconds === undefined ? undefined : formatThinkingDuration(seconds);
+  const statusLabel = isFailed ? (messageStatus === "cancelled" ? "已取消" : "处理失败")
+    : isTerminal ? (duration ? "思考了" : "思考完成")
+    : finalAnswerStarted ? "正在生成回答"
+    : activity.label;
+  const showDuration = duration && (isTerminal || (!finalAnswerStarted && !activity.runningTool));
 
   return (
     <Collapsible
@@ -262,23 +253,9 @@ export function ThinkingChain({
         aria-label={open ? "收起思维链条" : "展开思维链条"}
         className="thinking-chain__trigger"
       >
-        {headerLabel}
-        {phase === "thinking" && !open && chips.length > 0 ? (
-          <span
-            className="thinking-chain__chips"
-            role="status"
-            aria-live="polite"
-          >
-            {chips.map((chip) => (
-              <span className="thinking-chain__chip" key={chip}>
-                {chip}
-              </span>
-            ))}
-          </span>
-        ) : null}
-        {phase === "answer" && toolCalls > 0 ? (
-          <span className="thinking-chain__chip">{`${toolCalls} 次工具调用`}</span>
-        ) : null}
+        <span className="text-[13px] font-medium text-muted-foreground">
+          {statusLabel}{showDuration ? ` ${isFailed ? "用时 " : ""}${duration}` : ""}
+        </span>
         <ChevronDown
           className={cn(
             "thinking-chain__chevron size-3.5 text-muted-foreground transition-transform",
@@ -287,6 +264,9 @@ export function ThinkingChain({
         />
       </CollapsibleTrigger>
       <CollapsibleContent className="thinking-chain__content">
+        {toolCalls > 0 ? (
+          <div className="mb-1 text-xs text-muted-foreground">{`${toolCalls} 次工具调用`}</div>
+        ) : null}
         {stages.length > 0 ? (
           <div className="thinking-chain__steps process-timeline" role="list">
             {stages.map((stage, index) => {

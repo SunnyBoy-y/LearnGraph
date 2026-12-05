@@ -675,109 +675,52 @@ export function currentActivityLabel(
   return null;
 }
 
-/**
- * Granular activity chips shown next to the collapsed chain title while
- * processing, e.g. ["正在思考", "正在调用工具", "search xxx"]. Derived from
- * the newest live parts only — no backend change needed.
- */
-export function currentActivityChips(
-  status: string,
-  parts: MessagePart[],
-): string[] {
-  if (status !== "streaming") return [];
-  const ordered = orderedMessageParts(parts);
-  const chips: string[] = [];
+const THINKING_TOOL_LABELS = new Map([
+  ["search_web", "正在搜索网页"],
+  ["sandbox_search_web", "正在搜索网页"],
+  ["parallel_web_research", "正在检索网页资料"],
+  ["fetch_web_page", "正在读取网页"],
+  ["sandbox_fetch", "正在读取网页"],
+  ["sandbox_read_file", "正在读取文件"],
+  ["sandbox_exec", "正在执行代码"],
+  ["sandbox_bash", "正在执行命令"],
+  ["generate_image", "正在生成图片"],
+]);
 
-  const activeReasoning = [...ordered]
-    .reverse()
-    .find(
-      (part) =>
-        (part.type === "reasoning_summary" ||
-          part.type === "reasoning_content") &&
-        (part.status === "streaming" || part.status === "pending"),
-    );
-  if (activeReasoning) chips.push("正在思考");
-
-  const activeTools = [...ordered]
-    .reverse()
-    .filter(
-      (part) =>
-        part.type === "tool_call" &&
-        (part.status === "streaming" || part.status === "pending"),
-    )
-    .slice(0, 2);
-  for (const tool of activeTools) {
-    const webLabel = webActivityLabel(tool);
-    if (webLabel) { chips.push(webLabel); continue; }
-    const toolName =
-      typeof tool.data?.tool_name === "string" ? tool.data.tool_name : "";
-    const title =
-      typeof tool.data?.title === "string" ? tool.data.title.trim() : "";
-    if (title) {
-      chips.push(title);
-      continue;
-    }
-    if (toolName === "search_web" || /search|检索|搜索/i.test(toolName)) {
-      const input = tool.data?.input as { query?: unknown } | undefined;
-      const query =
-        typeof input?.query === "string" ? input.query.trim() : "";
-      chips.push(query ? `search ${query}` : "正在搜索");
-      continue;
-    }
-    chips.push(toolName ? `tool · ${toolName}` : "正在调用工具");
+/** Derive one public phase from real tool parts, without tool input or model text. */
+export function thinkingActivity(parts: MessagePart[]): { label: string; runningTool: boolean } {
+  let settledVisibleTool = false;
+  for (const part of orderedMessageParts(parts).reverse()) {
+    if (part.type !== "tool_call") continue;
+    const web = part.data?.web_activity as { operation?: unknown; completion_unconfirmed?: unknown } | undefined;
+    if (web?.completion_unconfirmed === true) continue;
+    const name = part.data?.tool_name;
+    const label = web?.operation === "search" ? "正在搜索网页"
+      : web?.operation === "fetch" ? "正在读取网页"
+      : typeof name === "string" ? THINKING_TOOL_LABELS.get(name) : undefined;
+    if (!label) continue;
+    if (part.status === "streaming") return { label, runningTool: true };
+    if (part.status === "completed" || part.status === "failed") settledVisibleTool = true;
   }
-
-  if (!activeReasoning && chips.length === 0) {
-    const activeSandbox = [...ordered]
-      .reverse()
-      .find(
-        (part) =>
-          part.type === "sandbox_status" &&
-          (part.status === "streaming" || part.status === "pending"),
-      );
-    if (activeSandbox) {
-      const phase =
-        typeof activeSandbox.data?.phase === "string"
-          ? activeSandbox.data.phase
-          : "";
-      chips.push(phase ? `沙箱 · ${phase}` : "正在执行沙箱");
-    }
-  }
-
-  if (chips.length === 0) {
-    const latestPlan = [...ordered]
-      .reverse()
-      .find(
-        (part) => isPlanNarrationPart(part) && Boolean(part.content?.trim()),
-      );
-    if (latestPlan?.content?.trim()) {
-      const text = latestPlan.content.trim().replace(/\s+/g, " ");
-      chips.push(text.length > 24 ? `${text.slice(0, 24)}…` : text);
-    }
-  }
-
-  return [...new Set(chips)].slice(0, 3);
+  return { label: settledVisibleTool ? "继续思考" : "正在思考", runningTool: false };
 }
 
-export function formatThinkingDuration(seconds: number | undefined): string {
-  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
-    return "几秒";
-  }
+export function formatThinkingDuration(seconds: number): string {
   const wholeSeconds = Math.floor(seconds);
-  if (wholeSeconds < 60) return `${wholeSeconds}s`;
+  if (wholeSeconds < 60) return `${wholeSeconds} 秒`;
 
   const units = [
-    { label: "d", seconds: 86_400 },
-    { label: "h", seconds: 3_600 },
-    { label: "m", seconds: 60 },
-    { label: "s", seconds: 1 },
+    { label: "天", seconds: 86_400 },
+    { label: "小时", seconds: 3_600 },
+    { label: "分", seconds: 60 },
+    { label: "秒", seconds: 1 },
   ] as const;
   let remaining = wholeSeconds;
   const segments: string[] = [];
   for (const unit of units) {
     const value = Math.floor(remaining / unit.seconds);
     if (value > 0) {
-      segments.push(`${value}${unit.label}`);
+      segments.push(`${value} ${unit.label}`);
       remaining %= unit.seconds;
     }
   }
