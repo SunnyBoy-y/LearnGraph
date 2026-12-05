@@ -171,6 +171,8 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       <<: *app-environment
+      # Keep the supervisor and Docker grace period aligned for large SQLite migrations.
+      LEARNGRAPH_CONTAINER_STARTUP_TIMEOUT: ${LEARNGRAPH_CONTAINER_STARTUP_TIMEOUT:-600}
       LEARNGRAPH_FEISHU_APP_ID: ${LEARNGRAPH_FEISHU_APP_ID:-}
       LEARNGRAPH_FEISHU_APP_SECRET: ${LEARNGRAPH_FEISHU_APP_SECRET:-}
       LEARNGRAPH_FEISHU_OAUTH_REDIRECT_URI: ${LEARNGRAPH_FEISHU_OAUTH_REDIRECT_URI:-}
@@ -214,8 +216,9 @@ services:
       interval: 15s
       timeout: 5s
       retries: 8
-      start_period: 180s
+      start_period: ${LEARNGRAPH_CONTAINER_STARTUP_TIMEOUT:-600}s
     stop_grace_period: 20s
+    mem_limit: ${LEARNGRAPH_APP_MEM_LIMIT:-4g}
     restart: unless-stopped
     logging:
       driver: json-file
@@ -240,6 +243,7 @@ services:
     depends_on:
       app:
         condition: service_healthy
+    mem_limit: ${LEARNGRAPH_FEISHU_MEM_LIMIT:-512m}
     restart: unless-stopped
 
   egress-proxy:
@@ -282,6 +286,7 @@ services:
       retries: 8
       start_period: 10s
     stop_grace_period: 10s
+    mem_limit: ${LEARNGRAPH_EGRESS_MEM_LIMIT:-512m}
     restart: unless-stopped
     logging:
       driver: json-file
@@ -323,7 +328,7 @@ services:
       SANDBOXD_EGRESS_PROXY_CONTAINER: egress-proxy
       SANDBOXD_STATE_PATH: /data/sandboxd/state.db
       SANDBOXD_SECCOMP_DIR: /app/sandbox-profiles
-      SANDBOXD_MAX_ACTIVE: "20"
+      SANDBOXD_MAX_ACTIVE: ${LEARNGRAPH_SANDBOXD_MAX_ACTIVE:-10}
       SANDBOXD_MANAGED_DATABASE_ENABLED: "true"
     volumes:
       # Host Docker Engine socket (Docker Desktop WSL2 and native Linux alike).
@@ -342,6 +347,7 @@ services:
       retries: 8
       start_period: 20s
     stop_grace_period: 15s
+    mem_limit: ${LEARNGRAPH_SANDBOXD_MEM_LIMIT:-512m}
     restart: unless-stopped
     logging:
       driver: json-file

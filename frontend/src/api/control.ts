@@ -411,6 +411,12 @@ export function getSandboxPoolSummary(): Promise<SandboxPoolSummary> {
   return apiClient.get<SandboxPoolSummary>("/sandbox/pool/summary");
 }
 
+export function destroySandboxPoolInstance(instanceId: string): Promise<{ id: string; state: string }> {
+  return apiClient.post<{ id: string; state: string }>(
+    `/sandbox/pool/instances/${encodeURIComponent(instanceId)}/destroy`,
+  );
+}
+
 export function createSandboxDestructiveGrant(payload: {
   chat_session_id: string;
   path_prefix: string;

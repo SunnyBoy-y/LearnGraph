@@ -2464,7 +2464,6 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
             self.db.refresh(command)
             if command.status not in {'created','running'}:
                 return command
-            self.db.commit()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break

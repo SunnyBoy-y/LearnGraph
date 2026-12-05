@@ -18,6 +18,7 @@ Security invariants (fail closed):
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import logging
@@ -162,13 +163,14 @@ class DockerRuntimeBackend:
             "com.learngraph.managed": "true",
             "com.learngraph.deployment_id": deployment_id,
         }
-        # execution_id -> {exec_id, pid, container_id} for task-level cancel.
-        self._active_execs: dict[str, dict[str, Any]] = {}
-        self._active_execs_lock = threading.Lock()
+        self._client_lock = threading.Lock()
+        self._cached_client: Any = None
+        self._usage_cache: dict[str, tuple[float, dict[str, int]]] = {}
+        self._usage_lock = threading.Lock()
 
     # --- docker client -----------------------------------------------------
 
-    def _client(self):
+    def _create_client(self) -> Any:
         try:
             import docker
         except ImportError as exc:
@@ -183,12 +185,44 @@ class DockerRuntimeBackend:
         except Exception as exc:
             raise DockerRuntimeUnavailable(f"Docker Engine is unavailable: {type(exc).__name__}") from exc
 
-    @staticmethod
-    def _close(client: Any) -> None:
-        try:
-            client.close()
-        except Exception:  # noqa: BLE001
-            pass
+    def _client(self):
+        with self._client_lock:
+            if self._cached_client is not None:
+                return self._cached_client
+            client = self._create_client()
+            self._cached_client = client
+            return client
+
+    def _invalidate_client(self, client: Any) -> None:
+        with self._client_lock:
+            if client is not None and client is self._cached_client:
+                self._cached_client = None
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _close(self, client: Any) -> None:
+        if client is None:
+            return
+        with self._client_lock:
+            is_cached = client is self._cached_client
+        if not is_cached:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def close(self) -> None:
+        with self._client_lock:
+            client = self._cached_client
+            self._cached_client = None
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     def probe(self) -> RuntimeCapability:
         """Probe Docker Engine reachability only.
@@ -204,7 +238,15 @@ class DockerRuntimeBackend:
         except DockerRuntimeUnavailable as exc:
             return RuntimeCapability(False, str(exc))
         except Exception:
-            return RuntimeCapability(False, "Docker Engine is unavailable")
+            self._invalidate_client(client)
+            client = None
+            try:
+                client = self._client()
+                client.ping()
+            except DockerRuntimeUnavailable as exc:
+                return RuntimeCapability(False, str(exc))
+            except Exception:
+                return RuntimeCapability(False, "Docker Engine is unavailable")
         finally:
             self._close(client)
         return RuntimeCapability(True)
@@ -256,7 +298,7 @@ class DockerRuntimeBackend:
                 )
             except Exception:  # noqa: BLE001 - probe is best-effort
                 containers = []
-            for container in containers:
+            def _sample_memory(container: Any) -> int:
                 try:
                     # We only need memory usage. Docker's default non-streaming
                     # mode waits for two samples (needed for CPU deltas), which
@@ -266,10 +308,17 @@ class DockerRuntimeBackend:
                     except InvalidVersion:
                         stat = container.stats(stream=False)
                 except Exception:  # noqa: BLE001 - one bad container must not fail the probe
-                    continue
-                mem = (stat.get("memory_stats") or {}).get("usage") or 0
+                    return 0
+                return int((stat.get("memory_stats") or {}).get("usage") or 0)
+
+            if len(containers) > 1:
+                with ThreadPoolExecutor(max_workers=min(8, len(containers))) as pool:
+                    mems = list(pool.map(_sample_memory, containers))
+            else:
+                mems = [_sample_memory(c) for c in containers]
+            for mem in mems:
                 if mem:
-                    observed_memory += int(mem)
+                    observed_memory += mem
                     active_containers += 1
             return {
                 "host_cpu_count": host_cpu,
@@ -704,6 +753,9 @@ class DockerRuntimeBackend:
             self._close(client)
 
     def delete(self, handle: RuntimeHandle) -> None:
+        if handle.runtime_instance_id:
+            with self._usage_lock:
+                self._usage_cache.pop(handle.runtime_instance_id, None)
         client = self._client()
         try:
             try:
@@ -766,18 +818,6 @@ class DockerRuntimeBackend:
             self._close(client)
 
     # --- exec --------------------------------------------------------------
-
-    def _track_exec(self, execution_id: str, entry: dict[str, Any]) -> None:
-        with self._active_execs_lock:
-            self._active_execs[execution_id] = entry
-
-    def _untrack_exec(self, execution_id: str) -> None:
-        with self._active_execs_lock:
-            self._active_execs.pop(execution_id, None)
-
-    def _lookup_exec(self, execution_id: str) -> dict[str, Any] | None:
-        with self._active_execs_lock:
-            return dict(self._active_execs[execution_id]) if execution_id in self._active_execs else None
 
     def _terminate_process_group(
         self,
@@ -873,7 +913,9 @@ class DockerRuntimeBackend:
                 "import shutil,sqlite3,sys;from pathlib import Path;"
                 "db=sqlite3.connect('/tmp/learngraph-completed.sqlite3',timeout=5);"
                 "db.execute('CREATE TABLE IF NOT EXISTS completed (execution_id TEXT PRIMARY KEY)');"
-                "db.execute('INSERT OR IGNORE INTO completed VALUES (?)',(sys.argv[1],));db.commit();"
+                "db.execute('INSERT OR IGNORE INTO completed VALUES (?)',(sys.argv[1],));"
+                "db.execute('DELETE FROM completed WHERE rowid NOT IN (SELECT rowid FROM completed ORDER BY rowid DESC LIMIT 1000)');"
+                "db.commit();"
                 "shutil.rmtree('/tmp/learngraph-exec-'+sys.argv[1],ignore_errors=True);"
                 "Path('/tmp/learngraph-cancel-'+sys.argv[1]).unlink(missing_ok=True);"
                 "db.execute('DELETE FROM completed WHERE execution_id=?',(sys.argv[1],)) if sys.argv[2]=='0' else None;"
@@ -1090,14 +1132,20 @@ class DockerRuntimeBackend:
             client_script = f"{WORKSPACE_MOUNT}/{kernel_dir}/kernel_client.py"
             self.write_file(handle, cell_file, code.encode("utf-8"), mode=0o644)
             argv = ("python", client_script, port_file, f"{WORKSPACE_MOUNT}/{cell_file}", f"cell_{uuid.uuid4().hex[:8]}")
-            return self._run_exec(
-                client,
-                container,
-                argv,
-                workdir=WORKSPACE_MOUNT,
-                timeout_seconds=timeout_seconds,
-                output_limit=output_limit,
-            )
+            try:
+                return self._run_exec(
+                    client,
+                    container,
+                    argv,
+                    workdir=WORKSPACE_MOUNT,
+                    timeout_seconds=timeout_seconds,
+                    output_limit=output_limit,
+                )
+            finally:
+                try:
+                    container.exec_run(["rm", "-f", "--", f"{WORKSPACE_MOUNT}/{cell_file}"], user=RUNNER_UID)
+                except Exception:  # noqa: BLE001
+                    pass
         finally:
             self._close(client)
 
@@ -1164,18 +1212,45 @@ class DockerRuntimeBackend:
         client = self._client()
         try:
             container = self._ensure_running(client, handle)
-            usage = self._workspace_usage_locked(client, container)
             limits = self._limits_from_container(container)
             incoming = len(data)
+            now = time.monotonic()
+            usage: dict[str, int] | None = None
+            with self._usage_lock:
+                entry = self._usage_cache.get(container.id)
+                if entry is not None and (now - entry[0]) <= 5.0:
+                    cached = entry[1]
+                    if (
+                        cached["bytes"] + incoming <= int(limits["disk_bytes"] * 0.9)
+                        and cached["files"] + 1 <= int(MAX_WORKSPACE_FILES * 0.9)
+                    ):
+                        usage = dict(cached)
+            if usage is None:
+                usage = self._workspace_usage_locked(client, container)
             if usage["bytes"] + incoming > limits["disk_bytes"]:
+                with self._usage_lock:
+                    self._usage_cache.pop(container.id, None)
                 raise DockerWorkspaceQuotaExceeded("workspace byte quota exceeded")
             if usage["files"] + 1 > MAX_WORKSPACE_FILES:
+                with self._usage_lock:
+                    self._usage_cache.pop(container.id, None)
                 raise DockerWorkspaceQuotaExceeded("workspace file count quota exceeded")
             tar_stream = _tar_file_with_dirs(safe.value, data, mode=mode)
             try:
                 container.put_archive(WORKSPACE_MOUNT, tar_stream)
             except Exception as exc:
+                with self._usage_lock:
+                    self._usage_cache.pop(container.id, None)
                 raise DockerRuntimeError(f"failed to write workspace file: {type(exc).__name__}") from exc
+            with self._usage_lock:
+                self._usage_cache[container.id] = (
+                    now,
+                    {
+                        "bytes": usage["bytes"] + incoming,
+                        "files": usage["files"] + 1,
+                        "dirs": usage.get("dirs", 0),
+                    },
+                )
         finally:
             self._close(client)
 
@@ -1184,16 +1259,14 @@ class DockerRuntimeBackend:
         client = self._client()
         try:
             container = self._ensure_running(client, handle)
-            result = self._run_exec(
-                client,
-                container,
-                ("rm", "-f", "--", f"{WORKSPACE_MOUNT}/{safe.value}"),
-                workdir=WORKSPACE_MOUNT,
-                timeout_seconds=30,
-                output_limit=64 * 1024,
+            result = container.exec_run(
+                ["rm", "-f", "--", f"{WORKSPACE_MOUNT}/{safe.value}"],
+                user=RUNNER_UID,
             )
             if result.exit_code not in (0, 1):
                 raise DockerRuntimeError("failed to delete workspace file")
+            with self._usage_lock:
+                self._usage_cache.pop(container.id, None)
         finally:
             self._close(client)
 
@@ -1248,8 +1321,9 @@ class DockerRuntimeBackend:
             "for p in walk if os.path.isfile(p) "
             "and (not prefix or os.path.relpath(p, root).replace(os.sep, '/').startswith(prefix))]; "
             "selected=items[offset:offset + limit]; "
+            "next_cursor='' if offset + len(selected) >= len(items) else str(offset + len(selected)); "
             "print(json.dumps({'entries': [[rel, sz] for rel, sz in selected], "
-            "'next': offset + len(selected)}))"
+            "'next': next_cursor}))"
         )
         client = self._client()
         try:

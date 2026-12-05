@@ -341,6 +341,7 @@ export interface SandboxPoolSummary {
 export interface SandboxCleanupAllResult {
   cleaned_count: number;
   failed_count: number;
+  remaining_count?: number;
 }
 
 export interface SandboxTask {

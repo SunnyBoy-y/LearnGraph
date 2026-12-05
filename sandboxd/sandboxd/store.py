@@ -11,7 +11,7 @@ import json
 import sqlite3
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -486,3 +486,25 @@ class SandboxdStore:
                 record["labels"] = {}
             result.append(record)
         return result
+
+    def prune_stale_records(self, retention_seconds: int = 86400) -> dict[str, int]:
+        """Delete terminal execution and idempotency rows older than retention_seconds."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=max(60, retention_seconds))).isoformat(
+            timespec="seconds"
+        )
+        with self._lock, self._connect() as conn:
+            exec_cur = conn.execute(
+                "DELETE FROM executions "
+                "WHERE status IN ('succeeded', 'failed', 'timeout', 'cancelled', 'lost') "
+                "AND COALESCE(finished_at, started_at) <= ?",
+                (cutoff,),
+            )
+            idem_cur = conn.execute(
+                "DELETE FROM idempotency "
+                "WHERE state != 'in_progress' AND updated_at <= ?",
+                (cutoff,),
+            )
+            return {
+                "executions": int(exec_cur.rowcount or 0),
+                "idempotency": int(idem_cur.rowcount or 0),
+            }

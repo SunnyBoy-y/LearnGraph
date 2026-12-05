@@ -1009,7 +1009,7 @@ def cleanup_all_sessions(
     sessions = svc.list_sessions(None, include_all=include_all, include_cleaned=False)
     cleaned_count = 0
     failed_count = 0
-    for item in sessions:
+    for item in sessions[:100]:
         if item.cleanup_status == "cleaned" or item.status == "deleted":
             continue
         try:
@@ -1018,7 +1018,15 @@ def cleanup_all_sessions(
         except Exception:  # noqa: BLE001 - continue cleaning remaining sessions
             db.rollback()
             failed_count += 1
-    return {"cleaned_count": cleaned_count, "failed_count": failed_count}
+    remaining_count = max(
+        0,
+        len([s for s in sessions[100:] if s.cleanup_status != "cleaned" and s.status != "deleted"]),
+    )
+    return {
+        "cleaned_count": cleaned_count,
+        "failed_count": failed_count,
+        "remaining_count": remaining_count,
+    }
 
 
 @router.get("/pool/summary")
@@ -1078,6 +1086,71 @@ def get_sandbox_pool_summary(
             for item in instances
         ],
     }
+
+
+@router.post("/pool/instances/{instance_id}/destroy")
+def destroy_sandbox_pool_instance(
+    instance_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict[str, str]:
+    """Manually destroy an idle/error shared sandbox instance."""
+    from sqlalchemy import func, select, update
+    from app.core.exceptions import AppError
+    from app.domain.models import SandboxInstance, SandboxReservation, SandboxSession
+    from app.providers.ports.sandbox import SandboxBackendError, SandboxSessionHandle
+    from app.providers.sandbox_registry import get_sandbox_backend_registry
+
+    instance = db.get(SandboxInstance, instance_id)
+    if instance is None or instance.workspace_id != context.workspace_id:
+        raise AppError(404, "sandbox_instance_not_found", "Sandbox instance not found")
+    if not context.principal.is_system_admin and instance.owner_user_id != context.principal.user_id:
+        raise AppError(403, "forbidden", "Cannot destroy another user's sandbox instance")
+    if instance.state == "DESTROYED":
+        return {"id": instance.id, "state": "DESTROYED"}
+    if int(instance.active_executions or 0) > 0:
+        raise AppError(409, "sandbox_instance_busy", "Sandbox instance still has active executions")
+    held = int(
+        db.scalar(
+            select(func.count(SandboxReservation.id)).where(
+                SandboxReservation.instance_id == instance.id,
+                SandboxReservation.status == "HELD",
+            )
+        )
+        or 0
+    )
+    if held > 0:
+        raise AppError(409, "sandbox_instance_busy", "Sandbox instance is reserved by a queued job")
+
+    if instance.backend_resource_ref:
+        try:
+            backend = get_sandbox_backend_registry().for_backend_id(
+                instance.backend_id, settings, instance.runtime_kind
+            )
+            backend.delete(SandboxSessionHandle(instance.id, instance.backend_resource_ref))
+        except SandboxBackendError as exc:
+            instance.cleanup_status = "cleanup_blocked"
+            instance.cleanup_error_class = type(exc).__name__
+            db.commit()
+            raise AppError(502, "sandbox_cleanup_failed", "Failed to destroy sandbox container") from exc
+
+    destroyed_ref = instance.backend_resource_ref
+    instance.backend_resource_ref = None
+    instance.state = "DESTROYED"
+    instance.cleanup_status = "cleaned"
+    instance.cleanup_error_class = None
+    if destroyed_ref:
+        db.execute(
+            update(SandboxSession)
+            .where(
+                SandboxSession.backend_session_ref == destroyed_ref,
+                SandboxSession.status != "deleted",
+            )
+            .values(backend_session_ref=None, lifecycle_state="WARM_IDLE")
+        )
+    db.commit()
+    return {"id": instance.id, "state": "DESTROYED"}
 
 
 @router.get(

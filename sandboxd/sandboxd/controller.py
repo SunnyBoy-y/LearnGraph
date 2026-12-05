@@ -552,76 +552,92 @@ class SandboxController:
             )
             return self.runtime.create(spec)
 
-    def resume(self, sandbox_id: str, scope: str, fence: int | None = None) -> SandboxView:
-        with self._lock:
-            record = self._require(sandbox_id, scope, fence=fence)
-            if record.state in {"DELETING", "ERROR"}:
-                raise SandboxdError("invalid_state", f"sandbox is in state {record.state}")
-            handle = self._ensure_runtime(record)
-            now = _utc_now().isoformat(timespec="seconds")
-            self.store.update_sandbox(
-                sandbox_id, state="RUNNING", container_id=handle.runtime_instance_id, last_used_at=now
-            )
-            return self._view(self.store.get_sandbox(sandbox_id))
-
-    def stop(self, sandbox_id: str, scope: str, fence: int | None = None) -> SandboxView:
-        with self._lock:
-            record = self._require(sandbox_id, scope, fence=fence)
-            if record.state not in {"RUNNING", "STARTING"}:
-                return self._view(record)
-            self._close_kernels_for(sandbox_id, scope)
-            self.runtime.stop(RuntimeHandle(record.sandbox_id, record.container_id))
-            now = _utc_now().isoformat(timespec="seconds")
-            self.store.update_sandbox(sandbox_id, state="STOPPED", last_used_at=now)
-            return self._view(self.store.get_sandbox(sandbox_id))
-
-    def delete(self, sandbox_id: str, scope: str) -> None:
-        with self._lock:
-            record = self.store.get_sandbox(sandbox_id)
-            if record is None:
-                # Idempotent: already deleted.
-                return
-            if record.owner_scope != scope or record.deployment_id != self.config.deployment_id:
-                raise SandboxdError("owner_mismatch", "sandbox is owned by a different scope")
-            # Bump the fence BEFORE deleting resources: every in-flight exec/file
-            # RPC carrying the old generation is rejected while the writable
-            # layer is being torn down.
-            self.store.update_sandbox(
-                sandbox_id,
-                state="DELETING",
-                fence_generation=int(record.fence_generation or 0) + 1,
-            )
-            try:
-                self._close_kernels_for(sandbox_id, scope)
-                self.runtime.delete(RuntimeHandle(record.sandbox_id, record.container_id))
-            finally:
-                self.store.delete_sandbox(sandbox_id)
-                self._sandbox_locks.pop(sandbox_id, None)
-
-    def _close_kernels_for(self, sandbox_id: str, scope: str) -> None:
-        """Best-effort teardown of every kernel attached to a sandbox."""
+    def _pop_kernels_for(self, sandbox_id: str, scope: str) -> list[tuple[str, str]]:
+        """Atomically detach kernel records for a sandbox so teardown runs outside self._lock."""
+        detached: list[tuple[str, str]] = []
         for kernel_id, record in list(self._kernels.items()):
             if record.get("sandbox_id") != sandbox_id or record.get("scope") != scope:
                 continue
+            detached.append((kernel_id, record.get("workspace_relative") or "."))
+            self._kernels.pop(kernel_id, None)
+        return detached
+
+    def _stop_detached_kernels(self, sandbox_id: str, detached: list[tuple[str, str]]) -> None:
+        handle = RuntimeHandle(sandbox_id, None)
+        for kernel_id, workspace_relative in detached:
             try:
-                handle = RuntimeHandle(sandbox_id, None)
-                self.runtime.stop_kernel(
-                    handle,
-                    kernel_id,
-                    record.get("workspace_relative") or ".",
-                )
+                self.runtime.stop_kernel(handle, kernel_id, workspace_relative)
             except Exception:  # noqa: BLE001 - teardown is best-effort
                 logger.debug("kernel %s teardown failed during sandbox %s cleanup", kernel_id, sandbox_id)
-            self._kernels.pop(kernel_id, None)
+
+    def resume(self, sandbox_id: str, scope: str, fence: int | None = None) -> SandboxView:
+        with self._sandbox_lock(sandbox_id):
+            with self._lock:
+                record = self._require(sandbox_id, scope, fence=fence)
+                if record.state in {"DELETING", "ERROR"}:
+                    raise SandboxdError("invalid_state", f"sandbox is in state {record.state}")
+            handle = self._ensure_runtime(record)
+            now = _utc_now().isoformat(timespec="seconds")
+            with self._lock:
+                self.store.update_sandbox(
+                    sandbox_id, state="RUNNING", container_id=handle.runtime_instance_id, last_used_at=now
+                )
+                return self._view(self.store.get_sandbox(sandbox_id))
+
+    def stop(self, sandbox_id: str, scope: str, fence: int | None = None) -> SandboxView:
+        with self._sandbox_lock(sandbox_id):
+            with self._lock:
+                record = self._require(sandbox_id, scope, fence=fence)
+                if record.state not in {"RUNNING", "STARTING"}:
+                    return self._view(record)
+                detached_kernels = self._pop_kernels_for(sandbox_id, scope)
+            self._stop_detached_kernels(sandbox_id, detached_kernels)
+            self.runtime.stop(RuntimeHandle(record.sandbox_id, record.container_id))
+            now = _utc_now().isoformat(timespec="seconds")
+            with self._lock:
+                self.store.update_sandbox(sandbox_id, state="STOPPED", last_used_at=now)
+                return self._view(self.store.get_sandbox(sandbox_id))
+
+    def delete(self, sandbox_id: str, scope: str) -> None:
+        with self._sandbox_lock(sandbox_id):
+            with self._lock:
+                record = self.store.get_sandbox(sandbox_id)
+                if record is None:
+                    # Idempotent: already deleted.
+                    return
+                if record.owner_scope != scope or record.deployment_id != self.config.deployment_id:
+                    raise SandboxdError("owner_mismatch", "sandbox is owned by a different scope")
+                # Bump the fence BEFORE deleting resources: every in-flight exec/file
+                # RPC carrying the old generation is rejected while the writable
+                # layer is being torn down.
+                self.store.update_sandbox(
+                    sandbox_id,
+                    state="DELETING",
+                    fence_generation=int(record.fence_generation or 0) + 1,
+                )
+                detached_kernels = self._pop_kernels_for(sandbox_id, scope)
+            try:
+                self._stop_detached_kernels(sandbox_id, detached_kernels)
+                self.runtime.delete(RuntimeHandle(record.sandbox_id, record.container_id))
+            finally:
+                with self._lock:
+                    self.store.delete_sandbox(sandbox_id)
+                    self._sandbox_locks.pop(sandbox_id, None)
+
+    def _close_kernels_for(self, sandbox_id: str, scope: str) -> None:
+        """Best-effort teardown of every kernel attached to a sandbox."""
+        detached = self._pop_kernels_for(sandbox_id, scope)
+        self._stop_detached_kernels(sandbox_id, detached)
 
     # --- kernels ------------------------------------------------------------
 
     def kernel_open(
         self, sandbox_id: str, scope: str, body: KernelOpenRequest
     ) -> KernelOpenResult:
-        with self._lock:
-            record = self._require(sandbox_id, scope)
-            workspace_relative = _safe_path(body.workspace_relative or ".", allow_dot=True)
+        with self._sandbox_lock(sandbox_id):
+            with self._lock:
+                record = self._require(sandbox_id, scope)
+                workspace_relative = _safe_path(body.workspace_relative or ".", allow_dot=True)
             handle = self._ensure_runtime(record)
             try:
                 kernel_id = self.runtime.start_kernel(
@@ -632,14 +648,15 @@ class SandboxController:
                     "execution_failed",
                     f"kernel start failed: {type(exc).__name__}: {exc}",
                 ) from exc
-            self._kernels[kernel_id] = {
-                "kernel_id": kernel_id,
-                "sandbox_id": sandbox_id,
-                "scope": scope,
-                "interpreter": body.interpreter,
-                "workspace_relative": workspace_relative,
-            }
-            self._touch(sandbox_id)
+            with self._lock:
+                self._kernels[kernel_id] = {
+                    "kernel_id": kernel_id,
+                    "sandbox_id": sandbox_id,
+                    "scope": scope,
+                    "interpreter": body.interpreter,
+                    "workspace_relative": workspace_relative,
+                }
+                self._touch(sandbox_id)
             return KernelOpenResult(kernel_id=kernel_id, interpreter=body.interpreter)
 
     def kernel_execute(
@@ -1154,8 +1171,12 @@ class SandboxController:
                 logger.exception("TTL cleanup failed for sandbox %s", record.sandbox_id)
                 continue
             with self._lock:
-                self._close_kernels_for(record.sandbox_id, record.owner_scope)
+                self._pop_kernels_for(record.sandbox_id, record.owner_scope)
                 self.store.delete_sandbox(record.sandbox_id)
                 self._sandbox_locks.pop(record.sandbox_id, None)
             deleted += 1
+        try:
+            self.store.prune_stale_records()
+        except Exception:  # noqa: BLE001
+            logger.exception("stale record pruning failed")
         return deleted
