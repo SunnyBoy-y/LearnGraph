@@ -455,6 +455,13 @@ def _execute_claimed_job(queue, job, settings, on_heartbeat):
                     queue.complete(job)
                 else:
                     queue.rearm(job, delay_seconds=0.1)
+            elif job.kind == "memory.embedding.reindex":
+                from app.services.memory_enhancement import run_memory_embedding_reindex_batch
+
+                if run_memory_embedding_reindex_batch(db, job, settings):
+                    queue.complete(job)
+                else:
+                    queue.rearm(job, delay_seconds=0.1)
             elif job.kind == "memory.extract":
                 from app.domain.models import Workspace
                 from app.services.memory_enhancement import extract_session_memories

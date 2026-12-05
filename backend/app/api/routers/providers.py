@@ -90,9 +90,8 @@ def create_provider(
 
 @router.get("/balance-statuses")
 def balance_statuses(db: DB, context: CurrentWorkspace, settings: AppSettings) -> list[dict]:
-    from app.services.provider_balance_lifecycle import status_for
-    provider_service = service(db, context, settings)
-    return [status_for(provider_service, item.id) for item in provider_service.list()]
+    from app.services.provider_balance_lifecycle import statuses_for
+    return statuses_for(service(db, context, settings))
 
 
 @router.get("/{provider_id}/balance-status")

@@ -15,6 +15,7 @@ from app.domain.memory_event_models import MemoryScopeContext, MemorySearchDocum
 from app.services.memory_enhancement import (
     load_enhancement_config,
     semantic_boosts_for_documents,
+    vector_recall_candidates,
 )
 from app.services.memory_occurrence import OccurrenceWindow, temporal_metadata, utc_datetime
 from app.services.memory_projector import (
@@ -54,11 +55,20 @@ class RetrievalResult:
     degraded_modes: tuple[str, ...] = ()
 
 
+_CJK_RUN_RE = re.compile(r"[\u3400-\u9fff]{2,}")
+_ALNUM_TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{2,}")
+
+
 def _tokens(value: str) -> set[str]:
-    return {
-        token.casefold()
-        for token in re.findall(r"[\w㐀-鿿]{2,}", value, flags=re.UNICODE)
-    }
+    text_val = (value or "").casefold()
+    tokens: set[str] = set(_ALNUM_TOKEN_RE.findall(text_val))
+    for run in _CJK_RUN_RE.findall(text_val):
+        if len(run) <= 4:
+            tokens.add(run)
+        if len(run) > 2:
+            for idx in range(len(run) - 1):
+                tokens.add(run[idx : idx + 2])
+    return tokens
 
 
 class MemoryHybridRetriever:
@@ -140,6 +150,9 @@ class MemoryHybridRetriever:
         # Bound memory/embedding cost AFTER every eligible document can compete.
         pool_limit = max(top_k, min(200, max(24, top_k * 8)))
         pool = {}
+        overflow_by_target: dict[str, tuple[tuple[str, str], tuple[Any, ...]]] = {}
+        lexical_overflowed = False
+        semantic_weight = 0.8
         try:
             embedding_cfg = load_enhancement_config(self.db, scope.workspace_id).get("embedding", {})
             embedding_enabled = bool(
@@ -147,6 +160,9 @@ class MemoryHybridRetriever:
                 and str(embedding_cfg.get("provider_id") or "").strip()
                 and str(embedding_cfg.get("model_id") or "").strip()
             )
+            raw_sw = embedding_cfg.get("semantic_weight")
+            if isinstance(raw_sw, (int, float)) and not isinstance(raw_sw, bool) and raw_sw > 0:
+                semantic_weight = float(raw_sw)
         except Exception:
             embedding_enabled = False
         stream = self.db.execute(statement)
@@ -231,15 +247,40 @@ class MemoryHybridRetriever:
                     observed = 0.0
                 rank = (-score, -observed, document.target_id, document.id)
                 key = (document.target_type, " ".join(document.content.casefold().split()))
+                entry = (rank, document, policy, verified, record)
                 previous = pool.get(key)
                 if previous is not None:
                     excluded["duplicate"] += 1
                 if previous is None or rank < previous[0]:
-                    pool[key] = (rank, document, policy, verified, record)
+                    pool[key] = entry
+                if embedding_enabled and len(overflow_by_target) < 5000:
+                    prev_target = overflow_by_target.get(document.target_id)
+                    if prev_target is None or rank < prev_target[1][0]:
+                        overflow_by_target[document.target_id] = (key, entry)
                 if len(pool) > pool_limit:
+                    lexical_overflowed = True
                     del pool[max(pool, key=lambda value: pool[value][0])]
         finally:
             stream.close()
+        if embedding_enabled and lexical_overflowed and overflow_by_target:
+            try:
+                vector_ids = vector_recall_candidates(
+                    self.db,
+                    scope.workspace_id,
+                    get_settings(),
+                    query,
+                    list(overflow_by_target),
+                    limit=pool_limit,
+                )
+                for target_id in vector_ids:
+                    item = overflow_by_target.get(target_id)
+                    if item is None:
+                        continue
+                    key, entry = item
+                    if key not in pool:
+                        pool[key] = entry
+            except Exception:
+                pass
         documents = [item[1] for item in sorted(pool.values(), key=lambda item: item[0])]
         policies = {item[1].id: item[2] for item in pool.values()}
         preference_checks = {item[1].id: item[3] for item in pool.values()}
@@ -300,9 +341,10 @@ class MemoryHybridRetriever:
             recency = 0.5
             confidence = max(0.0, min(1.0, document.confidence))
             importance = max(0.0, min(1.0, document.importance))
+            raw_boost = max(0.0, float(semantic_boosts.get(document.target_id, 0.0)))
             semantic = min(
                 1.0,
-                max(0.0, float(semantic_boosts.get(document.target_id, 0.0))),
+                raw_boost / max(0.25, semantic_weight),
             )
             applicability = memory_usage(
                 query, document.content, memory_type=document.memory_type if document.target_type == "memory" else "external_reference",
@@ -416,9 +458,10 @@ class MemoryHybridRetriever:
             capability = probe_memory_search_fts_capability(self.db)
             if capability == "unavailable":
                 return {}
-        safe_query = " ".join(sorted(_tokens(query)))
-        if not safe_query:
+        fts_tokens = sorted(t for t in _tokens(query) if len(t) >= 2)
+        if not fts_tokens:
             return {}
+        safe_query = " OR ".join('"' + token.replace('"', '""') + '"' for token in fts_tokens[:32])
         try:
             rows = self.db.execute(
                 text(

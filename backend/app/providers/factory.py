@@ -1603,6 +1603,7 @@ def embedding_provider_for_workspace(
     the heuristic (no-embedding) pipeline by design.
     """
 
+    from app.providers.embedding_profiles import capabilities_instruction_overrides
     from app.providers.remote.embedding import OpenAICompatibleEmbeddingProvider
 
     resolved_model = (model_id or "").strip()
@@ -1629,6 +1630,15 @@ def embedding_provider_for_workspace(
         return None
     capabilities = dict(provider.capabilities or {})
     extra_headers = _extra_headers_from_capabilities(capabilities)
+    raw_dimensions = capabilities.get("embedding_dimensions")
+    dimensions = (
+        int(raw_dimensions)
+        if isinstance(raw_dimensions, int)
+        and not isinstance(raw_dimensions, bool)
+        and 1 <= raw_dimensions <= 16384
+        else None
+    )
+    query_instruction, document_instruction = capabilities_instruction_overrides(capabilities)
     if is_ollama:
         return OllamaEmbeddingProvider(
             provider_id=provider.id,
@@ -1636,6 +1646,10 @@ def embedding_provider_for_workspace(
             base_url=_resolve_provider_base_url(settings, provider.provider_type, provider.base_url),
             api_key=api_key,
             extra_headers=extra_headers,
+            dimensions=dimensions,
+            query_instruction=query_instruction,
+            document_instruction=document_instruction,
+            provider_type=provider.provider_type,
             remote_capability=not (
                 is_ollama_provider_type(provider.provider_type) and is_loopback_url(provider.base_url)
                 and not resolved_model.casefold().endswith(("-cloud", ":cloud"))
@@ -1647,6 +1661,10 @@ def embedding_provider_for_workspace(
         base_url=_resolve_provider_base_url(settings, provider.provider_type, provider.base_url),
         api_key=api_key,
         extra_headers=extra_headers,
+        dimensions=dimensions,
+        query_instruction=query_instruction,
+        document_instruction=document_instruction,
+        provider_type=provider.provider_type,
     )
 
 

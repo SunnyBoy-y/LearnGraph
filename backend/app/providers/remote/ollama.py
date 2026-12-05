@@ -6,7 +6,13 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from app.providers.remote.embedding import OpenAICompatibleEmbeddingProvider
+from app.providers.embedding_profiles import EmbeddingRole
+from app.providers.remote.embedding import (
+    OpenAICompatibleEmbeddingProvider,
+    _BATCH_ERROR_RE,
+    _CONTEXT_ERROR_RE,
+    _DIMENSION_ERROR_RE,
+)
 from app.providers.remote.openai import (
     OpenAICompatibleChatProvider,
     ProviderHTTPError,
@@ -612,14 +618,114 @@ class OllamaChatProvider(OpenAICompatibleChatProvider):
 
 
 class OllamaEmbeddingProvider(OpenAICompatibleEmbeddingProvider):
-    """Ollama embeddings over the OpenAI-compatible ``/v1/embeddings`` endpoint."""
+    """Ollama embeddings over ``/v1/embeddings`` with native ``/api/embed`` fallback."""
 
     def __init__(self, **kwargs: Any) -> None:
         if "base_url" in kwargs and isinstance(kwargs["base_url"], str):
             kwargs["base_url"] = normalize_ollama_api_base_url(kwargs["base_url"])
         kwargs["api_key"] = resolve_ollama_api_key(kwargs.get("api_key"))
+        kwargs.setdefault("provider_type", "ollama_embedding")
         # Same proxy bypass as the chat adapter: the inherited embed() builds
         # httpx.Client(transport=self._transport), so an env-ignoring transport
         # keeps local embedding traffic off the Clash fake-ip path.
         kwargs["transport"] = _ollama_transport(kwargs.get("transport"))
         super().__init__(**kwargs)
+        self._prefer_native_embed = False
+
+    def _post_native_ollama_embed(
+        self,
+        client: httpx.Client,
+        batch: list[str],
+        *,
+        allow_dimensions: bool = True,
+    ) -> tuple[list[list[float]], int]:
+        native_base = self._base_url[:-3] if self._base_url.endswith("/v1") else self._base_url
+        body: dict[str, Any] = {
+            "model": self.model_id,
+            "input": batch,
+            "truncate": True,
+        }
+        dims = self._effective_dimensions() if allow_dimensions else None
+        if dims is not None:
+            body["dimensions"] = dims
+        try:
+            response = client.post(f"{native_base}/api/embed", json=body)
+        except httpx.TimeoutException as exc:
+            raise ProviderTimeoutError("Embedding request timed out") from exc
+        except httpx.HTTPError as exc:
+            raise ProviderHTTPError(f"Embedding request failed: {exc}") from exc
+        if not response.is_success:
+            detail = response.text[:300]
+            if response.status_code in {400, 413, 422}:
+                if allow_dimensions and dims is not None and (
+                    _DIMENSION_ERROR_RE.search(detail) or response.status_code in {400, 422}
+                ):
+                    self._dimensions_supported = False
+                    return self._post_native_ollama_embed(
+                        client, batch, allow_dimensions=False
+                    )
+                if len(batch) > 1 and _BATCH_ERROR_RE.search(detail):
+                    mid = max(1, len(batch) // 2)
+                    self._batch_size = min(self._batch_size, mid)
+                    left_vecs, left_toks = self._post_native_ollama_embed(
+                        client, batch[:mid], allow_dimensions=allow_dimensions
+                    )
+                    right_vecs, right_toks = self._post_native_ollama_embed(
+                        client, batch[mid:], allow_dimensions=allow_dimensions
+                    )
+                    return left_vecs + right_vecs, left_toks + right_toks
+                if _CONTEXT_ERROR_RE.search(detail):
+                    shrunk = [
+                        (text[: max(64, int(len(text) * 0.6))].rstrip() or " ")
+                        if len(text) > 64
+                        else text
+                        for text in batch
+                    ]
+                    if shrunk != batch:
+                        return self._post_native_ollama_embed(
+                            client, shrunk, allow_dimensions=allow_dimensions
+                        )
+            raise ProviderHTTPError(
+                f"Ollama native embed returned HTTP {response.status_code}: {detail}"
+            )
+        payload = response.json()
+        embeddings = payload.get("embeddings")
+        if not isinstance(embeddings, list) or len(embeddings) != len(batch):
+            raise ProviderHTTPError("Ollama native embed returned mismatched embeddings array")
+        tokens = int(payload.get("prompt_eval_count") or 0)
+        return [[float(v) for v in vec] for vec in embeddings], tokens
+
+    def _post_embeddings_batch(
+        self,
+        client: httpx.Client,
+        batch: list[str],
+        *,
+        allow_dimensions: bool = True,
+        role: EmbeddingRole = "raw",
+        allow_task: bool = True,
+    ) -> tuple[list[list[float]], int]:
+        if self._prefer_native_embed:
+            return self._post_native_ollama_embed(
+                client, batch, allow_dimensions=allow_dimensions
+            )
+        try:
+            return super()._post_embeddings_batch(
+                client,
+                batch,
+                allow_dimensions=allow_dimensions,
+                role=role,
+                allow_task=allow_task,
+            )
+        except ProviderHTTPError as exc:
+            msg = str(exc)
+            if "HTTP 404" in msg or "HTTP 405" in msg:
+                vectors, tokens = self._post_native_ollama_embed(
+                    client, batch, allow_dimensions=allow_dimensions
+                )
+                self._prefer_native_embed = True
+                return vectors, tokens
+            if "HTTP 400" in msg:
+                return self._post_native_ollama_embed(
+                    client, batch, allow_dimensions=allow_dimensions
+                )
+            raise

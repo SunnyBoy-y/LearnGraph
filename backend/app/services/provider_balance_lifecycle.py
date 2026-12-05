@@ -34,14 +34,9 @@ class BalanceFailure(RuntimeError):
         super().__init__(message)
 
 
-def binding_for(db: Session, provider: ProviderConfig) -> str:
-    secret = db.get(ProviderSecret, provider.id)
+def _binding_payload_for(provider: ProviderConfig, secret: ProviderSecret | None, reference: WorkspaceSecretReference | None) -> str:
     caps = provider.capabilities or {}
     label = caps.get("balance_access_key_reference")
-    reference = db.scalar(select(WorkspaceSecretReference).where(
-        WorkspaceSecretReference.workspace_id == provider.workspace_id,
-        WorkspaceSecretReference.label == label,
-    )) if isinstance(label, str) and label else None
     data = {
         "provider": provider.id, "workspace": provider.workspace_id,
         "type": provider.provider_type, "url": provider.base_url,
@@ -54,6 +49,17 @@ def binding_for(db: Session, provider: ProviderConfig) -> str:
         "brand": caps.get("brand_id"), "family": caps.get("model_family"),
     }
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def binding_for(db: Session, provider: ProviderConfig) -> str:
+    secret = db.get(ProviderSecret, provider.id)
+    caps = provider.capabilities or {}
+    label = caps.get("balance_access_key_reference")
+    reference = db.scalar(select(WorkspaceSecretReference).where(
+        WorkspaceSecretReference.workspace_id == provider.workspace_id,
+        WorkspaceSecretReference.label == label,
+    )) if isinstance(label, str) and label else None
+    return _binding_payload_for(provider, secret, reference)
 
 
 def enqueue_initial(service, provider: ProviderConfig) -> None:
@@ -86,6 +92,76 @@ def invalidate(service, provider_id: str) -> None:
 
 def _stamp(value: float | None) -> str | None:
     return datetime.fromtimestamp(value, UTC).isoformat() if value is not None else None
+
+
+def _status_view(provider: ProviderConfig, row: ProviderBalanceState | None, *, state_override: str | None = None, error_override: str | None = None) -> dict:
+    state = state_override if state_override is not None else (row.state if row else "not_configured")
+    last_error = error_override if error_override is not None else (row.last_error if row else "尚未验证余额方法")
+    return {
+        "provider_id": provider.id,
+        "state": state,
+        "method_id": None if state_override == "invalidated" else (row.method_id if row else None),
+        "last_result": None if state_override == "invalidated" else (row.last_result if row else None),
+        "last_attempt_at": _stamp(row.last_attempt_at) if row else None,
+        "next_query_at": None if state_override in {"invalidated", "interrupted"} else (_stamp(row.next_query_at) if row else None),
+        "last_error": last_error,
+        "auto_refresh_enabled": bool(row and state == "ready" and provider.enabled),
+        "request_count": row.request_count if row else 0,
+    }
+
+
+def statuses_for(service, providers: list[ProviderConfig] | None = None) -> list[dict]:
+    """Batched, read-only balance status projection for all workspace providers."""
+    items = list(providers) if providers is not None else list(service.list())
+    if not items:
+        return []
+    provider_ids = [item.id for item in items]
+    rows_by_id = {
+        row.provider_id: row
+        for row in service.db.scalars(
+            select(ProviderBalanceState).where(ProviderBalanceState.provider_id.in_(provider_ids))
+        ).all()
+    }
+    secrets_by_id = {
+        sec.provider_id: sec
+        for sec in service.db.scalars(
+            select(ProviderSecret).where(ProviderSecret.provider_id.in_(provider_ids))
+        ).all()
+    }
+    labels = {
+        label
+        for item in items
+        for label in [(item.capabilities or {}).get("balance_access_key_reference")]
+        if isinstance(label, str) and label
+    }
+    refs_by_label = (
+        {
+            ref.label: ref
+            for ref in service.db.scalars(
+                select(WorkspaceSecretReference).where(
+                    WorkspaceSecretReference.workspace_id == service.workspace_id,
+                    WorkspaceSecretReference.label.in_(labels),
+                )
+            ).all()
+        }
+        if labels
+        else {}
+    )
+    now = time.time()
+    result: list[dict] = []
+    for provider in items:
+        row = rows_by_id.get(provider.id)
+        if row and row.state != "invalidated":
+            label = (provider.capabilities or {}).get("balance_access_key_reference")
+            ref = refs_by_label.get(label) if isinstance(label, str) and label else None
+            if row.binding != _binding_payload_for(provider, secrets_by_id.get(provider.id), ref):
+                result.append(_status_view(provider, row, state_override="invalidated", error_override="连接或凭据已更改，请手动重新探测"))
+                continue
+        if row and row.state == "running" and (row.deadline_at or 0) < now:
+            result.append(_status_view(provider, row, state_override="interrupted", error_override="上次查询中断，已停止自动尝试"))
+            continue
+        result.append(_status_view(provider, row))
+    return result
 
 
 def status_for(service, provider_id: str) -> dict:

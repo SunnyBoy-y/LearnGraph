@@ -49,6 +49,7 @@ from app.domain.memory_types import MEMORY_TYPE_REGISTRY, get_memory_type
 from app.domain.models import (
     ChatSession,
     ContextSummary,
+    DurableJob,
     MemoryDraft,
     MemoryEmbedding,
     MemoryEvidence,
@@ -56,6 +57,7 @@ from app.domain.models import (
     MemoryRecord,
     MemoryRevision,
     Message,
+    ProviderConfig,
     Workspace,
     WorkspaceSetting,
     utc_now,
@@ -98,9 +100,9 @@ EXTRACTABLE_MEMORY_TYPES = (
 
 _QUERY_CHAR_CAP = 2_000
 _MEMORY_TEXT_CHAR_CAP = 2_000
-_BACKFILL_PER_CALL = 24
+_BACKFILL_PER_CALL = 4
 _REINDEX_CAP = 500
-_REINDEX_TOTAL_CAP = 10_000
+_REINDEX_TOTAL_CAP = 100_000
 _TRANSCRIPT_MESSAGE_CAP = 80
 _TRANSCRIPT_CHARS_PER_MESSAGE = 1_200
 # This is a safety ceiling, not a target. The extractor is told to return only
@@ -391,10 +393,12 @@ def save_enhancement_config(
 
     cache_invalidated: dict[str, Any] | None = None
     embedding = normalized["embedding"]
-    previous_key = _model_key(
-        previous_embedding["provider_id"], previous_embedding["model_id"]
+    previous_key = _resolved_model_key(
+        db, workspace_id, previous_embedding["provider_id"], previous_embedding["model_id"]
     )
-    current_key = _model_key(embedding["provider_id"], embedding["model_id"])
+    current_key = _resolved_model_key(
+        db, workspace_id, embedding["provider_id"], embedding["model_id"]
+    )
     if previous_key != current_key:
         previous_count = (
             db.scalar(
@@ -414,6 +418,20 @@ def save_enhancement_config(
     from app.services.stickers import StickerService
     StickerService(db, workspace_id, "system:stickers").reconcile()
     reset_embedding_circuit_breaker(workspace_id=workspace_id)
+    if (
+        previous_key != current_key
+        and embedding["enabled"]
+        and embedding["provider_id"]
+        and embedding["model_id"]
+    ):
+        try:
+            enqueue_memory_embedding_reindex(db, workspace_id, prune_stale=True)
+        except Exception:
+            logger.warning(
+                "Failed to enqueue background memory embedding reindex for workspace %s",
+                workspace_id,
+                exc_info=True,
+            )
     return normalized, cache_invalidated
 
 
@@ -438,8 +456,8 @@ def _workspace_memory_enabled(db: Session, workspace_id: str) -> bool:
 
 _EMBEDDING_BACKOFF_STEPS_SECONDS = (60.0, 180.0, 600.0, 900.0)
 _embedding_breaker_lock = threading.Lock()
-# ``(workspace_id, provider_id, model_id) -> (consecutive_failures, blocked_until_monotonic)``
-_embedding_breaker_state: dict[tuple[str, str, str], tuple[int, float]] = {}
+# ``(workspace_id, provider_id, model_id) -> (consecutive_failures, blocked_until_monotonic, last_error)``
+_embedding_breaker_state: dict[tuple[str, str, str], tuple[int, float, str]] = {}
 
 
 def reset_embedding_circuit_breaker(*, workspace_id: str | None = None) -> None:
@@ -459,7 +477,7 @@ def _embedding_circuit_open(workspace_id: str, provider_id: str, model_id: str) 
         entry = _embedding_breaker_state.get(key)
         if entry is None:
             return False
-        _, blocked_until = entry
+        _, blocked_until, _ = entry
         return time.monotonic() < blocked_until
 
 
@@ -469,16 +487,92 @@ def _record_embedding_success(workspace_id: str, provider_id: str, model_id: str
         _embedding_breaker_state.pop(key, None)
 
 
-def _record_embedding_failure(workspace_id: str, provider_id: str, model_id: str) -> float:
+def _record_embedding_failure(
+    workspace_id: str, provider_id: str, model_id: str, error: Exception | str | None = None
+) -> float:
     key = (workspace_id, provider_id, model_id)
+    err_msg = str(error or "Embedding request failed").strip()[:300]
     with _embedding_breaker_lock:
-        failures, _ = _embedding_breaker_state.get(key, (0, 0.0))
+        failures, _, _ = _embedding_breaker_state.get(key, (0, 0.0, ""))
         next_failures = failures + 1
         delay = _EMBEDDING_BACKOFF_STEPS_SECONDS[
             min(next_failures - 1, len(_EMBEDDING_BACKOFF_STEPS_SECONDS) - 1)
         ]
-        _embedding_breaker_state[key] = (next_failures, time.monotonic() + delay)
+        _embedding_breaker_state[key] = (
+            next_failures,
+            time.monotonic() + delay,
+            err_msg,
+        )
         return delay
+
+
+def get_embedding_circuit_status(
+    workspace_id: str,
+    provider_id: str = "",
+    model_id: str = "",
+) -> dict[str, Any]:
+    """Return current circuit-breaker cooldown and last error for observability."""
+
+    now = time.monotonic()
+    with _embedding_breaker_lock:
+        if provider_id and model_id:
+            entry = _embedding_breaker_state.get((workspace_id, provider_id, model_id))
+            entries = [entry] if entry is not None else []
+        else:
+            entries = [
+                entry
+                for key, entry in _embedding_breaker_state.items()
+                if key[0] == workspace_id
+            ]
+    if not entries:
+        return {
+            "tripped": False,
+            "consecutive_failures": 0,
+            "retry_after_seconds": 0,
+            "last_error": None,
+        }
+    failures, blocked_until, last_error = max(entries, key=lambda item: item[1])
+    remaining = max(0, int(round(blocked_until - now)))
+    return {
+        "tripped": remaining > 0,
+        "consecutive_failures": failures,
+        "retry_after_seconds": remaining,
+        "last_error": last_error or None,
+    }
+
+
+def _call_embed(provider: Any, texts: list[str], *, role: str) -> list[list[float]]:
+    """Invoke ``provider.embed`` with ``role`` while staying compatible with minimal mocks."""
+    try:
+        return provider.embed(texts, role=role)
+    except TypeError:
+        return provider.embed(texts)
+
+
+def _calibrate_similarities(raw_sims: dict[str, float]) -> dict[str, float]:
+    """Normalize high-baseline (anisotropic) cosine distributions across models."""
+    if not raw_sims:
+        return {}
+    positives = sorted(v for v in raw_sims.values() if v > 0)
+    if not positives:
+        return {}
+    baseline = 0.0
+    if len(positives) >= 4:
+        p25 = positives[max(0, len(positives) // 4)]
+        spread = positives[-1] - p25
+        # Only subtract baseline when scores cluster in a narrow high band (anisotropic collapse),
+        # or when p25 is high relative to a clear spread (< 0.40) so relevant items aren't zeroed.
+        if p25 > 0.30 and (spread < 0.40 or p25 > 0.50):
+            baseline = min(0.55, p25)
+    if baseline <= 0.0:
+        return {k: v for k, v in raw_sims.items() if v > 0}
+    denom = max(1e-6, 1.0 - baseline)
+    calibrated: dict[str, float] = {}
+    for k, v in raw_sims.items():
+        adj = (v - baseline) / denom
+        if adj > 0:
+            calibrated[k] = min(1.0, adj)
+    return calibrated
 
 
 def _settle_or_release_embedding_quote(
@@ -517,6 +611,81 @@ def _settle_or_release_embedding_quote(
 
 def _model_key(provider_id: str, model_id: str) -> str:
     return f"{provider_id}:{model_id}"
+
+
+def _fingerprint_suffix(
+    *,
+    dimensions: int | None = None,
+    query_instruction: str | None = None,
+    document_instruction: str | None = None,
+    base_url: str | None = None,
+) -> str:
+    if dimensions is None and query_instruction is None and document_instruction is None:
+        return ""
+    payload = repr((dimensions, query_instruction, document_instruction, base_url or ""))
+    return "#" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
+
+
+def _resolved_model_key(
+    db: Session,
+    workspace_id: str,
+    provider_id: str,
+    model_id: str,
+    *,
+    provider: Any = None,
+) -> str:
+    base = _model_key(provider_id, model_id)
+    if not provider_id or not model_id:
+        return base
+    if provider is not None:
+        suffix = _fingerprint_suffix(
+            dimensions=getattr(provider, "dimensions", None),
+            query_instruction=getattr(provider, "query_instruction", None),
+            document_instruction=getattr(provider, "document_instruction", None),
+            base_url=getattr(provider, "_base_url", None),
+        )
+        return f"{base}{suffix}"
+    cfg = db.scalar(
+        select(ProviderConfig).where(
+            ProviderConfig.workspace_id == workspace_id,
+            ProviderConfig.id == provider_id,
+        )
+    )
+    if cfg is None:
+        return base
+    caps = dict(cfg.capabilities or {})
+    raw_dim = caps.get("embedding_dimensions")
+    dims = (
+        int(raw_dim)
+        if isinstance(raw_dim, int) and not isinstance(raw_dim, bool) and 1 <= raw_dim <= 16384
+        else None
+    )
+    from app.providers.embedding_profiles import capabilities_instruction_overrides
+
+    q_inst, d_inst = capabilities_instruction_overrides(caps)
+    suffix = _fingerprint_suffix(
+        dimensions=dims,
+        query_instruction=q_inst,
+        document_instruction=d_inst,
+        base_url=cfg.base_url or "",
+    )
+    return f"{base}{suffix}"
+
+
+def _enqueue_background_backfill_if_needed(db: Session, workspace_id: str) -> None:
+    """Best-effort async enqueue when query-time backfill exceeds _BACKFILL_PER_CALL."""
+    try:
+        existing = db.scalar(
+            select(DurableJob.id).where(
+                DurableJob.workspace_id == workspace_id,
+                DurableJob.kind == MEMORY_REINDEX_JOB_KIND,
+                DurableJob.status.in_(("queued", "leased")),
+            )
+        )
+        if existing is None:
+            enqueue_memory_embedding_reindex(db, workspace_id, prune_stale=False)
+    except Exception:
+        logger.debug("Best-effort background embedding backfill enqueue skipped", exc_info=True)
 
 
 _QUERY_VECTORS = OrderedDict()
@@ -677,16 +846,22 @@ def semantic_boosts_for_records(
             return {}
         if _embedding_circuit_open(workspace_id, provider.provider_id, provider.model_id):
             return {}
-        model_key = _model_key(provider.provider_id, provider.model_id)
+        model_key = _resolved_model_key(
+            db, workspace_id, provider.provider_id, provider.model_id, provider=provider
+        )
+        expected_dim = getattr(provider, "dimensions", None)
         existing = _embedding_rows(db, workspace_id, model_key, [r.id for r in records])
         fresh: dict[str, list[float]] = {}
         stale: list[MemoryRecord] = []
         for record in records:
             row = existing.get(record.id)
-            if row is not None and row.vector and row.content_hash == record.content_hash:
+            dim_ok = expected_dim is None or (row is not None and len(row.vector or []) == expected_dim)
+            if row is not None and row.vector and row.content_hash == record.content_hash and dim_ok:
                 fresh[record.id] = list(row.vector)
             else:
                 stale.append(record)
+        if len(stale) > _BACKFILL_PER_CALL:
+            _enqueue_background_backfill_if_needed(db, workspace_id)
         stale = stale[:_BACKFILL_PER_CALL]
         if not fresh and not stale:
             return {}
@@ -712,14 +887,18 @@ def semantic_boosts_for_records(
                 db.commit()
                 started_at = time.monotonic()
                 if stale:
-                    vectors = provider.embed([stale_texts[record.id] for record in stale])
+                    vectors = _call_embed(
+                        provider,
+                        [stale_texts[record.id] for record in stale],
+                        role="document",
+                    )
                     used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
                     _upsert_embeddings(db, workspace_id, model_key, stale, vectors, existing)
                     db.commit()
                     for record, vector in zip(stale, vectors):
                         fresh[record.id] = vector
                 if query_vector is None:
-                    query_vector = provider.embed([query_snippet])[0]
+                    query_vector = _call_embed(provider, [query_snippet], role="query")[0]
                     used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
                     store(query_vector)
                 billing.record_usage(
@@ -734,19 +913,23 @@ def semantic_boosts_for_records(
                 db.commit()
                 _record_embedding_success(workspace_id, provider.provider_id, provider.model_id)
         weight = float(embedding_cfg.get("semantic_weight") or 0.8)
-        boosts: dict[str, float] = {}
-        for memory_id, vector in fresh.items():
-            similarity = _cosine(query_vector, vector)
-            if similarity > 0:
-                boosts[memory_id] = weight * similarity
-        return boosts
-    except Exception:
+        raw_sims = {
+            memory_id: _cosine(query_vector, vector)
+            for memory_id, vector in fresh.items()
+        }
+        calibrated = _calibrate_similarities(raw_sims)
+        return {
+            memory_id: weight * score
+            for memory_id, score in calibrated.items()
+            if score > 0
+        }
+    except Exception as exc:
         _settle_or_release_embedding_quote(
             db, billing, quote, used_tokens=used_tokens, started_at=started_at
         )
         if provider is not None:
             delay = _record_embedding_failure(
-                workspace_id, provider.provider_id, provider.model_id
+                workspace_id, provider.provider_id, provider.model_id, exc
             )
             logger.warning(
                 "Semantic memory recall degraded to heuristic scoring for workspace %s (cooling down %.0fs)",
@@ -801,17 +984,23 @@ def semantic_boosts_for_documents(
             return {}
         if _embedding_circuit_open(workspace_id, provider.provider_id, provider.model_id):
             return {}
-        model_key = _model_key(provider.provider_id, provider.model_id)
+        model_key = _resolved_model_key(
+            db, workspace_id, provider.provider_id, provider.model_id, provider=provider
+        )
+        expected_dim = getattr(provider, "dimensions", None)
         ids = [document.target_id for document in documents]
         existing = _embedding_rows(db, workspace_id, model_key, ids)
         fresh: dict[str, list[float]] = {}
         stale: list[MemorySearchDocument] = []
         for document in documents:
             row = existing.get(document.target_id)
-            if row is not None and row.vector and row.content_hash == document.content_hash:
+            dim_ok = expected_dim is None or (row is not None and len(row.vector or []) == expected_dim)
+            if row is not None and row.vector and row.content_hash == document.content_hash and dim_ok:
                 fresh[document.target_id] = list(row.vector)
             else:
                 stale.append(document)
+        if len(stale) > _BACKFILL_PER_CALL:
+            _enqueue_background_backfill_if_needed(db, workspace_id)
         stale = stale[:_BACKFILL_PER_CALL]
         if not fresh and not stale:
             return {}
@@ -838,8 +1027,10 @@ def semantic_boosts_for_documents(
                 db.commit()
                 started_at = time.monotonic()
                 if stale:
-                    vectors = provider.embed(
-                        [f"{doc.subject}\n{doc.content}"[:_MEMORY_TEXT_CHAR_CAP] for doc in stale]
+                    vectors = _call_embed(
+                        provider,
+                        [f"{doc.subject}\n{doc.content}"[:_MEMORY_TEXT_CHAR_CAP] for doc in stale],
+                        role="document",
                     )
                     used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
                     for document, vector in zip(stale, vectors):
@@ -858,7 +1049,7 @@ def semantic_boosts_for_documents(
                         fresh[document.target_id] = vector
                     db.commit()
                 if query_vector is None:
-                    query_vector = provider.embed([query_snippet])[0]
+                    query_vector = _call_embed(provider, [query_snippet], role="query")[0]
                     used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
                     store(query_vector)
                 billing.record_usage(
@@ -873,19 +1064,23 @@ def semantic_boosts_for_documents(
                 db.commit()
                 _record_embedding_success(workspace_id, provider.provider_id, provider.model_id)
         weight = float(embedding_cfg.get("semantic_weight") or 0.8)
-        boosts: dict[str, float] = {}
-        for document_id, vector in fresh.items():
-            similarity = _cosine(query_vector, vector)
-            if similarity > 0:
-                boosts[document_id] = weight * similarity
-        return boosts
-    except Exception:
+        raw_sims = {
+            document_id: _cosine(query_vector, vector)
+            for document_id, vector in fresh.items()
+        }
+        calibrated = _calibrate_similarities(raw_sims)
+        return {
+            document_id: weight * score
+            for document_id, score in calibrated.items()
+            if score > 0
+        }
+    except Exception as exc:
         _settle_or_release_embedding_quote(
             db, billing, quote, used_tokens=used_tokens, started_at=started_at
         )
         if provider is not None:
             delay = _record_embedding_failure(
-                workspace_id, provider.provider_id, provider.model_id
+                workspace_id, provider.provider_id, provider.model_id, exc
             )
             logger.warning(
                 "Semantic v2 recall degraded to lexical scoring for workspace %s (cooling down %.0fs)",
@@ -935,7 +1130,9 @@ def reindex_memory_embeddings(
             "memory_embedding_provider_unavailable",
             "The configured embedding provider/model cannot be constructed",
         )
-    model_key = _model_key(provider.provider_id, provider.model_id)
+    model_key = _resolved_model_key(
+        db, workspace_id, provider.provider_id, provider.model_id, provider=provider
+    )
     records = list(
         db.scalars(
             select(MemoryRecord)
@@ -962,6 +1159,7 @@ def reindex_memory_embeddings(
                 (row := existing.get(record.id)) is None
                 or not row.vector
                 or row.content_hash != record.content_hash
+                or (getattr(provider, "dimensions", None) is not None and len(row.vector) != getattr(provider, "dimensions", None))
             )
         ]
         if not pending:
@@ -981,12 +1179,18 @@ def reindex_memory_embeddings(
         db.commit()
         started_at = time.monotonic()
         try:
-            vectors = provider.embed([texts[record.id] for record in pending])
+            vectors = _call_embed(
+                provider,
+                [texts[record.id] for record in pending],
+                role="document",
+            )
         except Exception as exc:
             _settle_or_release_embedding_quote(
                 db, billing, quote, used_tokens=0, started_at=started_at
             )
-            _record_embedding_failure(workspace_id, provider.provider_id, provider.model_id)
+            _record_embedding_failure(
+                workspace_id, provider.provider_id, provider.model_id, exc
+            )
             raise AppError(
                 502,
                 "memory_embedding_failed",
@@ -1036,8 +1240,8 @@ def prune_stale_embeddings(
         and embedding_cfg["provider_id"]
         and embedding_cfg["model_id"]
     ):
-        keep_model_key = _model_key(
-            embedding_cfg["provider_id"], embedding_cfg["model_id"]
+        keep_model_key = _resolved_model_key(
+            db, workspace_id, embedding_cfg["provider_id"], embedding_cfg["model_id"]
         )
     statement = delete(MemoryEmbedding).where(
         MemoryEmbedding.workspace_id == workspace_id
@@ -1063,7 +1267,9 @@ def embedding_index_status(db: Session, workspace_id: str) -> dict[str, Any]:
     current_key: str | None = None
     indexed = 0
     if embedding_cfg["provider_id"] and embedding_cfg["model_id"]:
-        current_key = _model_key(embedding_cfg["provider_id"], embedding_cfg["model_id"])
+        current_key = _resolved_model_key(
+            db, workspace_id, embedding_cfg["provider_id"], embedding_cfg["model_id"]
+        )
         indexed = len(
             db.scalars(
                 select(MemoryEmbedding.id).where(
@@ -1093,7 +1299,356 @@ def embedding_index_status(db: Session, workspace_id: str) -> dict[str, Any]:
         "indexed_memories": indexed,
         "current_model_key": current_key,
         "stale_model_keys": stale_model_keys,
+        "embedding_circuit": get_embedding_circuit_status(
+            workspace_id,
+            embedding_cfg["provider_id"],
+            embedding_cfg["model_id"],
+        ),
+        "reindex_job": get_memory_reindex_job_status(db, workspace_id),
     }
+
+
+MEMORY_REINDEX_JOB_KIND = "memory.embedding.reindex"
+
+
+def get_memory_reindex_job_status(
+    db: Session, workspace_id: str
+) -> dict[str, Any] | None:
+    job = db.scalar(
+        select(DurableJob)
+        .where(
+            DurableJob.workspace_id == workspace_id,
+            DurableJob.kind == MEMORY_REINDEX_JOB_KIND,
+        )
+        .order_by(DurableJob.created_at.desc())
+        .limit(1)
+    )
+    if job is None:
+        return None
+    payload = dict(job.payload or {})
+    return {
+        "job_id": job.id,
+        "status": job.status,
+        "total": int(payload.get("total") or 0),
+        "processed": int(payload.get("processed") or 0),
+        "embedded": int(payload.get("embedded") or 0),
+        "already_indexed": int(payload.get("already_indexed") or 0),
+        "model_key": payload.get("model_key"),
+        "last_error": job.last_error or payload.get("last_error"),
+        "updated_at": job.updated_at.isoformat() if job.updated_at else None,
+    }
+
+
+def enqueue_memory_embedding_reindex(
+    db: Session,
+    workspace_id: str,
+    *,
+    prune_stale: bool = False,
+) -> dict[str, Any]:
+    """Queue an asynchronous background DurableJob to build memory embeddings."""
+    config = load_enhancement_config(db, workspace_id)
+    embedding_cfg = config["embedding"]
+    if not embedding_cfg["enabled"]:
+        raise AppError(409, "memory_embedding_disabled", "Embedding enhancement is not enabled")
+    if not embedding_cfg["provider_id"] or not embedding_cfg["model_id"]:
+        raise AppError(
+            409,
+            "memory_embedding_provider_unavailable",
+            "The configured embedding provider/model cannot be constructed",
+        )
+    model_key = _resolved_model_key(
+        db, workspace_id, embedding_cfg["provider_id"], embedding_cfg["model_id"]
+    )
+    active_total = int(
+        db.scalar(
+            select(sql_func.count(MemoryRecord.id)).where(
+                MemoryRecord.workspace_id == workspace_id,
+                MemoryRecord.state == "active",
+            )
+        )
+        or 0
+    )
+    existing = db.scalar(
+        select(DurableJob).where(
+            DurableJob.workspace_id == workspace_id,
+            DurableJob.kind == MEMORY_REINDEX_JOB_KIND,
+            DurableJob.status.in_(("queued", "leased")),
+        )
+    )
+    payload = {
+        "workspace_id": workspace_id,
+        "model_key": model_key,
+        "prune_stale": bool(prune_stale),
+        "total": active_total,
+        "processed": 0,
+        "embedded": 0,
+        "already_indexed": 0,
+    }
+    if existing is not None:
+        prev_payload = dict(existing.payload or {})
+        if prev_payload.get("model_key") == model_key:
+            existing.payload = {
+                **prev_payload,
+                "total": active_total,
+                "prune_stale": bool(prev_payload.get("prune_stale") or prune_stale),
+            }
+        else:
+            existing.payload = payload
+        db.commit()
+        return {
+            "queued": True,
+            "job_id": existing.id,
+            "status": existing.status,
+            "model_key": model_key,
+            "total_active": active_total,
+        }
+    job = DurableJob(
+        workspace_id=workspace_id,
+        kind=MEMORY_REINDEX_JOB_KIND,
+        dedupe_key=f"memory-embedding-reindex:{workspace_id}:{int(time.time() * 1000)}",
+        payload=payload,
+        max_attempts=3,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return {
+        "queued": True,
+        "job_id": job.id,
+        "status": job.status,
+        "model_key": model_key,
+        "total_active": active_total,
+    }
+
+
+def run_memory_embedding_reindex_batch(
+    db: Session,
+    job: DurableJob,
+    settings: Settings,
+) -> bool:
+    """Process one batch of memory embeddings for a ``DurableJob``.
+
+    Returns ``True`` when the entire workspace index is complete, or ``False``
+    when more batches remain and the job should be rearmed.
+    """
+    workspace_id = str((job.payload or {}).get("workspace_id") or job.workspace_id)
+    config = load_enhancement_config(db, workspace_id)
+    embedding_cfg = config["embedding"]
+    if not embedding_cfg["enabled"]:
+        return True
+    provider = embedding_provider_for_workspace(
+        db,
+        workspace_id,
+        settings,
+        provider_id=embedding_cfg["provider_id"],
+        model_id=embedding_cfg["model_id"],
+    )
+    if provider is None:
+        raise AppError(
+            409,
+            "memory_embedding_provider_unavailable",
+            "The configured embedding provider/model cannot be constructed",
+        )
+    model_key = _resolved_model_key(
+        db, workspace_id, provider.provider_id, provider.model_id, provider=provider
+    )
+    expected_dim = getattr(provider, "dimensions", None)
+    records = list(
+        db.scalars(
+            select(MemoryRecord)
+            .where(
+                MemoryRecord.workspace_id == workspace_id,
+                MemoryRecord.state == "active",
+            )
+            .order_by(MemoryRecord.updated_at.desc(), MemoryRecord.id)
+        ).all()
+    )
+    existing = _embedding_rows(db, workspace_id, model_key, [r.id for r in records])
+    pending_all = [
+        record
+        for record in records
+        if (
+            (row := existing.get(record.id)) is None
+            or not row.vector
+            or row.content_hash != record.content_hash
+            or (expected_dim is not None and len(row.vector) != expected_dim)
+        )
+    ]
+    already_indexed = len(records) - len(pending_all)
+    payload = dict(job.payload or {})
+    embedded_so_far = int(payload.get("embedded") or 0)
+
+    if not pending_all:
+        if payload.get("prune_stale"):
+            prune_stale_embeddings(db, workspace_id, keep_model_key=model_key)
+        job.payload = {
+            **payload,
+            "model_key": model_key,
+            "total": len(records),
+            "processed": len(records),
+            "embedded": embedded_so_far,
+            "already_indexed": already_indexed,
+            "last_error": None,
+        }
+        db.commit()
+        return True
+
+    batch = pending_all[:_REINDEX_CAP]
+    texts = _memory_texts(db, workspace_id, batch)
+    billing = BillingService(db, workspace_id, "system:memory-embedding")
+    quote = billing.preflight_model_call(
+        provider_id=provider.provider_id,
+        model_id=provider.model_id,
+        feature="memory_embedding",
+        estimated_input_tokens=sum(estimate_tokens(text) for text in texts.values()),
+        estimated_output_tokens=0,
+        remote_capability=bool(getattr(provider, "remote_capability", True)),
+    )
+    db.commit()
+    started_at = time.monotonic()
+    try:
+        vectors = _call_embed(
+            provider,
+            [texts[record.id] for record in batch],
+            role="document",
+        )
+    except Exception as exc:
+        _settle_or_release_embedding_quote(
+            db, billing, quote, used_tokens=0, started_at=started_at
+        )
+        _record_embedding_failure(
+            workspace_id, provider.provider_id, provider.model_id, exc
+        )
+        job.payload = {**payload, "last_error": str(exc)[:300]}
+        db.commit()
+        raise
+    _record_embedding_success(workspace_id, provider.provider_id, provider.model_id)
+    used_tokens = int(dict(provider.last_usage or {}).get("input_tokens") or 0)
+    billing.record_usage(
+        quote,
+        input_tokens=used_tokens,
+        output_tokens=0,
+        attempt=current_lease().attempt if current_lease() else 1,
+        latency_ms=int((time.monotonic() - started_at) * 1000),
+        usage_reported=used_tokens > 0,
+    )
+    _upsert_embeddings(db, workspace_id, model_key, batch, vectors, existing)
+    embedded_so_far += len(batch)
+    remaining = len(pending_all) - len(batch)
+    processed = len(records) - remaining
+    if remaining <= 0 and payload.get("prune_stale"):
+        prune_stale_embeddings(db, workspace_id, keep_model_key=model_key)
+    job.payload = {
+        **payload,
+        "model_key": model_key,
+        "total": len(records),
+        "processed": processed,
+        "embedded": embedded_so_far,
+        "already_indexed": already_indexed,
+        "last_error": None,
+    }
+    db.commit()
+    return remaining <= 0
+
+
+def vector_recall_candidates(
+    db: Session,
+    workspace_id: str,
+    settings: Settings,
+    query_text: str,
+    candidate_ids: list[str],
+    *,
+    limit: int = 48,
+    config: dict[str, Any] | None = None,
+) -> list[str]:
+    """Return top ``limit`` candidate_ids by cached embedding similarity before lexical cutoff.
+
+    Uses only already-cached ``MemoryEmbedding`` vectors (plus 1 query embed call
+    via ``_query_vector_slot``) so pure-semantic memories are never starved out of
+    the candidate pool when the memory bank exceeds the lexical pool limit.
+    """
+    query = (query_text or "").strip()
+    if not query or not candidate_ids or limit <= 0:
+        return []
+    billing: BillingService | None = None
+    quote: Any = None
+    provider: Any = None
+    used_tokens = 0
+    started_at = time.monotonic()
+    try:
+        config = config or load_enhancement_config(db, workspace_id)
+        embedding_cfg = config["embedding"]
+        if not embedding_cfg["enabled"]:
+            return []
+        provider = embedding_provider_for_workspace(
+            db,
+            workspace_id,
+            settings,
+            provider_id=embedding_cfg["provider_id"],
+            model_id=embedding_cfg["model_id"],
+        )
+        if provider is None:
+            return []
+        if _embedding_circuit_open(workspace_id, provider.provider_id, provider.model_id):
+            return []
+        model_key = _resolved_model_key(
+            db, workspace_id, provider.provider_id, provider.model_id, provider=provider
+        )
+        expected_dim = getattr(provider, "dimensions", None)
+        existing = _embedding_rows(db, workspace_id, model_key, candidate_ids)
+        if not existing:
+            return []
+        query_snippet = query[:_QUERY_CHAR_CAP]
+        with _query_vector_slot(workspace_id, provider, query_snippet) as (query_vector, store):
+            if query_vector is None:
+                billing = BillingService(db, workspace_id, "system:memory-embedding")
+                try:
+                    quote = billing.preflight_model_call(
+                        provider_id=provider.provider_id,
+                        model_id=provider.model_id,
+                        feature="memory_embedding",
+                        estimated_input_tokens=estimate_tokens(query_snippet),
+                        estimated_output_tokens=0,
+                        remote_capability=bool(getattr(provider, "remote_capability", True)),
+                    )
+                except AppError:
+                    return []
+                db.commit()
+                started_at = time.monotonic()
+                query_vector = _call_embed(provider, [query_snippet], role="query")[0]
+                used_tokens += int(dict(provider.last_usage or {}).get("input_tokens") or 0)
+                store(query_vector)
+                billing.record_usage(
+                    quote,
+                    input_tokens=used_tokens,
+                    output_tokens=0,
+                    attempt=current_lease().attempt if current_lease() else 1,
+                    latency_ms=int((time.monotonic() - started_at) * 1000),
+                    usage_reported=used_tokens > 0,
+                )
+                quote = None
+                db.commit()
+                _record_embedding_success(workspace_id, provider.provider_id, provider.model_id)
+        scored = []
+        for target_id, row in existing.items():
+            if not row.vector:
+                continue
+            if expected_dim is not None and len(row.vector) != expected_dim:
+                continue
+            sim = _cosine(query_vector, row.vector)
+            if sim > 0:
+                scored.append((sim, target_id))
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        return [target_id for _, target_id in scored[:limit]]
+    except Exception as exc:
+        _settle_or_release_embedding_quote(
+            db, billing, quote, used_tokens=used_tokens, started_at=started_at
+        )
+        if provider is not None:
+            _record_embedding_failure(
+                workspace_id, provider.provider_id, provider.model_id, exc
+            )
+        return []
 
 
 # ---------------------------------------------------------------------------

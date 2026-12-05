@@ -509,7 +509,12 @@ class StickerService:
         if semantic and assets and query.strip() and state.mode != "keyword" and generation and generation.dimensions and generation.status == "ready":
             try:
                 current_provider = self.db.get(ProviderConfig, generation.profile["provider_id"])
-                if current_provider is None or not current_provider.enabled or digest(current_provider.base_url.rstrip("/")) != generation.profile["endpoint_hash"]:
+                if (
+                    current_provider is None
+                    or current_provider.workspace_id != self.workspace_id
+                    or not current_provider.enabled
+                    or digest(current_provider.base_url.rstrip("/")) != generation.profile["endpoint_hash"]
+                ):
                     raise ValueError("Old embedding endpoint unavailable")
                 bound_state = StickerIndexState(mode="independent", provider_id=generation.profile["provider_id"], model_id=generation.profile["model_id"])
                 if self.profile(bound_state) != generation.profile:
@@ -547,12 +552,17 @@ class StickerService:
 
     def embed(self, provider: Any, texts: list[str], profile: dict[str, Any], role: str) -> list[list[float]]:
         instruction = profile.get(f"{role}_instruction") or ""
-        prepared = [f"{instruction}\n{text}" if instruction else text for text in texts]
         billing = BillingService(self.db, self.workspace_id, "system:sticker-embedding")
         from app.services.memory_enhancement import estimate_tokens
-        quote = billing.preflight_model_call(provider_id=profile["provider_id"], model_id=profile["model_id"], feature="sticker_embedding", estimated_input_tokens=sum(estimate_tokens(text) for text in prepared), estimated_output_tokens=0, remote_capability=True)
+        estimated = sum(estimate_tokens(f"{instruction}\n{text}" if instruction else text) for text in texts)
+        quote = billing.preflight_model_call(provider_id=profile["provider_id"], model_id=profile["model_id"], feature="sticker_embedding", estimated_input_tokens=estimated, estimated_output_tokens=0, remote_capability=True)
         self.db.commit()
-        vectors = provider.embed(prepared)
+        vectors = provider.embed(
+            texts,
+            role=role,
+            query_instruction=profile.get("query_instruction") or None,
+            document_instruction=profile.get("document_instruction") or None,
+        )
         used_tokens = int((getattr(provider, "last_usage", {}) or {}).get("input_tokens") or 0)
         billing.record_usage(quote, input_tokens=used_tokens, output_tokens=0, attempt=1, usage_reported=used_tokens > 0)
         self.db.commit()

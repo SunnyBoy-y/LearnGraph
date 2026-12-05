@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { AdvancedSettings } from './settings-primitives';
 import { useSettingsDirty } from '@/lib/settings-dirty';
 import { Link } from 'react-router-dom';
-import { discoverProviderModels, getMemoryEnhancement, listProviderCatalog, listProviders, listSettings, updateMemoryEnhancement, updateSetting } from "@/api";
+import { discoverProviderModels, getMemoryEnhancement, listProviderCatalog, listProviders, listSettings, updateMemoryEnhancement, updateProvider, updateSetting } from "@/api";
 import { FEATURE_MODEL_DEFAULT, FEATURE_MODEL_FOLLOW_CONVERSATION, SearchableFeatureModelSelect, featureModelValue, parseFeatureModelValue, useFeatureModelChoices, withConfiguredModelChoice, } from "@/components/shared/feature-model-select";
 import { ErrorState, LoadingState } from '@/components/shared/page-elements';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, } from "@/components/ui/alert-dialog";
@@ -14,7 +14,7 @@ import { CHAT_AUTO_TITLE_MODEL_SETTING_KEY, CHAT_DICTATION_CLEANUP_MODEL_SETTING
 import type { MemoryEnhancementUpdateRequest } from "@/types/memory";
 import type { WorkspaceSetting } from "@/types/settings";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from '@/lib/notifications';
 import { SettingRow, SettingsSection } from './settings-primitives';
 function useTaskModelSettings() {
@@ -155,14 +155,48 @@ function useTaskModelSettings() {
         ? FEATURE_MODEL_FOLLOW_CONVERSATION
         : featureModelValue(memoryExtractionCfg?.provider_id || null, memoryExtractionCfg?.model_id || null);
     const memoryModelChoices = withConfiguredModelChoice(featureModelChoices, memoryExtractionCfg?.provider_id ?? "", memoryExtractionCfg?.model_id ?? "", (providers.data ?? []).find((item) => item.id === memoryExtractionCfg?.provider_id)?.display_name);
-    return { embeddingModelDraft, setEmbeddingModelDraft, settings, memoryEnhancement, providers, saveFeatureModel, featureModelChoices, autoTitleModel, suggestedPromptsModel, dictationCleanupModel, exerciseModel, saveMemoryEnhancement, memoryModelChoices, memoryModelValue, auth, embeddingProviders, applyEmbeddingPatch, selectedEmbeddingProvider, embeddingDiscovery, visibleEmbeddingModels, configuredEmbeddingModelNotice, pendingEmbeddingSwitch, setPendingEmbeddingSwitch };
+    const [embeddingDimensionsDraft, setEmbeddingDimensionsDraft] = useState('');
+    const [embeddingQueryInstDraft, setEmbeddingQueryInstDraft] = useState('');
+    const [embeddingDocInstDraft, setEmbeddingDocInstDraft] = useState('');
+    useEffect(() => {
+        const caps = selectedEmbeddingProvider?.capabilities;
+        const dim = caps && typeof caps.embedding_dimensions === 'number' ? String(caps.embedding_dimensions) : '';
+        const qInst = caps && typeof caps.embedding_query_instruction === 'string' ? caps.embedding_query_instruction : '';
+        const dInst = caps && typeof caps.embedding_document_instruction === 'string' ? caps.embedding_document_instruction : '';
+        setEmbeddingDimensionsDraft(dim);
+        setEmbeddingQueryInstDraft(qInst);
+        setEmbeddingDocInstDraft(dInst);
+    }, [selectedEmbeddingProvider?.id, selectedEmbeddingProvider?.capabilities]);
+    const saveEmbeddingProviderParams = useMutation({
+        onMutate: () => auth.workspaceId,
+        mutationFn: (payload: { dimensions: string; queryInst: string; docInst: string }) => {
+            if (!selectedEmbeddingProvider) throw new Error("请先选择 Embedding Provider");
+            const parsedDim = payload.dimensions.trim() === '' ? 0 : Math.max(0, Math.min(16384, Math.round(Number(payload.dimensions) || 0)));
+            return updateProvider(
+                selectedEmbeddingProvider.id,
+                {
+                    embedding_dimensions: parsedDim,
+                    embedding_query_instruction: payload.queryInst,
+                    embedding_document_instruction: payload.docInst,
+                },
+                requestOptions,
+            );
+        },
+        onError: (error) => toast.error(error.message),
+        onSuccess: (_updated, _vars, workspaceId) => {
+            void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId!, "providers") });
+            void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId!, "memory-enhancement") });
+            toast.success("已更新 Embedding 维度与指令配置（若已开启语义检索将自动后台重建索引）");
+        },
+    });
+    return { embeddingModelDraft, setEmbeddingModelDraft, embeddingDimensionsDraft, setEmbeddingDimensionsDraft, embeddingQueryInstDraft, setEmbeddingQueryInstDraft, embeddingDocInstDraft, setEmbeddingDocInstDraft, saveEmbeddingProviderParams, settings, memoryEnhancement, providers, saveFeatureModel, featureModelChoices, autoTitleModel, suggestedPromptsModel, dictationCleanupModel, exerciseModel, saveMemoryEnhancement, memoryModelChoices, memoryModelValue, auth, embeddingProviders, applyEmbeddingPatch, selectedEmbeddingProvider, embeddingDiscovery, visibleEmbeddingModels, configuredEmbeddingModelNotice, pendingEmbeddingSwitch, setPendingEmbeddingSwitch };
 }
 export function TaskModelSettings() {
     const { workspaceId } = useAuth();
     return <TaskModelSettingsForm key={workspaceId}/>;
 }
 function TaskModelSettingsForm() {
-    const { embeddingModelDraft, setEmbeddingModelDraft, settings, memoryEnhancement, providers, saveFeatureModel, featureModelChoices, autoTitleModel, suggestedPromptsModel, dictationCleanupModel, exerciseModel, saveMemoryEnhancement, memoryModelChoices, memoryModelValue, auth, embeddingProviders, applyEmbeddingPatch, selectedEmbeddingProvider, embeddingDiscovery, visibleEmbeddingModels, configuredEmbeddingModelNotice, pendingEmbeddingSwitch, setPendingEmbeddingSwitch } = useTaskModelSettings();
+    const { embeddingModelDraft, setEmbeddingModelDraft, embeddingDimensionsDraft, setEmbeddingDimensionsDraft, embeddingQueryInstDraft, setEmbeddingQueryInstDraft, embeddingDocInstDraft, setEmbeddingDocInstDraft, saveEmbeddingProviderParams, settings, memoryEnhancement, providers, saveFeatureModel, featureModelChoices, autoTitleModel, suggestedPromptsModel, dictationCleanupModel, exerciseModel, saveMemoryEnhancement, memoryModelChoices, memoryModelValue, auth, embeddingProviders, applyEmbeddingPatch, selectedEmbeddingProvider, embeddingDiscovery, visibleEmbeddingModels, configuredEmbeddingModelNotice, pendingEmbeddingSwitch, setPendingEmbeddingSwitch } = useTaskModelSettings();
     const ollamaConnectionFailed = ["ollama", "ollama_embedding"].includes(selectedEmbeddingProvider?.provider_type ?? "") &&
         /connection refused|econnrefused|errno 111|10061|all connection attempts failed/i.test(embeddingDiscovery.error?.message ?? "");
     const optionsFor = (configured: typeof autoTitleModel) => withConfiguredModelChoice(featureModelChoices, configured.provider_id ?? '', configured.model_id ?? '', providers.data?.find(item => item.id === configured.provider_id)?.display_name).map(choice => ({ value: choice.value, label: choice.label + (featureModelChoices.some(item => item.value === choice.value) ? '' : '（当前配置，未发现或已停用）') }));
@@ -222,6 +256,25 @@ function TaskModelSettingsForm() {
             </Select>
             <SearchableFeatureModelSelect ariaLabel="Embedding 模型" disabled={saveMemoryEnhancement.isPending || memoryEnhancement.isPending || !selectedEmbeddingProvider?.enabled || embeddingDiscovery.isPending || visibleEmbeddingModels.length === 0} onValueChange={(model_id) => applyEmbeddingPatch({ embedding: { model_id } })} options={visibleEmbeddingModels.map((model) => ({ value: model.id, label: `${model.id}${model.enabled === false ? `（${configuredEmbeddingModelNotice}）` : ""}` }))} placeholder={!selectedEmbeddingProvider ? "请先选择 Embedding Provider" : embeddingDiscovery.isPending ? "正在发现 Embedding 模型…" : visibleEmbeddingModels.length === 0 ? "该 Provider 尚无已启用的已发现模型" : "选择 Embedding 模型"} value={memoryEnhancement.data?.embedding.model_id || ""}/>
 
+            {selectedEmbeddingProvider?.enabled && visibleEmbeddingModels.length === 0 && !embeddingDiscovery.isPending && !embeddingDiscovery.error ? (
+              <div className="mt-3 space-y-1.5 rounded-lg border border-dashed p-3">
+                <p className="text-xs text-muted-foreground">未从服务端发现模型列表，可直接手动输入 Embedding 模型 ID：</p>
+                <div className="flex flex-wrap gap-2">
+                  <Input aria-label="快捷输入 Embedding 模型 ID" value={embeddingModelDraft} placeholder={memoryEnhancement.data?.embedding.model_id || '例如 text-embedding-v4 / bge-m3'} onChange={event => setEmbeddingModelDraft(event.target.value)} className="flex-1"/>
+                  <Button size="sm" variant="outline" disabled={!embeddingModelDraft.trim() || saveMemoryEnhancement.isPending} onClick={() => applyEmbeddingPatch({ embedding: { model_id: embeddingModelDraft.trim() } })}>保存模型</Button>
+                </div>
+              </div>
+            ) : null}
+
+            {memoryEnhancement.data?.embedding.provider_id && memoryEnhancement.data?.embedding.model_id && !memoryEnhancement.data?.embedding.enabled ? (
+              <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+                已选定 Embedding 模型，但语义检索开关尚未开启；请前往
+                <Link className="mx-1 underline underline-offset-2" to={`/w/${auth.workspaceId}/settings/memory`}>
+                  记忆与检索
+                </Link>
+                开启语义检索以生效。
+              </p>
+            ) : null}
 
             {embeddingDiscovery.error ? <div role="alert" className="mt-3 space-y-2 text-xs">
               <p className="text-destructive">无法发现检索模型：{embeddingDiscovery.error.message}</p>
@@ -235,7 +288,32 @@ function TaskModelSettingsForm() {
                 <Link className="underline underline-offset-2" to={`/w/${auth.workspaceId}/settings/models`}>检查 Provider 配置</Link>
               </div>
             </div> : null}
-            <AdvancedSettings title="手动配置检索模型" description="用于服务尚未发现的模型 ID；保存时保留原有切换确认。"><SettingRow title="Embedding 模型 ID"><div className="flex flex-wrap gap-2"><Input aria-label="手动 Embedding 模型 ID" value={embeddingModelDraft} placeholder={memoryEnhancement.data?.embedding.model_id || '输入模型 ID'} onChange={event => setEmbeddingModelDraft(event.target.value)}/><Button size="sm" variant="outline" disabled={!embeddingModelDraft.trim() || !selectedEmbeddingProvider?.enabled || saveMemoryEnhancement.isPending} onClick={() => applyEmbeddingPatch({ embedding: { model_id: embeddingModelDraft.trim() } })}>保存模型</Button></div></SettingRow></AdvancedSettings>
+            <AdvancedSettings title="手动配置检索模型" description="用于手动指定未发现的模型 ID，以及覆盖输出维度或模型检索指令前缀（留空使用模型默认）。">
+              <SettingRow title="Embedding 模型 ID">
+                <div className="flex flex-wrap gap-2">
+                  <Input aria-label="手动 Embedding 模型 ID" value={embeddingModelDraft} placeholder={memoryEnhancement.data?.embedding.model_id || '输入模型 ID'} onChange={event => setEmbeddingModelDraft(event.target.value)}/>
+                  <Button size="sm" variant="outline" disabled={!embeddingModelDraft.trim() || !selectedEmbeddingProvider?.enabled || saveMemoryEnhancement.isPending} onClick={() => applyEmbeddingPatch({ embedding: { model_id: embeddingModelDraft.trim() } })}>保存模型</Button>
+                </div>
+              </SettingRow>
+              {selectedEmbeddingProvider?.enabled ? (
+                <>
+                  <SettingRow title="输出维度（Dimensions）" description="仅部分模型支持变维度（如 text-embedding-3 / v4 / qwen3-embedding），留空或填 0 使用模型默认。">
+                    <Input aria-label="Embedding 输出维度" type="number" min={0} max={16384} value={embeddingDimensionsDraft} placeholder="默认（如 1024 / 512）" onChange={event => setEmbeddingDimensionsDraft(event.target.value)}/>
+                  </SettingRow>
+                  <SettingRow title="Query 指令前缀" description="检索提问时附加的前缀，留空按模型自动匹配。">
+                    <Input aria-label="Embedding Query 指令前缀" value={embeddingQueryInstDraft} placeholder="留空使用模型默认指令" onChange={event => setEmbeddingQueryInstDraft(event.target.value)}/>
+                  </SettingRow>
+                  <SettingRow title="Document 指令前缀" description="构建记忆索引时附加的前缀，留空按模型自动匹配。">
+                    <Input aria-label="Embedding Document 指令前缀" value={embeddingDocInstDraft} placeholder="留空使用模型默认指令" onChange={event => setEmbeddingDocInstDraft(event.target.value)}/>
+                  </SettingRow>
+                  <div className="flex justify-end pt-1">
+                    <Button size="sm" variant="outline" disabled={saveEmbeddingProviderParams.isPending} onClick={() => saveEmbeddingProviderParams.mutate({ dimensions: embeddingDimensionsDraft, queryInst: embeddingQueryInstDraft, docInst: embeddingDocInstDraft })}>
+                      {saveEmbeddingProviderParams.isPending ? "保存中…" : "保存维度与指令"}
+                    </Button>
+                  </div>
+                </>
+              ) : null}
+            </AdvancedSettings>
             <Link className="mt-3 inline-block text-xs underline underline-offset-4" to={`/w/${auth.workspaceId}/settings/memory`}>管理检索索引</Link>
             <AlertDialog open={pendingEmbeddingSwitch !== null} onOpenChange={(open) => {
             if (!open)
@@ -247,8 +325,7 @@ function TaskModelSettingsForm() {
                     切换 Embedding 模型会使现有向量缓存失效
                   </AlertDialogTitle>
                   <AlertDialogDescription>
-                    新模型下的记忆需要重新生成索引（切换后已索引数量会归零，
-                    语义召回暂时降级，可一键重建）；旧模型的缓存可一并清理。
+                    新模型下的记忆需要重新生成索引（确认切换后若已开启语义检索，将自动在后台重建索引并清理旧模型缓存）。
                     记忆内容本身不会丢失。
                   </AlertDialogDescription>
                 </AlertDialogHeader>

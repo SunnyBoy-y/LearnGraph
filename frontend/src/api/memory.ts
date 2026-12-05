@@ -243,10 +243,24 @@ export function updateMemoryEnhancement(
 export function reindexMemoryEmbeddings(
   pruneStale = false,
   options?: ApiRequestOptions,
+  background = false,
 ): Promise<MemoryEmbeddingReindexResult> {
-  const query = pruneStale ? '?prune_stale=true' : ''
+  const params = new URLSearchParams()
+  if (pruneStale) params.set('prune_stale', 'true')
+  if (background) params.set('background', 'true')
+  const qs = params.toString()
   return apiClient.post<MemoryEmbeddingReindexResult>(
-    `/memory/enhancement/reindex${query}`,
+    `/memory/enhancement/reindex${qs ? `?${qs}` : ''}`,
+    undefined,
+    options,
+  )
+}
+
+export function resetMemoryEmbeddingCircuit(
+  options?: ApiRequestOptions,
+): Promise<{ reset: boolean }> {
+  return apiClient.post<{ reset: boolean }>(
+    '/memory/enhancement/reset-circuit',
     undefined,
     options,
   )

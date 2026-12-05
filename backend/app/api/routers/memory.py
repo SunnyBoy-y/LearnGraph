@@ -53,10 +53,12 @@ from app.services.memory_occurrence import resolve_occurrence_window
 from app.services.memory_agent import MemoryIntentAgent
 from app.services.memory_enhancement import (
     embedding_index_status,
+    enqueue_memory_embedding_reindex,
     extract_session_memories,
     load_enhancement_config,
     prune_stale_embeddings,
     reindex_memory_embeddings,
+    reset_embedding_circuit_breaker,
     save_enhancement_config,
     summarize_session_context,
 )
@@ -457,6 +459,8 @@ def _enhancement_view(
         current_model_key=stats["current_model_key"],
         stale_model_keys=stats["stale_model_keys"],
         cache_invalidated=cache_invalidated,
+        embedding_circuit=stats.get("embedding_circuit"),
+        reindex_job=stats.get("reindex_job"),
     )
 
 
@@ -492,10 +496,26 @@ def reindex_memory_embedding_index(
     context: CurrentWorkspace,
     settings: AppSettings,
     prune_stale: Annotated[bool, Query()] = False,
+    background: Annotated[bool, Query()] = False,
 ) -> dict:
+    if background:
+        return enqueue_memory_embedding_reindex(
+            db, context.workspace_id, prune_stale=prune_stale
+        )
     return reindex_memory_embeddings(
         db, context.workspace_id, settings, prune_stale=prune_stale
     )
+
+
+@router.post("/enhancement/reset-circuit")
+def reset_memory_embedding_circuit(
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    """Clear embedding circuit breaker cooldown for the workspace."""
+    reset_embedding_circuit_breaker(workspace_id=context.workspace_id)
+    return {"reset": True}
 
 
 @router.post("/enhancement/prune-embeddings")

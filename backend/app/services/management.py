@@ -1441,6 +1441,41 @@ class ProviderService:
             capabilities["model_defaults_enabled"] = payload.model_defaults_enabled
         if payload.provider_priority is not None:
             capabilities["provider_priority"] = payload.provider_priority
+        embedding_profile_changed = False
+        if payload.embedding_dimensions is not None:
+            embedding_profile_changed = True
+            if payload.embedding_dimensions <= 0:
+                capabilities.pop("embedding_dimensions", None)
+            else:
+                capabilities["embedding_dimensions"] = int(payload.embedding_dimensions)
+        if payload.embedding_query_instruction is not None:
+            embedding_profile_changed = True
+            cleaned_q = payload.embedding_query_instruction.strip()
+            if cleaned_q:
+                capabilities["embedding_query_instruction"] = payload.embedding_query_instruction
+            else:
+                capabilities.pop("embedding_query_instruction", None)
+        if payload.embedding_document_instruction is not None:
+            embedding_profile_changed = True
+            cleaned_d = payload.embedding_document_instruction.strip()
+            if cleaned_d:
+                capabilities["embedding_document_instruction"] = payload.embedding_document_instruction
+            else:
+                capabilities.pop("embedding_document_instruction", None)
+        if embedding_profile_changed:
+            from app.services.memory_enhancement import (
+                enqueue_memory_embedding_reindex,
+                load_enhancement_config,
+                reset_embedding_circuit_breaker,
+            )
+
+            reset_embedding_circuit_breaker(workspace_id=self.workspace_id)
+            try:
+                enh_cfg = load_enhancement_config(self.db, self.workspace_id)["embedding"]
+                if enh_cfg.get("enabled") and enh_cfg.get("provider_id") == provider.id:
+                    enqueue_memory_embedding_reindex(self.db, self.workspace_id, prune_stale=True)
+            except Exception:
+                pass
         if "enabled" not in fields_set:
             provider.capabilities = capabilities
             self.audit.record(
@@ -3554,7 +3589,11 @@ class ProviderService:
                         if provider.provider_type in IMAGE_SEARCH_PROVIDER_TYPES
                         else ["llm"]
                     ),
-                    "streaming": True,
+                    "streaming": (
+                        False
+                        if provider.provider_type in EMBEDDING_PROVIDER_TYPES
+                        else True
+                    ),
                     "remote": True,
                     "enabled": persisted_states.get(model_id, False) is True,
                     "is_new": model_id in new_model_set,
@@ -3628,6 +3667,63 @@ class ProviderService:
             details = dict(health.details)
             details["capability"] = "memory"
             provider.remote_capability = True
+            provider.status = "healthy"
+        elif provider.provider_type in EMBEDDING_PROVIDER_TYPES:
+            from app.providers.factory import embedding_provider_for_workspace
+
+            try:
+                discovered_model_ids = self._discover(provider)
+            except AppError:
+                discovered_model_ids = []
+            caps = dict(provider.capabilities or {})
+            probe_model = str(
+                caps.get("default_embedding_model_id")
+                or caps.get("default_model")
+                or (discovered_model_ids[0] if discovered_model_ids else "")
+            ).strip()
+            if not probe_model:
+                raise AppError(
+                    422,
+                    "embedding_model_required",
+                    "请先在高级设置中配置或通过模型发现选择默认 Embedding 模型后再探测连通性",
+                )
+            previous_enabled = provider.enabled
+            if not previous_enabled:
+                provider.enabled = True
+                self.db.flush()
+            try:
+                adapter = embedding_provider_for_workspace(
+                    self.db,
+                    self.workspace_id,
+                    self.settings,
+                    provider_id=provider.id,
+                    model_id=probe_model,
+                )
+                if adapter is None:
+                    raise AppError(
+                        422,
+                        "embedding_provider_unconfigured",
+                        "Embedding Provider 缺少有效的服务地址或密钥",
+                    )
+                vectors = adapter.embed(["ping"], role="query")
+            except AppError:
+                if not previous_enabled:
+                    provider.enabled = previous_enabled
+                raise
+            except Exception as exc:
+                if not previous_enabled:
+                    provider.enabled = previous_enabled
+                raise AppError(
+                    502,
+                    "embedding_probe_failed",
+                    f"Embedding 连通性探测失败：{exc}",
+                ) from exc
+            details = {
+                "capability": "embedding",
+                "model_id": probe_model,
+                "dimensions": len(vectors[0]) if vectors and vectors[0] else 0,
+                "discovered_model_count": len(discovered_model_ids),
+            }
             provider.status = "healthy"
         else:
             raise AppError(

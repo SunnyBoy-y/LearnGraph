@@ -162,6 +162,9 @@ export interface ProviderUpdateRequest {
   model_defaults_enabled?: boolean;
   /** Higher values are preferred when multiple enabled providers can serve the role. */
   provider_priority?: number;
+  embedding_dimensions?: number | null;
+  embedding_query_instruction?: string | null;
+  embedding_document_instruction?: string | null;
 }
 
 export interface Provider {

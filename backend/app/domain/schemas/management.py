@@ -506,6 +506,8 @@ class MemoryEnhancementView(BaseModel):
     # Filled only by the PUT that actually switched the embedding model, so the
     # frontend can surface an immediate "reindex required" banner.
     cache_invalidated: dict[str, Any] | None = None
+    embedding_circuit: dict[str, Any] | None = None
+    reindex_job: dict[str, Any] | None = None
 
 
 class MemoryExtractionSettingsUpdate(BaseModel):
@@ -921,6 +923,9 @@ class ProviderUpdateRequest(BaseModel):
     # apply_to_all action writes an intentional bulk edit to existing models.
     model_defaults_enabled: bool | None = None
     provider_priority: int | None = Field(default=None, ge=0, le=10_000)
+    embedding_dimensions: int | None = Field(default=None, ge=0, le=16_384)
+    embedding_query_instruction: str | None = Field(default=None, max_length=500)
+    embedding_document_instruction: str | None = Field(default=None, max_length=500)
 
     @model_validator(mode="after")
     def require_change(self) -> "ProviderUpdateRequest":

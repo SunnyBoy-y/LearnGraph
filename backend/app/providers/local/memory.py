@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+import zlib
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,14 +16,12 @@ from app.providers.ports.memory import (
 
 
 _SAFE_SEGMENT = re.compile(r"[^A-Za-z0-9_-]+")
-_LOCKS_GUARD = threading.Lock()
-_PATH_LOCKS: dict[str, threading.RLock] = {}
+_LOCK_STRIPES = tuple(threading.RLock() for _ in range(128))
 
 
 def _path_lock(path: Path) -> threading.RLock:
-    key = str(path)
-    with _LOCKS_GUARD:
-        return _PATH_LOCKS.setdefault(key, threading.RLock())
+    index = zlib.crc32(str(path).encode("utf-8")) % len(_LOCK_STRIPES)
+    return _LOCK_STRIPES[index]
 
 
 def _atomic_replace(temporary: Path, target: Path) -> None:

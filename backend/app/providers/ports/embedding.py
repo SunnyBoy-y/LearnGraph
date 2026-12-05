@@ -18,4 +18,11 @@ class EmbeddingProviderPort(Protocol):
     available: bool
     remote_capability: bool
 
-    def embed(self, texts: list[str]) -> list[list[float]]: ...
+    def embed(
+        self,
+        texts: list[str],
+        *,
+        role: str = "raw",
+        query_instruction: str | None = None,
+        document_instruction: str | None = None,
+    ) -> list[list[float]]: ...

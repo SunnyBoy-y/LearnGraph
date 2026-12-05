@@ -157,7 +157,24 @@ class NativeSettings:
             return ""
         return "|".join(quote(str(value[key]), safe="") for key in ("provider_id", "model_id"))
 
-    def _models(self, capability: str) -> dict[str, tuple[str, dict | None]]:
+    def _enabled_providers(self) -> list[ProviderConfig]:
+        return list(
+            self.db.scalars(
+                select(ProviderConfig)
+                .where(
+                    ProviderConfig.workspace_id == self.workspace_id,
+                    ProviderConfig.enabled.is_(True),
+                )
+                .order_by(ProviderConfig.display_name, ProviderConfig.id)
+            ).all()
+        )
+
+    def _models(
+        self,
+        capability: str,
+        *,
+        providers: list[ProviderConfig] | None = None,
+    ) -> dict[str, tuple[str, dict | None]]:
         result: dict[str, tuple[str, dict | None]] = {"": ("自动选择", None)}
         role = {"chat": "model", "realtime_transcription": "transcription"}.get(capability, capability)
         default_field = {
@@ -165,9 +182,8 @@ class NativeSettings:
             "transcription": "default_transcription_model_id", "realtime_transcription": "default_realtime_transcription_model_id",
             "image_generation": "default_image_generation_model_id",
         }.get(capability)
-        providers = self.db.scalars(select(ProviderConfig).where(
-            ProviderConfig.workspace_id == self.workspace_id, ProviderConfig.enabled.is_(True)
-        ).order_by(ProviderConfig.display_name, ProviderConfig.id))
+        if providers is None:
+            providers = self._enabled_providers()
         for provider in providers:
             caps = provider.capabilities or {}
             spec = provider_type_spec(provider.provider_type)
@@ -204,9 +220,34 @@ class NativeSettings:
         ).execution_options(populate_existing=True))
 
     def read(self, requested: list[str], *, include_models: bool = True) -> list[dict]:
+        keys = list(dict.fromkeys(requested or CONTROLS))
+        entries = [CONTROLS.get(key) for key in keys]
+        storage_keys = list(
+            dict.fromkeys(
+                entry.storage_key
+                for entry in entries
+                if entry is not None and entry.component != "number_input"
+            )
+        )
+        rows_by_key: dict[str, WorkspaceSetting] = {}
+        if storage_keys:
+            rows = self.db.scalars(
+                select(WorkspaceSetting)
+                .where(
+                    WorkspaceSetting.workspace_id == self.workspace_id,
+                    WorkspaceSetting.key.in_(storage_keys),
+                )
+                .execution_options(populate_existing=True)
+            ).all()
+            rows_by_key = {row.key: row for row in rows}
+        providers: list[ProviderConfig] | None = None
+        if include_models and any(
+            entry is not None and entry.component == "model_picker" for entry in entries
+        ):
+            providers = self._enabled_providers()
+
         result = []
-        for key in dict.fromkeys(requested or CONTROLS):
-            entry = CONTROLS.get(key)
+        for key, entry in zip(keys, entries):
             if entry is None:
                 result.append({"key": key, "available": False})
                 continue
@@ -216,12 +257,15 @@ class NativeSettings:
                 metadata["budget_disabled"] = row is not None and not row.enabled
                 raw = row.hard_limit if row is not None else None
             else:
-                row = self._row(entry.storage_key)
+                row = rows_by_key.get(entry.storage_key)
                 raw = row.value.get(entry.field) if row is not None and isinstance(row.value, dict) else None
                 if entry.component == "model_picker":
                     raw = self._model_value({**raw, "model_id": "default"} if entry.field in {"search", "fetch"} and isinstance(raw, dict) else raw)
                     if include_models:
-                        metadata["options"] = [{"value": value, "label": label} for value, (label, _) in self._models(entry.field).items()]
+                        metadata["options"] = [
+                            {"value": value, "label": label}
+                            for value, (label, _) in self._models(entry.field, providers=providers).items()
+                        ]
                 elif entry.component == "color_theme_picker":
                     if not any(type(raw) is type(option) and raw == option for option, _ in entry.options):
                         raw = entry.default

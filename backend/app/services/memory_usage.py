@@ -174,7 +174,7 @@ def memory_usage(
         return UsageDecision(True, "self_profile_recall", max(relevance, 0.45), effect)
     if recalling and (same_task or same_conversation):
         return UsageDecision(True, "scoped_recall", max(relevance, 0.35), effect)
-    if lexical < 0.12 and semantic < 0.65:
+    if lexical < 0.12 and semantic < 0.38:
         return UsageDecision(False, "irrelevant_to_current_request", relevance)
     return UsageDecision(True, "relevant_context", relevance, effect)
 

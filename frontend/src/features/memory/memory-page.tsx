@@ -1,3 +1,4 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download"
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { apiClient } from '@/api/client'
 import { useUserPreference, type Preference } from '@/lib/user-preferences'
@@ -135,19 +136,12 @@ function memoryProfileErrorText(error: unknown, fallback: string): string | null
   return null
 }
 
-function downloadBlob(blob: Blob): void {
+function downloadMemoryArchive(blob: Blob): void {
   const name = `learngraph-memory-${new Date().toISOString().slice(0, 10)}.zip`
   // 移动端 WebView：纯 blob（后端导出 zip）交给原生 base64 通道
   void saveBlobViaNative(blob, name).then((handled) => {
     if (handled) return
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = name
-    document.body.append(anchor)
-    anchor.click()
-    anchor.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+    downloadBlobInBrowser(blob, name, 0)
   })
 }
 
@@ -283,7 +277,7 @@ export function MemoryPage() {
   const exportArchive = useMutation({
     mutationFn: exportMemoryMarkdown,
     onSuccess: (blob) => {
-      downloadBlob(blob)
+      downloadMemoryArchive(blob)
       toast.success('记忆已导出')
     },
     onError: (error) => toast.error(error.message),

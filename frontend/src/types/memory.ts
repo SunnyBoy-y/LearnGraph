@@ -441,6 +441,25 @@ export interface MemoryEmbeddingCacheInvalidated {
   current_model_key: string
 }
 
+export interface MemoryEmbeddingCircuitStatus {
+  tripped: boolean
+  consecutive_failures: number
+  retry_after_seconds: number
+  last_error: string | null
+}
+
+export interface MemoryEmbeddingReindexJob {
+  job_id: string
+  status: 'queued' | 'leased' | 'completed' | 'failed' | 'cancelled'
+  total: number
+  processed: number
+  embedded: number
+  already_indexed: number
+  model_key: string | null
+  last_error: string | null
+  updated_at: string | null
+}
+
 export interface MemoryEnhancement {
   workspace_id: string
   extraction: MemoryExtractionSettings
@@ -451,6 +470,8 @@ export interface MemoryEnhancement {
   current_model_key: string | null
   stale_model_keys: MemoryEmbeddingStaleInfo[]
   cache_invalidated: MemoryEmbeddingCacheInvalidated | null
+  embedding_circuit?: MemoryEmbeddingCircuitStatus | null
+  reindex_job?: MemoryEmbeddingReindexJob | null
 }
 
 export interface MemoryEnhancementUpdateRequest {

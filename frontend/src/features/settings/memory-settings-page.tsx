@@ -6,6 +6,7 @@ listProviders,
 listSessions,
 pruneMemoryEmbeddings,
 reindexMemoryEmbeddings,
+resetMemoryEmbeddingCircuit,
 updateMemoryEnhancement,
 updateMemoryPolicy
 } from "@/api";
@@ -19,6 +20,7 @@ Surface
 } from "@/components/shared/page-elements";
 import { SessionCombobox } from "@/components/shared/session-combobox";
 import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/features/auth/auth-context-value";
 import { MemorySettingsExportPanel } from "@/features/memory/components/memory-settings-export-panel";
@@ -54,6 +56,10 @@ const memoryEnhancement = useQuery({
     queryKey: workspaceQueryKey(auth.workspaceId, "memory-enhancement"),
     queryFn: getMemoryEnhancement,
     staleTime: 30_000,
+    refetchInterval: (query) => {
+      const status = query.state.data?.reindex_job?.status;
+      return status === "queued" || status === "leased" ? 2000 : false;
+    },
   });
 const saveMemoryEnhancement = useMutation({
     onMutate: () => auth.workspaceId,
@@ -71,18 +77,31 @@ const saveMemoryEnhancement = useMutation({
   });
 const reindexEmbeddings = useMutation({
     onMutate: () => auth.workspaceId,
-    mutationFn: ({ pruneStale = false }: { pruneStale?: boolean } = {}) =>
-      reindexMemoryEmbeddings(pruneStale, requestOptions),
+    mutationFn: ({ pruneStale = false, background = true }: { pruneStale?: boolean; background?: boolean } = {}) =>
+      reindexMemoryEmbeddings(pruneStale, requestOptions, background),
     onError: (error) => toast.error(error.message),
     onSuccess: async (result, _variables, workspaceId) => {
-      const pruneNote =
-        result.stale_freed > 0 ? `，清理旧缓存 ${result.stale_freed} 条` : "";
-      const truncatedNote = result.truncated
-        ? "（记忆过多，仅处理部分，请再次重建）"
-        : "";
-      toast.success(
-        `索引完成：新嵌入 ${result.embedded} 条 / 已有 ${result.already_indexed} 条${pruneNote}${truncatedNote}`,
-      );
+      if ("queued" in result && result.queued) {
+        toast.success("已提交后台索引重建任务");
+      } else {
+        const pruneNote =
+          result.stale_freed > 0 ? `，清理旧缓存 ${result.stale_freed} 条` : "";
+        const truncatedNote = result.truncated
+          ? "（记忆过多，仅处理部分，请再次重建）"
+          : "";
+        toast.success(
+          `索引完成：新嵌入 ${result.embedded} 条 / 已有 ${result.already_indexed} 条${pruneNote}${truncatedNote}`,
+        );
+      }
+      await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId!, "memory-enhancement") });
+    },
+  });
+const resetCircuit = useMutation({
+    onMutate: () => auth.workspaceId,
+    mutationFn: () => resetMemoryEmbeddingCircuit(requestOptions),
+    onError: (error) => toast.error(error.message),
+    onSuccess: async (_result, _variables, workspaceId) => {
+      toast.success("已重置语义检索熔断状态");
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId!, "memory-enhancement") });
     },
   });
@@ -171,11 +190,11 @@ const embeddingProviders = useMemo(() => {
 const selectedEmbeddingProvider = embeddingProviders.find(
     (provider) => provider.id === memoryEnhancement.data?.embedding.provider_id,
   );
-return { memoryEnhancement, memoryPolicy, providers, auth, savePolicy, sessions, setPolicySessionId, policySessionId, sessionPolicy, saveMemoryEnhancement, selectedEmbeddingProvider, cacheInvalidated, reindexEmbeddings, dismissCacheInvalidated, staleModelKeys, pruneEmbeddings };
+return { memoryEnhancement, memoryPolicy, providers, auth, savePolicy, sessions, setPolicySessionId, policySessionId, sessionPolicy, saveMemoryEnhancement, selectedEmbeddingProvider, cacheInvalidated, reindexEmbeddings, resetCircuit, dismissCacheInvalidated, staleModelKeys, pruneEmbeddings };
 }
 export function MemorySettingsPage() {
     const { livingAgentEnabled } = useExperimentalFeatures();
-    const { memoryEnhancement, memoryPolicy, providers, auth, savePolicy, sessions, setPolicySessionId, policySessionId, sessionPolicy, saveMemoryEnhancement, selectedEmbeddingProvider, cacheInvalidated, reindexEmbeddings, dismissCacheInvalidated, staleModelKeys, pruneEmbeddings } = useMemorySettingsPage();
+    const { memoryEnhancement, memoryPolicy, providers, auth, savePolicy, sessions, setPolicySessionId, policySessionId, sessionPolicy, saveMemoryEnhancement, selectedEmbeddingProvider, cacheInvalidated, reindexEmbeddings, resetCircuit, dismissCacheInvalidated, staleModelKeys, pruneEmbeddings } = useMemorySettingsPage();
     if (memoryEnhancement.isPending || memoryPolicy.isPending)
         return <LoadingState />;
     const readError = memoryEnhancement.error ?? memoryPolicy.error;
@@ -258,7 +277,7 @@ export function MemorySettingsPage() {
                 高置信新记忆自动写入 Active Memory
               </span>
               <Switch aria-label="高置信新记忆自动写入 Active Memory" checked={memoryEnhancement.data?.extraction.auto_commit ?? true} disabled={!memoryPolicy.data?.workspace_enabled || memoryPolicy.data?.workspace_learning_enabled === false || !memoryEnhancement.data?.extraction.enabled || memoryEnhancement.isPending || saveMemoryEnhancement.isPending} onCheckedChange={(auto_commit) => saveMemoryEnhancement.mutate({ extraction: { auto_commit } })}/>
-            </div><div className="mt-3 border-t pt-3"><SettingRow title="自动确认所有记忆" description="开启后，新生成的记忆草稿与 AI 推测会自动确认并直接写入长期记忆，无需在「待确认」中逐条确认。"><Switch aria-label="自动确认所有记忆" checked={memoryPolicy.data?.auto_confirm_all ?? false} disabled={!memoryPolicy.data?.workspace_enabled || memoryPolicy.isPending || savePolicy.isPending} onCheckedChange={(auto_confirm_all) => savePolicy.mutate({ auto_confirm_all })}/></SettingRow></div><div className="mt-3 border-t pt-3"><SettingRow title="自动压缩长对话（会话摘要）" description={`与记忆整理共用模型（当前：${extractionModelLabel}）。`}><Switch aria-label="会话摘要" checked={memoryEnhancement.data?.summarization.enabled ?? false} disabled={memoryEnhancement.isPending || saveMemoryEnhancement.isPending} onCheckedChange={(enabled) => saveMemoryEnhancement.mutate({ summarization: { enabled } })}/></SettingRow></div></SettingsSection><SettingsSection title="检索配置" description=""><SettingRow title="语义检索（Embedding）" description={`按语义相似度增强召回；当前检索模型：${embeddingModelLabel}。`}><Switch aria-label="语义检索" checked={memoryEnhancement.data?.embedding.enabled ?? false} disabled={memoryEnhancement.isPending || saveMemoryEnhancement.isPending} onCheckedChange={(enabled) => saveMemoryEnhancement.mutate({ embedding: { enabled } })}/></SettingRow>{memoryEnhancement.data?.embedding.enabled && !providers.isPending && (!selectedEmbeddingProvider?.enabled || !memoryEnhancement.data.embedding.model_id) ? <p role="status" className="mt-3 text-sm text-muted-foreground">尚未配置可用的 Embedding 模型，当前保持默认召回。</p> : null}<div className="mt-3 flex flex-wrap gap-2"><Button asChild variant="outline" size="sm"><Link to={`/w/${auth.workspaceId}/settings/models?tab=tasks`}>配置检索模型</Link></Button></div></SettingsSection><SettingsSection title="索引管理" description="重建索引与清理旧模型向量缓存不会删除记忆内容。">{cacheInvalidated ? (<div className="mt-3 rounded-lg border border-amber-300 bg-amber-50/70 px-3 py-2 text-xs text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+            </div><div className="mt-3 border-t pt-3"><SettingRow title="自动确认所有记忆" description="开启后，新生成的记忆草稿与 AI 推测会自动确认并直接写入长期记忆，无需在「待确认」中逐条确认。"><Switch aria-label="自动确认所有记忆" checked={memoryPolicy.data?.auto_confirm_all ?? false} disabled={!memoryPolicy.data?.workspace_enabled || memoryPolicy.isPending || savePolicy.isPending} onCheckedChange={(auto_confirm_all) => savePolicy.mutate({ auto_confirm_all })}/></SettingRow></div><div className="mt-3 border-t pt-3"><SettingRow title="自动压缩长对话（会话摘要）" description={`与记忆整理共用模型（当前：${extractionModelLabel}）。`}><Switch aria-label="会话摘要" checked={memoryEnhancement.data?.summarization.enabled ?? false} disabled={memoryEnhancement.isPending || saveMemoryEnhancement.isPending} onCheckedChange={(enabled) => saveMemoryEnhancement.mutate({ summarization: { enabled } })}/></SettingRow></div></SettingsSection><SettingsSection title="检索配置" description=""><SettingRow title="语义检索（Embedding）" description={`按语义相似度增强召回；当前检索模型：${embeddingModelLabel}。`}><Switch aria-label="语义检索" checked={memoryEnhancement.data?.embedding.enabled ?? false} disabled={memoryEnhancement.isPending || saveMemoryEnhancement.isPending} onCheckedChange={(enabled) => saveMemoryEnhancement.mutate({ embedding: { enabled } })}/></SettingRow>{memoryEnhancement.data?.embedding.enabled ? <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t pt-3"><div className="min-w-0"><p className="text-xs font-medium">语义加权系数</p><p className="text-[11px] text-muted-foreground">控制语义相似度对召回排序的增益强度（默认 0.8）。</p></div><select aria-label="语义加权系数" className="h-8 rounded-lg border border-input bg-background px-2.5 text-xs" disabled={saveMemoryEnhancement.isPending} value={String(memoryEnhancement.data.embedding.semantic_weight ?? 0.8)} onChange={(event) => saveMemoryEnhancement.mutate({ embedding: { semantic_weight: Number(event.target.value) } })}><option value="0.4">轻度辅助 (0.4)</option><option value="0.8">均衡默认 (0.8)</option><option value="1.2">语义优先 (1.2)</option><option value="1.6">强语义 (1.6)</option></select></div> : null}{memoryEnhancement.data?.embedding.enabled && !providers.isPending && (!selectedEmbeddingProvider?.enabled || !memoryEnhancement.data.embedding.model_id) ? <p role="status" className="mt-3 text-sm text-muted-foreground">尚未配置可用的 Embedding 模型，当前保持默认召回。</p> : null}{memoryEnhancement.data?.embedding_circuit?.tripped ? (<div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"><p className="font-medium">语义检索暂时熔断（冷却剩余约 {memoryEnhancement.data.embedding_circuit.retry_after_seconds}s）</p>{memoryEnhancement.data.embedding_circuit.last_error ? <p className="mt-1 break-all opacity-90">最近错误：{memoryEnhancement.data.embedding_circuit.last_error}</p> : null}<Button className="mt-2" disabled={resetCircuit.isPending} onClick={() => resetCircuit.mutate()} size="sm" variant="outline">立即重置并恢复</Button></div>) : null}<div className="mt-3 flex flex-wrap gap-2"><Button asChild variant="outline" size="sm"><Link to={`/w/${auth.workspaceId}/settings/models?tab=tasks`}>配置检索模型</Link></Button></div></SettingsSection><SettingsSection title="索引管理" description="重建索引与清理旧模型向量缓存不会删除记忆内容。">{memoryEnhancement.data?.reindex_job && (memoryEnhancement.data.reindex_job.status === "queued" || memoryEnhancement.data.reindex_job.status === "leased") ? (<div aria-live="polite" className="mt-3 space-y-2 rounded-lg border bg-muted/30 px-3 py-2"><div className="flex items-center justify-between text-xs text-muted-foreground"><span>后台正在重建向量索引…</span><span className="tabular-nums">{memoryEnhancement.data.reindex_job.processed} / {Math.max(1, memoryEnhancement.data.reindex_job.total)}</span></div><Progress aria-label="记忆索引重建进度" className="h-1.5 w-full" value={Math.min(100, Math.round((memoryEnhancement.data.reindex_job.processed / Math.max(1, memoryEnhancement.data.reindex_job.total)) * 100))}/></div>) : null}{memoryEnhancement.data?.reindex_job?.status === "failed" && memoryEnhancement.data.reindex_job.last_error ? (<p role="alert" className="mt-3 text-xs text-destructive">最近一次后台重建失败：{memoryEnhancement.data.reindex_job.last_error}</p>) : null}{cacheInvalidated ? (<div className="mt-3 rounded-lg border border-amber-300 bg-amber-50/70 px-3 py-2 text-xs text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
                 <p className="flex items-start gap-2">
                   <AlertTriangle className="mt-0.5 size-3.5 shrink-0"/>
                   <span>
