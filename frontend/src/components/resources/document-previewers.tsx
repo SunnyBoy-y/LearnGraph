@@ -118,6 +118,7 @@ async function resolvePdfPage(pdf: PDFDocumentProxy, destination: PdfDestination
 
 async function readPdfOutline(pdf: PDFDocumentProxy, signal: AbortSignal) {
   const result: PdfOutlineEntry[] = [];
+  const pendingCoords: Array<{ entry: PdfOutlineEntry; index: number; mode: string; x: unknown; top: number }> = [];
   type OutlineItem = Awaited<ReturnType<PDFDocumentProxy["getOutline"]>>[number];
   async function visit(items: OutlineItem[], depth: number): Promise<void> {
     for (const item of items) {
@@ -130,11 +131,8 @@ async function readPdfOutline(pdf: PDFDocumentProxy, signal: AbortSignal) {
           const entry: PdfOutlineEntry = { title: item.title, depth, page: index + 1 };
           const mode = dest?.[1]?.name;
           const top = mode === "XYZ" ? dest?.[3] : mode === "FitH" || mode === "FitBH" ? dest?.[2] : null;
-          if (typeof top === "number" && Number.isFinite(top)) {
-            const page = await pdf.getPage(index + 1);
-            const viewport = page.getViewport({ scale: 1 });
-            const [left, vertical] = viewport.convertToViewportPoint(mode === "XYZ" && typeof dest?.[2] === "number" ? dest[2] : page.view[0], top);
-            entry.rect = { x: Math.max(0, Math.min(1, left / viewport.width)), y: Math.max(0, Math.min(1, vertical / viewport.height)), width: 0, height: 0 };
+          if (typeof top === "number" && Number.isFinite(top) && typeof mode === "string") {
+            pendingCoords.push({ entry, index, mode, x: dest?.[2], top });
           }
           result.push(entry);
         }
@@ -145,6 +143,38 @@ async function readPdfOutline(pdf: PDFDocumentProxy, signal: AbortSignal) {
     }
   }
   await visit(await pdf.getOutline() ?? [], 0);
+  if (pendingCoords.length > 0 && !signal.aborted) {
+    const pageCache = new Map<number, PDFPageProxy>();
+    const uniquePages = Array.from(new Set(pendingCoords.map((item) => item.index + 1)));
+    const BATCH = 8;
+    for (let i = 0; i < uniquePages.length; i += BATCH) {
+      if (signal.aborted) break;
+      await Promise.all(
+        uniquePages.slice(i, i + BATCH).map(async (pageNum) => {
+          try {
+            pageCache.set(pageNum, await pdf.getPage(pageNum));
+          } catch {
+            // Ignore unreachable page metadata.
+          }
+        }),
+      );
+    }
+    for (const item of pendingCoords) {
+      const page = pageCache.get(item.index + 1);
+      if (!page) continue;
+      const viewport = page.getViewport({ scale: 1 });
+      const [left, vertical] = viewport.convertToViewportPoint(
+        item.mode === "XYZ" && typeof item.x === "number" ? item.x : page.view[0],
+        item.top,
+      );
+      item.entry.rect = {
+        x: Math.max(0, Math.min(1, left / viewport.width)),
+        y: Math.max(0, Math.min(1, vertical / viewport.height)),
+        width: 0,
+        height: 0,
+      };
+    }
+  }
   return result;
 }
 
@@ -154,6 +184,8 @@ export interface PdfDocumentViewerProps {
   source?: SeekableFile;
   pageNumber: number;
   scale: number;
+  fitToWidth?: boolean;
+  onEffectiveScaleChange?: (effectiveScale: number) => void;
   theme: PdfBackgroundTheme;
   highlights?: readonly PdfPageRect[];
   continuous?: boolean;
@@ -253,6 +285,8 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
   source,
   pageNumber,
   scale,
+  fitToWidth = false,
+  onEffectiveScaleChange,
   theme,
   highlights,
   continuous,
@@ -381,7 +415,8 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
   const page = Math.min(pdf.numPages, Math.max(1, pageNumber));
   if (continuous) {
     return <>
-      <ContinuousPdfPages pdf={pdf} pageNumber={page} scale={scale} theme={theme} highlightsByPage={highlightsByPage}
+      <ContinuousPdfPages pdf={pdf} pageNumber={page} scale={scale} fitToWidth={fitToWidth}
+        onEffectiveScaleChange={onEffectiveScaleChange} theme={theme} highlightsByPage={highlightsByPage}
         jumpTo={jumpTo} onVisiblePageChange={onVisiblePageChange} onTextSelection={onTextSelection} />
       {thumbnailHost && onThumbnailSelect ? createPortal(
         <nav aria-label="PDF 页面缩略图" className="grid grid-cols-2 gap-2 py-2">
@@ -411,24 +446,36 @@ const PdfThumbnail = memo(function PdfThumbnail({ pdf, page, current, onSelect }
     if (!canvas || typeof IntersectionObserver === "undefined") return;
     let active = true;
     let task: ReturnType<PDFPageProxy["render"]> | undefined;
+    let hasPixels = false;
     const observer = new IntersectionObserver(([entry]) => {
-      if (!entry?.isIntersecting) return;
-      observer.disconnect();
-      void pdf.getPage(page).then(async (sourcePage) => {
-        if (!active) return;
-        const base = sourcePage.getViewport({ scale: 1 });
-        const viewport = sourcePage.getViewport({ scale: Math.min(128 / base.width, 180 / base.height) });
-        canvas.width = Math.ceil(viewport.width);
-        canvas.height = Math.ceil(viewport.height);
-        task = sourcePage.render({ canvas, viewport });
-        await task.promise;
-      }).catch(() => undefined);
-    });
+      if (!entry) return;
+      if (entry.isIntersecting) {
+        if (hasPixels) return;
+        void pdf.getPage(page).then(async (sourcePage) => {
+          if (!active) return;
+          const base = sourcePage.getViewport({ scale: 1 });
+          const viewport = sourcePage.getViewport({ scale: Math.min(128 / base.width, 180 / base.height) });
+          canvas.width = Math.ceil(viewport.width);
+          canvas.height = Math.ceil(viewport.height);
+          task = sourcePage.render({ canvas, viewport });
+          await task.promise;
+          if (active) hasPixels = true;
+        }).catch(() => undefined);
+      } else if (hasPixels) {
+        task?.cancel();
+        task = undefined;
+        hasPixels = false;
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    }, { rootMargin: "200px 0px" });
     observer.observe(canvas);
     return () => {
       active = false;
       observer.disconnect();
       task?.cancel();
+      canvas.width = 0;
+      canvas.height = 0;
     };
   }, [pdf, page]);
   return <button type="button" aria-label={"转到第 " + page + " 页"} aria-current={current ? "page" : undefined}
@@ -438,22 +485,46 @@ const PdfThumbnail = memo(function PdfThumbnail({ pdf, page, current, onSelect }
   </button>;
 });
 
-function ContinuousPdfPages({ pdf, pageNumber, scale, theme, highlightsByPage, jumpTo, onVisiblePageChange, onTextSelection }: Pick<PdfDocumentViewerProps, "pageNumber" | "scale" | "theme" | "highlightsByPage" | "jumpTo" | "onVisiblePageChange" | "onTextSelection"> & { pdf: PDFDocumentProxy }) {
+function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveScaleChange, theme, highlightsByPage, jumpTo, onVisiblePageChange, onTextSelection }: Pick<PdfDocumentViewerProps, "pageNumber" | "scale" | "fitToWidth" | "onEffectiveScaleChange" | "theme" | "highlightsByPage" | "jumpTo" | "onVisiblePageChange" | "onTextSelection"> & { pdf: PDFDocumentProxy }) {
   const surface = useRef<HTMLDivElement>(null);
   const [heights, setHeights] = useState<Record<number, number>>({});
+  const [naturalWidth, setNaturalWidth] = useState<number>(0);
+  const [surfaceWidth, setSurfaceWidth] = useState<number>(0);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(720);
   const [internalJump, setInternalJump] = useState<{ page: number }>();
   const lastInternalJump = useRef<typeof internalJump>(undefined);
   const visiblePage = useRef(pageNumber);
   const previous = useRef<{ offsets: number[]; page: number; jump: typeof jumpTo }>(undefined);
+  useEffect(() => {
+    if (!fitToWidth) {
+      setNaturalWidth(0);
+      return;
+    }
+    let cancelled = false;
+    void pdf.getPage(Math.min(pdf.numPages, Math.max(1, pageNumber))).then((loaded) => {
+      if (cancelled) return;
+      const viewport = loaded.getViewport({ scale: 1 });
+      if (viewport.width > 0) setNaturalWidth(viewport.width);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [fitToWidth, pageNumber, pdf]);
+  const effectiveScale = useMemo(() => {
+    if (!fitToWidth || surfaceWidth <= 0 || naturalWidth <= 0) return scale;
+    const horizontalPadding = surfaceWidth < 640 ? 28 : 56;
+    const available = Math.max(200, surfaceWidth - horizontalPadding);
+    return Math.min(scale, Math.max(0.35, available / naturalWidth));
+  }, [fitToWidth, naturalWidth, scale, surfaceWidth]);
+  useEffect(() => {
+    onEffectiveScaleChange?.(effectiveScale);
+  }, [effectiveScale, onEffectiveScaleChange]);
   const offsets = useMemo(() => {
     const positions = [0];
     for (let page = 1; page <= pdf.numPages; page++) {
-      positions.push(positions[page - 1] + (heights[page] ?? heights[1] ?? 820) * scale + 20);
+      positions.push(positions[page - 1] + (heights[page] ?? heights[1] ?? 820) * effectiveScale + 20);
     }
     return positions;
-  }, [pdf, heights, scale]);
+  }, [pdf, heights, effectiveScale]);
   const pageAt = (position: number, positions = offsets) => {
     let left = 0;
     let right = positions.length - 1;
@@ -467,7 +538,10 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, theme, highlightsByPage, j
   useLayoutEffect(() => {
     const element = surface.current;
     if (!element) return;
-    const measure = () => { if (element.clientHeight > 0) setHeight(element.clientHeight); };
+    const measure = () => {
+      if (element.clientHeight > 0) setHeight(element.clientHeight);
+      if (element.clientWidth > 0) setSurfaceWidth(element.clientWidth);
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -500,25 +574,30 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, theme, highlightsByPage, j
   const onPageSize = useCallback((page: number, naturalHeight: number) => {
     setHeights((current) => current[page] === naturalHeight ? current : { ...current, [page]: naturalHeight });
   }, []);
+  const scrollFrameRef = useRef<number>(0);
+  useEffect(() => () => cancelAnimationFrame(scrollFrameRef.current), []);
   const first = Math.max(1, pageAt(scrollTop) - 1);
   const last = Math.min(pdf.numPages, pageAt(scrollTop + height) + 1);
   return (
     <div ref={surface} className="document-pdf-surface document-pdf-surface--continuous" data-theme={theme}
       tabIndex={0} aria-label="PDF 阅读区" onScroll={(event) => {
         const top = event.currentTarget.scrollTop;
-        setScrollTop(top);
         const page = pageAt(top + Math.min(48, height / 4));
         if (page !== visiblePage.current) {
           visiblePage.current = page;
           onVisiblePageChange?.(page);
         }
+        cancelAnimationFrame(scrollFrameRef.current);
+        scrollFrameRef.current = requestAnimationFrame(() => {
+          setScrollTop(top);
+        });
       }}>
       <div className="relative min-w-full" style={{ height: offsets[pdf.numPages] + Math.max(0, height - 48) }}>
         {Array.from({ length: last - first + 1 }, (_, index) => {
           const page = first + index;
           return (
             <div key={page} className="absolute inset-x-0" style={{ top: offsets[page - 1] }}>
-              <PdfPage pdf={pdf} pageNumber={page} scale={scale} highlights={highlightsByPage?.[page]} onPageSize={onPageSize} onTextSelection={onTextSelection} onFollowLink={followLink} />
+              <PdfPage pdf={pdf} pageNumber={page} scale={effectiveScale} highlights={highlightsByPage?.[page]} onPageSize={onPageSize} onTextSelection={onTextSelection} onFollowLink={followLink} />
             </div>
           );
         })}
@@ -540,6 +619,7 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
+  const renderedPageRef = useRef<{ pdf: PDFDocumentProxy; pageNumber: number } | null>(null);
   const [pageError, setPageError] = useState("");
   const [rendered, setRendered] = useState(false);
   const [links, setLinks] = useState<Array<{ id: string; rect: PdfPageRect; destination: PdfDestination }>>([]);
@@ -595,27 +675,7 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
     };
   }, [onTextSelection, pageNumber, rendered]);
 
-  useEffect(() => {
-    if (!onFollowLink) return;
-    let active = true;
-    void pdf.getPage(pageNumber).then(async (page) => {
-      const viewport = page.getViewport({ scale: 1 });
-      const annotations = await page.getAnnotations({ intent: "display" });
-      if (!active) return;
-      setLinks(annotations.flatMap((annotation) => {
-        const destination: unknown = annotation.dest;
-        if (annotation.subtype !== "Link" || !Array.isArray(annotation.rect) ||
-            (typeof destination !== "string" && !Array.isArray(destination))) return [];
-        const [left, top, right, bottom] = viewport.convertToViewportRectangle(annotation.rect);
-        if (![left, top, right, bottom].every(Number.isFinite)) return [];
-        return [{ id: String(annotation.id), destination, rect: {
-          x: Math.min(left, right) / viewport.width, y: Math.min(top, bottom) / viewport.height,
-          width: Math.abs(right - left) / viewport.width, height: Math.abs(bottom - top) / viewport.height,
-        } }];
-      }));
-    }).catch(() => undefined);
-    return () => { active = false; };
-  }, [pdf, pageNumber, onFollowLink]);
+  const hasFollowLink = Boolean(onFollowLink);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -628,9 +688,17 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
     let renderTask: ReturnType<PDFPageProxy["render"]> | null = null;
     let textLayer: TextLayer | null = null;
     const effectivePage = pageNumber;
+    const samePageRescale =
+      renderedPageRef.current?.pdf === pdf &&
+      renderedPageRef.current?.pageNumber === effectivePage;
+
     setPageError("");
-    setRendered(false);
-    textContainer.replaceChildren();
+    if (!samePageRescale) {
+      renderedPageRef.current = null;
+      setRendered(false);
+      setLinks([]);
+      textContainer.replaceChildren();
+    }
 
     void loadPdfjs()
       .then(async (pdfjs) => {
@@ -647,14 +715,30 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
         pageElement.style.width = `${viewport.width}px`;
         pageElement.style.height = `${viewport.height}px`;
         pageElement.style.setProperty("--total-scale-factor", String(viewport.scale));
-        canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
-        canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
+
+        // When rescaling an already-rendered page, render into an offscreen canvas first so the
+        // existing page stays visible without flashing a loading spinner.
+        const targetCanvas = samePageRescale ? document.createElement("canvas") : canvas;
+        const targetContext = samePageRescale
+          ? targetCanvas.getContext("2d", { alpha: false })
+          : context;
+        if (!targetContext) throw new Error("浏览器无法创建 PDF Canvas");
+
+        const targetWidth = Math.max(1, Math.floor(viewport.width * outputScale));
+        const targetHeight = Math.max(1, Math.floor(viewport.height * outputScale));
+        targetCanvas.width = targetWidth;
+        targetCanvas.height = targetHeight;
+        if (!samePageRescale) {
+          canvas.style.width = `${viewport.width}px`;
+          canvas.style.height = `${viewport.height}px`;
+        } else {
+          canvas.style.width = `${viewport.width}px`;
+          canvas.style.height = `${viewport.height}px`;
+        }
 
         const task = loadedPage.render({
-          canvas,
-          canvasContext: context,
+          canvas: targetCanvas,
+          canvasContext: targetContext,
           transform:
             outputScale === 1
               ? undefined
@@ -662,8 +746,29 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
           viewport,
         });
         renderTask = task;
+
+        // Extract link annotations on initial page load using the same loadedPage instance.
+        const annotationsPromise = !samePageRescale && hasFollowLink
+          ? loadedPage.getAnnotations({ intent: "display" }).then((annotations) => {
+              if (cancelled) return;
+              const baseViewport = loadedPage.getViewport({ scale: 1 });
+              setLinks(annotations.flatMap((annotation) => {
+                const destination: unknown = annotation.dest;
+                if (annotation.subtype !== "Link" || !Array.isArray(annotation.rect) ||
+                    (typeof destination !== "string" && !Array.isArray(destination))) return [];
+                const [left, top, right, bottom] = baseViewport.convertToViewportRectangle(annotation.rect);
+                if (![left, top, right, bottom].every(Number.isFinite)) return [];
+                return [{ id: String(annotation.id), destination, rect: {
+                  x: Math.min(left, right) / baseViewport.width, y: Math.min(top, bottom) / baseViewport.height,
+                  width: Math.abs(right - left) / baseViewport.width, height: Math.abs(bottom - top) / baseViewport.height,
+                } }];
+              }));
+            }).catch(() => undefined)
+          : Promise.resolve();
+
         // PDF.js measures its text in a separate canvas. Give both layers the
         // same language so the app locale cannot change their fallback fonts.
+        const textHost = samePageRescale ? document.createElement("div") : textContainer;
         const textContentSource = loadedPage.streamTextContent({ includeMarkedContent: true })
           .pipeThrough(new TransformStream<PdfTextContent, PdfTextContent>({
             transform(content, stream) {
@@ -673,14 +778,24 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
             },
           }));
         textLayer = new pdfjs.TextLayer({
-          container: textContainer,
+          container: textHost,
           textContentSource,
           viewport,
         });
-        await Promise.all([task.promise, textLayer.render()]);
+        await Promise.all([task.promise, textLayer.render(), annotationsPromise]);
+        if (cancelled) return;
+        if (samePageRescale) {
+          canvas.width = targetWidth;
+          canvas.height = targetHeight;
+          context.drawImage(targetCanvas, 0, 0);
+          textContainer.replaceChildren(...Array.from(textHost.childNodes));
+        }
       })
       .then(() => {
-        if (!cancelled) setRendered(true);
+        if (!cancelled) {
+          renderedPageRef.current = { pdf, pageNumber: effectivePage };
+          setRendered(true);
+        }
       })
       .catch((reason: unknown) => {
         if (
@@ -700,7 +815,7 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
       textLayer?.cancel();
       page?.cleanup();
     };
-  }, [onPageSize, pageNumber, pdf, scale]);
+  }, [hasFollowLink, onPageSize, pageNumber, pdf, scale]);
 
   useEffect(() => {
     if (!jumpTo || rendering || !pdf || pageError) return;
@@ -817,7 +932,7 @@ export function WordDocumentViewer({ blob, onEmbeddedImage, onTextSelection }: W
           renderHeaders: true,
           renderChanges: true,
           trimXmlDeclaration: true,
-          useBase64URL: true,
+          useBase64URL: false,
         });
       })
       .then(() => {
@@ -826,14 +941,22 @@ export function WordDocumentViewer({ blob, onEmbeddedImage, onTextSelection }: W
         bodyRef.current?.replaceChildren(...Array.from(detachedBody.childNodes));
         stylesRef.current?.replaceChildren(...Array.from(detachedStyles.childNodes));
         const declaredFonts = new Set<string>();
-        bodyRef.current?.querySelectorAll<HTMLElement>("*").forEach((element) => {
-          const family = getComputedStyle(element).fontFamily;
-          family.split(",").forEach((item) => {
+        const collectFontFamilies = (raw: string) => {
+          raw.split(",").forEach((item) => {
             const normalized = item.trim().replace(/^['"]|['"]$/g, "");
-            if (normalized && !["serif", "sans-serif", "monospace"].includes(normalized)) {
+            if (normalized && !["serif", "sans-serif", "monospace", "inherit", "initial", "unset"].includes(normalized.toLowerCase())) {
               declaredFonts.add(normalized);
             }
           });
+        };
+        stylesRef.current?.querySelectorAll("style").forEach((styleNode) => {
+          const css = styleNode.textContent ?? "";
+          for (const match of css.matchAll(/font-family\s*:\s*([^;}]+)/gi)) {
+            if (match[1]) collectFontFamilies(match[1]);
+          }
+        });
+        bodyRef.current?.querySelectorAll<HTMLElement>("[style*='font-family']").forEach((element) => {
+          if (element.style.fontFamily) collectFontFamilies(element.style.fontFamily);
         });
         setMissingFonts(
           [...declaredFonts].filter((family) => !document.fonts.check(`12px "${family}"`)).slice(0, 8),
@@ -914,7 +1037,10 @@ export function PowerPointViewer({ blob, onEmbeddedImage, onTextSelection }: Pow
     void Promise.all([import("pptx-preview"), readDocumentBytes(blob)])
       .then(async ([module, data]) => {
         if (cancelled) return;
-        const previewer = module.init(container, { width: 960, height: 540, mode: "list" });
+        const availableWidth = container.clientWidth > 0 ? container.clientWidth - 16 : 960;
+        const slideWidth = Math.max(320, Math.min(960, Math.floor(availableWidth)));
+        const slideHeight = Math.max(180, Math.round((slideWidth * 9) / 16));
+        const previewer = module.init(container, { width: slideWidth, height: slideHeight, mode: "list" });
         destroy = () => previewer.destroy();
         await previewer.preview(data);
         if (!cancelled) setLoading(false);
@@ -973,6 +1099,8 @@ interface SelectedCell {
 
 interface RenderedMerge {
   sourceAddress: string;
+  sourceRow: number;
+  sourceColumn: number;
   rowSpan: number;
   colSpan: number;
 }
@@ -1186,6 +1314,8 @@ export function ExcelWorkbookViewer({
       const renderAddress = `${columnName(startColumn)}${startRow}`;
       cells.set(renderAddress, {
         sourceAddress: `${columnName(merge.left)}${merge.top}`,
+        sourceRow: merge.top,
+        sourceColumn: merge.left,
         rowSpan: endRow - startRow + 1,
         colSpan: endColumn - startColumn + 1,
       });
@@ -1298,10 +1428,9 @@ export function ExcelWorkbookViewer({
                   const renderedMerge = mergeCells.get(address);
                   if (renderedMerge === null) return null;
                   const sourceAddress = renderedMerge?.sourceAddress ?? address;
-                  const source = decodeCellAddress(sourceAddress);
-                  const cell = source
-                    ? existingCell(worksheet, source.row, source.column)
-                    : undefined;
+                  const sourceRow = renderedMerge?.sourceRow ?? row;
+                  const sourceColumn = renderedMerge?.sourceColumn ?? column;
+                  const cell = existingCell(worksheet, sourceRow, sourceColumn);
                   const display = formattedCellValue(cell);
                   const formula = cell?.formula ? `=${cell.formula}` : undefined;
                   return (
@@ -1321,7 +1450,6 @@ export function ExcelWorkbookViewer({
                       title={formula ? `${formula}\n${display}` : display}
                     >
                       <span>{display}</span>
-                      {formula ? <code>{formula}</code> : null}
                     </td>
                   );
                 })}

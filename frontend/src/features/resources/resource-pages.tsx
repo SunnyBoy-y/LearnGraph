@@ -49,6 +49,8 @@ import {
   Box,
   Info,
   Maximize2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Sparkles,
 } from "lucide-react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -129,6 +131,7 @@ import "./file-library.css";
 
 const LIBRARY_FILE_DRAG_TYPE = "application/x-learngraph-library-files";
 const MIN_LIST_WIDTH = 220;
+const COLLAPSE_LIST_THRESHOLD = 150;
 const MAX_LIST_WIDTH = 560;
 const DEFAULT_LIST_WIDTH = 300;
 const DEFAULT_CHAT_WIDTH = 360;
@@ -523,6 +526,8 @@ function SourcesPageContent() {
   const [sessionPickerFiles, setSessionPickerFiles] = useState<string[]>([]);
   const [addChatFilesOpen, setAddChatFilesOpen] = useState(false);
   const [addChatFileQuery, setAddChatFileQuery] = useState("");
+  const [uploadingChatFile, setUploadingChatFile] = useState(false);
+  const addChatFileInputRef = useRef<HTMLInputElement>(null);
   const [listCollapsed, setListCollapsed] = useState(false);
   const [listWidth, setListWidth] = useState(() =>
     readStoredWidth("lg-library-list-width", DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH, MAX_LIST_WIDTH),
@@ -907,6 +912,10 @@ function SourcesPageContent() {
         document.body.style.userSelect = previousSelect;
         document.body.classList.remove("is-resizing");
         delete handle.dataset.resizing;
+        delete handle.dataset.collapsePending;
+        if (pageRootRef.current) {
+          delete pageRootRef.current.dataset.listCollapsePending;
+        }
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", finish);
         window.removeEventListener("pointercancel", cancel);
@@ -915,13 +924,26 @@ function SourcesPageContent() {
       };
       const onMove = (native: globalThis.PointerEvent) => {
         if (native.pointerId !== pointerId) return;
-        const next = clampListWidth(startWidth + (native.clientX - startX));
+        const rawWidth = startWidth + (native.clientX - startX);
+        const willCollapse = rawWidth < COLLAPSE_LIST_THRESHOLD;
+        handle.dataset.collapsePending = willCollapse ? "true" : "false";
+        if (pageRootRef.current) {
+          pageRootRef.current.dataset.listCollapsePending = willCollapse ? "true" : "false";
+        }
+        const next = willCollapse ? Math.max(120, rawWidth) : clampListWidth(rawWidth);
         pageRootRef.current?.style.setProperty("--library-list-width", `${next}px`);
       };
       const finish = (native?: globalThis.PointerEvent) => {
         if (native && native.pointerId !== pointerId) return;
         cleanup();
-        if (native) handleListWidthChange(clampListWidth(startWidth + (native.clientX - startX)));
+        if (!native) return;
+        const rawWidth = startWidth + (native.clientX - startX);
+        if (rawWidth < COLLAPSE_LIST_THRESHOLD) {
+          pageRootRef.current?.style.setProperty("--library-list-width", `${startWidth}px`);
+          setListCollapsed(true);
+          return;
+        }
+        handleListWidthChange(clampListWidth(rawWidth));
       };
       const cancel = () => {
         cleanup();
@@ -1345,6 +1367,23 @@ function SourcesPageContent() {
       {/* Unified single-row top header: mobile nav menu + title + upload button */}
       <header className="file-library-header">
         <div className="flex min-w-0 items-center gap-2">
+          {workspaceActive ? (
+            <Button
+              aria-label={listCollapsed ? "展开文件列表" : "折叠文件列表"}
+              className="hidden shrink-0 lg:inline-flex"
+              onClick={() => setListCollapsed((current) => !current)}
+              size="icon-sm"
+              title={listCollapsed ? "展开文件列表" : "折叠文件列表"}
+              type="button"
+              variant="ghost"
+            >
+              {listCollapsed ? (
+                <PanelLeftOpen className="size-4" />
+              ) : (
+                <PanelLeftClose className="size-4" />
+              )}
+            </Button>
+          ) : null}
           <Button
             aria-label="打开导航菜单"
             className="lg:hidden"
@@ -1785,7 +1824,7 @@ function SourcesPageContent() {
             onPointerDown={beginListResize}
             role="separator"
             tabIndex={0}
-            title="拖动调整文件列表宽度（双击恢复默认）"
+            title="拖动调整文件列表宽度，向左拖到底可收起（双击恢复默认）"
           />
         ) : null}
 
@@ -1802,7 +1841,6 @@ function SourcesPageContent() {
             downloadPending={download.isPending || batchDownload.isPending}
             dragType={LIBRARY_FILE_DRAG_TYPE}
             inspectedFile={inspectedFile}
-            listCollapsed={listCollapsed}
             moreTriggerProps={workspacePrimaryFile ? contextMenu.trigger(fileTarget(workspacePrimaryFile, true)) : undefined}
             onActiveViewChange={handleWorkspaceViewChange}
             onAddFilesToChat={() => {
@@ -1829,7 +1867,6 @@ function SourcesPageContent() {
             }
             onSessionChange={setChatSessionId}
             onShowInfo={(file) => setInfoId(file.id)}
-            onToggleListCollapsed={() => setListCollapsed((current) => !current)}
             previewContextMenuProps={inspectedFile ? contextMenu.bind(fileTarget(inspectedFile, true)) : undefined}
             workspaceId={workspaceId}
           />
@@ -1911,7 +1948,44 @@ function SourcesPageContent() {
               <p className="py-6 text-center text-sm text-muted-foreground">没有匹配的资料</p>
             )}
           </div>
-          <div className="flex justify-end">
+          <div className="flex items-center justify-between gap-2">
+            <input
+              aria-hidden="true"
+              className="hidden"
+              multiple
+              onChange={async (event) => {
+                const selected = Array.from(event.target.files ?? []);
+                event.currentTarget.value = "";
+                if (!selected.length) return;
+                setUploadingChatFile(true);
+                try {
+                  const uploadedIds: string[] = [];
+                  for (const item of selected) {
+                    const record = await uploadFile(item, { source: "library_upload" });
+                    uploadedIds.push(record.id);
+                  }
+                  setChatFileIds((current) => [...new Set([...current, ...uploadedIds])]);
+                  await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
+                  toast.success(`已上传并添加 ${uploadedIds.length} 个文件`);
+                } catch (error) {
+                  toast.error(error instanceof Error ? `上传失败：${error.message}` : "上传失败");
+                } finally {
+                  setUploadingChatFile(false);
+                }
+              }}
+              ref={addChatFileInputRef}
+              type="file"
+            />
+            <Button
+              disabled={uploadingChatFile}
+              onClick={() => addChatFileInputRef.current?.click()}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              {uploadingChatFile ? <LoaderCircle className="size-3.5 animate-spin" /> : <UploadCloud className="size-3.5" />}
+              {uploadingChatFile ? "上传中…" : "上传本地文件"}
+            </Button>
             <Button onClick={() => setAddChatFilesOpen(false)} size="sm" type="button">
               完成（已选 {chatFileIds.length} 个）
             </Button>

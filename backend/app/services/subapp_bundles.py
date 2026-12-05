@@ -746,36 +746,37 @@ class SubAppBundleService:
 
     def resolve_preview(self, raw_token: str, bundle_id: str, path: str) -> tuple[SubAppBundle, SubAppBundleFile, ContentBlob]:
         token_hash = _sha256(raw_token)
-        grant = self.db.scalar(
-            select(SubAppBundlePreviewGrant).where(SubAppBundlePreviewGrant.token_hash == token_hash)
-        )
-        if grant is None or grant.bundle_id != bundle_id or grant.revoked_at is not None or _as_utc(grant.expires_at) < utc_now():
-            raise AppError(404, "subapp_preview_not_found", "Preview capability is invalid or expired")
-        bundle = self.db.scalar(
-            select(SubAppBundle).where(
-                SubAppBundle.id == bundle_id,
-                SubAppBundle.workspace_id == grant.workspace_id,
-                SubAppBundle.owner_user_id == grant.owner_user_id,
+        normalized = _normalize_bundle_path(path)
+        row = self.db.execute(
+            select(SubAppBundlePreviewGrant, SubAppBundle, SubAppBundleFile, ContentBlob)
+            .outerjoin(
+                SubAppBundle,
+                (SubAppBundle.id == SubAppBundlePreviewGrant.bundle_id)
+                & (SubAppBundle.workspace_id == SubAppBundlePreviewGrant.workspace_id)
+                & (SubAppBundle.owner_user_id == SubAppBundlePreviewGrant.owner_user_id),
             )
-        )
+            .outerjoin(
+                SubAppBundleFile,
+                (SubAppBundleFile.bundle_id == SubAppBundle.id)
+                & (SubAppBundleFile.workspace_id == SubAppBundle.workspace_id)
+                & (SubAppBundleFile.path == normalized),
+            )
+            .outerjoin(
+                ContentBlob,
+                (ContentBlob.workspace_id == SubAppBundle.workspace_id)
+                & (ContentBlob.sha256 == SubAppBundleFile.blob_sha256),
+            )
+            .where(SubAppBundlePreviewGrant.token_hash == token_hash)
+        ).first()
+        if row is None:
+            raise AppError(404, "subapp_preview_not_found", "Preview capability is invalid or expired")
+        grant, bundle, item, blob = row
+        if grant.bundle_id != bundle_id or grant.revoked_at is not None or _as_utc(grant.expires_at) < utc_now():
+            raise AppError(404, "subapp_preview_not_found", "Preview capability is invalid or expired")
         if bundle is None or bundle.status != "published" or bundle.revoked_at is not None:
             raise AppError(404, "subapp_preview_not_found", "Preview bundle is unavailable")
-        normalized = _normalize_bundle_path(path)
-        item = self.db.scalar(
-            select(SubAppBundleFile).where(
-                SubAppBundleFile.bundle_id == bundle.id,
-                SubAppBundleFile.workspace_id == bundle.workspace_id,
-                SubAppBundleFile.path == normalized,
-            )
-        )
         if item is None:
             raise AppError(404, "subapp_preview_asset_not_found", "Preview asset is not part of this bundle")
-        blob = self.db.scalar(
-            select(ContentBlob).where(
-                ContentBlob.workspace_id == bundle.workspace_id,
-                ContentBlob.sha256 == item.blob_sha256,
-            )
-        )
         if blob is None:
             raise AppError(404, "subapp_preview_asset_not_found", "Preview asset bytes are unavailable")
         return bundle, item, blob

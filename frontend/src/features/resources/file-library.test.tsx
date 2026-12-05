@@ -425,5 +425,13 @@ describe("file library", () => {
     fireEvent.doubleClick(resizer);
     expect(pageRoot.style.getPropertyValue("--library-list-width")).toBe("300px");
     expect(window.localStorage.getItem("lg-library-list-width")).toBe("300");
+
+    fireEvent.pointerDown(resizer, { pointerId: 2, pointerType: "mouse", button: 0, clientX: 300 });
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 120 });
+    expect(pageRoot).toHaveAttribute("data-list-collapse-pending", "true");
+    fireEvent.pointerUp(window, { pointerId: 2, clientX: 120 });
+    expect(pageRoot).toHaveAttribute("data-list-collapsed", "true");
+    expect(pageRoot.style.getPropertyValue("--library-list-width")).toBe("300px");
+    expect(screen.getByRole("button", { name: "展开文件列表" })).toBeInTheDocument();
   });
 });

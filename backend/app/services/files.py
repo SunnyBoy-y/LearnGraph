@@ -168,8 +168,13 @@ class FileService:
     def total_storage_bytes(self) -> int:
         """Sum of logical FileRecord sizes in this workspace (UI occupancy)."""
 
-        rows = self.list()
-        return int(sum(int(item.size_bytes or 0) for item in rows))
+        total = self.db.scalar(
+            select(func.coalesce(func.sum(FileRecord.size_bytes), 0)).where(
+                FileRecord.workspace_id == self.workspace_id,
+                FileRecord.lifecycle_status == "active",
+            )
+        )
+        return int(total or 0)
 
     @staticmethod
     def _unique_original_name(

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, File, Header, Query, Request, Response, 
 from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.responses import FileResponse, StreamingResponse
 
-from app.api.deps import AppSettings, CurrentWorkspace, DB, bearer, current_principal, workspace_context
+from app.api.deps import AppSettings, CurrentWorkspace, DB, authenticate_principal, bearer, workspace_context
 from app.core.errors import AppError
 from app.domain.schemas.common import ActionResponse
 from app.domain.models import ChatSession, FileReference, ImageGenerationTask, Message, SessionWorkspaceEntry
@@ -79,6 +79,8 @@ def _require_file_access(
     file_id: str,
     permission: str,
 ) -> None:
+    if context.verified_resource == ("file", file_id, permission):
+        return
     if not AuthorizationService(db, context.principal).can_access_resource(
         context.workspace,
         "file",
@@ -418,14 +420,18 @@ def stream_file(
     value = read_file_stream_ticket(settings, file_id, ticket)
     # Reuse ordinary session, membership and file ACL checks on every range,
     # including logout/revocation. The scoped ticket is never a login token.
-    principal = current_principal(HTTPAuthorizationCredentials(scheme="Bearer", credentials=value["bearer"]), db)
+    principal = authenticate_principal(
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials=value["bearer"]),
+        db,
+        update_last_seen=False,
+    )
     context = workspace_context(request, value["workspace"], principal, db)
+    _require_file_access(db, context, file_id, "read")
+    file_service = service(db, context, settings)
+    record = file_service.content_record(file_id)
     if playable:
         from app.services.chat_attachment_policy import is_audio_attachment
 
-        _require_file_access(db, context, file_id, "read")
-        file_service = service(db, context, settings)
-        record = file_service.content_record(file_id)
         if is_audio_attachment(record):
             wav_path = FilePreviewService(
                 db, context.workspace_id, context.principal.user_id, settings
@@ -439,7 +445,7 @@ def stream_file(
                         "X-Content-Type-Options": "nosniff",
                     },
                 )
-    return download_file(file_id, request, db, context, settings)
+    return _serve_file_content(request, file_service, record)
 
 
 @router.get("/{file_id}/content")
@@ -453,6 +459,14 @@ def download_file(
     _require_file_access(db, context, file_id, "read")
     file_service = service(db, context, settings)
     record = file_service.content_record(file_id)
+    return _serve_file_content(request, file_service, record)
+
+
+def _serve_file_content(
+    request: Request,
+    file_service: FileService,
+    record: FileRecord,
+) -> Response:
     start = 0
     end = record.size_bytes - 1
     status_code = status.HTTP_200_OK

@@ -111,16 +111,23 @@ function BlobPreview({
   if (inArchive && !ARCHIVE_PREVIEW_KINDS.has(kind)) return <p>此条目暂不支持在线预览，请下载后查看。</p>;
   const htmlSource = inArchive && kind === "html";
   return (
-    <FilePreviewContent
-      blob={blob}
-      filename={htmlSource ? `${name}.txt` : name}
-      mimeType={htmlSource ? "text/plain" : mime}
-      imageZoom
-      pdfPage={pdfPage}
-      onPdfPageChange={onPdfPageChange}
-      onPdfPageCountChange={onPdfPageCountChange}
-      onTextSelection={onTextSelection}
-    />
+    <>
+      {htmlSource ? (
+        <p className="border-b bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground" role="status">
+          压缩包内的 HTML 出于安全隔离考虑，仅以纯文本源码形式展示；如需完整运行请下载后查看。
+        </p>
+      ) : null}
+      <FilePreviewContent
+        blob={blob}
+        filename={htmlSource ? `${name}.txt` : name}
+        mimeType={htmlSource ? "text/plain" : mime}
+        imageZoom
+        pdfPage={pdfPage}
+        onPdfPageChange={onPdfPageChange}
+        onPdfPageCountChange={onPdfPageCountChange}
+        onTextSelection={onTextSelection}
+      />
+    </>
   );
 }
 
@@ -178,7 +185,7 @@ function ArchivePreview({ workspaceId, sessionId, file }: { workspaceId: string;
   const memberLimit = svgFile(name) ? 5 * MIB : ["text", "html"].includes(kind) ? MIB : 10 * MIB;
   const canPreview = !!selected && ARCHIVE_PREVIEW_KINDS.has(kind) && selected.size <= memberLimit;
   const body = useQuery({ queryKey: [...key, selection?.revision, selected?.index], enabled: canPreview && showPreview,
-    queryFn: ({ signal }) => readSessionArchiveEntry(sessionId, location, selection!.revision, selected!.index, { signal }), retry: false, gcTime: 0 });
+    queryFn: ({ signal }) => readSessionArchiveEntry(sessionId, location, selection!.revision, selected!.index, { signal }), retry: false, staleTime: 60_000, gcTime: 5 * 60_000 });
   const [saving, setSaving] = useState(false);
   if (dir.isPending) return <p role="status">正在读取 ZIP 目录…</p>;
   if (dir.isError) return <div role="alert">{errorText(dir.error)} <Button size="xs" variant="outline" onClick={() => void dir.refetch()}>重试</Button></div>;

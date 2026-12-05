@@ -131,6 +131,8 @@ function FilePreviewDocument({
   const [internalPageNumber, setInternalPageNumber] = useState(1);
   const [pageCount, setPageCount] = useState(1);
   const [scale, setScale] = useState(1);
+  const [autoFit, setAutoFit] = useState(true);
+  const [effectiveScale, setEffectiveScale] = useState(1);
   const [pdfTheme, setPdfTheme] = useState<PdfBackgroundTheme>("paper");
   const pageNumber = pdfPage ?? internalPageNumber;
   const setPageNumber = (next: number | ((current: number) => number)) => {
@@ -148,6 +150,33 @@ function FilePreviewDocument({
     }
   }, [onPdfPageChange, onPdfPageCountChange, pdfPage]);
 
+  const [pageDraft, setPageDraft] = useState(String(pageNumber));
+  useEffect(() => {
+    setPageDraft(String(pageNumber));
+  }, [pageNumber]);
+  const commitPageDraft = () => {
+    const parsed = Number.parseInt(pageDraft, 10);
+    if (!Number.isFinite(parsed)) {
+      setPageDraft(String(pageNumber));
+      return;
+    }
+    const clamped = Math.min(pageCount, Math.max(1, parsed));
+    setPageDraft(String(clamped));
+    if (clamped !== pageNumber) setPageNumber(clamped);
+  };
+  const handleVisiblePageChange = useCallback((page: number) => {
+    if (onPdfVisiblePageChange) {
+      onPdfVisiblePageChange(page);
+      return;
+    }
+    if (pdfPage === undefined) {
+      setInternalPageNumber(page);
+    } else {
+      onPdfPageChange?.(page);
+    }
+  }, [onPdfPageChange, onPdfVisiblePageChange, pdfPage]);
+
+  const displayScale = autoFit ? effectiveScale : scale;
   const isSvg = mimeType.toLowerCase().includes("svg") || /\.svgz?$/i.test(filename);
   return (
     <div
@@ -159,12 +188,48 @@ function FilePreviewDocument({
         <>
           <div className="file-preview-toolbar">
             <Button aria-label="上一页" disabled={pageNumber <= 1} onClick={() => setPageNumber((value) => value - 1)} size="icon-sm" variant="ghost"><ChevronLeft /></Button>
-            <span className="min-w-20 text-center text-xs tabular-nums">{pageNumber} / {pageCount}</span>
+            <div className="flex items-center gap-1 text-xs tabular-nums">
+              <input
+                aria-label="跳转到指定页码"
+                className="h-6 w-11 rounded border border-input bg-background px-1 text-center text-xs tabular-nums focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                inputMode="numeric"
+                onBlur={commitPageDraft}
+                onChange={(event) => setPageDraft(event.target.value.replace(/[^\d]/g, ""))}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    commitPageDraft();
+                    event.currentTarget.blur();
+                  }
+                }}
+                value={pageDraft}
+              />
+              <span className="text-muted-foreground">/ {pageCount}</span>
+            </div>
             <Button aria-label="下一页" disabled={pageNumber >= pageCount} onClick={() => setPageNumber((value) => value + 1)} size="icon-sm" variant="ghost"><ChevronRight /></Button>
             <span className="mx-1 h-4 w-px bg-border" />
-            <Button aria-label="缩小 PDF" onClick={() => setScale((value) => Math.max(.65, value - .15))} size="icon-sm" variant="ghost"><Minus /></Button>
-            <span className="w-12 text-center text-[11px]">{Math.round(scale * 100)}%</span>
-            <Button aria-label="放大 PDF" onClick={() => setScale((value) => Math.min(2.2, value + .15))} size="icon-sm" variant="ghost"><Plus /></Button>
+            <Button aria-label="缩小 PDF" onClick={() => {
+              const base = autoFit ? effectiveScale : scale;
+              setAutoFit(false);
+              setScale(Math.max(0.35, base - 0.15));
+            }} size="icon-sm" variant="ghost"><Minus /></Button>
+            <button
+              aria-label="重置 PDF 缩放为 100%"
+              className="w-12 rounded py-0.5 text-center text-[11px] hover:bg-muted"
+              onClick={() => {
+                setAutoFit(true);
+                setScale(1);
+              }}
+              title="自适应宽度（重置缩放）"
+              type="button"
+            >
+              {Math.round(displayScale * 100)}%
+            </button>
+            <Button aria-label="放大 PDF" onClick={() => {
+              const base = autoFit ? effectiveScale : scale;
+              setAutoFit(false);
+              setScale(Math.min(2.2, base + 0.15));
+            }} size="icon-sm" variant="ghost"><Plus /></Button>
             <span className="mx-1 h-4 w-px bg-border" />
             <div aria-label="PDF 阅读背景" className="flex items-center gap-1" role="group">
               {([
@@ -190,14 +255,16 @@ function FilePreviewDocument({
             onDocument={handlePdfDocument}
             onOutline={onPdfOutline}
             thumbnailHost={pdfThumbnailHost}
-            onThumbnailSelect={onPdfPageChange}
+            onThumbnailSelect={onPdfPageChange ?? setInternalPageNumber}
             onTextSelection={onTextSelection}
             highlights={pdfHighlights}
-            continuous={Boolean(onPdfVisiblePageChange)}
+            continuous
             highlightsByPage={pdfHighlightsByPage}
-            onVisiblePageChange={onPdfVisiblePageChange}
+            onVisiblePageChange={handleVisiblePageChange}
             jumpTo={pdfJumpTo}
             pageNumber={pageNumber}
+            fitToWidth={autoFit}
+            onEffectiveScaleChange={setEffectiveScale}
             scale={scale}
             theme={pdfTheme}
           />

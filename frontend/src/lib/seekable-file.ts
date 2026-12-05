@@ -6,6 +6,7 @@ export const PREVIEW_BUFFER_LIMIT = 16 * 1024 * 1024;
 export const PREVIEW_RANGE_BYTES = 256 * 1024;
 export const PREVIEW_MAX_READ_BYTES = 64 * 1024 * 1024;
 const PREVIEW_RANGE_CONCURRENCY = 4;
+const PREVIEW_CACHE_MAX_CHUNKS = 32; // Up to 8 MiB per opened remote file source.
 
 export interface SeekableFile {
   size: number;
@@ -54,39 +55,66 @@ export async function urlFileSource(url: string, signal: AbortSignal): Promise<S
 
 async function rangedSource(load: (begin: number, end: number, signal: AbortSignal) => Promise<{ data: Uint8Array; size: number }>, signal: AbortSignal): Promise<SeekableFile> {
   const initial = await load(0, 64 * 1024, signal);
+  const chunkCache = new Map<number, Uint8Array>();
+  const touchCache = (index: number, data: Uint8Array) => {
+    if (chunkCache.has(index)) chunkCache.delete(index);
+    chunkCache.set(index, data);
+    if (chunkCache.size > PREVIEW_CACHE_MAX_CHUNKS) {
+      const oldest = chunkCache.keys().next().value;
+      if (oldest !== undefined) chunkCache.delete(oldest);
+    }
+  };
+  const readCachedChunk = async (chunkIndex: number, controller: AbortController): Promise<Uint8Array> => {
+    const chunkStart = chunkIndex * PREVIEW_RANGE_BYTES;
+    const chunkEnd = Math.min(initial.size, chunkStart + PREVIEW_RANGE_BYTES);
+    if (chunkEnd <= initial.data.length) {
+      return initial.data.subarray(chunkStart, chunkEnd);
+    }
+    const cached = chunkCache.get(chunkIndex);
+    if (cached) {
+      touchCache(chunkIndex, cached);
+      return cached;
+    }
+    const response = await load(chunkStart, chunkEnd, controller.signal);
+    if (response.size !== initial.size) throw new Error("文件大小发生变化，请重新打开预览");
+    const part = response.data;
+    if (part.length !== chunkEnd - chunkStart) throw new Error("文件分段长度发生变化，请重新打开预览");
+    touchCache(chunkIndex, part);
+    return part;
+  };
   return {
     size: initial.size,
     async read(begin, end, requestSignal) {
       if (signal.aborted || requestSignal?.aborted) throw new DOMException("已取消文件读取", "AbortError");
       validateRead(begin, end, initial.size);
       if (end <= initial.data.length) return initial.data.slice(begin, end);
+      if (begin === end) return new Uint8Array(0);
       const result = new Uint8Array(end - begin);
       const controller = new AbortController();
       const abort = () => controller.abort();
       signal.addEventListener("abort", abort, { once: true });
       requestSignal?.addEventListener("abort", abort, { once: true });
       try {
-        const chunks: Array<{ offset: number; nextEnd: number }> = [];
-        for (let offset = begin; offset < end; offset += PREVIEW_RANGE_BYTES) {
-          chunks.push({ offset, nextEnd: Math.min(end, offset + PREVIEW_RANGE_BYTES) });
+        const firstChunk = Math.floor(begin / PREVIEW_RANGE_BYTES);
+        const lastChunk = Math.floor((end - 1) / PREVIEW_RANGE_BYTES);
+        const chunkIndices: number[] = [];
+        for (let idx = firstChunk; idx <= lastChunk; idx++) {
+          chunkIndices.push(idx);
         }
         let cursor = 0;
         const worker = async () => {
           for (;;) {
             if (controller.signal.aborted) throw new DOMException("已取消文件读取", "AbortError");
-            const current = chunks[cursor++];
-            if (!current) return;
-            const { offset, nextEnd } = current;
-            const response = offset < initial.data.length && nextEnd <= initial.data.length
-              ? { data: initial.data.subarray(offset, nextEnd), size: initial.size }
-              : await load(offset, nextEnd, controller.signal);
-            if (response.size !== initial.size) throw new Error("文件大小发生变化，请重新打开预览");
-            const part = response.data;
-            if (part.length !== nextEnd - offset) throw new Error("文件分段长度发生变化，请重新打开预览");
-            result.set(part, offset - begin);
+            const chunkIndex = chunkIndices[cursor++];
+            if (chunkIndex === undefined) return;
+            const part = await readCachedChunk(chunkIndex, controller);
+            const chunkStart = chunkIndex * PREVIEW_RANGE_BYTES;
+            const sliceStart = Math.max(0, begin - chunkStart);
+            const sliceEnd = Math.min(part.length, end - chunkStart);
+            result.set(part.subarray(sliceStart, sliceEnd), chunkStart + sliceStart - begin);
           }
         };
-        const workerCount = Math.min(PREVIEW_RANGE_CONCURRENCY, chunks.length);
+        const workerCount = Math.min(PREVIEW_RANGE_CONCURRENCY, chunkIndices.length);
         await Promise.all(Array.from({ length: workerCount }, () => worker())).catch((error: unknown) => {
           controller.abort();
           throw error;

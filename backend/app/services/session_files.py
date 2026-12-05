@@ -146,10 +146,22 @@ def collect_session_files(
             SessionWorkspaceEntry.chat_session_id == session_id,
         )
     ).scalars().all()
+    entry_file_ids = list(dict.fromkeys(entry.file_id for entry in workspace_rows if entry.file_id))
+    entry_files_by_id = (
+        {
+            record.id: record
+            for record in db.scalars(
+                select(FileRecord).where(
+                    FileRecord.workspace_id == workspace_id,
+                    FileRecord.id.in_(entry_file_ids),
+                )
+            ).all()
+        }
+        if entry_file_ids
+        else {}
+    )
     for entry in workspace_rows:
-        file_record = None
-        if entry.file_id:
-            file_record = db.get(FileRecord, entry.file_id)
+        file_record = entry_files_by_id.get(entry.file_id) if entry.file_id else None
         if file_record is not None:
             key = f"file:{file_record.id}"
             existing = entries.get(key)
@@ -208,3 +220,57 @@ def collect_session_files(
         }
 
     return sorted(entries.values(), key=lambda item: item["created_at"] or "")
+
+
+def has_session_file(
+    db: Session,
+    *,
+    workspace_id: str,
+    session_id: str,
+    file_id: str,
+) -> bool:
+    """Fast O(1) membership check for whether ``file_id`` belongs to ``session_id``."""
+    if (
+        db.scalar(
+            select(FileReference.id)
+            .join(Message, Message.id == FileReference.target_id)
+            .where(
+                FileReference.workspace_id == workspace_id,
+                FileReference.target_type == "message",
+                FileReference.file_id == file_id,
+                Message.workspace_id == workspace_id,
+                Message.session_id == session_id,
+            )
+            .limit(1)
+        )
+        is not None
+    ):
+        return True
+    if (
+        db.scalar(
+            select(ImageGenerationTask.id)
+            .where(
+                ImageGenerationTask.workspace_id == workspace_id,
+                ImageGenerationTask.session_id == session_id,
+                ImageGenerationTask.file_id == file_id,
+                ImageGenerationTask.status == "completed",
+            )
+            .limit(1)
+        )
+        is not None
+    ):
+        return True
+    if (
+        db.scalar(
+            select(SessionWorkspaceEntry.id)
+            .where(
+                SessionWorkspaceEntry.workspace_id == workspace_id,
+                SessionWorkspaceEntry.chat_session_id == session_id,
+                SessionWorkspaceEntry.file_id == file_id,
+            )
+            .limit(1)
+        )
+        is not None
+    ):
+        return True
+    return False

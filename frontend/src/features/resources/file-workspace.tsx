@@ -15,9 +15,8 @@ import {
   Download,
   Info,
   Maximize2,
+  MessageSquareText,
   MoreHorizontal,
-  PanelLeftClose,
-  PanelLeftOpen,
   Sparkles,
   X,
 } from "lucide-react";
@@ -54,7 +53,6 @@ interface FileWorkspaceProps {
   activeView: FileWorkspaceView;
   chatSessionId: string;
   chatWidth: number;
-  listCollapsed: boolean;
   downloadPending: boolean;
   dragType: string;
   allFiles: FileRecord[];
@@ -75,7 +73,6 @@ interface FileWorkspaceProps {
   onOpenFullReader: (file: FileRecord) => void;
   onShowInfo: (file: FileRecord) => void;
   onDownload: (file: FileRecord) => void;
-  onToggleListCollapsed: () => void;
   onChatWidthChange: (width: number) => void;
 }
 
@@ -87,7 +84,6 @@ export function FileWorkspace({
   activeView,
   chatSessionId,
   chatWidth,
-  listCollapsed,
   downloadPending,
   dragType,
   allFiles,
@@ -108,7 +104,6 @@ export function FileWorkspace({
   onOpenFullReader,
   onShowInfo,
   onDownload,
-  onToggleListCollapsed,
   onChatWidthChange,
 }: FileWorkspaceProps) {
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -462,21 +457,6 @@ export function FileWorkspace({
             {...previewContextMenuProps}
           >
             <header className="file-library-pane-header file-workspace-desktop-header">
-              <Button
-                aria-label={listCollapsed ? "展开文件列表" : "折叠文件列表"}
-                className="shrink-0"
-                onClick={onToggleListCollapsed}
-                size="icon-sm"
-                title={listCollapsed ? "展开文件列表" : "折叠文件列表"}
-                type="button"
-                variant="ghost"
-              >
-                {listCollapsed ? (
-                  <PanelLeftOpen className="size-4" />
-                ) : (
-                  <PanelLeftClose className="size-4" />
-                )}
-              </Button>
               <h2
                 className="min-w-0 flex-1 truncate text-sm font-semibold"
                 title={inspectedFile.original_name}
@@ -494,7 +474,7 @@ export function FileWorkspace({
                 type="button"
                 variant={chatOpen && hasChat ? "secondary" : "ghost"}
               >
-                <Sparkles className="size-4" />
+                <MessageSquareText className="size-4" />
               </Button>
               <Button
                 aria-label="完整阅读"
@@ -615,6 +595,7 @@ export function FileWorkspace({
                   file={chatFiles[0]}
                   libraryLayout
                   onAddFiles={onAddFilesToChat}
+                  onAttachLibraryFile={(uploaded) => onDropLibraryFiles([uploaded.id])}
                   onClearSelection={clearSelection}
                   onClose={onCloseChat}
                   onIndexFile={onIndexFile}

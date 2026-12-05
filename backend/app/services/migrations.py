@@ -987,6 +987,9 @@ class MigrationService:
                 migration_job_id=job.id,
             )
         )
+        from app.providers.storage_factory import invalidate_object_storage_cache
+
+        invalidate_object_storage_cache(self.workspace_id)
         execution.can_rollback = False
         execution.reverse_migration_required = True
         execution.committed_at = utc_now()

@@ -12,7 +12,7 @@ from app.providers.remote.sandbox import SandboxCapabilityMismatch, validate_age
 from app.providers.storage_factory import object_storage_provider
 from app.services.authorization import AuthorizationService
 from app.services.files import FileService
-from app.services.session_files import collect_session_files
+from app.services.session_files import has_session_file
 
 
 def attachment_headers(name: str):
@@ -58,7 +58,7 @@ def session_file_object(db, context, settings, session_id: str, *, path=None, fi
     if file_id is not None:
         if not AuthorizationService(db, context.principal).can_access_resource(context.workspace, "file", file_id, "read"):
             raise AppError(404, "not_found", "文件不存在或无权访问。")
-        if not any(item["file_id"] == file_id for item in collect_session_files(db, workspace_id=workspace_id, session_id=session_id)):
+        if not has_session_file(db, workspace_id=workspace_id, session_id=session_id, file_id=file_id):
             raise AppError(404, "session_file_not_found", "该文件不属于此会话。")
         files = FileService(db, workspace_id, context.principal.user_id, settings)
         record = files.content_record(file_id)
