@@ -449,6 +449,7 @@ class SandboxSchedulerService:
         periodic scheduler is running in this process.
         """
         deadline = time.monotonic() + max(0, seconds)
+        last_schedule_at: float | None = None
         while job.status in {"QUEUED", "STARTING", "RUNNING"}:
             if cancel_check and cancel_check():
                 job = self.cancel_job(job)
@@ -457,8 +458,15 @@ class SandboxSchedulerService:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            if job.status == "QUEUED":
+            now_mono = time.monotonic()
+            if job.status == "QUEUED" and (
+                last_schedule_at is None or (now_mono - last_schedule_at >= 0.75)
+            ):
+                last_schedule_at = now_mono
                 self.schedule_once()
+                self.db.refresh(job)
+                if job.status not in {"QUEUED", "STARTING", "RUNNING"}:
+                    return job
             self.db.commit()
             with _JOB_CHANGED:
                 _JOB_CHANGED.wait(timeout=min(1, remaining))

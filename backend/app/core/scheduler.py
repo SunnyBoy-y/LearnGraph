@@ -26,6 +26,7 @@ from app.domain.models import (
     Message,
     MessageStreamEvent,
     SandboxAgentCommand,
+    SandboxInstance,
     SandboxSession,
     Workspace,
     WorkspaceSetting,
@@ -610,8 +611,15 @@ async def memory_extraction_scheduler(
 
 
 def run_sandbox_cleanup_sweep(*, now: datetime | None = None) -> dict[str, int]:
-    # P3-S1: defer while agent streams are generating.
+    # P3-S1: defer while agent streams are generating, but still prune idle
+    # in-memory web_fetch pool containers to prevent unbounded pool growth.
     if _should_defer_sweep("sweep.sandbox_cleanup"):
+        try:
+            from app.providers.sandbox_fetch_pool import prune_fetch_pools
+
+            prune_fetch_pools()
+        except Exception:  # noqa: BLE001 - best-effort pool cleanup
+            logger.exception("Deferred fetch pool prune failed")
         return {
             "cooled": 0,
             "cleaned": 0,
@@ -789,11 +797,18 @@ def run_sandbox_cleanup_sweep(*, now: datetime | None = None) -> dict[str, int]:
             )
             try:
                 if session.backend_session_ref:
-                    get_sandbox_backend_registry().for_backend_id(
-                        session.backend_id, settings, session.runtime_kind
-                    ).delete(
-                        SandboxSessionHandle(session.id, session.backend_session_ref)
+                    shared_instance = db.scalar(
+                        select(SandboxInstance).where(
+                            SandboxInstance.backend_resource_ref == session.backend_session_ref,
+                            SandboxInstance.state != "DESTROYED",
+                        )
                     )
+                    if shared_instance is None:
+                        get_sandbox_backend_registry().for_backend_id(
+                            session.backend_id, settings, session.runtime_kind
+                        ).delete(
+                            SandboxSessionHandle(session.id, session.backend_session_ref)
+                        )
                 session.backend_session_ref = None
                 session.cleanup_error_class = None
                 if workspace_expired:
@@ -842,7 +857,12 @@ def run_execution_pool_sweep(*, now: datetime | None = None) -> dict[str, int]:
     - instances past max age are drained (no new jobs), then destroyed once
       active work reaches zero. A running instance is never deleted by TTL.
     """
-    from app.domain.models import SandboxInstance, SandboxReservation, SandboxWorkspace
+    from app.domain.models import (
+        SandboxInstance,
+        SandboxReservation,
+        SandboxSession,
+        SandboxWorkspace,
+    )
     from app.services.sandbox import _sandbox_workspace_path
     # _force_rmtree is defined in this module (scheduler.py) — reuse it.
 
@@ -883,10 +903,20 @@ def run_execution_pool_sweep(*, now: datetime | None = None) -> dict[str, int]:
                 instance.cleanup_error_class = "backend_delete_failed"
                 totals["instances_blocked"] += 1
                 return
+        destroyed_ref = instance.backend_resource_ref
         instance.backend_resource_ref = None
         instance.state = "DESTROYED"
         instance.cleanup_status = "cleaned"
         instance.cleanup_error_class = None
+        if destroyed_ref:
+            db.execute(
+                update(SandboxSession)
+                .where(
+                    SandboxSession.backend_session_ref == destroyed_ref,
+                    SandboxSession.status != "deleted",
+                )
+                .values(backend_session_ref=None, lifecycle_state="WARM_IDLE")
+            )
         totals["instances_destroyed"] += 1
 
     with SessionLocal() as db:
@@ -974,6 +1004,14 @@ def run_execution_pool_sweep(*, now: datetime | None = None) -> dict[str, int]:
                     destroy_instance(instance)
             elif warm_idle and instance.state in {"READY", "BUSY", "SATURATED"}:
                 destroy_instance(instance)
+            elif instance.state == "ERROR":
+                error_since = instance.updated_at or instance.created_at
+                if error_since is not None and getattr(error_since, "tzinfo", None) is None:
+                    error_since = error_since.replace(tzinfo=current.tzinfo)
+                if error_since is None or (
+                    error_since + timedelta(seconds=settings.sandbox_container_idle_ttl_seconds) <= current
+                ):
+                    destroy_instance(instance)
             else:
                 continue
         db.commit()

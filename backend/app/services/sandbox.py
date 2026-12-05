@@ -1272,6 +1272,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         self.backend = backend or get_sandbox_backend_registry().default(settings)
         self.workspace_files = SessionWorkspaceService(db, workspace_id, actor_id, settings)
         self.authz = SandboxAuthorizationService(db, workspace_id, actor_id)
+        self._verified_pooled_handles: dict[tuple[str, str, str], SandboxSessionHandle] = {}
 
     def _egress_envelope(self) -> dict[str, Any] | None:
         """Build the reviewed outbound-egress reference for an Agent sandbox.
@@ -1665,11 +1666,27 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                     "network_policy"
                 )
                 if recorded_network_policy == desired_network_policy:
+                    cache_key = (
+                        session.id,
+                        instance.backend_resource_ref,
+                        session.chat_session_id,
+                    )
+                    verified_cache = getattr(self, "_verified_pooled_handles", None)
+                    if verified_cache is None:
+                        verified_cache = {}
+                        self._verified_pooled_handles = verified_cache
+                    cached_handle = verified_cache.get(cache_key)
+                    if (
+                        cached_handle is not None
+                        and session.backend_session_ref == instance.backend_resource_ref
+                    ):
+                        return cached_handle
                     handle = backend.resume(instance.id, instance.backend_resource_ref)
                     session.backend_session_ref = instance.backend_resource_ref
                     session.network_policy = desired_network_policy
                     self.db.commit()
                     self._ensure_chat_dir(backend, handle, session.chat_session_id, pooled=True)
+                    verified_cache[cache_key] = handle
                     return handle
                 # The workspace egress switch changed while this pooled
                 # instance was warm. Its container network is immutable, so
@@ -1765,6 +1782,14 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
             session.status = "ready"
             self.db.commit()
         self._ensure_chat_dir(backend, handle, session.chat_session_id, pooled=True)
+        if instance.backend_resource_ref:
+            verified_cache = getattr(self, "_verified_pooled_handles", None)
+            if verified_cache is None:
+                verified_cache = {}
+                self._verified_pooled_handles = verified_cache
+            verified_cache[
+                (session.id, instance.backend_resource_ref, session.chat_session_id)
+            ] = handle
         return handle
 
     def _detach_retired_instance_sessions(self, backend_ref: str | None) -> None:
@@ -2430,6 +2455,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
 
     def _wait_durable_command(self, command):
         deadline = time.monotonic() + self.settings.sandbox_wall_time_seconds + 30
+        poll_interval = 0.25
         while time.monotonic() < deadline:
             try:
                 self.reconcile_command(command)
@@ -2439,7 +2465,11 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
             if command.status not in {'created','running'}:
                 return command
             self.db.commit()
-            time.sleep(0.25)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(poll_interval, remaining))
+            poll_interval = min(1.5, poll_interval * 1.5)
         return command  # Periodic reconciliation continues without model polling.
 
     def reconcile_command(self, command):
@@ -2453,8 +2483,9 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         self.db.commit()
         try:
             result = backend.execution_result(handle,meta['execution_id'])
-            self.db.expire_all()
             job = self.db.get(SandboxJob,command.job_id) if command.job_id else None
+            if job is not None:
+                self.db.refresh(job)
             self.db.commit()
             if job and job.cancel_requested and result and result.get('status') in {'running', 'cancelling'}:
                 backend.cancel_execution(handle,meta['execution_id'])
@@ -2466,7 +2497,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                     cwd=meta['cwd'],timeout_seconds=meta['timeout_seconds'],output_limit=self.settings.sandbox_output_bytes,
                     cancel_requested=job.cancel_requested)
         except SandboxExecutionLost:
-            self.db.expire_all()
+            self.db.refresh(command)
             job = self.db.get(SandboxJob,command.job_id) if command.job_id else None
             result = {'status': 'lost'}
         if result.get('status') in {'running','cancelling'}:
@@ -2543,7 +2574,20 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 ),
             )
         else:
-            session_values.update(status='ready', lifecycle_state='WARM_IDLE')
+            now = utc_now()
+            workspace_idle, _ = _session_expirations(self.settings, now)
+            abs_exp = session.absolute_expires_at if session is not None else None
+            if abs_exp is not None and getattr(abs_exp, "tzinfo", None) is None:
+                abs_exp = abs_exp.replace(tzinfo=timezone.utc)
+            next_expires = min(workspace_idle, abs_exp) if abs_exp is not None else workspace_idle
+            session_values.update(
+                status='ready',
+                lifecycle_state='WARM_IDLE',
+                last_used_at=now,
+                runtime_last_used_at=now,
+                expires_at=next_expires,
+                workspace_expires_at=next_expires,
+            )
         self.db.execute(session_update.values(**session_values))
         if job:
             job.status = 'CANCELLED' if result['status']=='cancelled' or job.cancel_requested else 'FAILED' if failed else 'SUCCEEDED'

@@ -147,6 +147,19 @@ class SandboxController:
         self._reconcile_reason: list[str] = []
         # kernel_id -> {kernel_id, sandbox_id, scope, interpreter, workspace_relative}
         self._kernels: dict[str, dict[str, str]] = {}
+        self._sandbox_locks: dict[str, threading.RLock] = {}
+
+    def _sandbox_lock(self, sandbox_id: str) -> threading.RLock:
+        with self._lock:
+            lock = self._sandbox_locks.get(sandbox_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._sandbox_locks[sandbox_id] = lock
+            return lock
+
+    def _drop_sandbox_lock(self, sandbox_id: str) -> None:
+        with self._lock:
+            self._sandbox_locks.pop(sandbox_id, None)
 
     # --- protocol surface --------------------------------------------------
 
@@ -583,6 +596,7 @@ class SandboxController:
                 self.runtime.delete(RuntimeHandle(record.sandbox_id, record.container_id))
             finally:
                 self.store.delete_sandbox(sandbox_id)
+                self._sandbox_locks.pop(sandbox_id, None)
 
     def _close_kernels_for(self, sandbox_id: str, scope: str) -> None:
         """Best-effort teardown of every kernel attached to a sandbox."""
@@ -636,13 +650,15 @@ class SandboxController:
             if kernel is None or kernel.get("scope") != scope:
                 raise SandboxdError("kernel_not_found", "kernel was not found or is not owned by this scope")
             sandbox_id = kernel["sandbox_id"]
+            workspace_relative = kernel.get("workspace_relative") or "."
             record = self._require(sandbox_id, scope)
             handle = self._ensure_runtime(record)
+        with self._sandbox_lock(sandbox_id):
             try:
                 result = self.runtime.exec_kernel_cell(
                     handle,
                     kernel_id,
-                    kernel.get("workspace_relative") or ".",
+                    workspace_relative,
                     body.code,
                     timeout_seconds=body.timeout_seconds,
                     output_limit=body.output_limit,
@@ -652,6 +668,7 @@ class SandboxController:
                     "execution_failed",
                     f"kernel cell execution failed: {type(exc).__name__}: {exc}",
                 ) from exc
+        with self._lock:
             self._touch(sandbox_id)
         stdout_text = result.stdout.decode("utf-8", errors="replace")
         try:
@@ -702,12 +719,14 @@ class SandboxController:
         with self._lock:
             record = self._require(sandbox_id, scope, fence=fence)
             handle = self._ensure_runtime(record)
+        with self._sandbox_lock(sandbox_id):
             try:
                 self.runtime.write_file(handle, safe_value, data, mode=mode)
             except DockerWorkspaceQuotaExceeded as exc:
                 raise SandboxdError("workspace_quota_exceeded", str(exc)) from exc
             except DockerOutputLimitExceeded as exc:
                 raise SandboxdError("output_limit_exceeded", str(exc)) from exc
+        with self._lock:
             self._touch(sandbox_id)
 
     def delete_file(self, sandbox_id: str, scope: str, path: str, *, fence: int | None = None) -> None:
@@ -715,7 +734,9 @@ class SandboxController:
         with self._lock:
             record = self._require(sandbox_id, scope, fence=fence)
             handle = self._ensure_runtime(record)
+        with self._sandbox_lock(sandbox_id):
             self.runtime.delete_file(handle, safe_value)
+        with self._lock:
             self._touch(sandbox_id)
 
     def read_file(self, sandbox_id: str, scope: str, path: str, limit_bytes: int, *, fence: int | None = None) -> bytes:
@@ -723,9 +744,10 @@ class SandboxController:
         with self._lock:
             record = self._require(sandbox_id, scope, fence=fence)
             handle = self._ensure_runtime(record)
-            data = self.runtime.read_file(handle, safe_value, limit_bytes)
+        data = self.runtime.read_file(handle, safe_value, limit_bytes)
+        with self._lock:
             self._touch(sandbox_id)
-            return data
+        return data
 
     def list_files(self, sandbox_id: str, scope: str, prefix: str, limit: int, cursor: str | None, *, fence: int | None = None) -> FileIndex:
         safe_prefix = _safe_path(prefix or ".", allow_dot=True)
@@ -734,12 +756,13 @@ class SandboxController:
         with self._lock:
             record = self._require(sandbox_id, scope, fence=fence)
             handle = self._ensure_runtime(record)
-            entries, next_cursor = self.runtime.list_files(handle, safe_prefix, limit, cursor)
+        entries, next_cursor = self.runtime.list_files(handle, safe_prefix, limit, cursor)
+        with self._lock:
             self._touch(sandbox_id)
-            return FileIndex(
-                entries=[FileListEntry(path=e.path, size_bytes=e.size_bytes) for e in entries],
-                cursor=next_cursor,
-            )
+        return FileIndex(
+            entries=[FileListEntry(path=e.path, size_bytes=e.size_bytes) for e in entries],
+            cursor=next_cursor,
+        )
 
     # --- exec --------------------------------------------------------------
 
@@ -1113,21 +1136,26 @@ class SandboxController:
         return deleted
 
     def sweep_expired(self) -> int:
+        now = _utc_now()
         with self._lock:
-            deleted = 0
-            now = _utc_now()
+            expired_records = []
             for record in self.store.list_sandboxes(self.config.deployment_id):
                 try:
                     expires = datetime.fromisoformat(record.expires_at)
                 except ValueError:
                     expires = now
-                if expires > now:
-                    continue
-                try:
-                    self.runtime.delete(RuntimeHandle(record.sandbox_id, record.container_id))
-                except Exception:  # noqa: BLE001
-                    logger.exception("TTL cleanup failed for sandbox %s", record.sandbox_id)
-                    continue
+                if expires <= now:
+                    expired_records.append(record)
+        deleted = 0
+        for record in expired_records:
+            try:
+                self.runtime.delete(RuntimeHandle(record.sandbox_id, record.container_id))
+            except Exception:  # noqa: BLE001
+                logger.exception("TTL cleanup failed for sandbox %s", record.sandbox_id)
+                continue
+            with self._lock:
+                self._close_kernels_for(record.sandbox_id, record.owner_scope)
                 self.store.delete_sandbox(record.sandbox_id)
-                deleted += 1
-            return deleted
+                self._sandbox_locks.pop(record.sandbox_id, None)
+            deleted += 1
+        return deleted
