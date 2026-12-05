@@ -12,7 +12,7 @@
     "build:native-renderer": "node ../mobile/scripts/build-native-renderer.mjs",
     "typecheck": "tsc -b",
     "build:check": "tsc -b && npm run build",
-    "lint": "oxlint",
+    "lint": "oxlint src scripts e2e vite.config.ts vite.native-renderer.config.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview"
