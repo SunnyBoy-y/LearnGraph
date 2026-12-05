@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.core.database import get_db
+from app.core.database import get_db, sqlite_write_gate_busy
 from app.core.errors import AppError
 from app.core.security import Principal, hash_session_token
 from app.domain.models import AuthSession, User, Workspace, utc_now
@@ -26,6 +26,7 @@ class WorkspaceContext:
     principal: Principal
     workspace: Workspace
     permissions: frozenset[str]
+    verified_resource: tuple[str, str, str] | None = None
 
     @property
     def workspace_id(self) -> str:
@@ -40,16 +41,25 @@ def _utc(value):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
-def current_principal(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-    db: Annotated[Session, Depends(get_db)],
+def authenticate_principal(
+    credentials: HTTPAuthorizationCredentials | None,
+    db: Session,
+    *,
+    update_last_seen: bool = True,
 ) -> Principal:
     if credentials is None or credentials.scheme.casefold() != "bearer":
         raise AppError(401, "unauthorized", "A valid bearer token is required")
     token_hash = hash_session_token(credentials.credentials)
-    auth_session = db.scalar(
-        select(AuthSession).where(AuthSession.token_hash == token_hash)
-    )
+    row = db.execute(
+        select(AuthSession, User)
+        .outerjoin(
+            User,
+            (User.id == AuthSession.user_id) & (User.tenant_id == AuthSession.tenant_id),
+        )
+        .where(AuthSession.token_hash == token_hash)
+    ).first()
+    auth_session = row[0] if row is not None else None
+    user = row[1] if row is not None else None
     now = utc_now()
     if (
         auth_session is None
@@ -57,17 +67,15 @@ def current_principal(
         or _utc(auth_session.expires_at) <= now
     ):
         raise AppError(401, "session_invalid", "Authentication session is expired or revoked")
-    user = db.scalar(
-        select(User).where(
-            User.id == auth_session.user_id,
-            User.tenant_id == auth_session.tenant_id,
-        )
-    )
     if user is None or user.status != "active":
         raise AppError(401, "identity_inactive", "The authenticated identity is not active")
-    # last_seen is telemetry only. Never fail an otherwise valid request because
-    # SQLite is briefly locked by a chat write or background scheduler tick.
-    if _utc(auth_session.last_seen_at) + timedelta(minutes=5) < now:
+    # last_seen is telemetry only. Never fail or stall an otherwise valid
+    # request when SQLite's single write gate is held by another writer.
+    if (
+        update_last_seen
+        and _utc(auth_session.last_seen_at) + timedelta(minutes=5) < now
+        and not sqlite_write_gate_busy()
+    ):
         auth_session.last_seen_at = now
         try:
             db.commit()
@@ -82,6 +90,13 @@ def current_principal(
         is_system_admin=user.is_system_admin,
         must_change_password=user.must_change_password,
     )
+
+
+def current_principal(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Principal:
+    return authenticate_principal(credentials, db, update_last_seen=True)
 
 
 def workspace_context(
@@ -104,7 +119,8 @@ def workspace_context(
     )
     if workspace is None:
         raise AppError(403, "workspace_forbidden", "Workspace is not accessible to this user")
-    permissions = AuthorizationService(db, principal).workspace_permissions(workspace)
+    authz = AuthorizationService(db, principal)
+    permissions = authz.workspace_permissions(workspace)
     safe_method = request.method in {"GET", "HEAD", "OPTIONS"}
     required = "workspace.read" if safe_method else "workspace.write"
     sensitive_prefixes = (
@@ -176,6 +192,7 @@ def workspace_context(
         request.url.path.startswith("/api/v1/voice/sessions/")
         and request.url.path.endswith("/api/offer")
     )
+    verified_resource: tuple[str, str, str] | None = None
     if (
         path_resource is not None
         and not is_subapp_session_path
@@ -189,11 +206,17 @@ def workspace_context(
             if request.method == "DELETE" or request.url.path.endswith("/delete")
             else "write"
         )
-        if not AuthorizationService(db, principal).can_access_resource(
+        if not authz.can_access_resource(
             workspace, resource_type, resource_id, resource_permission
         ):
             raise AppError(404, "not_found", "Resource not found in this workspace")
-    return WorkspaceContext(principal=principal, workspace=workspace, permissions=permissions)
+        verified_resource = (resource_type, resource_id, resource_permission)
+    return WorkspaceContext(
+        principal=principal,
+        workspace=workspace,
+        permissions=permissions,
+        verified_resource=verified_resource,
+    )
 
 
 DB = Annotated[Session, Depends(get_db)]

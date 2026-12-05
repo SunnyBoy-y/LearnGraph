@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.datetime_utils import normalize_utc
 from app.domain.memory_event_models import MemorySearchDocument
 from app.domain.models import ChatSession, Goal, MemoryRecord
 
@@ -25,14 +26,6 @@ class ReconcileZonesReport:
     topics: int = 0
 
 
-def _as_utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
-
-
 def _terminal(
     *,
     state: str,
@@ -47,7 +40,7 @@ def _terminal(
         return True
     if ledger_status != "active":
         return True
-    valid = _as_utc(valid_until)
+    valid = normalize_utc(valid_until)
     return valid is not None and valid <= now
 
 
@@ -78,7 +71,7 @@ def derive_record_zone(
     goal_id = getattr(record, "goal_id", None)
     if goal_id and goal_id in active_goal_ids:
         return "hot"
-    created = _as_utc(record.created_at) or now
+    created = normalize_utc(record.created_at) or now
     confirmation_count = int(record.confirmation_count or 0)
     if confirmation_count == 0 or created >= now - _RECENT_WINDOW:
         return "recent"
@@ -95,12 +88,12 @@ def derive_document_zone(
     now = now or datetime.now(timezone.utc)
     if document.status != "active":
         return "archive"
-    valid_until = _as_utc(document.valid_until)
+    valid_until = normalize_utc(document.valid_until)
     if valid_until is not None and valid_until <= now:
         return "archive"
     if float(document.importance or 0) >= 0.8:
         return "hot"
-    updated = _as_utc(document.updated_at) or now
+    updated = normalize_utc(document.updated_at) or now
     if updated >= now - _RECENT_WINDOW:
         return "recent"
     return "topics"

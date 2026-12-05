@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 
 from app.core.errors import AppError
-from app.domain.models import Workspace, WorkspaceUserPreference
+from app.domain.models import Workspace, WorkspaceUserPreference, utc_now
 
 
 class PreferencePayload(BaseModel):
@@ -72,6 +72,26 @@ class WorkspaceUserPreferences:
         return {"value": row.value, "revision": row.revision} if row else {"value": default, "revision": 0}
 
     def write(self, key: str, build_value, *, expected_revision: int | None = None):
+        if expected_revision is not None and expected_revision > 0:
+            row = self._row(key)
+            if row is None or row.revision != expected_revision:
+                raise AppError(409, "preference_conflict", "另一设备已更新此设置，请重试。")
+            value = build_value(row.value)
+            next_revision = expected_revision + 1
+            result = self.db.execute(
+                update(WorkspaceUserPreference)
+                .where(
+                    WorkspaceUserPreference.id == row.id,
+                    WorkspaceUserPreference.revision == expected_revision,
+                )
+                .values(value=value, revision=next_revision, updated_at=utc_now())
+            )
+            if result.rowcount != 1:
+                self.db.rollback()
+                raise AppError(409, "preference_conflict", "另一设备已更新此设置，请重试。")
+            self.db.commit()
+            return {"value": value, "revision": next_revision}
+
         # An UPDATE serializes initial inserts and changes on SQLite and row-locking databases.
         self.db.execute(update(Workspace).where(Workspace.id == self.workspace_id)
                         .values(id=Workspace.id, updated_at=Workspace.updated_at))

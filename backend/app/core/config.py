@@ -206,8 +206,8 @@ class Settings(BaseSettings):
     # 供"升级后业务不对"时原子回滚。留空 = 默认放在库文件旁的 migration-backups/。
     # 预检为空（schema 已最新）时既不备份、也不写库——这是稳态启动路径。
     sqlite_migration_backup_enabled: bool = True
-    # 保留最近 N 份迁移前备份；<=0 表示全部保留（不清理）。
-    sqlite_migration_backup_keep: int = 3
+    # 默认只保留最新一份迁移前备份；<=0 表示全部保留（不清理）。
+    sqlite_migration_backup_keep: int = 1
     sqlite_migration_backup_dir: str = ""
     # SQLite connection-pool tuning. Each active agent stream holds one
     # connection for the whole generation; the SQLAlchemy default (5 + 10

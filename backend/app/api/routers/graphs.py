@@ -71,26 +71,29 @@ def service(db: DB, context: CurrentWorkspace, settings: AppSettings) -> GraphSe
 def list_graphs(db: DB, context: CurrentWorkspace, settings: AppSettings) -> list[GraphSummary]:
     """列出当前工作区的目标图谱。无请求体，输出图谱 ID、名称、状态和节点统计。"""
     authz = AuthorizationService(db, context.principal)
-    graph_items = [
-        item for item in service(db, context, settings).list()
-        if authz.can_access_resource(context.workspace, "graph", item.id, "read")
-    ]
+    all_graphs = service(db, context, settings).list()
+    accessible_ids = authz.filter_accessible_ids(
+        context.workspace, "graph", [item.id for item in all_graphs], "read"
+    )
+    graph_items = [item for item in all_graphs if item.id in accessible_ids]
     node_labels: dict[str, list[str]] = {}
     mastered_counts: dict[str, int] = {}
     ai_cover_active: set[str] = set()
     last_studied: dict[str, datetime] = {}
     if graph_items:
         graph_ids = [item.id for item in graph_items]
-        nodes = db.scalars(
-            select(GraphNode).where(
+        nodes = db.execute(
+            select(GraphNode.graph_id, GraphNode.label, GraphNode.mastery_stars)
+            .where(
                 GraphNode.workspace_id == context.workspace_id,
                 GraphNode.graph_id.in_(graph_ids),
-            ).order_by(GraphNode.graph_id, GraphNode.id)
+            )
+            .order_by(GraphNode.graph_id, GraphNode.id)
         ).all()
-        for node in nodes:
-            node_labels.setdefault(node.graph_id, []).append(node.label)
-            if node.mastery_stars >= 3:
-                mastered_counts[node.graph_id] = mastered_counts.get(node.graph_id, 0) + 1
+        for graph_id, label, mastery_stars in nodes:
+            node_labels.setdefault(graph_id, []).append(label)
+            if mastery_stars >= 3:
+                mastered_counts[graph_id] = mastered_counts.get(graph_id, 0) + 1
         # Read personal learning evidence in one batch; graph edits and cover changes
         # are not learning events. Assessment counts as learning activity too.
         activity_rows = db.execute(

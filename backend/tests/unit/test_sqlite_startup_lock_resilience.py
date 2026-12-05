@@ -25,7 +25,7 @@ from app.core.database import engine
 from app.core.database import init_database
 from app.core.database import snapshot_sqlite_metrics
 from app.core.database import _prune_sqlite_migration_backups
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 
 _FTS_UPDATE_TRIGGER = "session_messages_fts_update"
 _STREAMING_MARKER = "old.status <> 'streaming'"
@@ -264,10 +264,11 @@ def test_upgrade_takes_a_rollback_snapshot_of_the_pre_migration_state():
 
 
 def test_snapshot_retention_keeps_the_newest(monkeypatch, tmp_path):
-    """保留策略只清理本机制自己的快照，且保留最新 N 份。"""
+    """默认只保留最新一份迁移前快照，不影响其他备份。"""
 
     settings = get_settings()
-    monkeypatch.setattr(settings, "sqlite_migration_backup_keep", 2)
+    monkeypatch.delenv("LEARNGRAPH_SQLITE_MIGRATION_BACKUP_KEEP", raising=False)
+    monkeypatch.setattr(settings, "sqlite_migration_backup_keep", Settings(_env_file=None).sqlite_migration_backup_keep)
     directory = tmp_path / "migration-backups"
     directory.mkdir()
     for index in range(4):
@@ -283,7 +284,7 @@ def test_snapshot_retention_keeps_the_newest(monkeypatch, tmp_path):
     _prune_sqlite_migration_backups(directory)
 
     remaining = sorted(path.name for path in directory.glob("*.db"))
-    assert remaining == ["learngraph-v1.8.0-20260102-000000.db", "learngraph-v1.8.0-20260103-000000.db", "unrelated.db"]
+    assert remaining == ["learngraph-v1.8.0-20260103-000000.db", "unrelated.db"]
 
 
 def test_snapshot_can_be_disabled(monkeypatch):

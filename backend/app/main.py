@@ -125,6 +125,8 @@ async def lifespan(app: FastAPI):
     sandbox_exec_task: asyncio.Task[None] | None = None
     stream_events_retention_stop: asyncio.Event | None = None
     stream_events_retention_task: asyncio.Task[None] | None = None
+    hot_archive_stop: asyncio.Event | None = None
+    hot_archive_task: asyncio.Task[None] | None = None
     voice_turn_sweep_stop: asyncio.Event | None = None
     voice_turn_sweep_task: asyncio.Task[None] | None = None
     voice_reaper_stop: asyncio.Event | None = None

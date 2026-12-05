@@ -93,6 +93,21 @@ class AuthorizationService:
     def __init__(self, db: Session, principal: Principal) -> None:
         self.db = db
         self.principal = principal
+        self._org_perms_cache: dict[str, frozenset[str]] = {}
+        self._membership_cache: dict[str, Membership | None] = {}
+
+    def _active_membership(self, organization_id: str) -> Membership | None:
+        if organization_id in self._membership_cache:
+            return self._membership_cache[organization_id]
+        membership = self.db.scalar(
+            select(Membership).where(
+                Membership.organization_id == organization_id,
+                Membership.user_id == self.principal.user_id,
+                Membership.status == "active",
+            )
+        )
+        self._membership_cache[organization_id] = membership
+        return membership
 
     def list_workspaces(self) -> Sequence[Workspace]:
         organization_ids = self.db.scalars(
@@ -129,6 +144,9 @@ class AuthorizationService:
         return self.organization_permissions(workspace.organization_id)
 
     def organization_permissions(self, organization_id: str) -> frozenset[str]:
+        cached = self._org_perms_cache.get(organization_id)
+        if cached is not None:
+            return cached
         keys = self.db.scalars(
             select(Permission.key)
             .join(RolePermission, RolePermission.permission_id == Permission.id)
@@ -142,7 +160,9 @@ class AuthorizationService:
                 Role.organization_id == organization_id,
             )
         ).all()
-        return frozenset(keys)
+        result = frozenset(keys)
+        self._org_perms_cache[organization_id] = result
+        return result
 
     def require_organization_permission(self, organization_id: str, permission: str) -> Organization:
         organization = self.db.scalar(
@@ -191,15 +211,11 @@ class AuthorizationService:
             return False
         if permission in {"write", "delete", "share"} and "workspace.write" not in workspace_permissions:
             return False
-        membership = None
-        if workspace.organization_id:
-            membership = self.db.scalar(
-                select(Membership).where(
-                    Membership.organization_id == workspace.organization_id,
-                    Membership.user_id == self.principal.user_id,
-                    Membership.status == "active",
-                )
-            )
+        membership = (
+            self._active_membership(workspace.organization_id)
+            if workspace.organization_id
+            else None
+        )
         all_grants = self.db.scalars(
             select(ResourceACL).where(
                 ResourceACL.workspace_id == workspace.id,
@@ -286,15 +302,11 @@ class AuthorizationService:
             and "workspace.write" not in workspace_permissions
         ):
             return set()
-        membership = None
-        if workspace.organization_id:
-            membership = self.db.scalar(
-                select(Membership).where(
-                    Membership.organization_id == workspace.organization_id,
-                    Membership.user_id == self.principal.user_id,
-                    Membership.status == "active",
-                )
-            )
+        membership = (
+            self._active_membership(workspace.organization_id)
+            if workspace.organization_id
+            else None
+        )
         grants_by_resource: dict[str, list[ResourceACL]] = {}
         for grant in self.db.scalars(
             select(ResourceACL).where(

@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import bindparam, or_, select, text
 from sqlalchemy.orm import Session
 
+from app.core.datetime_utils import normalize_utc
 from app.core.errors import AppError
 from app.domain.models import (
     ChatSession,
@@ -23,10 +24,6 @@ from app.domain.schemas.chat import (
 )
 from app.repositories.audit import AuditRepository
 from app.services.authorization import AuthorizationService
-
-
-def _utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
 def _quoted_fts_term(value: str) -> str:
@@ -463,7 +460,7 @@ class SessionRetrievalService:
                 "possibly_current": 0.55,
                 "superseded": 0.1,
             }[status]
-            created_at = max(_utc(item.created_at) for item in fragment_messages)
+            created_at = max(normalize_utc(item.created_at) for item in fragment_messages)
             age_days = max(0.0, (now - created_at).total_seconds() / 86_400)
             recency = math.exp(-age_days / 90.0) if payload.prefer_recent else 0.5
             score = (

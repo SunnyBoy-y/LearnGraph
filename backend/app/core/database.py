@@ -87,7 +87,12 @@ def _configure_sqlite_connection(dbapi_connection: Any, _: Any) -> None:
             raise RuntimeError("SQLite foreign key enforcement could not be enabled")
         cursor.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
         cursor.execute("PRAGMA temp_store=MEMORY")
-        cursor.execute("PRAGMA cache_size=-16000")
+        cursor.execute(f"PRAGMA cache_size={-32000 if settings.sqlite_read_only else -65536}")
+
+        database_path = cursor.execute("PRAGMA database_list").fetchone()[2]
+        is_network_path = str(database_path).startswith(("\\\\", "//"))
+        if database_path and not is_network_path and database_path != ":memory:":
+            cursor.execute("PRAGMA mmap_size=268435456")
 
         # A read-only companion process (currently the standalone preview
         # origin) shares the database volume with the API.  It must not execute
@@ -96,9 +101,6 @@ def _configure_sqlite_connection(dbapi_connection: Any, _: Any) -> None:
         if settings.sqlite_read_only:
             cursor.execute("PRAGMA query_only=ON")
             return
-
-        database_path = cursor.execute("PRAGMA database_list").fetchone()[2]
-        is_network_path = str(database_path).startswith(("\\\\", "//"))
         # WAL is required for concurrent readers/writers on a local desktop DB.
         # Check current mode read-only first so pool warmup connections avoid
         # acquiring a write lock when the database is already in WAL mode.
@@ -481,6 +483,11 @@ def record_sqlite_locked_retry() -> None:
     _sqlite_metrics_bump("locked_retries", 1.0)
 
 
+def sqlite_write_gate_busy() -> bool:
+    """Non-blocking check for whether another thread currently holds the SQLite write gate."""
+    return is_sqlite and _SQLITE_WRITE_LOCK.owner_thread_id() is not None
+
+
 def _sqlite_acquire_gate(conn: Any) -> int | None:
     """Block for the single-writer gate; return ownership token or None on timeout.
 
@@ -748,6 +755,8 @@ def run_wal_checkpoint(*, truncate: bool = True) -> dict[str, Any]:
             busy, log_frames, checkpointed_frames = conn.execute(
                 text(f"PRAGMA wal_checkpoint({mode})")
             ).fetchone()
+            if truncate and busy == 0:
+                conn.execute(text("PRAGMA optimize"))
             return {
                 "ok": bool(busy == 0),
                 "busy": int(busy),

@@ -1,21 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.datetime_utils import normalize_utc
 from app.domain.memory_event_models import LearningNodeState, MemoryScopeContext, utc_now
 from app.domain.models import Evidence
-
-
-def _as_utc(value: datetime | None) -> datetime | None:
-    """SQLite hands back naive datetimes while freshly created rows are aware."""
-
-    if value is None:
-        return None
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,8 +60,8 @@ class LearningStateProjector:
             source_ids.append(item.id)
             if item.result in {"incorrect", "failed", "misconception"}:
                 misconceptions.append({"evidence_id": item.id, "summary": item.summary[:240]})
-            if last_assessed is None or (_as_utc(item.updated_at) or utc_now()) > (
-                _as_utc(last_assessed) or utc_now()
+            if last_assessed is None or (normalize_utc(item.updated_at) or utc_now()) > (
+                normalize_utc(last_assessed) or utc_now()
             ):
                 last_assessed = item.updated_at
         score = weighted / total_weight if total_weight else 0.0
@@ -84,7 +77,7 @@ class LearningStateProjector:
         else:
             status = "learning"
         now = utc_now()
-        last_assessed_utc = _as_utc(last_assessed)
+        last_assessed_utc = normalize_utc(last_assessed)
         if (
             last_assessed_utc is not None
             and (now - last_assessed_utc).days >= 14

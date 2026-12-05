@@ -316,7 +316,7 @@ def test_sqlite_pragmas_configured_on_connect(tmp_path):
             assert int(conn.exec_driver_sql("PRAGMA foreign_keys").scalar()) == 1
             assert int(conn.exec_driver_sql("PRAGMA journal_size_limit").scalar()) == 67108864
             assert int(conn.exec_driver_sql("PRAGMA temp_store").scalar()) == 2
-            assert int(conn.exec_driver_sql("PRAGMA cache_size").scalar()) == -16000
+            assert int(conn.exec_driver_sql("PRAGMA cache_size").scalar()) == -65536
     finally:
         eng.dispose()
 

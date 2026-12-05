@@ -375,6 +375,17 @@ class GraphChangeSet(Base, TimestampMixin, WorkspaceScopedMixin):
 
 class ChatSession(Base, TimestampMixin, WorkspaceScopedMixin):
     __tablename__ = "chat_sessions"
+    __table_args__ = (
+        Index("ix_chat_sessions_workspace_updated_id", "workspace_id", "updated_at", "id"),
+        Index(
+            "ix_chat_sessions_workspace_status_pinned_updated",
+            "workspace_id",
+            "status",
+            "pinned",
+            "updated_at",
+            "id",
+        ),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     title: Mapped[str] = mapped_column(String(240))
     goal_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
@@ -991,6 +1002,10 @@ class ExternalAcquisitionFile(Base, TimestampMixin, WorkspaceScopedMixin):
 
 class FileRecord(Base, TimestampMixin, WorkspaceScopedMixin):
     __tablename__ = "files"
+    __table_args__ = (
+        Index("ix_files_workspace_status_created_id", "workspace_id", "lifecycle_status", "created_at", "id"),
+        Index("ix_files_workspace_sha256", "workspace_id", "sha256"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     original_name: Mapped[str] = mapped_column(String(255))
     object_key: Mapped[str] = mapped_column(String(500), unique=True)
@@ -1075,6 +1090,7 @@ class FileTextChunk(Base, TimestampMixin, WorkspaceScopedMixin):
     __tablename__ = "file_text_chunks"
     __table_args__ = (
         UniqueConstraint("workspace_id", "file_id", "ordinal", name="uq_file_text_chunk_ordinal"),
+        Index("ix_file_text_chunks_workspace_status_file", "workspace_id", "lifecycle_status", "file_id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     file_id: Mapped[str] = mapped_column(ForeignKey("files.id", ondelete="CASCADE"), index=True)
@@ -3283,6 +3299,9 @@ class MigrationJob(Base, TimestampMixin, WorkspaceScopedMixin):
 
 class AuditEvent(Base, TimestampMixin, WorkspaceScopedMixin):
     __tablename__ = "audit_events"
+    __table_args__ = (
+        Index("ix_audit_events_workspace_created", "workspace_id", "created_at"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     actor_id: Mapped[str] = mapped_column(String(64))
     action: Mapped[str] = mapped_column(String(120), index=True)
