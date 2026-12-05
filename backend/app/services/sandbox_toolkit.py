@@ -21,7 +21,7 @@ import threading
 import time
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.errors import AppError
 from app.domain.models import (
@@ -1229,6 +1229,21 @@ class SandboxToolkitMixin:
         )
         backend = self._runtime_backend(session)
         if payload.action == "open":
+            running_kernels = int(
+                self.db.scalar(
+                    select(func.count(SandboxKernel.id)).where(
+                        SandboxKernel.sandbox_session_id == session.id,
+                        SandboxKernel.status == "running",
+                    )
+                )
+                or 0
+            )
+            if running_kernels >= 4:
+                raise AppError(
+                    429,
+                    "sandbox_kernel_limit_reached",
+                    "Too many active notebook kernels in this sandbox session; close an existing kernel first",
+                )
             try:
                 handle = self._ensure_backend_session(session)
                 kernel_id = backend.kernel_open(
@@ -1306,11 +1321,18 @@ class SandboxToolkitMixin:
                 },
             }
         if payload.action == "close":
-            try:
-                handle = self._ensure_backend_session(session)
-                backend.kernel_close(handle, payload.kernel_id)
-            except (SandboxBackendUnavailable, SandboxBackendError):
-                pass
+            shared_instance = self._shared_instance_for_session(session)
+            resource_ref = (
+                shared_instance.backend_resource_ref
+                if shared_instance is not None
+                else session.backend_session_ref
+            )
+            if resource_ref:
+                try:
+                    handle = self._ensure_backend_session(session)
+                    backend.kernel_close(handle, payload.kernel_id)
+                except (SandboxBackendUnavailable, SandboxBackendError):
+                    pass
             rows = self.db.scalars(
                 select(SandboxKernel).where(
                     SandboxKernel.workspace_id == self.workspace_id,

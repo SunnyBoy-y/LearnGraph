@@ -249,6 +249,10 @@ class WebFetchContainerPool:
         with self._cond:
             return len(self._entries)
 
+    def is_idle_empty(self) -> bool:
+        with self._cond:
+            return len(self._entries) == 0 and self._reserving == 0
+
     # --- internals ----------------------------------------------------------
 
     def _prune_expired(self) -> int:
@@ -408,10 +412,20 @@ def prune_fetch_pools() -> dict[str, int]:
     never leak warm containers; also safe to call from tests.
     """
     with _registry_lock:
-        pools = list(_registry.values())
-    totals = {"evicted": 0, "pools": len(pools)}
-    for pool in pools:
+        items = list(_registry.items())
+    totals = {"evicted": 0, "pools": len(items), "removed_pools": 0}
+    empty_keys: list[FetchPoolKey] = []
+    for key, pool in items:
         totals["evicted"] += pool.prune_idle()
+        if pool.is_idle_empty():
+            empty_keys.append(key)
+    if empty_keys:
+        with _registry_lock:
+            for key in empty_keys:
+                pool = _registry.get(key)
+                if pool is not None and pool.is_idle_empty():
+                    _registry.pop(key, None)
+                    totals["removed_pools"] += 1
     return totals
 
 

@@ -9,6 +9,7 @@ service token) never appear in exceptions, reprs, or logs.
 
 from __future__ import annotations
 
+import atexit
 import threading
 import re
 import uuid
@@ -48,14 +49,34 @@ class SandboxdProtocolError(RuntimeError):
 
 _client_cache: dict[str, httpx.Client] = {}
 _client_cache_lock = threading.Lock()
+_MAX_CACHED_CLIENTS = 16
+
+
+def close_shared_clients() -> None:
+    """Close all cached httpx clients on process shutdown."""
+    with _client_cache_lock:
+        clients = list(_client_cache.values())
+        _client_cache.clear()
+    for client in clients:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+atexit.register(close_shared_clients)
 
 
 def _shared_client(url: str, connect_timeout: float, request_timeout: float) -> httpx.Client:
     """Process-wide shared connection pool per daemon URL."""
     key = f"{url}|{connect_timeout}|{request_timeout}"
+    evicted: httpx.Client | None = None
     with _client_cache_lock:
         client = _client_cache.get(key)
         if client is None:
+            if len(_client_cache) >= _MAX_CACHED_CLIENTS:
+                oldest_key = next(iter(_client_cache))
+                evicted = _client_cache.pop(oldest_key)
             client = httpx.Client(
                 base_url=url,
                 timeout=httpx.Timeout(
@@ -67,7 +88,12 @@ def _shared_client(url: str, connect_timeout: float, request_timeout: float) -> 
                 limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
             )
             _client_cache[key] = client
-        return client
+    if evicted is not None:
+        try:
+            evicted.close()
+        except Exception:
+            pass
+    return client
 
 
 class SandboxdClient:
