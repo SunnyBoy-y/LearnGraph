@@ -1,3 +1,4 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download";
 /**
  * Knowledge-graph export helpers: render the current React Flow graph as a
  * standalone SVG (vector) and rasterize it to PNG (2x) via canvas.
@@ -396,14 +397,7 @@ export function sanitizeFilename(value: string): string {
 async function triggerDownload(blob: Blob, filename: string): Promise<void> {
   // 移动端 WebView：纯前端生成的 blob 交给原生 base64 通道
   if (await saveBlobViaNative(blob, filename)) return;
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  downloadBlobInBrowser(blob, filename, 4_000);
 }
 
 /** Download the SVG document as a .svg file. */

@@ -1,3 +1,4 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Download, Link2, LoaderCircle, Search } from "lucide-react";
@@ -179,14 +180,7 @@ export function PaperBibtexButton({ sourceId }: { sourceId: string }) {
       const blob = new Blob([text], { type: "application/x-bibtex;charset=utf-8" });
       const filename = `paper-${sourceId}.bib`;
       if (await saveBlobViaNative(blob, filename)) return;
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadBlobInBrowser(blob, filename, 1_000);
     },
     onError: (error) => toast.error(errorText(error)),
   });

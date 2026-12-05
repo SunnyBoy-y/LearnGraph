@@ -1,3 +1,4 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { downloadStickerPack } from '@/api/stickers';
 import { saveBlobViaNative, nativeDownloadSupported } from './native-download';
 
@@ -7,12 +8,5 @@ export async function saveStickerArchive(id: string, name: string, market = fals
   const filename = `${safeName}.zip`;
   if (await saveBlobViaNative(blob, filename)) return;
   if (nativeDownloadSupported()) throw new Error('移动端保存失败，请在桌面浏览器下载');
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  downloadBlobInBrowser(blob, filename, 60_000);
 }

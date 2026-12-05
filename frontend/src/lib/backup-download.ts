@@ -1,3 +1,4 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download"
 import { downloadViaNative, nativeDownloadSupported, saveBlobViaNative, toAbsoluteApiUrl } from './native-download'
 
 type SavePicker = (options: { suggestedName: string; types: { description: string; accept: Record<string, string[]> }[] }) => Promise<{
@@ -51,14 +52,7 @@ export async function saveBackupDownload(request: () => Promise<Response>, name:
   const blob = new Blob(chunks, { type: 'application/zip' })
   if (await saveBlobViaNative(blob, name)) return
   if (nativeDownloadSupported()) throw new Error('移动端保存失败，请使用桌面浏览器下载。')
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = name
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  downloadBlobInBrowser(blob, name, 60_000)
 }
 
 /** Native browser/phone downloads stream the response directly to disk. */

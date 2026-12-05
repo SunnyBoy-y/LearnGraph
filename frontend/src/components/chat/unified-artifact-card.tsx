@@ -1,3 +1,4 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CircleAlert,
@@ -184,14 +185,7 @@ export function UnifiedArtifactCard({
         await downloadSvgImageBlob(new Blob([inlinePayload], { type: "image/svg+xml;charset=utf-8" }), downloadFilename);
         return;
       }
-      const blobUrl = URL.createObjectURL(new Blob([inlinePayload], { type: "text/html;charset=utf-8" }));
-      const anchor = document.createElement("a");
-      anchor.href = blobUrl;
-      anchor.download = downloadFilename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2_000);
+      downloadBlobInBrowser(new Blob([inlinePayload], { type: "text/html;charset=utf-8" }), downloadFilename);
     } finally {
       setDownloading(false);
     }

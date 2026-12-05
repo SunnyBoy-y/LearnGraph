@@ -1,3 +1,4 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download"
 import { useEffect, useState } from 'react'
 import {
   AlertCircle,
@@ -120,14 +121,7 @@ export function ChannelAttachmentPart({
     setDownloading(true)
     try {
       const blob = await downloadFile(part.file_id)
-      const url = URL.createObjectURL(blob)
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = label
-      document.body.appendChild(anchor)
-      anchor.click()
-      anchor.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      downloadBlobInBrowser(blob, label, 10_000)
     } catch {
       toast.error('附件资源暂不可用，无法下载')
     } finally {

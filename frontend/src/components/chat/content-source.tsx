@@ -1,16 +1,10 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 export function downloadContentSource(source: string, title: string, format: "svg" | "html") {
   const name = title.replace(/[\\/:*?"<>|]+/g, "_").trim() || "artifact";
   const filename = (format === "svg" ? /\.svg$/i : /\.html?$/i).test(name) ? name : `${name}.${format}`;
-  const url = URL.createObjectURL(new Blob([source], { type: format === "svg" ? "image/svg+xml;charset=utf-8" : "text/html;charset=utf-8" }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 2_000);
+  downloadBlobInBrowser(new Blob([source], { type: format === "svg" ? "image/svg+xml;charset=utf-8" : "text/html;charset=utf-8" }), filename);
 }
 
 export function ContentTextDialog({ title, text, open, onOpenChange }: {

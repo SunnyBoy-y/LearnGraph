@@ -1,3 +1,4 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { saveBlobViaNative } from "@/lib/native-download";
 import { sumMoney, validMoney } from "@/lib/money";
 import type { Provider } from "@/types/providers";
@@ -414,12 +415,5 @@ export async function saveCsv(rows: unknown[][], filename: string): Promise<void
     { type: "text/csv;charset=utf-8" },
   );
   if (await saveBlobViaNative(blob, filename)) return;
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlobInBrowser(blob, filename, 1_000);
 }

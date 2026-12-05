@@ -1,3 +1,4 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { Copy, Download } from "lucide-react";
 
 import { saveBlobViaNative } from "@/lib/native-download";
@@ -32,17 +33,7 @@ async function svgToPng(source: string): Promise<Blob> {
 
 export async function downloadSvgImageBlob(blob: Blob, filename: string) {
   if (await saveBlobViaNative(blob, filename)) return;
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  try {
-    anchor.click();
-  } finally {
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 2_000);
-  }
+  downloadBlobInBrowser(blob, filename);
 }
 
 async function copyImage(source: string) {

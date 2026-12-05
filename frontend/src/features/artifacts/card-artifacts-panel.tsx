@@ -1,3 +1,4 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -33,7 +34,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { Pagination } from "@/components/shared/pagination";
 import { Checkbox } from "@/components/ui/checkbox";
 import { applyRangeSelection, useEscapeKey } from "@/lib/list-selection";
-import { artifactDownload, downloadArtifacts, downloadBlob, processArtifactBatch, useGalleryScroll } from "./gallery-actions";
+import { artifactDownload, downloadArtifacts, processArtifactBatch, useGalleryScroll } from "./gallery-actions";
 import { toast } from "@/lib/notifications";
 
 import {
@@ -949,7 +950,7 @@ function ArtifactRuntimeDialog({
               </>
             ) : null}
             {download ? (
-              <Button onClick={() => downloadBlob(new Blob([download.content], { type: download.extension === "svg" ? "image/svg+xml;charset=utf-8" : "text/html;charset=utf-8" }), `${download.name}.${download.extension}`)} size="xs" type="button" variant="ghost">
+              <Button onClick={() => downloadBlobInBrowser(new Blob([download.content], { type: download.extension === "svg" ? "image/svg+xml;charset=utf-8" : "text/html;charset=utf-8" }), `${download.name}.${download.extension}`)} size="xs" type="button" variant="ghost">
                 <Download className="size-3.5" />下载 {download.extension.toUpperCase()}
               </Button>
             ) : null}

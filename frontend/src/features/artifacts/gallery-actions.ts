@@ -1,3 +1,4 @@
+import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigationType } from "react-router-dom";
 import { getArtifactCardPreview } from "@/api/artifacts";
@@ -10,17 +11,6 @@ export function artifactDownload(card: ArtifactCard, snapshot: Record<string, un
   const svg = resolveArtifactGalleryKind(card, snapshot) === "svg" ? extractPureSvgDataUrl(html).svgMarkup : undefined;
   const name = card.title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_").trim().slice(0, 100).replace(/^[.]+|[. ]+$/g, "") || "产物";
   return { name, extension: svg ? "svg" : "html", content: svg || html };
-}
-
-export function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 2_000);
 }
 
 export async function processArtifactBatch<T, R>(items: T[], run: (item: T) => Promise<R>) {
@@ -47,7 +37,7 @@ export async function downloadArtifacts(cards: ArtifactCard[]) {
     await zip.add(`${++count}-${name}.${extension}`, new TextReader(content));
   }
   const blob = await zip.close();
-  if (count) downloadBlob(blob, "LearnGraph-产物.zip");
+  if (count) downloadBlobInBrowser(blob, "LearnGraph-产物.zip");
   return { count, skipped: cards.length - count };
 }
 
