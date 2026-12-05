@@ -531,6 +531,10 @@ class _StreamingHTTPProvider:
                 if "web_search_call.results" not in include:
                     include.append("web_search_call.results")
                 payload["include"] = include
+        if _is_openai_origin(self.base_url):
+            cache_key = getattr(self, "prompt_cache_key", None)
+            if isinstance(cache_key, str) and cache_key.strip():
+                payload.setdefault("prompt_cache_key", cache_key.strip()[:64])
         return payload
 
     def _supports_responses_image_search(self) -> bool:

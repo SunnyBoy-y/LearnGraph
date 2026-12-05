@@ -34,14 +34,16 @@ def memory_opt_out(text: str) -> bool:
     return bool(_NO_MEMORY.search(text))
 
 
-def search_policy(enabled: bool, results: bool) -> str:
+def search_state(enabled: bool, results: bool) -> str:
     if results:
-        state = "本轮已有检索证据；以实际提供的来源为准。"
-    elif enabled:
-        state = "本轮联网已启用，以实际可用能力和工具回执为准。"
-    else:
-        state = "本轮未启用网页检索，不能声称已核实外部信息。"
-    return SEARCH_POLICY + "\n" + state
+        return "本轮已有检索证据；以实际提供的来源为准。"
+    if enabled:
+        return "本轮联网已启用，以实际可用能力和工具回执为准。"
+    return "本轮未启用网页检索，不能声称已核实外部信息。"
+
+
+def search_policy(enabled: bool, results: bool) -> str:
+    return SEARCH_POLICY + "\n" + search_state(enabled, results)
 
 
 def evidence_block(kind: str, content: str) -> str:

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
+import { useReducedMotionPreference } from "@/lib/motion-preferences";
 import { createPortal } from "react-dom";
 import { Mic, MicOff, LoaderCircle, PhoneOff } from "lucide-react";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
@@ -598,17 +599,6 @@ function orbMustYield(target: Element | null): boolean {
   });
 }
 
-function orbPrefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return false;
-  }
-  try {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * The orb: a visual meter for both sides of the conversation -- and, since
  * 2026-09-18, a small toy.
@@ -657,15 +647,7 @@ export function VoiceOrb({
   } | null>(null);
   /** Set while a grab is in flight, so it cannot become a click underneath. */
   const swallowClickRef = useRef(false);
-  const [reducedMotion, setReducedMotion] = useState(orbPrefersReducedMotion);
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const changed = () => setReducedMotion(media.matches);
-    changed();
-    media.addEventListener?.("change", changed);
-    return () => media.removeEventListener?.("change", changed);
-  }, []);
+  const reducedMotion = useReducedMotionPreference();
   // The loop reads the latest state through a ref so it never has to restart.
   const signalRef = useRef<OrbSignal>({ audioLevel, listening: isListening, speaking: isSpeaking });
   signalRef.current = { audioLevel, listening: isListening, speaking: isSpeaking };
@@ -724,6 +706,7 @@ export function VoiceOrb({
     // ResizeObserver does not report position-only layout shifts. Match the
     // normal mode's slow measurement cadence without an animation loop.
     const positionTimer = reducedMotion ? window.setInterval(() => {
+      if (document.hidden) return;
       const rect = anchor.getBoundingClientRect();
       if (rect.left + rect.width / 2 !== engine.homeX || rect.top + rect.height / 2 !== engine.homeY) onViewportChange();
     }, 500) : null;
@@ -740,6 +723,7 @@ export function VoiceOrb({
       // loudness, read straight from the signal rather than integrated, because
       // the loop below is what would normally advance it.
       const paint = () => {
+        if (document.hidden) return;
         const signal = signalRef.current;
         sync();
         engine.energy = orbTargetLevel(Math.max(0, Math.min(1, signal.audioLevel)), signal, 0);
@@ -747,9 +731,11 @@ export function VoiceOrb({
         drawOrb(context, engine, false);
       };
       paintRef.current = paint;
+      document.addEventListener("visibilitychange", paint);
       paint();
       return () => {
         paintRef.current = null;
+        document.removeEventListener("visibilitychange", paint);
         stopListening();
       };
     }

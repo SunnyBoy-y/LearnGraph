@@ -45,6 +45,16 @@ describe("citation Markdown integration", () => {
     expect(await screen.findByRole("link", { name: /Updated title/ })).toHaveAttribute("href", "https://one.example/paper");
     expect(screen.getByRole("dialog")).toBe(existingCard);
     expect(screen.getByText("array[1]")).toBeInTheDocument();
+
+    const resumedText = { ...textPart, content: `${textPart.content}\n\n恢复后的内容。` };
+    rerender(<MessagePartRenderer part={resumedText} siblingParts={[resumedText, updated]} streaming />);
+    expect(await screen.findByText("恢复后的内容。")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /Updated publisher/ }));
+    const resumedCard = await screen.findByRole("dialog");
+
+    rerender(<MessagePartRenderer part={resumedText} siblingParts={[resumedText, updated]} />);
+    expect(await screen.findByRole("link", { name: /Updated title/ })).toHaveAttribute("href", "https://one.example/paper");
+    expect(screen.getByRole("dialog")).toBe(resumedCard);
   });
 
   it("hides legacy provider IDs and only opens the URL supplied by a verified source", async () => {

@@ -39,6 +39,34 @@ function openDatabase(): Promise<IDBDatabase | null> {
 }
 function emit(scope: string) { listeners.get(scope)?.forEach(listener => listener()) }
 
+function collectBlobUrls(value: unknown, target: Set<string>): void {
+  if (Array.isArray(value)) {
+    for (const item of value) collectBlobUrls(item, target)
+    return
+  }
+  if (!value || typeof value !== 'object') return
+  const record = value as Record<string, unknown>
+  if (record.type === 'file' && typeof record.url === 'string' && record.url.startsWith('blob:')) {
+    target.add(record.url)
+    return
+  }
+  if (Array.isArray(record.files)) collectBlobUrls(record.files, target)
+}
+
+function revokeRemovedBlobUrls(previousValue: unknown, nextValue: unknown): void {
+  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return
+  const previous = new Set<string>()
+  collectBlobUrls(previousValue, previous)
+  if (!previous.size) return
+  const next = new Set<string>()
+  collectBlobUrls(nextValue, next)
+  for (const url of previous) {
+    if (!next.has(url)) {
+      try { URL.revokeObjectURL(url) } catch { /* ignore invalid blob url */ }
+    }
+  }
+}
+
 /** Rebuild preview URLs from durable Blobs; never reuse a previous document's blob URL. */
 function revive(value: unknown, missing: string[]): unknown {
   if (Array.isArray(value)) return value.map(item => revive(item, missing)).filter(item => item !== undefined)
@@ -63,6 +91,7 @@ function getRecord(scope: string): DraftRecord {
     let removed = false
     try { removed = existing.persisted && localStorage.getItem(STORAGE_PREFIX + scope) === null } catch { /* private mode */ }
     if (!removed) return existing
+    revokeRemovedBlobUrls(existing.fields, undefined)
     records.delete(scope)
   }
   let fields: Record<string, unknown> = {}
@@ -156,6 +185,7 @@ export function writeComposerField<T>(scope: string, field: string, update: SetS
   const current = readComposerField(scope, field, initial)
   const next = typeof update === 'function' ? (update as (previous: T) => T)(current) : update
   if (Object.is(current, next)) return
+  if (field === 'files' || field === 'queue') revokeRemovedBlobUrls(current, next)
   record.fields = { ...record.fields, [field]: next }
   record.changed.add(field)
   record.updatedAt = Math.max(Date.now(), record.updatedAt + 1)

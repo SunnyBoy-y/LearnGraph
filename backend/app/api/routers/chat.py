@@ -107,6 +107,7 @@ from app.providers.factory import (
 from app.services.chat import ChatService
 from app.services.dictation import (
     DictationService,
+    MAX_DICTATION_SEGMENT_BYTES,
     authenticate_realtime_dictation,
     build_openai_realtime_audio_frame,
     build_openai_realtime_finish,
@@ -759,7 +760,19 @@ async def transcribe_dictation_segment(
     microphone session keeps running while earlier segments upload.
     """
 
-    content = await file.read()
+    chunks = bytearray()
+    while True:
+        chunk = await file.read(65536)
+        if not chunk:
+            break
+        if len(chunks) + len(chunk) > MAX_DICTATION_SEGMENT_BYTES:
+            raise AppError(
+                413,
+                "audio_segment_too_large",
+                "Dictation segments are limited to 10 MB; upload longer audio as a stored file instead",
+            )
+        chunks.extend(chunk)
+    content = bytes(chunks)
     return DictationTranscriptionView.model_validate(
         DictationService(
             db, context.workspace_id, context.principal.user_id, settings

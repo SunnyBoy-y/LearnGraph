@@ -13,7 +13,7 @@ from app.services.token_estimate import estimate_tokens
 
 DEFAULT_CHAT_COMPACTION_RATIO = 0.8
 DEFAULT_AGENT_COMPACTION_RATIO = 0.78
-MICROCOMPACT_TRIGGER_RATIO = 0.55
+MICROCOMPACT_TRIGGER_RATIO = 0.78
 MICROCOMPACT_MARKER = "[Earlier tool output cleared by microcompact:"
 IN_LOOP_SUMMARY_PREFIX = "Durable in-loop summary of earlier execution steps"
 REHYDRATION_PREFIX = "Compaction working-state rehydration"
@@ -76,6 +76,7 @@ def estimate_provider_messages_tokens(
     tool_definitions: Sequence[dict[str, Any]] | None = None,
 ) -> int:
     payloads: list[dict[str, Any]] = []
+    media_tokens = 0
     for message in messages:
         payload = message.as_payload()
         if message.content_parts and isinstance(payload.get("content"), list):
@@ -83,15 +84,20 @@ def estimate_provider_messages_tokens(
             for part in payload["content"]:
                 if not isinstance(part, dict):
                     continue
-                if part.get("type") in {"image_url", "video_url"}:
-                    redacted.append({"type": part["type"], "omitted": True})
+                part_type = part.get("type")
+                if part_type == "image_url":
+                    media_tokens += 768
+                    redacted.append({"type": "image_url", "omitted": True})
+                elif part_type == "video_url":
+                    media_tokens += 2048
+                    redacted.append({"type": "video_url", "omitted": True})
                 else:
                     redacted.append(part)
             payload["content"] = redacted
         if message.response_items:
             payload["response_items"] = message.response_items
         payloads.append(payload)
-    total = estimate_tokens(json.dumps(payloads, ensure_ascii=False, sort_keys=True))
+    total = estimate_tokens(json.dumps(payloads, ensure_ascii=False, sort_keys=True)) + media_tokens
     return total + estimate_tool_definitions_tokens(tool_definitions)
 
 
@@ -581,6 +587,74 @@ def _is_prior_in_loop_meta_system(message: ProviderChatMessage) -> bool:
     )
 
 
+def _head_tail_truncate(text: str, max_chars: int) -> str:
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    if max_chars < 120:
+        return text[:max_chars]
+    head_len = int(max_chars * 0.6)
+    tail_len = max(0, max_chars - head_len - 48)
+    omitted = len(text) - head_len - tail_len
+    return (
+        f"{text[:head_len]}\n"
+        f"... [truncated {omitted} chars to fit context budget] ...\n"
+        f"{text[-tail_len:] if tail_len else ''}"
+    )
+
+
+def _truncate_oversized_messages_to_budget(
+    messages: list[ProviderChatMessage],
+    *,
+    max_input_tokens: int,
+    tool_definitions: Sequence[dict[str, Any]] | None,
+) -> tuple[list[ProviderChatMessage], bool]:
+    """Last-resort head/tail truncation when a single unit/tool result exceeds budget."""
+    current = list(messages)
+    current_tokens = estimate_provider_messages_tokens(current, tool_definitions)
+    if current_tokens <= max_input_tokens:
+        return current, False
+
+    changed = False
+    # Pass 1: shrink bulky tool outputs first, then non-leading user/assistant texts.
+    for target_roles in ({"tool"}, {"user", "assistant"}):
+        if current_tokens <= max_input_tokens:
+            break
+        candidates = [
+            (idx, len(msg.content or ""))
+            for idx, msg in enumerate(current)
+            if msg.role in target_roles
+            and isinstance(msg.content, str)
+            and len(msg.content) > 800
+            and not (idx == 0 and msg.role == "system")
+        ]
+        candidates.sort(key=lambda item: item[1], reverse=True)
+        for idx, orig_len in candidates:
+            if current_tokens <= max_input_tokens:
+                break
+            excess_tokens = current_tokens - max_input_tokens
+            # Trim slightly more than the token excess (conservative ~2 chars/token for CJK/code mix).
+            cut_chars = max(400, int(excess_tokens * 2.2) + 400)
+            target_chars = max(400, orig_len - cut_chars)
+            if target_chars >= orig_len:
+                continue
+            msg = current[idx]
+            new_content = _head_tail_truncate(msg.content or "", target_chars)
+            if new_content != msg.content:
+                current[idx] = ProviderChatMessage(
+                    role=msg.role,
+                    content=new_content,
+                    reasoning_content=msg.reasoning_content,
+                    tool_calls=msg.tool_calls,
+                    tool_call_id=msg.tool_call_id,
+                    response_items=msg.response_items,
+                    content_parts=msg.content_parts,
+                    context_kind=msg.context_kind,
+                )
+                changed = True
+                current_tokens = estimate_provider_messages_tokens(current, tool_definitions)
+    return current, changed
+
+
 def compact_in_loop_provider_messages(
     messages: Sequence[ProviderChatMessage],
     *,
@@ -589,6 +663,7 @@ def compact_in_loop_provider_messages(
     summary_fn: Callable[[str, str], str] | None = None,
     rehydration_note: str = "",
     tool_definitions: Sequence[dict[str, Any]] | None = None,
+    max_input_tokens: int | None = None,
 ) -> tuple[list[ProviderChatMessage], InLoopCompactionResult]:
     """Pi-style Split-Turn in-loop compaction preserving atomic tool-step boundaries."""
 
@@ -614,6 +689,23 @@ def compact_in_loop_provider_messages(
     conversation = list(messages[rest_start:])
     units = _split_provider_units(conversation)
     if len(units) <= max(1, min_keep_units):
+        if max_input_tokens is not None and tokens_before > max_input_tokens:
+            truncated, truncated_changed = _truncate_oversized_messages_to_budget(
+                list(messages),
+                max_input_tokens=max_input_tokens,
+                tool_definitions=tool_definitions,
+            )
+            if truncated_changed:
+                tokens_after = estimate_provider_messages_tokens(truncated, tool_definitions)
+                if tokens_after < tokens_before:
+                    return truncated, InLoopCompactionResult(
+                        compacted=True,
+                        dropped_message_count=0,
+                        kept_message_count=len(truncated),
+                        tokens_before=tokens_before,
+                        tokens_after=tokens_after,
+                        summary_kind="head_tail_truncation",
+                    )
         return list(messages), InLoopCompactionResult(
             compacted=False,
             dropped_message_count=0,
@@ -686,6 +778,16 @@ def compact_in_loop_provider_messages(
                 compacted_messages.append(msg)
 
     tokens_after = estimate_provider_messages_tokens(compacted_messages, tool_definitions)
+    if max_input_tokens is not None and tokens_after > max_input_tokens:
+        truncated, truncated_changed = _truncate_oversized_messages_to_budget(
+            compacted_messages,
+            max_input_tokens=max_input_tokens,
+            tool_definitions=tool_definitions,
+        )
+        if truncated_changed:
+            compacted_messages = truncated
+            tokens_after = estimate_provider_messages_tokens(compacted_messages, tool_definitions)
+            summary_kind = f"{summary_kind}+truncation"
     if tokens_after >= tokens_before:
         return list(messages), InLoopCompactionResult(
             compacted=False,

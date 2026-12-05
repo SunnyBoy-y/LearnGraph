@@ -6,6 +6,14 @@ import {
 import type { UnknownRecord } from "@/types/common";
 import type { MessagePart } from "@/types/sessions";
 
+export function finalAnswerUpdate(event: Record<string, unknown>): { parts?: MessagePart[]; deferred: boolean } {
+  const payload = event.payload as Record<string, unknown> | undefined;
+  return {
+    deferred: payload?.answer_finalizing === true,
+    parts: Array.isArray(payload?.answer_parts) ? payload.answer_parts as MessagePart[] : undefined,
+  };
+}
+
 /**
  * Multi-step agent process that belongs inside the outer "正在思考" collapsible.
  * Includes model reasoning text so the user can expand one fold to read thoughts.
@@ -305,20 +313,27 @@ export interface DisplayGroupOptions {
  * Frozen segment ids depend on source offsets, never on arriving token count.
  */
 export function placeRichResponseParts(parts: MessagePart[]): MessagePart[] {
-  const byBlock = new Map(parts.filter(part => part.type === "ui" || part.type === "svg").map(part => [part.data?.block_id, part]));
-  if (!byBlock.size) return parts;
+  const references = new Map<string, MessagePart>();
+  for (const part of parts) {
+    if (!isArtifactPart(part) || isFailedArtifactPart(part) || part.data?.state === "removed") continue;
+    for (const field of ["block_id", "file_id", "bundle_id"]) {
+      const value = part.data?.[field];
+      if (typeof value === "string" && !references.has(`${field}:${value}`)) references.set(`${field}:${value}`, part);
+    }
+  }
+  if (!references.size) return parts;
   const moved = new Set<string>();
   const expanded = parts.flatMap(part => {
     const text = part.content;
-    if (part.type !== "text" || !text || !/\[\[\s*artifact\s*:\s*block_id\s*:/i.test(text)) return [{ part, placed: false }];
+    if (part.type !== "text" || !text || !/\[\[\s*artifact\s*:/i.test(text)) return [{ part, placed: false }];
     const result: { part: MessagePart; placed: boolean }[] = [];
     let offset = 0;
-    for (const match of text.matchAll(/\[\[\s*artifact\s*:\s*block_id\s*:\s*([a-zA-Z0-9_-]+)((?:\s*\|\s*[a-z_]+\s*=\s*[a-z0-9_-]+)*)\s*\]\]/gi)) {
-      const block = byBlock.get(match[1]);
+    for (const match of text.matchAll(/\[\[\s*artifact\s*:\s*(block_id|file_id|bundle_id)\s*:\s*([^|\]\s]+)((?:\s*\|\s*(?:layout|mode)\s*=\s*[a-z_]+)*)\s*\]\]/gi)) {
+      const block = references.get(`${match[1].toLowerCase()}:${match[2]}`);
       if (!block || moved.has(block.id)) continue;
       const start = match.index!;
       if (start > offset) result.push({ part: { ...part, id: offset ? `${part.id}:rich:${offset}` : part.id, content: text.slice(offset, start), content_delta: undefined }, placed: false });
-      const rawOpts = match[2] ?? "";
+      const rawOpts = match[3] ?? "";
       let nextBlock = block;
       if (rawOpts) {
         const modeMatch = /\|\s*mode\s*=\s*(inline|artifact)/i.exec(rawOpts);
@@ -428,6 +443,7 @@ export function groupPartsForDisplay(
 ): DisplaySegment[] {
   const { parts: reconciled, entriesByPartId } = reconcileArtifacts(parts);
   const ordered = placeRichResponseParts(orderedMessageParts(reconciled));
+  const ordinalFlow = options?.live || ordered.some(part => part.data?.answer_flow === "ordinal");
   const boundaryIndex = findFinalAnswerBoundaryIndex(ordered, options?.boundary);
   // New-protocol messages carry a live boundary, durable `kind` marks on
   // text parts, or the streaming flag. Old history has none of these
@@ -451,11 +467,9 @@ export function groupPartsForDisplay(
       processParts.push(part);
       continue;
     }
-    // Graph review cards stay at the end of the answer body so mid-turn tool
-    // emission does not interrupt narration; actions are also locked while
-    // the assistant message is still streaming.
     if (isGraphUpdateProposalPart(part)) {
-      deferredGraphProposals.push(part);
+      if (ordinalFlow) answerParts.push(part);
+      else deferredGraphProposals.push(part);
       continue;
     }
     // Reasoning + tools + agent steps always fold into the thinking chain,
@@ -488,10 +502,8 @@ export function groupPartsForDisplay(
         answerParts.push(part);
         continue;
       }
-      // Agent streams can emit answer.started only after all text deltas.
-      // Hiding unclassified text until then turns a real token stream into
-      // an all-at-once answer. Explicit process kinds still fold normally.
-      if (options?.live && !part.data?.kind) {
+      // An unclassified paragraph remains readable through answer.started and completion.
+      if (!part.data?.kind || part.data?.kind === "answer_continuation") {
         answerParts.push(part);
         continue;
       }
@@ -510,7 +522,9 @@ export function groupPartsForDisplay(
     answerParts.push(part);
   }
 
-  const composedAnswer = composeAnswerOrdering(answerParts, entriesByPartId);
+  const composedAnswer = ordinalFlow
+    ? answerParts
+    : composeAnswerOrdering(answerParts, entriesByPartId);
   composedAnswer.push(...deferredGraphProposals);
   const segments: DisplaySegment[] = [];
   if (processParts.length) {

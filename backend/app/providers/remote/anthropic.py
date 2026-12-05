@@ -111,14 +111,42 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
         return self._http_client
 
     @staticmethod
-    def _system_with_cache_control(system: str) -> list[dict[str, Any]]:
-        return [
-            {
-                "type": "text",
-                "text": system,
-                "cache_control": {"type": "ephemeral"},
-            }
-        ]
+    def _system_with_cache_control(
+        system: str | None,
+        dynamic_system: str | None = None,
+    ) -> list[dict[str, Any]]:
+        blocks: list[dict[str, Any]] = []
+        if system:
+            blocks.append(
+                {
+                    "type": "text",
+                    "text": system,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            )
+        if dynamic_system:
+            blocks.append({"type": "text", "text": dynamic_system})
+        return blocks
+
+    @staticmethod
+    def _apply_message_cache_breakpoint(body: list[dict[str, Any]]) -> None:
+        if len(body) < 2:
+            return
+        target = body[-2]
+        content = target.get("content")
+        if isinstance(content, str):
+            if content:
+                target["content"] = [
+                    {
+                        "type": "text",
+                        "text": content,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ]
+        elif isinstance(content, list) and content:
+            last = content[-1]
+            if isinstance(last, dict) and last.get("type") in {"text", "tool_result", "tool_use", "image"}:
+                last["cache_control"] = {"type": "ephemeral"}
 
     def _messages_url(self) -> str:
         root = self.base_url
@@ -269,13 +297,19 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
         return payload
 
     @staticmethod
-    def _split_system(messages: list[ProviderChatMessage]) -> tuple[str | None, list[dict[str, Any]]]:
+    def _split_system(
+        messages: list[ProviderChatMessage],
+    ) -> tuple[str | None, str | None, list[dict[str, Any]]]:
         system_parts: list[str] = []
+        dynamic_system_parts: list[str] = []
         body: list[dict[str, Any]] = []
         for message in messages:
             if message.role == "system":
                 if message.content:
-                    system_parts.append(message.content)
+                    if message.context_kind == "turn_runtime_policy":
+                        dynamic_system_parts.append(message.content)
+                    else:
+                        system_parts.append(message.content)
                 continue
             if message.role == "tool":
                 body.append(
@@ -348,7 +382,8 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
                 content = message.content or ""
             body.append({"role": "user" if message.role == "user" else "assistant", "content": content})
         system = "\n\n".join(system_parts) if system_parts else None
-        return system, body
+        dynamic_system = "\n\n".join(dynamic_system_parts) if dynamic_system_parts else None
+        return system, dynamic_system, body
 
     @staticmethod
     def _tools_payload(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
@@ -415,15 +450,16 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
     ) -> Iterable[ProviderStreamEvent]:
         self.last_usage = {}
         self.last_request_id = None
-        system, body = self._split_system(messages)
+        system, dynamic_system, body = self._split_system(messages)
+        self._apply_message_cache_breakpoint(body)
         payload: dict[str, Any] = {
             "model": self.model_id,
             "messages": body,
             "max_tokens": self.max_output_tokens,
             "stream": True,
         }
-        if system:
-            payload["system"] = self._system_with_cache_control(system)
+        if system or dynamic_system:
+            payload["system"] = self._system_with_cache_control(system, dynamic_system)
         tools_payload = self._tools_payload(tools)
         if tools_payload:
             payload["tools"] = tools_payload

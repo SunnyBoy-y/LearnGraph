@@ -289,11 +289,9 @@ export function useRailConversationModel(
             type="button"
           >
             <span>
-              {modeMenuOpen
-                ? "生成配置"
-                : responseMode === "fast"
-                  ? "极速"
-                  : thinkingLabels[effectiveThinkingMode]}
+              {responseMode === "fast"
+                ? "极速"
+                : thinkingLabels[effectiveThinkingMode]}
             </span>
             <ChevronDown aria-hidden="true" className="size-3.5" />
           </button>

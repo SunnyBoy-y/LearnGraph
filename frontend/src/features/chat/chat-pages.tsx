@@ -257,6 +257,7 @@ import {
   type PromptInputMessage,
 } from "@/components/ai-elements/prompt-input";
 import { ChatStreamPartRenderer } from "@/components/chat/chat-stream-part-renderer";
+import { UserMessageParts } from "@/components/chat/user-message-parts";
 import {
   dataUrlToFile,
   isNativeApp,
@@ -437,6 +438,7 @@ import {
 import { useSessionNeighborhood } from "@/lib/session-queries";
 import {
   groupPartsForDisplay,
+  finalAnswerUpdate,
   isReasoningTextPart,
   orderedMessageParts,
   thinkingDurationSeconds,
@@ -1604,6 +1606,8 @@ function applyStreamUpdates(
 ): Message {
   return updates.reduce<Message>((current, data) => {
     const eventType = streamEventType(data);
+    const finalAnswer = finalAnswerUpdate(data);
+    if (finalAnswer.deferred) return current;
     if (
       eventType === "provider.retry.scheduled" ||
       eventType === "provider.retry.started" ||
@@ -1627,6 +1631,7 @@ function applyStreamUpdates(
       return {
         ...current,
         status: "completed",
+        parts: finalAnswer.parts ?? current.parts,
         provider_trace: mergedTrace,
       };
     }
@@ -1969,6 +1974,10 @@ function UserMessage({
   const userTextRef = useRef<HTMLParagraphElement | null>(null);
   const stickerText = message.parts.filter(part => part.type === "sticker").map(part => `[表情：${String(part.data?.alt ?? "表情包")}]`).join("\n");
   const copyText = [message.content === "[表情]" ? "" : message.content, stickerText].filter(Boolean).join("\n");
+  const hasStickerOnly =
+    message.parts.some((part) => part.type === "sticker") &&
+    !message.parts.some((part) => part.type === "text");
+  const hasUserText = Boolean(message.content.trim()) && !hasStickerOnly;
 
   const markedSegments = useMemo(() => {
     const marks = selectionMarks
@@ -2009,58 +2018,56 @@ function UserMessage({
       from="user"
       id={`conversation-jump-${message.id}`}
     >
-      <MessageContent
-        className={editing ? "w-full sm:max-w-xl" : undefined}
-        data-message-content
-      >
-        {editing ? (
-          <div className="space-y-2">
-            <Textarea
-              aria-label="编辑消息"
-              autoFocus
-              className="min-h-24 bg-background/80 text-sm"
-              disabled={disabled}
-              onChange={(event) => onEditValueChange(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                  event.preventDefault();
-                  onSaveEdit();
-                }
-              }}
-              value={editValue}
-            />
-            <div className="flex justify-end gap-2">
-              <Button
+      {!editing ? (
+        <div className="user-message-parts-stack">
+          <UserMessageParts includeStickers parts={message.parts} />
+        </div>
+      ) : null}
+      {editing || hasUserText ? (
+        <MessageContent
+          className={editing ? "w-full sm:max-w-xl" : undefined}
+          data-message-content
+        >
+          {editing ? (
+            <div className="space-y-2">
+              <Textarea
+                aria-label="编辑消息"
+                autoFocus
+                className="min-h-24 bg-background/80 text-sm"
                 disabled={disabled}
-                onClick={onCancelEdit}
-                size="xs"
-                type="button"
-                variant="ghost"
-              >
-                取消
-              </Button>
-              <Button
-                disabled={disabled || !editValue.trim()}
-                onClick={onSaveEdit}
-                size="xs"
-                type="button"
-              >
-                <Check className="size-3.5" />
-                保存并重新回答
-              </Button>
+                onChange={(event) => onEditValueChange(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                    event.preventDefault();
+                    onSaveEdit();
+                  }
+                }}
+                value={editValue}
+              />
+              <div className="flex justify-end gap-2">
+                <Button
+                  disabled={disabled}
+                  onClick={onCancelEdit}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  取消
+                </Button>
+                <Button
+                  disabled={disabled || !editValue.trim()}
+                  onClick={onSaveEdit}
+                  size="xs"
+                  type="button"
+                >
+                  <Check className="size-3.5" />
+                  保存并重新回答
+                </Button>
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {message.parts
-              .filter((part) =>
-                ["attachment", "document_selection", "selection_quote", "sticker"].includes(
-                  part.type,
-                ),
-              )
-              .map((part) => <ChatStreamPartRenderer key={part.id} part={part} />)}
+          ) : (
             <ExpandableContent
-              className={message.parts.some(part => part.type === "sticker") && !message.parts.some(part => part.type === "text") ? "hidden" : "user-message-text-expandable"}
+              className="user-message-text-expandable"
               contentClassName="user-message-text-expandable__body"
               label="消息正文"
               lineLimit={USER_MESSAGE_LINE_LIMIT}
@@ -2094,9 +2101,9 @@ function UserMessage({
                 )}
               </p>
             </ExpandableContent>
-          </div>
-        )}
-      </MessageContent>
+          )}
+        </MessageContent>
+      ) : null}
       {!editing && message.provider_trace?.voice_segment !== true ? (
         <MessageActions className="chat-message-actions--user min-h-8 justify-end opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           {message.provider_trace?.retryable === true && onRetryVoice ? (
@@ -5161,6 +5168,13 @@ export function ChatCanvasPage() {
         // the durable message reflected from the server can render its
         // "已中断（可重试）" affordance; it is not an error.
         if (type === "message.interrupted") completed = true;
+        handleCompactionStreamEvent(
+          type,
+          typeof data.payload === "object" && data.payload !== null
+            ? (data.payload as Record<string, unknown>)
+            : undefined,
+          streamSessionId,
+        );
         if ((type || isMessagePart(data.part)) && isViewing()) {
           setStatus("streaming");
           setStreamConnectionNotice(null);
@@ -5700,6 +5714,31 @@ export function ChatCanvasPage() {
   });
   const [statsSheetSession, setStatsSheetSession] = useState<string | null>(null);
   const statsAvailable = contextUsageEnabled && generationMode === "text" && sessionId !== "new" && Boolean(contextUsage.data);
+  const handleCompactionStreamEvent = useCallback(
+    (
+      type: string | null | undefined,
+      payload: Record<string, unknown> | undefined,
+      targetSessionId: string,
+    ) => {
+      if (type === "context.compaction.started") {
+        toast.info("正在压缩上下文以释放空间…");
+        return;
+      }
+      if (type === "context.compaction.completed") {
+        void queryClient.invalidateQueries({
+          queryKey: workspaceQueryKey(workspaceId, "context-usage", targetSessionId),
+        });
+        const before = typeof payload?.estimated_tokens_before === "number" ? payload.estimated_tokens_before : null;
+        const after = typeof payload?.estimated_tokens_after === "number" ? payload.estimated_tokens_after : null;
+        if (before !== null && after !== null && after < before) {
+          toast.success(`上下文已自动压缩（${Math.round(before / 1000)}k → ${Math.round(after / 1000)}k tok）`);
+        } else {
+          toast.success("上下文已自动压缩");
+        }
+      }
+    },
+    [queryClient, workspaceId],
+  );
   const autoTitleModel = useMemo(
     () =>
       readChatFeatureModelSetting(
@@ -7240,6 +7279,7 @@ export function ChatCanvasPage() {
                     });
                 }
               }
+              handleCompactionStreamEvent(type, eventPayload, targetSessionId);
               if (type === "message.completed" || type === "message.interrupted") completed = true;
               if (type === "message.failed") {
                 const errorPayload =
@@ -7879,9 +7919,8 @@ export function ChatCanvasPage() {
                     localFile,
                     mediaType: "text/markdown",
                     type: "file",
-                    // FileUIPart 类型要求 url；上传路径优先使用 localFile，
-                    // 此 blob URL 仅作占位，随页面卸载由浏览器回收。
-                    url: URL.createObjectURL(localFile),
+                    // FileUIPart 类型要求 url；上传路径优先使用 localFile，无需创建额外的 blob URL。
+                    url: "",
                   },
                 ];
               })();
@@ -9771,6 +9810,13 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         }
         const type = streamEventType(data);
         if (type === "message.completed" || type === "message.interrupted") completed = true;
+        handleCompactionStreamEvent(
+          type,
+          typeof data.payload === "object" && data.payload !== null
+            ? (data.payload as Record<string, unknown>)
+            : undefined,
+          sourceSessionId,
+        );
         if (type === "message.failed")
           terminalFailure = "重试版本生成失败，失败记录已保留。";
         if (type === "message.cancelled") terminalFailure = "生成已取消。";
@@ -9980,6 +10026,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
   const voiceDialBlocked = streamOrSubmitted || goalFlow.busy || longGoalActive || stopState.phase !== "idle";
   const composerShowsInterrupt =
     !voiceModeOpen && !composerHasDraft && streamOrSubmitted && !goalFlow.busy;
+  const showComposerSubmit = composerHasDraft || composerShowsInterrupt;
   const enterGoalMode = useCallback(() => {
     goalModeExitedManuallyRef.current = false;
     setDismissedMention(composerText);
@@ -11129,11 +11176,21 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                           ? () => {
                               void (async () => {
                                 try {
-                                  await compactSessionContext(sessionId, {
+                                  const res = await compactSessionContext(sessionId, {
                                     provider_id: activeModelProvider?.id,
                                     model_id: selectedModel?.id,
                                     agent_mode: effectiveAgentMode,
+                                    force: true,
                                   });
+                                  void queryClient.invalidateQueries({
+                                    queryKey: workspaceQueryKey(workspaceId, "context-usage", sessionId),
+                                  });
+                                  if (res.skipped) {
+                                    toast.warning(
+                                      "当前上下文没有可压缩的早期消息，请尝试精简当前输入或开启新会话",
+                                    );
+                                    return;
+                                  }
                                   toast.success("已压缩上下文，请确认重试配置或直接重试");
                                   openRetryMenu(message);
                                 } catch (compactError) {
@@ -11718,6 +11775,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           onPointerDown={attachmentRowDrag.onPointerDown}
           ref={setAttachmentRowNode}
         >
+          <WorkspaceContextBar />
           <ComposerStickers onRemove={id => setPendingStickers(current => current.filter(sticker => sticker.id !== id))} stickers={pendingStickers} />
         </div>
         <ConversationQuickActions
@@ -11994,7 +12052,6 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             </ComposerActionMenu>
           </InputGroupAddon>
           <PromptInputBody>
-            <WorkspaceContextBar />
             <PromptInputTextarea
               aria-activedescendant={
                 showMentionMenu
@@ -12123,17 +12180,12 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                  generationMode === "image"
                    ? "选择绘图模型"
                    : "选择响应模式、思考力度和模型";
-               // Collapsed the pill shows the current value (极速 / 低 / 中 / 高 /
-               // 极高, or 绘图 for image mode) and switches to the section title
-               // 思考强度 while the menu is open, matching the ChatGPT reference.
                const modelTriggerChipLabel =
                  generationMode === "image"
                    ? "绘图"
                    : responseMode === "fast"
                      ? "极速"
                      : thinkingLabels[thinkingMode];
-               const modelTriggerOpenLabel =
-                 generationMode === "image" ? "绘图模型" : "生成配置";
                // Phone top bar is tight: show only the two-character mode word
                // (极速/思考/智能, or 绘图 for image mode) instead of the full
                // label + arrow.
@@ -12175,9 +12227,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                          }
                    }
                  >
-                   <span>
-                     {modelMenuOpen ? modelTriggerOpenLabel : modelTriggerChipLabel}
-                   </span>
+                   <span>{modelTriggerChipLabel}</span>
                    <ChevronDown aria-hidden="true" className="size-4" />
                  </PromptInputButton>
                );
@@ -12364,18 +12414,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   sessionId={sessionId}
                   workspaceId={workspaceId}
                 />}
-            {!(composerHasDraft || composerShowsInterrupt) ? (
-              <VoiceCallControl
-                active={voiceModeOpen}
-                disabled={voiceDialBlocked}
-                modelId={selectedModelId}
-                onExit={() => setVoiceModeOpen(false)}
-                onStart={() => setVoiceModeOpen(true)}
-                providerId={activeModelProvider?.id}
-                sessionId={sessionId}
-                workspaceId={workspaceId}
-              />
-            ) : <>
+            {showComposerSubmit ? (
               <PromptInputSubmit
               aria-label={
                 queueOnClick
@@ -12427,18 +12466,21 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 <ArrowUp className="size-4" />
               )}
               </PromptInputSubmit>
-              {voiceModeOpen ? (
-                <VoiceCallControl
-                  active
-                  modelId={selectedModelId}
-                  onExit={() => setVoiceModeOpen(false)}
-                  onStart={() => setVoiceModeOpen(true)}
-                  providerId={activeModelProvider?.id}
-                  sessionId={sessionId}
-                  workspaceId={workspaceId}
-                />
-              ) : null}
-            </>}
+            ) : voiceModeOpen ? (
+              <span aria-hidden="true" className="chat-composer__submit chat-composer__submit-placeholder" />
+            ) : null}
+            {voiceModeOpen || !showComposerSubmit ? (
+              <VoiceCallControl
+                active={voiceModeOpen}
+                disabled={!voiceModeOpen && voiceDialBlocked}
+                modelId={selectedModelId}
+                onExit={() => setVoiceModeOpen(false)}
+                onStart={() => setVoiceModeOpen(true)}
+                providerId={activeModelProvider?.id}
+                sessionId={sessionId}
+                workspaceId={workspaceId}
+              />
+            ) : null}
           </InputGroupAddon>
          </PromptInput>
         </div>

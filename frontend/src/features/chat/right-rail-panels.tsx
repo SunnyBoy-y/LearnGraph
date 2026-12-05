@@ -43,6 +43,7 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { useComposerField } from "./composer-session-state";
+import { finalAnswerUpdate } from "./chat-message-parts";
 import { RailConversationComposer, RailConversationMessage } from "./rail-conversation";
 import { SessionFileTree } from "./session-file-tree";
 import { sessionFileKey as fileKey, sessionFilePath } from "@/lib/session-files";
@@ -558,11 +559,14 @@ export function SideConversationRail({
               if (typeof data.message_id === "string") {
                 handle.messageId = data.message_id;
               }
+              const finalAnswer = finalAnswerUpdate(data);
+              if (finalAnswer.deferred) continue;
               if (type === "message.completed") {
                 completed = true;
                 patchAssistant((message) => ({
                   ...message,
                   status: "completed",
+                  parts: finalAnswer.parts ?? message.parts,
                   provider_trace:
                     (data.provider_trace as Record<string, unknown> | undefined) ??
                     message.provider_trace,
@@ -751,11 +755,14 @@ export function SideConversationRail({
         )) {
           const data = railStreamData(item.data);
           const type = railStreamEventType(data);
+          const finalAnswer = finalAnswerUpdate(data);
+          if (finalAnswer.deferred) continue;
           if (type === "message.completed") {
             completed = true;
             patchTarget((message) => ({
               ...message,
               status: "completed",
+              parts: finalAnswer.parts ?? message.parts,
               provider_trace:
                 (data.provider_trace as Record<string, unknown> | undefined) ??
                 message.provider_trace,

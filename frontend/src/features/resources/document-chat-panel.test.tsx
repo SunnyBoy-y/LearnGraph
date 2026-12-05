@@ -109,4 +109,19 @@ describe("document chat model selector", () => {
     expect(onAddFiles).toHaveBeenCalledTimes(1);
     expect(screen.getByText("一起阅读这份资料")).toBeInTheDocument();
   });
+
+  it("clears draft on new-chat click even in a fresh session and supports local image attachments", async () => {
+    renderPanel();
+    const input = await screen.findByLabelText("询问当前文档");
+    await userEvent.type(input, "临时草稿");
+    expect(input).toHaveValue("临时草稿");
+    await userEvent.click(screen.getByRole("button", { name: "新建文档学习对话" }));
+    expect(input).toHaveValue("");
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const img = new File(["png"], "diagram.png", { type: "image/png" });
+    await userEvent.upload(fileInput, img);
+    expect(await screen.findByLabelText("待发送图片")).toBeInTheDocument();
+    expect(screen.getByText("diagram.png")).toBeInTheDocument();
+  });
 });

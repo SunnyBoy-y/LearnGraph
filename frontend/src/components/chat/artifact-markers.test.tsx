@@ -21,7 +21,7 @@ describe("artifact placement marker visibility", () => {
   it.each(markers)("hides %s in settled and streaming answers", (marker) => {
     expect(visibleStreamUIText(`前文${marker}后文`, false)).toBe("前文后文");
     // Check every token boundary, including a single closing bracket.
-    for (let end = 2; end <= marker.length; end++) {
+    for (let end = 1; end <= marker.length; end++) {
       expect(visibleStreamUIText(`前文${marker.slice(0, end)}`, true)).toBe("前文");
     }
   });

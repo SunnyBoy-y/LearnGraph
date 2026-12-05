@@ -10,6 +10,23 @@ const visible = (parts: MessagePart[], live = true, finalPartId?: string) =>
     .flatMap((segment) => segment.parts.filter((p) => p.content?.trim()).map((p) => p.content));
 
 describe("text/reasoning stream presentation", () => {
+  it("keeps a chart between prose sections as they arrive and after settlement", () => {
+    const intro = part("intro", "text", 0, "final_answer");
+    const chart = part("chart", "chart", 1);
+    const outro = part("outro", "text", 2);
+    expect(visible([intro, chart])).toEqual(["intro", "chart"]);
+    expect(visible([intro, chart, outro])).toEqual(["intro", "chart", "outro"]);
+    expect(visible([{ ...intro, data: { ...intro.data, answer_flow: "ordinal" } }, chart], false)).toEqual(["intro", "chart"]);
+  });
+
+  it("projects a file reference using the same UTF-16 continuation key as history", () => {
+    const prefix = "📘 Before[[artifact:file_id:id-1|layout=side]]";
+    const intro = { ...part("intro", "text", 0, "final_answer"), content: `${prefix}After` };
+    const image = { ...part("image", "image", 1), data: { file_id: "id-1" } };
+    const result = groupPartsForDisplay([intro, image], { live: true }).flatMap(segment => segment.parts);
+    expect(result.map(item => item.id)).toEqual(["intro", "image", `intro:rich:${prefix.length}`]);
+    expect(result[1].data?.layout).toBe("side");
+  });
   it("reproduces the old premature final_answer classification jump", () => {
     const draft = part("session1", "text", 1, "final_answer");
     const reasoning = part("think1", "reasoning_content", 2);

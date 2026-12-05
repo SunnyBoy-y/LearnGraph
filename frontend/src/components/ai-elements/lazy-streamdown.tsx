@@ -7,12 +7,6 @@ import { cjk } from "@streamdown/cjk";
 import { code } from "@streamdown/code";
 import { createMathPlugin } from "@streamdown/math";
 
-// Mermaid remains lazy because it is only needed for diagram fences.
-type StreamdownModule = {
-  Streamdown: typeof Streamdown;
-  plugins: Record<string, unknown>;
-};
-
 /**
  * Code-highlighting mode:
  * - "shiki": full syntax highlighting via @streamdown/code (loads shiki).
@@ -46,15 +40,7 @@ export function resolveStreamdownPlugins(mode: CodeHighlightMode): Record<string
   };
 }
 
-function loadStreamdown(mode: CodeHighlightMode): Promise<StreamdownModule> {
-  return Promise.resolve({
-    Streamdown,
-    plugins: resolveStreamdownPlugins(mode),
-  });
-}
-
-let shikiCached: Promise<StreamdownModule> | undefined;
-let plainCached: Promise<StreamdownModule> | undefined;
+const pluginsByMode = { plain: resolveStreamdownPlugins("plain"), shiki: resolveStreamdownPlugins("shiki") };
 let mermaidCached: Promise<typeof import("@streamdown/mermaid")> | undefined;
 
 export function LazyStreamdown({
@@ -81,7 +67,6 @@ export function LazyStreamdown({
   const rehypePlugins = useMemo(() => [
     ...(suppliedRehypePlugins ?? Object.values(defaultRehypePlugins)), rehypeFluentEmoji,
   ], [suppliedRehypePlugins]);
-  const [module, setModule] = useState<StreamdownModule | null>(null);
   const [diagramPlugin, setDiagramPlugin] = useState<unknown>(null);
   const hasMermaid = typeof children === "string" &&
     /(?:^|\n)[ \t]*(?:>[ \t]*)*(?:`{3,}|~{3,})mermaid(?:[ \t\r\n]|$)/u.test(children);
@@ -99,34 +84,7 @@ export function LazyStreamdown({
     return () => { cancelled = true; };
   }, [hasMermaid]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const promise =
-      codeHighlight === "plain"
-        ? (plainCached ??= loadStreamdown("plain"))
-        : (shikiCached ??= loadStreamdown("shiki"));
-    promise
-      .then((loaded) => {
-        if (!cancelled) setModule(loaded);
-      })
-      .catch(() => {
-        if (!cancelled) setModule(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [codeHighlight]);
-
-  if (!module) {
-    // Raw fallback while the renderer loads (or if dynamic import fails).
-    return (
-      <div className="whitespace-pre-wrap">
-        {typeof children === "string" ? children : children}
-      </div>
-    );
-  }
-
-  const { Streamdown, plugins } = module;
+  const plugins = pluginsByMode[codeHighlight];
   return (
     <Streamdown {...props} className={`answer-markdown-flow ${String(props.className ?? "")}`} components={renderComponents} rehypePlugins={rehypePlugins} plugins={diagramPlugin ? { ...plugins, mermaid: diagramPlugin } : plugins}>
       {typeof children === "string" ? children : ""}

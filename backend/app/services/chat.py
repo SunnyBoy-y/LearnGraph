@@ -2831,7 +2831,7 @@ class ChatService:
             .where(
                 ContextSummary.workspace_id == self.workspace_id,
                 ContextSummary.session_id == session_id,
-                ContextSummary.kind == "model",
+                ContextSummary.kind.in_(("model", "mechanical")),
             )
             .order_by(ContextSummary.version.desc())
             .limit(1)
@@ -2965,6 +2965,7 @@ class ChatService:
                 summary_fn=summary_fn,
                 rehydration_note=rehydration,
                 tool_definitions=tool_definitions,
+                max_input_tokens=snapshot.max_input_tokens,
             )
             if in_loop_result.compacted:
                 provider_trace["in_loop_compactions"] = (
@@ -2985,6 +2986,42 @@ class ChatService:
             budget_manager.enforce_before_send(snapshot)
 
         return messages, (in_loop_result if in_loop_result is not None and in_loop_result.compacted else None), mc_stats
+
+    def _persist_in_loop_summary(
+        self,
+        session_id: str,
+        provider_messages: Sequence[ProviderChatMessage],
+        *,
+        before_message_id: str | None = None,
+        before_tokens: int = 0,
+        after_tokens: int = 0,
+        summary_kind: str = "in_loop",
+    ) -> ContextSummary | None:
+        summary_msg = next(
+            (m for m in provider_messages if m.context_kind == "in_loop_summary" and m.content),
+            None,
+        )
+        if summary_msg is None:
+            return None
+        timeline = [item for item in self._session_timeline(session_id) if item.status == "completed"]
+        if before_message_id is not None:
+            cutoff = next((i for i, item in enumerate(timeline) if item.id == before_message_id), len(timeline))
+            timeline = timeline[:cutoff]
+        if len(timeline) < 2:
+            return None
+        older = timeline[:-1]
+        raw_text = (summary_msg.content or "").split("\n", 1)[-1].strip()
+        if not raw_text:
+            return None
+        normalized_kind = "model" if "model" in summary_kind else "mechanical"
+        return self._record_context_summary(
+            session_id,
+            older=older,
+            summary_text=raw_text,
+            summary_kind=normalized_kind,
+            recent_tokens=after_tokens,
+            before_tokens=max(before_tokens, after_tokens),
+        )
 
     def _session_memory_policy_enabled(self, session_id: str | None) -> bool:
         """Effective memory policy (workspace AND session) for tool gating.
@@ -3210,7 +3247,15 @@ class ChatService:
         channel: PromptChannel | None = None,
         require_stream_svg: bool = False,
     ) -> tuple[str, ContextSummary | None]:
-        from app.prompts.turn import DOCUMENT_CITATION_POLICY, EVIDENCE_POLICY, clock_policy, evidence_block, memory_opt_out, search_policy
+        from app.prompts.turn import (
+            DOCUMENT_CITATION_POLICY,
+            EVIDENCE_POLICY,
+            SEARCH_POLICY,
+            clock_policy,
+            evidence_block,
+            memory_opt_out,
+            search_state,
+        )
 
         ignore_memory = memory_opt_out(current_content)
         history = self._session_timeline(session_id) if include_history and not ignore_memory else []
@@ -3285,31 +3330,60 @@ class ChatService:
             )
         except Exception:
             pass
-        style_instructions = (
-            f"{self._style_instructions(channel=channel)}\n\n{EVIDENCE_POLICY}\n\n"
-            f"{DOCUMENT_CITATION_POLICY if file_ids or document_selection else ''}\n"
-            f"{search_policy(getattr(self.model_provider, 'search_route', '') == 'model_native', web_search_results_present)}\n"
-            f"{clock_policy(utc_now(), getattr(self, 'prompt_timezone', None))}\n\n"
-            f"{self._mode_tool_policy(agent_mode_enabled=agent_mode, web_search_results_present=web_search_results_present, model_native_search_enabled=getattr(self.model_provider, 'search_route', '') == 'model_native')}"
+        static_instructions = "\n\n".join(
+            part
+            for part in (
+                self._style_instructions(channel=channel),
+                EVIDENCE_POLICY,
+                SEARCH_POLICY,
+                self._mode_tool_policy(
+                    agent_mode_enabled=agent_mode,
+                    web_search_results_present=web_search_results_present,
+                    model_native_search_enabled=getattr(self.model_provider, "search_route", "") == "model_native",
+                ),
+            )
+            if part
         )
+        dynamic_parts = [
+            DOCUMENT_CITATION_POLICY if file_ids or document_selection else "",
+            search_state(
+                getattr(self.model_provider, "search_route", "") == "model_native",
+                web_search_results_present,
+            ),
+            clock_policy(utc_now(), getattr(self, "prompt_timezone", None)),
+        ]
         if require_stream_svg:
             from app.services.rich_response import REQUIRED_STREAM_SVG_PROMPT
-            style_instructions += "\n\n" + REQUIRED_STREAM_SVG_PROMPT
+            dynamic_parts.append(REQUIRED_STREAM_SVG_PROMPT)
+        dynamic_turn_notes = "\n\n".join(part for part in dynamic_parts if part)
         if not include_history and not include_memory:
-            return style_instructions + chr(10) * 2 + authorized_context, None
+            parts = [static_instructions, dynamic_turn_notes, authorized_context]
+            return "\n\n".join(part for part in parts if part), None
         if not history:
             prompt = f"当前用户消息：\n{current_content}"
-            body = f"{authorized_context}\n\n{prompt}" if authorized_context else prompt
-            return f"{style_instructions}\n\n{body}", None
-        lines = [f"[{item.role} message_id={item.id}]\n{item.content}{self._sticker_history_stub(item.parts)}" for item in history]
-        full = "\n\n".join(lines)
-        full_with_context = f"{authorized_context}\n\n{full}" if authorized_context else full
+            body = "\n\n".join(part for part in (dynamic_turn_notes, authorized_context, prompt) if part)
+            return f"{static_instructions}\n\n{body}", None
+        existing_summary_match = self._latest_prefix_summary(session_id, history)
+        effective_history = history
+        summary_prefix_block = ""
+        if existing_summary_match is not None:
+            existing_summary, covered_ids = existing_summary_match
+            effective_history = [item for item in history if item.id not in covered_ids]
+            rehydration_note = self._rehydration_note_for_session(session_id)
+            rehydration_block = f"\n\n{rehydration_note}" if rehydration_note else ""
+            summary_prefix_block = f"较早会话结构摘要：\n{existing_summary.summary}{rehydration_block}"
+        lines = [f"[{item.role} message_id={item.id}]\n{item.content}{self._sticker_history_stub(item.parts)}" for item in effective_history]
+        full = "\n\n".join(part for part in (summary_prefix_block, "\n\n".join(lines)) if part)
+        full_with_context = "\n\n".join(part for part in (full, dynamic_turn_notes, authorized_context) if part)
         input_budget = self._input_token_budget()
         if self._estimate_tokens(
-            full_with_context + current_content + style_instructions
+            full_with_context + current_content + static_instructions
         ) < int(input_budget * self._context_compaction_ratio(agent_mode)):
+            tail_context = "\n\n".join(part for part in (dynamic_turn_notes, authorized_context) if part)
+            tail = f"{tail_context}\n\n当前用户消息：\n{current_content}" if tail_context else f"当前用户消息：\n{current_content}"
+            history_header = "会话历史：\n" if not summary_prefix_block else ""
             return (
-                f"{style_instructions}\n\n会话历史：\n{full_with_context}\n\n当前用户消息：\n{current_content}",
+                f"{static_instructions}\n\n{history_header}{full}\n\n{tail}",
                 None,
             )
         recent, older, recent_tokens = self._partition_recent_older(
@@ -3331,9 +3405,45 @@ class ChatService:
         rehydration_note = self._rehydration_note_for_session(session_id)
         rehydration_block = f"\n\n{rehydration_note}" if rehydration_note else ""
         recent_text = "\n\n".join(f"[{item.role} message_id={item.id}]\n{item.content}{self._sticker_history_stub(item.parts)}" for item in recent)
-        prompt = f"较早会话结构摘要：\n{summary_text}{rehydration_block}\n\n最近完整消息：\n{recent_text}\n\n当前用户消息：\n{current_content}"
-        body = f"{authorized_context}\n\n{prompt}" if authorized_context else prompt
-        return f"{style_instructions}\n\n{body}", summary
+        tail_context = "\n\n".join(part for part in (dynamic_turn_notes, authorized_context) if part)
+        prompt = f"较早会话结构摘要：\n{summary_text}{rehydration_block}\n\n最近完整消息：\n{recent_text}"
+        if tail_context:
+            prompt += f"\n\n{tail_context}"
+        prompt += f"\n\n当前用户消息：\n{current_content}"
+        return f"{static_instructions}\n\n{prompt}", summary
+
+    def _latest_prefix_summary(
+        self,
+        session_id: str,
+        timeline: list[Message],
+    ) -> tuple[ContextSummary, set[str]] | None:
+        if not timeline:
+            return None
+        latest = self.db.scalar(
+            select(ContextSummary)
+            .where(
+                ContextSummary.workspace_id == self.workspace_id,
+                ContextSummary.session_id == session_id,
+            )
+            .order_by(ContextSummary.version.desc())
+            .limit(1)
+        )
+        if latest is None or not latest.source_message_ids:
+            return None
+        covered = set(latest.source_message_ids)
+        prefix_len = 0
+        for item in timeline:
+            if item.id not in covered:
+                break
+            prefix_len += 1
+        if prefix_len == 0 or prefix_len != len(covered):
+            return None
+        source_hash = self._hash(
+            "\n".join(f"{item.id}:{item.content}" for item in timeline[:prefix_len])
+        )
+        if latest.source_hash and latest.source_hash != source_hash:
+            return None
+        return latest, covered
 
     def _structured_history_messages(
         self,
@@ -3341,6 +3451,7 @@ class ChatService:
         *,
         before_message_id: str | None = None,
         include_execution_state: bool = True,
+        skip_message_ids: set[str] | None = None,
     ) -> list[ProviderChatMessage]:
         """Rebuild a role-aware, durable structured-provider transcript.
 
@@ -3368,6 +3479,8 @@ class ChatService:
                     "The original user message is unavailable in this session timeline",
                 )
             timeline = timeline[:cutoff]
+        if skip_message_ids:
+            timeline = [item for item in timeline if item.id not in skip_message_ids]
 
         messages: list[ProviderChatMessage] = []
         assistant_ids = [
@@ -3717,7 +3830,7 @@ class ChatService:
     ) -> tuple[list[ProviderChatMessage], ContextSummary | None]:
         from app.prompts.turn import (
             AGENT_OUTCOME_POLICY, DOCUMENT_CITATION_POLICY, EVIDENCE_POLICY, IM_POLICY, RICH_POLICY,
-            clock_policy, evidence_block, memory_opt_out, search_policy,
+            SEARCH_POLICY, clock_policy, evidence_block, memory_opt_out, search_state,
         )
 
         session = self.sessions.require(session_id, "session")
@@ -3754,16 +3867,57 @@ class ChatService:
         authorized_context = "\n\n".join(
             section for section in context_sections if section
         )
-        history = [] if ignore_memory else self._structured_history_messages(
-            session_id,
-            before_message_id=history_before_message_id,
-            include_execution_state=agent_mode_enabled,
-        )
+        history: list[ProviderChatMessage] = []
+        if not ignore_memory:
+            timeline_for_summary = self._session_timeline(session_id)
+            if history_before_message_id is not None:
+                cutoff = next(
+                    (
+                        index
+                        for index, item in enumerate(timeline_for_summary)
+                        if item.id == history_before_message_id
+                    ),
+                    None,
+                )
+                if cutoff is not None:
+                    timeline_for_summary = timeline_for_summary[:cutoff]
+            summary_match = self._latest_prefix_summary(session_id, timeline_for_summary)
+            skip_ids = summary_match[1] if summary_match is not None else None
+            history = self._structured_history_messages(
+                session_id,
+                before_message_id=history_before_message_id,
+                include_execution_state=agent_mode_enabled,
+                skip_message_ids=skip_ids,
+            )
+            if summary_match is not None:
+                existing_summary = summary_match[0]
+                rehydration_note = self._rehydration_note_for_session(session_id)
+                prefix_summary_msgs = [
+                    ProviderChatMessage(
+                        role="user",
+                        content=evidence_block("history_summary", existing_summary.summary),
+                        context_kind="history_summary",
+                    )
+                ]
+                if rehydration_note:
+                    prefix_summary_msgs.append(
+                        ProviderChatMessage(
+                            role="user",
+                            content=evidence_block("working_state", rehydration_note),
+                            context_kind="working_state",
+                        )
+                    )
+                history = [*prefix_summary_msgs, *history]
         messages: list[ProviderChatMessage] = []
         from app.services.rich_response import AGENT_CAPABILITY_CATALOG, CAPABILITY_CATALOG
         catalog = AGENT_CAPABILITY_CATALOG if agent_mode_enabled else CAPABILITY_CATALOG
         self._active_user_message = current_content
         self._active_agent_mode_enabled = bool(agent_mode_enabled)
+        if self.model_provider is not None:
+            try:
+                setattr(self.model_provider, "prompt_cache_key", f"lg-{session_id}")
+            except Exception:
+                pass
         try:
             from app.services.rsi_observer import observe_chat_turn_signal
 
@@ -3781,21 +3935,18 @@ class ChatService:
         from app.services.rich_response import rich_prompt_needed
 
         needs_rich = require_stream_svg or rich_prompt_needed(current_content)
-        presentation = IM_POLICY if is_im else (
-            catalog if needs_rich else RICH_POLICY + (
+        static_presentation = IM_POLICY if is_im else (
+            RICH_POLICY + (
                 " 需要原生内容时只用本轮提供的 ui_stream，不在正文重复声明。" if agent_mode_enabled else
                 " 需要原生内容时可用 :::ui 声明；普通 Markdown 足够时直接回答。"
             )
         )
         style_instructions = "\n\n".join(part for part in (
-            self._style_instructions(), EVIDENCE_POLICY,
-            DOCUMENT_CITATION_POLICY if file_ids or document_selection else "",
-            search_policy(web_search_enabled, web_search_results_present),
-            clock_policy(utc_now(), getattr(self, "prompt_timezone", None)), presentation,
+            self._style_instructions(),
+            EVIDENCE_POLICY,
+            SEARCH_POLICY,
+            static_presentation,
         ) if part)
-        if require_stream_svg and not is_im:
-            from app.services.rich_response import REQUIRED_STREAM_SVG_PROMPT
-            style_instructions += "\n\n" + REQUIRED_STREAM_SVG_PROMPT
         messages.append(
             ProviderChatMessage(
                 role="system",
@@ -3818,15 +3969,35 @@ class ChatService:
                 "引用或修改此前的文件和图片时，先定位真实 file_id；不要按文字猜测重建。跨会话文件仅在明确授权时读取。",
                 "批量、可复现的本地操作优先使用已授权的批处理工具，少量操作直接调用。",
             ]
-            if not is_im and needs_rich:
-                agent_rules.append(
+            messages.append(ProviderChatMessage(role="system", content="\n".join(agent_rules)))
+        messages.extend(history)
+
+        dynamic_turn_parts = [
+            DOCUMENT_CITATION_POLICY if file_ids or document_selection else "",
+            search_state(web_search_enabled, web_search_results_present),
+            clock_policy(utc_now(), getattr(self, "prompt_timezone", None)),
+        ]
+        if not is_im and needs_rich:
+            dynamic_turn_parts.append(catalog)
+            if agent_mode_enabled:
+                dynamic_turn_parts.append(
                     "需要把已发布的产物放进正文时，从实际工具返回复制 ID，使用 "
                     "[[artifact:file_id:ID]] 或 [[artifact:bundle_id:ID]]。图示、交互组件和文件使用各自的工具。"
                 )
                 if hint := magic_card_runtime_capabilities_prompt(self.settings):
-                    agent_rules.append(hint)
-            messages.append(ProviderChatMessage(role="system", content="\n".join(agent_rules)))
-        messages.extend(history)
+                    dynamic_turn_parts.append(hint)
+        if require_stream_svg and not is_im:
+            from app.services.rich_response import REQUIRED_STREAM_SVG_PROMPT
+            dynamic_turn_parts.append(REQUIRED_STREAM_SVG_PROMPT)
+        dynamic_turn_context = "\n\n".join(part for part in dynamic_turn_parts if part)
+        if dynamic_turn_context:
+            messages.append(
+                ProviderChatMessage(
+                    role="system",
+                    content=dynamic_turn_context,
+                    context_kind="turn_runtime_policy",
+                )
+            )
         if authorized_context:
             messages.append(
                 ProviderChatMessage(
@@ -3855,7 +4026,7 @@ class ChatService:
             if effective_tool_defs
             else 0
         )
-        turn_tail_size = 2 if authorized_context else 1
+        turn_tail_size = 1 + (1 if authorized_context else 0) + (1 if dynamic_turn_context else 0)
         prefix = messages[: len(messages) - len(history) - turn_tail_size]
         turn_tail = messages[-turn_tail_size:]
 
@@ -5075,6 +5246,7 @@ class ChatService:
                 markers.append(
                     {
                         "kind": "image",
+                        "end_utf16": len(final_text[:match.end()].encode("utf-16-le", errors="surrogatepass")) // 2,
                         "data": {
                             "file_id": acquired.file_id,
                             "mime_type": acquired.mime_type or "image/*",
@@ -5117,6 +5289,7 @@ class ChatService:
             markers.append(
                 {
                     "kind": "artifact",
+                    "end_utf16": len(final_text[:cursor].encode("utf-16-le", errors="surrogatepass")) // 2,
                     "part": referenced,
                     "layout": (
                         layout if layout in {"inline", "block", "side"} else "block"
@@ -5281,6 +5454,7 @@ class ChatService:
             ),
             create_image_record=_create_image_record,
             create_segment_record=_create_segment_record,
+            preserve_stream_order=True,
         )
 
         # Two-phase ordinal reassignment so the UNIQUE
@@ -11173,7 +11347,7 @@ class ChatService:
         timeline estimate with ``compacted_count == 0``.
         """
         lines = [
-            f"[{item.role} message_id={item.id}]\n{item.content}" for item in history
+            self._message_context_estimate_text(item) for item in history
         ]
         estimated = self._estimate_tokens("\n\n".join(lines)) if lines else 0
         compacted_count = 0
@@ -11199,9 +11373,25 @@ class ChatService:
                     compacted_count = prefix_len
                     uncovered = history[prefix_len:]
                     estimated = self._estimate_tokens(latest.summary) + sum(
-                        self._estimate_tokens(item.content) for item in uncovered
+                        self._estimate_tokens(self._message_context_estimate_text(item))
+                        for item in uncovered
                     )
         return estimated, compacted_count
+
+    @staticmethod
+    def _message_context_estimate_text(item: Message) -> str:
+        chunks = [f"[{item.role} message_id={item.id}]\n{item.content}"]
+        for part in item.parts or []:
+            if not isinstance(part, dict):
+                continue
+            ptype = part.get("type")
+            if ptype in {"agent_step", "tool_call", "tool_result"}:
+                data = part.get("data")
+                if data:
+                    chunks.append(json.dumps(data, ensure_ascii=False))
+                elif part.get("content"):
+                    chunks.append(str(part.get("content")))
+        return "\n".join(chunks)
 
     def context_usage(self, session_id: str, *, agent_mode: bool = False) -> dict[str, Any]:
         """Approximate context usage for the visible session timeline.
@@ -14584,24 +14774,21 @@ class ChatService:
                         ),
                     ),
                 }
-                first_segment, clean_full_text, extra_records, moved_records = (
-                    self._splice_answer_parts(
-                        final_text=final_text,
-                        text_record=text_record,
-                        message_version_id=version.id,
-                    )
-                )
                 for ui_event in self._complete_stream_ui_parts(
                     session_id=session_id, message_id=message.id, version_id=version.id,
                     streamed_parts=reasoning_records, sequence_start=sequence,
                 ):
                     sequence += 1
                     yield ui_event
+                first_segment, clean_full_text, extra_records, moved_records = self._splice_answer_parts(
+                    final_text=final_text, text_record=text_record, message_version_id=version.id,
+                )
                 text_record.status = "completed"
                 text_record.content = first_segment
                 text_record.data = {
                     **(text_record.data or {}),
                     "kind": "final_answer",
+                    "answer_flow": "ordinal",
                 }
                 self.db.flush()
                 message.content = clean_full_text
@@ -14620,6 +14807,7 @@ class ChatService:
                     sequence=sequence,
                     event_type="part.completed",
                     payload={
+                        "answer_finalizing": True,
                         "part": self._part_snapshot(
                             text_record.id,
                             "text",
@@ -14643,6 +14831,7 @@ class ChatService:
                                 sequence=sequence,
                                 event_type="part.completed",
                                 payload={
+                                    "answer_finalizing": True,
                                     "part": self._part_snapshot(
                                         extra_record.id,
                                         extra_record.part_type,
@@ -14668,6 +14857,7 @@ class ChatService:
                                 sequence=sequence,
                                 event_type="part.replaced",
                                 payload={
+                                    "answer_finalizing": True,
                                     "part": self._part_snapshot(
                                         moved_record.id,
                                         moved_record.part_type,
@@ -14691,6 +14881,7 @@ class ChatService:
                     event_type="message.completed",
                     payload={
                         "status": "completed",
+                        "answer_parts": self._stream_safe_answer_parts(message.parts),
                         "provider_trace": provider_trace,
                     },
                 )
@@ -15357,6 +15548,10 @@ class ChatService:
                 for key in ("status", "reason", "provider_id", "provider_label", "evidence_kind", "page_read")
                 if key in data["output"]}
         return compact
+
+    @staticmethod
+    def _stream_safe_answer_parts(parts: list[dict]) -> list[dict]:
+        return [ChatService._stream_safe_event_payload({"part": part})["part"] for part in parts]
 
     @staticmethod
     def _stream_safe_event_payload(payload: dict) -> dict:
@@ -17085,6 +17280,14 @@ class ChatService:
                             enforce_hard_limit=True,
                         )
                         if in_loop_res is not None and in_loop_res.compacted:
+                            persisted_in_loop = self._persist_in_loop_summary(
+                                session_id,
+                                provider_messages,
+                                before_message_id=user_message.id,
+                                before_tokens=in_loop_res.tokens_before,
+                                after_tokens=in_loop_res.tokens_after,
+                                summary_kind=in_loop_res.summary_kind,
+                            )
                             compacted_ev = self._append_event(
                                 session_id=session_id,
                                 message_id=assistant_message.id,
@@ -17093,10 +17296,10 @@ class ChatService:
                                 sequence=sequence,
                                 event_type="context.compaction.completed",
                                 payload={
-                                    "summary_id": None,
+                                    "summary_id": persisted_in_loop.id if persisted_in_loop is not None else None,
                                     "estimated_tokens_before": in_loop_res.tokens_before,
                                     "estimated_tokens_after": in_loop_res.tokens_after,
-                                    "source_message_ids": [],
+                                    "source_message_ids": list(persisted_in_loop.source_message_ids or []) if persisted_in_loop is not None else [],
                                     "kind": in_loop_res.summary_kind,
                                     "reason": "in_loop_budget",
                                 },
@@ -18392,24 +18595,21 @@ class ChatService:
                         ),
                     ),
                 }
-                first_segment, clean_full_text, extra_records, moved_records = (
-                    self._splice_answer_parts(
-                        final_text=final_text,
-                        text_record=text_record,
-                        message_version_id=assistant_version.id,
-                    )
-                )
                 for ui_event in self._complete_stream_ui_parts(
                     session_id=session_id, message_id=assistant_message.id, version_id=assistant_version.id,
                     streamed_parts=streamed_parts, sequence_start=sequence,
                 ):
                     sequence += 1
                     yield ui_event
+                first_segment, clean_full_text, extra_records, moved_records = self._splice_answer_parts(
+                    final_text=final_text, text_record=text_record, message_version_id=assistant_version.id,
+                )
                 text_record.status = "completed"
                 text_record.content = first_segment
                 text_record.data = {
                     **(text_record.data or {}),
                     "kind": "final_answer",
+                    "answer_flow": "ordinal",
                 }
                 self.db.flush()
                 assistant_message.content = clean_full_text
@@ -18424,6 +18624,7 @@ class ChatService:
                     sequence=sequence,
                     event_type="part.completed",
                     payload={
+                        "answer_finalizing": True,
                         "part": self._part_snapshot(
                             text_record.id,
                             "text",
@@ -18447,6 +18648,7 @@ class ChatService:
                                 sequence=sequence,
                                 event_type="part.completed",
                                 payload={
+                                    "answer_finalizing": True,
                                     "part": self._part_snapshot(
                                         extra_record.id,
                                         extra_record.part_type,
@@ -18472,6 +18674,7 @@ class ChatService:
                                 sequence=sequence,
                                 event_type="part.replaced",
                                 payload={
+                                    "answer_finalizing": True,
                                     "part": self._part_snapshot(
                                         moved_record.id,
                                         moved_record.part_type,
@@ -18531,6 +18734,7 @@ class ChatService:
                     event_type="message.completed",
                     payload={
                         "status": "completed",
+                        "answer_parts": self._stream_safe_answer_parts(parts),
                         "provider_trace": provider_trace,
                     },
                 )

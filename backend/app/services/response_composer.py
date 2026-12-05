@@ -610,6 +610,7 @@ class ResponseComposer:
         is_implicitly_anchored: Callable[[Any], bool],
         create_image_record: Callable[[dict[str, Any], int], Any],
         create_segment_record: Callable[[str, int], Any],
+        preserve_stream_order: bool = False,
     ) -> ComposePlan:
         """Deduplicate artifacts and compose deliverable-first answer sequence."""
         reconciliation = self.registry.reconcile(all_parts)
@@ -674,7 +675,7 @@ class ResponseComposer:
             part_id = str(getattr(part, "id", ""))
             if part_id in referenced_ids:
                 continue
-            if is_implicitly_anchored(part):
+            if preserve_stream_order or is_implicitly_anchored(part):
                 anchored_ids.add(part_id)
                 self._stamp_placement(part, "anchored")
             elif self.is_primary_deliverable(part, entry_by_part_id):
@@ -692,7 +693,7 @@ class ResponseComposer:
         for part in all_parts:
             part_id = str(getattr(part, "id", ""))
             if (
-                getattr(part, "id", None) == text_id
+                (getattr(part, "id", None) == text_id and not preserve_stream_order)
                 or part_id in referenced_ids
                 or part_id in primary_ids
                 or part_id in sink_ids
@@ -704,7 +705,10 @@ class ResponseComposer:
         # Deliverable-first: place unreferenced primary deliverables immediately
         # before the explanatory answer text so users see the artifact first.
         new_sequence.extend(primary_deliverable_parts)
-        new_sequence.append(text_record)
+        if not preserve_stream_order:
+            new_sequence.append(text_record)
+        insertion = new_sequence.index(text_record) + 1
+        continuation = []
 
         extra_records: list[Any] = []
         appended_referenced: set[str] = set()
@@ -713,20 +717,25 @@ class ResponseComposer:
                 temp_ordinal = -1_000_000 - len(new_sequence) - len(extra_records)
                 image_record = create_image_record(marker["data"], temp_ordinal)
                 extra_records.append(image_record)
-                new_sequence.append(image_record)
+                continuation.append(image_record)
             elif marker.get("kind") == "artifact":
                 part = marker["part"]
                 part_id = str(getattr(part, "id", ""))
                 if part_id not in appended_referenced:
                     appended_referenced.add(part_id)
-                    new_sequence.append(part)
+                    continuation.append(part)
             segment = segments[index + 1]
             if segment:
                 temp_ordinal = -1_000_000 - len(new_sequence) - len(extra_records)
                 segment_record = create_segment_record(segment, temp_ordinal)
+                if preserve_stream_order:
+                    segment_record.data = {"kind": "answer_continuation"}
+                    if "end_utf16" in marker:
+                        segment_record.data["answer_render_key"] = f"{text_id}:rich:{marker['end_utf16']}"
                 extra_records.append(segment_record)
-                new_sequence.append(segment_record)
+                continuation.append(segment_record)
 
+        new_sequence[insertion:insertion] = continuation
         new_sequence.extend(sink_parts)
         suppressed_parts = [
             part for part in all_parts if str(getattr(part, "id", "")) in suppressed_ids

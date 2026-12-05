@@ -14,7 +14,7 @@ export function useLiveChatMessages(workspaceId: string) {
     queryFn: () => emptyMessages,
     initialData: emptyMessages,
     enabled: false,
-    gcTime: Infinity,
+    gcTime: 5 * 60_000,
   })
   const setMessages = useCallback((update: SetStateAction<Message[]>) => {
     client.setQueryData<Message[]>(key, current =>

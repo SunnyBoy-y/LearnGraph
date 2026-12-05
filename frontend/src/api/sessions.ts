@@ -208,10 +208,24 @@ export function getSessionContextUsage(
 
 export function compactSessionContext(
   sessionId: string,
-  options: { provider_id?: string; model_id?: string; agent_mode?: boolean } = {},
+  options: {
+    provider_id?: string
+    model_id?: string
+    agent_mode?: boolean
+    force?: boolean
+    focus?: string
+  } = {},
 ): Promise<CompactContextResult> {
+  const body =
+    options.force !== undefined || options.focus !== undefined
+      ? {
+          force: Boolean(options.force),
+          focus: options.focus,
+        }
+      : undefined
   return apiClient.post<CompactContextResult>(
     `/sessions/${encodeURIComponent(sessionId)}/compact`,
+    body,
     {
       query: {
         provider_id: options.provider_id,

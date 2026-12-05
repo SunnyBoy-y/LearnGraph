@@ -4,8 +4,8 @@ import { ArrowUp, Mic, RefreshCcw, Square } from "lucide-react";
 import { CopyMessageAction } from '@/components/shared/copy-feedback';
 import { Message as AiMessage, MessageAction, MessageContent, MessageActions } from "@/components/ai-elements/message";
 import { ChatStreamPartRenderer } from "@/components/chat/chat-stream-part-renderer";
-import { QuestionSetPager, groupAnswerParts } from "@/components/chat/question-set-pager";
-import { SandboxImageStrip } from "@/components/chat/sandbox-image-artifact";
+import { AnswerParts } from "@/components/chat/answer-parts";
+import { UserMessageParts } from "@/components/chat/user-message-parts";
 import { ReasoningSummaryRow } from "@/components/chat/reasoning-summary-row";
 import { ThinkingChain } from "@/components/chat/thinking-chain";
 import { MessageReading } from "@/components/chat/message-reading";
@@ -90,62 +90,6 @@ function RailMessageContent({
       }
     />
   );
-  const renderAnswerParts = (answerParts: MessagePart[]) =>
-    groupAnswerParts(answerParts).map((group) => {
-      if (group.kind === "question_set") {
-        return (
-          <QuestionSetPager
-            interactive={message.status !== "streaming"}
-            key={`question-set-${group.parts.map((part) => part.id).join("-")}`}
-            storageKey={group.parts.map((part) => part.id).join(":")}
-            onSubmit={
-              onAction
-                ? (submission) =>
-                    onAction({
-                      componentId:
-                        group.questions[0]?.componentId ?? group.parts[0].id,
-                      componentType:
-                        group.questions.length > 1
-                          ? "question_set"
-                          : group.questions[0]?.componentType ?? "question_set",
-                      event: "submit",
-                      payload: {
-                        answer: submission.summaryText,
-                        summaryText: submission.summaryText,
-                        results: submission.results,
-                        labels: submission.results.flatMap((item) => item.labels),
-                        graded_count: submission.gradedCount,
-                        correct_count: submission.correctCount,
-                      },
-                    })
-                : undefined
-            }
-            questions={group.questions}
-          />
-        );
-      }
-      if (group.kind === "image_strip") {
-        return (
-          <SandboxImageStrip
-            key={`image-strip-${group.parts[0]?.id ?? "empty"}`}
-            parts={group.parts}
-          />
-        );
-      }
-      if (group.kind === "side_pair") {
-        return (
-          <div
-            className="grid min-w-0 gap-3 sm:grid-cols-2 sm:items-start"
-            key={`side-pair-${group.artifact.id}`}
-          >
-            <div className="min-w-0">{renderPart(group.text)}</div>
-            <div className="min-w-0">{renderPart(group.artifact)}</div>
-          </div>
-        );
-      }
-      return renderPart(group.part);
-    });
-
   return (
     <div className="right-rail-rich-message__content">
       <MessageReading process={displaySegments.filter(segment => segment.kind === "chain").map(segment => (
@@ -179,7 +123,7 @@ function RailMessageContent({
       ))}>
         {displaySegments.filter(segment => segment.kind === "parts").map(segment => (
           <div className="message-answer-segment answer-flow" key={`answer-${message.id}`}>
-            {renderAnswerParts(segment.parts)}
+            <AnswerParts parts={segment.parts} interactive={messageSettled} onAction={onAction} renderPart={renderPart} />
           </div>
         ))}
       </MessageReading>
@@ -210,23 +154,29 @@ export function RailConversationMessage({
   const failureError = !user ? railFailureError(message) : null;
   return (
     <AiMessage from={user ? "user" : "assistant"} data-message-id={message.id}>
-      <MessageContent className={user ? undefined : "message-reading-surface w-full gap-1 overflow-visible"} data-message-content>
-        {user ? <>
-          {message.parts.filter((part) => ["attachment", "document_selection", "selection_quote"].includes(part.type)).map((part) => (
-            <ChatStreamPartRenderer key={part.id} part={part} siblingParts={message.parts} />
-          ))}
-          <p className="whitespace-pre-wrap break-words">{message.content}</p>
-        </> : <RailMessageContent message={message} onAction={onAction} thinkingChainDefaultOpen={thinkingChainDefaultOpen} />}
-        {failureError ? (
-          <TurnErrorNotice
-            busy={retryPending}
-            error={failureError}
-            onOpenProviderSettings={onOpenProviderSettings}
-            onRetry={onRetry ? () => onRetry(message) : undefined}
-            retryDisabled={retryDisabled}
-          />
-        ) : null}
-      </MessageContent>
+      {user && message.parts.length > 0 ? (
+        <div className="user-message-parts-stack">
+          <UserMessageParts parts={message.parts} />
+        </div>
+      ) : null}
+      {!user || message.content.trim() ? (
+        <MessageContent className={user ? undefined : "message-reading-surface w-full gap-1 overflow-visible"} data-message-content>
+          {user ? (
+            <p className="whitespace-pre-wrap break-words">{message.content}</p>
+          ) : (
+            <RailMessageContent message={message} onAction={onAction} thinkingChainDefaultOpen={thinkingChainDefaultOpen} />
+          )}
+          {failureError ? (
+            <TurnErrorNotice
+              busy={retryPending}
+              error={failureError}
+              onOpenProviderSettings={onOpenProviderSettings}
+              onRetry={onRetry ? () => onRetry(message) : undefined}
+              retryDisabled={retryDisabled}
+            />
+          ) : null}
+        </MessageContent>
+      ) : null}
       {!user ? <>
         <StreamStatsBadge messageId={message.id} showCompleted={false} status={message.status} providerTrace={message.provider_trace} />
         {message.status !== "streaming" && message.status !== "pending" ? (

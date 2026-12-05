@@ -23,8 +23,8 @@ def test_typed_marker_still_places_the_referenced_artifact(kind):
     part = SimpleNamespace(id="artifact-part")
     service._find_referenced_part = Mock(return_value=part)
     segments, markers = service._resolve_answer_markers(
-        f"前文[[artifact:{kind}:demo|layout=side]]后文", "version"
+        f"📘前文[[artifact:{kind}:demo|layout=side]]后文", "version"
     )
-    assert segments == ["前文", "后文"]
-    assert markers == [{"kind": "artifact", "part": part, "layout": "side"}]
+    assert segments == ["📘前文", "后文"]
+    assert markers == [{"kind": "artifact", "part": part, "layout": "side", "end_utf16": len(f"前文[[artifact:{kind}:demo|layout=side]]") + 2}]
     service._find_referenced_part.assert_called_once_with(kind, "demo", "version")

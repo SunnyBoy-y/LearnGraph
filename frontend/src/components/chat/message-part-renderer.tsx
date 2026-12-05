@@ -195,6 +195,9 @@ function SandboxStatusPart({
   ]);
   const [live, setLive] = useState<{ status?: string; reason?: string } | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const startedAtRef = useRef<number>(Date.now());
 
   useEffect(() => {
     if (!jobId || terminalPhases.has(initialPhase)) return;
@@ -236,6 +239,17 @@ function SandboxStatusPart({
     (normalizedPhase === "queued" ||
       normalizedPhase === "starting" ||
       normalizedPhase === "running");
+
+  useEffect(() => {
+    if (!activeJob) return;
+    startedAtRef.current = Date.now();
+    setElapsedSeconds(0);
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeJob, jobId]);
+
   const phaseLabelMap: Record<string, string> = {
     queued: "排队中",
     starting: "启动中",
@@ -254,11 +268,16 @@ function SandboxStatusPart({
   const handleCancelJob = async () => {
     if (!jobId || cancelling) return;
     setCancelling(true);
+    setCancelError(null);
     try {
       await apiClient.post(`/sandbox/jobs/${encodeURIComponent(jobId)}/cancel`, {});
       setLive({ status: "cancelled", reason: "cancelled_by_user" });
-    } catch {
-      // Keep current polling state if cancel fails transiently.
+    } catch (error) {
+      setCancelError(
+        error instanceof Error && error.message
+          ? `取消失败：${error.message}`
+          : "取消请求失败，请稍后重试",
+      );
     } finally {
       setCancelling(false);
     }
@@ -286,6 +305,7 @@ function SandboxStatusPart({
       </strong>
       <span className="ml-2">
         {phaseLabel}
+        {activeJob && elapsedSeconds > 0 ? ` · 已耗时 ${elapsedSeconds}s` : ""}
         {typeof data?.latency_ms === "number" ? ` · ${data.latency_ms} ms` : ""}
         {typeof data?.exit_code === "number" ? ` · exit ${data.exit_code}` : ""}
       </span>
@@ -298,6 +318,9 @@ function SandboxStatusPart({
         >
           {cancelling ? "取消中…" : "取消任务"}
         </button>
+      ) : null}
+      {cancelError ? (
+        <p className="mt-1 text-[11px] text-destructive">{cancelError}</p>
       ) : null}
       {queued ? (
         <p className="mt-1 leading-5">
@@ -1156,13 +1179,6 @@ function WebCitation({ indexes }: { indexes: number[] }) {
   return <Citation sources={sources} />;
 }
 
-/**
- * Streaming texts beyond this size switch from a full-document re-parse on
- * every chunk to the incremental frozen-prefix renderer, which only re-parses
- * the trailing blocks per frame.
- */
-const INCREMENTAL_RENDER_MIN_CHARS = 8_192;
-
 export function TextWithCitations({
   content,
   siblingParts,
@@ -1239,11 +1255,20 @@ export function TextWithCitations({
     [safeDocument],
   );
 
-  // Large streaming texts render through the incremental frozen-prefix
-  // renderer: only the trailing blocks re-parse per chunk, the frozen prefix
-  // keeps cached element identity (dsh IncrementalMarkdownParser port). Small
-  // or settled texts keep the single full-document render for exactness.
-  const useIncremental = !safeDocument && streaming && markdown.length > INCREMENTAL_RENDER_MIN_CHARS;
+  // A replay can mark already-rendered text as streaming before its first
+  // text delta. Keep the settled tree (and its open citations) during that
+  // metadata-only update. Activate incremental rendering on the first text
+  // change and retain it through completion.
+  const [settledText, setSettledText] = useState<string | null>(
+    () => streaming && !safeDocument ? null : content,
+  );
+  const useIncremental = !safeDocument && (
+    settledText === null || (streaming && content !== settledText)
+  );
+  if (!safeDocument && settledText !== null) {
+    if (useIncremental) setSettledText(null);
+    else if (!streaming && content !== settledText) setSettledText(content);
+  }
 
   return (
     <CitationLookupContext.Provider value={lookup}>
@@ -1251,7 +1276,7 @@ export function TextWithCitations({
         <div data-message-selectable-text>
           {useIncremental ? (
             <IncrementalMarkdown
-              codeHighlight={codeHighlight}
+              codeHighlight="plain"
               components={components}
               epoch={streamEpoch}
               text={markdown}
@@ -1529,6 +1554,19 @@ function AttachmentPart({ data, status }: { data: PartData; status: string }) {
           <ImageLightbox
             alt={filename}
             dialogTitle={`预览图片 ${filename}`}
+            actions={<>
+              <WorkspaceFileLink fileId={fileId} iconOnly />
+              <Button
+                aria-label={`下载 ${filename}`}
+                title="下载"
+                disabled={downloading || (!fileId && !href)}
+                onClick={() => void download()}
+                size="icon-sm"
+                variant="ghost"
+              >
+                {downloading ? <LoaderCircle className="size-4 animate-spin" /> : <Download className="size-4" />}
+              </Button>
+            </>}
             onOpenChange={setLightboxOpen}
             open={lightboxOpen}
             src={imageHref}
@@ -2297,7 +2335,7 @@ export function MessagePartRenderer({
       return <SourceListPart data={part.data} />;
     case "chart":
       return (
-        <Suspense fallback={null}>
+        <Suspense fallback={<div className="answer-preview-placeholder answer-preview-placeholder--chart" role="status">正在加载图表…</div>}>
           <ChartPart data={part.data} />
         </Suspense>
       );
@@ -2312,7 +2350,7 @@ export function MessagePartRenderer({
       ) {
         return null;
       }
-      return <Suspense fallback={<p className="text-sm text-muted-foreground">正在加载控件…</p>}><NativeWidget partId={part.id} data={part.data} interactive={interactive && (settled ?? !streaming) && part.status === "completed"} /></Suspense>;
+      return <Suspense fallback={<div className="answer-preview-placeholder" role="status">正在加载控件…</div>}><NativeWidget partId={part.id} data={part.data} interactive={interactive && (settled ?? !streaming) && part.status === "completed"} /></Suspense>;
     case "ui":
       return <StreamUI data={part.data} partId={part.id} siblingParts={siblingParts} interactive={interactive && !streaming} settled={settled ?? !streaming} failed={part.status === "failed"} onAction={onAction} />;
     case "user_confirmation":

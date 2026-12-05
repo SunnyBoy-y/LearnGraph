@@ -32,7 +32,9 @@ export function DocumentScanProgress({
 }: {
   initialScan: DocumentScanState;
 }) {
-  const [scan, setScan] = useState<DocumentScanState>(initialScan);
+  const snapshot = JSON.stringify(initialScan);
+  const [actionResult, setActionResult] = useState<{ snapshot: string; scan: DocumentScanState }>();
+  const scan = actionResult?.snapshot === snapshot ? actionResult.scan : initialScan;
   const [busy, setBusy] = useState(false);
 
   const canPause = scan.status === "running";
@@ -48,7 +50,7 @@ export function DocumentScanProgress({
           : action === "resume"
             ? await resumeDocumentScan(scan.scan_id)
             : await cancelDocumentScan(scan.scan_id);
-      setScan(next);
+      setActionResult({ snapshot, scan: next });
     } finally {
       setBusy(false);
     }
@@ -127,7 +129,7 @@ export function DocumentScanProgress({
               <div className="doc-scan-batch-row" key={batch.batch_index}>
                 {batch.status === "completed" ? (
                   <CheckCircle2 size={13} className="text-emerald-600" aria-hidden="true" />
-                ) : batch.status === "in_progress" ? (
+                ) : batch.status === "in_progress" && scan.status === "running" ? (
                   <Loader2 size={13} className="animate-spin text-sky-600" aria-hidden="true" />
                 ) : batch.status === "failed" ? (
                   <AlertCircle size={13} className="text-destructive" aria-hidden="true" />

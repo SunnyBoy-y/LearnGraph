@@ -28,11 +28,6 @@
   border: 0;
   background: transparent;
   box-shadow: none;
-  animation: stream-ui-enter var(--motion-fast) var(--ease-enter) both;
-}
-@keyframes stream-ui-enter {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 .message-component.stream-ui.stream-ui--document { font-size: var(--reading-font-size, 16px); }
 .message-component.stream-ui:not([data-presentation="canvas"]) {

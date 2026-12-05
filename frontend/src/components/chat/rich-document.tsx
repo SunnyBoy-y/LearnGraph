@@ -322,7 +322,8 @@ export default function RichDocument({ snapshot, siblingParts, failed = false, s
     return sources && sources.length > 0 ? sources : undefined;
   }, [siblingParts]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const blocks = useMemo(() => snapshot.blocks?.some(node => node.icon) ? snapshot.blocks : simplifyDocument(snapshot), [snapshot.blocks, snapshot.state, snapshot.preview]);
+  const [wasStreamed] = useState(snapshot.state === "streaming" || Boolean(snapshot.preview));
+  const blocks = useMemo(() => wasStreamed || snapshot.blocks?.some(node => node.icon) ? snapshot.blocks ?? [] : simplifyDocument(snapshot), [snapshot.blocks, snapshot.state, snapshot.preview, wasStreamed]);
   const headings = blocks.filter(node => node.type === "heading" && node.state !== "pending");
   const childrenByParent = useMemo(() => {
     const result = new Map<string | null, DocumentNode[]>();

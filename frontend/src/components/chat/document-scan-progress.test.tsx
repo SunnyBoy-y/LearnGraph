@@ -67,6 +67,14 @@ const sampleScan: filesApi.DocumentScanState = {
 };
 
 describe("DocumentScanProgress", () => {
+  it("stops the running batch indicator when a newer scan snapshot is cancelled", () => {
+    const { container, rerender } = render(<DocumentScanProgress initialScan={sampleScan} />);
+    expect(container.querySelector(".animate-spin")).toBeInTheDocument();
+    rerender(<DocumentScanProgress initialScan={{ ...sampleScan, status: "cancelled" }} />);
+    expect(screen.getByText("已取消")).toBeInTheDocument();
+    expect(container.querySelector(".animate-spin")).not.toBeInTheDocument();
+  });
+
   it("renders scan coverage, batch rows, citation links, and pause/cancel controls", async () => {
     const pauseSpy = vi
       .spyOn(filesApi, "pauseDocumentScan")

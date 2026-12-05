@@ -23,7 +23,7 @@ describe("rich document in the existing message lane", () => {
       {id: "sim", type: "simulation", engine: "chase"},
     ]), preview}} />);
     expect(await screen.findByText("先显示第一段")).toBeInTheDocument();
-    expect(screen.getByText("内容正在生成…")).toBeInTheDocument();
+    expect(screen.getByText("先显示第一段").closest(".stream-ui")).toHaveAttribute("aria-busy", "true");
     fireEvent.change(await screen.findByRole("slider", {name: "追赶速度"}), {target: {value: "3"}});
     rerender(<StreamUI partId="input-preview" data={{...snapshot([
       {id: "p", type: "paragraph", text: "先显示第一段，然后补齐"},

@@ -773,7 +773,7 @@ function ValidatedUI({
   }
   const explainAction: ContentAction[] = onAction && (canExplain || busy) ? [{ id: "explain", label: busy ? "正在提交…" : "让 AI 解释", icon: <Sparkles aria-hidden="true" />, disabled: busy, onSelect: () => void explain() }] : [];
   const tools: ContentAction[] = toolLabel ? [{ id: "explore", label: toolsOpen ? "收起探索工具" : toolLabel, onSelect: () => setToolsOpen(!toolsOpen) }] : [];
-  const renderView = (expanded = false) => <Suspense fallback={<Empty />}><View
+  const renderView = (expanded = false) => <Suspense fallback={<div className="answer-preview-placeholder answer-preview-placeholder--document" role="status">正在加载内容…</div>}><View
         toolsOpen={toolsOpen}
         expanded={expanded}
         snapshot={snapshot}
@@ -808,12 +808,12 @@ function ValidatedUI({
       aria-label={boundTitle || snapshot.props.title}
       aria-busy={snapshot.state === "streaming" && !failed}
     >
-      {snapshot.preview && <p className="stream-ui__status" role="status">{failed || settled ? "内容生成中断，显示已接收部分" : "内容正在生成…"}</p>}
+      {snapshot.preview && (failed || settled) && <p className="stream-ui__status" role="status">内容生成中断，显示已接收部分</p>}
       {isDocument || isInlineMedia ? renderView() : <VisualizationFrame
         title={boundTitle || snapshot.props.title}
         description={isGraph ? undefined : boundDescription}
         icon={snapshot.props.icon && <AnswerIcon name={snapshot.props.icon} />}
-        status={(snapshot.state === "streaming" || failed) && !snapshot.preview ? <Badge variant="secondary" className="stream-ui__status" role="status">{failed ? "生成中断" : "正在填充"}</Badge> : undefined}
+        status={failed && !snapshot.preview ? <Badge variant="secondary" className="stream-ui__status" role="status">生成中断</Badge> : undefined}
         caption={caption}
         expandable={isGraph}
         actions={isGraph ? undefined : explainAction}

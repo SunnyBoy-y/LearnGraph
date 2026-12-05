@@ -1,9 +1,9 @@
 .workspace-context-bar {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px 2px;
+  padding: 2px 4px 8px;
   font-size: 12px;
   line-height: 1.4;
 }
@@ -51,6 +51,7 @@
 
 .workspace-context-chip__action {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   width: 18px;

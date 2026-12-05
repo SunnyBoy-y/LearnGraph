@@ -210,7 +210,7 @@ describe("multi-device passive session sync", () => {
     let finished = false;
     const seenAfterEventIds: Array<string | undefined> = [];
 
-    const { getCounts } = setupMultiDevice({
+    const { getCounts, queryClient } = setupMultiDevice({
       sessionId,
       onMessagesGet: () =>
         makePage([userMsg, finished ? completedMsg : inFlightMsg]),
@@ -228,8 +228,8 @@ describe("multi-device passive session sync", () => {
         return {
           ...completedMsg,
           message_version_id: "ver-1",
-          last_event_id: "ev-4",
-          last_sequence: 4,
+          last_event_id: "ev-5",
+          last_sequence: 5,
           updated_at: "2026-11-28T09:00:03Z",
         };
       },
@@ -271,10 +271,20 @@ describe("multi-device passive session sync", () => {
               content_delta: " + 新增内容",
             },
           },
-          // Terminal event
           {
             event_id: "ev-4",
             sequence: 4,
+            session_id: sessionId,
+            message_id: "a1",
+            message_version_id: "ver-1",
+            part_id: null,
+            type: "context.compaction.completed",
+            payload: { estimated_tokens_before: 12_000, estimated_tokens_after: 4_000 },
+          },
+          // Terminal event
+          {
+            event_id: "ev-5",
+            sequence: 5,
             session_id: sessionId,
             message_id: "a1",
             message_version_id: "ver-1",
@@ -287,6 +297,7 @@ describe("multi-device passive session sync", () => {
         ] as unknown as SessionMessageStreamData[];
       },
     });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
 
     await waitFor(() => {
       expect(screen.getByText("已经生成的内容 + 新增内容")).toBeInTheDocument();
@@ -301,6 +312,9 @@ describe("multi-device passive session sync", () => {
     // Must never duplicate or wipe persisted content
     expect(screen.queryByText(/DUPLICATE/)).not.toBeInTheDocument();
     expect(seenAfterEventIds[0]).toBe("ev-2");
+    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey).filter(
+      (key) => key?.[2] === "context-usage",
+    )).toEqual([workspaceQueryKey(workspaceId, "context-usage", sessionId)]);
 
     // Wait a tick to ensure completion does not re-trigger another resume loop
     await new Promise((r) => setTimeout(r, 100));

@@ -1256,15 +1256,14 @@ export function groupQuestionParts(parts: MessagePart[]): Array<
 
 /**
  * Final answer-body grouping used by every chat renderer:
- * question pager groups from {@link groupQuestionParts}, plus adjacent sandbox
- * image artifacts merged into a single inline image strip. Only strictly
- * adjacent image parts are merged — text/cards in between split the stream so
- * the horizontal-scroll strip never swallows images separated by prose.
+ * question pager groups, adjacent sandbox image artifacts, adjacent context
+ * attachments, and text paired with side-layout artifacts.
  */
 export type AnswerGroup =
   | { kind: "part"; part: MessagePart }
   | { kind: "question_set"; parts: MessagePart[]; questions: QuestionItem[] }
   | { kind: "image_strip"; parts: MessagePart[] }
+  | { kind: "context_references"; parts: MessagePart[] }
   | {
       kind: "side_pair";
       /** Introducing text segment (the reference tag's preceding prose). */
@@ -1284,6 +1283,15 @@ export function groupAnswerParts(parts: MessagePart[]): AnswerGroup[] {
         last.parts.push(group.part);
       } else {
         result.push({ kind: "image_strip", parts: [group.part] });
+      }
+      continue;
+    }
+    if (group.kind === "part" && group.part.type === "attachment" && group.part.data?.relation === "context_reference") {
+      const last = result[result.length - 1];
+      if (last?.kind === "context_references") {
+        last.parts.push(group.part);
+      } else {
+        result.push({ kind: "context_references", parts: [group.part] });
       }
       continue;
     }

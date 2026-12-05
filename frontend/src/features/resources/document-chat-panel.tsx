@@ -16,6 +16,7 @@ import {
   LoaderCircle,
   MessageSquareText,
   Mic,
+  Paperclip,
   Plus,
   Square,
   X,
@@ -34,11 +35,8 @@ import {
   MessageContent,
 } from "@/components/ai-elements/message";
 import { ChatStreamPartRenderer } from "@/components/chat/chat-stream-part-renderer";
-import {
-  groupAnswerParts,
-  QuestionSetPager,
-} from "@/components/chat/question-set-pager";
-import { SandboxImageStrip } from "@/components/chat/sandbox-image-artifact";
+import { AnswerParts } from "@/components/chat/answer-parts";
+import { UserMessageParts } from "@/components/chat/user-message-parts";
 import { ThinkingChain } from "@/components/chat/thinking-chain";
 import { MessageReading } from "@/components/chat/message-reading";
 import { migrateThinkingPreference } from "@/lib/thinking-effort-migration";
@@ -49,6 +47,7 @@ import { ReasoningSummaryRow } from "@/components/chat/reasoning-summary-row";
 import { StreamStatsBadge } from "@/components/chat/stream-stats-badge";
 import {
   groupPartsForDisplay,
+  finalAnswerUpdate,
   isReasoningTextPart,
   thinkingDurationSeconds,
   toolCallCount,
@@ -127,6 +126,7 @@ interface DocumentChatPanelProps {
   file: FileRecord;
   additionalFiles?: FileRecord[];
   onAddFiles?: () => void;
+  onAttachLibraryFile?: (file: FileRecord) => void;
   onClose?: () => void;
   onPickSession?: () => void;
   onRemoveFile?: (id: string) => void;
@@ -245,6 +245,7 @@ export function DocumentChatPanel({
   file,
   additionalFiles = [],
   onAddFiles,
+  onAttachLibraryFile,
   onClose,
   onPickSession,
   onRemoveFile,
@@ -274,7 +275,11 @@ export function DocumentChatPanel({
   const createdSessionRef = useRef("");
   const submittedSeedRef = useRef("");
   const sendRef = useRef<(content: string) => Promise<void>>(async () => undefined);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
   const [previewImage, setPreviewImage] = useState<(typeof embeddedImages)[number] | null>(null);
+  const [localEmbeddedImages, setLocalEmbeddedImages] = useState<Array<{ id: string; blob: Blob; filename: string; locator: Record<string, unknown> }>>([]);
+  const [localUploadedFiles, setLocalUploadedFiles] = useState<FileRecord[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [selectedProviderId, setSelectedProviderId] = useState(
     () => getSessionComposerPrefs(sessionId).providerId ?? "",
   );
@@ -352,8 +357,21 @@ export function DocumentChatPanel({
   const thinkingRequired =
     selectedModel?.capabilities?.thinking_required === true;
   const activeSession = sessions.data;
-  const referencedFiles = [file, ...additionalFiles];
-  const visibleFileChips = libraryLayout && !additionalFiles.length ? [] : referencedFiles;
+  const allEmbeddedImages = useMemo(
+    () => [...embeddedImages, ...localEmbeddedImages],
+    [embeddedImages, localEmbeddedImages],
+  );
+  const referencedFiles = useMemo(() => {
+    const seen = new Set<string>();
+    const result: FileRecord[] = [];
+    for (const item of [file, ...additionalFiles, ...localUploadedFiles]) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      result.push(item);
+    }
+    return result;
+  }, [additionalFiles, file, localUploadedFiles]);
+  const visibleFileChips = libraryLayout && referencedFiles.length <= 1 ? [] : referencedFiles;
   const needsIndex = referencedFiles.find((item) => item.parse_status !== "indexed" && requiresLearningIndex(item.original_name, item.mime_type, item.parse_capability));
   const messages = useMemo(
     () => [...(history.data ?? []), ...localMessages],
@@ -556,7 +574,7 @@ export function DocumentChatPanel({
         });
       }
     }
-    if (needsIndex && (!embeddedImages.length || selection || additionalFiles.length)) {
+    if (needsIndex && (!allEmbeddedImages.length || selection || referencedFiles.length > 1)) {
       toast.error(`请先为「${needsIndex.original_name}」建立文档索引。`);
       return;
     }
@@ -598,7 +616,7 @@ export function DocumentChatPanel({
 
     // Upload / reuse embedded images so the server can route native or vision.
     const imageFileIds: string[] = [];
-    for (const image of embeddedImages) {
+    for (const image of allEmbeddedImages) {
       try {
         const digest = await hashFileSha256(image.blob);
         let record: FileRecord | null = null;
@@ -629,6 +647,7 @@ export function DocumentChatPanel({
     for (const image of [...embeddedImages]) {
       onRemoveEmbeddedImage?.(image.id);
     }
+    setLocalEmbeddedImages([]);
 
     const documentSelection: DocumentSelectionContext | undefined = selection && revisionId
       ? {
@@ -779,11 +798,14 @@ export function DocumentChatPanel({
             setLocalMessages((current) =>
               current.map((message) => {
                 if (message.id !== optimisticAssistant.id) return message;
+                const finalAnswer = finalAnswerUpdate(data);
+                if (finalAnswer.deferred) return message;
                 if (type === "message.completed") {
                   return {
                     ...message,
                     id: String(data.message_id ?? message.id),
                     status: "completed",
+                    parts: finalAnswer.parts ?? message.parts,
                     provider_trace: (data.provider_trace ?? {}) as Record<string, unknown>,
                   };
                 }
@@ -970,11 +992,9 @@ export function DocumentChatPanel({
           type="button"
         >
           <span>
-            {modeMenuOpen
-              ? "生成配置"
-              : responseMode === "fast"
-                ? "极速"
-                : thinkingLabels[thinkingMode]}
+            {responseMode === "fast"
+              ? "极速"
+              : thinkingLabels[thinkingMode]}
           </span>
           <ChevronDown aria-hidden="true" className="size-3.5" />
         </button>
@@ -1014,17 +1034,87 @@ export function DocumentChatPanel({
         ))}
       </div> : null;
 
+  async function attachLocalFiles(selected: FileList | File[]) {
+    const items = Array.from(selected);
+    if (!items.length) return;
+    const imageItems: typeof localEmbeddedImages = [];
+    const documentItems: File[] = [];
+    for (const item of items) {
+      if (item.type.startsWith("image/")) {
+        imageItems.push({
+          id: `local-img-${createUuid()}`,
+          blob: item,
+          filename: item.name || "pasted-image.png",
+          locator: { source: "local_attachment" },
+        });
+      } else {
+        documentItems.push(item);
+      }
+    }
+    if (imageItems.length) {
+      setLocalEmbeddedImages((current) => [...current, ...imageItems]);
+      requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+    }
+    if (!documentItems.length) return;
+    setUploadingAttachment(true);
+    try {
+      for (const doc of documentItems) {
+        const record = await uploadFile(doc, { source: "library_upload" });
+        if (onAttachLibraryFile) {
+          onAttachLibraryFile(record);
+        } else {
+          setLocalUploadedFiles((current) =>
+            current.some((item) => item.id === record.id) ? current : [...current, record],
+          );
+        }
+      }
+      await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
+      toast.success(`已添加 ${documentItems.length} 个文件到对话`);
+    } catch (error) {
+      toast.error(error instanceof Error ? `添加附件失败：${error.message}` : "添加附件失败");
+    } finally {
+      setUploadingAttachment(false);
+    }
+  }
+
+  function handleNewConversation() {
+    const hadPendingInput = Boolean(
+      draft.trim() || localEmbeddedImages.length || localUploadedFiles.length || selection,
+    );
+    setDraft("");
+    setLocalEmbeddedImages([]);
+    setLocalUploadedFiles([]);
+    setLocalMessages([]);
+    setStatus("ready");
+    if (selection) onClearSelection();
+    if (sessionId) {
+      onSessionChange("");
+      toast.success("已新建文档学习对话");
+    } else if (hadPendingInput) {
+      toast.success("已清空当前输入，开始新对话");
+    } else {
+      toast.info("当前已是新对话");
+    }
+    requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+  }
+
   const fileChips = visibleFileChips.length ? (
           <div aria-label="引用的文件" className="flex max-h-20 flex-wrap items-center gap-1 overflow-auto px-2.5 pt-2">
             {visibleFileChips.map((item, index) => (
               <div className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/60 px-2 py-0.5 text-xs text-foreground" key={item.id}>
                 <FileText className="size-3 shrink-0 text-muted-foreground" />
                 <span className="truncate" title={item.original_name}>{item.original_name}</span>
-                {onRemoveFile && (index > 0 || referencedFiles.length > 1) ? (
+                {(onRemoveFile || localUploadedFiles.some((uploaded) => uploaded.id === item.id)) && (index > 0 || referencedFiles.length > 1) ? (
                   <button
                     aria-label={`移除 ${item.original_name}`}
                     className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    onClick={() => onRemoveFile(item.id)}
+                    onClick={() => {
+                      if (localUploadedFiles.some((uploaded) => uploaded.id === item.id)) {
+                        setLocalUploadedFiles((current) => current.filter((uploaded) => uploaded.id !== item.id));
+                      } else {
+                        onRemoveFile?.(item.id);
+                      }
+                    }}
                     type="button"
                   >
                     <X className="size-3" />
@@ -1072,7 +1162,7 @@ export function DocumentChatPanel({
           <Button
             aria-label="新建文档学习对话"
             disabled={busy}
-            onClick={() => onSessionChange("")}
+            onClick={handleNewConversation}
             size="icon-xs"
             title="新建对话"
             variant="ghost"
@@ -1116,7 +1206,8 @@ export function DocumentChatPanel({
           <Button
             aria-label="新建文档学习对话"
             disabled={busy}
-            onClick={() => onSessionChange("")}
+            onClick={handleNewConversation}
+            title="新建对话"
             size="icon-xs"
             variant="ghost"
           >
@@ -1355,67 +1446,30 @@ export function DocumentChatPanel({
               </div>
               );
             };
-            const renderAnswerParts = (answerParts: MessagePart[]) =>
-              groupAnswerParts(answerParts).map((group) => {
-                if (group.kind === "question_set") {
-                  return (
-                    <QuestionSetPager
-                      interactive={interactive}
-                      key={`question-set-${group.parts.map((part) => part.id).join("-")}`}
-                      onSubmit={(submission) =>
-                        void handleComponentAction({
-                          componentId:
-                            group.questions[0]?.componentId ?? group.parts[0].id,
-                          componentType:
-                            group.questions.length > 1
-                              ? "question_set"
-                              : group.questions[0]?.componentType ?? "question_set",
-                          event: "submit",
-                          payload: {
-                            answer: submission.summaryText,
-                            summaryText: submission.summaryText,
-                            results: submission.results,
-                            labels: submission.results.flatMap((item) => item.labels),
-                            graded_count: submission.gradedCount,
-                            correct_count: submission.correctCount,
-                          },
-                        })
-                      }
-                      questions={group.questions}
-                      storageKey={group.parts.map((part) => part.id).join(":")}
-                    />
-                  );
-                }
-                if (group.kind === "image_strip") {
-                  return (
-                    <SandboxImageStrip
-                      key={`image-strip-${group.parts[0]?.id ?? "empty"}`}
-                      parts={group.parts}
-                    />
-                  );
-                }
-                if (group.kind === "side_pair") {
-                  // Model-authored |layout=side: text left, artifact right.
-                  return (
-                    <div
-                      className="grid min-w-0 gap-3 sm:grid-cols-2 sm:items-start"
-                      key={`side-pair-${group.artifact.id}`}
-                    >
-                      <div className="min-w-0">{renderPart(group.text)}</div>
-                      <div className="min-w-0">{renderPart(group.artifact)}</div>
-                    </div>
-                  );
-                }
-                return renderPart(group.part);
-              });
+            const renderAnswerParts = (answerParts: MessagePart[]) => <AnswerParts
+              interactive={interactive} onAction={handleComponentAction} parts={answerParts} renderPart={renderPart} />;
             const displaySegments = groupPartsForDisplay(parts, {
               boundary: message.finalAnswerStarted,
               live: message.status === "streaming",
             });
+            if (message.role === "user") {
+              return (
+                <AiMessage from="user" key={message.id}>
+                  <div className="user-message-parts-stack">
+                    <UserMessageParts includeStickers parts={parts} />
+                  </div>
+                  {message.content.trim() && message.content !== "[表情]" ? (
+                    <MessageContent>
+                      <p className="whitespace-pre-wrap break-words">{message.content}</p>
+                    </MessageContent>
+                  ) : null}
+                </AiMessage>
+              );
+            }
             return (
-              <AiMessage from={message.role === "user" ? "user" : "assistant"} key={message.id}>
-                <MessageContent className={message.role === "assistant" ? "message-reading-surface message-reading-surface--compact w-full gap-2 overflow-visible" : undefined} data-message-content={message.role === "assistant" ? true : undefined}>
-                  {message.role === "assistant" ? <MessageReading process={displaySegments.filter(segment => segment.kind === "chain").map(segment => (
+              <AiMessage from="assistant" key={message.id}>
+                <MessageContent className="message-reading-surface message-reading-surface--compact w-full gap-2 overflow-visible" data-message-content>
+                  <MessageReading process={displaySegments.filter(segment => segment.kind === "chain").map(segment => (
                       <ThinkingChain
                         chainParts={segment.parts}
                         completedDurationSec={thinkingDurationSeconds(
@@ -1454,7 +1508,7 @@ export function DocumentChatPanel({
                         {renderAnswerParts(segment.parts)}
                       </div>
                     ))}
-                  </MessageReading> : renderAnswerParts(parts)}
+                  </MessageReading>
                 </MessageContent>
                 {message.role === "assistant" ? (
                   <StreamStatsBadge messageId={message.id} status={message.status} providerTrace={message.provider_trace} />
@@ -1487,15 +1541,21 @@ export function DocumentChatPanel({
           <p className="mb-2 text-[11px] text-muted-foreground">该会话已结束。新建对话后可继续询问。</p>
         ) : null}
         {needsIndex && onIndexFile ? <Button className="mb-2" size="xs" type="button" variant="outline" onClick={() => onIndexFile(needsIndex)}>建立索引：{needsIndex.original_name}</Button> : null}
-        {embeddedImages.length ? (
+        {allEmbeddedImages.length ? (
           <div className="document-chat-attachments" aria-label="待发送图片">
-            {embeddedImages.map((image) => (
+            {allEmbeddedImages.map((image) => (
               <div className="document-chat-attachment" key={image.id}>
                 <button aria-label={`预览 ${image.filename}`} onClick={() => setPreviewImage(image)} type="button">
                   <EmbeddedImagePreview blob={image.blob} filename={image.filename} />
-                  <span><strong>{image.filename}</strong><small>源文件图片 · 待发送</small></span>
+                  <span><strong>{image.filename}</strong><small>{image.id.startsWith("local-img-") ? "本地图片 · 待发送" : "源文件图片 · 待发送"}</small></span>
                 </button>
-                <Button aria-label={`移除 ${image.filename}`} onClick={() => onRemoveEmbeddedImage?.(image.id)} size="icon-xs" type="button" variant="ghost"><X /></Button>
+                <Button aria-label={`移除 ${image.filename}`} onClick={() => {
+                  if (image.id.startsWith("local-img-")) {
+                    setLocalEmbeddedImages((current) => current.filter((item) => item.id !== image.id));
+                  } else {
+                    onRemoveEmbeddedImage?.(image.id);
+                  }
+                }} size="icon-xs" type="button" variant="ghost"><X /></Button>
               </div>
             ))}
           </div>
@@ -1525,12 +1585,30 @@ export function DocumentChatPanel({
                 void send();
               }
             }}
+            onPaste={(event) => {
+              const files = Array.from(event.clipboardData?.files ?? []);
+              if (files.length) {
+                event.preventDefault();
+                void attachLocalFiles(files);
+              }
+            }}
             placeholder="询问这份资料中的内容…"
             ref={composerRef}
             value={draft}
           />
           <div aria-hidden={dictation.active || undefined} className={cn("flex items-center justify-between gap-2 px-2.5 pb-2", dictation.active && "invisible")}>
             <div className="flex min-w-0 items-center gap-1.5">
+              <input
+                aria-hidden="true"
+                className="hidden"
+                multiple
+                onChange={(event) => {
+                  if (event.target.files?.length) void attachLocalFiles(event.target.files);
+                  event.currentTarget.value = "";
+                }}
+                ref={attachmentInputRef}
+                type="file"
+              />
               {onAddFiles ? (
                 <Button
                   aria-label="添加其他资料到对话"
@@ -1544,6 +1622,18 @@ export function DocumentChatPanel({
                   <Plus className="size-4" />
                 </Button>
               ) : null}
+              <Button
+                aria-label="添加本地附件"
+                className="size-7 rounded-lg text-muted-foreground hover:text-foreground"
+                disabled={uploadingAttachment || composerDisabled}
+                onClick={() => attachmentInputRef.current?.click()}
+                size="icon-xs"
+                title="添加本地图片或文件"
+                type="button"
+                variant="ghost"
+              >
+                {uploadingAttachment ? <LoaderCircle className="size-3.5 animate-spin" /> : <Paperclip className="size-3.5" />}
+              </Button>
               {selection ? (
                 <span className="truncate text-[11px] text-muted-foreground">
                   {selection.locator_label}

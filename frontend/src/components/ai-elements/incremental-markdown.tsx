@@ -602,9 +602,6 @@ export function IncrementalMarkdown({
   components?: Record<string, unknown>;
   epoch?: object;
 }): ReactNode {
-  const renderer = useMemo(
-    () => new IncrementalRenderer(codeHighlight, components),
-    [codeHighlight, components],
-  );
+  const renderer = useMemo(() => new IncrementalRenderer(codeHighlight, components), [codeHighlight, components]);
   return useMemo(() => renderer.render(text, epoch), [renderer, text, epoch]);
 }

@@ -429,7 +429,7 @@ export function visibleStreamUIText(
   );
   if (!streaming) return visible;
   const start = visible.lastIndexOf("[[");
-  if (start < 0) return visible;
+  if (start < 0 || (visible.endsWith("[") && !visible.endsWith("[["))) return visible.endsWith("[") ? visible.slice(0, -1) : visible;
   const tail = visible.slice(start).toLowerCase();
   return "[[artifact:".startsWith(tail.replace(/\s/g, "")) ||
     /^\[\[\s*artifact\s*:[^\]\r\n]*\]?$/.test(tail)

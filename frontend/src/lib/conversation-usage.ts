@@ -26,8 +26,10 @@ export function conversationUsage(messages: readonly Message[]) {
     if (messageOutput !== undefined) output = (output ?? 0) + messageOutput
     if (messageDuration !== undefined) duration = (duration ?? 0) + messageDuration
     const messageCached = usageNumber(trace, 'cached_input_tokens')
-    // Only include inputs for which the provider actually reports cache usage.
-    if (messageInput !== undefined && messageCached !== undefined) {
+    const messageCacheWrite = usageNumber(trace, 'cache_creation_input_tokens')
+    const hasCacheActivity = (messageCached ?? 0) > 0 || (messageCacheWrite ?? 0) > 0
+    // Only include inputs for which the provider actually reports cache activity.
+    if (messageInput !== undefined && messageCached !== undefined && hasCacheActivity) {
       cacheInput += messageInput
       cached += Math.min(messageCached, messageInput)
     }

@@ -30,7 +30,7 @@
     min-width: 44px;
   }
 
-  html:root :is(.chat-composer__start, .chat-composer__end) > button,
+  html:root :is(.chat-composer__start, .chat-composer__end) > :is(button, .chat-composer__submit-placeholder),
   html:root .chat-voice-bar__button {
     width: 44px !important;
     height: 44px !important;
