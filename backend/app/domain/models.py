@@ -3913,3 +3913,34 @@ class StickerVector(Base, TimestampMixin, WorkspaceScopedMixin):
     sticker_id: Mapped[str] = mapped_column(ForeignKey("sticker_assets.id", ondelete="CASCADE"), index=True)
     semantic_hash: Mapped[str] = mapped_column(String(64))
     vector: Mapped[list[float]] = mapped_column(JSON)
+
+
+class BrowserProfile(Base, TimestampMixin, WorkspaceScopedMixin):
+    __tablename__ = "browser_profiles"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    created_by_user_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    allowed_domains: Mapped[list[str]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(24), default="active")
+    ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    algorithm: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    key_provider: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    key_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cookie_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WebMonitorState(Base, TimestampMixin, WorkspaceScopedMixin):
+    __tablename__ = "web_monitor_states"
+    __table_args__ = (UniqueConstraint("workspace_id", "url", name="uq_web_monitor_workspace_url"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    url: Mapped[str] = mapped_column(String(2000))
+    adapter_type: Mapped[str] = mapped_column(String(32), default="html")
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    etag: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_modified: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    cursor_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)

@@ -12,6 +12,13 @@ import {
   listEgressApprovals,
 } from "@/api/egress";
 import {
+  createBrowserProfile,
+  deleteBrowserProfile,
+  listBrowserProfiles,
+  revokeBrowserProfile,
+  updateBrowserProfileStorageState,
+} from "@/api/browser-profiles";
+import {
   getFetchUserPolicy,
   getWebFetchSettings,
   listFetchAuthorizations,
@@ -180,9 +187,35 @@ function FetchChannelSettings() {
               尚未配置白名单域名，沙箱通道暂不可用。
             </p>
           ) : null}
+          {data && data.sandbox_enabled && data.global_sandbox_gate && !data.egress_enabled ? (
+            <p className="text-xs text-destructive" role="alert">
+              沙箱网络出口（LEARNGRAPH_SANDBOX_EGRESS_ENABLED）已关闭。
+            </p>
+          ) : null}
+          {data && data.sandbox_enabled && data.global_sandbox_gate && !data.image_available ? (
+            <p className="text-xs text-destructive" role="alert">
+              沙箱抓取镜像尚未就绪，请检查 Sandbox 运行时。
+            </p>
+          ) : null}
         </div>
         <Switch checked={sandboxEnabled} disabled={save.isPending} onCheckedChange={setSandboxEnabled} />
       </div>
+      {data ? (
+        <div className="flex flex-wrap gap-2">
+          <StatePill
+            label={data.sandbox_effective ? "沙箱抓取：就绪" : "沙箱抓取：未就绪"}
+            status={data.sandbox_effective ? "healthy" : "warning"}
+          />
+          <StatePill
+            label={data.remote_configured ? "远程 Provider：已配置" : "远程 Provider：未配置"}
+            status={data.remote_configured ? "healthy" : "warning"}
+          />
+          <StatePill
+            label={data.hosted_configured ? "Qwen 托管：已配置" : "Qwen 托管：未配置"}
+            status={data.hosted_configured ? "healthy" : "warning"}
+          />
+        </div>
+      ) : null}
       <div className="space-y-3">
         <p className="text-sm font-medium">抓取优先级（自上而下，不可用时自动回退）</p>
         {(["sandbox", "remote", "hosted"] as const).map((channel) => {
@@ -871,6 +904,197 @@ function SandboxNetAuditHistory() {
  * 搜索与抓取：统一白名单（搜索 / 抓取 / 出站一层放行）+ 全放行开关 +
  * 网页抓取通道 + 出站审批。替代原「访问与审批」「Egress 审批」「搜索与研究」。
  */
+function BrowserProfilesSection() {
+  const queryClient = useQueryClient();
+  const profilesQuery = useQuery({
+    queryKey: ["browser-profiles"],
+    queryFn: listBrowserProfiles,
+  });
+  const [name, setName] = useState("");
+  const [domainsText, setDomainsText] = useState("");
+  const [storageStateText, setStorageStateText] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingStateText, setEditingStateText] = useState("");
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["browser-profiles"] });
+
+  const createMutation = useMutation({
+    mutationFn: () => {
+      const domains = domainsText.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+      let parsedState: Record<string, unknown> | undefined;
+      if (storageStateText.trim()) {
+        parsedState = JSON.parse(storageStateText) as Record<string, unknown>;
+      }
+      return createBrowserProfile({ name: name.trim(), allowed_domains: domains, storage_state: parsedState });
+    },
+    onSuccess: () => {
+      setName("");
+      setDomainsText("");
+      setStorageStateText("");
+      invalidate();
+      toast.success("浏览器 Profile 已创建");
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "创建失败"),
+  });
+
+  const updateStateMutation = useMutation({
+    mutationFn: ({ id, raw }: { id: string; raw: string }) =>
+      updateBrowserProfileStorageState(id, JSON.parse(raw) as Record<string, unknown>),
+    onSuccess: () => {
+      setEditingId(null);
+      setEditingStateText("");
+      invalidate();
+      toast.success("登录态已加密保存");
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "更新失败"),
+  });
+
+  const revokeMutation = useMutation({
+    mutationFn: revokeBrowserProfile,
+    onSuccess: () => {
+      invalidate();
+      toast.success("已撤销登录态授权");
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "撤销失败"),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: deleteBrowserProfile,
+    onSuccess: () => {
+      invalidate();
+      toast.success("Profile 已删除");
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "删除失败"),
+  });
+
+  const items = profilesQuery.data?.items ?? [];
+  return (
+    <Surface className="space-y-5 p-5">
+      <SectionHeading
+        description="为需要登录的网站创建隔离的浏览器 Profile（加密保存 Playwright storage_state，严格限制绑定域名）。"
+        title="登录态浏览器 Profile"
+      />
+      <div className="grid gap-3 md:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="bp-name">Profile 名称</Label>
+          <Input
+            id="bp-name"
+            placeholder="例如：Linux.do"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="bp-domains">绑定域名（逗号或空格分隔）</Label>
+          <Input
+            id="bp-domains"
+            placeholder="例如：linux.do"
+            value={domainsText}
+            onChange={(e) => setDomainsText(e.target.value)}
+          />
+        </div>
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="bp-state">初始 Playwright storage_state JSON（可选）</Label>
+        <textarea
+          id="bp-state"
+          className="min-h-20 w-full rounded-md border bg-background px-3 py-2 text-xs font-mono"
+          placeholder='{"cookies": [...], "origins": [...]}'
+          value={storageStateText}
+          onChange={(e) => setStorageStateText(e.target.value)}
+        />
+      </div>
+      <div className="flex justify-end">
+        <Button
+          size="sm"
+          disabled={!name.trim() || !domainsText.trim() || createMutation.isPending}
+          onClick={() => createMutation.mutate()}
+        >
+          <Plus className="mr-1.5 h-3.5 w-3.5" />
+          {createMutation.isPending ? "创建中…" : "创建 Profile"}
+        </Button>
+      </div>
+      {profilesQuery.isPending ? (
+        <LoadingState label="正在读取浏览器 Profile…" />
+      ) : items.length === 0 ? (
+        <EmptyState description="创建后可在隔离浏览器中按需传入 profile_id 读取受限页面。" title="暂无浏览器 Profile" />
+      ) : (
+        <div className="space-y-3">
+          {items.map((item) => (
+            <div className="rounded-xl border border-muted bg-muted/20 p-4 space-y-3" key={item.id}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-medium">{item.name}</span>
+                    <Badge variant="outline" className="font-mono text-[11px]">{item.id}</Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    绑定域名：{item.allowed_domains.join(", ")} · Cookie 数：{item.cookie_count}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <StatePill
+                    label={item.has_session ? "已授权" : item.status === "revoked" ? "已撤销" : "未导入会话"}
+                    status={item.has_session ? "healthy" : "warning"}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setEditingId(editingId === item.id ? null : item.id);
+                      setEditingStateText("");
+                    }}
+                  >
+                    导入会话
+                  </Button>
+                  {item.has_session ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={revokeMutation.isPending}
+                      onClick={() => revokeMutation.mutate(item.id)}
+                    >
+                      撤销
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={deleteMutation.isPending}
+                    onClick={() => deleteMutation.mutate(item.id)}
+                  >
+                    删除
+                  </Button>
+                </div>
+              </div>
+              {editingId === item.id ? (
+                <div className="space-y-2 border-t pt-3">
+                  <textarea
+                    className="min-h-20 w-full rounded-md border bg-background px-3 py-2 text-xs font-mono"
+                    placeholder='粘贴 Playwright storage_state JSON: {"cookies": [...], "origins": [...]}'
+                    value={editingStateText}
+                    onChange={(e) => setEditingStateText(e.target.value)}
+                  />
+                  <div className="flex justify-end gap-2">
+                    <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>取消</Button>
+                    <Button
+                      size="sm"
+                      disabled={!editingStateText.trim() || updateStateMutation.isPending}
+                      onClick={() => updateStateMutation.mutate({ id: item.id, raw: editingStateText })}
+                    >
+                      加密保存
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+    </Surface>
+  );
+}
+
 export function SearchFetchPage() {
   const { workspaceId = "" } = useParams();
   const egressPrefix = workspaceResourcePrefix(workspaceId, "egress-approvals");
@@ -923,6 +1147,7 @@ export function SearchFetchPage() {
         />
         <FetchChannelSettings />
       </Surface>
+      <BrowserProfilesSection />
       <EgressApprovalQueue />
       <AdvancedSettings title="高级工具设置" description="沙箱联网控制、抓取审批历史与出站诊断"><Surface className="space-y-5 p-5">
         <SectionHeading

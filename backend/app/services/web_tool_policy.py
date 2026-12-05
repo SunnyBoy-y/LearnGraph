@@ -20,7 +20,7 @@ def bind_web_route(runtime: Any, route: str) -> Any:
 
 
 SEARCH_TOOLS = frozenset({"search_web", "parallel_web_research", "sandbox_search_web"})
-READ_TOOLS = frozenset({"fetch_web_page", "browser_read_page"})
+READ_TOOLS = frozenset({"fetch_web_page", "browser_read_page", "web_monitor_check"})
 
 
 def mcp_web_contract(extensions: Any, function_name: str) -> dict[str, Any] | None:
@@ -84,6 +84,26 @@ def web_tool_activity(runtime: Any, name: str, arguments: dict[str, Any]) -> dic
             "provider_label": "隔离浏览器" if kind == "browser" else provider_label(provider),
             "provider_id": str(getattr(provider, "provider_id", "") or ""),
             "target": str(arguments.get("url") or arguments.get("query") or "")[:500]}}
+
+
+def classify_web_failure(code: str, message: str = "", details: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Map web fetch / browser error codes into structured diagnostic stages."""
+    existing = (details or {}).get("diagnostic") if isinstance(details, dict) else None
+    if isinstance(existing, dict) and existing.get("stage"):
+        return dict(existing)
+    if code in {"fetch_domain_not_authorized", "fetch_url_blocked", "browser_user_session_not_authorized"}:
+        return {"stage": "domain_not_authorized", "label": "域名未授权"}
+    if code in {"egress_authorization_required", "sandbox_auth_required"}:
+        return {"stage": "egress_unavailable", "label": "网络出口未授权"}
+    if code in {"fetch_provider_timeout"}:
+        return {"stage": "timeout", "label": "请求超时"}
+    if code in {"fetch_runtime_unavailable", "browser_runtime_unavailable"}:
+        return {"stage": "runtime_unavailable", "label": "运行时不可用"}
+    if code in {"fetch_provider_unavailable", "invalid_tool_arguments"} and "configured" in message.casefold():
+        return {"stage": "provider_unconfigured", "label": "Fetch Provider 未配置"}
+    if code in {"fetch_empty_content"}:
+        return {"stage": "empty_js_shell", "label": "页面为空或需 JS 渲染"}
+    return {"stage": "extraction_failed", "label": "正文提取失败"}
 
 
 def authorize_mcp_page(runtime: Any, name: str, arguments: dict, tool_call: dict,

@@ -321,6 +321,13 @@ class AgentToolRuntime:
             from app.services.skill_script_runtime import skill_script_tool_definition
             if any(item.has_scripts for item in getattr(self.extensions, "_authorized_packages", lambda: [])()):
                 definitions.append(skill_script_tool_definition())
+        if (
+            self._fetch_available
+            or callable(getattr(self.search_provider, "fetch", None))
+            or (self.sandbox is not None and self.sandbox_authorized)
+        ):
+            from app.services.web_monitor import WEB_MONITOR_TOOL
+            definitions.append(WEB_MONITOR_TOOL)
         # A session with memory disabled must behave like an isolated chat:
         # cross-session retrieval and memory tools vanish together with the
         # passive prompt injection, matching the policy the user toggled.
@@ -3116,6 +3123,18 @@ class AgentToolRuntime:
         ]
         return definitions
 
+    def _resolve_browser_profile(self, profile_id: str, url: str) -> dict[str, Any]:
+        from app.core.config import get_settings
+        from app.services.browser_profiles import BrowserProfileService
+
+        settings = getattr(self.extensions, "settings", None) or get_settings()
+        return BrowserProfileService(
+            self.extensions.db,
+            self.workspace_id,
+            self.actor_id,
+            settings,
+        ).resolve_for_url(profile_id, url)
+
     def _web_fetch_policy(self) -> dict[str, Any]:
         from app.domain.models import UserWebFetchPolicy, WorkspaceSetting
 
@@ -3640,8 +3659,12 @@ class AgentToolRuntime:
                     assistant_message_id=assistant_message_id,
                     source_message_id=source_message_id,
                 )
-            if name in {"fetch_web_page", "browser_read_page"}:
-                if name == "browser_read_page" and arguments.get("use_user_session", False) is not False:
+            if name in {"fetch_web_page", "browser_read_page", "web_monitor_check"}:
+                if (
+                    name == "browser_read_page"
+                    and arguments.get("use_user_session", False) is not False
+                    and not arguments.get("profile_id")
+                ):
                     raise AppError(403, "browser_user_session_not_authorized", "User login access requires separate authorization; this tool only supports isolated browsing")
                 policy = self._web_fetch_policy()
                 policy_domains = policy["allowed_domains"]
@@ -3701,10 +3724,25 @@ class AgentToolRuntime:
                     result, sources = read_browser_page(
                         self.sandbox, arguments, chat_session_id=chat_session_id,
                         allowed_domains=effective_domains, agent_authorized=self.sandbox_authorized,
+                        profile_resolver=self._resolve_browser_profile,
                     )
                     return self._success(result, {"provider_id": "isolated_browser", "provider_label": "隔离浏览器",
                         "evidence_kind": "page_text", "page_read": True}, sources)
-                return self._fetch_web_page(arguments, effective_domains)
+                if name == "web_monitor_check":
+                    from app.services.web_monitor import WebMonitorService
+                    url = arguments.get("url")
+                    if not isinstance(url, str) or not url.strip():
+                        raise AppError(422, "invalid_tool_arguments", "web_monitor_check requires a valid url")
+                    adapter = str(arguments.get("adapter") or "auto")
+                    monitor_result = WebMonitorService(self.extensions.db, self.workspace_id).check_url(
+                        url,
+                        allowed_domains=effective_domains,
+                        fetch_provider=self.fetch_provider if self._fetch_available else None,
+                        adapter=adapter,
+                    )
+                    return self._success(monitor_result, {"provider_id": "web_monitor", "provider_label": "增量监控",
+                        "evidence_kind": "page_text", "page_read": True}, [])
+                return self._fetch_web_page(arguments, effective_domains, chat_session_id=chat_session_id)
             if name == "search_images":
                 return self._search_images(arguments, allowed_domains)
             if name == "list_session_files":
@@ -3893,6 +3931,13 @@ class AgentToolRuntime:
                 }
             return self._success(result, extension_meta, [])
         except AppError as exc:
+            if name in {"fetch_web_page", "browser_read_page", "web_monitor_check"}:
+                from app.services.web_tool_policy import classify_web_failure
+                diagnostic = classify_web_failure(exc.code, exc.message, exc.details)
+                base_data = {**(exc.details or {}), "diagnostic": diagnostic, "page_read": False}
+                if name == "fetch_web_page" and exc.code in {"fetch_provider_failed", "fetch_provider_timeout", "fetch_empty_content", "fetch_runtime_unavailable"}:
+                    base_data["next_tool"] = "browser_read_page" if self.sandbox is not None and self.sandbox_authorized else None
+                return self._failure(exc.code, exc.message, data=base_data)
             if name == "fetch_web_page" and exc.code in {"fetch_provider_failed", "fetch_provider_timeout", "fetch_empty_content"}:
                 return self._failure(exc.code, exc.message, data={
                     **(exc.details or {}), "page_read": False,
@@ -7926,10 +7971,40 @@ class AgentToolRuntime:
         self,
         arguments: dict[str, Any],
         allowed_domains: list[str],
+        *,
+        chat_session_id: str = "",
     ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
         url = arguments.get("url")
         search_has_fetch = callable(getattr(self.search_provider, "fetch", None))
         fetch_available = self._fetch_available
+        if (
+            not search_has_fetch
+            and not fetch_available
+            and set(arguments) == {"url"}
+            and isinstance(url, str)
+            and url.strip()
+            and self.sandbox is not None
+            and self.sandbox_authorized
+        ):
+            from app.services.browser_page_read import read_browser_page
+            result, sources = read_browser_page(
+                self.sandbox,
+                {"url": url.strip()},
+                chat_session_id=chat_session_id,
+                allowed_domains=allowed_domains,
+                agent_authorized=self.sandbox_authorized,
+                profile_resolver=self._resolve_browser_profile,
+            )
+            return self._success(
+                result,
+                {
+                    "provider_id": "isolated_browser",
+                    "provider_label": "隔离浏览器",
+                    "evidence_kind": "page_text",
+                    "page_read": True,
+                },
+                sources,
+            )
         if (
             set(arguments) != {"url"}
             or not isinstance(url, str)

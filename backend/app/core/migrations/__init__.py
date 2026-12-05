@@ -566,6 +566,13 @@ def _channel_conversation_visibility(connection: Connection) -> None:
         connection.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN {ddl}')
 
 
+def _browser_profiles_and_web_monitors(connection: Connection) -> None:
+    from app.domain.models import BrowserProfile, WebMonitorState
+
+    BrowserProfile.__table__.create(bind=connection, checkfirst=True)
+    WebMonitorState.__table__.create(bind=connection, checkfirst=True)
+
+
 MIGRATIONS = (
     SchemaMigration("0001_memory_foundation", "Create event-store FTS projection", _memory_foundation),
     SchemaMigration(
@@ -696,6 +703,11 @@ MIGRATIONS = (
         "v1.24.0",
         "Persist deletion of channel conversations",
         _channel_conversation_visibility,
+    ),
+    SchemaMigration(
+        "v1.25.0",
+        "Encrypted browser profiles and incremental web monitor state",
+        _browser_profiles_and_web_monitors,
     ),
 )
 

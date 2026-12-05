@@ -39,4 +39,14 @@ describe("real web activity labels", () => {
   it("does not infer search from user/model prose", () => {
     expect(webActivityLabel({ id: "text", type: "text", status: "streaming", content: "正在搜索" })).toBeNull();
   });
+
+  it("surfaces diagnostic stage or http status on failure", () => {
+    const httpFail = part("failed", "browser", "隔离浏览器");
+    httpFail.data!.output = { diagnostic: { stage: "http_status_error", http_status: 403 } };
+    expect(webActivityLabel(httpFail)).toBe("读取网页失败（隔离浏览器 · HTTP 403）");
+
+    const cfgFail = part("failed", "fetch", "网页服务");
+    cfgFail.data!.output = { diagnostic: { stage: "provider_unconfigured", label: "Fetch Provider 未配置" } };
+    expect(webActivityLabel(cfgFail)).toBe("读取网页失败（网页服务 · Fetch Provider 未配置）");
+  });
 });

@@ -17,5 +17,14 @@ export function webActivityLabel(part: MessagePart): string | null {
     : part.status === "failed" ? `${operation}失败`
     : part.status === "completed" ? (operation === "搜索" ? "搜索完成" : "网页读取完成")
     : part.status === "pending" ? `等待${operation}` : `正在${operation}`;
+  const diagRaw = meta.diagnostic ?? activity.diagnostic;
+  const diag = diagRaw && typeof diagRaw === "object" && !Array.isArray(diagRaw)
+    ? diagRaw as Record<string, unknown> : null;
+  const diagLabel = diag && typeof diag.label === "string" ? diag.label : "";
+  const httpStatus = diag && typeof diag.http_status === "number" ? diag.http_status : null;
+  if (part.status === "failed" && (diagLabel || httpStatus)) {
+    const detail = httpStatus ? `HTTP ${httpStatus}` : diagLabel;
+    return `${label}（${provider} · ${detail}）`;
+  }
   return `${label}（${provider}）`;
 }
