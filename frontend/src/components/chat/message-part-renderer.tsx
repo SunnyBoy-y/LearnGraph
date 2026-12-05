@@ -180,13 +180,26 @@ function SandboxStatusPart({
     : [];
   const jobId =
     typeof data?.job_id === "string" && data.job_id ? data.job_id : undefined;
+  const initialPhase = (
+    typeof data?.phase === "string" ? data.phase : status ?? ""
+  ).toLowerCase();
+  const terminalPhases = new Set([
+    "completed",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "expired",
+    "partial",
+    "timed_out",
+    "interrupted",
+  ]);
   const [live, setLive] = useState<{ status?: string; reason?: string } | null>(null);
+  const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
-    if (!jobId) return;
+    if (!jobId || terminalPhases.has(initialPhase)) return;
     let disposed = false;
     let timer: number | undefined;
-    const terminal = new Set(["succeeded", "failed", "cancelled", "expired"]);
     const tick = async () => {
       try {
         const job = await apiClient.get<{
@@ -196,7 +209,7 @@ function SandboxStatusPart({
         if (disposed) return;
         const normalized = job.status?.toLowerCase() ?? "";
         setLive({ status: normalized, reason: job.reason ?? undefined });
-        if (!terminal.has(normalized)) {
+        if (!terminalPhases.has(normalized)) {
           timer = window.setTimeout(tick, 3000);
         }
       } catch {
@@ -209,14 +222,47 @@ function SandboxStatusPart({
       disposed = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [jobId]);
+  }, [jobId, initialPhase]);
 
   const phase: string =
     live?.status ?? (typeof data?.phase === "string" ? data.phase : status ?? "");
   const reason: string =
     live?.reason ?? (typeof data?.reason === "string" ? data.reason : "");
-  const queued = phase === "queued";
-  const cancelled = phase === "cancelled";
+  const normalizedPhase = phase.toLowerCase();
+  const queued = normalizedPhase === "queued";
+  const cancelled = normalizedPhase === "cancelled";
+  const activeJob =
+    Boolean(jobId) &&
+    (normalizedPhase === "queued" ||
+      normalizedPhase === "starting" ||
+      normalizedPhase === "running");
+  const phaseLabelMap: Record<string, string> = {
+    queued: "排队中",
+    starting: "启动中",
+    running: "运行中",
+    completed: "已完成",
+    succeeded: "已完成",
+    failed: "失败",
+    cancelled: "已取消",
+    expired: "已过期",
+    partial: "部分完成",
+    timed_out: "超时",
+    interrupted: "已中断",
+  };
+  const phaseLabel = phaseLabelMap[normalizedPhase] ?? phase;
+
+  const handleCancelJob = async () => {
+    if (!jobId || cancelling) return;
+    setCancelling(true);
+    try {
+      await apiClient.post(`/sandbox/jobs/${encodeURIComponent(jobId)}/cancel`, {});
+      setLive({ status: "cancelled", reason: "cancelled_by_user" });
+    } catch {
+      // Keep current polling state if cancel fails transiently.
+    } finally {
+      setCancelling(false);
+    }
+  };
   return (
     <div
       className={
@@ -239,10 +285,20 @@ function SandboxStatusPart({
               : "沙箱执行"}
       </strong>
       <span className="ml-2">
-        {phase}
+        {phaseLabel}
         {typeof data?.latency_ms === "number" ? ` · ${data.latency_ms} ms` : ""}
         {typeof data?.exit_code === "number" ? ` · exit ${data.exit_code}` : ""}
       </span>
+      {activeJob ? (
+        <button
+          className="ml-3 rounded border border-current/25 px-1.5 py-0.5 text-[11px] font-medium hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/10"
+          disabled={cancelling}
+          onClick={() => void handleCancelJob()}
+          type="button"
+        >
+          {cancelling ? "取消中…" : "取消任务"}
+        </button>
+      ) : null}
       {queued ? (
         <p className="mt-1 leading-5">
           服务器执行资源繁忙，任务已进入队列，资源可用后将自动开始，无需重新提交。

@@ -19,7 +19,9 @@ import type {
   SandboxPreviewConfig,
   SandboxBootstrapStartResult,
   SandboxBootstrapStatus,
+  SandboxCleanupAllResult,
   SandboxExecution,
+  SandboxPoolSummary,
   SandboxProfile,
   SandboxSession,
   SandboxTask,
@@ -399,6 +401,14 @@ export function cleanupSandboxSession(sessionId: string): Promise<SandboxSession
   return apiClient.post<SandboxSession>(
     `/sandbox/sessions/${encodeURIComponent(sessionId)}/cleanup`,
   );
+}
+
+export function cleanupAllSandboxSessions(): Promise<SandboxCleanupAllResult> {
+  return apiClient.post<SandboxCleanupAllResult>("/sandbox/sessions/cleanup-all");
+}
+
+export function getSandboxPoolSummary(): Promise<SandboxPoolSummary> {
+  return apiClient.get<SandboxPoolSummary>("/sandbox/pool/summary");
 }
 
 export function createSandboxDestructiveGrant(payload: {

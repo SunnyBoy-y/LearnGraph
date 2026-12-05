@@ -744,7 +744,7 @@ async def stream_sandbox_job(
         while True:
             await asyncio.sleep(2)
             try:
-                fresh = _load_job()
+                fresh = await asyncio.to_thread(_load_job)
             except AppError:
                 # Job disappeared mid-stream: surface a terminal event.
                 yield (
@@ -995,6 +995,89 @@ def cleanup_session(
             sandbox_session_id, include_all=context.principal.is_system_admin
         )
     )
+
+
+@router.post("/sessions/cleanup-all")
+def cleanup_all_sessions(
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict[str, int]:
+    """Best-effort cleanup of all visible sandbox sessions for the caller/workspace."""
+    svc = service(db, context, settings)
+    include_all = context.principal.is_system_admin
+    sessions = svc.list_sessions(None, include_all=include_all, include_cleaned=False)
+    cleaned_count = 0
+    failed_count = 0
+    for item in sessions:
+        if item.cleanup_status == "cleaned" or item.status == "deleted":
+            continue
+        try:
+            svc.cleanup(item.id, include_all=include_all)
+            cleaned_count += 1
+        except Exception:  # noqa: BLE001 - continue cleaning remaining sessions
+            db.rollback()
+            failed_count += 1
+    return {"cleaned_count": cleaned_count, "failed_count": failed_count}
+
+
+@router.get("/pool/summary")
+def get_sandbox_pool_summary(
+    db: DB,
+    context: CurrentWorkspace,
+) -> dict[str, Any]:
+    """Return active sandbox instances and queued/running job counts for observability."""
+    from sqlalchemy import func, select
+    from app.domain.models import SandboxInstance, SandboxJob
+
+    include_all = context.principal.is_system_admin
+    instance_stmt = select(SandboxInstance).where(
+        SandboxInstance.workspace_id == context.workspace_id,
+        SandboxInstance.state != "DESTROYED",
+    )
+    if not include_all:
+        instance_stmt = instance_stmt.where(
+            SandboxInstance.owner_user_id == context.principal.user_id
+        )
+    instances = list(db.scalars(instance_stmt).all())
+
+    job_base = [SandboxJob.workspace_id == context.workspace_id]
+    if not include_all:
+        job_base.append(SandboxJob.owner_user_id == context.principal.user_id)
+    queued_jobs = int(
+        db.scalar(
+            select(func.count(SandboxJob.id)).where(
+                *job_base, SandboxJob.status == "QUEUED"
+            )
+        )
+        or 0
+    )
+    running_jobs = int(
+        db.scalar(
+            select(func.count(SandboxJob.id)).where(
+                *job_base, SandboxJob.status.in_(("STARTING", "RUNNING"))
+            )
+        )
+        or 0
+    )
+    return {
+        "queued_jobs": queued_jobs,
+        "running_jobs": running_jobs,
+        "active_instances": len(instances),
+        "instances": [
+            {
+                "id": item.id,
+                "owner_user_id": item.owner_user_id,
+                "state": item.state,
+                "runtime_profile": item.runtime_profile,
+                "active_executions": int(item.active_executions or 0),
+                "max_parallel_execs": int(item.max_parallel_execs or 1),
+                "idle_since": item.idle_since.isoformat() if item.idle_since else None,
+                "expires_at": item.expires_at.isoformat() if item.expires_at else None,
+            }
+            for item in instances
+        ],
+    }
 
 
 @router.get(

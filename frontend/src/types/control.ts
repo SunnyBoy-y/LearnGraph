@@ -320,6 +320,29 @@ export interface SandboxSession {
   created_at: IsoDateTime;
 }
 
+export interface SandboxPoolInstance {
+  id: string;
+  owner_user_id: string;
+  state: string;
+  runtime_profile: string;
+  active_executions: number;
+  max_parallel_execs: number;
+  idle_since: IsoDateTime | null;
+  expires_at: IsoDateTime | null;
+}
+
+export interface SandboxPoolSummary {
+  queued_jobs: number;
+  running_jobs: number;
+  active_instances: number;
+  instances: SandboxPoolInstance[];
+}
+
+export interface SandboxCleanupAllResult {
+  cleaned_count: number;
+  failed_count: number;
+}
+
 export interface SandboxTask {
   id: string;
   workspace_id: string;
