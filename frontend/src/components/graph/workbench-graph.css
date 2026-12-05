@@ -45,25 +45,25 @@
   --wb-surface: var(--bg-surface);
   --wb-border: var(--border-subtle);
   --wb-card-border: var(--border-card);
-  --wb-card-hover-border: #5a9c7d;
+  --wb-card-hover-border: var(--border-control);
   --wb-ink: var(--text-primary);
   --wb-ink-muted: var(--text-secondary);
   --wb-ink-subtle: var(--text-muted);
-  --wb-accent: #5cb88a;
-  --wb-accent-strong: #6fd1a0;
-  --wb-accent-outline: color-mix(in srgb, #5cb88a 45%, transparent);
-  --wb-accent-soft: color-mix(in srgb, #5cb88a 14%, var(--bg-surface));
-  --wb-accent-border: color-mix(in srgb, #5cb88a 46%, var(--border-card));
-  --wb-accent-ink: #8fe3b9;
-  --wb-region-bg: color-mix(in srgb, #5cb88a 7%, var(--bg-surface));
-  --wb-region-border: color-mix(in srgb, #5cb88a 26%, var(--border-subtle));
-  --wb-region-practice-bg: color-mix(in srgb, #60a5fa 7%, var(--bg-surface));
-  --wb-region-practice-border: color-mix(in srgb, #60a5fa 26%, var(--border-subtle));
-  --wb-edge: #4e5b54;
-  --wb-edge-prereq: #5e8f75;
+  --wb-accent: var(--primary);
+  --wb-accent-strong: var(--primary);
+  --wb-accent-outline: var(--primary);
+  --wb-accent-soft: var(--bg-selected);
+  --wb-accent-border: var(--primary);
+  --wb-accent-ink: var(--primary);
+  --wb-region-bg: var(--bg-surface);
+  --wb-region-border: var(--border-subtle);
+  --wb-region-practice-bg: color-mix(in srgb, var(--info) 7%, var(--bg-surface));
+  --wb-region-practice-border: color-mix(in srgb, var(--info) 26%, var(--border-subtle));
+  --wb-edge: var(--graph-relation);
+  --wb-edge-prereq: var(--graph-relation);
   --wb-edge-plan: #a78bfa;
-  --wb-edge-active: #6fd1a0;
-  --wb-edge-label: #b7e4cc;
+  --wb-edge-active: var(--primary);
+  --wb-edge-label: var(--text-secondary);
   --wb-plan-ink: #c4b5fd;
   --wb-heading-ink: #9ab3a6;
   --wb-dot: rgba(255, 255, 255, .14);
@@ -133,6 +133,12 @@
 .wb-edge__hit { stroke: transparent; stroke-width: 14; fill: none; pointer-events: stroke; cursor: pointer; }
 .wb-edge--active > path:not(.wb-edge__hit), .wb-edge--hovered > path:not(.wb-edge__hit) { stroke-width: 2.2; opacity: 1; }
 .wb-edge--dim { opacity: .2; }
+.dark .wb-edge--dim { opacity: .94; }
+.dark .wb-edge > path:not(.wb-edge__hit) { opacity: 1; }
+.dark .wb-edge:is(.wb-edge--active, .wb-edge--hovered) > path:not(.wb-edge__hit) {
+  color: var(--wb-edge-active);
+  stroke-width: 2.5;
+}
 .wb-edge text { fill: var(--wb-edge-label); stroke: var(--wb-bg); stroke-width: 4; paint-order: stroke; text-anchor: middle; font-size: 11px; font-weight: 600; pointer-events: none; }
 .wb-graph__guide { stroke: var(--wb-accent); stroke-width: 1; stroke-dasharray: 4 4; opacity: .65; pointer-events: none; }
 .wb-edge-junction { fill: var(--wb-edge); opacity: .75; transition: opacity var(--motion-fast) var(--ease-standard), fill var(--motion-fast) var(--ease-standard); }
@@ -193,6 +199,10 @@
 .wb-card__status.is-learning .wb-card__status-dot { background: #2563eb; opacity: 1; }
 .wb-card__status.is-due .wb-card__status-dot { background: #d97706; opacity: 1; }
 .wb-card__status.is-locked .wb-card__status-dot { background: #94a3b8; opacity: .85; }
+.dark .wb-card__status.is-mastered .wb-card__status-dot { background: var(--success); }
+.dark .wb-card__status.is-learning .wb-card__status-dot { background: var(--info); }
+.dark .wb-card__status.is-due .wb-card__status-dot { background: var(--warning); }
+.dark .wb-card__status.is-locked .wb-card__status-dot { background: var(--text-muted); }
 .wb-card__actions { display: flex; gap: 4px; }
 .wb-card__study { position: relative; z-index: 2; border-radius: 5px; background: var(--wb-accent-soft); padding: 2px 7px; color: var(--wb-accent-ink); cursor: pointer; }
 .wb-card__collapse {

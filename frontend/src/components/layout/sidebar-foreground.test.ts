@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'postcss'
+import { contrastRatio } from '@/lib/appearance'
 
 const sidebarCss = readFileSync('src/components/layout/sidebar-navigation.css', 'utf8')
 const indexCss = readFileSync('src/index.css', 'utf8')
@@ -24,9 +25,26 @@ describe('neutral sidebar palette', () => {
     }
   })
 
-  it('uses the active theme colors for the brand and glyph', () => {
-    expect(declarations(sidebarCss, 'html[data-color-mode] .sidebar-nav .sidebar-brand .sidebar-brand__mark'))
-      .toMatchObject({ background: 'var(--primary)', color: 'var(--primary-foreground)' })
+  it('gives the selected route a persistent marker distinct from hover', () => {
+    expect(declarations(indexCss, ".dark .sidebar-nav [data-nav-label][aria-current='page']"))
+      .toMatchObject({ background: 'var(--bg-selected)', color: 'var(--primary)', 'box-shadow': 'inset 2px 0 var(--primary)' })
+  })
+
+  it('keeps menu hints, form borders, graph edges and primary buttons readable on their actual surfaces', () => {
+    const dark = declarations(indexCss, 'html.dark[data-color-mode]')
+    const cases = [
+      ['--text-muted', '--bg-popover-hover', 4.5],
+      ['--border-control', '--bg-input', 3],
+      ['--border-control', '--bg-dialog', 3],
+      ['--graph-relation', '--bg-surface', 3],
+      ['--action-accent', '--bg-selected', 3],
+      ['--action-accent', '--bg-main', 4.5],
+      ['--primary-hover', '--bg-main', 4.5],
+      ['--primary-pressed', '--bg-main', 4.5],
+    ] as const
+    for (const [foreground, background, minimum] of cases) {
+      expect(contrastRatio(dark[foreground], dark[background]), `${foreground} on ${background}`).toBeGreaterThanOrEqual(minimum)
+    }
   })
 
   it('emphasizes section labels and preserves session selection styling', () => {

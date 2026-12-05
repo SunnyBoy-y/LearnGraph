@@ -1,7 +1,7 @@
 .sidebar-nav .sidebar-nav__top { gap: 4px; align-items: flex-start; }
 .sidebar-nav .sidebar-brand-group { flex: 1; min-width: 0; }
 .sidebar-nav .sidebar-brand { min-width: 0; padding-inline: 7px 0; gap: 7px; }
-.sidebar-nav .sidebar-brand .sidebar-brand__mark { width: 32px; height: 32px; flex: none; border-radius: 11px; background: #191919; box-shadow: none; color: #fff; }
+.sidebar-nav .sidebar-brand .sidebar-brand__mark { width: 32px; height: 32px; flex: none; }
 .sidebar-nav .sidebar-brand .sidebar-text { font-size: 17px; letter-spacing: -.4px; }
 .sidebar-nav .sidebar-brand-group .sidebar-version { margin-left: 46px; }
 .sidebar-nav .sidebar-nav__top-actions { display: flex; align-items: center; gap: 0; flex: none; padding-top: 3px; }
@@ -56,8 +56,7 @@
 .dark .sidebar-nav .sidebar-section__heading,
 .dark .sidebar-nav .sidebar-section__actions button,
 .dark .sidebar-nav .sidebar-nav__top-actions > button { color: var(--text-secondary); }
-.dark .sidebar-nav .sidebar-project__session.is-active { background: var(--bg-selected); color: var(--text-primary); }
-html[data-color-mode] .sidebar-nav .sidebar-brand .sidebar-brand__mark { background: var(--primary); color: var(--primary-foreground); }
+.dark .sidebar-nav .sidebar-project__session.is-active { background: var(--bg-selected); color: var(--text-primary); box-shadow: inset 2px 0 var(--primary); }
 @media (hover: none) {
   .sidebar-nav .sidebar-section__create,
   .sidebar-nav .sidebar-section__more { opacity: 1; pointer-events: auto; }

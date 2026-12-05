@@ -25,23 +25,25 @@
 }
 
 :root.dark[data-color-mode]:not([data-color-mode='mono']) {
-  --bg-sidebar: color-mix(in srgb, var(--theme-color) 4%, #141417);
-  --bg-selected: color-mix(in srgb, var(--theme-color) 15%, #2e2e36);
+  --primary-hover: color-mix(in srgb, var(--primary) 85%, var(--foreground));
+  --primary-pressed: color-mix(in srgb, var(--primary) 90%, var(--bg-main));
+  --bg-selected: color-mix(in srgb, var(--primary) 13%, var(--bg-surface));
   --sidebar: var(--bg-sidebar);
   --sidebar-accent: var(--bg-selected);
-  --accent: color-mix(in srgb, var(--theme-color) 14%, #26262c);
+  --accent: var(--bg-hover);
+  --accent-foreground: var(--text-primary);
 }
 
 :root[data-color-mode]:not([data-color-mode='mono']) .workspace-sidebar,
 :root[data-color-mode]:not([data-color-mode='mono']) .workspace-sidebar .sidebar-nav {
   background: var(--sidebar) !important;
 }
-:root[data-color-mode]:not([data-color-mode='mono']) :is(.sidebar-brand__mark, .brand__mark, .project-bookshelf__spine) {
+:root[data-color-mode]:not([data-color-mode='mono']) .project-bookshelf__spine {
   background: var(--primary);
   color: var(--primary-foreground);
   box-shadow: none;
 }
-:root[data-color-mode]:not([data-color-mode='mono']) .sidebar-nav [data-nav-label][aria-current='page'] > svg {
+:root:not(.dark)[data-color-mode]:not([data-color-mode='mono']) .sidebar-nav [data-nav-label][aria-current='page'] > svg {
   color: var(--primary);
 }
 :root[data-color-mode]:not([data-color-mode='mono']) .graph-workbench-split .graph-library__spine {
@@ -51,13 +53,13 @@
   background: var(--accent);
   color: var(--accent-foreground);
 }
-:root[data-color-mode]:not([data-color-mode='mono']) .chat-composer__submit:not(:disabled):not(.chat-composer__submit--stop),
-:root[data-color-mode]:not([data-color-mode='mono']) [data-slot='button'][data-variant='default']:not(:disabled) {
+:root:not(.dark)[data-color-mode]:not([data-color-mode='mono']) button.chat-composer__submit:not(:disabled):not(.chat-composer__submit--stop),
+:root:not(.dark)[data-color-mode]:not([data-color-mode='mono']) [data-slot='button'][data-variant='default']:not(:disabled) {
   background: var(--primary);
   color: var(--primary-foreground);
   border-color: transparent;
 }
-:root[data-color-mode]:not([data-color-mode='mono']) .chat-composer__submit:not(:disabled):not(.chat-composer__submit--stop):hover,
-:root[data-color-mode]:not([data-color-mode='mono']) [data-slot='button'][data-variant='default']:not(:disabled):hover {
+:root:not(.dark)[data-color-mode]:not([data-color-mode='mono']) button.chat-composer__submit:not(:disabled):not(.chat-composer__submit--stop):hover,
+:root:not(.dark)[data-color-mode]:not([data-color-mode='mono']) [data-slot='button'][data-variant='default']:not(:disabled):hover {
   background: color-mix(in srgb, var(--primary) 90%, var(--foreground));
 }
