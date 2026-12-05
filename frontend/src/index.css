@@ -458,8 +458,7 @@ h1, h2, h3, p { margin-top: 0; }
 .entry-brand { display: flex; align-items: center; gap: 16px; }
 .entry-brand h1 { font-size: clamp(36px, 4vw, 50px); letter-spacing: -.055em; margin: 0; line-height: .95; }
 .entry-brand p { margin: 8px 0 0; color: #6b706d; font-size: 18px; }
-.brand__mark { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; background: linear-gradient(145deg, #8981e8 0 55%, #78cfbc 55% 100%); color: #fff; box-shadow: 0 5px 14px rgba(91, 82, 174, .14); flex: none; }
-.brand__mark svg { width: 18px; height: 18px; }
+.brand__mark { display: block; width: 36px; height: 36px; flex: none; }
 .login-form { width: min(100%, 560px); margin: 60px auto 70px; }
 .eyebrow { display: flex; align-items: center; gap: 8px; color: var(--lg-green-dark); text-transform: uppercase; letter-spacing: .08em; font-size: 12px; font-weight: 700; }
 .eyebrow svg { width: 15px; }
@@ -4928,11 +4927,6 @@ body.is-resizing .workspace-resizer {
 :where(.workspace-main, .context-rail, .chat-canvas-page [role='log'] > div)::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 999px; background: transparent; background-clip: content-box; }
 :where(.workspace-main, .context-rail, .chat-canvas-page [role='log'] > div):hover::-webkit-scrollbar-thumb { background-color: #b6b6b6; }
 
-.sidebar-brand__mark {
-  background: var(--primary);
-  color: var(--primary-foreground);
-  box-shadow: none;
-}
 .sidebar-user-avatar { border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent); }
 .sidebar-user-avatar[data-avatar-tone='blue'] { background: #ddf4ff; color: #0969da; }
 .sidebar-user-avatar[data-avatar-tone='green'] { background: #dafbe1; color: #1a7f37; }
@@ -5290,8 +5284,6 @@ html[data-color-mode='mono'] {
   --chart-4: oklch(.68 0 0);
   --chart-5: oklch(.78 0 0);
 }
-html[data-color-mode='mono'] .sidebar-brand__mark,
-html[data-color-mode='mono'] .brand__mark,
 html[data-color-mode='mono'] .graph-workbench-split .graph-library__spine,
 html[data-color-mode='mono'] .graph-workbench-split .graph-library__book:not(.is-active) .graph-library__spine,
 html[data-color-mode='mono'] .project-bookshelf__spine {
@@ -6263,13 +6255,6 @@ html.dark .no-scrollbar { scrollbar-width: none; }
 
 .dark .graph-workbench-split .graph-library__spine,
 .dark .graph-workbench-split .graph-library__book:not(.is-active) .graph-library__spine {
-  box-shadow: none;
-}
-.dark .sidebar-brand__mark,
-html.dark[data-color-mode='mono'] .sidebar-brand__mark {
-  border: 1px solid var(--border-card);
-  background: var(--bg-selected);
-  color: var(--text-primary);
   box-shadow: none;
 }
 .dark .project-bookshelf__spine,

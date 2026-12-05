@@ -3,7 +3,6 @@ import {
   ArrowRight,
   KeyRound,
   LockKeyhole,
-  Network,
   Sparkles,
   UserRound,
 } from "lucide-react";
@@ -12,6 +11,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { apiClient } from "@/api/client";
 import { fetchDeploymentProfile } from "@/api/deployment";
 import { KnowledgeGraph } from "@/components/graph/knowledge-graph";
+import { ProductMark } from "@/components/shared/product-mark";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -147,9 +147,7 @@ export function LoginPage() {
       </div>
       <section className="auth-modal" aria-labelledby="auth-title">
         <div className="auth-brand">
-          <span className="brand__mark">
-            <Network aria-hidden="true" />
-          </span>
+          <ProductMark className="brand__mark" />
           <strong>LearnGraph</strong>
         </div>
         {registerMode ? (

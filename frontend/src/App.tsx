@@ -2,7 +2,7 @@ import { legacySettingsRoutes } from '@/components/shared/settings-nav-data'
 import { Suspense } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { createBrowserRouter, RouterProvider, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
-import { Network } from 'lucide-react'
+import { ProductMark } from '@/components/shared/product-mark'
 import { AppToaster } from '@/components/shared/app-toaster'
 
 import { WorkspaceShell } from '@/components/layout/workspace-shell'
@@ -121,7 +121,7 @@ function NotFound() {
   const auth = useAuth()
   const location = useLocation()
   return (
-    <main className="grid min-h-svh place-items-center p-6"><div className="max-w-lg text-center"><span className="mx-auto grid size-12 place-items-center rounded-2xl bg-foreground text-background"><Network className="size-5" /></span><h1 className="mt-5 text-2xl font-semibold">页面不存在</h1><p className="mt-2 text-sm leading-6 text-muted-foreground">没有找到 <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{location.pathname}</code>。它可能属于尚未启用的扩展。</p><Button asChild className="mt-5"><a href={auth.authenticated ? `/w/${auth.workspaceId}/chat/new` : '/auth/login'}>返回 LearnGraph</a></Button></div></main>
+    <main className="grid min-h-svh place-items-center p-6"><div className="max-w-lg text-center"><ProductMark className="mx-auto size-12" /><h1 className="mt-5 text-2xl font-semibold">页面不存在</h1><p className="mt-2 text-sm leading-6 text-muted-foreground">没有找到 <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{location.pathname}</code>。它可能属于尚未启用的扩展。</p><Button asChild className="mt-5"><a href={auth.authenticated ? `/w/${auth.workspaceId}/chat/new` : '/auth/login'}>返回 LearnGraph</a></Button></div></main>
   )
 }
 
