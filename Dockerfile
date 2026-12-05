@@ -22,7 +22,12 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --no-audit --no-fund
 
-COPY frontend/ ./
+# Only the production Vite entry, assets and build scripts affect this stage.
+COPY frontend/index.html frontend/vite.config.ts frontend/tsconfig*.json ./
+COPY frontend/scripts/build-code-trainer.mjs frontend/scripts/fluent-emoji-assets.ts ./scripts/
+COPY frontend/licenses/ ./licenses/
+COPY frontend/public/ ./public/
+COPY frontend/src/ ./src/
 # Same-origin /api/v1. Leave empty so the browser never hard-codes a backend host.
 ENV VITE_API_BASE_URL=
 ARG SOURCE_CACHE_BUST=dev
@@ -33,12 +38,12 @@ FROM ${NODE_IMAGE} AS runtime-libs
 
 WORKDIR /opt/learngraph/runtime-libs-build
 COPY runtime-libs/package.json runtime-libs/package-lock.json ./
-COPY scripts/sync-runtime-libs.mjs /tmp/sync-runtime-libs.mjs
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --no-audit --no-fund \
-    && LEARNGRAPH_RUNTIME_LIBS_OUT=/opt/learngraph/runtime-libs \
-       LEARNGRAPH_RUNTIME_LIBS_NODE_MODULES=/opt/learngraph/runtime-libs-build/node_modules \
-       node /tmp/sync-runtime-libs.mjs
+    npm ci --no-audit --no-fund
+COPY scripts/sync-runtime-libs.mjs /tmp/sync-runtime-libs.mjs
+RUN LEARNGRAPH_RUNTIME_LIBS_OUT=/opt/learngraph/runtime-libs \
+    LEARNGRAPH_RUNTIME_LIBS_NODE_MODULES=/opt/learngraph/runtime-libs-build/node_modules \
+    node /tmp/sync-runtime-libs.mjs
 
 FROM ${PYTHON_IMAGE} AS backend
 
@@ -65,19 +70,12 @@ RUN echo "LearnGraph backend source cache: ${SOURCE_CACHE_BUST}"
 COPY backend/app ./app
 COPY backend/sandbox ./sandbox
 
-FROM ${PYTHON_IMAGE} AS runtime
-
+FROM ${PYTHON_IMAGE} AS release-version
 ARG APP_VERSION=v0.7
-ARG UPDATE_COMPATIBILITY=1
-ARG SOURCE_REPOSITORY=https://github.com/SunnyBoy-y/LearnGraph
-LABEL org.opencontainers.image.version=$APP_VERSION \
-      org.opencontainers.image.source=$SOURCE_REPOSITORY \
-      io.learngraph.update-compatibility=$UPDATE_COMPATIBILITY \
-      io.learngraph.app-topology=combined-preview-v1 \
-      io.learngraph.primary-database=sqlite-postgresql-v1
-ENV LEARNGRAPH_APP_VERSION=$APP_VERSION
-COPY VERSION /app/VERSION
-RUN python -c "import os,pathlib; expected=pathlib.Path('/app/VERSION').read_text().strip(); assert os.environ['LEARNGRAPH_APP_VERSION']==expected, 'APP_VERSION must exactly match VERSION / GitHub Release tag'"
+COPY VERSION /VERSION
+RUN python -c "import os,pathlib; expected=pathlib.Path('/VERSION').read_text().strip(); assert os.environ['APP_VERSION']==expected, 'APP_VERSION must exactly match VERSION / GitHub Release tag'"
+
+FROM ${PYTHON_IMAGE} AS runtime
 
 # 可选：国内构建时用 DEBIAN_MIRROR 覆盖 deb.debian.org（Fastly 线路偶发 502，
 # 例如 --build-arg DEBIAN_MIRROR=mirrors.tuna.tsinghua.edu.cn）。
@@ -153,11 +151,12 @@ RUN set -eu; \
 WORKDIR /app
 
 COPY --from=backend --chown=learngraph:learngraph /app/.venv /app/.venv
-COPY --from=backend --chown=learngraph:learngraph /app/app /app/app
-COPY --from=backend --chown=learngraph:learngraph /app/sandbox /app/sandbox
-COPY --from=frontend --chown=learngraph:learngraph /frontend/dist /app/frontend-dist
-COPY --from=runtime-libs --chown=learngraph:learngraph /opt/learngraph/runtime-libs /opt/learngraph/runtime-libs
-COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/learngraph-entrypoint
+
+# Keep assets in independent layers so backend edits and new release metadata
+# do not cause the frontend or offline libraries to be repackaged.
+COPY --link --from=frontend --chown=1000:1000 /frontend/dist /app/frontend-dist
+COPY --link --from=runtime-libs --chown=1000:1000 /opt/learngraph/runtime-libs /opt/learngraph/runtime-libs
+COPY --link --chmod=755 docker/entrypoint.sh /usr/local/bin/learngraph-entrypoint
 
 # Pipecat 的句级切分（pipecat.utils.string.match_endofsentence → NLTK
 # sent_tokenize）每次 LLM 文本帧都会调用，缺少 punkt_tab 时语音管线每轮抛
@@ -166,6 +165,20 @@ COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/learngraph-entrypoint
 # 故直接内置最小语料：见 docker/nltk_data/.../README。
 COPY --chown=learngraph:learngraph docker/nltk_data /usr/local/share/nltk_data
 ENV NLTK_DATA=/usr/local/share/nltk_data
+
+COPY --from=backend --chown=learngraph:learngraph /app/app /app/app
+COPY --from=backend --chown=learngraph:learngraph /app/sandbox /app/sandbox
+
+ARG APP_VERSION=v0.7
+ARG UPDATE_COMPATIBILITY=1
+ARG SOURCE_REPOSITORY=https://github.com/SunnyBoy-y/LearnGraph
+LABEL org.opencontainers.image.version=$APP_VERSION \
+      org.opencontainers.image.source=$SOURCE_REPOSITORY \
+      io.learngraph.update-compatibility=$UPDATE_COMPATIBILITY \
+      io.learngraph.app-topology=combined-preview-v1 \
+      io.learngraph.primary-database=sqlite-postgresql-v1
+ENV LEARNGRAPH_APP_VERSION=$APP_VERSION
+COPY --link --from=release-version /VERSION /app/VERSION
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \

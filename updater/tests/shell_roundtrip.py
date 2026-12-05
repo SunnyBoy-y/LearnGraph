@@ -49,8 +49,8 @@ def main():
                LEARNGRAPH_TEST_ORIGINAL_PATH=os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1")
     results = []
 
-    def run(environment, operation="--backup-only"):
-        return subprocess.run([bash, str(script), operation], cwd=root, env=environment, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    def run(environment, *operations):
+        return subprocess.run([bash, str(script), *(operations or ("--backup-only",))], cwd=root, env=environment, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
 
     def verify_cleanup():
         app = agent.containers()["app"]["Id"]
@@ -106,13 +106,22 @@ def main():
     incompatible = run(update_env,marker["image"]+":v1.3.0")
     (root / "shell-incompatible-update.log").write_text(incompatible.stdout + incompatible.stderr,encoding="utf-8")
     require(incompatible.returncode != 0 and "禁止回退 SQLite" in incompatible.stderr and agent.containers()["app"]["Id"]==before,"shell capability rejection failed")
+    require(len(list(backup_dir.glob("primary-*.backup.zip"))) == 1, "incompatible target must not trigger backup")
     verify_cleanup()
     results.append("shell refuses SQLite-only target before replacing any PostgreSQL business container")
-    upgraded = run(update_env,marker["image"]+":v1.1.0")
+    upgraded = run({**update_env, "BACKUP_KEEP": "1"},"--database-only",marker["image"]+":v1.1.0")
     (root / "shell-successful-update.log").write_text(upgraded.stdout + upgraded.stderr,encoding="utf-8")
     require(upgraded.returncode == 0 and agent.current()["version"]=="v1.1.0","shell upgrade/readiness failed")
+    require(len(list(backup_dir.glob("database-only-*.backup.zip"))) == 1, "fast update must back up the primary database")
+    require(all(item.is_file() for item in archives), "fast update must preserve the native dump from the full backup")
+    require(len(list(backup_dir.glob("*-volume.tar.gz"))) == 1, "fast update unexpectedly created a volume archive")
     verify_cleanup()
-    results.append("shell real upgrade verified all three healthy business containers and identical PostgreSQL identity")
+    results.append("database-only upgrade verified a native backup, no new volume archive, and healthy services with identical PostgreSQL identity")
+    upgraded_container = agent.containers()["app"]["Id"]
+    unchanged = run(update_env,marker["image"]+":v1.1.0")
+    require(unchanged.returncode == 0 and agent.containers()["app"]["Id"] == upgraded_container, "healthy current image must not recreate a container")
+    require(len(list(backup_dir.glob("*.backup.zip"))) == 2, "healthy current image must not trigger backup")
+    verify_cleanup()
     failed_update = run(update_env,marker["image"]+":v1.2.0")
     (root / "shell-unhealthy-update.log").write_text(failed_update.stdout + failed_update.stderr,encoding="utf-8")
     require(failed_update.returncode != 0 and "原服务版本已通过健康检查" in failed_update.stderr and agent.current()["version"]=="v1.1.0","shell unhealthy-image rollback failed")

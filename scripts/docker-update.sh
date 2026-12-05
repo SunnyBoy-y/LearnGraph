@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# LearnGraph 自托管一键升级：备份 → 拉取新镜像 → 替换容器 → 健康检查 → 失败自动回滚。
+# LearnGraph 自托管一键升级：核验新镜像 → 备份 → 替换容器 → 健康检查 → 失败自动回滚。
 #
 # 用法:
 #   export LEARNGRAPH_EXPECTED_PROJECT=learngraph  # 写操作前填写实际项目名，禁止省略
 #   ./scripts/docker-update.sh              # 按 compose 配置的 LEARNGRAPH_IMAGE 升级（默认 pull 最新 tag）
 #   ./scripts/docker-update.sh ghcr.io/x/learngraph:v1.2.0   # 升级到指定镜像
+#   ./scripts/docker-update.sh --database-only [镜像]      # 仅备份主库后升级；请另行备份数据卷
 #   ./scripts/docker-update.sh --check      # 只读检查：当前版本、栈健康状态、数据卷状态
 #   ./scripts/docker-update.sh --backup-only  # 只做数据备份，不升级（可单独用于定时备份）
 #
 # 数据安全保证（本脚本从不使用 `-v`，绝不删除数据卷）:
 #   1. 升级前对当前主库做一致性备份（SQLite 或 PostgreSQL）
-#   2. 数据卷整体打包备份（含 storage/memory/密钥/审计）
+#   2. 默认整体打包数据卷（含 storage/memory/密钥/审计）；--database-only 跳过卷归档
 #   3. 新容器通过健康检查后才算成功；失败自动用旧镜像回滚
 #   4. 备份保留策略：保留最近 N 份（BACKUP_KEEP，默认 10）
 #
@@ -286,13 +287,18 @@ backup_volume() {
 }
 
 prune_backups() {
-  local keep="$1"
+  local keep="$1" scope="$2"
   say "清理旧备份（保留最近 $keep 份）"
   local pattern file index position
-  local -a ordered
+  local -a ordered patterns
+  if [ "$scope" = full ]; then
+    patterns=('primary-*.backup.zip' '*-volume.tar.gz' '*-sandboxd-state.tar.gz')
+  else
+    patterns=('database-only-*.backup.zip')
+  fi
   # Keep filenames as array elements. ls|xargs splits spaces/newlines and can
   # turn an isolated backup pathname into unrelated deletion operands.
-  for pattern in 'primary-*.backup.zip' '*-volume.tar.gz' '*-sandboxd-state.tar.gz'; do
+  for pattern in "${patterns[@]}"; do
     ordered=()
     for file in "$BACKUP_DIR"/$pattern; do
       [ -f "$file" ] || continue
@@ -307,12 +313,17 @@ prune_backups() {
 }
 
 do_backup() {
+  local scope="${1:-full}"
   umask 077
   mkdir -p "$BACKUP_DIR"
   chmod 700 "$BACKUP_DIR"
-  backup_database "${BACKUP_DIR}/primary-${STAMP}.backup.zip"
-  backup_volume "$BACKUP_DIR" "$STAMP"
-  prune_backups "$BACKUP_KEEP"
+  if [ "$scope" = full ]; then
+    backup_database "${BACKUP_DIR}/primary-${STAMP}.backup.zip"
+    backup_volume "$BACKUP_DIR" "$STAMP"
+  else
+    backup_database "${BACKUP_DIR}/database-only-${STAMP}.backup.zip"
+  fi
+  prune_backups "$BACKUP_KEEP" "$scope"
 }
 
 do_check() {
@@ -333,37 +344,44 @@ do_check() {
 }
 
 do_update() {
-  local target="${1:-$IMAGE}" old_id
+  local target="${1:-$IMAGE}" scope="${2:-full}" old_id
   [[ "$UPDATE_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$UPDATE_TIMEOUT" -ge 5 ] || die "UPDATE_TIMEOUT 必须至少为 5 秒的正整数"
   require_compose
   stack_running || die "栈未运行，先执行 docker compose up -d"
 
   say "开始升级，目标镜像: $target"
   local app_container database_status
-  app_container="$(service_container app)"
-  database_status="$(scoped_exec "$app_container" learngraph-entrypoint python -m app.services.database_maintenance status)" || die "无法确认当前主库"
-  scoped_exec "$app_container" learngraph-entrypoint python -m app.services.database_maintenance reserve --owner "shell-${STAMP}" >/dev/null || die "数据库维护正在执行"
-  trap 'release_update_reservation' EXIT
-  say "升级前备份（数据安全护栏）..."
-  do_backup
-
-  old_id="$(docker inspect --format '{{.Image}}' "$app_container" 2>/dev/null || echo "")"
-  local role role_id
-  for role in preview egress-proxy; do
-    role_id="$(service_container "$role")"
-    [ "$(docker inspect --format '{{.Image}}' "$role_id")" = "$old_id" ] || die "业务容器镜像不同，请使用保留逐服务镜像记录的独立更新器"
-  done
-
   if [ "$target" != "learngraph:local" ]; then
     say "拉取镜像 $target ..."
     docker pull "$target" || die "镜像拉取失败（已中止，未改动运行中的栈）"
   fi
-  if printf '%s' "$database_status" | grep -q '"engine": "postgresql"'; then
-    [ "$(docker image inspect --format '{{index .Config.Labels "io.learngraph.primary-database"}}' "$target")" = "sqlite-postgresql-v1" ] || die "目标镜像不支持 PostgreSQL，禁止回退 SQLite"
-  fi
-  local target_id
+  local target_id role role_id
+  app_container="$(service_container app)"
   target_id="$(docker image inspect --format '{{.Id}}' "$target")" || die "无法核验目标镜像身份"
+  old_id="$(docker inspect --format '{{.Image}}' "$app_container")" || die "无法核验当前镜像身份"
+  for role in "${BUSINESS_SERVICES[@]}"; do
+    [ "$role" != app ] || continue
+    role_id="$(service_container "$role")"
+    [ "$(docker inspect --format '{{.Image}}' "$role_id")" = "$old_id" ] || die "业务容器镜像不同，请使用保留逐服务镜像记录的独立更新器"
+  done
+  if [ "$target_id" = "$old_id" ] && business_healthy "$old_id"; then
+    say "目标镜像已经运行且健康，跳过备份和容器切换"
+    return 0
+  fi
   verify_image_compatibility "$old_id" "$target_id"
+
+  scoped_exec "$app_container" learngraph-entrypoint python -m app.services.database_maintenance reserve --owner "shell-${STAMP}" >/dev/null || die "数据库维护正在执行"
+  trap 'release_update_reservation' EXIT
+  database_status="$(scoped_exec "$app_container" learngraph-entrypoint python -m app.services.database_maintenance status)" || die "无法确认当前主库"
+  if printf '%s' "$database_status" | grep -q '"engine": "postgresql"'; then
+    [ "$(docker image inspect --format '{{index .Config.Labels "io.learngraph.primary-database"}}' "$target_id")" = "sqlite-postgresql-v1" ] || die "目标镜像不支持 PostgreSQL，禁止回退 SQLite"
+  fi
+  if [ "$scope" = database ]; then
+    say "升级前备份主库；数据卷继续挂载，附件与沙箱状态需另行备份"
+  else
+    say "升级前备份主库和数据卷..."
+  fi
+  do_backup "$scope"
 
   say "替换容器（停机窗口开始）..."
   if ! LEARNGRAPH_IMAGE="$target_id" docker compose "${COMPOSE_FILES[@]}" up -d --no-deps --no-build "${BUSINESS_SERVICES[@]}"; then
@@ -434,8 +452,17 @@ main() {
       do_backup
       say "备份完成: ${BACKUP_DIR}"
       ;;
-    --help|-h) sed -n '2,20p' "$0"; exit 0 ;;
-    *) do_update "${1:-}" ;;
+    --help|-h) sed -n '2,/^set -euo pipefail$/ { /^set -euo pipefail$/!p; }' "$0"; exit 0 ;;
+    --database-only)
+      [ "$#" -le 2 ] || die "用法：$0 --database-only [镜像]"
+      case "${2:-}" in -*) die "用法：$0 --database-only [镜像]" ;; esac
+      do_update "${2:-}" database
+      ;;
+    -*) die "未知选项 '$1'，请使用 --help" ;;
+    *)
+      [ "$#" -le 1 ] || die "用法：$0 [镜像]"
+      do_update "${1:-}"
+      ;;
   esac
 }
 

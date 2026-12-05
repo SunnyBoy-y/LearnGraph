@@ -25,6 +25,8 @@
 node_modules
 **/node_modules
 frontend/dist
+frontend/dist-ssr
+frontend/public/code-trainer
 frontend/coverage
 **/.vite
 **/*.tsbuildinfo
