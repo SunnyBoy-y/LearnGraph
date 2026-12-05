@@ -31,6 +31,7 @@ import {
   type WorkbenchView,
 } from "./workbench-layout";
 import { loadWorkbenchCanvasState, saveWorkbenchCanvasState, type WorkbenchCanvasState } from "./workbench-layout-storage";
+import { useWorkbenchLayoutMotion } from "./use-workbench-layout-motion";
 import { apiClient } from '@/api/client';
 import { useUserPreference, type Preference } from '@/lib/user-preferences';
 import "./workbench-graph.css";
@@ -399,6 +400,9 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
     () => (resolvedPositions ? graphBounds(effectiveBoxes.values()) : autoLayout.bounds),
     [autoLayout.bounds, effectiveBoxes, resolvedPositions],
   );
+  const [dragging, setDragging] = useState(false);
+  const motionScope = JSON.stringify([graphId, view, positions.scope.userId, [...collapsedIds].sort()]);
+  const displayBoxes = useWorkbenchLayoutMotion(effectiveBoxes, motionScope, layoutKey, view !== "catalog" && !dragging);
 
   const layout = useMemo(
     () => ({
@@ -434,8 +438,8 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
   );
   const treeMeta = view === "route" ? layout.treeMeta : undefined;
   const { routes, junctions } = useMemo(
-    () => routeWorkbenchEdgesWithJunctions(layout.boxes, visibleEdges, layout.elkEdgePoints, { treeMeta }),
-    [layout.boxes, layout.elkEdgePoints, treeMeta, visibleEdges],
+    () => routeWorkbenchEdgesWithJunctions(displayBoxes, visibleEdges, displayBoxes === layout.boxes ? layout.elkEdgePoints : undefined, { treeMeta }),
+    [displayBoxes, layout.boxes, layout.elkEdgePoints, treeMeta, visibleEdges],
   );
   const routeOrder = allOrderedEdges;
   const catalogItems = useMemo(() => new Map(nodes.map(node => [node.id, node])), [nodes]);
@@ -635,7 +639,7 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
   }, [chosen, multiple, sourceNodes, onSelect, onSelectionChange]);
   const present = useCallback((node: KnowledgeNode) => ({ ...node, data: { ...node.data, root: node.id === layout.rootId, current: node.id === currentId, matched: matchIds?.includes(node.id) } }), [layout.rootId, currentId, matchIds]);
   const renderedNodes = useMemo<KnowledgeNode[]>(() => nodes.flatMap(node => {
-    const box = layout.boxes.get(node.id);
+    const box = displayBoxes.get(node.id);
     if (!box) return [];
     const item = present(node);
     const depth = treeMeta?.depthById.get(node.id) ?? depthById?.get(node.id);
@@ -670,7 +674,7 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
         onToggleCollapse: hasChildren ? toggleCollapse : undefined,
       },
     }];
-  }), [chosen, collapsedIds, depthById, layout.boxes, layout.rootId, lod, nodes, onOpenExplore, onStudy, present, select, toggleCollapse, treeMeta]);
+  }), [chosen, collapsedIds, depthById, displayBoxes, layout.rootId, lod, nodes, onOpenExplore, onStudy, present, select, toggleCollapse, treeMeta]);
   const minimapNodeColor = useCallback(
     (node: KnowledgeNode) => (chosen.has(node.id) || relationIds.has(node.id) ? "var(--wb-minimap-active)" : "var(--wb-minimap-node)"),
     [chosen, relationIds],
@@ -697,6 +701,7 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
     });
   }, [activeViewKey, effectiveBoxes]);
   const handleNodeDragStop = useCallback((_: unknown, draggedNode: KnowledgeNode) => {
+    setDragging(false);
     setAlignmentGuides([]);
     if (!activeViewKey) return;
     const { snappedX, snappedY } = computeAlignmentGuides(draggedNode.id, draggedNode.position, effectiveBoxes);
@@ -793,7 +798,7 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
       </div></section>)}
     </div> : <>
       {!legend && <aside className="wb-graph__legend"><GraphLegend defaultCollapsed {...legendCounts} /></aside>}
-      <ReactFlow<KnowledgeNode> className="wb-flow" nodes={renderedNodes} nodeTypes={nodeTypes} onInit={setFlow} minZoom={MIN_ZOOM} maxZoom={2} nodesDraggable nodesConnectable={false} elementsSelectable={false} panOnDrag onNodeClick={handleNodeClick} onNodeDrag={handleNodeDrag} onNodeDragStop={handleNodeDragStop} onNodeMouseEnter={handleNodeMouseEnter} onNodeMouseLeave={handleNodeMouseLeave} onMove={handleMove} onMoveEnd={handleMoveEnd} onPaneClick={handlePaneClick} defaultViewport={INITIAL_VIEWPORT} proOptions={{ hideAttribution: true }}>
+      <ReactFlow<KnowledgeNode> className="wb-flow" nodes={renderedNodes} nodeTypes={nodeTypes} onInit={setFlow} minZoom={MIN_ZOOM} maxZoom={2} nodesDraggable nodesConnectable={false} elementsSelectable={false} panOnDrag onNodeClick={handleNodeClick} onNodeDragStart={() => setDragging(true)} onNodeDrag={handleNodeDrag} onNodeDragStop={handleNodeDragStop} onNodeMouseEnter={handleNodeMouseEnter} onNodeMouseLeave={handleNodeMouseLeave} onMove={handleMove} onMoveEnd={handleMoveEnd} onPaneClick={handlePaneClick} defaultViewport={INITIAL_VIEWPORT} proOptions={{ hideAttribution: true }}>
         <Background color="var(--wb-dot)" gap={30} size={1.4} variant={BackgroundVariant.Dots} />
         <WorkbenchViewportLayer activeFocusIds={activeFocusIds} alignmentGuides={alignmentGuides} headings={layout.headings} hoveredEdgeId={hoveredEdgeId} junctions={junctions} lod={lod} markerId={markerId} onEdgeHover={setHoveredEdgeId} onEdgeSelect={id => setSelectedEdgeId(current => (current === id ? null : id))} planEdgeIds={planEdgeIds} regions={layout.regions} routes={routes} selectedEdgeId={selectedEdgeId} />
         {clipped && <MiniMap pannable zoomable className="wb-graph__minimap" maskColor="var(--wb-minimap-mask)" nodeColor={minimapNodeColor} />}

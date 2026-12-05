@@ -315,6 +315,10 @@
   user-select: none;
 }
 
+.life-rig[data-motion-paused] * {
+  animation-play-state: paused;
+}
+
 .life-rig-torso {
   animation: lifeRigBreathe 4.8s ease-in-out infinite;
 }
@@ -444,6 +448,13 @@
   .life-rig-eyes,
   .life-rig-zzz {
     animation: none;
+  }
+  .life-rig-head,
+  .life-rig-ear-left,
+  .life-rig-ear-right,
+  .life-rig-paw-left,
+  .life-rig-paw-right {
+    transition: none;
   }
 }
 

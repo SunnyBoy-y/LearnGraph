@@ -10,8 +10,17 @@ export function prefersReducedMotion(): boolean {
 
 function subscribe(onChange: () => void) {
   const media = window.matchMedia?.(query)
-  media?.addEventListener('change', onChange)
-  return () => media?.removeEventListener('change', onChange)
+  media?.addEventListener?.('change', onChange)
+  return () => media?.removeEventListener?.('change', onChange)
+}
+
+export function usePageVisible() {
+  return useSyncExternalStore(subscribeVisibility, () => !document.hidden, () => true)
+}
+
+function subscribeVisibility(onChange: () => void) {
+  document.addEventListener('visibilitychange', onChange)
+  return () => document.removeEventListener('visibilitychange', onChange)
 }
 
 /** Synchronous first paint, with live updates when the OS preference changes. */

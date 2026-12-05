@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   getMotionDurationMs,
   getMotionDurationSec,
@@ -10,6 +12,17 @@ import {
 } from "./motion";
 
 describe("motion design system helpers", () => {
+  it("keeps shared CSS and TypeScript tokens aligned", () => {
+    const motionCss = readFileSync(resolve("src/styles/motion.css"), "utf8");
+    for (const [key, duration] of Object.entries(MOTION_DURATION_MS)) {
+      expect(motionCss.match(new RegExp(`--motion-${key}: (\\d+)ms;`))?.[1]).toBe(String(duration));
+    }
+    for (const [key, curve] of Object.entries(MOTION_EASE)) {
+      const css = motionCss.match(new RegExp(`--ease-${key}: cubic-bezier\\(([^)]+)\\);`))?.[1];
+      expect(css?.split(",").map(Number)).toEqual(curve);
+    }
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });

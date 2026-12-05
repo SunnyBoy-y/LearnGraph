@@ -1,3 +1,4 @@
+import { usePageVisible, useReducedMotionPreference } from '@/lib/motion-preferences'
 import type {
   AgentActivityLogItem,
   AgentDiaryEntryItem,
@@ -80,6 +81,8 @@ export function CharacterPortraitSvg({
   onInteract?: () => void
   className?: string
 }) {
+  const visible = usePageVisible()
+  const reducedMotion = useReducedMotionPreference()
   const p = getCharacterPalette(color)
   const normalized = (mood || 'idle').toLowerCase()
   const motionState =
@@ -99,8 +102,8 @@ export function CharacterPortraitSvg({
   const isHappy = motionState === 'happy'
   const isFocusing = motionState === 'focusing'
   const isCurious = motionState === 'curious'
-  const px = Math.max(-2.6, Math.min(2.6, gazeX))
-  const py = Math.max(-1.8, Math.min(1.8, gazeY))
+  const px = visible && !reducedMotion ? Math.max(-2.6, Math.min(2.6, gazeX)) : 0
+  const py = visible && !reducedMotion ? Math.max(-1.8, Math.min(1.8, gazeY)) : 0
 
   if (variant === 'avatar') {
     return (
@@ -124,6 +127,7 @@ export function CharacterPortraitSvg({
     <svg
       viewBox="0 0 280 200"
       className={`life-rig life-rig--${motionState} ${className ?? ''}`}
+      data-motion-paused={!visible || undefined}
       role="img"
       aria-label={`角色姿态：${motionState}`}
       onClick={onInteract}

@@ -64,7 +64,20 @@
 }
 
 .schedule-composer__toolbar { display: flex; justify-content: space-between; align-items: center; }
-.schedule-composer .schedule-composer__add, .schedule-composer .schedule-composer__send { border-radius: 50%; }
+.schedule-composer .schedule-composer__add,
+.schedule-composer .schedule-composer__send {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  border-radius: 50%;
+}
+@media (max-width: 1024px) {
+  .schedule-composer__toolbar :is(.schedule-composer__add, .schedule-composer__send, .chat-composer__microphone) {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+  }
+}
 
 .schedule-tasks__header, .schedule-suggestions__header {
   display: flex;

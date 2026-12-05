@@ -21,6 +21,19 @@ function fixture(path: string) {
 }
 
 describe('route motion lifecycle', () => {
+  it('preserves focus and skips entry for query-only navigation on a general page', async () => {
+    const { router, mounted, unmounted } = fixture('/w/one/home')
+    const input = screen.getByRole('textbox')
+    input.focus()
+    await act(async () => { await router.navigate('/w/one/home?tab=tasks') })
+    expect(input).toHaveFocus()
+    expect(input.closest('.workspace-route-motion')).not.toHaveAttribute('data-route-animate')
+    expect(mounted).toHaveBeenCalledTimes(1)
+    expect(unmounted).not.toHaveBeenCalled()
+    await act(async () => { await router.navigate('/w/one/sources') })
+    expect(screen.getByRole('textbox').closest('.workspace-route-motion')).toHaveAttribute('data-route-animate', 'true')
+  })
+
   it('keeps the live chat canvas mounted through promotion, query changes and session switches', async () => {
     const { router, mounted, unmounted } = fixture('/w/one/chat/new')
     const input = screen.getByRole('textbox')
