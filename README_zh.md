@@ -1,0 +1,196 @@
+<p align="center">
+  <img src=".github/assets/learngraph-readme-hero.png" alt="LearnGraph：一张会随学习持续生长的知识路线图" width="100%">
+</p>
+
+<h1 align="center">LearnGraph</h1>
+
+<p align="center">
+  <strong>从一个目标出发，和 AI 一起学习、实践与成长。</strong><br>
+  <span>知识图谱 · Intellectual UI · 双向交互子应用 · 隔离沙箱 · 全双工语音</span><br>
+  <span>Web + Android · Self-hosted</span>
+</p>
+
+<p align="center">
+  <img alt="Project status: early development" src="https://img.shields.io/badge/status-early_development-E5A93D">
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white">
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white">
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white">
+  <a href="https://sunnyboy-y.github.io/LearnGraph/"><img alt="Developer Docs" src="https://img.shields.io/badge/docs-developer_guide-08745C"></a>
+  <a href="https://github.com/SunnyBoy-y/LearnGraph/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/SunnyBoy-y/LearnGraph?color=0969DA"></a>
+  <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-2EA44F"></a>
+</p>
+
+<p align="center">
+  <a href="#-快速开始">快速开始</a> ·
+  <a href="#-一门课的最简学习范式">最简范式</a> ·
+  <a href="#-产品截图">产品截图</a> ·
+  <a href="#-核心功能">核心功能</a> ·
+  <a href="#-技术架构">技术架构</a> ·
+  <a href="#-开发与检查">开发与检查</a> ·
+  <a href="https://sunnyboy-y.github.io/LearnGraph/">开发者文档</a>
+</p>
+
+<p align="center">
+  <a href="./README.md">English</a> · <strong>简体中文</strong>
+</p>
+
+> **LearnGraph 解决什么问题？** 面对陌生领域，普通对话只会零散地“回答一次”，而 LearnGraph 会把你的目标变成一张可生长的知识图谱，带着你持续学下去——无论是：
+> - 三天入门 Agent
+> - 从零搭建一个 RAG 项目
+> - 根据一份 PDF 复习考试
+> - 从零看懂某个开源项目
+
+### 🧭 一门课的最简学习范式
+
+1. **定目标、建图谱**：输入学习目标（或上传课程 PDF/论文），确认系统梳理出的知识卡片与学习路线。
+2. **围绕节点深学**：点击图谱节点进入对话，AI 通过 **Intellectual UI**（流式思维导图、流程图）和 **Stream SVG** 边输出边绘图；配合**论文阅读器**与**浏览器式多标签侧边栏**，看资料和提问无需来回切换。
+3. **动手交互与沙箱实践**：需要直观理解时直接让 Agent 生成**双向交互子应用**（算法可视化、参数实验、小游戏、闯关测验），或在默认断网的 **Docker 沙箱**中执行代码，所有操作结果都会反馈给 Agent。
+4. **沉淀证据、推荐下一步**：练习与实践自动记录为学习证据，更新节点掌握度并推荐下一站；随时可切到**全双工语音**边说边听、随时打断复习。
+
+> [!NOTE]
+> 项目处于早期开发阶段，适合自部署体验和共同开发，暂不建议用于生产环境。体验核心工作区需要 **Docker 和一个支持工具调用与结构化输出的对话模型**。云端服务可能需要提供凭据，本地 Ollama 默认无需 API Key。语音与 Android 均为可选配置。
+
+## 🚀 快速开始
+
+### Docker Compose（推荐）
+
+安装 [Docker](https://www.docker.com/) 后执行：
+
+```bash
+git clone https://github.com/SunnyBoy-y/LearnGraph.git
+cd LearnGraph
+docker compose up -d --build
+```
+
+访问 **http://127.0.0.1:18000**，使用容器日志中首次打印的管理员临时密码登录，用户名为 `admin`。首次登录后请修改密码。
+
+| 地址 | 用途 |
+| --- | --- |
+| `http://127.0.0.1:18000` | Web 与 API |
+| `http://127.0.0.1:18001` | 交互式子应用预览 |
+| `http://127.0.0.1:18000/api/v1/health` | 健康检查 |
+
+默认 Demo 账户处于禁用状态。本地体验需要时，在根目录 `.env` 设置 `LEARNGRAPH_ENABLE_DEMO_LOGIN=true`，再执行 `docker compose up -d --force-recreate app`。
+
+默认数据保存在 Docker 数据卷。备份、局域网和公网访问、宿主机服务连接及应用内更新见 [部署与更新](docs/deployment-and-updates.md)；环境变量见根目录 `.env.example`；各版本发布记录见 [Releases](https://github.com/SunnyBoy-y/LearnGraph/releases)。
+
+### 源码开发
+
+需要 Node.js 20+、npm 10+、Python 3.11+ 和 [uv](https://docs.astral.sh/uv/)。沙箱功能需要 Docker。
+
+```bash
+git clone https://github.com/SunnyBoy-y/LearnGraph.git
+cd LearnGraph
+npm run dev:install   # 首次安装依赖并启动
+npm run dev           # 后续启动
+```
+
+前端默认地址为 `http://127.0.0.1:5173`，API 为 `http://127.0.0.1:8000`，接口文档为 `http://127.0.0.1:8000/docs`。启动脚本会在配置文件缺失时从 `.env.example` 创建。
+
+## ⚡ 核心功能
+
+| 功能 | 能做什么 |
+| --- | --- |
+| 🌱 **学习图谱** | 描述目标后生成知识路线，审核和调整节点；练习、对话与实践产生的证据持续更新能力状态和下一步建议。 |
+| ✨ **Intellectual UI 与 Stream SVG** | 对话内容自动排版，流式渲染思维导图与流程图；支持 **Stream SVG** 边生成边绘制，不用干等整图完成。 |
+| 🤖 **学习 Agent 与多标签侧边栏** | 结合资料、工具和记忆讲解知识、设计练习、执行代码；支持浏览器式多标签侧边栏管理多个学习文件与会话。 |
+| 🧩 **交互式学习与子应用** | 从图谱节点生成教材、互动实验、小剧场和闯关测评；交互组件和子应用中的操作可反馈给 Agent。 |
+| 🛡 **隔离沙箱** | Agent 在 Docker 沙箱（`sandboxd`）中执行代码和处理文件；默认断网，联网需经过授权。 |
+| 🧠 **长期记忆** | 学习过程和来源形成可追溯记录，按当前任务检索并装配到上下文；支持记忆治理。 |
+| 🔎 **论文阅读器与资料研究** | 内置**论文阅读器**边读边拆解，支持上传文档/媒体解析、联网引用，以及 OpenAlex / arXiv 检索与 BibTeX 导出。 |
+| 🎙 **全双工语音** | 边说边听、随时打断，支持句级同步字幕。语音和文字共用会话、记忆与学习证据；播报可选择浏览器合成或云端引擎。 |
+| ⏱ **长程与定时任务** | 用 `/goal` 在会话中启动可暂停、继续的多轮任务；定时任务可按计划执行已授权的 Skill 或 MCP 工具。 |
+| 📱 **Android 客户端** | 用手机连接自己的工作区，支持拍照、分享、扫码、文件下载、通知和语音。 |
+
+## 🖼 产品截图
+
+<table>
+  <tr>
+    <th width="50%">v0.7 多标签工作台</th>
+    <th width="50%">学习图谱</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-v07-workspace.png" alt="LearnGraph v0.7 多标签工作台"></td>
+    <td><img src=".github/assets/product-graph-clean.png" alt="LearnGraph 学习图谱"></td>
+  </tr>
+  <tr>
+    <th width="50%">Intellectual UI 流式排版</th>
+    <th width="50%">文档学习与溯源问答</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-intellectual-ui.jpg" alt="LearnGraph Intellectual UI 流式排版"></td>
+    <td><img src=".github/assets/product-document-learning-clean.png" alt="LearnGraph 文档学习与溯源问答"></td>
+  </tr>
+  <tr>
+    <th>双工语音交互</th>
+    <th>Android 移动端</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-voice.png" alt="LearnGraph 双工语音交互"></td>
+    <td><img src=".github/assets/product-android-home.png" alt="LearnGraph Android 客户端主界面"></td>
+  </tr>
+</table>
+
+### 可选配置：Android 与语音
+
+- **Android 客户端**：采用 Kotlin、Jetpack Compose 和 GeckoView，连接已部署的 LearnGraph 服务（局域网使用需监听 `0.0.0.0`）。构建与安装见 [Android 客户端说明](mobile/native/README.md)。
+- **语音输入（ASR）**：全双工通话仍需配置对话模型，并通过阿里 DashScope 实时识别语音。浏览器需在 `localhost`、`127.0.0.1` 或 HTTPS 页面授予麦克风权限。
+- **语音播报（TTS）**：在 **设置 → 语音与音频 → 语音合成** 中，可选择 **系统语音**（能否离线取决于所选音色）、**本地 AI 语音（Kokoro）**（首次从 Hugging Face 下载模型，之后在浏览器内合成），或默认的 **火山引擎 TTS 2.0** 云端方案。前两种浏览器方案无需火山引擎 TTS 密钥。保存后重新连接通话即可生效。详见[浏览器语音合成说明](docs/voice/browser-tts.md)。
+
+## 🏗 技术架构
+
+```text
+Web: React + TypeScript              Android: Kotlin + Compose + GeckoView
+                         │
+                  FastAPI 后端
+       ┌─────────────────┼──────────────────┐
+   学习图谱与证据     Agent / 语音 / 记忆     Provider / MCP / Skills
+       └─────────────────┼──────────────────┘
+                Docker 沙箱与受控出网
+```
+
+业务数据默认存储在 SQLite（WAL），系统管理员可迁移至 PostgreSQL。会话消息、流事件和记忆事件持久化保存。后端负责身份认证、工作区授权和 Provider 调用。
+
+| 目录 | 内容 |
+| --- | --- |
+| [`frontend/`](./frontend) | Web 界面 |
+| [`backend/`](./backend) | API、学习服务、Agent 和 Provider 适配 |
+| [`sandboxd/`](./sandboxd) | 沙箱控制服务 |
+| [`mobile/native/`](./mobile/native) | Android 原生客户端 |
+| [`docs/`](./docs) | 功能与开发文档 |
+
+沙箱默认隔离网络，外部资源和工具调用遵循授权范围。更多细节见 [开发者文档](https://sunnyboy-y.github.io/LearnGraph/)、[联网研究](docs/web-tool-supplements.md)、[论文检索](docs/paper-search-and-library.md)、[长程任务](docs/chat-goals.md)和[定时任务](docs/skill-mcp-schedules-verification.md#定时任务)。
+
+## 🧪 开发与检查
+
+| 命令 | 作用 |
+| --- | --- |
+| `npm run dev` | 启动前后端 |
+| `npm run dev:install` | 安装依赖并启动 |
+| `npm run check` | 执行前端、后端和 `sandboxd` 检查 |
+| `npm run check:frontend` | 执行前端检查 |
+| `npm run check:backend` | 执行后端检查 |
+| `npm run build:frontend` | 构建前端 |
+| `npm run docker:up` | 生成配置并启动 Compose |
+
+Android 原生客户端测试和构建命令见 [Android 客户端说明](mobile/native/README.md)。
+
+## 🤝 参与贡献
+
+欢迎提交 [Issue](https://github.com/SunnyBoy-y/LearnGraph/issues) 或 Pull Request。技术细节见[开发者文档](https://sunnyboy-y.github.io/LearnGraph/)。
+
+## 📄 License
+
+LearnGraph 基于 [MIT License](./LICENSE) 开源。
+
+## ⭐ Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=SunnyBoy-y/LearnGraph&type=Date)](https://www.star-history.com/#SunnyBoy-y/LearnGraph&Date)
+
+## 🙏 鸣谢
+
+感谢 [CC-Switch](https://github.com/farion1231/cc-switch) 的开源贡献。GitHub Copilot 接入及部分供应商快捷配置参考了其预设与适配工作。
+
+## 🔗 友情链接
+
+- 学 AI 上 L 站：[Linux DO](https://linux.do/)
