@@ -11565,10 +11565,9 @@ class ChatService:
     ) -> list[Message]:
         """Return a branch's inherited prefix followed by its local messages.
 
-        Branches retain immutable source references rather than copying messages.
-        The source message itself is intentionally excluded: a branch represents a
-        continuation immediately before that point, which lets an edited user
-        message replace the original turn without injecting both prompts.
+        Branches reference the parent timeline. A reply branch includes its
+        source reply; an edit branch stops before the original user message so
+        the edited prompt replaces it.
         """
 
         if session_id in ancestors:
@@ -11607,8 +11606,7 @@ class ChatService:
         # always reverse back to chronological order for the caller.
         local_messages.reverse()
         # These child sessions keep parent links for navigation only. They
-        # use their own local history, unlike edit branches that inherit a
-        # prefix ending immediately before their source_message_id.
+        # use their own local history, unlike branches that inherit a prefix.
         if is_linear:
             return local_messages
         if session.source_message_id is None:
@@ -11634,7 +11632,9 @@ class ChatService:
                 "invalid_branch_lineage",
                 "The branch source message is unavailable in its parent session",
             )
-        return [*parent_timeline[:source_index], *local_messages]
+        source_message = parent_timeline[source_index]
+        prefix_end = source_index + 1 if source_message.role == "assistant" else source_index
+        return [*parent_timeline[:prefix_end], *local_messages]
 
     @staticmethod
     def _concept_capsule_prompt(capsule: dict) -> str:
@@ -19244,7 +19244,7 @@ class ChatService:
                 "parent_session_id": source_session.id,
                 "source_message_id": source_message.id,
                 "project_id": source_session.project_id,
-                "inherits_before_source": True,
+                "inherits_before_source": source_message.role != "assistant",
             },
         )
         self.db.commit()
