@@ -33,6 +33,8 @@
 
 ## Full-duplex Voice Agent
 
+全双工通话的实时识别使用 DashScope。播报可选择火山引擎云端 TTS，或在支持的浏览器使用系统语音或本地 Kokoro。浏览器合成无需火山引擎 TTS 密钥，仍需配置实时识别与对话模型。详见[浏览器语音合成说明](voice/browser-tts.md)。
+
 语音前台 Tutor 只负责实时对话和任务受理；复杂 Agent 工作进入持久化 SubAgent 任务。服务端通过
 `GET /api/v1/voice/capabilities` 返回每个能力包的 `available`、`required_permission`、
 `blocked_by` 和 `reason`，前端不自行推断 Provider 或沙箱是否可用。
@@ -62,7 +64,7 @@ claimed -> enqueued -> speaking -> played
                            \\-> interrupted
 ```
 
-`played` 只有在真实音频已经经过 `VoiceLedgerRelay` 的服务端输出边界后才会写入；它表示服务端已把音频交给输出传输层，不等同于用户设备扬声器已经听到。用户插话会把结果保留为可重新交付状态。
+云端 TTS 以 `VoiceLedgerRelay` 的服务端音频输出为确认依据；浏览器 TTS 则通过客户端播放回执确认完成。两者记录的 `played` 均不代表用户实际听到声音。用户插话会把结果保留为可重新交付状态。
 
 当前验收边界：跨进程 WebRTC 恢复仍需要部署侧的粘性路由和实际多 worker/真实媒体连接验证；ASR、TTS、浏览器 WebRTC 与 Android 真机链路尚未作为仓库静态检查的结论。能力可用性接口只读取已启用的模型、工具、权限和沙箱配置，不会触发模型或外部网络调用。
 
