@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>LearnGraph · 课程图谱审核预览</title></head>
+<body><div id="root"></div><script type="module">
+import RefreshRuntime from '/@react-refresh';
+RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$=()=>{}; window.$RefreshSig$=()=>t=>t; window.__vite_plugin_react_preamble_installed__=true;
+const main=await (await fetch('/src/main.tsx')).text();
+const React=(await import(main.match(/from "([^"\n]*\/react\.js[^"\n]*)"/)[1])).default;
+const {createRoot}=(await import(main.match(/from "([^"\n]*\/react-dom_client\.js[^"\n]*)"/)[1])).default;
+const {TrustedComponentRenderer}=await import('/src/components/chat/trusted-component-renderer.tsx');
+await import('/src/index.css');
+const h=React.createElement;
+const nodes=[['course','软件质量保证与测试','root'],['psp','PSP：个人软件过程','concept'],['tsp','TSP：团队软件过程','concept'],['quality','软件质量管理体系','concept'],['measure','软件度量','concept'],['config','配置管理','concept'],['baseline','配置库与基线','concept'],['review','变更评审','concept'],['perf','性能测试','concept'],['jmeter','JMeter 测试计划','practice']].map(([ref,label,node_type])=>({id:ref,ref,node_id:null,label,node_type,change:'add',description:'',rationale:''}));
+const edges=[['course','psp'],['course','tsp'],['course','quality'],['course','measure'],['course','config'],['config','baseline'],['config','review'],['course','perf'],['perf','jmeter']].map(([source_ref,target_ref])=>({source_ref,target_ref,relation:'contains',rationale:'课程组织'}));
+edges.push({source_ref:'baseline',target_ref:'review',relation:'prerequisite',rationale:'先理解要变更的配置项和基线'});
+const data={component_type:'graph_update_proposal',schema_version:'1.0',allowed_events:['confirm','reject'],props:{proposal_id:'preview',mode:'create',goal_id:'preview',title:'软件质量保证与测试',summary:'先读 PSP / TSP 和质量管理，再进入配置管理与性能测试。按批次补齐知识点和材料原文。',nodes,edges,material_count:3,status:'proposed',confirmation_required:true}};
+createRoot(document.querySelector('#root')).render(h('main',{style:{maxWidth:920,margin:'36px auto',padding:'0 20px'}},h('p',{style:{marginBottom:16}},'课程样例 · 本页用示例数据渲染真实审核组件，不写入工作区'),h(TrustedComponentRenderer,{data,fallbackId:'preview',interactive:false})));
+</script></body></html>
