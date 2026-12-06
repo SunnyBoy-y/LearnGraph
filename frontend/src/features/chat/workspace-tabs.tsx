@@ -36,12 +36,14 @@ import {
   WORKSPACE_SPLIT_SESSION_PARAM,
   serializeWorkbenchTabs,
   workspaceToolLabels,
+  getWorkspaceToolLabel,
   toolTab,
   type SavedWorkbenchTab,
   type WorkspaceTabsState,
   type WorkspaceTab,
   type WorkspaceTool,
 } from './workspace-tabs-state'
+import { useI18n } from '@/lib/i18n'
 import { MOTION_DURATION_MS, MOTION_EASE, MOTION_SPRING_TAB, usePrefersReducedMotion } from '@/lib/motion'
 import './workspace-tabs.css'
 
@@ -106,6 +108,7 @@ async function restoreWorkbenchTab(saved: SavedWorkbenchTab, headers: HeadersIni
 }
 
 function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voiceEnabled, settingsReady, railVisible, onBack, selection, selectionParentId, onCloseSelection, renderTool }: Props) {
+  const { tx } = useI18n()
   const contextMenu = useContextMenu()
   const serverTabs = useUserPreference<SavedWorkbenchTab[]>(WORKBENCH_TABS_PATH, workspaceId)
   const [state, setState] = useState(() => readWorkspaceTabs(workspaceId, serverTabs.scope.userId))
@@ -445,7 +448,13 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
       >
         {visible.map((tab, index) => {
           const Icon = toolIcons[tab.kind]
-          const title = tab.alias || tab.title
+          const defaultTitle =
+            tab.kind === 'launcher'
+              ? tx('新标签页', 'New tab')
+              : Object.hasOwn(workspaceToolLabels, tab.kind)
+                ? getWorkspaceToolLabel(tab.kind as WorkspaceTool)
+                : tab.title
+          const title = tab.alias || defaultTitle
           const isActive = tab.id === activeId
           const target: ContextTarget = { kind: 'workspace-tab', id: tab.id, title, actions: () => [
             ...(tab.kind === 'launcher' ? [] : [

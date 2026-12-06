@@ -13,13 +13,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "@/features/auth/auth-context-value";
+import { useI18n } from "@/lib/i18n";
 import { authErrorMessage } from "./auth-messages";
 import {
-  PASSWORD_RULE_SUMMARY,
+  getPasswordRuleSummary,
   passwordRuleViolations,
 } from "./password-rules";
 
 export function ChangePasswordPage() {
+  const { tx } = useI18n();
   const auth = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -39,7 +41,7 @@ export function ChangePasswordPage() {
       <main aria-live="polite" className="grid min-h-svh place-items-center bg-background">
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <LoaderCircle className="size-4 animate-spin" />
-          正在检查登录状态…
+          {tx("正在检查登录状态…", "Checking sign-in status…")}
         </div>
       </main>
     );
@@ -52,7 +54,7 @@ export function ChangePasswordPage() {
     event.preventDefault();
     setError("");
     if (newPassword !== passwordConfirmation) {
-      setError("两次输入的新密码不一致。");
+      setError(tx("两次输入的新密码不一致。", "New passwords do not match."));
       return;
     }
     const violations = passwordRuleViolations(newPassword, auth.username);
@@ -83,14 +85,14 @@ export function ChangePasswordPage() {
         </div>
         <form onSubmit={submitPasswordChange}>
           <div className="eyebrow">
-            <ShieldCheck /> 首次登录保护
+            <ShieldCheck /> {tx("首次登录保护", "First sign-in protection")}
           </div>
-          <h1 id="auth-title">设置新密码</h1>
+          <h1 id="auth-title">{tx("设置新密码", "Set a new password")}</h1>
           <p className="form-intro">
-            引导密码只能使用一次。修改后，其他已登录会话会由服务端立即撤销。
+            {tx("引导密码只能使用一次。修改后，其他已登录会话会由服务端立即撤销。", "The bootstrap password can only be used once. Other active sessions will be revoked immediately after changing it.")}
           </p>
           <div className="field-stack">
-            <Label htmlFor="current-password">当前密码</Label>
+            <Label htmlFor="current-password">{tx("当前密码", "Current password")}</Label>
             <div className="field-with-icon">
               <KeyRound />
               <Input
@@ -104,7 +106,7 @@ export function ChangePasswordPage() {
             </div>
           </div>
           <div className="field-stack">
-            <Label htmlFor="new-password">新密码</Label>
+            <Label htmlFor="new-password">{tx("新密码", "New password")}</Label>
             <div className="field-with-icon">
               <KeyRound />
               <Input
@@ -119,11 +121,11 @@ export function ChangePasswordPage() {
               />
             </div>
             <p className="form-intro" id="new-password-hint">
-              {PASSWORD_RULE_SUMMARY}
+              {getPasswordRuleSummary()}
             </p>
           </div>
           <div className="field-stack">
-            <Label htmlFor="password-confirmation">再次输入新密码</Label>
+            <Label htmlFor="password-confirmation">{tx("再次输入新密码", "Confirm new password")}</Label>
             <div className="field-with-icon">
               <KeyRound />
               <Input
@@ -143,7 +145,7 @@ export function ChangePasswordPage() {
             </div>
           )}
           <Button className="auth-submit" disabled={busy} type="submit">
-            {busy ? "正在更新…" : "保存并进入工作区"}
+            {busy ? tx("正在更新…", "Updating…") : tx("保存并进入工作区", "Save and continue")}
             <ArrowRight />
           </Button>
         </form>

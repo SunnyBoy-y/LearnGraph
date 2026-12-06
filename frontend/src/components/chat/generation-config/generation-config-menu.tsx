@@ -11,7 +11,8 @@ import {
   responseModeLabel,
   type ModelSelectorGroup,
 } from "@/lib/generation-config";
-import { thinkingLabels } from "@/lib/model-choices";
+import { getThinkingLabel } from "@/lib/model-choices";
+import { useI18n } from "@/lib/i18n";
 import type { ResponseMode, ThinkingMode } from "@/lib/session-composer-prefs";
 import { cn } from "@/lib/utils";
 import {
@@ -72,6 +73,7 @@ export function GenerationConfigRows({
   modelSearch,
   onModelSearchChange,
 }: GenerationConfigRowsProps) {
+  const { tx } = useI18n();
   const [modelOpen, setModelOpen] = useState(false);
   const modelTriggerRef = useRef<HTMLDivElement>(null);
   const nonOffThinkingModes = thinkingModes.filter((mode) => mode !== "off");
@@ -79,18 +81,18 @@ export function GenerationConfigRows({
   const reasoningDisabled =
     (responseMode === "fast" && !thinkingRequired) || !hasThinkingModes;
   const reasoningSummary = !hasThinkingModes
-    ? "默认"
+    ? tx("默认", "Default")
     : responseMode === "fast" && !thinkingRequired
-      ? thinkingLabels.off
-      : thinkingLabels[thinkingMode];
+      ? getThinkingLabel("off")
+      : getThinkingLabel(thinkingMode);
 
   return (
     <>
       <FloatingSubmenu open={modelOpen} onOpenChange={setModelOpen}>
         <FloatingSubmenuTrigger ref={modelTriggerRef}>
           <Layers aria-hidden="true" className="size-4" />
-          <span>模型</span>
-          <span className={CONFIG_MENU_SUMMARY}>{modelId || "选择模型"}</span>
+          <span>{tx("模型", "Model")}</span>
+          <span className={CONFIG_MENU_SUMMARY}>{modelId || tx("选择模型", "Select model")}</span>
         </FloatingSubmenuTrigger>
         <FloatingSubmenuContent className="w-72">
           <ModelSelector
@@ -118,7 +120,7 @@ export function GenerationConfigRows({
       <FloatingSubmenu>
         <FloatingSubmenuTrigger>
           <Bot aria-hidden="true" className="size-4" />
-          <span>响应模式</span>
+          <span>{tx("响应模式", "Response mode")}</span>
           <span className={CONFIG_MENU_SUMMARY}>
             {responseModeLabel(responseMode)}
           </span>
@@ -138,7 +140,7 @@ export function GenerationConfigRows({
       <FloatingSubmenu>
         <FloatingSubmenuTrigger disabled={reasoningDisabled}>
           <Brain aria-hidden="true" className="size-4" />
-          <span>思考强度</span>
+          <span>{tx("思考强度", "Thinking effort")}</span>
           <span className={CONFIG_MENU_SUMMARY}>{reasoningSummary}</span>
         </FloatingSubmenuTrigger>
         <FloatingSubmenuContent

@@ -20,6 +20,7 @@ import { offlineOutbox } from '@/lib/offline-outbox'
 import { hydratePersistedQueryCache, startPersistedQueryCache } from '@/lib/query-persistence'
 import { VoiceSessionProvider } from '@/features/voice/voice-session-controller'
 import { useExperimentalFeatures } from '@/features/settings/use-experimental-features'
+import { useI18n } from '@/lib/i18n'
 
 const LoginPage = lazyWithRetry(() => import('@/features/auth/login-page').then((module) => ({ default: module.LoginPage })))
 const ChangePasswordPage = lazyWithRetry(() => import('@/features/auth/change-password-page').then((module) => ({ default: module.ChangePasswordPage })))
@@ -118,10 +119,11 @@ function SearchFetchRemovedRedirect() {
 }
 
 function NotFound() {
+  const { tx } = useI18n()
   const auth = useAuth()
   const location = useLocation()
   return (
-    <main className="grid min-h-svh place-items-center p-6"><div className="max-w-lg text-center"><ProductMark className="mx-auto size-12" /><h1 className="mt-5 text-2xl font-semibold">页面不存在</h1><p className="mt-2 text-sm leading-6 text-muted-foreground">没有找到 <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{location.pathname}</code>。它可能属于尚未启用的扩展。</p><Button asChild className="mt-5"><a href={auth.authenticated ? `/w/${auth.workspaceId}/chat/new` : '/auth/login'}>返回 LearnGraph</a></Button></div></main>
+    <main className="grid min-h-svh place-items-center p-6"><div className="max-w-lg text-center"><ProductMark className="mx-auto size-12" /><h1 className="mt-5 text-2xl font-semibold">{tx('页面不存在', 'Page not found')}</h1><p className="mt-2 text-sm leading-6 text-muted-foreground">{tx('没有找到', 'Could not find')} <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{location.pathname}</code>{tx('。它可能属于尚未启用的扩展。', '. It may belong to an extension that is not enabled yet.')}</p><Button asChild className="mt-5"><a href={auth.authenticated ? `/w/${auth.workspaceId}/chat/new` : '/auth/login'}>{tx('返回 LearnGraph', 'Back to LearnGraph')}</a></Button></div></main>
   )
 }
 

@@ -5,10 +5,12 @@
 
 import {
   capabilityThinkingModes,
+  getThinkingLabel,
   modelSupportsAgent,
   providerModelOptions,
   thinkingLabels,
 } from "@/lib/model-choices";
+import { tx } from "@/lib/i18n";
 import type { ResponseMode, SearchRoute, ThinkingMode } from "@/lib/session-composer-prefs";
 import type { UnknownRecord } from "@/types/common";
 import {
@@ -69,9 +71,9 @@ const VALID_THINKING_MODES = new Set<ThinkingMode>([
 ]);
 
 export function responseModeLabel(mode: ResponseMode): string {
-  if (mode === "fast") return "极速";
-  if (mode === "thinking") return "思考";
-  return "智能体";
+  if (mode === "fast") return tx("极速", "Fast");
+  if (mode === "thinking") return tx("思考", "Thinking");
+  return tx("智能体", "Agent");
 }
 
 export const thinkingModeDescriptions: Record<ThinkingMode, string> = {
@@ -238,7 +240,7 @@ export function formatHistoricalSummaryLine(summary: HistoricalAnswerSummary): s
     parts.push(responseModeLabel(summary.responseMode));
   }
   if (summary.responseMode !== "fast" && summary.thinkingMode) {
-    parts.push(`思考${thinkingLabels[summary.thinkingMode]}`);
+    parts.push(tx(`思考${thinkingLabels[summary.thinkingMode]}`, `Thinking: ${getThinkingLabel(summary.thinkingMode)}`));
   }
   parts.push(summary.searchLabel);
   return parts.join(" · ");

@@ -16,6 +16,7 @@ import {
 } from "react"
 import { lazy, memo, Suspense } from "react";
 import { applyAppearance } from "@/lib/appearance";
+import { applyLocale, useI18n } from "@/lib/i18n";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Link,
@@ -206,6 +207,7 @@ import type { WorkspaceSetting } from "@/types/settings";
 
 type NavItem = {
   label: string;
+  labelEn: string;
   icon: typeof Home;
   path: string;
   aliases?: string[];
@@ -214,6 +216,7 @@ type NavItem = {
 const primaryNav: NavItem[] = [
   {
     label: "新对话",
+    labelEn: "New chat",
     icon: MessageSquareText,
     // Action button only — never stay highlighted when a history session is open.
     // (Previously aliases ["/chat/", ...] made every chat route look "active".)
@@ -221,6 +224,7 @@ const primaryNav: NavItem[] = [
   },
   {
     label: "图谱",
+    labelEn: "Graphs",
     icon: Network,
     path: "graphs",
     aliases: ["/graphs/", "/capabilities"],
@@ -228,11 +232,11 @@ const primaryNav: NavItem[] = [
   // 「路线」不再是一级入口：Roadmap 收敛为图谱内的「学习计划」时间行动层
   // （见 GraphWorkspacePage 的 plan 面板）。旧 /goals/:goalId/roadmap 仍可打开，
   // 会重定向到对应图谱的 ?panel=plan。
-  { label: "资料", icon: Files, path: "sources" },
-  { label: "产物", icon: Package, path: "artifacts", aliases: ["/artifacts"] },
-  { label: "渠道", icon: MessagesSquare, path: "channels", aliases: ["/channels/"] },
-  { label: "TA 的一生", icon: Cat, path: "companion", aliases: ["/companion"] },
-  { label: "定时任务", icon: CalendarDays, path: "schedules" },
+  { label: "资料", labelEn: "Sources", icon: Files, path: "sources" },
+  { label: "产物", labelEn: "Artifacts", icon: Package, path: "artifacts", aliases: ["/artifacts"] },
+  { label: "渠道", labelEn: "Channels", icon: MessagesSquare, path: "channels", aliases: ["/channels/"] },
+  { label: "TA 的一生", labelEn: "Companion", icon: Cat, path: "companion", aliases: ["/companion"] },
+  { label: "定时任务", labelEn: "Schedules", icon: CalendarDays, path: "schedules" },
 ];
 
 const primaryMoreNav: NavItem[] = [
@@ -241,17 +245,19 @@ const primaryMoreNav: NavItem[] = [
   // 聊天内的联网搜索 / 网页抓取能力不受影响。
   {
     label: "练习",
+    labelEn: "Practice",
     icon: GraduationCap,
     path: "practice",
     aliases: ["/practice"],
   },
   {
     label: "回顾",
+    labelEn: "Reflections",
     icon: BookOpenText,
     path: "reflections",
     aliases: ["/reflections"],
   },
-  { label: "记忆", icon: Brain, path: "memory" },
+  { label: "记忆", labelEn: "Memory", icon: Brain, path: "memory" },
 ];
 
 
@@ -1730,25 +1736,27 @@ function SidebarNav({
   }
 
   // Pin only "新对话"; remaining primary nav scrolls with the session list.
-  const pinnedNavItem = nav.find((item) => item.label === "新对话");
-  const scrollNav = nav.filter((item) => item.label !== "新对话");
+  const { isEn, tx } = useI18n();
+  const pinnedNavItem = nav.find((item) => item.path === "chat/new");
+  const scrollNav = nav.filter((item) => item.path !== "chat/new");
 
   function renderNavItem(item: NavItem) {
     const Icon = item.icon;
+    const displayLabel = isEn ? item.labelEn : item.label;
     // "新对话" is a create action, not a route section — never keep the
     // selected chip when the user is browsing a historical session.
     const active =
-      item.label === "新对话" ? false : isNavActive(pathname, item);
+      item.path === "chat/new" ? false : isNavActive(pathname, item);
     const className = cn(
       "flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
       collapsed && !mobile && "h-10 px-0",
       active &&
         "bg-sidebar-accent font-medium text-sidebar-accent-foreground",
     );
-    if (item.label === "新对话") {
+    if (item.path === "chat/new") {
       return (
         <button
-          aria-label="新建对话"
+          aria-label={tx("新建对话", "New chat")}
           className={className}
           data-nav-label={item.label}
           disabled={creatingConversation}
@@ -1766,14 +1774,14 @@ function SidebarNav({
             strokeWidth={2.25}
           />
           <span className="sidebar-text">
-            {creatingConversation ? "创建中…" : item.label}
+            {creatingConversation ? tx("创建中…", "Creating…") : displayLabel}
           </span>
         </button>
       );
     }
     return (
       <NavLink
-        aria-label={item.label}
+        aria-label={displayLabel}
         className={className}
         data-nav-label={item.label}
         key={`${item.label}-${item.path}`}
@@ -1784,7 +1792,7 @@ function SidebarNav({
           className={cn("size-4.5 shrink-0", active && "text-primary")}
           strokeWidth={2.25}
         />
-        <span className="sidebar-text">{item.label}</span>
+        <span className="sidebar-text">{displayLabel}</span>
       </NavLink>
     );
   }
@@ -1840,18 +1848,18 @@ function SidebarNav({
         <div className="sidebar-nav__top-actions">
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button aria-label="搜索文件、会话和消息" aria-haspopup="dialog" className="sidebar-nav__search" onClick={() => setSearchOpen(true)} size="icon-sm" variant="ghost"><Search className="size-4.5" /></Button>
+              <Button aria-label={tx("搜索文件、会话和消息", "Search files, chats, and messages")} aria-haspopup="dialog" className="sidebar-nav__search" onClick={() => setSearchOpen(true)} size="icon-sm" variant="ghost"><Search className="size-4.5" /></Button>
             </TooltipTrigger>
-            <TooltipContent side={collapsed && !mobile ? "right" : "bottom"}>搜索文件、会话和消息</TooltipContent>
+            <TooltipContent side={collapsed && !mobile ? "right" : "bottom"}>{tx("搜索文件、会话和消息", "Search files, chats, and messages")}</TooltipContent>
           </Tooltip>
           {!mobile && !collapsed ? (
             <Button
-              aria-label="折叠侧边栏"
+              aria-label={tx("折叠侧边栏", "Collapse sidebar")}
               aria-expanded={true}
               data-sidebar-toggle="collapse"
               onClick={onCollapse}
               size="icon-sm"
-              title="折叠侧边栏"
+              title={tx("折叠侧边栏", "Collapse sidebar")}
               variant="ghost"
             >
               <PanelLeftClose />
@@ -1871,7 +1879,7 @@ function SidebarNav({
       <div className="sidebar-nav__scroll">
         {scrollNav.length || moreNav.length ? (
           <nav
-            aria-label="主导航"
+            aria-label={tx("主导航", "Primary navigation")}
             className={cn("space-y-1", !pinnedNavItem && "mt-4")}
           >
             {scrollNav.map((item) => renderNavItem(item))}
@@ -1880,7 +1888,7 @@ function SidebarNav({
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
-                      aria-label="更多"
+                      aria-label={tx("更多", "More")}
                       className={cn(
                         "w-full justify-start gap-3 rounded-xl px-3",
                         moreActive &&
@@ -1890,7 +1898,7 @@ function SidebarNav({
                       variant="ghost"
                     >
                       <MoreHorizontal className="size-4.5" strokeWidth={2.25} />
-                      <span className="sidebar-text">更多</span>
+                      <span className="sidebar-text">{tx("更多", "More")}</span>
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-52">
@@ -1905,7 +1913,7 @@ function SidebarNav({
                           }}
                         >
                           <Icon className="size-4" strokeWidth={2.25} />
-                          {item.label}
+                          {isEn ? item.labelEn : item.label}
                         </DropdownMenuItem>
                       );
                     })}
@@ -2088,6 +2096,7 @@ function UserMenu({
   /** 手机抽屉里由外壳传入：菜单项跳转前先收起抽屉，别让抽屉留在设置面板背后。 */
   onNavigate?: () => void;
 }) {
+  const { tx } = useI18n();
   const { logout, username, avatarUrl, workspaceId, workspaceName } = useAuth();
   const navigate = useNavigate();
   const defaultAvatar = defaultUserAvatar(username);
@@ -2095,7 +2104,7 @@ function UserMenu({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
-          aria-label={`打开用户菜单（${username}）`}
+          aria-label={tx(`打开用户菜单（${username}）`, `Open user menu (${username})`)}
           className={cn(
             "sidebar-user-menu mt-auto h-auto w-full shrink-0 justify-start gap-3 overflow-hidden rounded-xl px-2 py-2",
             collapsed && !mobile && "px-0",
@@ -2133,7 +2142,7 @@ function UserMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56" side="top">
-        <DropdownMenuLabel>个人工作区</DropdownMenuLabel>
+        <DropdownMenuLabel>{tx("个人工作区", "Personal workspace")}</DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() => {
@@ -2142,7 +2151,7 @@ function UserMenu({
           }}
         >
           <Settings />
-          设置
+          {tx("设置", "Settings")}
         </DropdownMenuItem>
         <DropdownMenuItem
           onSelect={() => {
@@ -2151,7 +2160,7 @@ function UserMenu({
           }}
         >
           <Archive />
-          工作区记忆
+          {tx("工作区记忆", "Workspace memory")}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
@@ -2162,7 +2171,7 @@ function UserMenu({
           variant="destructive"
         >
           <LogOut />
-          退出登录
+          {tx("退出登录", "Log out")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -2171,9 +2180,10 @@ function UserMenu({
 
 /** 顶栏 / 阅读页头的导航按钮：只负责请求打开抽屉，状态由外壳持有。 */
 function MobileNavTrigger({ onOpen }: { onOpen: () => void }) {
+  const { tx } = useI18n();
   return (
     <Button
-      aria-label="打开导航"
+      aria-label={tx("打开导航", "Open navigation")}
       className="topbar-menu-trigger lg:hidden"
       onClick={onOpen}
       size="icon"
@@ -3813,7 +3823,10 @@ function WorkspaceShellContent() {
     const value = settings.data?.find(
       (item) => item.key === "ui.preferences",
     )?.value;
-    if (settings.isSuccess) applyAppearance(value);
+    if (settings.isSuccess) {
+      applyAppearance(value);
+      applyLocale(value);
+    }
   }, [settings.data, settings.isSuccess]);
   const toggleSidebar = useCallback(() => {
     setCollapsed((current) => {

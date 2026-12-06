@@ -7,6 +7,17 @@ import {
   clearAllSelectionExplanations,
   clearPendingSelectionExplanation,
 } from '@/features/chat/selection-explanation'
+import { applyLocale } from '@/lib/i18n'
+
+Object.defineProperty(window.navigator, 'language', {
+  configurable: true,
+  value: 'zh-CN',
+})
+Object.defineProperty(window.navigator, 'languages', {
+  configurable: true,
+  value: ['zh-CN', 'zh'],
+})
+applyLocale()
 
 afterEach(() => {
   cleanup()
@@ -15,6 +26,7 @@ afterEach(() => {
   authStore.clear()
   window.localStorage.clear()
   window.sessionStorage.clear()
+  applyLocale()
   vi.restoreAllMocks()
 })
 

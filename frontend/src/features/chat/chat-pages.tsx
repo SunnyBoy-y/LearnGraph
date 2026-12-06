@@ -399,8 +399,9 @@ import {
   providerCapabilityString,
   providerModelOptions,
   modelSupportsAgent,
-  thinkingLabels,
+  getThinkingLabel,
 } from "@/lib/model-choices";
+import { useI18n } from "@/lib/i18n";
 import { resolveNetworkSearchRoute } from "@/lib/network-search-route";
 import {
   areChatSuggestedPromptsEnabled,
@@ -2890,6 +2891,7 @@ function ConversationQuickActions({
 }
 
 export function ChatCanvasPage() {
+  const { tx } = useI18n();
   const { workspaceId = "", sessionId = "" } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -11426,7 +11428,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         className={cn("chat-composer-dock", composerEnlarged && "is-enlarged")}
       >
         {!showNewChatWelcome && !composerEnlarged ? <div className="chat-scroll-button-slot" ref={setScrollButtonHost} /> : null}
-        {showNewChatWelcome ? <h2 className="new-chat-heading">{goalMode ? "你想学会什么？" : "从一个问题开始"}</h2> : null}
+        {showNewChatWelcome ? <h2 className="new-chat-heading">{goalMode ? tx("你想学会什么？", "What do you want to learn?") : tx("从一个问题开始", "Start with a question")}</h2> : null}
         {effectiveAgentMode ? (
           <SandboxReadinessNotice workspaceId={workspaceId} />
         ) : null}
@@ -12142,22 +12144,22 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               }}
               placeholder={
                 showNewChatWelcome && goalMode
-                  ? "描述你想达成的学习目标..."
+                  ? tx("描述你想达成的学习目标...", "Describe the learning goal you want to achieve...")
                   : goalMode
                   ? searchRoute !== "disabled"
-                    ? "搜索待确认的信息…"
+                    ? tx("搜索待确认的信息…", "Search information to confirm…")
                     : goalComposerLocked
-                      ? "完成审核，或开启搜索"
-                      : "描述你的学习目标…"
+                      ? tx("完成审核，或开启搜索", "Complete review or enable search")
+                      : tx("描述你的学习目标…", "Describe your learning goal…")
                   : generationMode === "image"
                     ? pendingFiles.length
-                      ? "描述你想如何修改参考图片…"
-                      : "描述你想生成的画面…"
+                      ? tx("描述你想如何修改参考图片…", "Describe how to edit the reference image…")
+                      : tx("描述你想生成的画面…", "Describe the image you want to generate…")
                     : showNewChatWelcome
-                      ? "询问 LearnGraph"
+                      ? tx("询问 LearnGraph", "Ask LearnGraph")
                       : imChannel
-                        ? `在网页端继续追问（不会推送到${imChannel === "wechat" ? "微信" : "飞书"}客户端）…`
-                        : "输入消息，或输入 @ 选择模式 / 文件…"
+                        ? tx(`在网页端继续追问（不会推送到${imChannel === "wechat" ? "微信" : "飞书"}客户端）…`, `Continue in web (won't push to ${imChannel === "wechat" ? "WeChat" : "Feishu"})…`)
+                        : tx("输入消息，或输入 @ 选择模式 / 文件…", "Message LearnGraph, or type @ for modes / files…")
               }
               ref={composerTextareaRef}
               onPointerCancel={handleComposerPointerCancel}
@@ -12178,25 +12180,25 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                  foldModelIntoMore || (foldStickerIntoMore && canShowSticker);
                const modelTriggerAriaLabel =
                  generationMode === "image"
-                   ? "选择绘图模型"
-                   : "选择响应模式、思考力度和模型";
+                  ? tx("选择绘图模型", "Select image model")
+                  : tx("选择响应模式、思考力度和模型", "Select response mode, thinking effort, and model");
                const modelTriggerChipLabel =
                  generationMode === "image"
-                   ? "绘图"
+                  ? tx("绘图", "Image")
                    : responseMode === "fast"
-                     ? "极速"
-                     : thinkingLabels[thinkingMode];
+                    ? tx("极速", "Fast")
+                    : getThinkingLabel(thinkingMode);
                // Phone top bar is tight: show only the two-character mode word
                // (极速/思考/智能, or 绘图 for image mode) instead of the full
                // label + arrow.
                const phoneModelTriggerLabel =
                  generationMode === "image"
-                   ? "绘图"
+                  ? tx("绘图", "Image")
                    : responseMode === "fast"
-                     ? "极速"
+                    ? tx("极速", "Fast")
                      : effectiveAgentMode
-                       ? "智能"
-                       : thinkingLabels[thinkingMode] || "思考";
+                      ? tx("智能", "Agent")
+                      : getThinkingLabel(thinkingMode) || tx("思考", "Think");
                const modelTriggerButton = isPhoneLayout ? (
                  <Button
                    aria-label={modelTriggerAriaLabel}
@@ -12219,9 +12221,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                      foldModelIntoMore
                        ? undefined
                        : generationMode === "image"
-                       ? "绘图模型"
+                      ? tx("绘图模型", "Image model")
                        : {
-                           content: "生成配置",
+                          content: tx("生成配置", "Generation settings"),
                            shortcut: "Ctrl + Shift + M",
                            side: "top",
                          }

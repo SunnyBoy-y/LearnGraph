@@ -10,6 +10,7 @@ import type {
   ThinkingMode,
 } from "@/types/providers";
 import { isDashscopeProvider, isModelProvider } from "@/types/providers";
+import { tx } from "@/lib/i18n";
 
 /** The same model-level Agent gate for first send, retry, rail and documents. */
 export function modelSupportsAgent(provider: Provider | undefined, model: ProviderModel | undefined): boolean {
@@ -26,6 +27,19 @@ export const thinkingLabels: Record<ThinkingMode, string> = {
   xhigh: "极高",
   max: "最高",
 };
+
+const thinkingLabelsEn: Record<ThinkingMode, string> = {
+  off: "Off",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+export function getThinkingLabel(mode: ThinkingMode): string {
+  return tx(thinkingLabels[mode], thinkingLabelsEn[mode]);
+}
 
 export function capabilityThinkingModes(value: unknown): ThinkingMode[] {
   if (!Array.isArray(value)) return [];
