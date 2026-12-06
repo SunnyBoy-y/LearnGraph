@@ -489,7 +489,7 @@ class AgentToolRuntime:
                 },
                 "node_type": {
                     "type": "string",
-                    "enum": ["root", "concept", "practice", "assessment"],
+                    "enum": ["root", "concept", "principle", "method", "application", "practice", "lab", "assessment", "open"],
                 },
                 "rationale": {
                     "type": "string",
@@ -507,6 +507,9 @@ class AgentToolRuntime:
             ],
             "additionalProperties": False,
         }
+        from app.domain.schemas.graphs import ConversationGraphMaterial
+
+        material_schema = ConversationGraphMaterial.model_json_schema()
         edge_schema = {
             "type": "object",
             "properties": {
@@ -547,15 +550,8 @@ class AgentToolRuntime:
                         "card, and that confirmation is treated as the review "
                         "passing — the graph is created, published and the Goal "
                         "approved at that moment, and the Session binds it. "
-                        "Hierarchy rules (enforced by "
-                        "host): contains edges define layers (parent -> child); "
-                        "layer 0 is the single root. First generation spans "
-                        "layer 0 (root), layer 1 (trunk) and up to two expansion "
-                        "layers per trunk node (layer-2 children, layer-3 "
-                        "grandchildren; max depth 3): no orphans and no skipped "
-                        "layers — every non-root node attaches directly under a "
-                        "contains parent exactly one layer above. Deeper layers "
-                        "are produced by later lg_graph_propose_change splits. "
+                        "Use contains for hierarchy, at most 12 layers. Choose depth by learning needs. "
+                        "For comprehensive coverage call again with draft_id and append only the next batch. Reuse existing refs in edges and cite verified source chunks as materials. "
                         "Self-validate before calling: exactly one root; unique "
                         "non-duplicate labels; every non-root node has exactly "
                         "one contains parent; no prerequisite/contains cycles; "
@@ -566,6 +562,8 @@ class AgentToolRuntime:
                     "parameters": {
                         "type": "object",
                         "properties": {
+                            "draft_id": {"type": "string", "maxLength": 36},
+                            "materials": {"type": "array", "items": material_schema, "maxItems": 24},
                             "graph_title": {
                                 "type": "string",
                                 "minLength": 1,
@@ -579,7 +577,7 @@ class AgentToolRuntime:
                             "nodes": {
                                 "type": "array",
                                 "items": node_schema,
-                                "minItems": 1,
+                                "minItems": 0,
                                 "maxItems": 16,
                             },
                             "edges": {
@@ -608,13 +606,11 @@ class AgentToolRuntime:
                         "applied. graph_id defaults to the graph bound to this "
                         "session, falling back to the session Goal's latest "
                         "graph. Read the current graph first with lg_graph_read; "
-                        "keep exactly one root; never re-add existing concepts "
-                        "(update instead); every non-root node needs exactly one "
-                        "contains parent; avoid prerequisite/contains cycles and "
-                        "duplicate labels. A later split of a node must only add "
-                        "the next layer under that already-existing parent "
-                        "(contains parent_depth+1), not multi-layer chains or "
-                        "free-floating nodes. Invalid proposals are rejected and "
+                        "Append another batch to the pending review with its draft_id. Use materials to attach verified source chunks to existing nodes. "
+                        "Keep exactly one root and reuse existing concepts. Every new "
+                        "node needs one contains parent. A new subtree may attach to "
+                        "the existing tree through one parent. Avoid prerequisite or "
+                        "contains cycles and duplicate labels. Invalid proposals are rejected and "
                         "no review card is shown."
                     ),
                     "parameters": {
@@ -626,6 +622,8 @@ class AgentToolRuntime:
                                 "maxLength": 36,
                                 "description": "Optional explicit graph to update; defaults to the graph bound to this session or the Goal's latest graph.",
                             },
+                            "draft_id": {"type": "string", "maxLength": 36},
+                            "materials": {"type": "array", "items": material_schema, "maxItems": 24},
                             "graph_title": {
                                 "type": "string",
                                 "minLength": 1,
@@ -639,7 +637,7 @@ class AgentToolRuntime:
                             "nodes": {
                                 "type": "array",
                                 "items": node_schema,
-                                "minItems": 1,
+                                "minItems": 0,
                                 "maxItems": 16,
                             },
                             "edges": {
@@ -4091,7 +4089,7 @@ class AgentToolRuntime:
 
         from sqlalchemy import select
 
-        from app.domain.models import ChatSession, Goal, Graph, Message
+        from app.domain.models import ChatSession, Goal, Graph, GraphChangeSet, Message
         from app.domain.schemas.graphs import (
             GraphChangeSetView,
             ModelConversationGraphProposal,
@@ -4237,7 +4235,9 @@ class AgentToolRuntime:
             )
 
         try:
-            proposal = ModelConversationGraphProposal.model_validate(arguments)
+            proposal = ModelConversationGraphProposal.model_validate({
+                key: value for key, value in arguments.items() if key not in {"draft_id", "graph_id"}
+            })
         except Exception as exc:
             raise AppError(
                 422,
@@ -4247,6 +4247,26 @@ class AgentToolRuntime:
             ) from exc
 
         service = GraphChangeSetService(db, self.workspace_id, self.actor_id)
+        draft_id = arguments.get("draft_id")
+        if draft_id:
+            draft = db.scalar(select(GraphChangeSet).where(
+                GraphChangeSet.workspace_id == self.workspace_id,
+                GraphChangeSet.session_id == session.id,
+                GraphChangeSet.goal_id == goal.id,
+                GraphChangeSet.id == draft_id,
+            ).with_for_update())
+            if draft is None or draft.mode != mode or draft.graph_id != (graph.id if graph else None):
+                raise AppError(404, "graph_draft_not_found", "This graph draft is not available in the session")
+            service.append_batch(draft, proposal, graph)
+            db.commit()
+            return self._success({
+                "draft_id": draft.id, "proposal_id": draft.id, "status": draft.status,
+                "review_required": True, "node_count": len(draft.proposal["nodes"]),
+                "material_count": len(draft.proposal.get("materials", [])),
+            }, {
+                "graph_change_set_id": draft.id, "review_required": True,
+                "artifact": {"type": "component", "status": "completed", "data": service.component_data(draft)},
+            })
         service.ensure_can_propose(session.id)
         item = service.create_proposal(
             session=session,
@@ -4271,6 +4291,7 @@ class AgentToolRuntime:
         return self._success(
             {
                 "proposal_id": item.id,
+                "draft_id": item.id,
                 "mode": mode,
                 "goal_id": goal.id,
                 "graph_id": graph.id if graph else None,

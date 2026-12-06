@@ -190,6 +190,15 @@ class ConversationGraphEdgeChange(BaseModel):
         return self
 
 
+class ConversationGraphMaterial(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    node_ref: str = Field(min_length=1, max_length=80)
+    file_id: str = Field(min_length=1, max_length=36)
+    chunk_id: str = Field(min_length=1, max_length=36)
+    relation_type: Literal["core", "supplement", "example", "exercise", "extension"] = "core"
+
+
 class ModelConversationGraphProposal(BaseModel):
     """Bounded structured output for an ordinary-chat graph proposal."""
 
@@ -197,8 +206,9 @@ class ModelConversationGraphProposal(BaseModel):
 
     graph_title: str = Field(min_length=1, max_length=80)
     summary: str = Field(min_length=1, max_length=2_000)
-    nodes: list[ConversationGraphNodeChange] = Field(min_length=1, max_length=16)
+    nodes: list[ConversationGraphNodeChange] = Field(default_factory=list, max_length=16)
     edges: list[ConversationGraphEdgeChange] = Field(default_factory=list, max_length=32)
+    materials: list[ConversationGraphMaterial] = Field(default_factory=list, max_length=24)
 
     @field_validator("graph_title")
     @classmethod
@@ -242,6 +252,14 @@ class ModelConversationGraphProposal(BaseModel):
         return self
 
 
+class GraphChangeSetProposal(ModelConversationGraphProposal):
+    """Reviewed aggregate; individual model calls keep their smaller limits."""
+
+    nodes: list[ConversationGraphNodeChange] = Field(min_length=0, max_length=160)
+    edges: list[ConversationGraphEdgeChange] = Field(default_factory=list, max_length=360)
+    materials: list[ConversationGraphMaterial] = Field(default_factory=list, max_length=320)
+
+
 class GraphChangeSetView(ORMModel):
     id: str
     workspace_id: str
@@ -254,7 +272,7 @@ class GraphChangeSetView(ORMModel):
     status: Literal["proposed", "confirmed", "rejected", "undone"]
     base_revision: int
     confirmed_revision: int | None
-    proposal: ModelConversationGraphProposal
+    proposal: GraphChangeSetProposal
     result: dict[str, Any]
     provider_trace: dict[str, Any]
     reviewed_by: str | None

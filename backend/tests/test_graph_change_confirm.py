@@ -22,17 +22,24 @@ from app.core.database import Base
 from app.domain.learning_package_models import LearningEligibility
 from app.domain.models import (
     ChatSession,
+    FileRecord,
+    FileReference,
+    FileTextChunk,
     Goal,
     Graph,
     GraphChangeSet,
     GraphEdge,
     GraphNode,
     Message,
+    Workspace,
 )
 from app.domain.schemas.goals import CandidateGraphRequest, CandidateGraphStreamRequest
+from app.domain.schemas.graphs import ModelConversationGraphProposal
 from app.repositories.domain import GraphNodeRepository
 from app.services.goals import GoalService
 from app.services.graph_changes import GraphChangeSetService
+from app.services.learning_materials import LearningMaterialReader
+from app.services.study_guidance import study_route
 
 PROPOSAL = {
     "graph_title": "确认链路回归",
@@ -110,6 +117,58 @@ def test_node_repository_opens_the_guard_after_the_node_row(db):
     assert guard is not None
     assert guard.graph_id == graph.id
     assert guard.first_engaged_at is None
+
+
+def test_course_batches_publish_once_and_keep_exact_source(db):
+    db.add(Workspace(id="w", name="课程", owner_user_id="tester"))
+    goal = Goal(workspace_id="w", title="软件质量保证与测试", raw_prompt="按课程材料学习", status="confirmed")
+    db.add(goal)
+    db.flush()
+    session = ChatSession(workspace_id="w", title="课程带学", goal_id=goal.id)
+    file = FileRecord(workspace_id="w", original_name="Topic-4-配置管理.pptx", object_key="test-only", size_bytes=10, sha256="a" * 64)
+    db.add_all([session, file]); db.flush()
+    chunk = FileTextChunk(workspace_id="w", file_id=file.id, ordinal=0, locator="slide:4", content="示例：配置项变更需要经过评审。", content_hash="b" * 64)
+    db.add(chunk)
+    user = Message(workspace_id="w", session_id=session.id, role="user", content="按课程材料学习")
+    assistant = Message(workspace_id="w", session_id=session.id, role="assistant", content="图谱草稿")
+    db.add_all([user, assistant]); db.flush()
+    service = GraphChangeSetService(db, "w", "tester")
+
+    def node(ref, label, kind="concept"):
+        return dict(ref=ref, label=label, node_type=kind, change="add", description=label, rationale="课程概念")
+
+    def edge(source, target, relation="contains"):
+        return dict(source_ref=source, target_ref=target, relation=relation, rationale="课程结构")
+
+    def batch(nodes, edges, materials=()):
+        return ModelConversationGraphProposal(graph_title=goal.title, summary="课程资料按批整理", nodes=nodes, edges=edges, materials=list(materials))
+
+    draft = service.create_proposal(session=session, goal=goal, graph=None, source_user_message=user,
+        source_assistant_message=assistant, mode="create", base_revision=0,
+        proposal=batch([node("R", goal.title, "root"), node("PSP", "PSP")], [edge("R", "PSP")]), provider_trace={})
+    next_batch = batch([node("CM", "配置管理"), node("BASE", "配置库"), node("CHANGE", "变更控制"), node("REVIEW", "变更评审")],
+        [edge("R", "CM"), edge("CM", "BASE"), edge("BASE", "CHANGE"), edge("CHANGE", "REVIEW"), edge("BASE", "REVIEW", "prerequisite")],
+        [dict(node_ref="REVIEW", file_id=file.id, chunk_id=chunk.id)])
+    service.append_batch(draft, next_batch, None)
+    service.append_batch(draft, next_batch, None)
+    from app.core.errors import AppError
+    with pytest.raises(AppError, match="prerequisite cycle"):
+        service.append_batch(draft, batch([], [edge("REVIEW", "BASE", "prerequisite")]), None)
+    assert len(draft.proposal["nodes"]) == 6
+    assert db.scalar(select(Graph)) is None
+    assert db.scalar(select(FileReference)) is None
+    service.confirm(session.id, draft.id)
+    ids = draft.result["node_ids"]
+    assert len(list(db.scalars(select(GraphNode)))) == 6
+    assert study_route(db, "w", "tester", db.get(GraphNode, ids["PSP"]))[1].id == ids["CM"]
+    assert ids["BASE"] in study_route(db, "w", "tester", db.get(GraphNode, ids["REVIEW"]))[-1]
+    assert LearningMaterialReader(db, "w", "tester").for_nodes([ids["REVIEW"]])[0][2].id == chunk.id
+    assert LearningMaterialReader(db, "w", "other").for_nodes([ids["REVIEW"]]) == []
+    file.active_revision_id = "reindexed"
+    db.flush()
+    assert LearningMaterialReader(db, "w", "tester").for_nodes([ids["REVIEW"]]) == []
+    service.undo(session.id, draft.id)
+    assert db.scalar(select(FileReference)) is None
 
 
 def test_confirm_materializes_graph_with_an_eligibility_guard_per_node(db):

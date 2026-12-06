@@ -182,7 +182,7 @@ const graphNodeSchema = z.object({
   node_id: z.string().max(160).nullable(),
   label: z.string().min(1).max(500),
   description: z.string().max(4_000).default(""),
-  node_type: z.enum(["root", "concept", "practice", "assessment"]),
+  node_type: z.enum(["root", "concept", "principle", "method", "application", "practice", "lab", "assessment", "open"]),
   change: z.enum(["add", "update"]),
   rationale: z.string().max(2_000),
 });
@@ -207,8 +207,9 @@ const graphProposalSchema = z.object({
     confirmed_revision: z.number().int().nonnegative().nullable().optional(),
     title: z.string().min(1).max(500),
     summary: z.string().max(4_000),
-    nodes: z.array(graphNodeSchema).max(100),
-    edges: z.array(graphEdgeSchema).max(200),
+    nodes: z.array(graphNodeSchema).max(160),
+    edges: z.array(graphEdgeSchema).max(360),
+    material_count: z.number().int().nonnegative().optional(),
     confirmation_required: z.boolean(),
     status: z.enum(["proposed", "confirmed", "rejected", "undone"]),
     confirmed_node_ids: z.record(z.string(), z.string()).optional(),
@@ -1234,7 +1235,7 @@ export function TrustedComponentRenderer({
         <div className="graph-proposal__stats">
           <span><strong>{proposal.nodes.length}</strong> 个节点</span>
           <span><strong>{proposal.edges.length}</strong> 条关系</span>
-          <span><strong>{proposal.mode}</strong> 模式</span>
+          {proposal.material_count ? <span><strong>{proposal.material_count}</strong> 处资料引用</span> : null}
         </div>
         {proposal.nodes.length ? (
           <ul className="graph-proposal__nodes">
@@ -1339,7 +1340,8 @@ export function TrustedComponentRenderer({
         </div>
       </div>
       <p className="goal-flow-graph-review__summary">
-        {proposal.nodes.length} 个节点 · {proposal.edges.length} 条关系 · 确认即通过审核并发布
+        {proposal.nodes.length} 个节点 · {proposal.edges.length} 条关系
+        {proposal.material_count ? ` · ${proposal.material_count} 处资料引用` : ""} · 确认即通过审核并发布
       </p>
       <div className="goal-flow-node-grid topic-preview-list">
         {proposal.nodes.map((node) => (

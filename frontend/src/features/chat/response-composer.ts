@@ -392,6 +392,12 @@ function buildEntry(
 
 function canMergeEntries(left: ArtifactEntry, right: ArtifactEntry): boolean {
   if (left.suppressed || right.suppressed) return false;
+  const leftData = left.part.data;
+  const rightData = right.part.data;
+  if (leftData?.component_type === "graph_update_proposal" && rightData?.component_type === "graph_update_proposal") {
+    const leftId = (leftData.props as Record<string, unknown> | undefined)?.proposal_id;
+    return Boolean(leftId && leftId === (rightData.props as Record<string, unknown> | undefined)?.proposal_id);
+  }
   const a = left.meta;
   const b = right.meta;
   if (a.fileId && b.fileId && a.fileId === b.fileId) return true;
@@ -407,6 +413,9 @@ function pickWinner(
   left: ArtifactEntry,
   right: ArtifactEntry,
 ): [ArtifactEntry, ArtifactEntry] {
+  if (left.part.data?.component_type === "graph_update_proposal" && right.part.data?.component_type === "graph_update_proposal") {
+    return [right, left]; // Entries are encountered in stream order.
+  }
   if (left.part.type === "svg") return [left, right];
   if (right.part.type === "svg") return [right, left];
   const leftScore =

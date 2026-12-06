@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError
 from app.domain.models import (
     ChatSession,
+    FileReference,
     Goal,
     Graph,
     GraphChangeSet,
@@ -17,12 +18,14 @@ from app.domain.models import (
     GraphRevision,
     Message,
     MessagePartRecord,
+    MessageVersion,
     utc_now,
 )
-from app.domain.schemas.graphs import ModelConversationGraphProposal
+from app.domain.schemas.graphs import GraphChangeSetProposal, ModelConversationGraphProposal
 from app.repositories.audit import AuditRepository
 from app.repositories.domain import GraphChangeSetRepository, GraphNodeRepository
 from app.services.graph_cover import generate_automatic_graph_cover, generate_graph_cover
+from app.services.learning_materials import LearningMaterialReader
 
 
 class GraphChangeSetService:
@@ -155,14 +158,7 @@ class GraphChangeSetService:
         existing_edges: list[GraphEdge],
         projected_node_types: dict[str, str],
     ) -> None:
-        """Enforce layer-0 root, no orphans, and progressive next-layer splits.
-
-        Hierarchy is defined solely by ``contains`` edges (broader parent ->
-        narrower child). Layer 0 is the single root. Initial create proposals
-        must introduce layer 0 + layer 1 only. Incremental updates may only
-        attach newly added nodes under an already-existing parent at the next
-        layer (parent_depth + 1), never as orphans or multi-layer jumps.
-        """
+        """Validate the projected containment tree independently of prerequisites."""
 
         root_ids = [node_id for node_id, node_type in projected_node_types.items() if node_type == "root"]
         if len(root_ids) != 1:
@@ -278,10 +274,6 @@ class GraphChangeSetService:
             )
 
         if mode == "create":
-            # Initial draft spans root (layer 0), trunk (layer 1) and up to two
-            # expansion layers per trunk node (layer-2 children and layer-3
-            # grandchildren) so the whole first graph is produced by the create
-            # tool in one proposal. Deeper layers come from later node splits.
             layer_one = [node_id for node_id, depth in depths.items() if depth == 1]
             if not layer_one:
                 raise AppError(
@@ -291,14 +283,14 @@ class GraphChangeSetService:
                     {"root_id": root_id},
                 )
             too_deep = sorted(
-                node_id for node_id, depth in depths.items() if depth > 3
+                node_id for node_id, depth in depths.items() if depth > 12
             )
             if too_deep:
                 raise AppError(
                     502,
                     "graph_proposal_hierarchy_invalid",
-                    "Initial graph generation may only span layers 0..3 (root, trunk, and two expansion layers); deeper layers are produced by later node splits",
-                    {"deep_refs": too_deep, "max_allowed_depth": 3},
+                    "Initial graph exceeds the maximum containment depth",
+                    {"deep_refs": too_deep, "max_allowed_depth": 12},
                 )
             # Progressive layers: every node must hang directly under exactly
             # one contains parent exactly one layer above — no skipped layers,
@@ -319,15 +311,10 @@ class GraphChangeSetService:
                 )
             return
 
-        # Update mode: newly added nodes refine the next layer under existing parents.
+        # Update mode may add a connected subtree in the same reviewed draft.
         if not added_refs:
             return
 
-        existing_depths, _, _ = self._contains_depths(
-            root_id=root_id,
-            node_ids=existing_ids,
-            contains_edges=existing_contains,
-        )
         # Existing graphs may already be imperfect; still require the projected
         # root to exist among current nodes.
         if root_id not in existing_ids:
@@ -348,16 +335,7 @@ class GraphChangeSetService:
                     {"orphaned_refs": [ref], "parents": parent_ids},
                 )
             parent_id = parent_ids[0]
-            # Progressive split: parent must already exist in the live graph.
-            # Chaining newly added nodes under other new nodes would skip layers.
-            if parent_id not in existing_ids:
-                raise AppError(
-                    502,
-                    "graph_proposal_hierarchy_invalid",
-                    "Node splits may only attach under an already-existing parent; do not create multi-layer chains in one update",
-                    {"added_ref": ref, "parent_ref": parent_id},
-                )
-            parent_depth = existing_depths.get(parent_id)
+            parent_depth = depths.get(parent_id)
             if parent_depth is None:
                 raise AppError(
                     502,
@@ -367,11 +345,11 @@ class GraphChangeSetService:
                 )
             child_depth = depths.get(ref)
             expected_depth = parent_depth + 1
-            if child_depth != expected_depth:
+            if child_depth != expected_depth or expected_depth > 12:
                 raise AppError(
                     502,
                     "graph_proposal_hierarchy_invalid",
-                    "A node split must create the next layer under the chosen parent only",
+                    "The new node must stay under its parent and within the depth budget",
                     {
                         "added_ref": ref,
                         "parent_id": parent_id,
@@ -388,6 +366,8 @@ class GraphChangeSetService:
         mode: str,
         graph: Graph | None,
     ) -> None:
+        if not (proposal.nodes or proposal.edges or proposal.materials):
+            raise AppError(422, "graph_proposal_empty", "A proposed change must include nodes, edges, or materials")
         proposal_refs = {node.ref for node in proposal.nodes}
         existing_ids: set[str] = set()
         existing_nodes: list[GraphNode] = []
@@ -497,6 +477,14 @@ class GraphChangeSetService:
             allowed_refs = proposal_refs | existing_ids
         else:
             raise AppError(422, "graph_change_mode_invalid", "Unsupported graph change mode")
+
+        if len(proposal_refs) != len(proposal.nodes):
+            raise AppError(422, "graph_proposal_duplicate_ref", "Node references must be unique")
+        if proposal.materials:
+            reader = LearningMaterialReader(self.db, self.workspace_id, self.actor_id)
+            for material in proposal.materials:
+                if material.node_ref not in allowed_refs or not reader.resolve(material.file_id, material.chunk_id):
+                    raise AppError(422, "graph_material_unavailable", "A material reference targets an unknown node or an unavailable source chunk")
 
         edge_keys: set[tuple[str, str, str]] = set()
         for edge in proposal.edges:
@@ -610,9 +598,32 @@ class GraphChangeSetService:
         )
         return item
 
+    def append_batch(self, item: GraphChangeSet, batch: ModelConversationGraphProposal, graph: Graph | None) -> None:
+        """Extend a pending review without changing any live graph facts."""
+        if item.status != "proposed" or (graph and graph.revision != item.base_revision):
+            raise AppError(409, "graph_draft_changed", "The draft or its base graph changed; refresh before appending")
+        previous = GraphChangeSetProposal.model_validate(item.proposal)
+        nodes = {node.ref: node for node in previous.nodes}
+        for node in batch.nodes:
+            if node.ref in nodes and nodes[node.ref] != node:
+                raise AppError(409, "graph_draft_ref_conflict", "Reuse draft refs in edges or materials, not for different node definitions")
+            nodes[node.ref] = node
+        edges = {(edge.source_ref, edge.target_ref, edge.relation): edge for edge in (*previous.edges, *batch.edges)}
+        materials = {(m.node_ref, m.file_id, m.chunk_id, m.relation_type): m for m in (*previous.materials, *batch.materials)}
+        try:
+            combined = GraphChangeSetProposal(
+                graph_title=previous.graph_title, summary=batch.summary,
+                nodes=list(nodes.values()), edges=list(edges.values()), materials=list(materials.values()),
+            )
+        except ValueError as exc:
+            raise AppError(422, "graph_draft_budget_exceeded", "The review draft reached its size budget; review it before continuing") from exc
+        self.validate_proposal(combined, mode=item.mode, graph=graph)
+        item.proposal = combined.model_dump(mode="json")
+        self._sync_component_snapshot(item)
+
     @staticmethod
     def component_data(item: GraphChangeSet, *, can_undo: bool | None = None) -> dict[str, Any]:
-        proposal = ModelConversationGraphProposal.model_validate(item.proposal)
+        proposal = GraphChangeSetProposal.model_validate(item.proposal)
         result = dict(item.result or {})
         status = item.status
         undo_allowed = bool(can_undo) if can_undo is not None else status == "confirmed"
@@ -648,6 +659,7 @@ class GraphChangeSetService:
                 for node in proposal.nodes
             ],
             "edges": [edge.model_dump(mode="json") for edge in proposal.edges],
+            "material_count": len(proposal.materials),
             "confirmation_required": status == "proposed",
             "confirmed_node_ids": result.get("node_ids", {}),
             "rejection_reason": item.rejection_reason,
@@ -737,14 +749,22 @@ class GraphChangeSetService:
             )
             can_undo = graph is not None and graph.revision == item.confirmed_revision
         component = self.component_data(item, can_undo=can_undo)
-        if item.component_part_id:
-            part = self.db.scalar(
-                select(MessagePartRecord).where(
-                    MessagePartRecord.workspace_id == self.workspace_id,
-                    MessagePartRecord.id == item.component_part_id,
-                )
-            )
-            if part is not None:
+        # A draft may be extended on later turns. Keep earlier review cards
+        # consistent as well, particularly after acceptance or rejection.
+        for part in self.db.scalars(select(MessagePartRecord)
+            .join(MessageVersion, MessageVersion.id == MessagePartRecord.message_version_id)
+            .join(Message, Message.id == MessageVersion.message_id).where(
+            MessagePartRecord.workspace_id == self.workspace_id,
+            Message.workspace_id == self.workspace_id,
+            Message.session_id == item.session_id,
+            MessagePartRecord.part_type == "component",
+        )):
+            data = part.data if isinstance(part.data, dict) else {}
+            props = data.get("props")
+            if part.id == item.component_part_id or (
+                data.get("component_type") == "graph_update_proposal"
+                and isinstance(props, dict) and props.get("proposal_id") == item.id
+            ):
                 part.data = component
         assistant = self.db.scalar(
             select(Message).where(
@@ -789,7 +809,14 @@ class GraphChangeSetService:
             assistant.parts = updated_parts
 
     def confirm(self, session_id: str, change_set_id: str) -> GraphChangeSet:
-        item = self._change_set(session_id, change_set_id)
+        self._session(session_id)
+        item = self.db.scalar(select(GraphChangeSet).where(
+            GraphChangeSet.workspace_id == self.workspace_id,
+            GraphChangeSet.session_id == session_id,
+            GraphChangeSet.id == change_set_id,
+        ).with_for_update())
+        if item is None:
+            raise AppError(404, "graph_change_set_not_in_session", "Graph change set does not belong to this session")
         self.ensure_component_bound(item)
         if item.status == "confirmed":
             # Still re-sync the durable card so older agent-emitted proposals
@@ -812,7 +839,7 @@ class GraphChangeSetService:
         )
         if goal is None:
             raise AppError(404, "goal_not_found", "The proposal goal no longer exists")
-        proposal = ModelConversationGraphProposal.model_validate(item.proposal)
+        proposal = GraphChangeSetProposal.model_validate(item.proposal)
         graph: Graph | None = None
         if item.mode == "update":
             graph = self.db.scalar(
@@ -937,6 +964,39 @@ class GraphChangeSetService:
             created_edges.append(edge)
             existing_edge_keys.add(key)
 
+        created_material_ids: list[str] = []
+        if proposal.materials:
+            reader = LearningMaterialReader(self.db, self.workspace_id, self.actor_id)
+            for material in proposal.materials:
+                resolved = reader.resolve(material.file_id, material.chunk_id)
+                if resolved is None:
+                    raise AppError(422, "graph_material_unavailable", "A source chunk is no longer available")
+                file, chunk = resolved
+                target_id = resolve_ref(material.node_ref)
+                # Distinct chunks may share a PDF page or slide locator.
+                locator = f"chunk:{chunk.id}"
+                existing = self.db.scalar(select(FileReference.id).where(
+                    FileReference.workspace_id == self.workspace_id,
+                    FileReference.file_id == file.id,
+                    FileReference.target_type == "node", FileReference.target_id == target_id,
+                    FileReference.relation == material.relation_type, FileReference.locator == locator,
+                ))
+                if existing:
+                    continue
+                link = FileReference(
+                    workspace_id=self.workspace_id, file_id=file.id, target_type="node",
+                    target_id=target_id, relation=material.relation_type, locator=locator,
+                    metadata_json={
+                        "chunk_id": chunk.id, "document_revision_id": chunk.document_revision_id,
+                        "content_hash": chunk.content_hash, "source_locator": chunk.locator,
+                        "fragment_label": chunk.locator, "relation_type": material.relation_type,
+                        "source": "ai", "status": "confirmed",
+                    },
+                )
+                self.db.add(link)
+                self.db.flush()
+                created_material_ids.append(link.id)
+
         after_nodes = [self._node_snapshot(node) for node in changed_nodes]
         revision = GraphRevision(
             workspace_id=self.workspace_id,
@@ -983,6 +1043,7 @@ class GraphChangeSetService:
         item.result = {
             "node_ids": ref_to_node_id,
             "edge_ids": [edge.id for edge in created_edges],
+            "material_ids": created_material_ids,
         }
         if item.mode == "create":
             # 确认 create 提案视作通过审核：直接发布为正式图谱。提案校验已经
@@ -1185,7 +1246,7 @@ class GraphChangeSetService:
             if isinstance(node_id, str)
             and any(
                 change.change == "add" and change.ref == ref
-                for change in ModelConversationGraphProposal.model_validate(item.proposal).nodes
+                for change in GraphChangeSetProposal.model_validate(item.proposal).nodes
             )
         }
         # Prefer explicit edge ids recorded at confirm time.
@@ -1194,6 +1255,11 @@ class GraphChangeSetService:
         }
 
         before = dict(revision.before or {})
+        for link in self.db.scalars(select(FileReference).where(
+            FileReference.workspace_id == self.workspace_id,
+            FileReference.id.in_(result.get("material_ids") or []),
+        )):
+            self.db.delete(link)
         before_nodes = {
             snap["id"]: snap
             for snap in (before.get("nodes") or [])
@@ -1293,6 +1359,8 @@ class GraphChangeSetService:
             )
             for tip in tip_revisions:
                 self.db.delete(tip)
+            # No ORM relationship orders these deletes under foreign keys.
+            self.db.flush()
             self.db.delete(graph)
             deleted_graph = True
             if session.graph_id == item.graph_id:
