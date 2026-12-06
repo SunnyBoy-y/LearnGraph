@@ -301,13 +301,13 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
       .filter(tab => tab.kind !== 'launcher')
       .map(tab => ({
         kind: tab.kind,
-        id: tab.file?.data.file_id ?? tab.artifact?.card_id ?? tab.sessionId ?? tab.id,
+        id: tab.kind === 'file' ? tab.file?.data.file_id ?? tab.id : tab.artifact?.card_id ?? tab.sessionId ?? tab.id,
         title: tab.alias || tab.title,
       }))
     const activeResource = active && active.kind !== 'launcher'
       ? {
           kind: active.kind,
-          id: active.file?.data.file_id ?? active.artifact?.card_id ?? active.sessionId ?? active.id,
+          id: active.kind === 'file' ? active.file?.data.file_id ?? active.id : active.artifact?.card_id ?? active.sessionId ?? active.id,
           title: active.alias || active.title,
           location: {},
         }
@@ -512,7 +512,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
         />
       </div>
     )}
-    {active && active.kind !== 'chat' && active.kind !== 'launcher' && <div className="chat-graph-rail__panel" role="tabpanel" id={`${domId}-panel-${active.id}`} aria-labelledby={`${domId}-tab-${active.id}`} key={active.id}>{active.kind === 'file' ? (railVisible && active.file ? <Suspense fallback={<p role="status">正在打开文件…</p>}><SessionFilePreviewTab workspaceId={workspaceId} sessionId={active.file.sessionId} file={active.file.data} /></Suspense> : null) : active.kind === 'artifact' ? (railVisible && active.artifact ? <Suspense fallback={<p role="status">正在打开产物…</p>}><ArtifactPreview workspaceId={workspaceId} card={active.artifact} /></Suspense> : null) : renderTool(active.kind, openFile)}</div>}
+    {active && active.kind !== 'chat' && active.kind !== 'launcher' && <div className="chat-graph-rail__panel" role="tabpanel" id={`${domId}-panel-${active.id}`} aria-labelledby={`${domId}-tab-${active.id}`} key={active.id}>{active.kind === 'file' ? (railVisible && active.file ? <Suspense fallback={<p role="status">正在打开文件…</p>}><SessionFilePreviewTab workspaceId={workspaceId} sessionId={active.file.sessionId} file={active.file.data} resourceId={active.file.data.file_id ?? active.id} /></Suspense> : null) : active.kind === 'artifact' ? (railVisible && active.artifact ? <Suspense fallback={<p role="status">正在打开产物…</p>}><ArtifactPreview workspaceId={workspaceId} card={active.artifact} /></Suspense> : null) : renderTool(active.kind, openFile)}</div>}
     {mountedChats.map(saved => {
       const tab = state.tabs.find(item => item.id === saved.id) ?? saved
       const details = selections[tab.id]

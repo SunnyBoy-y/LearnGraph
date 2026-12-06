@@ -4707,18 +4707,20 @@ body.is-resizing .workspace-resizer {
 .right-rail-file-card [data-slot='badge'] { padding: 2px 5px; font-size: var(--lg-font-meta); }
 .right-rail-files__preview { display: grid; min-height: 0; flex: 1; grid-template-rows: auto minmax(0,1fr); overflow: hidden; border: 1px solid var(--border); border-radius: 11px; background: var(--card); }
 .right-rail-files__preview-head { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--border); padding: 7px 8px 7px 10px; }
-.right-rail-files__preview-head > div { display: grid; min-width: 0; gap: 2px; }
+.right-rail-files__preview-head > div:first-child { display: grid; min-width: 0; gap: 2px; }
 .right-rail-files__preview-head strong { overflow: hidden; color: var(--foreground); font-size: var(--lg-font-meta); text-overflow: ellipsis; white-space: nowrap; }
 .right-rail-files__preview-head span { color: var(--muted-foreground); font-size: var(--lg-font-meta); }
 .right-rail-files__preview-body { min-height: 0; overflow: auto; background: color-mix(in srgb, var(--muted) 38%, var(--background)); }
 .right-rail-files__canvas { min-height: 0 !important; }
 .right-rail-files__canvas .document-pdf-surface,
 .right-rail-files__canvas .document-word-viewer,
-.right-rail-files__canvas .document-ppt-viewer,
 .right-rail-files__canvas .document-excel-viewer,
 .right-rail-files__canvas .audio-document-workspace { min-height: 26rem; }
-.right-rail-files__canvas .document-ppt-preview,
 .right-rail-files__canvas .document-word-preview .docx-wrapper { padding: 16px !important; }
+.right-rail-files__preview-body:has(> .file-preview-canvas > :is(.document-ppt-viewer, .document-pdf-surface--continuous)) { display: flex; flex-direction: column; overflow: hidden; }
+.right-rail-files__preview-body > .file-preview-canvas:is([data-preview-kind="powerpoint"], [data-preview-kind="pdf"]) { display: flex; flex: 1; flex-direction: column; }
+.right-rail-files__preview-body > .file-preview-canvas > :is(.document-ppt-viewer, .document-pdf-surface--continuous) { flex: 1; height: auto; min-height: 0; }
+.right-rail-files__preview-body .file-preview-toolbar { flex: 0 0 auto; }
 .goal-graph-rail__empty { display: flex; min-height: 0; flex: 1; align-items: center; justify-content: center; gap: 11px; border-top: 1px solid #ededed; padding: 24px; color: #777; }
 .goal-graph-rail__empty > svg { flex: none; color: #555; }
 .goal-graph-rail__empty > div { display: grid; min-width: 0; max-width: 260px; gap: 5px; }
@@ -5392,10 +5394,13 @@ html[data-color-mode='mono'] .topbar-model-status {
 .document-word-preview img, .document-ppt-preview img { cursor: zoom-in; }
 .document-font-notice { position: sticky; top: 0; z-index: 3; border-bottom: 1px solid #dfd5b8; background: #fff9e9; padding: 8px 14px; color: #705a24; font-size: var(--lg-font-meta); line-height: 1.45; }
 
-.document-ppt-viewer { position: relative; min-height: 35rem; overflow: auto; background: #e9e9e7; }
-.document-ppt-preview { display: grid; min-height: 35rem; justify-content: center; gap: 24px; padding: 28px; user-select: text; }
-.document-ppt-preview > div { max-width: 100%; }
-.document-ppt-preview svg { max-width: 100%; height: auto; box-shadow: 0 16px 48px rgba(0,0,0,.15); }
+.document-ppt-viewer { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--muted); }
+.document-ppt-surface { min-width: 0; min-height: 0; max-height: min(78dvh, 72rem); overflow: auto; overflow-anchor: none; overscroll-behavior: contain; }
+.right-rail-files__preview-body > .file-preview-canvas .document-ppt-surface { flex: 1; max-height: none; }
+.document-ppt-toolbar { padding: 4px 8px; }
+.document-ppt-preview { width: max-content; min-width: 100%; padding: 8px; user-select: text; }
+.document-ppt-preview > .pptx-preview-wrapper { display: grid; width: max-content !important; gap: 8px; background: transparent !important; }
+.document-ppt-preview .pptx-preview-slide-wrapper { zoom: var(--ppt-scale, 1); margin: 0 !important; box-shadow: 0 0 0 1px var(--border); }
 
 .audio-document-workspace { min-height: 42rem; background: #f4f4f2; padding: clamp(20px, 4vw, 48px); }
 .audio-learning-player { width: min(820px, 100%); margin: 0 auto; border-bottom: 1px solid #d9d9d6; background: #fff; padding: clamp(18px, 3vw, 32px); box-shadow: 0 16px 46px rgba(0,0,0,.07); }

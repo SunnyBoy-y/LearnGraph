@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { workspaceContextBridge } from "./workspace-context-bridge";
 import { WorkspaceContextBar } from "./workspace-context-bar";
@@ -32,12 +32,10 @@ describe("WorkspaceContextBridge & WorkspaceContextBar", () => {
     expect(snapshot?.pinned_references[0].selected_text).toBe("事件管理的核心流程");
   });
 
-  it("renders auto-awareness and pinned chips and allows pausing follow mode", () => {
-    workspaceContextBridge.setOpenResources(
-      "file",
-      [{ kind: "file", id: "f1", title: "六级写作与翻译复习讲义.pdf" }],
-      { kind: "file", id: "f1", title: "六级写作与翻译复习讲义.pdf", location: { page: 12, total_pages: 40 } },
-    );
+  it("removes the automatic chip and outbound file context without removing pinned references", () => {
+    const file = { kind: "file", id: "f1", title: "六级写作与翻译复习讲义.pdf" };
+    const other = { kind: "file", id: "f2", title: "另一份资料.pdf" };
+    workspaceContextBridge.setOpenResources("file", [file, other], { ...file, location: { page: 12, total_pages: 40 } });
     render(<WorkspaceContextBar />);
     expect(screen.getByText(/六级写作与翻译复习讲义\.pdf · P12\/40/)).toBeInTheDocument();
 
@@ -45,11 +43,18 @@ describe("WorkspaceContextBridge & WorkspaceContextBar", () => {
     fireEvent.click(screen.getByLabelText("固定当前阅读位置到对话"));
     expect(workspaceContextBridge.getState().pinnedReferences).toHaveLength(1);
 
-    // Pause auto-follow
-    fireEvent.click(screen.getByLabelText("暂停跟随右侧阅读"));
-    expect(workspaceContextBridge.getState().followReading).toBe(false);
-    expect(workspaceContextBridge.buildFrozenSnapshot()?.active_resource).toBeNull();
-    expect(workspaceContextBridge.buildFrozenSnapshot()?.pinned_references).toHaveLength(1);
+    fireEvent.click(screen.getByLabelText("从对话中移除当前阅读文件"));
+    expect(screen.queryByLabelText("从对话中移除当前阅读文件")).not.toBeInTheDocument();
+    act(() => workspaceContextBridge.updateLocation(file.id, file.title, { page: 13 }));
+    expect(workspaceContextBridge.buildFrozenSnapshot()).toMatchObject({ active_resource: null, open_resources: [other], pinned_references: [{ resource_id: file.id, location: { page: 12 } }] });
+
+    act(() => workspaceContextBridge.setOpenResources("file", [file, other], { ...other, location: {} }));
+    expect(screen.getByText(other.title)).toBeInTheDocument();
+    act(() => workspaceContextBridge.setOpenResources("file", [file, other], { ...file, location: {} }));
+    expect(screen.queryByLabelText("从对话中移除当前阅读文件")).not.toBeInTheDocument();
+    act(() => workspaceContextBridge.setFileReadingIncluded(file.id, true));
+    expect(screen.getByLabelText("从对话中移除当前阅读文件")).toBeInTheDocument();
+    expect(workspaceContextBridge.buildFrozenSnapshot()?.active_resource?.id).toBe(file.id);
   });
 
   it("dispatches reverse navigation requests to subscribers", () => {

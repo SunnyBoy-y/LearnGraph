@@ -1,5 +1,6 @@
 .workspace-context-bar {
   display: flex;
+  flex-wrap: wrap;
   flex: none;
   align-items: center;
   gap: 6px;
@@ -12,6 +13,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   max-width: 100%;
   padding: 3px 8px;
   border-radius: 6px;
@@ -26,10 +28,6 @@
   border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
 }
 
-.workspace-context-chip.is-paused {
-  opacity: 0.65;
-}
-
 .workspace-context-chip__dot {
   width: 6px;
   height: 6px;
@@ -38,11 +36,8 @@
   flex-shrink: 0;
 }
 
-.workspace-context-chip.is-paused .workspace-context-chip__dot {
-  background: var(--muted-foreground);
-}
-
 .workspace-context-chip__label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

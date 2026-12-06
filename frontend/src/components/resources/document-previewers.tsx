@@ -10,7 +10,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, LoaderCircle, Maximize2, Minimize2, ZoomIn } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, LoaderCircle, Maximize2, Minimize2, Minus, Plus, ZoomIn } from "lucide-react";
 import { createPortal } from "react-dom";
 import type {
   PDFDocumentLoadingTask,
@@ -1021,10 +1021,34 @@ export function WordDocumentViewer({ blob, onEmbeddedImage, onTextSelection }: W
 }
 
 
+const PPT_RENDER_WIDTH = 960;
+const PPT_MIN_ZOOM = 0.5;
+const PPT_MAX_ZOOM = 3;
+
 export function PowerPointViewer({ blob, onEmbeddedImage, onTextSelection }: PowerPointViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const pendingAnchor = useRef<{ slide: Element; x: number; y: number; fractionX: number; fractionY: number } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [width, setWidth] = useState(PPT_RENDER_WIDTH);
+  const [zoom, setZoom] = useState(1);
+
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    const container = containerRef.current;
+    if (!surface || !container) return;
+    const measure = () => {
+      const style = getComputedStyle(container);
+      const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) || 0;
+      if (surface.clientWidth > padding) setWidth(surface.clientWidth - padding);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(surface);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1037,10 +1061,9 @@ export function PowerPointViewer({ blob, onEmbeddedImage, onTextSelection }: Pow
     void Promise.all([import("pptx-preview"), readDocumentBytes(blob)])
       .then(async ([module, data]) => {
         if (cancelled) return;
-        const availableWidth = container.clientWidth > 0 ? container.clientWidth - 16 : 960;
-        const slideWidth = Math.max(320, Math.min(960, Math.floor(availableWidth)));
-        const slideHeight = Math.max(180, Math.round((slideWidth * 9) / 16));
-        const previewer = module.init(container, { width: slideWidth, height: slideHeight, mode: "list" });
+        // Let the slide list determine its height. Passing height makes the library
+        // create a second scroller that hides all but the first slide.
+        const previewer = module.init(container, { width: PPT_RENDER_WIDTH, mode: "list" });
         destroy = () => previewer.destroy();
         await previewer.preview(data);
         if (!cancelled) setLoading(false);
@@ -1057,6 +1080,42 @@ export function PowerPointViewer({ blob, onEmbeddedImage, onTextSelection }: Pow
       container.replaceChildren();
     };
   }, [blob]);
+
+  const changeZoom = useCallback((factor: number, point?: { x: number; y: number }) => {
+    const surface = surfaceRef.current;
+    if (!surface) return;
+    const next = Math.min(PPT_MAX_ZOOM, Math.max(PPT_MIN_ZOOM, Math.round(zoom * factor * 100) / 100));
+    if (next === zoom) return;
+    const rect = surface.getBoundingClientRect();
+    const { x, y } = point ?? { x: rect.left + surface.clientWidth / 2, y: rect.top + surface.clientHeight / 2 };
+    const hit = document.elementFromPoint(x, y)?.closest(".pptx-preview-slide-wrapper");
+    if (hit && surface.contains(hit)) {
+      const slideRect = hit.getBoundingClientRect();
+      pendingAnchor.current = { slide: hit, x, y, fractionX: (x - slideRect.left) / slideRect.width, fractionY: (y - slideRect.top) / slideRect.height };
+    }
+    setZoom(next);
+  }, [zoom]);
+
+  useLayoutEffect(() => {
+    const anchor = pendingAnchor.current;
+    pendingAnchor.current = null;
+    if (!anchor?.slide.isConnected || !surfaceRef.current) return;
+    const rect = anchor.slide.getBoundingClientRect();
+    surfaceRef.current.scrollLeft += rect.left + rect.width * anchor.fractionX - anchor.x;
+    surfaceRef.current.scrollTop += rect.top + rect.height * anchor.fractionY - anchor.y;
+  }, [zoom]);
+
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface || loading || error) return;
+    const wheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+      event.preventDefault();
+      changeZoom(event.deltaY < 0 ? 1.1 : 1 / 1.1, { x: event.clientX, y: event.clientY });
+    };
+    surface.addEventListener("wheel", wheel, { passive: false });
+    return () => surface.removeEventListener("wheel", wheel);
+  }, [changeZoom, error, loading]);
 
   function handleClick(event: ReactMouseEvent<HTMLDivElement>) {
     const target = event.target;
@@ -1077,14 +1136,25 @@ export function PowerPointViewer({ blob, onEmbeddedImage, onTextSelection }: Pow
 
   return (
     <div className="document-ppt-viewer">
-      <div
-        className="document-ppt-preview"
-        onClickCapture={handleClick}
-        onMouseUp={(event) => reportSelection(event.currentTarget, onTextSelection)}
-        ref={containerRef}
-      />
-      {loading ? <ViewerState>正在本地渲染 PowerPoint 原始文件...</ViewerState> : null}
-      {error ? <ViewerState error>{error}</ViewerState> : null}
+      {!loading && !error ? (
+        <div className="file-preview-toolbar document-ppt-toolbar" role="group" aria-label="幻灯片缩放" title="Ctrl / ⌘ + 滚轮缩放">
+          <Button aria-label="缩小幻灯片" disabled={zoom <= PPT_MIN_ZOOM} onClick={() => changeZoom(1 / 1.2)} size="icon-sm" variant="ghost"><Minus /></Button>
+          <span className="min-w-10 text-center text-xs tabular-nums" aria-label="当前缩放">{Math.round(zoom * 100)}%</span>
+          <Button aria-label="放大幻灯片" disabled={zoom >= PPT_MAX_ZOOM} onClick={() => changeZoom(1.2)} size="icon-sm" variant="ghost"><Plus /></Button>
+          <Button aria-pressed={zoom === 1} onClick={() => changeZoom(1 / zoom)} size="xs" variant={zoom === 1 ? "secondary" : "ghost"}>适应宽度</Button>
+        </div>
+      ) : null}
+      <div className="document-ppt-surface" tabIndex={0} aria-label="幻灯片阅读区" ref={surfaceRef}>
+        <div
+          className="document-ppt-preview"
+          onClickCapture={handleClick}
+          onMouseUp={(event) => reportSelection(event.currentTarget, onTextSelection)}
+          ref={containerRef}
+          style={{ "--ppt-scale": width * zoom / PPT_RENDER_WIDTH } as React.CSSProperties}
+        />
+        {loading ? <ViewerState>正在本地渲染 PowerPoint 原始文件...</ViewerState> : null}
+        {error ? <ViewerState error>{error}</ViewerState> : null}
+      </div>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -134,6 +134,7 @@ function FilePreviewDocument({
   const [autoFit, setAutoFit] = useState(true);
   const [effectiveScale, setEffectiveScale] = useState(1);
   const [pdfTheme, setPdfTheme] = useState<PdfBackgroundTheme>("paper");
+  const canvasRef = useRef<HTMLDivElement>(null);
   const pageNumber = pdfPage ?? internalPageNumber;
   const setPageNumber = (next: number | ((current: number) => number)) => {
     const resolved = typeof next === "function" ? next(pageNumber) : next;
@@ -177,9 +178,25 @@ function FilePreviewDocument({
   }, [onPdfPageChange, onPdfVisiblePageChange, pdfPage]);
 
   const displayScale = autoFit ? effectiveScale : scale;
+  const zoomPdf = useCallback((delta: number) => {
+    setAutoFit(false);
+    setScale((current) => Math.max(0.35, Math.min(2.2, (autoFit ? effectiveScale : current) + delta)));
+  }, [autoFit, effectiveScale]);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (kind !== "pdf" || !canvas) return;
+    const wheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || !event.deltaY || !(event.target instanceof Element) || !event.target.closest(".document-pdf-surface")) return;
+      event.preventDefault();
+      zoomPdf(event.deltaY < 0 ? 0.1 : -0.1);
+    };
+    canvas.addEventListener("wheel", wheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", wheel);
+  }, [kind, zoomPdf]);
   const isSvg = mimeType.toLowerCase().includes("svg") || /\.svgz?$/i.test(filename);
   return (
     <div
+      ref={canvasRef}
       className={cn("file-preview-canvas min-h-0 min-w-0", className)}
       data-image-interactive={kind === "image" && imageInteractive ? "true" : undefined}
       data-preview-kind={kind}
@@ -208,13 +225,10 @@ function FilePreviewDocument({
             </div>
             <Button aria-label="下一页" disabled={pageNumber >= pageCount} onClick={() => setPageNumber((value) => value + 1)} size="icon-sm" variant="ghost"><ChevronRight /></Button>
             <span className="mx-1 h-4 w-px bg-border" />
-            <Button aria-label="缩小 PDF" onClick={() => {
-              const base = autoFit ? effectiveScale : scale;
-              setAutoFit(false);
-              setScale(Math.max(0.35, base - 0.15));
-            }} size="icon-sm" variant="ghost"><Minus /></Button>
+            <Button aria-label="缩小 PDF" onClick={() => zoomPdf(-0.15)} size="icon-sm" variant="ghost"><Minus /></Button>
             <button
-              aria-label="重置 PDF 缩放为 100%"
+              aria-label="PDF 适应宽度"
+              aria-pressed={autoFit}
               className="w-12 rounded py-0.5 text-center text-[11px] hover:bg-muted"
               onClick={() => {
                 setAutoFit(true);
@@ -225,11 +239,7 @@ function FilePreviewDocument({
             >
               {Math.round(displayScale * 100)}%
             </button>
-            <Button aria-label="放大 PDF" onClick={() => {
-              const base = autoFit ? effectiveScale : scale;
-              setAutoFit(false);
-              setScale(Math.min(2.2, base + 0.15));
-            }} size="icon-sm" variant="ghost"><Plus /></Button>
+            <Button aria-label="放大 PDF" onClick={() => zoomPdf(0.15)} size="icon-sm" variant="ghost"><Plus /></Button>
             <span className="mx-1 h-4 w-px bg-border" />
             <div aria-label="PDF 阅读背景" className="flex items-center gap-1" role="group">
               {([

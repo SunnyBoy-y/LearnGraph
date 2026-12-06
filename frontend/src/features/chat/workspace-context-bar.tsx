@@ -17,10 +17,10 @@ function formatLocationTag(location: Record<string, unknown>): string {
 }
 
 export function WorkspaceContextBar() {
-  const { activeResource, selection, pinnedReferences, followReading } =
+  const { activeResource, selection, pinnedReferences, excludedReadingFiles } =
     useWorkspaceContextBridge();
 
-  const showAutoChip = Boolean(activeResource && activeResource.kind === "file");
+  const showAutoChip = activeResource?.kind === "file" && !excludedReadingFiles.has(activeResource.id);
   if (!showAutoChip && pinnedReferences.length === 0) {
     return null;
   }
@@ -60,12 +60,8 @@ export function WorkspaceContextBar() {
 
       {showAutoChip && activeResource ? (
         <span
-          className={`workspace-context-chip ${followReading ? "" : "is-paused"}`}
-          title={
-            followReading
-              ? "自动跟随右侧当前阅读位置，发送消息时冻结上下文"
-              : "已暂停自动跟随右侧阅读位置"
-          }
+          className="workspace-context-chip"
+          title="自动跟随右侧当前阅读位置，发送消息时冻结上下文"
         >
           <span className="workspace-context-chip__dot" aria-hidden="true" />
           <FileText className="size-3 shrink-0" />
@@ -94,9 +90,9 @@ export function WorkspaceContextBar() {
           <button
             type="button"
             className="workspace-context-chip__action"
-            aria-label={followReading ? "暂停跟随右侧阅读" : "恢复跟随右侧阅读"}
-            title={followReading ? "暂停自动跟随" : "恢复自动跟随"}
-            onClick={() => workspaceContextBridge.setFollowReading(!followReading)}
+            aria-label="从对话中移除当前阅读文件"
+            title="从对话中移除，可在文件预览中重新添加"
+            onClick={() => workspaceContextBridge.setFileReadingIncluded(activeResource.id, false)}
           >
             <X className="size-3" />
           </button>

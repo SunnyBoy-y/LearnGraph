@@ -36,7 +36,7 @@ export interface WorkspaceBridgeState {
   activeResource: WorkspaceActiveResourceSnapshot | null;
   selection: WorkspaceSelectionSnapshot | null;
   pinnedReferences: (WorkspacePinnedReferenceSnapshot & { key: string })[];
-  followReading: boolean;
+  excludedReadingFiles: ReadonlySet<string>;
   pendingNavigation: WorkspaceNavigateResourceRequest | null;
 }
 
@@ -52,7 +52,7 @@ class WorkspaceContextBridgeStore {
     activeResource: null,
     selection: null,
     pinnedReferences: [],
-    followReading: true,
+    excludedReadingFiles: new Set(),
     pendingNavigation: null,
   };
 
@@ -96,12 +96,14 @@ class WorkspaceContextBridgeStore {
       nextActive && prev.selection?.resource_id === nextActive.id
         ? prev.selection
         : null;
+    const openFiles = new Set(openResources.filter((resource) => resource.kind === "file").map(({ id }) => id));
     this.state = {
       ...prev,
       activeTabKind,
       openResources: openResources.slice(0, 10),
       activeResource: nextActive,
       selection,
+      excludedReadingFiles: new Set([...prev.excludedReadingFiles].filter((id) => openFiles.has(id))),
     };
     this.emit();
   }
@@ -135,9 +137,12 @@ class WorkspaceContextBridgeStore {
     this.emit();
   }
 
-  setFollowReading(follow: boolean) {
-    if (this.state.followReading === follow) return;
-    this.state = { ...this.state, followReading: follow };
+  setFileReadingIncluded(id: string, included: boolean) {
+    if (this.state.excludedReadingFiles.has(id) === !included) return;
+    const excludedReadingFiles = new Set(this.state.excludedReadingFiles);
+    if (included) excludedReadingFiles.delete(id);
+    else excludedReadingFiles.add(id);
+    this.state = { ...this.state, excludedReadingFiles };
     this.emit();
   }
 
@@ -174,16 +179,17 @@ class WorkspaceContextBridgeStore {
       activeResource,
       selection,
       pinnedReferences,
-      followReading,
+      excludedReadingFiles,
     } = this.state;
-    const effectiveActive = followReading ? activeResource : null;
-    const effectiveSelection = followReading ? selection : null;
+    const isExcluded = (resource: { kind: string; id: string }) => resource.kind === "file" && excludedReadingFiles.has(resource.id);
+    const effectiveActive = activeResource && !isExcluded(activeResource) ? activeResource : null;
+    const effectiveSelection = selection?.resource_id && excludedReadingFiles.has(selection.resource_id) ? null : selection;
     if (!effectiveActive && !effectiveSelection && pinnedReferences.length === 0) {
       return null;
     }
     return {
-      active_tab_kind: activeTabKind,
-      open_resources: openResources,
+      active_tab_kind: activeResource && !effectiveActive ? "" : activeTabKind,
+      open_resources: openResources.filter((resource) => !isExcluded(resource)),
       active_resource: effectiveActive
         ? {
             kind: effectiveActive.kind,
@@ -271,7 +277,7 @@ class WorkspaceContextBridgeStore {
       activeResource: null,
       selection: null,
       pinnedReferences: [],
-      followReading: true,
+      excludedReadingFiles: new Set(),
       pendingNavigation: null,
     };
     this.emit();

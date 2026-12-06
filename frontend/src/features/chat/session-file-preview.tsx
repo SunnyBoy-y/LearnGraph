@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, ChevronUp, Download, Folder, GitFork, Maximize2, MessageSquareText, Minus, Pin, Plus, Sparkles, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { downloadFile, fileStreamUrl, listSessionArchive, readSessionArchiveEntry, readWorkspaceFile, type SessionArchiveLocation } from "@/api/files";
 import { getMaterialReadingSummary, updateMaterialReadingState } from "@/api/node-resources";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
@@ -61,6 +61,17 @@ function SvgFileView({ blob, name }: { blob: Blob; name: string }) {
     void blob.text().then(value => { if (!cancelled) setText(value); }, () => { if (!cancelled) setText("无法读取源码。"); });
     return () => { cancelled = true; };
   }, [blob, source]);
+  useEffect(() => {
+    const element = stage.current;
+    if (!element) return;
+    const wheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+      event.preventDefault();
+      setZoom(value => Math.min(500, Math.max(50, value + (event.deltaY < 0 ? 25 : -25))));
+    };
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => element.removeEventListener("wheel", wheel);
+  }, [failed, source, url]);
   return <div className="session-svg-preview">
     <div className="session-svg-preview__tools">
       <Button size="xs" variant={!source ? "secondary" : "ghost"} aria-pressed={!source} onClick={() => setSource(false)}>预览</Button>
@@ -121,7 +132,8 @@ function BlobPreview({
         blob={blob}
         filename={htmlSource ? `${name}.txt` : name}
         mimeType={htmlSource ? "text/plain" : mime}
-        imageZoom
+        imageInteractive={!inArchive}
+        imageZoom={inArchive}
         pdfPage={pdfPage}
         onPdfPageChange={onPdfPageChange}
         onPdfPageCountChange={onPdfPageCountChange}
@@ -219,7 +231,7 @@ function ArchivePreview({ workspaceId, sessionId, file }: { workspaceId: string;
   </div>;
 }
 
-export function SessionFilePreviewTab({ workspaceId, sessionId, file }: { workspaceId: string; sessionId: string; file: SessionFile }) {
+export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId = sessionFileKey(file) }: { workspaceId: string; sessionId: string; file: SessionFile; resourceId?: string }) {
   const contextMenu = useContextMenu();
   const [downloading, setDownloading] = useState(false);
   const [pdfPage, setPdfPage] = useState<number>(1);
@@ -229,7 +241,10 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file }: { worksp
   const [syncSaved, setSyncSaved] = useState<boolean>(false);
   const restoredRef = useRef<string>("");
   const saveTimerRef = useRef<number | undefined>(undefined);
-  const resourceId = file.file_id ?? sessionFileKey(file);
+  const readingExcluded = useSyncExternalStore(
+    workspaceContextBridge.subscribe,
+    () => workspaceContextBridge.getState().excludedReadingFiles.has(resourceId),
+  );
   const isPdfLike = resolveFilePreviewKind(file.filename, file.mime_type) === "pdf";
   const disabled = downloading || (!file.path && !file.file_id);
   const download = async () => {
@@ -333,7 +348,12 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file }: { worksp
   })} className="session-file-preview-panel" aria-label={`文件预览：${file.filename}`}>
     <header className="right-rail-files__preview-head">
       <div className="min-w-0"><strong title={file.filename}>{file.filename}</strong>{file.path && <span title={file.path}>{file.path}</span>}</div>
-      <div className="flex items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1">
+        {readingExcluded ? (
+          <Button size="xs" variant="secondary" onClick={() => workspaceContextBridge.setFileReadingIncluded(resourceId, true)}>
+            加回对话
+          </Button>
+        ) : null}
         <Button
           size="icon-xs"
           variant="ghost"
@@ -472,7 +492,7 @@ export function SessionFilePreview({
         fileSize={file.size_bytes}
         filename={file.filename}
         mimeType={file.mime_type}
-        imageZoom
+        imageInteractive
         className="right-rail-files__canvas"
         pdfPage={pdfPage}
         onPdfPageChange={onPdfPageChange}
