@@ -32,6 +32,16 @@ from app.domain.models import ChatSession, DurableJob, Message, MessageSubmissio
 from app.domain.schemas.chat import MessageCreateRequest, SessionCreateRequest
 from app.services.authorization import AuthorizationService
 from app.services.durable_queue import DurableQueue
+from app.services.im_commands import is_deterministic_command
+
+
+_INBOUND_QUIET_WINDOW = timedelta(seconds=8)
+_INBOUND_MAX_WINDOW = timedelta(seconds=20)
+_INBOUND_MAX_FOLLOWERS = 10
+
+
+def _can_batch_inbound(row: IMInbound) -> bool:
+    return bool(row.text.strip() or (row.media_json or "").strip()) and not is_deterministic_command(row.text)
 
 
 def feishu_connection() -> str | None:
@@ -535,7 +545,8 @@ def intake(
                 media_parts=merged_media or None,
             )
         DurableQueue(db).enqueue(workspace_id=row.workspace_id, kind="im.process", payload={"id": row.id},
-                                 dedupe_key=f"im.process:{row.id}", commit=False)
+                                 dedupe_key=f"im.process:{row.id}", commit=False,
+                                 available_at=row.created_at + _INBOUND_QUIET_WINDOW if _can_batch_inbound(row) else None)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -1195,7 +1206,8 @@ def _handle_model_command(db: Session, binding: IMBinding, text: str) -> str | N
     return f"已切换模型为：{mid}（{pname}）。后续消息将使用该模型回答。"
 
 
-def process(db: Session, settings: Settings, row_id: str) -> bool:
+def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: bool = False) -> bool | float:
+    """Return True when done, False if blocked by older work, or seconds until the batch closes."""
     row = db.get(IMInbound, row_id)
     if not row or row.status != "queued":
         return True
@@ -1213,9 +1225,9 @@ def process(db: Session, settings: Settings, row_id: str) -> bool:
         return False
     binding, ctx = target
     has_media = bool((row.media_json or "").strip())
-    from app.services.im_commands import dispatch_im_command, is_deterministic_command
+    from app.services.im_commands import dispatch_im_command
 
-    if (row.text.strip() or has_media) and not is_deterministic_command(row.text):
+    if _can_batch_inbound(row):
         # Coalesce consecutive inbound messages (multi-image, files, voice, text) within a short burst window
         # so the user's multi-part question isn't split into separate AI turns.
         following_rows = list(
@@ -1228,12 +1240,27 @@ def process(db: Session, settings: Settings, row_id: str) -> bool:
                     (IMInbound.created_at > row.created_at) | ((IMInbound.created_at == row.created_at) & (IMInbound.id > row.id)),
                 )
                 .order_by(IMInbound.created_at.asc(), IMInbound.id.asc())
-                .limit(10)
+                .limit(_INBOUND_MAX_FOLLOWERS)
             )
         )
-        if following_rows:
-            anchor_time = row.created_at.replace(tzinfo=timezone.utc) if row.created_at.tzinfo is None else row.created_at
-            last_time = anchor_time
+        anchor_time = row.created_at.replace(tzinfo=timezone.utc) if row.created_at.tzinfo is None else row.created_at
+        last_time = anchor_time
+        batch = []
+        for next_row in following_rows:
+            n_created = next_row.created_at.replace(tzinfo=timezone.utc) if next_row.created_at.tzinfo is None else next_row.created_at
+            if (n_created - last_time) > _INBOUND_QUIET_WINDOW or (n_created - anchor_time) > _INBOUND_MAX_WINDOW:
+                break
+            if not _can_batch_inbound(next_row):
+                break
+            batch.append(next_row)
+            last_time = n_created
+        else:
+            if wait_for_batch and len(batch) < _INBOUND_MAX_FOLLOWERS:
+                deadline = min(last_time + _INBOUND_QUIET_WINDOW, anchor_time + _INBOUND_MAX_WINDOW)
+                remaining = (deadline - utc_now()).total_seconds()
+                if remaining > 0:
+                    return remaining
+        if batch:
             merged_texts = [row.text.strip()] if row.text.strip() else []
             merged_media: list[dict] = []
             if has_media:
@@ -1243,13 +1270,7 @@ def process(db: Session, settings: Settings, row_id: str) -> bool:
                         merged_media.extend(m for m in parsed_m if isinstance(m, dict))
                 except ValueError:
                     pass
-            absorbed_any = False
-            for next_row in following_rows:
-                n_created = next_row.created_at.replace(tzinfo=timezone.utc) if next_row.created_at.tzinfo is None else next_row.created_at
-                if (n_created - last_time) > timedelta(seconds=3) or (n_created - anchor_time) > timedelta(seconds=8):
-                    break
-                if is_deterministic_command(next_row.text):
-                    break
+            for next_row in batch:
                 if next_row.text.strip():
                     merged_texts.append(next_row.text.strip())
                 if (next_row.media_json or "").strip():
@@ -1262,13 +1283,10 @@ def process(db: Session, settings: Settings, row_id: str) -> bool:
                 if next_row.tts_requested:
                     row.tts_requested = True
                 next_row.status, next_row.text, next_row.media_json = "processed", "", ""
-                last_time = n_created
-                absorbed_any = True
-            if absorbed_any:
-                row.text = "\n".join(merged_texts)
-                row.media_json = json.dumps(merged_media, ensure_ascii=False) if merged_media else ""
-                has_media = bool(merged_media)
-                db.commit()
+            row.text = "\n".join(merged_texts)
+            row.media_json = json.dumps(merged_media, ensure_ascii=False) if merged_media else ""
+            has_media = bool(merged_media)
+            db.commit()
 
     if not row.text and not has_media:
         from app.services.im_commands import WELCOME_COMMAND_SUMMARY
