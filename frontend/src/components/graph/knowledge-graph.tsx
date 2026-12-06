@@ -191,11 +191,13 @@ export interface KnowledgeGraphProps {
   /** Host-owned positions for a readable sidebar neighbourhood. */
   nodePositions?: Record<string, { x: number; y: number }>;
   /**
-   * Initial camera: `view` fits the whole graph (legacy behaviour, used by the
-   * rails), `focus` centers the selected node at 100% so card text stays
-   * readable on large graphs.
+   * Initial camera: `view` fits the whole graph, `focus` centers the opening
+   * anchor (or the selected node) at a readable zoom.
    */
   initialFit?: "view" | "focus";
+  initialFocusId?: string;
+  /** A retained canvas can reapply its opening position when shown again. */
+  cameraActive?: boolean;
   /** Persist collapse across remounts (e.g. workbench). */
   collapsedIds?: string[];
   onCollapsedIdsChange?: (ids: string[]) => void;
@@ -646,6 +648,8 @@ export function KnowledgeGraph({
   allowLayoutSwitch = true,
   legend,
   initialFit = "view",
+  initialFocusId,
+  cameraActive = true,
   onCanvasApi,
   nodePositions,
   collapsedIds: collapsedIdsProp,
@@ -679,15 +683,8 @@ export function KnowledgeGraph({
   const canvasRef = useRef<HTMLDivElement>(null);
   const lastFocusedId = useRef<string | null>(null);
   const suppressAutoFit = useRef(false);
-  /** Set by the host camera API so the auto-center effect yields to fitBounds. */
-  const skipAutoCenter = useRef(false);
   /** True once the learner pans/zooms themselves: stop re-framing on resize. */
   const userInteracted = useRef(false);
-  const resizeViewport = useRef<{
-    width: number;
-    height: number;
-    zoom: number;
-  } | undefined>(undefined);
 
   // Collapse the header toolbar into a "more" menu when the canvas itself is
   // narrow (the canvas is often narrower than the viewport, e.g. inside a
@@ -708,6 +705,15 @@ export function KnowledgeGraph({
   }, [toolbarNarrow]);
   const focusId =
     internalSelectedIds[0] ?? selectedId ?? selectedIds?.[0] ?? undefined;
+  const cameraFocusId = initialFocusId ?? focusId;
+
+  useEffect(() => {
+    if (!cameraActive) {
+      lastFocusedId.current = null;
+      userInteracted.current = false;
+      suppressAutoFit.current = false;
+    }
+  }, [cameraActive]);
 
   useEffect(() => {
     setInternalSelectedIds(selectedIds ?? (selectedId ? [selectedId] : []));
@@ -754,7 +760,7 @@ export function KnowledgeGraph({
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !flowInstance || typeof ResizeObserver === "undefined")
+    if (!cameraActive || !canvas || !flowInstance || typeof ResizeObserver === "undefined")
       return;
 
     let frame = 0;
@@ -763,32 +769,23 @@ export function KnowledgeGraph({
       width: canvas.clientWidth,
       height: canvas.clientHeight,
     };
-    resizeViewport.current = {
-      ...previousSize,
-      zoom: flowInstance.getZoom(),
-    };
-    const resizeCanvas = (width: number, height: number) => {
-      if (suppressAutoFit.current) return;
+    const resizeCanvas = () => {
       // Opening the inspector changes the canvas width. After the learner has
       // clicked or navigated the map, preserve the existing viewport instead
       // of treating that layout change as a request to recenter and rescale
       // the selected node.
-      if (userInteracted.current) {
-        resizeViewport.current = { width, height, zoom: flowInstance.getZoom() };
-        return;
-      }
+      if (suppressAutoFit.current || userInteracted.current) return;
       window.cancelAnimationFrame(frame);
       frame = window.requestAnimationFrame(() => {
         // A pan/zoom can arrive after the resize debounce queued this frame.
         // Recheck here so stale automatic framing never wins that race.
         if (suppressAutoFit.current || userInteracted.current) return;
-        const focusedNode = focusId ? flowInstance.getNode(focusId) : undefined;
+        const focusedNode = cameraFocusId ? flowInstance.getNode(cameraFocusId) : undefined;
         if (focusedNode && initialFit === "focus") {
-          const previous = resizeViewport.current;
           // Focus mode keeps the reading zoom; overview mode below refits
           // every branch instead of replacing the overview with a selection.
           const targetZoom = clampGraphZoom(
-            previous?.zoom ?? flowInstance.getZoom(),
+            flowInstance.getZoom(),
             minimumZoom,
             maximumZoom,
           );
@@ -805,14 +802,12 @@ export function KnowledgeGraph({
           window.setTimeout(() => {
             suppressAutoFit.current = false;
           }, 250);
-          resizeViewport.current = { width, height, zoom: targetZoom };
           return;
         }
         void flowInstance.fitView({
           padding: compact ? 0.16 : view === "tree" ? 0.22 : 0.12,
           duration: motionDuration(220),
         });
-        resizeViewport.current = { width, height, zoom: flowInstance.getZoom() };
       });
     };
     const observer = new ResizeObserver(([entry]) => {
@@ -824,7 +819,7 @@ export function KnowledgeGraph({
       previousSize = { width, height };
       if (!resized) return;
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => resizeCanvas(width, height), 120);
+      if (width > 0 && height > 0) timer = window.setTimeout(resizeCanvas, 120);
     });
     observer.observe(canvas);
     return () => {
@@ -833,9 +828,10 @@ export function KnowledgeGraph({
       window.clearTimeout(timer);
     };
   }, [
+    cameraActive,
+    cameraFocusId,
     compact,
     flowInstance,
-    focusId,
     initialFit,
     maximumZoom,
     minimumZoom,
@@ -1318,8 +1314,8 @@ export function KnowledgeGraph({
 
   // Initial / structure fit — skip while the user is mid-focus or collapsing.
   useEffect(() => {
-    if (!flowInstance || suppressAutoFit.current || userInteracted.current) return;
-    if (initialFit === "focus" && !userInteracted.current) return;
+    if (!cameraActive || !flowInstance || suppressAutoFit.current || userInteracted.current) return;
+    if (initialFit === "focus") return;
     const timer = window.setTimeout(() => {
       if (suppressAutoFit.current || userInteracted.current) return;
       void flowInstance.fitView({
@@ -1328,46 +1324,34 @@ export function KnowledgeGraph({
       });
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [compact, flowInstance, initialFit, laidOutNodes.length, maxDepth, view]);
+  }, [cameraActive, compact, flowInstance, initialFit, laidOutNodes.length, maxDepth, view]);
 
-  // Focus the selected learning node at its actual center and 100% scale.
+  // Start at the opening anchor at a readable zoom.
   useEffect(() => {
-    if (initialFit !== "focus" || !flowInstance || view !== "tree" || !focusId) return;
+    if (!cameraActive || initialFit !== "focus" || !flowInstance || view !== "tree" || !cameraFocusId) return;
     // Selecting a node is a detail-panel action. Once the learner has
     // interacted with the canvas, keep the current camera exactly where it is
     // instead of recentering and forcing a zoom animation for every click.
     // Explicit locate/focus commands still go through frameNode below.
-    if (userInteracted.current) {
-      lastFocusedId.current = focusId;
-      return;
-    }
-    if (skipAutoCenter.current) {
-      // A host camera request (search locate / 聚焦此节点) already framed the
-      // node together with its relations — do not fight it.
-      skipAutoCenter.current = false;
-      lastFocusedId.current = focusId;
-      return;
-    }
-    if (lastFocusedId.current === focusId) return;
-    lastFocusedId.current = focusId;
-    const sourcePosition = nodePositions?.[focusId];
-    const flowNode = sourcePosition ? flowInstance.getNode?.(focusId) : undefined;
-    const localNode = sourcePosition ? laidOutNodes.find(node => node.id === focusId) : undefined;
+    if (userInteracted.current) return;
+    if (lastFocusedId.current === cameraFocusId || !visibleIds.has(cameraFocusId)) return;
+    const sourcePosition = nodePositions?.[cameraFocusId];
+    const flowNode = sourcePosition ? flowInstance.getNode?.(cameraFocusId) : undefined;
+    const localNode = sourcePosition ? laidOutNodes.find(node => node.id === cameraFocusId) : undefined;
     const localWidth = flowNode?.measured?.width ?? (typeof localNode?.style?.width === "number" ? localNode.style.width : TREE_CARD_W);
     const localHeight = flowNode?.measured?.height ?? (localNode?.data.kind === "root" ? TREE_ROOT_SIZE : TREE_NODE_H);
-    const pos = sourcePosition ? { x: sourcePosition.x + localWidth / 2, y: sourcePosition.y + localHeight / 2 } : structuredTree.positions[focusId];
+    const pos = sourcePosition ? { x: sourcePosition.x + localWidth / 2, y: sourcePosition.y + localHeight / 2 } : structuredTree.positions[cameraFocusId];
     if (!pos) return;
-    suppressAutoFit.current = true;
+    lastFocusedId.current = cameraFocusId;
     const targetZoom = clampGraphZoom(1, minimumZoom, maximumZoom);
+    // Set the first frame directly, so resizing the newly opened rail can
+    // immediately adjust the center without waiting for an animation.
     void flowInstance.setCenter(pos.x, pos.y, {
       zoom: targetZoom,
-      duration: motionDuration(320),
     });
-    window.setTimeout(() => {
-      suppressAutoFit.current = false;
-    }, 520);
   }, [
-    focusId,
+    cameraActive,
+    cameraFocusId,
     flowInstance,
     initialFit,
     maximumZoom,
@@ -1376,6 +1360,7 @@ export function KnowledgeGraph({
     nodePositions,
     laidOutNodes,
     view,
+    visibleIds,
   ]);
 
   /** Camera helper shared by the host API: frame a node (+ its relations). */
@@ -1455,7 +1440,7 @@ export function KnowledgeGraph({
 
   const fitAll = useCallback(() => {
     if (!flowInstance) return;
-    lastFocusedId.current = null;
+    userInteracted.current = true;
     suppressAutoFit.current = true;
     void flowInstance.fitView({
       padding: compact ? 0.25 : view === "tree" ? 0.2 : 0.18,
@@ -1471,7 +1456,7 @@ export function KnowledgeGraph({
     if (!onCanvasApi) return;
     onCanvasApi({
       focusNode: (nodeId, options) => {
-        skipAutoCenter.current = true;
+        userInteracted.current = true;
         const depth = structureSkeleton.depths[nodeId];
         if (depth !== undefined) setRevealedDepth(current => Math.max(current ?? 0, depth));
         const next = new Set(collapsedIds);

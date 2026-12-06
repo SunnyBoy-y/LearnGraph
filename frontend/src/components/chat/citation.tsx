@@ -90,6 +90,9 @@ function CitationSourceItem({ source }: { source: CitationSource }) {
   );
   if (documentMatch?.[1]) {
     const fileId = decodeURIComponent(documentMatch[1]);
+    if (source.locator?.startsWith("chunk:") && href) {
+      return <a className="citation-source-item" href={href} target="_blank" rel="noopener noreferrer">{body}</a>;
+    }
     return (
       <button
         type="button"

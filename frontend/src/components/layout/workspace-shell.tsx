@@ -125,6 +125,7 @@ import {
 } from "@/features/chat/selection-explanation";
 import { useAuth } from "@/features/auth/auth-context-value";
 import type { KnowledgeNode, KnowledgeGraphCanvasApi } from "@/components/graph/knowledge-graph";
+import { findCurrentLearningNode, rememberLastLearnedNode } from "@/lib/current-learning-node";
 
 // F1-1: keep @xyflow/react out of the first-screen entry chunk. KnowledgeGraph
 // is a named export, so map it to the default shape React.lazy requires.
@@ -318,44 +319,8 @@ function mergeDeleteImpacts(
 }
 
 
-const LAST_LEARNED_NODE_STORAGE_KEY = "learngraph:last-learned-nodes";
-
-function readLastLearnedNode(graphId: string): string | undefined {
-  try {
-    const raw = window.sessionStorage.getItem(LAST_LEARNED_NODE_STORAGE_KEY);
-    if (!raw) return undefined;
-    const map = JSON.parse(raw) as Record<string, string>;
-    return map[graphId];
-  } catch {
-    return undefined;
-  }
-}
-
-function rememberLastLearnedNode(graphId: string, nodeId: string) {
-  try {
-    const raw = window.sessionStorage.getItem(LAST_LEARNED_NODE_STORAGE_KEY);
-    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
-    map[graphId] = nodeId;
-    window.sessionStorage.setItem(
-      LAST_LEARNED_NODE_STORAGE_KEY,
-      JSON.stringify(map),
-    );
-  } catch {
-    // Best-effort preference only.
-  }
-}
-
 function pickDefaultLearningNode(graph: Graph): GraphNode | undefined {
   if (!graph.nodes.length) return undefined;
-  const lastId = readLastLearnedNode(graph.id);
-  if (lastId) {
-    const last = graph.nodes.find((node) => node.id === lastId);
-    if (last) return last;
-  }
-  const focused = graph.nodes.find(
-    (node) => node.attention_state === "focused",
-  );
-  if (focused) return focused;
   // Prefer the first step after root (main trunk concept) rather than the root hub.
   const root =
     graph.nodes.find((node) => node.node_type === "root") ??
@@ -2609,7 +2574,7 @@ export function ContextRail({
       {contentMounted && ((isGoalClarify || activeGoalPreview) && !selectionExplanation ? (
         <GoalGraphPreviewRail preview={activeGoalPreview ?? initialGoalGraphPreview} />
       ) : isGraph ? (
-        <GraphWorkspaceRail />
+        <GraphWorkspaceRail railVisible={!collapsed} />
       ) : isChat ? (
         <ChatGraphRail
           railVisible={!collapsed}
@@ -2734,7 +2699,7 @@ function ChatGraphRail({
       if (kind === "files") return <Suspense fallback={<div role="status">正在打开会话文件…</div>}><SessionFilePreviewRail sessionId={sessionId} workspaceId={workspaceId} onOpenFile={openFile} /></Suspense>;
       if (kind === "voice") return <Suspense fallback={null}><VoiceLatencyRail sessionId={sessionId} workspaceId={workspaceId} /></Suspense>;
       if (kind === "capability") return <CapabilityGraphRail workspaceId={workspaceId} />;
-      return binding && !bookshelfOpen ? <BoundGraphRail graphId={binding.graphId} boundNodeId={boundNodeId ?? undefined} sessionId={sessionId} title={binding.graphTitle} folderTitle={project?.title} onSwitchGraph={() => setBookshelfOpen(true)} workspaceId={workspaceId} /> : <ProjectBookshelf onOpen={openGraph} onBack={binding ? () => setBookshelfOpen(false) : undefined} workspaceId={workspaceId} />;
+      return binding && !bookshelfOpen ? <BoundGraphRail graphId={binding.graphId} boundNodeId={boundNodeId ?? undefined} railVisible={railVisible} sessionId={sessionId} title={binding.graphTitle} folderTitle={project?.title} onSwitchGraph={() => setBookshelfOpen(true)} workspaceId={workspaceId} /> : <ProjectBookshelf onOpen={openGraph} onBack={binding ? () => setBookshelfOpen(false) : undefined} workspaceId={workspaceId} />;
     }} />;
 }
 
@@ -2841,6 +2806,7 @@ function BoundGraphRail({
   graphId,
   folderTitle,
   onSwitchGraph,
+  railVisible,
   selectedNodeId: requestedNodeId,
   sessionId,
   title,
@@ -2850,6 +2816,7 @@ function BoundGraphRail({
   graphId: string;
   folderTitle?: string;
   onSwitchGraph?: () => void;
+  railVisible: boolean;
   selectedNodeId?: string;
   sessionId?: string;
   title: string;
@@ -2874,31 +2841,25 @@ function BoundGraphRail({
     suggestions: string[];
   }>();
 
+  const graph = graphQuery.data;
+  const currentNode = graph ? findCurrentLearningNode(graph, boundNodeId) : undefined;
+  const requestedNode = graph?.nodes.find((node) => node.id === requestedNodeId);
+  const openingNode = requestedNode ?? currentNode;
+  const openingNodeId = openingNode?.id;
+
   useEffect(() => {
-    setSelectedNodeId(boundNodeId ?? requestedNodeId);
+    setSelectedNodeId(openingNodeId);
     setNodeSearch("");
     setEditing(false);
     setExplorePanelOpen(false);
     setValidation(undefined);
-  }, [boundNodeId, graphId, requestedNodeId, sessionId]);
-
-  const graph = graphQuery.data;
-
-  useEffect(() => {
-    if (!graph) return;
-    if (boundNodeId || requestedNodeId) return;
-    if (selectedNodeId && graph.nodes.some((node) => node.id === selectedNodeId))
-      return;
-    const preferred = pickDefaultLearningNode(graph);
-    if (!preferred) return;
-    setSelectedNodeId(preferred.id);
-  }, [boundNodeId, graph, graphId, requestedNodeId, selectedNodeId]);
+  }, [graphId, openingNodeId, railVisible, sessionId]);
 
   const selectedNode =
     graph?.nodes.find((node) => node.id === selectedNodeId) ??
+    openingNode ??
     (graph ? pickDefaultLearningNode(graph) : undefined);
-  const boundNode = graph?.nodes.find((node) => node.id === boundNodeId);
-  const effectiveNodeId = selectedNodeId ?? selectedNode?.id;
+  const effectiveNodeId = selectedNode?.id;
   const questionsQuery = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "node-questions", graphId, effectiveNodeId),
     queryFn: () => listNodeQuestions(graphId, effectiveNodeId!),
@@ -3203,10 +3164,10 @@ function BoundGraphRail({
         <div className="graph-rail-navigation__tools">
           <Input aria-label="搜索图谱节点" placeholder="搜索节点" value={nodeSearch} onChange={event => setNodeSearch(event.target.value)} />
           <Button size="icon-xs" variant="ghost" aria-label="回到当前学习节点" title="回到当前学习节点" onClick={() => {
-            const target = boundNodeId ?? requestedNodeId ?? pickDefaultLearningNode(graph)?.id;
+            const target = currentNode?.id ?? requestedNode?.id ?? pickDefaultLearningNode(graph)?.id;
             if (target) { setSelectedNodeId(target); setNodeSearch(""); setEditing(false); setExplorePanelOpen(false); canvasApi.current?.focusNode(target); }
           }}><Focus className="size-3.5" /></Button>
-          <Button size="xs" variant="ghost" asChild><Link to={`/w/${workspaceId}/graphs/${graphId}`}>完整图谱</Link></Button>
+          <Button size="xs" variant="ghost" asChild><Link to={`/w/${workspaceId}/graphs/${graphId}${currentNode ? `?node=${encodeURIComponent(currentNode.id)}` : ""}`}>完整图谱</Link></Button>
         </div>
         {nodeSearch.trim() ? <div className="graph-rail-search" aria-label="节点搜索结果">
           <span role="status">{searchMatches.length ? `${searchMatches.length} 个匹配节点` : "没有匹配的节点"}</span>
@@ -3218,9 +3179,10 @@ function BoundGraphRail({
         </div> : null}
       </div>
       <Suspense fallback={<div className="grid min-h-56 place-items-center text-xs text-muted-foreground" role="status">正在打开图谱…</div>}><KnowledgeGraph
-        key={graphId}
+        key={`${graphId}:${sessionId ?? ""}`}
+        cameraActive={railVisible}
         className="bound-graph-rail__canvas"
-        currentId={boundNodeId}
+        currentId={currentNode?.id}
         compact
         highlightNeighborhood={false}
         edges={railGraph.edges}
@@ -3228,7 +3190,8 @@ function BoundGraphRail({
         layout="tree"
         maximumZoom={2.4}
         minimumZoom={0.01}
-        initialFit="view"
+        initialFit={openingNodeId ? "focus" : "view"}
+        initialFocusId={openingNodeId}
         onCanvasApi={receiveCanvasApi}
         showHeading={false}
         toolbarMode="minimal"
@@ -3250,8 +3213,8 @@ function BoundGraphRail({
         <div className="bound-graph-rail__inspector">
           <div aria-label="会话节点绑定" className="graph-rail-selection" role="status">
             <strong>{selectedNode.label}</strong>
-            <span className="graph-rail-context-badge">{selectedNode.id === boundNodeId ? "当前学习" : "预览"}</span>
-            {boundNode && selectedNode.id !== boundNodeId ? <span className="graph-rail-selection__current">正在学：{boundNode.label}</span> : null}
+            <span className="graph-rail-context-badge">{selectedNode.id === currentNode?.id ? "当前学习" : "预览"}</span>
+            {currentNode && selectedNode.id !== currentNode.id ? <span className="graph-rail-selection__current">正在学：{currentNode.label}</span> : null}
           </div>
           {selectedNode.description ? <p className="graph-rail-definition">{selectedNode.description}</p> : null}
           {explorePanelOpen && questions.length ? (
@@ -3350,7 +3313,7 @@ function BoundGraphRail({
           ) : (
             <>
               <div className="bound-graph-rail__actions">
-                <Button onClick={(event) => { if (event.detail < 2) void studyNode(); }} size="xs"><Play className="size-3.5" />{selectedNode.id === boundNodeId ? "继续学习" : "学习此节点"}</Button>
+                <Button onClick={(event) => { if (event.detail < 2) void studyNode(); }} size="xs"><Play className="size-3.5" />{selectedNode.id === currentNode?.id ? "继续学习" : "学习此节点"}</Button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild><Button size="xs" variant="ghost" aria-label="更多节点操作"><MoreHorizontal className="size-3.5" />更多</Button></DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-44">
@@ -3576,7 +3539,7 @@ function graphIdFromPathname(pathname: string) {
   }
 }
 
-function GraphWorkspaceRail() {
+function GraphWorkspaceRail({ railVisible }: { railVisible: boolean }) {
   const { graphId: paramGraphId = "", workspaceId = "" } = useParams();
   const { pathname, search } = useLocation();
   // ContextRail is rendered by the parent workspace route. Derive the child
@@ -3643,6 +3606,7 @@ function GraphWorkspaceRail() {
         ) : railGraph ? (
           <BoundGraphRail
             graphId={graphId}
+            railVisible={railVisible}
             selectedNodeId={selectedNodeId}
             title={title}
             workspaceId={workspaceId}

@@ -50,10 +50,13 @@ const records = ["active", "other"].map((id) => ({
 }) as Session);
 const sessionsKey = workspaceQueryKey("test-workspace", "sessions", "detail", "active");
 
-function setup(withChat = false, activeGraph = graph) {
+function setup(withChat = false, activeGraph = graph, currentNodeId: string | null = "n1") {
   vi.spyOn(apiClient, "get").mockImplementation(async (path) => {
     if (path === '/sessions/page') return { items: [], has_more: false, next_cursor: null, has_previous: false, previous_cursor: null };
-    if (/^\/sessions\/[^/]+$/.test(path)) return records.find(record => record.id === decodeURIComponent(path.split('/').at(-1)!));
+    if (/^\/sessions\/[^/]+$/.test(path)) {
+      const record = records.find(record => record.id === decodeURIComponent(path.split('/').at(-1)!));
+      return record && { ...record, current_node_id: currentNodeId };
+    }
     if (path === "/graphs") return [activeGraph];
     if (path === "/graphs/g1") return activeGraph;
     if (path === "/providers") return [{
@@ -99,7 +102,7 @@ async function previewOtherNode() {
 }
 
 describe("chat rail keeps the conversation binding while browsing", () => {
-  it("shows every branch and deep descendant in an automatically fitted full graph", async () => {
+  it("opens on the bound node and keeps every branch available", async () => {
     const siblings = Array.from({ length: 15 }, (_, index) => ({ ...graph.nodes[1]!, id: `branch-${index}`, label: `分支${index}` }));
     const deepNode = { ...graph.nodes[1]!, id: "deep", label: "深层知识点" };
     const disconnected = { ...graph.nodes[1]!, id: "disconnected", label: "独立知识点" };
@@ -115,7 +118,8 @@ describe("chat rail keeps the conversation binding while browsing", () => {
     const view = setup(false, fullGraph);
     const flow = await screen.findByTestId("rail-graph-flow");
     for (const node of fullGraph.nodes) expect(await screen.findByRole("button", { name: `预览${node.label}` })).toBeVisible();
-    expect(flow).toHaveAttribute("data-fit-view", "true");
+    expect(flow).toHaveAttribute("data-fit-view", "false");
+    expect(screen.getByRole("link", { name: "完整图谱" })).toHaveAttribute("href", "/w/test-workspace/graphs/g1?node=n1");
     expect(flow).toHaveAttribute("data-min-zoom", "0.01");
     expect(flow).toHaveAttribute("data-edge-count", String(fullGraph.edges.length));
     expect(screen.getByRole("button", { name: "适应完整图谱" })).toBeVisible();
@@ -128,6 +132,18 @@ describe("chat rail keeps the conversation binding while browsing", () => {
     }
     expect(view.queryClient.getQueryData<Session>(sessionsKey)?.current_node_id).toBe("n1");
     expect(apiClient.patch).not.toHaveBeenCalled();
+  });
+  it("opens on a node in progress when the conversation has no bound node", async () => {
+    const learningGraph = { ...graph, nodes: graph.nodes.map((node) => node.id === "n2" ? { ...node, mastery_stars: 2 } : node) };
+    setup(false, learningGraph, null);
+    expect(await screen.findByTestId("rail-graph-flow")).toHaveAttribute("data-fit-view", "false");
+    expect(screen.getByRole("button", { name: "预览辣椒品种与辣度选择" })).toHaveAttribute("data-current", "true");
+    expect(apiClient.patch).not.toHaveBeenCalled();
+  });
+  it("opens in overview if no node has been started", async () => {
+    setup(false, graph, null);
+    expect(await screen.findByTestId("rail-graph-flow")).toHaveAttribute("data-fit-view", "true");
+    expect(screen.getByRole("button", { name: "预览选料与食材准备" })).toHaveAttribute("data-current", "false");
   });
   it("never mounts the composer graph selector after loading, switching or remounting a bound conversation", async () => {
     const assertNoGraphSelector = () => {

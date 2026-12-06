@@ -74,6 +74,7 @@ import {
   updateGraphCover,
 } from "@/api";
 import defaultGraphCover from "@/assets/graph-cover-default.webp";
+import { findCurrentLearningNode, rememberLastLearnedNode } from "@/lib/current-learning-node";
 import { cn } from "@/lib/utils";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import { isOfflineOrNetworkError, offlineOutbox } from "@/lib/offline-outbox";
@@ -275,24 +276,7 @@ function graphRelationLabel(value: string) {
   return graphRelationLabels[value] ?? value;
 }
 
-/**
- * The learning rail remembers the node a learner is working on
- * (`learngraph:last-learned-nodes`). The graph page only reads it, so the
- * canvas can mark “我现在在哪” without touching the rail's state.
- */
-const LAST_LEARNED_NODE_STORAGE_KEY = "learngraph:last-learned-nodes";
 const GRAPH_TYPE_FILTER_STORAGE_KEY = "learngraph:graph-node-type-filter";
-
-function rememberedLearningNodeId(graphId: string): string | undefined {
-  try {
-    const raw = window.sessionStorage.getItem(LAST_LEARNED_NODE_STORAGE_KEY);
-    if (!raw) return undefined;
-    const map = JSON.parse(raw) as Record<string, string>;
-    return map[graphId];
-  } catch {
-    return undefined;
-  }
-}
 
 /** Edge entry used by the node detail panel's relation lists. */
 type NodeRelation = { node: GraphNode; relation: string };
@@ -1142,9 +1126,14 @@ export function GraphWorkspacePage() {
   const graphRootId =
     effectiveGraph?.nodes.find((node) => node.node_type === "root")?.id ??
     effectiveGraph?.nodes[0]?.id;
+  const currentLearningNode = effectiveGraph ? findCurrentLearningNode(effectiveGraph) : undefined;
+  const currentLearningId = currentLearningNode?.id;
+  const requestedNode = effectiveGraph?.nodes.find((node) => node.id === requestedNodeId);
+  const openingNodeId = requestedNode?.id ?? currentLearningId;
   const selectedNode =
     effectiveGraph?.nodes.find((node) => node.id === selectedNodeId) ??
-    effectiveGraph?.nodes.find((node) => node.id === requestedNodeId) ??
+    requestedNode ??
+    currentLearningNode ??
     effectiveGraph?.nodes.find((node) => node.id === graphRootId);
 
   /**
@@ -1274,28 +1263,6 @@ export function GraphWorkspacePage() {
       total: nodes.length,
       percent: Math.round((learned / nodes.length) * 100),
     };
-  }, [effectiveGraph]);
-
-  /** “我正在学什么” — the node the learning rail last worked on. */
-  const currentLearningId = useMemo(() => {
-    if (!effectiveGraph) return undefined;
-    const remembered = rememberedLearningNodeId(effectiveGraph.id);
-    if (remembered && effectiveGraph.nodes.some((node) => node.id === remembered))
-      return remembered;
-    const focused = effectiveGraph.nodes.find(
-      (node) => node.attention_state === "focused",
-    );
-    if (focused) return focused.id;
-    const rootId = effectiveGraph.nodes.find(
-      (node) => node.node_type === "root",
-    )?.id;
-    const firstChildId = effectiveGraph.edges.find(
-      (edge) =>
-        edge.source_node_id === rootId &&
-        (edge.relation === "contains" || edge.relation === "prerequisite"),
-    )?.target_node_id;
-    if (firstChildId) return firstChildId;
-    return effectiveGraph.nodes.find((node) => node.node_type !== "root")?.id;
   }, [effectiveGraph]);
 
   const filteredWorkbenchGraph = useMemo(() => {
@@ -1967,6 +1934,7 @@ export function GraphWorkspacePage() {
       return;
     }
     if (type === "lab" || type === "assessment") {
+      rememberLastLearnedNode(activeGraph.id, node.id);
       navigate(`${base}/learn/nodes/${encodeURIComponent(node.id)}?mode=activity&tab=${type === "lab" ? "lab" : "exam"}`);
       return;
     }
@@ -1975,14 +1943,12 @@ export function GraphWorkspacePage() {
         toast.warning("请先审核并发布图谱，再开始练习。");
         return;
       }
+      rememberLastLearnedNode(activeGraph.id, node.id);
       navigate(`${base}/practice?tab=free&node=${encodeURIComponent(node.id)}`);
       return;
     }
-    const prompt = type === "principle"
-      ? `请围绕「${node.label}」解释内在机制，逐步推导因果关系，最后请我用自己的话解释一个反例。`
-      : type === "open"
-        ? `请围绕「${node.label}」明确任务目标、交付物和验收标准，先请我提出方案，不要把计划或对话当成已经完成的交付。`
-        : `请围绕学习节点「${node.label}」讲清定义、边界和易混概念，最后请我用自己的话解释。`;
+    const prompt = `带我学习「${node.label}」。有原文就结合原文；内容多的话分几轮，先带我学第一步。`;
+    rememberLastLearnedNode(activeGraph.id, node.id);
     window.dispatchEvent(
       new CustomEvent("learngraph:open-learning-project", {
         detail: {
@@ -2702,10 +2668,12 @@ export function GraphWorkspacePage() {
                   </div>
                 ) : filteredWorkbenchGraph?.nodes.length ? (
                   <KnowledgeGraph
+                    key={activeGraphId}
                     allowLayoutSwitch={false}
                     currentId={currentLearningId}
                     edges={filteredWorkbenchGraph.edges}
-                    initialFit="focus"
+                    initialFit={openingNodeId && filteredWorkbenchGraph.nodes.some((node) => node.id === openingNodeId) ? "focus" : "view"}
+                    initialFocusId={openingNodeId}
                     layout="tree"
                     matchIds={searchMatchIds}
                     multiple={multiSelect}
@@ -3491,6 +3459,10 @@ function GraphNodeInspector({
       ) : null}
 
       <footer className="graph-node-panel__cta">
+        <Button className="w-full" onClick={onLearn} size="sm">
+          <BookOpen className="size-4" />
+          {primaryLabel}
+        </Button>
         {locked ? (
           <Button
             className="w-full"
@@ -3499,13 +3471,9 @@ function GraphNodeInspector({
             variant="outline"
           >
             <Lock className="size-4" />
-            查看前置知识
+            查看建议先学的内容
           </Button>
         ) : null}
-        <Button className="w-full" onClick={onLearn} size="sm">
-          <BookOpen className="size-4" />
-          {locked ? "仍然学习此节点" : primaryLabel}
-        </Button>
         {onLocate ? (
           <Button
             className="w-full"

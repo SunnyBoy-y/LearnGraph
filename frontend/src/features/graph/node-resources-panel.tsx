@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -118,6 +119,7 @@ export function NodeResourcesPanel({
   nodeLabel: string;
   onAskAiForResources?: (prompt: string) => void;
 }) {
+  const { workspaceId = "" } = useParams();
   const queryClient = useQueryClient();
   const [showLinkForm, setShowLinkForm] = useState(false);
   const [selectedFileId, setSelectedFileId] = useState("");
@@ -211,6 +213,11 @@ export function NodeResourcesPanel({
   const openResource = (item: NodeResourceItem) => {
     if (item.resource_kind === "source" && item.url) {
       window.open(item.url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    if (item.locator.startsWith("chunk:")) {
+      const href = `/w/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(item.resource_id)}?chunk=${encodeURIComponent(item.locator.slice(6))}`;
+      window.open(href, "_blank", "noopener,noreferrer");
       return;
     }
     workspaceContextBridge.requestNavigateResource({
