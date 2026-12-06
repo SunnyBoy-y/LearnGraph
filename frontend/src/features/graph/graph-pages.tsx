@@ -1947,7 +1947,18 @@ export function GraphWorkspacePage() {
       navigate(`${base}/practice?tab=free&node=${encodeURIComponent(node.id)}`);
       return;
     }
-    const prompt = `带我学习「${node.label}」。有原文就结合原文；内容多的话分几轮，先带我学第一步。`;
+    const learningStatus = source
+      ? resolveLearningStatus({
+          stars: source.mastery_stars,
+          retrievalState: source.retrieval_state,
+          attentionState: source.attention_state,
+          blockedByPrerequisite: blockedNodeIds.has(source.id),
+        }).id
+      : undefined;
+    const prompt =
+      learningStatus === "learning"
+        ? undefined
+        : `带我学习「${node.label}」。有原文就结合原文；内容多的话分几轮，先带我学第一步。`;
     rememberLastLearnedNode(activeGraph.id, node.id);
     window.dispatchEvent(
       new CustomEvent("learngraph:open-learning-project", {
@@ -1957,7 +1968,7 @@ export function GraphWorkspacePage() {
           nodeId: node.id,
           nodeLabel: node.label,
           intent: "study",
-          prompt,
+          ...(prompt ? { prompt } : {}),
         },
       }),
     );
