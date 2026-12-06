@@ -92,6 +92,7 @@
 | 日期/日程 | `lg_goal_ask` 的 date 类型（goal 模式） | 普通学习讲解不需要 |
 
 - 交互组件一律等用户提交事件后再继续，不要自问自答。
+- 分页自测的每道选择题必须能独立作答：把完整设问与影响答案的条件写进该题的 `title` 或 `description`，不靠总标题、卡外说明或上一题补足。发卡前按题面核对单选只有一个正确项；多选明确要求选出所有符合条件的项。
 - 判分题用户答对：`lg_learning_evidence_record`（source_type="exercise"，source_id 用组件/消息 id，summary 写覆盖知识点），confidence 按题目难度合理取值。
 
 ## 5. 动画与 SVG 速成

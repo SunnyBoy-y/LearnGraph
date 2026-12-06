@@ -60,7 +60,9 @@ description: Teach the Agent how to call canvas_emit_trusted_component with vali
 
 说明：
 
-- `title` 与 `prompt` 二选一即可（后端会互相同步）。
+- **每张卡必须写完整设问。** 短题可以直接用 `title`；若 `title` 只是题号或主题，必须把完整题干写进 `description`。发布前逐题检查：只看这张卡，能否知道讨论的对象、适用条件和该按什么标准选择？必要信息不要只放在卡外正文或上一题。
+- 判分单选必须在给定条件下只有一个正确选项；判分多选要明确要求选出所有符合条件的选项。问偏好时，明确让用户做什么决定，不标标准答案。
+- 例如，`title` 是「诊断 1 / 3：数据组织」时，`description` 可写「在 Java 中，有一份很少更新的订单列表，每笔订单的 ID 唯一。程序需要频繁按 ID 取出完整订单。哪种方案最能减少每次查询的开销？」
 - `options` / `choices` 二选一；每项必须有非空 `id`、`label`。
 - **禁止** `options: []` 或 `description: null`。
 

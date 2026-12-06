@@ -885,7 +885,8 @@ class AgentToolRuntime:
                         "next user message. Only ask questions that change the "
                         "Goal boundary, depth, order, or acceptance criteria — "
                         "never a fixed questionnaire. One card per batch; keep 3-5 "
-                        "options per choice question. After emitting, tell the "
+                        "options per choice question. Each prompt must ask a complete question "
+                        "with the context needed to answer it on its own. After emitting, tell the "
                         "user to answer the card and stop."
                     ),
                     "parameters": {
@@ -1446,8 +1447,14 @@ class AgentToolRuntime:
                                 "type": "object",
                                 "description": (
                                     "Component data. Examples: "
-                                    'single_choice → {title, options:[{id,label}], '
+                                    'single_choice → {title, description, options:[{id,label}], '
                                     'correct_option_ids:["a"], explanation:"..."}; '
+                                    'question_batch → {title, questions:[{key, prompt, input_type, options}]}; '
+                                    "For each choice card, put the complete question and any context "
+                                    "needed to answer in title or description, never just a topic or "
+                                    "question number. For question_batch, put it in each item's prompt. "
+                                    "Each page must stand on its own. A graded "
+                                    "single-choice question must have exactly one defensible answer. "
                                     'fill_blank → {title, prompt, blank_ids:["answer"], '
                                     'correct_answers:["..."]}; '
                                     'weather_card → {location, condition, temperature_c}. '

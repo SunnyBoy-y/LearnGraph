@@ -322,21 +322,23 @@ def build_trusted_component_part(
     # Frontend trusted renderers expect either flat option/text schemas with a
     # `props` envelope or the graph-style envelope. Always emit the envelope.
     if component_type in {"option_group", "single_choice", "multiple_choice"}:
-        title = (
-            normalized_props.get("title")
-            or normalized_props.get("prompt")
-            or "请选择"
-        )
+        title = (normalized_props.get("title") or "").strip()
+        prompt = (normalized_props.get("prompt") or "").strip()
         renderer_props = {
-            "title": str(title)[:500],
+            "title": (title or prompt or "请选择")[:500],
             "options": normalized_props.get("options") or [],
             "allow_custom": bool(normalized_props.get("allow_custom", True)),
             "allow_skip": bool(normalized_props.get("allow_skip", True)),
             **_answer_key_renderer_props(normalized_props),
         }
         description = normalized_props.get("description")
-        if isinstance(description, str) and description.strip():
-            renderer_props["description"] = description.strip()[:2_000]
+        description = description.strip() if isinstance(description, str) else ""
+        # The choice renderer reads title and description. Keep the stem visible
+        # when the caller provides a separate display title.
+        if prompt and prompt != renderer_props["title"] and prompt not in description:
+            description = f"{prompt}\n{description}" if description else prompt
+        if description:
+            renderer_props["description"] = description[:2_000]
         submit_label = normalized_props.get("submit_label")
         if isinstance(submit_label, str) and submit_label.strip():
             renderer_props["submit_label"] = submit_label.strip()[:80]

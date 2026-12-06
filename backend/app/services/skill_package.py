@@ -223,11 +223,11 @@ _CANVAS_FALLBACK_MD = (
     "1. Use tool `canvas_emit_trusted_component` with a channel-A `component_type`.\n"
     "2. Never pass JSON null for optional fields — omit them or send real values.\n"
     "3. Option cards need non-empty `options` with `id` + `label` each.\n"
-    "4. Prefer `title`/`prompt` strings; do not re-paste the tool JSON as Markdown.\n"
+    "4. Each choice card must contain a complete question and all necessary context in `title` or `description`; a topic or question number alone is insufficient. Each page must be answerable on its own. For graded single-choice questions, verify exactly one answer is correct under the stated conditions. Do not re-paste the tool JSON as Markdown.\n"
     "5. On schema errors, fix props and retry once.\n\n"
     "## Minimal examples\n"
     "```json\n"
-    '{"component_type":"single_choice","props":{"title":"选一项","options":[{"id":"a","label":"A"}]}}\n'
+    '{"component_type":"single_choice","props":{"title":"你想用哪种方式复习？","options":[{"id":"a","label":"做练习"},{"id":"b","label":"看例题"}]}}\n'
     "```\n"
     "```json\n"
     '{"component_type":"fill_blank","props":{"title":"填空","prompt":"ACID 的 A 是","blank_ids":["answer"]}}\n'
