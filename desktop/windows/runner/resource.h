@@ -1,0 +1,8 @@
+#pragma once
+
+#define IDI_APP_ICON 100
+#define IDR_APP_MENU 101
+#define IDM_CONNECTION 40001
+#define IDM_BACK 40002
+#define IDM_FORWARD 40003
+#define IDM_RELOAD 40004

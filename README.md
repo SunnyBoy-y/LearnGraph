@@ -7,7 +7,7 @@
 <p align="center">
   <strong>从一个目标出发，和 AI 一起学习、实践与成长。</strong><br>
   <span>知识图谱 · 学习 Agent · 长期记忆 · 实时语音</span><br>
-  <span>Web + Android · Self-hosted</span>
+  <span>Web + Windows + Android · Self-hosted</span>
 </p>
 
 <p align="center">
@@ -81,6 +81,10 @@
 </table>
 
 ## 🚀 快速开始
+
+### Windows 桌面客户端
+
+使用 Flutter 桌面客户端可以在独立窗口中打开本机或远程的 LearnGraph 工作区。先启动下方的服务，再按 [Windows 桌面端说明](desktop/README.md) 启动客户端或打包发行版。
 
 ### Docker Compose（推荐）
 
