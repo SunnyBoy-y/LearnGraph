@@ -489,6 +489,13 @@ class BillingService:
         event.cached_input_tokens, event.cache_creation_input_tokens = cached, created
         event.reasoning_tokens, event.total_tokens = min(out, max(0, int(reasoning_tokens))), inp+out
         event.latency_ms, event.price_version_id = max(0, int(latency_ms)), quote.price_version_id
+        # Keep the legacy numeric columns for totals, and distinguish absent
+        # provider cache telemetry from an explicit zero in the event details.
+        if quote.remote_capability and (inp or "input_tokens" in units):
+            units["cache_status"] = (
+                "not_reported" if "cached_input_tokens" not in units
+                else "reported_hit" if cached > 0 else "reported_zero"
+            )
         event.pricing_snapshot, event.usage_units = quote.snapshot(), units
         if quote.tariffs is not None:
             event.pricing_snapshot = {**event.pricing_snapshot, "settled_at": utc_now().isoformat(),

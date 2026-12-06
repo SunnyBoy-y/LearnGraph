@@ -115,6 +115,26 @@ def service(route="model_native", provider_type="codex_chatgpt", runtime=True):
     return instance
 
 
+def test_eager_tool_lookup_cannot_fill_the_progressive_tool_cache():
+    instance = service()
+    lookup_modes = []
+
+    def definitions(*, capability_families, activated_capabilities, **kwargs):
+        lookup_modes.append((capability_families, activated_capabilities))
+        names = ["get_current_time"]
+        if activated_capabilities is None or "runtime:probe_provider" in activated_capabilities:
+            names.append("probe_provider")
+        return [{"type": "function", "function": {"name": name}} for name in names]
+
+    instance.agent_tool_runtime.definitions = definitions
+    eager = instance._agent_tool_definitions(True, True)
+    baseline = instance._agent_tool_definitions(True, True, capability_families=set(), activated_capabilities=set())
+    activated = instance._agent_tool_definitions(True, True, capability_families=set(), activated_capabilities={"runtime:probe_provider"})
+    assert len(eager) == len(activated) == 2
+    assert [tool["function"]["name"] for tool in baseline] == ["get_current_time"]
+    assert lookup_modes == [(None, None), (set(), set()), (set(), {"runtime:probe_provider"})]
+
+
 @pytest.mark.parametrize("runtime", [False, True])
 def test_codex_native_never_advertises_anysearch(runtime):
     instance = service(runtime=runtime)

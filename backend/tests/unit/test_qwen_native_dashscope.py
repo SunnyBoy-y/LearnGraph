@@ -143,12 +143,10 @@ def _native_chunks() -> list[dict[str, Any]]:
                     {"finish_reason": "stop", "message": {"role": "assistant", "content": ""}}
                 ]
             },
-            "usage": {
-                "input_tokens": 120,
-                "output_tokens": 60,
-                "input_tokens_details": {"cached_tokens": 30},
-            },
         },
+        {"usage": {"input_tokens": 120, "output_tokens": 60,
+                   "prompt_tokens_details": {"cached_tokens": 30}}},
+        {"usage": {}},
     ]
 
 

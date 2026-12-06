@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Iterable
 from copy import deepcopy
+from hashlib import sha256
 from typing import Any
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
@@ -179,6 +181,27 @@ def _is_openai_origin(base_url: str) -> bool:
     return bool(host) and (host == "openai.com" or host.endswith(".openai.com"))
 
 
+def _gpt_generation(model_id: str) -> tuple[int, int]:
+    version = re.match(r"^gpt-(\d+)\.(\d+)(?:-|$)", model_id.casefold())
+    return (int(version[1]), int(version[2])) if version else (0, 0)
+
+
+def _supports_relay_cache_key(base_url: str, model_id: str) -> bool:
+    # Verified on this gateway's Responses endpoint. Its public-API cache
+    # breakpoint and instructions semantics have not been established.
+    origin = urlsplit(base_url)
+    return (origin.scheme == "https" and origin.hostname == "api.zyuou.com"
+            and model_id.casefold() == "gpt-6.2-sol")
+
+
+def _ordered_schema(value: Any) -> Any:
+    """Canonicalize object order without changing list order or schema values."""
+    if isinstance(value, dict):
+        return {key: _ordered_schema(value[key]) for key in sorted(value)}
+    if isinstance(value, list):
+        return [_ordered_schema(item) for item in value]
+    return value
+
 def normalize_openai_api_base_url(base_url: str) -> str:
     """Return the documented ``/v1`` root for the official OpenAI hostname.
 
@@ -349,6 +372,31 @@ class _StreamingHTTPProvider:
     available = True
     remote_capability = True
 
+    def bind_prompt_cache_scope(self, workspace_id: str, actor_id: str, session_id: str) -> None:
+        # On the newer public API, the key partitions reuse, rather than helping
+        # route it. Share identical prefixes across chats of the same user.
+        user_partition = _is_openai_origin(self.base_url) and _gpt_generation(self.model_id) >= (5, 6)
+        partition = None if user_partition else session_id
+        scope = json.dumps((workspace_id, actor_id, partition, self.provider_id, self.model_id))
+        self.prompt_cache_key = "lg-" + sha256(scope.encode()).hexdigest()[:40]
+        from app.providers.remote.prompt_cache_diagnostics import fingerprint
+
+        self._prompt_cache_diagnostic_scope = fingerprint([workspace_id, actor_id, session_id])
+
+    def _observe_prompt_cache(self, protocol: str, payload: dict[str, Any]) -> None:
+        scope = getattr(self, "_prompt_cache_diagnostic_scope", None)
+        self.last_prompt_cache_diagnostics = None
+        if scope:
+            from app.providers.remote.prompt_cache_diagnostics import observe_request
+
+            try:
+                self.last_prompt_cache_diagnostics = observe_request(
+                    scope, (self.provider_id, self.base_url), protocol, payload,
+                )
+            except (TypeError, ValueError, RecursionError):
+                # An observation must never change request/transport behavior.
+                logger.debug("Could not fingerprint the model request", exc_info=False)
+
     def __init__(
         self,
         *,
@@ -473,6 +521,12 @@ class _StreamingHTTPProvider:
         # All request constructors (including native DeepSeek's streaming path)
         # pass here. Keep the output ceiling independent of thinking options.
         payload = self._apply_output_budget(payload, responses=responses)
+        if _is_openai_origin(self.base_url) or (
+            responses and _supports_relay_cache_key(self.base_url, self.model_id)
+        ):
+            cache_key = getattr(self, "prompt_cache_key", None)
+            if isinstance(cache_key, str) and cache_key.strip():
+                payload.setdefault("prompt_cache_key", cache_key.strip()[:64])
         options = self.call_options
         if options is None:
             return payload
@@ -531,10 +585,6 @@ class _StreamingHTTPProvider:
                 if "web_search_call.results" not in include:
                     include.append("web_search_call.results")
                 payload["include"] = include
-        if _is_openai_origin(self.base_url):
-            cache_key = getattr(self, "prompt_cache_key", None)
-            if isinstance(cache_key, str) and cache_key.strip():
-                payload.setdefault("prompt_cache_key", cache_key.strip()[:64])
         return payload
 
     def _supports_responses_image_search(self) -> bool:
@@ -749,6 +799,46 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
     supports_structured_chat = True
     supports_agent_tools = True
 
+    @property
+    def supports_stable_turn_time(self) -> bool:
+        # The real-gateway comparison found no extra cache reads from
+        # replaying timestamps. Keep the experiment opt-in per provider.
+        return (self.capabilities.get("prompt_cache_replay_turn_time") is True
+                and _supports_relay_cache_key(self.base_url, self.model_id))
+
+    def _response_chat_context(self, messages: list[ProviderChatMessage]) -> dict[str, Any]:
+        official_api = _is_openai_origin(self.base_url)
+        generation = _gpt_generation(self.model_id)
+        breakpoints = official_api and generation >= (5, 6)
+        suffix = official_api and generation >= (6, 2)
+        if not breakpoints and self.provider_type != "codex_chatgpt":
+            return {"input": self._response_input_from_messages(messages)}
+        input_messages: list[ProviderChatMessage] = []
+        instructions: list[str] = []
+        for message in messages:
+            if suffix and message.role == "system" and message.context_kind == "turn_runtime_policy":
+                if message.content:
+                    instructions.append(message.content)
+            else:
+                input_messages.append(message)
+        items = self._response_input_from_messages(input_messages, developer_roles=True)
+        context: dict[str, Any] = {"input": items}
+        if breakpoints:
+            fixed_count = 0
+            for message in input_messages:
+                if (message.role != "system" or message.context_kind is not None
+                        or message.response_items or message.content_parts or not message.content):
+                    break
+                fixed_count += 1
+            if fixed_count:
+                # The shared policy can be written on its own. Keep implicit
+                # caching enabled for growing history and tool continuations.
+                items[fixed_count - 1]["content"][0]["prompt_cache_breakpoint"] = {"mode": "explicit"}
+                context["prompt_cache_options"] = {"mode": "implicit"}
+        if instructions:
+            context["instructions"] = "\n\n".join(instructions)
+        return context
+
     @staticmethod
     def _usage_from_response(response: object) -> ProviderUsage:
         usage = response.get("usage") if isinstance(response, dict) else None
@@ -756,6 +846,8 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             return {}
         input_details = usage.get("input_tokens_details")
         input_details = input_details if isinstance(input_details, dict) else {}
+        prompt_details = usage.get("prompt_tokens_details")
+        prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
         output_details = usage.get("output_tokens_details")
         output_details = output_details if isinstance(output_details, dict) else {}
         result: ProviderUsage = {
@@ -763,17 +855,28 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             "output_tokens": int(usage["output_tokens"]),
             "reasoning_tokens": int(output_details.get("reasoning_tokens") or 0),
         }
-        if input_details.get("cached_tokens") is not None:
-            result["cached_input_tokens"] = int(input_details["cached_tokens"])
-        total = input_details.get("cache_write_tokens", usage.get("cache_write_tokens"))
-        detail = input_details.get("cache_write_tokens_details", usage.get("cache_write_tokens_details"))
-        if isinstance(detail, dict):
-            parts = {ttl: int(detail[key]) for ttl in ("30m", "12h")
-                     for key in (ttl, f"{ttl}_tokens", f"cache_write_{ttl}_tokens") if detail.get(key) is not None}
-            if parts:
-                result["cache_write_tokens_by_ttl"] = parts
-                if total is None:
-                    total = sum(parts.values())
+        sources = (input_details, prompt_details, usage)
+        for details in sources:
+            if details.get("cached_tokens") is not None:
+                result["cached_input_tokens"] = int(details["cached_tokens"])
+                break
+        total = next((details[key] for details in sources
+                      for key in ("cache_write_tokens", "cache_creation_input_tokens")
+                      if details.get(key) is not None), None)
+        detail = next((details[key] for details in sources
+                       for key in ("cache_write_tokens_details", "cache_creation")
+                       if isinstance(details.get(key), dict)), {})
+        parts = {}
+        for ttl in ("30m", "12h", "5m", "1h"):
+            for key in (f"ttl_{ttl}_tokens", ttl, f"{ttl}_tokens",
+                        f"cache_write_{ttl}_tokens", f"ephemeral_{ttl}_input_tokens"):
+                if detail.get(key) is not None:
+                    parts[ttl] = int(detail[key])
+                    break
+        if parts:
+            result["cache_write_tokens_by_ttl"] = parts
+            if total is None:
+                total = sum(parts.values())
         if total is not None:
             result["cache_creation_input_tokens"] = int(total)
         return result
@@ -888,6 +991,8 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
     def _response_input_from_messages(
         cls,
         messages: list[ProviderChatMessage],
+        *,
+        developer_roles: bool = False,
     ) -> list[dict[str, Any]]:
         """Build stateless Responses ``input`` without losing opaque output items."""
 
@@ -928,7 +1033,8 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                 # reasoning item. Only raw provider output can carry the opaque
                 # encrypted state required for a correct Responses continuation.
                 continue
-            if message.content_parts:
+            role = "developer" if developer_roles and message.role == "system" else message.role
+            if message.content_parts or (role == "developer" and message.content):
                 content: list[dict[str, Any]] = []
                 if message.content:
                     content.append({"type": "input_text", "text": message.content})
@@ -949,7 +1055,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                 input_items.append(
                     {
                         "type": "message",
-                        "role": message.role,
+                        "role": role,
                         "content": content,
                     }
                 )
@@ -957,7 +1063,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                 input_items.append(
                     {
                         "type": "message",
-                        "role": message.role,
+                        "role": role,
                         "content": message.content or "",
                     }
                 )
@@ -1177,6 +1283,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
     def stream_answer(self, prompt: str) -> Iterable[str]:
         self.last_usage = {}
         self.last_request_id = None
+        self.last_prompt_cache_diagnostics = None
         self.last_sources = []
         self.last_citation_text = ""
         self.last_image_results = []
@@ -1197,12 +1304,13 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
 
         self.last_usage = {}
         self.last_request_id = None
+        self.last_prompt_cache_diagnostics = None
         self.last_sources = []
         self.last_citation_text = ""
         self.last_image_results = []
         payload: dict[str, Any] = {
             "model": self.model_id,
-            "input": self._response_input_from_messages(messages),
+            **self._response_chat_context(messages),
             "stream": True,
             "store": False,
             # Required by OpenAI for manual/stateless multi-turn continuation
@@ -1213,6 +1321,12 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             payload["tools"] = self._response_tool_definitions(
                 sanitize_tool_definitions(tools)
             )
+            if _supports_relay_cache_key(self.base_url, self.model_id):
+                # Registry refreshes can enumerate the same tools and schemas
+                # in a different order. Preserve every schema and description.
+                payload["tools"].sort(key=lambda tool: tool["name"])
+                for tool in payload["tools"]:
+                    tool["parameters"] = _ordered_schema(tool["parameters"])
         payload = self._apply_call_options(payload, responses=True)
         if self.actual_reasoning_effort is not None and self.thinking_mode != "off":
             reasoning = payload.get("reasoning")
@@ -1235,6 +1349,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                     citations = ResponseCitations()
                     completed = False
                     try:
+                        self._observe_prompt_cache("responses", payload)
                         with client.stream(
                             "POST",
                             f"{self.base_url}/responses",
@@ -1682,6 +1797,7 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
         self.last_usage = {}
         self.last_sources = []
         self.last_request_id = None
+        self.last_prompt_cache_diagnostics = None
         payload: dict[str, Any] = {
             "model": self.model_id,
             "messages": [message.as_payload() for message in messages],
@@ -1697,6 +1813,7 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
         saw_model_output = False
         try:
             with self._client() as client:
+                self._observe_prompt_cache("chat_completions", payload)
                 with client.stream(
                     "POST",
                     f"{self.base_url}/chat/completions",
@@ -2070,7 +2187,8 @@ class QwenChatProvider(OpenAICompatibleChatProvider):
         normalized = OpenAIResponsesProvider._usage_from_response({"usage": usage})
         if "output_tokens_details" not in usage:
             normalized.pop("reasoning_tokens", None)
-        self.last_usage = normalized
+        if normalized:
+            self.last_usage = {**self.last_usage, **normalized}
 
     def _stream_native_dashscope(
         self, messages: list[ProviderChatMessage]
@@ -2110,6 +2228,9 @@ class QwenChatProvider(OpenAICompatibleChatProvider):
                         raise ProviderHTTPError(
                             self._chat_stream_error_message(chunk)
                         )
+                    usage = chunk.get("usage")
+                    if isinstance(usage, dict):
+                        self._usage_from_native_dashscope(usage)
                     output = chunk.get("output")
                     if not isinstance(output, dict):
                         continue
@@ -2147,9 +2268,6 @@ class QwenChatProvider(OpenAICompatibleChatProvider):
                                 content=reasoning_delta,
                                 reasoning_kind="summary",
                             )
-                    usage = chunk.get("usage")
-                    if isinstance(usage, dict):
-                        self._usage_from_native_dashscope(usage)
         if not completed and not finish_reason:
             raise ProviderHTTPError(
                 "DashScope native stream ended before completion"

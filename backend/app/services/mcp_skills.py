@@ -1785,7 +1785,9 @@ class MCPAndSkillService:
             )
             if grant is None or grant.decision != "always":
                 continue
-            for tool in snapshot.tools:
+            # Discovery responses can reorder unchanged tools. Keep the model's
+            # serialized schemas stable across snapshots of the same toolset.
+            for tool in sorted(snapshot.tools, key=lambda item: str(item.get("name") or "")):
                 name = str(tool.get("name") or "")
                 if name not in server.requested_tools:
                     continue

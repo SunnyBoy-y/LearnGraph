@@ -140,6 +140,50 @@ def test_stream_message_persisted(client, register_user, auth_headers, stub_chat
     assert data["total_count"] >= 2
 
 
+def test_prompt_cache_diagnostics_survive_chat_request_and_reload(client, register_user, auth_headers, monkeypatch):
+    import httpx
+    from app.api.routers import chat as router
+    from app.providers.remote.openai import OpenAIResponsesProvider
+    from app.services.chat import ChatService
+
+    requests = []
+
+    def upstream(request):
+        requests.append(json.loads(request.content))
+        output = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Fixture answer"}]}
+        events = [{"type": "response.output_text.delta", "delta": "Fixture answer"},
+                  {"type": "response.completed", "response": {"status": "completed", "output": [output],
+                   "usage": {"input_tokens": 1500, "output_tokens": 3, "input_tokens_details": {"cached_tokens": 0}}}}]
+        return httpx.Response(200, text="".join(f"data: {json.dumps(event)}\n\n" for event in events))
+
+    def factory(db, context, settings, **_kwargs):
+        provider = OpenAIResponsesProvider(provider_id="fixture", model_id="gpt-6.2-sol", api_key="fixture",
+            base_url="https://api.zyuou.com/v1", transport=httpx.MockTransport(upstream),
+            capabilities={"prompt_cache_replay_turn_time": True})
+        svc = ChatService(db, context.workspace_id, context.principal.user_id, provider, settings=settings)
+        svc._style_instruction_parts = lambda: ("fixed policy", "")
+        svc._build_fast_preface_provider = lambda: None
+        return svc
+
+    monkeypatch.setattr(router, "service", factory)
+    token, ws, _, _ = register_user()
+    headers = auth_headers(token, ws)
+    sid = _create_session(client, headers)
+    for question in ("First private question", "Second private question"):
+        response = client.post(f"/api/v1/sessions/{sid}/messages/stream", headers=headers,
+                               json={"content": question, "web_search": False})
+        assert response.status_code == 200 and 'message.completed' in response.text
+    rows = client.get(f"/api/v1/sessions/{sid}/messages", headers=headers).json()["items"]
+    user = next(row for row in rows if row["role"] == "user")
+    answer = [row for row in rows if row["role"] == "assistant"][-1]
+    snapshot = client.get(f"/api/v1/sessions/{sid}/messages/{answer['id']}", headers=headers).json()
+    diagnostic, = snapshot["provider_trace"]["prompt_cache_diagnostics"]
+    assert user["content"] == "First private question"
+    assert requests[1]["input"][:len(requests[0]["input"])] == requests[0]["input"]
+    assert diagnostic["shared_input_items"] == len(requests[0]["input"])
+    assert diagnostic["cached_input_tokens"] == 0 and "private" not in json.dumps(diagnostic)
+
+
 def test_idempotency_key_dedupes_message(client, register_user, auth_headers, stub_chat_service):
     """T1-1 正面对照：消息层 Idempotency-Key 双发只产生 1 条用户消息（实测回归）。"""
     token, ws, _, _ = register_user()

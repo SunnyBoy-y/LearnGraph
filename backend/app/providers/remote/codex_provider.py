@@ -6,21 +6,18 @@ credential (a rotating ChatGPT OAuth access token instead of an API key), the
 Codex-specific request headers, and the base instructions the ChatGPT Codex
 backend requires on every turn.
 
-The ChatGPT Codex backend also rejects ``role: system`` items inside
-``input`` with HTTP 400 ``System messages are not allowed``.  System content is
-therefore folded into the top-level ``instructions`` field, matching how the
-Codex CLI itself ships operating policy.
+The login backend rejects ``role: system`` inside ``input``. Map host policy
+to developer items, as the Codex client does, and retain the required base
+instructions on the request.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable
 from typing import Any
 
 import httpx
 
-from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent
 from app.providers.remote.codex import (
     CodexCredentials,
     codex_request_headers,
@@ -50,10 +47,10 @@ class CodexResponsesProvider(OpenAIResponsesProvider):
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
+        self.provider_type = "codex_chatgpt"
         self.credentials = credentials
         self.instructions = instructions or CODEX_BASE_INSTRUCTIONS
-        # One Codex session id per adapter instance keeps a turn's follow-up
-        # calls correlated the way the CLI does.
+        # Fallback for standalone calls with no durable conversation scope.
         self.session_id = str(uuid.uuid4())
         # Rate-limit headers ride along with every inference response, so the
         # usage display can refresh without a separate request.
@@ -95,15 +92,18 @@ class CodexResponsesProvider(OpenAIResponsesProvider):
         raise ProviderHTTPError("Codex stream ended without response.completed")
 
     def _client(self) -> httpx.Client:
+        # The Codex transport uses session-id for cache affinity, separately
+        # from the prompt_cache_key in the Responses body.
+        session_id = getattr(self, "prompt_cache_key", None) or self.session_id
         if self._http_client is None:
             headers = codex_request_headers(
                 self.credentials,
                 accept="text/event-stream",
-                session_id=self.session_id,
+                session_id=session_id,
             )
             # Station-style custom headers may still be declared, but they can
             # never override the Codex credential headers.
-            merged = {**self.extra_headers, **headers}
+            merged = {**self.extra_headers, **headers, "x-client-request-id": self.session_id}
             self._http_client = _ReusableHTTPClient(
                 httpx.Client(
                     headers=merged,
@@ -111,35 +111,9 @@ class CodexResponsesProvider(OpenAIResponsesProvider):
                     transport=self.transport,
                 )
             )
+        else:
+            self._http_client.headers.update({"session-id": session_id, "thread-id": session_id})
         return self._http_client
-
-    @staticmethod
-    def _split_system_messages(
-        messages: list[ProviderChatMessage],
-    ) -> tuple[str | None, list[ProviderChatMessage]]:
-        """Move system turns out of ``input`` and into ``instructions``.
-
-        The ChatGPT Codex backend rejects ``role: system`` items in the
-        Responses ``input`` array. LearnGraph still builds ordinary system
-        messages for style/policy/context, so this adapter folds them into
-        the top-level ``instructions`` field and keeps only non-system turns
-        as ``input``.
-        """
-
-        system_parts: list[str] = []
-        body: list[ProviderChatMessage] = []
-        for message in messages:
-            if message.role == "system":
-                if message.content:
-                    system_parts.append(message.content)
-                continue
-            body.append(message)
-        combined = "\n\n".join(system_parts) if system_parts else None
-        return combined, body
-
-    def _compose_instructions(self, system_text: str | None) -> str:
-        parts = [part for part in (self.instructions, system_text) if part]
-        return "\n\n".join(parts)
 
     def _apply_call_options(
         self,
@@ -162,7 +136,7 @@ class CodexResponsesProvider(OpenAIResponsesProvider):
             payload["stream"] = True
             if isinstance(payload.get("input"), str):
                 payload["input"] = [{"role": "user", "content": [{"type": "input_text", "text": payload["input"]}]}]
-            payload.setdefault("prompt_cache_key", f"lg-{self.session_id}")
+            payload.setdefault("prompt_cache_key", getattr(self, "prompt_cache_key", None) or f"lg-{self.session_id}")
             payload.setdefault("instructions", self.instructions)
             # Nothing is stored server-side on this path, so reasoning has to
             # travel with the request; the parent already sets store/include
@@ -174,28 +148,6 @@ class CodexResponsesProvider(OpenAIResponsesProvider):
             elif "reasoning.encrypted_content" not in include:
                 payload["include"] = [*include, "reasoning.encrypted_content"]
         return payload
-
-    def stream_chat(
-        self,
-        messages: list[ProviderChatMessage],
-        *,
-        tools: list[dict[str, Any]] | None = None,
-    ) -> Iterable[ProviderStreamEvent]:
-        """Stream one Codex Responses turn without system roles in ``input``.
-
-        LearnGraph's chat service builds ordinary ``role=system`` turns for
-        style, tool policy, and authorized context. The ChatGPT Codex backend
-        rejects those in ``input``, so they are folded into ``instructions``
-        before the shared Responses stream path runs.
-        """
-
-        system_text, body_messages = self._split_system_messages(messages)
-        previous_instructions = self.instructions
-        self.instructions = self._compose_instructions(system_text)
-        try:
-            yield from super().stream_chat(body_messages, tools=tools)
-        finally:
-            self.instructions = previous_instructions
 
     @staticmethod
     def _rate_limit_number(value: str | None) -> float | None:

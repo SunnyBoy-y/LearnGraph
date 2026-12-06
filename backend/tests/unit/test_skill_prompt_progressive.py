@@ -288,6 +288,58 @@ def test_execute_rejects_tool_not_disclosed_for_round() -> None:
     assert meta["reason"] == "agent_tool_not_disclosed"
 
 
+def test_isolated_catalog_search_and_activation_use_the_current_round(db, monkeypatch):
+    import json
+
+    from app.services.chat import ChatService
+
+    settings = _settings()
+    session_factory = sessionmaker(bind=db.get_bind())
+    monkeypatch.setattr("app.core.database.SessionLocal", session_factory)
+
+    def runtime(session):
+        return AgentToolRuntime(
+            workspace_id=WORKSPACE, actor_id=ACTOR, search_provider=None,
+            extensions=_service(session, settings), sandbox=None,
+            sandbox_authorized=False, settings=settings,
+        )
+
+    coordinator = runtime(db)
+    service = ChatService(db, WORKSPACE, ACTOR, None, settings=settings,
+                          agent_tool_runtime=coordinator, tool_worker_factory=runtime)
+    baseline = service._agent_tool_definitions(True, False, capability_families=set())
+    names = {tool["function"]["name"] for tool in baseline}
+    target = "list_budget_policies"
+    assert target not in names
+
+    # Simulate a different round's catalog overwriting the coordinator's state.
+    coordinator.extensions.runtime_tool_descriptors = []
+    assert service._agent_tool_definitions(True, False, capability_families=set()) == baseline
+
+    def invoke(name, arguments):
+        call = {"id": "test-call", "function": {"name": name, "arguments": json.dumps(arguments)}}
+        catalog = service._snapshot_runtime_tool_catalog(call)
+        future, _ = service._begin_agent_tool_execution(
+            call, [], "synthetic-session", assistant_message_id=None,
+            assistant_version_id=None, source_message_id=None, disclosed_tool_names=names,
+        )
+        assert catalog is not None and future is not None
+        assert catalog is not coordinator.extensions.runtime_tool_descriptors
+        return future.result(timeout=10)
+
+    output, _, _ = invoke("lg_capability_search", {"query": target, "family": "runtime", "limit": 1})
+    assert f"runtime:{target}" in output
+    _, meta, _ = invoke("lg_capability_activate", {"capability_ids": [f"runtime:{target}"]})
+    assert meta["capability_activation"]["capability_ids"] == [f"runtime:{target}"]
+    activated = service._agent_tool_definitions(True, False, capability_families=set(),
+                                               activated_capabilities={f"runtime:{target}"})
+    assert {tool["function"]["name"] for tool in activated} - names == {target}
+
+    _, denied, _ = invoke("lg_capability_activate", {"capability_ids": ["runtime:not_in_this_catalog"]})
+    assert denied["reason"] == "capability_not_authorized"
+    assert service._snapshot_runtime_tool_catalog({"function": {"name": target}}) is None
+
+
 def test_mcp_tool_level_activation_matches_only_selected_tool() -> None:
     server = SimpleNamespace(server_key="github")
 

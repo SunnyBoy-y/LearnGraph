@@ -52,6 +52,14 @@ def evidence_block(kind: str, content: str) -> str:
     )
 
 
+def with_turn_timestamp(content: str, sent_at: datetime) -> str:
+    """Render durable send time in model input, without changing the transcript."""
+    if sent_at.tzinfo is None:  # SQLite returns stored UTC wall time without tzinfo.
+        sent_at = sent_at.replace(tzinfo=timezone.utc)
+    utc_time = sent_at.astimezone(timezone.utc).isoformat(timespec="seconds")
+    return f"{content}\n\n{evidence_block('user_turn_sent_at_utc', utc_time)}"
+
+
 def clock_policy(now: datetime, timezone_name: str | None = None) -> str:
     try:
         zone = ZoneInfo(timezone_name) if timezone_name else None

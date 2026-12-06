@@ -40,6 +40,8 @@ class ContextBudgetSnapshot:
 
     context_window_tokens: int
     system_and_tools_tokens: int
+    system_message_tokens: int
+    tool_definition_tokens: int
     history_tokens: int
     task_state_tokens: int
     output_reserve_tokens: int
@@ -57,6 +59,8 @@ class ContextBudgetSnapshot:
         return {
             "context_window_tokens": self.context_window_tokens,
             "system_and_tools_tokens": self.system_and_tools_tokens,
+            "system_message_tokens": self.system_message_tokens,
+            "tool_definition_tokens": self.tool_definition_tokens,
             "history_tokens": self.history_tokens,
             "task_state_tokens": self.task_state_tokens,
             "output_reserve_tokens": self.output_reserve_tokens,
@@ -144,6 +148,8 @@ class ContextBudgetManager:
         return ContextBudgetSnapshot(
             context_window_tokens=window,
             system_and_tools_tokens=system_and_tools,
+            system_message_tokens=system_tokens,
+            tool_definition_tokens=tool_tokens,
             history_tokens=history_tokens,
             task_state_tokens=task_tokens,
             output_reserve_tokens=output_reserve,

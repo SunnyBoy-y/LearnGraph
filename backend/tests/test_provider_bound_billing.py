@@ -69,13 +69,45 @@ def test_openai_mixed_write_ttls_and_bad_totals(billing):
     decision = quote(billing, 'openai', 'gpt-5.6-sol', 100)
     usage = OpenAIResponsesProvider._usage_from_response({'usage': {'input_tokens': 100, 'output_tokens': 1,
         'input_tokens_details': {'cached_tokens': 10, 'cache_write_tokens': 50,
-            'cache_write_tokens_details': {'30m': 20, '12h': 30}}}})
+            'cache_write_tokens_details': {'ttl_30m_tokens': 20, 'ttl_12h_tokens': 30}}}})
     event = settle(billing, decision, usage)
     assert event.cost_amount == '0.000584'
     assert event.pricing_snapshot['cost_components']['cache_write:12h'] == '0.0003'
     assert event.pricing_snapshot['cost_components']['cache_write:30m'] == '0.0001'
     another = quote(billing, 'openai', 'gpt-5.6-sol')
     assert settle(billing, another, {**usage, 'cache_creation_input_tokens': 49}).cost_status == 'unpriced_units'
+
+
+@pytest.mark.parametrize('cache_fields,cached,status', [
+    ({'prompt_tokens_details': {'cached_tokens': 1024}}, 1024, 'reported_hit'),
+    ({'cached_tokens': 0}, 0, 'reported_zero'),
+    ({}, 0, 'not_reported'),
+])
+def test_dashscope_cache_usage_reaches_billing(billing, cache_fields, cached, status):
+    from app.providers.remote.openai import QwenChatProvider
+
+    origin = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+    add_provider(billing, 'bailian', origin, region='cn-beijing')
+    adapter = QwenChatProvider(provider_id='bailian', model_id='qwen3.8-max', base_url=origin, api_key='fixture')
+    adapter._usage_from_native_dashscope({'input_tokens': 1400, 'output_tokens': 4, **cache_fields})
+    event = settle(billing, quote(billing, 'bailian', 'qwen3.8-max', 1400), adapter.last_usage)
+    assert (event.input_tokens, event.cached_input_tokens) == (1400, cached)
+    assert event.usage_units['cache_status'] == status
+    assert ('cached_input_tokens' in event.usage_units) is (status != 'not_reported')
+
+
+def test_compatible_cache_creation_aliases_are_not_added_together():
+    from app.providers.remote.openai import OpenAICompatibleChatProvider
+
+    usage = OpenAICompatibleChatProvider._usage_from_chat_chunk({
+        'prompt_tokens': 2304, 'completion_tokens': 128, 'prompt_tokens_details': {
+            'cached_tokens': 0, 'cache_write_tokens': 2048, 'cache_creation_input_tokens': 2048,
+            'cache_creation': {'ephemeral_5m_input_tokens': 2048, 'ephemeral_1h_input_tokens': 0},
+        },
+    })
+    assert usage['input_tokens'] == 2304 and usage['cached_input_tokens'] == 0
+    assert usage['cache_creation_input_tokens'] == 2048
+    assert usage['cache_write_tokens_by_ttl'] == {'5m': 2048, '1h': 0}
 
 
 @pytest.mark.parametrize('model,inp,tier', [

@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from collections.abc import Callable, Iterable
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import wraps
@@ -979,7 +980,7 @@ class ChatService:
         # a SQLAlchemy Session/transaction.
         self.tool_worker_factory = tool_worker_factory
         # A1-3: per-request tool-definitions cache (see invalidate below).
-        self._tool_definitions_cache: dict[tuple, list[dict]] = {}
+        self._tool_definitions_cache: dict[tuple, tuple[list[dict], list[dict]]] = {}
         self._toolset_version = 0
         self.retry_delays = retry_delays
         # A1-6: add +/-20% jitter so concurrent 429 backoffs do not stay
@@ -3464,6 +3465,8 @@ class ChatService:
         continuation state) from ``ProviderResponseState``.
         """
 
+        from app.prompts.turn import with_turn_timestamp
+
         timeline = self._session_timeline(session_id)
         if before_message_id is not None:
             cutoff = next(
@@ -3533,16 +3536,13 @@ class ChatService:
                 ui_context = (message.provider_trace or {}).get("ui_context")
                 if isinstance(ui_context, str) and ui_context:
                     user_file_stub += "\n\n" + ui_context
+                replay_content = (message.content or "") + user_file_stub if message.content else user_file_stub.lstrip()
+                if getattr(self.model_provider, "supports_stable_turn_time", False) and message.created_at is not None:
+                    replay_content = with_turn_timestamp(replay_content, message.created_at)
                 messages.append(
                     ProviderChatMessage(
                         role="user",
-                        content=(
-                            f"{message.content}{user_file_stub}"
-                            if message.content
-                            else user_file_stub.lstrip()
-                        )
-                        if user_file_stub
-                        else message.content,
+                        content=replay_content if replay_content else message.content,
                     )
                 )
                 continue
@@ -3823,6 +3823,7 @@ class ChatService:
         document_selection: DocumentSelectionContext | None = None,
         additional_context: str = "",
         history_before_message_id: str | None = None,
+        user_sent_at: datetime | None = None,
         agent_mode_enabled: bool = False,
         web_search_results_present: bool = False,
         web_search_enabled: bool = False,
@@ -3832,7 +3833,7 @@ class ChatService:
     ) -> tuple[list[ProviderChatMessage], ContextSummary | None]:
         from app.prompts.turn import (
             AGENT_OUTCOME_POLICY, DOCUMENT_CITATION_POLICY, EVIDENCE_POLICY, IM_POLICY, RICH_POLICY,
-            SEARCH_POLICY, clock_policy, evidence_block, memory_opt_out, search_state,
+            SEARCH_POLICY, clock_policy, evidence_block, memory_opt_out, search_state, with_turn_timestamp,
         )
 
         session = self.sessions.require(session_id, "session")
@@ -3870,6 +3871,7 @@ class ChatService:
             section for section in context_sections if section
         )
         history: list[ProviderChatMessage] = []
+        rehydration_note = ""
         if not ignore_memory:
             timeline_for_summary = self._session_timeline(session_id)
             if history_before_message_id is not None:
@@ -3894,32 +3896,22 @@ class ChatService:
             if summary_match is not None:
                 existing_summary = summary_match[0]
                 rehydration_note = self._rehydration_note_for_session(session_id)
-                prefix_summary_msgs = [
+                history = [
                     ProviderChatMessage(
                         role="user",
                         content=evidence_block("history_summary", existing_summary.summary),
                         context_kind="history_summary",
-                    )
+                    ),
+                    *history,
                 ]
-                if rehydration_note:
-                    prefix_summary_msgs.append(
-                        ProviderChatMessage(
-                            role="user",
-                            content=evidence_block("working_state", rehydration_note),
-                            context_kind="working_state",
-                        )
-                    )
-                history = [*prefix_summary_msgs, *history]
         messages: list[ProviderChatMessage] = []
         from app.services.rich_response import AGENT_CAPABILITY_CATALOG, CAPABILITY_CATALOG
         catalog = AGENT_CAPABILITY_CATALOG if agent_mode_enabled else CAPABILITY_CATALOG
         self._active_user_message = current_content
         self._active_agent_mode_enabled = bool(agent_mode_enabled)
-        if self.model_provider is not None:
-            try:
-                setattr(self.model_provider, "prompt_cache_key", f"lg-{session_id}")
-            except Exception:
-                pass
+        bind_cache_scope = getattr(self.model_provider, "bind_prompt_cache_scope", None)
+        if callable(bind_cache_scope):
+            bind_cache_scope(self.workspace_id, self.actor_id, session_id)
         try:
             from app.services.rsi_observer import observe_chat_turn_signal
 
@@ -3943,11 +3935,19 @@ class ChatService:
                 " 按本轮提供的展示协议绘制正文示意图；其他原生组件可用 :::ui。"
             )
         )
+        base_style, runtime_style = self._style_instruction_parts()
+        durable_clock = bool(getattr(self.model_provider, "supports_stable_turn_time", False))
+        zone = getattr(self, "prompt_timezone", None)
         style_instructions = "\n\n".join(part for part in (
-            self._style_instructions(),
+            base_style,
             EVIDENCE_POLICY,
             SEARCH_POLICY,
             static_presentation,
+            "user_turn_sent_at_utc 是对应用户消息的发送时间。用最新用户消息的时间理解相对日期，"
+            "用本轮提供的时区换算本地日期；需要实时核对时使用可用的宿主时钟。" if durable_clock else "",
+            (f"本轮用户时区：{zone}。" if zone else "用户时区未确认；时区会影响结论时先核对。")
+            if durable_clock else "",
+            search_state(web_search_enabled, False) if durable_clock else "",
         ) if part)
         messages.append(
             ProviderChatMessage(
@@ -3975,9 +3975,8 @@ class ChatService:
         messages.extend(history)
 
         dynamic_turn_parts = [
+            runtime_style,
             DOCUMENT_CITATION_POLICY if file_ids or document_selection or self.document_source_results else "",
-            search_state(web_search_enabled, web_search_results_present),
-            clock_policy(utc_now(), getattr(self, "prompt_timezone", None)),
             self._frontend_ui_guide_context(current_content),
         ]
         if not is_im and needs_rich:
@@ -4001,15 +4000,29 @@ class ChatService:
                     context_kind="turn_runtime_policy",
                 )
             )
+        # Clock and search status are request facts. Some Responses gateways
+        # coalesce system messages ahead of history, so putting changing facts
+        # in a system message can break even an otherwise identical prefix.
+        request_facts = "\n".join(part for part in (
+            clock_policy(utc_now(), zone) if not durable_clock or user_sent_at is None else "",
+            search_state(web_search_enabled, web_search_results_present)
+            if web_search_results_present or not durable_clock else "",
+        ) if part)
+        turn_blocks = [evidence_block("turn_runtime_facts", request_facts)] if request_facts else []
         if authorized_context:
-            messages.append(
-                ProviderChatMessage(
-                    role="user",
-                    content=evidence_block("turn_evidence", authorized_context),
-                    context_kind="turn_evidence",
-                )
-            )
-        messages.append(ProviderChatMessage(role="user", content=current_content))
+            turn_blocks.append(evidence_block("turn_evidence", authorized_context))
+        if rehydration_note:
+            # The summary is durable; live files and working state change.
+            # Keep both as data, but put fresh state after replayed history.
+            turn_blocks.append(evidence_block("working_state", rehydration_note))
+        if turn_blocks:
+            messages.append(ProviderChatMessage(
+                role="user",
+                content="\n\n".join(turn_blocks),
+                context_kind="turn_evidence",
+            ))
+        model_content = with_turn_timestamp(current_content, user_sent_at) if durable_clock and user_sent_at is not None else current_content
+        messages.append(ProviderChatMessage(role="user", content=model_content))
 
         effective_tool_defs = (
             list(tool_definitions)
@@ -4019,6 +4032,8 @@ class ChatService:
                     True,
                     web_search_enabled,
                     session_id=session_id,
+                    capability_families=set(),
+                    activated_capabilities=set(),
                 )
                 if agent_mode_enabled
                 else []
@@ -4029,7 +4044,7 @@ class ChatService:
             if effective_tool_defs
             else 0
         )
-        turn_tail_size = 1 + (1 if authorized_context else 0) + (1 if dynamic_turn_context else 0)
+        turn_tail_size = 1 + bool(turn_blocks) + bool(dynamic_turn_context)
         prefix = messages[: len(messages) - len(history) - turn_tail_size]
         turn_tail = messages[-turn_tail_size:]
 
@@ -4137,7 +4152,7 @@ class ChatService:
                 recent_tokens=used,
                 before_tokens=total_estimated_tokens,
             )
-            rehydration_note = self._rehydration_note_for_session(session_id)
+            rehydration_note = "" if rehydration_note else self._rehydration_note_for_session(session_id)
             rehydration_msgs = (
                 [ProviderChatMessage(role="user", content=evidence_block("working_state", rehydration_note), context_kind="working_state")]
                 if rehydration_note
@@ -4150,8 +4165,8 @@ class ChatService:
                     content=evidence_block("history_summary", summary_text),
                     context_kind="history_summary",
                 ),
-                *rehydration_msgs,
                 *recent_history,
+                *rehydration_msgs,
                 *turn_tail,
             ], summary
 
@@ -4177,8 +4192,9 @@ class ChatService:
             if callable(close):
                 close()
 
-    def _stream_agent_chat(self, messages, *, tools, session_id):
+    def _stream_agent_chat(self, messages, *, tools, session_id, provider_trace=None, attempt_no=None):
         from app.services.rich_response import rich_events
+        previous_diagnostics = getattr(self.model_provider, "last_prompt_cache_diagnostics", None)
         if self.agent_tool_runtime is not None and callable(getattr(self.agent_tool_runtime, "stream_chat", None)):
             events = self.agent_tool_runtime.stream_chat(
                 self.model_provider, messages, tools=tools, chat_session_id=session_id,
@@ -4244,9 +4260,17 @@ class ChatService:
                             if any(key[0] in closing for key in jobs.jobs):
                                 time.sleep(.05)
                 yield event
-        yield from self._yield_without_write_lock(
-            rich_events(completion_events(), tool_names={tool.get("function", {}).get("name") for tool in (tools or [])}, allow_tool_calls=bool(tools))
-        )
+        try:
+            yield from self._yield_without_write_lock(
+                rich_events(completion_events(), tool_names={tool.get("function", {}).get("name") for tool in (tools or [])}, allow_tool_calls=bool(tools))
+            )
+        finally:
+            diagnostics = getattr(self.model_provider, "last_prompt_cache_diagnostics", None)
+            if provider_trace is not None and isinstance(diagnostics, dict) and diagnostics is not previous_diagnostics:
+                recent = provider_trace.get("prompt_cache_diagnostics", [])[-7:]
+                usage = getattr(self.model_provider, "last_usage", {}) or {}
+                reported = {key: usage[key] for key in ("input_tokens", "cached_input_tokens", "cache_creation_input_tokens") if key in usage}
+                provider_trace["prompt_cache_diagnostics"] = [*recent, {"attempt": attempt_no, **diagnostics, **reported}]
 
     def _stream_rich_answer(self, prompt):
         from app.providers.ports.model import ProviderStreamEvent
@@ -4497,13 +4521,19 @@ class ChatService:
             origin,
             getattr(self, "prompt_interactive", True),
             scheduled,
-            tuple(sorted(capability_families or ())),
-            tuple(sorted(activated_capabilities or ())),
+            # None requests the eager registry; an empty set requests the
+            # progressive baseline before any capability has been activated.
+            None if capability_families is None else tuple(sorted(capability_families)),
+            None if activated_capabilities is None else tuple(sorted(activated_capabilities)),
             self._toolset_version,
         )
         cached = self._tool_definitions_cache.get(cache_key)
         if cached is not None:
-            return list(cached)
+            definitions, catalog = cached
+            extensions = getattr(self.agent_tool_runtime, "extensions", None)
+            if extensions is not None:
+                extensions.runtime_tool_descriptors = deepcopy(catalog)
+            return list(definitions)
         if self.agent_tool_runtime is not None:
             from app.services.managed_agent_session import bind_chat_session
             if session_id:
@@ -4530,7 +4560,9 @@ class ChatService:
             if scheduled:
                 from app.services.scheduled_prompt import NEEDS_INPUT_TOOL
                 definitions.append(NEEDS_INPUT_TOOL)
-            self._tool_definitions_cache[cache_key] = definitions
+            extensions = getattr(self.agent_tool_runtime, "extensions", None)
+            catalog = getattr(extensions, "runtime_tool_descriptors", ())
+            self._tool_definitions_cache[cache_key] = (definitions, deepcopy(list(catalog)))
             return definitions
         # Fallback path when the full AgentToolRuntime is not wired: still expose
         # the host clock, canvas emit helpers, and optionally search_web.
@@ -4571,7 +4603,7 @@ class ChatService:
         if scheduled:
             from app.services.scheduled_prompt import NEEDS_INPUT_TOOL
             definitions.append(NEEDS_INPUT_TOOL)
-        self._tool_definitions_cache[cache_key] = definitions
+        self._tool_definitions_cache[cache_key] = (definitions, [])
         return definitions
 
     def invalidate_tool_definitions_cache(self) -> None:
@@ -6365,6 +6397,7 @@ class ChatService:
             assistant_version_id=assistant_version_id,
             source_message_id=source_message_id,
             disclosed_tool_names=disclosed_tool_names,
+            runtime_catalog=self._snapshot_runtime_tool_catalog(tool_call),
         )
         return future, time.monotonic() + timeout_seconds
 
@@ -6558,6 +6591,17 @@ class ChatService:
             return {"location_resolver": self.location_resolver}
         return {}
 
+    def _snapshot_runtime_tool_catalog(self, tool_call: dict) -> list[dict] | None:
+        from app.services.mcp_skills import CAPABILITY_ACTIVATE_FUNCTION_NAME, CAPABILITY_SEARCH_FUNCTION_NAME
+
+        name = (tool_call.get("function") or {}).get("name")
+        if name not in (CAPABILITY_SEARCH_FUNCTION_NAME, CAPABILITY_ACTIVATE_FUNCTION_NAME):
+            return None
+        extensions = getattr(self.agent_tool_runtime, "extensions", None)
+        # Snapshot only the host's plain, already filtered descriptors. The
+        # worker still resolves Skill/MCP grants and enforces tool permissions.
+        return deepcopy(list(getattr(extensions, "runtime_tool_descriptors", ())))
+
     def _run_agent_tool_isolated(
         self,
         tool_call: dict,
@@ -6568,6 +6612,7 @@ class ChatService:
         assistant_version_id: str | None,
         source_message_id: str | None,
         disclosed_tool_names: set[str],
+        runtime_catalog: list[dict] | None = None,
     ) -> tuple[str, dict, list[dict]]:
         """Execute a parallel-safe tool on an isolated Session/worker thread.
 
@@ -6593,6 +6638,8 @@ class ChatService:
         worker_db = SessionLocal()
         try:
             runtime = self.tool_worker_factory(worker_db)
+            if runtime_catalog is not None:
+                runtime.extensions.runtime_tool_descriptors = runtime_catalog
             return runtime.execute(
                 tool_call,
                 allowed_domains=allowed_domains,
@@ -6875,6 +6922,7 @@ class ChatService:
                                 assistant_version_id=assistant_version_id,
                                 source_message_id=source_message_id,
                                 disclosed_tool_names=disclosed_tool_names,
+                                runtime_catalog=self._snapshot_runtime_tool_catalog(tool_call),
                             )
                             wait_seconds = timeout_seconds
                     try:
@@ -8446,6 +8494,7 @@ class ChatService:
                 document_selection=payload.document_selection,
                 additional_context=additional_context,
                 history_before_message_id=user_message_id,
+                user_sent_at=user_message.created_at,
                 agent_mode_enabled=False,
                 web_search_results_present=bool(source_context),
             )
@@ -10151,6 +10200,16 @@ class ChatService:
         channel: PromptChannel | None = None,
         interactive: bool | None = None,
     ) -> str:
+        return "\n\n".join(part for part in self._style_instruction_parts(
+            channel=channel, interactive=interactive,
+        ) if part)
+
+    def _style_instruction_parts(
+        self,
+        *,
+        channel: PromptChannel | None = None,
+        interactive: bool | None = None,
+    ) -> tuple[str, str]:
         style = self._response_style_config()
         from app.domain.models import StickerIndexState
         sticker_state = self.db.get(StickerIndexState, self.workspace_id)
@@ -10216,14 +10275,10 @@ class ChatService:
                 channel=policy_channel,
                 agent_mode_enabled=bool(getattr(self, "_active_agent_mode_enabled", True)),
             )
-            blocks = [b for b in (base_instructions, living_block, rsi_block) if b]
-            if len(blocks) > 1:
-                return "\n\n".join(blocks)
-            if living_block:
-                return f"{base_instructions}\n\n{living_block}"
+            return base_instructions, "\n\n".join(b for b in (living_block, rsi_block) if b)
         except Exception:
             pass
-        return base_instructions
+        return base_instructions, ""
 
     def set_execution_context(self, execution_context: Any) -> None:
         """Attach an explicit AgentExecutionContext to this ChatService and its tool runtime."""
@@ -11464,6 +11519,8 @@ class ChatService:
                 True,
                 False,
                 session_id=session_id,
+                capability_families=set(),
+                activated_capabilities=set(),
             )
             estimated += estimate_tool_definitions_tokens(tool_defs)
         input_budget = self._input_token_budget()
@@ -13097,6 +13154,7 @@ class ChatService:
                 file_ids=file_ids,
                 additional_context=retry_additional_context,
                 history_before_message_id=parent.id,
+                user_sent_at=parent.created_at,
                 agent_mode_enabled=retry_agent_mode,
                 web_search_results_present=bool(source_context),
                 web_search_enabled=bool(retry_context.web_search),
@@ -13678,6 +13736,7 @@ class ChatService:
                             for provider_event in self._stream_agent_chat(
                                 provider_messages,
                                 tools=retry_tool_definitions or None, session_id=session_id,
+                                provider_trace=provider_trace, attempt_no=attempt_no,
                             ):
                                 if cancellation_requested():
                                     raise _GenerationCancellationRequested()
@@ -15895,6 +15954,7 @@ class ChatService:
                 document_selection=payload.document_selection,
                 additional_context=additional_context,
                 agent_mode_enabled=bool(payload.agent_mode),
+                user_sent_at=generation_started_at,
                 web_search_results_present=bool(source_context),
                 web_search_enabled=bool(payload.web_search),
                 audio_transcripts=audio_transcripts,
@@ -16098,6 +16158,7 @@ class ChatService:
                 role="user",
                 content=payload.content,
                 status="completed",
+                created_at=generation_started_at,
                 provider_trace={"ui_context": ui_context, "ui_action": payload.ui_action.model_dump()} if payload.ui_action else {},
                 parts=[
                     self._part_snapshot(
@@ -17465,6 +17526,7 @@ class ChatService:
                             for provider_event in self._stream_agent_chat(
                                 provider_messages,
                                 tools=tool_definitions or None, session_id=session_id,
+                                provider_trace=provider_trace, attempt_no=attempt_no,
                             ):
                                 if cancelled():
                                     raise _GenerationCancellationRequested()
