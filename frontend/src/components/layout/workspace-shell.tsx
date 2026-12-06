@@ -78,7 +78,6 @@ import { claimLearningNodeNavigation } from "@/lib/learning-node-binding";
 import { openGraphFolder } from "@/api/workflow";
 import { ActivityHeatmap } from "@/components/shared/activity-heatmap";
 import { DeleteImpactDialog } from "@/components/shared/delete-impact-dialog";
-import { ProductMark } from "@/components/shared/product-mark";
 import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
@@ -1811,14 +1810,9 @@ function SidebarNav({
                 onClick={onCollapse}
                 variant="ghost"
               >
-                <ProductMark
-                  className={cn(
-                    "sidebar-brand__mark",
-                    collapsed && !mobile
-                      ? "size-7 shrink-0 rounded-full!"
-                      : "size-8 rounded-xl",
-                  )}
-                />
+                <span aria-hidden="true" className="sidebar-brand__mark grid place-items-center rounded-full!">
+                  <Network className="size-4" />
+                </span>
                 <span className="sidebar-text text-lg font-semibold">
                   LearnGraph
                 </span>
@@ -1833,14 +1827,9 @@ function SidebarNav({
             onClick={onNavigate}
             to={`${base}/home`}
           >
-            <ProductMark
-              className={cn(
-                "sidebar-brand__mark",
-                collapsed && !mobile
-                  ? "size-7 shrink-0 rounded-full!"
-                  : "size-8 rounded-xl",
-              )}
-            />
+            <span aria-hidden="true" className="sidebar-brand__mark grid place-items-center">
+              <Network className="size-4" />
+            </span>
             <span className="sidebar-text text-lg font-semibold">
               LearnGraph
             </span>
