@@ -1,10 +1,19 @@
 import type { SessionFile } from '@/types/files'
 import type { ArtifactCard } from '@/types/artifacts'
+import { tx } from '@/lib/i18n'
 
 export const workspaceToolLabels = {
   learning: '图谱', files: '会话文件', capability: '能力成长', voice: '语音延迟',
 } as const
 export type WorkspaceTool = keyof typeof workspaceToolLabels
+
+const workspaceToolLabelsEn: Record<WorkspaceTool, string> = {
+  learning: 'Graph', files: 'Session files', capability: 'Capabilities', voice: 'Voice latency',
+}
+
+export function getWorkspaceToolLabel(kind: WorkspaceTool): string {
+  return tx(workspaceToolLabels[kind], workspaceToolLabelsEn[kind])
+}
 export const WORKSPACE_SPLIT_SESSION_PARAM = 'splitSession'
 export type WorkspaceTab = {
   id: string
@@ -49,9 +58,9 @@ export type RecentResource = {
   sessionId?: string
 }
 
-export const toolTab = (kind: WorkspaceTool): WorkspaceTab => ({ id: kind, kind, title: workspaceToolLabels[kind] })
-export const chatTab = (session: { id: string; title: string }): WorkspaceTab => ({ id: `chat:${session.id}`, kind: 'chat', title: session.title || '新会话', sessionId: session.id })
-export const launcherTab = (id = 'launcher:1'): WorkspaceTab => ({ id, kind: 'launcher', title: '新标签页' })
+export const toolTab = (kind: WorkspaceTool): WorkspaceTab => ({ id: kind, kind, title: getWorkspaceToolLabel(kind) })
+export const chatTab = (session: { id: string; title: string }): WorkspaceTab => ({ id: `chat:${session.id}`, kind: 'chat', title: session.title || tx('新会话', 'New chat'), sessionId: session.id })
+export const launcherTab = (id = 'launcher:1'): WorkspaceTab => ({ id, kind: 'launcher', title: tx('新标签页', 'New tab') })
 export const workspaceTabsKey = (workspaceId: string, userId?: string) => userId
   ? `learngraph:workspace-tabs:v2:${workspaceId}:${userId}`
   : `learngraph:workspace-tabs:v1:${workspaceId}`

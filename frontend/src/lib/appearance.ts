@@ -1,10 +1,10 @@
 export const COLOR_THEMES = [
-  { id: 'mono', label: '石墨', color: '#353535' },
-  { id: 'forest', label: '松绿', color: '#087f65' },
-  { id: 'ocean', label: '海蓝', color: '#2563eb' },
-  { id: 'violet', label: '鸢紫', color: '#7c3aed' },
-  { id: 'amber', label: '琥珀', color: '#b45309' },
-  { id: 'rose', label: '蔷薇', color: '#be185d' },
+  { id: 'mono', label: '石墨', labelEn: 'Graphite', color: '#353535' },
+  { id: 'forest', label: '松绿', labelEn: 'Pine', color: '#087f65' },
+  { id: 'ocean', label: '海蓝', labelEn: 'Ocean', color: '#2563eb' },
+  { id: 'violet', label: '鸢紫', labelEn: 'Violet', color: '#7c3aed' },
+  { id: 'amber', label: '琥珀', labelEn: 'Amber', color: '#b45309' },
+  { id: 'rose', label: '蔷薇', labelEn: 'Rose', color: '#be185d' },
 ] as const
 
 export type ThemeMode = 'light' | 'dark' | 'system'
