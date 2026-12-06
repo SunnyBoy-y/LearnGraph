@@ -320,12 +320,18 @@ esac
     def test_shell_prune_preserves_space_and_newline_filename_boundaries(self):
         result, _ = self.shell_helpers('''BACKUP_DIR="$REPO_ROOT/backups with spaces"$'\n'"and newline"
 mkdir -p "$BACKUP_DIR"
-printf old > "$BACKUP_DIR/primary-old.backup.zip"
-touch -t 202001010000 "$BACKUP_DIR/primary-old.backup.zip"
+old_backup="$BACKUP_DIR/primary-old with spaces"$'\n'"and newline.backup.zip"
+printf old > "$old_backup"
+touch -t 202001010000 "$old_backup"
 printf new > "$BACKUP_DIR/primary-new.backup.zip"
+printf old > "$BACKUP_DIR/database-only-old.backup.zip"
+touch -t 202001010000 "$BACKUP_DIR/database-only-old.backup.zip"
+printf new > "$BACKUP_DIR/database-only-new.backup.zip"
 printf untouched > "$REPO_ROOT/sentinel"
-prune_backups 1
-[ ! -f "$BACKUP_DIR/primary-old.backup.zip" ] && [ -f "$BACKUP_DIR/primary-new.backup.zip" ] && [ -f "$REPO_ROOT/sentinel" ]''')
+prune_backups 1 database-only
+[[ ! -e "$BACKUP_DIR/database-only-old.backup.zip" && -f "$BACKUP_DIR/database-only-new.backup.zip" && -f "$old_backup" ]] || exit 1
+prune_backups 1 full
+[[ ! -e "$old_backup" && -f "$BACKUP_DIR/primary-new.backup.zip" && -f "$BACKUP_DIR/database-only-new.backup.zip" && -f "$REPO_ROOT/sentinel" ]]''')
         self.assertEqual(result.returncode,0,result.stderr)
 
     @unittest.skipIf(os.name == "nt", "Shell health tests run in isolated Linux Docker")

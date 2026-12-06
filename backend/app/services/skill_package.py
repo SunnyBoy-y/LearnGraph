@@ -421,6 +421,7 @@ OFFICIAL_SKILLS: tuple[OfficialSkillSpec, ...] = (
         grant_reason="official_skill_auto_enable",
         keywords=("界面", "前端", "按钮", "图标", "入口", "位置", "截图", "导航", "设置"),
         trigger_phrases=("精致解答", "精致回答", "回顾页面", "按钮在哪", "功能入口"),
+        required_tools=("lg_skill_read",),
     ),
     OfficialSkillSpec(
         key="review-coach",

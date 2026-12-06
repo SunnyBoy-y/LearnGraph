@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import timedelta, timezone
 import json
 from types import SimpleNamespace
 import unittest
@@ -33,7 +33,8 @@ from app.domain.im_models import (
     IMOutbound,
     IMQuoteCache,
 )
-from app.services import feishu_ecosystem, feishu_oauth, im_channels, im_commands, im_feishu, im_wechat
+from app.services import durable_queue, feishu_ecosystem, feishu_oauth, im_channels, im_commands, im_feishu, im_wechat
+from app.services.durable_queue import DurableJobAttempt
 
 
 def _setup_db():
@@ -44,6 +45,7 @@ def _setup_db():
         ProviderConfig,
         ChatSession,
         DurableJob,
+        DurableJobAttempt,
         IMChannelConfig,
         IMBinding,
         IMInbound,
@@ -180,6 +182,45 @@ class TestWeChatAndFeishuEnhancements(unittest.TestCase):
             self.assertIsNotNone(row2)
             self.assertIn("[引用历史消息:", row2.text)
             self.assertIn("a.png", row2.media_json)
+
+    def test_worker_batches_messages_until_the_maximum_window(self):
+        engine = _setup_db()
+        self.addCleanup(engine.dispose)
+        for connection in ("wechat:bot1", "feishu:bot1"):
+            with self.subTest(connection=connection), Session(engine) as db:
+                db.add(User(id=connection, tenant_id="t1", username=connection, username_normalized=connection, email=f"{connection}@example.com", password_hash="x", display_name="U1"))
+                db.add(Workspace(id=connection, name="Personal", owner_user_id=connection, workspace_kind="personal"))
+                binding = IMBinding(id=connection, workspace_id=connection, user_id=connection, connection=connection, sender="sender")
+                db.add(binding)
+                db.commit()
+
+                im_channels.intake(db, connection, "sender", "m1", "first")
+                first = db.scalar(select(IMInbound).where(IMInbound.binding_id == connection))
+                first_id = first.id
+                start = first.created_at
+                queue = durable_queue.DurableQueue(db, worker_id="test-worker")
+                self.assertIsNone(queue.claim_next(now=start + timedelta(seconds=7), kind="im.process"))
+                for offset in (7, 14):
+                    db.add(IMInbound(workspace_id=connection, connection=connection, binding_id=connection,
+                                     message_id=f"m{offset}", text=f"part {offset}", created_at=start + timedelta(seconds=offset)))
+                db.commit()
+
+                answered = []
+                with patch.object(im_channels, "_target", return_value=(binding, None)), patch.object(
+                    im_channels, "_answer", side_effect=lambda db, settings, row, binding, ctx: answered.append(row.text) or "reply"
+                ):
+                    for offset, expected in ((19, "queued"), (20, "completed")):
+                        now = start.replace(tzinfo=timezone.utc) + timedelta(seconds=offset)
+                        with patch.object(im_channels, "utc_now", return_value=now), patch.object(durable_queue, "utc_now", return_value=now):
+                            job = queue.claim_next(kind="im.process")
+                            self.assertIsNotNone(job)
+                            durable_queue._execute_claimed_job(queue, job, Settings(), None)
+                        self.assertEqual(db.get(DurableJob, job.id).status, expected)
+                        if offset == 19:
+                            self.assertEqual(answered, [])
+                    self.assertEqual(db.get(IMInbound, first_id).status, "processed")
+                    self.assertEqual(answered, ["first\npart 7\npart 14"])
+                    self.assertEqual(list(db.scalars(select(IMInbound.status).where(IMInbound.binding_id == connection))), ["processed"] * 3)
 
     def test_coalesce_stops_at_deterministic_command(self):
         engine = _setup_db()

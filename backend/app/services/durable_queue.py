@@ -439,10 +439,12 @@ def _execute_claimed_job(queue, job, settings, on_heartbeat):
                 if job.kind == "im.send":
                     deliver(db, row_id)
                     queue.complete(job)
-                elif process(db, settings, row_id):
-                    queue.complete(job)
                 else:
-                    queue.rearm(job, delay_seconds=2)
+                    result = process(db, settings, row_id, wait_for_batch=True)
+                    if result is True:
+                        queue.complete(job)
+                    else:
+                        queue.rearm(job, delay_seconds=2 if result is False else result)
             elif job.kind == "sticker.semantic":
                 from app.services.sticker_pipeline import run_sticker_semantics
 
