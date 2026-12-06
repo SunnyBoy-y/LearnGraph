@@ -199,6 +199,45 @@ Desktop.ini
 # Developer documentation in docs/ is versioned; local working notes stay in doc/.
 /ROADMAP.md
 
+# Local development drafts, audits, prototypes, and acceptance reports
+/docs/artifact-pages-design.md
+/docs/artifacts-before-after.html
+/docs/bookshelf-design-review.md
+/docs/chat-canvas-rail-comparison.html
+/docs/chat-canvas-rail-comparison.svg
+/docs/chat-route-recovery.md
+/docs/code-governance/architecture-audit.md
+/docs/code-governance/duplication-report.md
+/docs/code-governance/large-files.md
+/docs/code-governance/refactoring-changelog.md
+/docs/code-governance/refactoring-roadmap.md
+/docs/composer-plus-before-after.html
+/docs/database-parity-audit-2026-11-12.md
+/docs/frontend-desktop-ui-fixes-2026-11-11.md
+/docs/graph-learning-frontend-design.md
+/docs/graph-learning-production-pipeline.md
+/docs/graph-learning-upgrade-design.md
+/docs/graph-learning-upgrade-prototype.html
+/docs/graph-sidebar-verification.md
+/docs/learning-package-retirement.md
+/docs/learning-resources-workspace-preview.html
+/docs/max-thinking-effort-2026-11-12.md
+/docs/model-catalog-audit-2026-11-11.md
+/docs/model-catalog-fixes-2026-11-11.md
+/docs/node-learning-implementation.md
+/docs/notification-qa.json
+/docs/postgresql-redis-migration-assessment-2026-09-18.md
+/docs/prompt-automation-design.md
+/docs/sandboxd-migration-plan.md
+/docs/sandboxd-migration-todo.md
+/docs/schedules-qa.json
+/docs/session-list-performance.md
+/docs/toast-design-review.svg
+/docs/turn-prompt-policy.md
+/docs/voice/full-duplex-acceptance-2026-10-21.md
+/docs/voice/production-information-acceptance-2026-10-21.md
+/docs/voice/task-rounds-acceptance-2026-10-21.md
+
 # Audit records and one-off verification/smoke/debug scripts are retained locally, not published
 /audit/
 /audits/

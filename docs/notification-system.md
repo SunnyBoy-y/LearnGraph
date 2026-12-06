@@ -47,7 +47,7 @@ try {
 
 `frontend/scripts/check-notifications.mjs` 使用隔离的 Windows Edge headless 实例，不操作用户已登录的浏览器。Playwright 可使用临时 npm package 或 `PLAYWRIGHT_MODULE` 指向已安装模块，无需加入运行时依赖。
 
-已完成一次通过的浏览器验收，原始报告见 `docs/notification-qa.json`：
+已完成一次通过的浏览器验收，脚本生成的原始报告 `docs/notification-qa.json` 保留在本地：
 
 - 浅色/深色主题、长中文、380px 桌面和390px窄屏。
 - 200% 缩放等效 CSS 视口（720×500），不是操作真实浏览器缩放菜单。

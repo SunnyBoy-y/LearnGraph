@@ -26,7 +26,7 @@
 
 页面包含无需后端的交互预览：媒体输入管线与能力渐进式披露。所有动画均支持 `prefers-reduced-motion`，不加载外部脚本、字体或图片。
 
-维护入口：[代码治理审计](code-governance/architecture-audit.md) · [模块依赖](code-governance/dependency-map.md) · [验证和变更记录](code-governance/refactoring-changelog.md)。
+维护入口：[系统架构](learngraph-architecture.html) · [模块依赖](code-governance/dependency-map.md)。
 
 ## Full-duplex Voice Agent
 
