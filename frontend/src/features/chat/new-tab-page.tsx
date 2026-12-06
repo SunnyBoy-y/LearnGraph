@@ -16,6 +16,7 @@ import {
   MessageCircle,
   MoreHorizontal,
   Music,
+  PanelRight,
   RefreshCw,
   Search,
   X,
@@ -32,7 +33,7 @@ import type { FileRecord, SessionFile } from '@/types/files'
 import type { GraphSummary } from '@/types/graphs'
 import { chatTab, readRecentResources, toolTab, workspaceToolLabels, type WorkspaceTab, type WorkspaceTool } from './workspace-tabs-state'
 
-type ViewMode = 'home' | 'file' | 'artifact' | 'all'
+type ViewMode = 'home' | 'chat' | 'file' | 'artifact' | 'all'
 type FileCategory = 'all' | 'doc' | 'image' | 'other'
 type SortOrder = 'recent' | 'name'
 
@@ -46,7 +47,7 @@ type ResourceEntry = {
   timestamp: number
   opened: boolean
   disabled?: boolean
-  hint?: string
+  snippet?: string
   onSelect: () => void
 }
 
@@ -175,6 +176,7 @@ export function NewTabPage({
   workspaceId,
   launcherId,
   mainSessionId,
+  projectId,
   voiceEnabled,
   railVisible,
   openTabs,
@@ -238,6 +240,7 @@ export function NewTabPage({
   }, [railVisible])
 
   const sessionsQuery = useSessionPicker(workspaceId, debouncedQuery, railVisible, composing)
+  const projectSessions = useSessionPicker(workspaceId, debouncedQuery, railVisible && viewMode === 'chat' && Boolean(projectId), composing, projectId)
   const graphsQuery = useQuery({
     queryKey: workspaceQueryKey(workspaceId, 'graphs'),
     queryFn: async () => (await listGraphs()) ?? [],
@@ -291,7 +294,6 @@ export function NewTabPage({
         timestamp: recentVisits.get(key) ?? toTimestamp(session.updated_at),
         opened: tabOpen(`chat:${session.id}`, session.id),
         disabled: isMain,
-        hint: isMain ? '当前主会话' : undefined,
         onSelect: () => onSelectTab(chatTab(session)),
       })
     }
@@ -371,7 +373,7 @@ export function NewTabPage({
             timestamp: recentVisits.get(`chat:${targetSessionId}`) ?? toTimestamp(hit.updated_at),
             opened: tabOpen(`chat:${targetSessionId}`, targetSessionId),
             disabled: isMain,
-            hint: isMain ? '当前主会话' : hit.snippet || undefined,
+            snippet: hit.snippet.trim() || undefined,
             onSelect: () => onSelectTab(chatTab({ id: targetSessionId, title: hit.title || '新会话' })),
           })
         }
@@ -407,7 +409,7 @@ export function NewTabPage({
       list = list.filter(item =>
         item.title.toLowerCase().includes(normalizedQuery)
         || item.typeLabel.toLowerCase().includes(normalizedQuery)
-        || (item.hint && item.hint.toLowerCase().includes(normalizedQuery)),
+        || item.snippet?.toLowerCase().includes(normalizedQuery),
       )
     }
     return list
@@ -479,10 +481,13 @@ export function NewTabPage({
       <span className="new-tab-page__thumb" aria-hidden="true">
         <ResourceIcon entry={item} />
       </span>
-      <span className="new-tab-page__row-title" title={item.title}>{item.title}</span>
+      <span className="new-tab-page__row-content">
+        <span className="new-tab-page__row-title" title={item.title}>{item.title}</span>
+        {item.snippet && <span className="new-tab-page__row-snippet" title={item.snippet}>{item.snippet}</span>}
+      </span>
       {!isFileView && <span className="new-tab-page__row-type">{item.typeLabel}</span>}
       <span className="new-tab-page__row-time">
-        {item.hint ? item.hint : item.opened ? <Check size={13} aria-label="已打开" /> : formatRelativeTime(item.timestamp)}
+        {item.disabled ? '当前主会话' : item.opened ? <Check size={13} aria-label="已打开" /> : formatRelativeTime(item.timestamp)}
       </span>
     </button>
   )
@@ -598,7 +603,11 @@ export function NewTabPage({
           <div className="new-tab-page__shortcuts" aria-label="快捷入口">
             <button type="button" className="new-tab-page__card" disabled={creatingChat} onClick={onCreateChat}>
               {creatingChat ? <LoaderCircle size={20} className="animate-spin" /> : <MessageCircle size={20} />}
-              <span>{creatingChat ? '创建中…' : '新对话'}</span>
+              <span>{creatingChat ? '创建中…' : mainSessionId && mainSessionId !== 'new' ? '基于当前会话追问' : '新建侧边对话'}</span>
+            </button>
+            <button type="button" className="new-tab-page__card" onClick={() => setViewMode('chat')}>
+              <PanelRight size={20} />
+              <span>打开已有会话</span>
             </button>
             <button type="button" className="new-tab-page__card" onClick={() => onSelectTab(toolTab('learning'))}>
               <GitFork size={20} />
@@ -633,7 +642,22 @@ export function NewTabPage({
           </div>
         )}
 
-        <section className="new-tab-page__recent" aria-label={showSearchOrCategory ? categoryTitle : '最近打开'}>
+        {viewMode === 'chat' ? <section className="new-tab-page__recent" aria-label="打开已有会话">
+          <div className="new-tab-page__section-head"><h3>打开已有会话</h3></div>
+          <div className="new-tab-page__list">
+            {([...(projectId ? [{ label: '当前项目', picker: projectSessions, belongs: (session: { project_id: string | null }) => session.project_id === projectId }] : []),
+              { label: '最近会话', picker: sessionsQuery, belongs: (session: { project_id: string | null }) => !projectId || session.project_id !== projectId },
+            ]).map(({ label, picker, belongs }) => {
+              const items = picker.data.filter(session => session.status !== 'archived' && session.id !== mainSessionId && belongs(session))
+              return <div key={label} className="new-tab-page__group-block">
+                <div className="new-tab-page__group">{label}</div>
+                {items.map(session => renderRow({ key: `chat:${session.id}`, kind: 'chat', title: session.title || '新会话', typeLabel: '会话', timestamp: toTimestamp(session.updated_at), opened: isTabOpen(`chat:${session.id}`, session.id), onSelect: () => onSelectTab(chatTab(session)) }))}
+                {picker.isPending || picker.waiting ? <p className="new-tab-page__status">正在读取会话…</p> : picker.isError ? <button type="button" className="new-tab-page__more" onClick={() => void picker.refetch()}>读取失败，重试</button> : !items.length && !picker.hasNextPage ? <p className="new-tab-page__status">暂无可打开的会话</p> : null}
+                {picker.hasNextPage ? <button type="button" className="new-tab-page__more" disabled={picker.isFetchingNextPage} onClick={() => void picker.fetchNextPage()}>{picker.isFetchingNextPage ? '读取中…' : '加载更多会话'} <ChevronRight size={14} /></button> : null}
+              </div>
+            })}
+          </div>
+        </section> : <section className="new-tab-page__recent" aria-label={showSearchOrCategory ? categoryTitle : '最近打开'}>
           {!isSubView && (
             <div className="new-tab-page__section-head">
               <h3>{normalizedQuery ? `${categoryTitle} (${filteredEntries.length})` : '最近打开'}</h3>
@@ -679,9 +703,9 @@ export function NewTabPage({
               {recentEntries.map(renderRow)}
             </div>
           )}
-        </section>
+        </section>}
 
-        {isSubView && !loadingAny && (
+        {isSubView && !loadingAny && viewMode !== 'chat' && (
           <div className="new-tab-page__foot">
             <span>共 {filteredEntries.length} 项 · {sortOrder === 'recent' ? '按最近修改排序' : '按名称排序'}</span>
           </div>

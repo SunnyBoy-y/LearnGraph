@@ -33,6 +33,7 @@ import {
   removeWorkspaceTabs,
   replaceWorkspaceLauncher,
   workspaceTabsKey,
+  WORKSPACE_SPLIT_SESSION_PARAM,
   serializeWorkbenchTabs,
   workspaceToolLabels,
   toolTab,
@@ -176,6 +177,20 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
   const strip = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
   const location = useLocation()
+  const requestedSplit = new URLSearchParams(location.search).get(WORKSPACE_SPLIT_SESSION_PARAM) || ''
+  const openedSplit = useRef('')
+  const splitRequest = useQuery({ queryKey: ['workspaces', workspaceId, 'workbench-split', requestedSplit], enabled: !!requestedSplit && requestedSplit !== sessionId, retry: false, staleTime: 30_000, queryFn: ({ signal }) => getSession(requestedSplit, { signal }) })
+  useEffect(() => {
+    if (!requestedSplit || (!splitRequest.data && !splitRequest.isError && requestedSplit !== sessionId)) return
+    const request = `${location.key}:${requestedSplit}`
+    if (openedSplit.current === request) return
+    openedSplit.current = request
+    if (splitRequest.data && requestedSplit !== sessionId) setState(current => openWorkspaceTab(current, chatTab(splitRequest.data)))
+    else if (splitRequest.isError) toast.error('无法打开这个会话')
+    const params = new URLSearchParams(location.search)
+    params.delete(WORKSPACE_SPLIT_SESSION_PARAM)
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { replace: true, state: location.state })
+  }, [location, navigate, requestedSplit, sessionId, splitRequest.data, splitRequest.isError])
   const requestedFile = new URLSearchParams(location.search).get(WORKSPACE_FILE_PARAM) || ''
   const storedFile = useQuery({ queryKey: ['workspaces', workspaceId, 'workbench-file', requestedFile], enabled: !!requestedFile, retry: false, staleTime: 30_000, queryFn: ({ signal }) => getFile(requestedFile, { signal }) })
   const requestedArtifact = new URLSearchParams(location.search).get(WORKSPACE_ARTIFACT_PARAM) || ''
@@ -385,7 +400,8 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
     creatingRef.current = true
     setCreating(true)
     try {
-      const created = await createSession({ title: '侧边对话', session_kind: 'side', parent_session_id: session?.parent_session_id ?? (sessionId && sessionId !== 'new' ? sessionId : null), project_id: projectId })
+      const sourceId = sessionId && sessionId !== 'new' ? sessionId : undefined
+      const created = await createSession({ title: sourceId ? '侧边追问' : '侧边对话', session_kind: 'side', parent_session_id: session?.parent_session_id ?? sourceId, project_id: projectId, reference_session_id: sourceId })
       cacheCreatedSession(client, workspaceId, created)
       openFromLauncher(launcherId, chatTab(created))
     } catch (error) {

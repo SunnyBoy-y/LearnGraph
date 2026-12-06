@@ -83,6 +83,7 @@ export interface SessionCreateRequest {
   parent_session_id?: string | null
   session_kind?: 'main' | 'concept_branch' | 'side' | 'standalone' | 'agent'
   memory_enabled?: boolean
+  reference_session_id?: string
 }
 
 export interface SessionUpdateRequest {
@@ -252,6 +253,7 @@ export interface MessageCreateRequest {
   graph_action?: 'none' | 'propose_create' | 'propose_update'
   graph_id?: string | null
   selection_context?: MessageSelectionContext
+  conversation_reference?: { session_id: string; message_ids: string[] }
 }
 
 export interface MessageRetryRequest {

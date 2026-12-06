@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSession } from '@/api/sessions'
+import { getSession } from '@/api/session-browser'
 import { getFile, listFiles } from '@/api/files'
 import { authStore } from '@/api/auth-store'
 import { apiClient } from '@/api/client'
@@ -12,6 +13,7 @@ import { WorkspaceTabs } from './workspace-tabs'
 import { chatTab, ensureWorkspaceTabs, launcherTab, moveWorkspaceTab, openWorkspaceTab, readWorkspaceTabs, removeWorkspaceTabs, toolTab, workspaceTabsKey } from './workspace-tabs-state'
 
 vi.mock('@/api/sessions', () => ({ createSession: vi.fn() }))
+vi.mock('@/api/session-browser', () => ({ getSession: vi.fn() }))
 vi.mock('@/api/graphs', () => ({
   listGraphs: vi.fn().mockResolvedValue([
     { id: 'g1', title: 'AI 应用开发学习图谱', status: 'published', updated_at: '2026-11-28T10:00:00Z' },
@@ -51,8 +53,8 @@ vi.mock('./right-rail-panels', () => ({ SideConversationRail: ({ focusSessionId,
 
 afterEach(() => { cleanup(); localStorage.clear() })
 
-function setup() {
-  return render(<MemoryRouter><QueryClientProvider client={new QueryClient()}><WorkspaceTabs workspaceId="w" sessionId="main" projectId="p" projectTitle="测试项目" voiceEnabled={false} settingsReady railVisible renderTool={kind => <p>{kind}</p>} /></QueryClientProvider></MemoryRouter>)
+function setup(entry = '/') {
+  return render(<MemoryRouter initialEntries={[entry]}><QueryClientProvider client={new QueryClient()}><WorkspaceTabs workspaceId="w" sessionId="main" projectId="p" projectTitle="测试项目" voiceEnabled={false} settingsReady railVisible renderTool={kind => <p>{kind}</p>} /></QueryClientProvider></MemoryRouter>)
 }
 
 async function chooseSession(user: ReturnType<typeof userEvent.setup>, title: RegExp) {
@@ -60,6 +62,28 @@ async function chooseSession(user: ReturnType<typeof userEvent.setup>, title: Re
   const panel = screen.getByRole('tabpanel', { name: '新标签页' })
   await user.click(await within(panel).findByRole('button', { name: title }))
 }
+
+it('browses project and recent chats without a search', async () => {
+  const user = userEvent.setup()
+  setup()
+  await user.click(screen.getByRole('button', { name: '打开工作台标签' }))
+  await user.click(screen.getByRole('button', { name: '打开已有会话' }))
+  const list = screen.getByRole('region', { name: '打开已有会话' })
+  expect(within(list).getByText('当前项目')).toBeVisible()
+  expect(within(list).getByText('最近会话')).toBeVisible()
+  expect(within(list).getByRole('button', { name: /微信助手/ })).toBeVisible()
+  await user.click(within(list).getByRole('button', { name: /算法分析/ }))
+  expect(screen.getByRole('tab', { name: '算法分析', selected: true })).toBeInTheDocument()
+})
+
+it('opens the sidebar target beside the main conversation and reuses an existing tab', async () => {
+  localStorage.setItem(workspaceTabsKey('w'), JSON.stringify({ tabs: [toolTab('learning'), chatTab({ id: 'a', title: '算法分析' })], activeId: 'learning' }))
+  vi.mocked(getSession).mockResolvedValueOnce({ id: 'a', title: '算法分析' } as Awaited<ReturnType<typeof getSession>>)
+  setup('/w/w/chat/main?splitSession=a')
+  expect(await screen.findByRole('tab', { name: '算法分析', selected: true })).toBeVisible()
+  expect(screen.getAllByRole('tab', { name: '算法分析' })).toHaveLength(1)
+  expect(screen.queryByRole('tab', { name: '主区会话' })).not.toBeInTheDocument()
+})
 
 describe('workspace tabs', () => {
   it('deduplicates conversation identity regardless of tab key and restores order and alias', () => {
@@ -116,7 +140,7 @@ describe('workspace tabs', () => {
     const launcher = screen.getByRole('tabpanel', { name: '新标签页' })
     expect(screen.getAllByRole('tab', { name: '新标签页' })).toHaveLength(1)
     expect(within(launcher).getByRole('textbox', { name: '搜索会话、图谱、文件或产物' })).toBeInTheDocument()
-    expect(within(launcher).getByRole('button', { name: '新对话' })).toBeInTheDocument()
+    expect(within(launcher).getByRole('button', { name: '基于当前会话追问' })).toBeInTheDocument()
     expect(within(launcher).getByRole('button', { name: '知识图谱' })).toBeInTheDocument()
     expect(within(launcher).getByRole('button', { name: '资料' })).toBeInTheDocument()
     expect(within(launcher).getByRole('button', { name: '产物' })).toBeInTheDocument()
@@ -185,8 +209,8 @@ describe('workspace tabs', () => {
     const user = userEvent.setup()
     setup()
     await user.click(screen.getByRole('button', { name: '打开工作台标签' }))
-    await user.click(screen.getByRole('button', { name: '新对话' }))
-    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ session_kind: 'side', parent_session_id: 'main', project_id: 'p' }))
+    await user.click(screen.getByRole('button', { name: '基于当前会话追问' }))
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ session_kind: 'side', parent_session_id: 'main', project_id: 'p', reference_session_id: 'main' }))
     expect(await screen.findByRole('tab', { name: '侧边对话', selected: true })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: '新标签页' })).not.toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '图谱' })).toBeInTheDocument()

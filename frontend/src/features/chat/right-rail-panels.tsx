@@ -12,6 +12,7 @@ import {
   LoaderCircle,
   MessageCircle,
   Plus,
+  Quote,
   RefreshCw,
   Search,
   X,
@@ -45,6 +46,7 @@ import {
 import { useComposerField } from "./composer-session-state";
 import { finalAnswerUpdate } from "./chat-message-parts";
 import { RailConversationComposer, RailConversationMessage } from "./rail-conversation";
+import { ConversationReferenceCard } from "./conversation-reference-card";
 import { SessionFileTree } from "./session-file-tree";
 import { sessionFileKey as fileKey, sessionFilePath } from "@/lib/session-files";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -316,6 +318,25 @@ export function SideConversationRail({
   const activeSessionId = selection ? selection.explanationSessionId : selectedSessionId;
   const selectedSessionQuery = useSessionDetail(workspaceId, activeSessionId);
   const selectedSession = selectedSessionQuery.data;
+  const storedReference = selectedSession?.context_capsule?.side_reference;
+  const initialSource = storedReference && typeof storedReference === "object" ? storedReference as Record<string, unknown> : undefined;
+  const [referenceOverride, setReferenceOverride] = useComposerField(`${workspaceId}:${activeSessionId || "side-reference"}`, "sideReferenceSessionId", "");
+  const sourceId = selection ? selection.parentSessionId : referenceOverride === "removed" ? "" : referenceOverride || (typeof initialSource?.session_id === "string" ? initialSource.session_id : "");
+  const source = useSessionDetail(workspaceId, sourceId || undefined);
+  const referenceMessages = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "side-reference-messages", sourceId),
+    queryFn: () => listSessionMessages(sourceId, { limit: 8 }),
+    enabled: Boolean(sourceId && !selection && (workspaceTab?.visible ?? true)),
+    staleTime: 10_000,
+  });
+  const excerpts = useMemo(() => (referenceMessages.data ?? []).filter(item =>
+    item.session_id === sourceId && item.status === "completed" && (item.role === "user" || item.role === "assistant") && item.content?.trim(),
+  ).slice(-6).map(item => {
+    const text = Array.from(item.content.trim());
+    return { id: item.id, role: item.role, text: text.length > 940 ? `${text.slice(0, 940).join("")}…` : item.content.trim() };
+  }), [referenceMessages.data, sourceId]);
+  const canAddReference = workspaceTab?.visible && workspaceTab.mainSessionId && workspaceTab.mainSessionId !== "new" && workspaceTab.mainSessionId !== activeSessionId;
+  const referenceUnavailable = referenceMessages.isError || source.isError;
   useEffect(() => {
     if (selectedSession) tabRef.current?.onTitle(selectedSession.id, selectedSession.title || "新会话");
   }, [selectedSession?.id, selectedSession?.title]);
@@ -447,6 +468,7 @@ export function SideConversationRail({
         }
       }
       if (!mountedRef.current || !targetSession || streamHandlesRef.current.has(targetSession.id)) return;
+      if (sourceId && !selection && referenceUnavailable) return;
       const sessionId = targetSession.id;
       persistComposerPrefs(sessionId);
       const stamp = Date.now();
@@ -515,6 +537,7 @@ export function SideConversationRail({
         search_route: searchRoute,
         web_search: searchRoute !== "disabled",
         graph_action: "none",
+        ...(sourceId && !selection && excerpts.length ? { conversation_reference: { session_id: sourceId, message_ids: excerpts.map(item => item.id) } } : {}),
         ...(options?.uiAction ? { ui_action: options.uiAction } : {}),
         ...(options?.fileIds?.length ? { file_ids: options.fileIds } : {}),
         ...(options?.analysisOnly ? { analysis_only: true } : {}),
@@ -668,6 +691,9 @@ export function SideConversationRail({
       requestPreferences,
       setStreaming,
       workspaceId,
+      sourceId,
+      excerpts,
+      referenceUnavailable,
     ],
   );
 
@@ -1072,23 +1098,6 @@ export function SideConversationRail({
 
       {selectedSession || selection ? (
         <div className="right-rail-conversation__active chat-canvas-page rail-chat-surface">
-          {selection ? (
-            <div className="rail-selection-context">
-              <div className="flex items-center justify-between gap-2">
-                <span>选中内容</span>
-                <div className="flex items-center gap-1">
-                  {(["define", "explain"] as const).map((action) => (
-                    <Button key={action} aria-pressed={selection.action === action} className="h-6 px-2 text-[10px]"
-                      onClick={() => setSelectionAction(action)} size="xs" variant={selection.action === action ? "secondary" : "ghost"}>
-                      {action === "define" ? "定义" : "解释"}
-                    </Button>
-                  ))}
-                  <Button aria-label="关闭划词引用" onClick={() => { setSelection(null); onCloseSelection?.(); }} size="icon-xs" variant="ghost"><X className="size-3.5" /></Button>
-                </div>
-              </div>
-              <p>{selection.selectedText}</p>
-            </div>
-          ) : null}
           <PreviewPauseScopeContext.Provider value={workspaceTab ? { suspended: !workspaceTab.visible, activate: ignorePreviewInteraction, pin: ignorePreviewInteraction } : null}>
           <Conversation className="right-rail-conversation__messages-shell">
             <PartUIStateProvider sessionId={activeSessionId} workspaceId={workspaceId}>
@@ -1124,11 +1133,23 @@ export function SideConversationRail({
           <RailConversationComposer
             workspaceId={workspaceId}
             busy={Boolean(activeSessionId && streamingSessionIds.has(activeSessionId))}
-            disabled={!canSend || Boolean(activeSessionId && messages.isPending) || createSideSession.isPending || selectedSession?.status === "closed"}
+            disabled={!canSend || Boolean(activeSessionId && messages.isPending) || Boolean(sourceId && !selection && (referenceMessages.isPending || referenceUnavailable)) || createSideSession.isPending || selectedSession?.status === "closed"}
             inputRef={composerRef} label="侧边会话输入" placeholder="输入消息…" sendLabel="发送侧边会话消息" stopLabel="停止侧边会话生成"
             scrollButtonHostRef={setScrollButtonHost}
             value={inputDraft} onChange={updateDraft} onSubmit={() => void send()} onStop={() => void stop()} controls={modelControl}
           >
+            {sourceId ? <ConversationReferenceCard
+              key={`${sourceId}:${selection?.id || "session"}`}
+              title={source.data?.title || (initialSource?.session_id === sourceId && typeof initialSource.title === "string" ? initialSource.title : "来源会话")}
+              selection={Boolean(selection)}
+              status={selection ? "1 段原文" : referenceUnavailable ? "无法读取，可移除后继续" : referenceMessages.isPending ? "读取中…" : excerpts.length ? `最近 ${excerpts.length} 条消息` : "暂无可引用的消息"}
+              excerpts={selection ? [{ id: selection.sourceMessageId, role: "assistant", text: selection.selectedText }] : excerpts}
+              sourceHref={(id) => `/w/${encodeURIComponent(workspaceId)}/chat/${encodeURIComponent(sourceId)}?message=${encodeURIComponent(id)}`}
+              onRemove={() => { if (selection && !activeSessionId) { onCloseSelection?.(); return; } setSelection(null); setReferenceOverride("removed"); }}
+              actions={selection ? <div className="flex gap-1 px-2 pt-1">{(["define", "explain"] as const).map(action =>
+                <Button key={action} aria-pressed={selection.action === action} onClick={() => setSelectionAction(action)} size="xs" type="button" variant={selection.action === action ? "secondary" : "ghost"}>{action === "define" ? "定义" : "解释"}</Button>,
+              )}</div> : undefined}
+            /> : canAddReference ? <div className="rail-reference-add"><Button type="button" variant="ghost" size="xs" onClick={() => setReferenceOverride(workspaceTab!.mainSessionId!)}><Quote className="size-3.5" /> 引用左侧会话</Button></div> : null}
             {!modelsPending && !canSend ? <div className="mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>没有可用的模型，请先配置。</span>
               <Button onClick={() => navigate(`/w/${workspaceId}/settings/providers`)} size="xs" type="button" variant="outline">配置</Button>

@@ -2,7 +2,7 @@
 import "@/test/pdfjs-polyfills";
 
 import userEvent from "@testing-library/user-event";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -20,7 +20,7 @@ import { setSessionComposerPrefs } from "@/lib/session-composer-prefs";
 import { renderWithProviders } from "@/test/render";
 import { deferred } from "@/test/async";
 import type { Provider } from "@/types/providers";
-import type { Session } from "@/types/sessions";
+import type { Message, Session } from "@/types/sessions";
 
 import { SideConversationRail } from "./right-rail-panels";
 
@@ -154,6 +154,33 @@ describe("SideConversationRail selection entry", () => {
     vi.mocked(createSession).mockResolvedValue(sideSession);
     vi.mocked(cancelSessionMessage).mockResolvedValue(undefined);
 
+  });
+
+  it("sends only the bound source message IDs and stops attaching them after removal", async () => {
+    const user = userEvent.setup();
+    const source = { ...sideSession, id: PARENT_SESSION_ID, title: "操作系统概论", session_kind: "main" as const, parent_session_id: null };
+    const target = { ...sideSession, context_capsule: { side_reference: { session_id: source.id, title: source.title } } };
+    vi.mocked(listSessions).mockResolvedValue([source, target]);
+    vi.mocked(listSessionMessages).mockImplementation(async id => id === source.id ? [
+      { id: "os-answer", session_id: source.id, role: "assistant", status: "completed", content: "分时系统快速轮换 CPU。" } as Message,
+    ] : []);
+    vi.mocked(streamSessionMessage).mockImplementation(async function* () {
+      yield { id: "done", event: "message.completed", data: { type: "message.completed" } } as never;
+    });
+    renderWithProviders(<SideConversationRail workspaceId={WORKSPACE_ID} currentSessionId={target.id} focusSessionId={target.id}
+      workspaceTab={{ title: target.title, visible: true, mainSessionId: "another-left-session", onTitle: vi.fn(), onRunning: vi.fn() }} />);
+    const card = await screen.findByRole("button", { name: /参考会话.*操作系统概论/ });
+    await user.click(card);
+    expect(screen.getByRole("link", { name: /分时系统/ })).toHaveAttribute("href", expect.stringContaining(`${source.id}?message=os-answer`));
+    const input = screen.getByLabelText("侧边会话输入");
+    await waitFor(() => expect(input).toBeEnabled());
+    await user.type(input, "什么是分时系统？{Enter}");
+    await waitFor(() => expect(streamSessionMessage).toHaveBeenCalledWith(target.id, expect.objectContaining({ conversation_reference: { session_id: source.id, message_ids: ["os-answer"] } }), expect.anything()));
+    await user.click(screen.getByRole("button", { name: "移除引用" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送侧边会话消息" })).toBeInTheDocument());
+    await user.type(input, "换个问题{Enter}");
+    await waitFor(() => expect(vi.mocked(streamSessionMessage).mock.lastCall?.[1]).toMatchObject({ content: "换个问题" }));
+    expect(vi.mocked(streamSessionMessage).mock.lastCall?.[1]).not.toHaveProperty("conversation_reference");
   });
 
   it("creates nested-session explanations under the root parent", async () => {
@@ -304,7 +331,9 @@ describe("SideConversationRail selection entry", () => {
     expect(screen.getAllByRole("textbox")).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "选择分屏会话" }));
     await user.click(screen.getByRole("button", { name: /^划词解释 · 测试.*侧边对话/ }));
-    expect(screen.getByText("选中内容")).toBeInTheDocument();
+    const reference = screen.getByRole("region", { name: "会话引用" });
+    await user.click(within(reference).getByRole("button", { name: /划词引用/ }));
+    expect(within(reference).getByRole("link", { name: /选中的原文/ })).toHaveTextContent(SELECTED_TEXT);
     expect(screen.getByLabelText("引用模型回答")).toHaveTextContent(SELECTED_TEXT);
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(streamSessionMessage).toHaveBeenCalledTimes(1);

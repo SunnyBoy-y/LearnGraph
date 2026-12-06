@@ -1,0 +1,30 @@
+.rail-reference-card {
+  margin-block: 2px 12px;
+  isolation: isolate;
+  border: 1px solid color-mix(in srgb, var(--primary) 15%, var(--border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--primary) 4%, var(--card));
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--foreground) 5%, transparent);
+  color: var(--foreground);
+}
+.rail-reference-card__header { display: flex; min-width: 0; align-items: center; gap: 4px; padding: 5px; }
+.rail-reference-card__toggle, .rail-reference-card__remove {
+  display: flex; align-items: center; color: inherit; cursor: pointer; border-radius: 9px;
+}
+.rail-reference-card__toggle:hover, .rail-reference-card__remove:hover, .rail-reference-card__excerpt:hover { background: color-mix(in srgb, var(--primary) 8%, transparent); }
+.rail-reference-card__toggle:focus-visible, .rail-reference-card__remove:focus-visible, .rail-reference-card__excerpt:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.rail-reference-card__toggle { flex: 1; min-width: 0; gap: 9px; padding: 6px; text-align: left; }
+.rail-reference-card__icon { display: grid; flex: 0 0 30px; height: 30px; place-items: center; border-radius: 8px; color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, var(--card)); }
+.rail-reference-card__copy { display: grid; gap: 3px; min-width: 0; flex: 1; }
+.rail-reference-card__label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 7px; font-size: 11px; line-height: 1.2; color: var(--muted-foreground); }
+.rail-reference-card__label small { font-size: inherit; }
+.rail-reference-card__label small:not(:empty)::before { content: '·'; margin-right: 7px; }
+.rail-reference-card__copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; line-height: 1.35; }
+.rail-reference-card__chevron { flex: none; color: var(--muted-foreground); }
+[aria-expanded='true'] > .rail-reference-card__chevron { transform: rotate(180deg); }
+.rail-reference-card__remove { justify-content: center; flex: 0 0 32px; height: 32px; color: var(--muted-foreground); }
+.rail-reference-card__details { max-height: min(200px, 26vh); overflow: auto; overscroll-behavior: contain; margin: 0 9px 9px; padding-top: 5px; border-top: 1px solid var(--border); }
+.rail-reference-card__excerpt { display: block; padding: 6px 8px; border-radius: 7px; color: inherit; text-decoration: none; }
+.rail-reference-card__excerpt > span { display: flex; align-items: center; gap: 4px; color: var(--muted-foreground); font-size: 11px; }
+.rail-reference-card__excerpt p { margin-top: 3px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.rail-reference-add { display: flex; justify-content: flex-start; margin-block: 0 9px; }

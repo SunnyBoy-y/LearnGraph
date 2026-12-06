@@ -1,7 +1,7 @@
 import { ContextMenuProvider, useContextMenu } from '@/components/shared/context-menu'
 import type { ContextTarget } from '@/components/shared/context-actions'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from 'react'
-import { Archive, ArrowDown, ArrowUp, Check, Folder, FolderOpen, ListChecks, LoaderCircle, MoreHorizontal, Pencil, Pin, Plus, Save, Share2, Trash2, X } from 'lucide-react'
+import { Archive, ArrowDown, ArrowUp, Check, Folder, FolderOpen, ListChecks, LoaderCircle, MoreHorizontal, PanelRight, Pencil, Pin, Plus, Save, Share2, Trash2, X } from 'lucide-react'
 import { toast } from '@/lib/notifications'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -53,6 +53,7 @@ function SessionProjectsContent({
   onToggleSessionPin,
   onToggleSessionArchive,
   onShareSession,
+  onOpenSessionInSplit,
   onSelectProject,
   onSelectSession,
   projectSortMode = DEFAULT_PROJECT_SORT_MODE,
@@ -97,6 +98,7 @@ function SessionProjectsContent({
   onToggleSessionPin: (session: SidebarSession) => void;
   onToggleSessionArchive: (session: SidebarSession) => void;
   onShareSession: (session: SidebarSession) => void;
+  onOpenSessionInSplit?: (session: SidebarSession) => void;
   onSelectProject: (projectId?: string) => void;
   onSelectSession: (sessionId: string, project?: SidebarProject) => void;
   projectSortMode?: ProjectSortMode;
@@ -592,6 +594,7 @@ function SessionProjectsContent({
     const voiceActive = isVoiceSessionActive(workspaceId, session.id);
     const activity = getSessionActivity(session.id);
     const target: ContextTarget = { kind: "session", id: session.id, title: displayTitle, actions: () => [
+      ...(onOpenSessionInSplit && session.id !== activeSessionId ? [{ id: "open-in-split", label: "在右侧打开", icon: <PanelRight className="size-3.5" />, run: () => onOpenSessionInSplit(session) }] : []),
       { id: "share", label: "分享", icon: <Share2 className="size-3.5" />, run: () => onShareSession(session) },
       { id: "rename", label: "重命名", icon: <Pencil className="size-3.5" />, run: () => beginSessionRename(session) },
       { id: "pin", label: session.pinned ? "取消置顶" : "置顶聊天", icon: <Pin className={cn("size-3.5", session.pinned && "sidebar-project__pin-icon--pinned")} />, run: () => onToggleSessionPin(session) },

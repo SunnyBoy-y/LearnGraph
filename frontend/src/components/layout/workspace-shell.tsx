@@ -64,6 +64,7 @@ import { toast } from '@/lib/notifications';
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { WorkspaceTabs } from "@/features/chat/workspace-tabs";
+import { WORKSPACE_SPLIT_SESSION_PARAM } from "@/features/chat/workspace-tabs-state";
 import { useModalDrawerFocus } from "./use-modal-drawer-focus";
 import { useWorkspaceRailResize } from "./use-workspace-rail-resize";
 import { useSessionNavigator } from "./use-session-navigator";
@@ -1959,6 +1960,13 @@ function SidebarNav({
           onToggleSessionPin={(session) => void toggleSessionPin(session)}
           onToggleSessionArchive={(session) => void toggleSessionArchive(session)}
           onShareSession={(session) => void shareSession(session)}
+          onOpenSessionInSplit={(session) => {
+            const inChat = pathname.includes("/chat/");
+            const params = new URLSearchParams(inChat ? search : "");
+            params.set(WORKSPACE_SPLIT_SESSION_PARAM, session.id);
+            navigate({ pathname: inChat ? pathname : `/w/${encodeURIComponent(workspaceId)}/chat/new`, search: params.toString() });
+            onNavigate?.();
+          }}
           onRequestSessionBatchDeletion={(sessions) =>
             void requestDeletion({ kind: "session_batch", sessions })
           }
@@ -3776,7 +3784,7 @@ function WorkspaceShellContent() {
   const showRailToggle = (isChat || isMemory) && !isGoalClarify;
   const previewParams = new URLSearchParams(search);
   const railSessionId = previewParams.get("sidebarSession") ?? pathname.match(/\/chat\/([^/]+)/)?.[1];
-  const previewFileRequested = isChat && (previewParams.has("previewFile") || previewParams.has("previewArtifact"));
+  const previewFileRequested = isChat && (previewParams.has("previewFile") || previewParams.has("previewArtifact") || previewParams.has(WORKSPACE_SPLIT_SESSION_PARAM));
   useEffect(() => {
     setGraphDrawerOpen(false);
   }, [pathname]);

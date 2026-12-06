@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -68,6 +68,7 @@ class SessionCreateRequest(BaseModel):
     # Defaults to "main"; nested 划词解释 / side threads use "side".
     session_kind: Literal["main", "concept_branch", "side", "standalone"] | None = None
     memory_enabled: bool = False
+    reference_session_id: str | None = Field(default=None, min_length=1, max_length=36)
 
 
 class SessionUpdateRequest(BaseModel):
@@ -461,6 +462,11 @@ class WorkspaceContextSnapshot(BaseModel):
     pinned_references: list[WorkspacePinnedReference] = Field(default_factory=list, max_length=8)
 
 
+class ConversationReference(BaseModel):
+    session_id: str = Field(min_length=1, max_length=36)
+    message_ids: list[Annotated[str, Field(min_length=1, max_length=36)]] = Field(min_length=1, max_length=6)
+
+
 class MessageCreateRequest(BaseModel):
     client_location: LocationRequest | None = Field(default=None, exclude=True)
     content: str = Field(min_length=1, max_length=50_000)
@@ -482,6 +488,7 @@ class MessageCreateRequest(BaseModel):
     file_ids: list[str] = Field(default_factory=list, max_length=20)
     document_selection: DocumentSelectionContext | None = None
     selection_context: MessageSelectionContext | None = None
+    conversation_reference: ConversationReference | None = None
     workspace_context: WorkspaceContextSnapshot | None = None
     model_id: str | None = Field(default=None, min_length=1, max_length=160)
     provider_id: str | None = Field(default=None, min_length=1, max_length=36)

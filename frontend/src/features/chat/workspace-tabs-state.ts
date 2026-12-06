@@ -5,6 +5,7 @@ export const workspaceToolLabels = {
   learning: '图谱', files: '会话文件', capability: '能力成长', voice: '语音延迟',
 } as const
 export type WorkspaceTool = keyof typeof workspaceToolLabels
+export const WORKSPACE_SPLIT_SESSION_PARAM = 'splitSession'
 export type WorkspaceTab = {
   id: string
   kind: WorkspaceTool | 'chat' | 'file' | 'artifact' | 'launcher'
