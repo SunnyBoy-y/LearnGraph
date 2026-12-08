@@ -32,6 +32,7 @@ from app.domain.models import ChatSession, DurableJob, Message, MessageSubmissio
 from app.domain.schemas.chat import MessageCreateRequest, SessionCreateRequest
 from app.services.authorization import AuthorizationService
 from app.services.durable_queue import DurableQueue
+from app.services import im_channel_task_adapter as task_adapter
 from app.services.im_commands import is_deterministic_command
 
 
@@ -41,7 +42,7 @@ _INBOUND_MAX_FOLLOWERS = 10
 
 
 def _can_batch_inbound(row: IMInbound) -> bool:
-    return bool(row.text.strip() or (row.media_json or "").strip()) and not is_deterministic_command(row.text)
+    return bool(row.text.strip() or (row.media_json or "").strip()) and not is_deterministic_command(task_adapter.authored(row))
 
 
 def feishu_connection() -> str | None:
@@ -197,6 +198,10 @@ def _store_feishu_placeholder(row_id: str, message_id: str, *, db: Session | Non
             value = f"{_FEISHU_PLACEHOLDER_PREFIX}{message_id}"
             if ctx_row is None:
                 db.add(IMMessageContext(inbound_id=row_id, context_token=value))
+            elif ctx_row.context_token.lstrip().startswith("{"):
+                envelope = json.loads(ctx_row.context_token)
+                envelope["placeholder_id"] = message_id
+                ctx_row.context_token = json.dumps(envelope)
             else:
                 ctx_row.context_token = value
             db.commit()
@@ -214,7 +219,14 @@ def _pop_feishu_placeholder(row_id: str, *, db: Session | None = None) -> str | 
     if db is not None:
         try:
             ctx_row = db.get(IMMessageContext, row_id)
-            if ctx_row and ctx_row.context_token.startswith(_FEISHU_PLACEHOLDER_PREFIX):
+            if ctx_row and ctx_row.context_token.lstrip().startswith("{"):
+                envelope = json.loads(ctx_row.context_token)
+                stored = envelope.pop("placeholder_id", None)
+                if stored:
+                    mid = mid or stored
+                    ctx_row.context_token = json.dumps(envelope)
+                    db.commit()
+            elif ctx_row and ctx_row.context_token.startswith(_FEISHU_PLACEHOLDER_PREFIX):
                 db_mid = ctx_row.context_token[len(_FEISHU_PLACEHOLDER_PREFIX):].strip()
                 if not mid and db_mid:
                     mid = db_mid
@@ -339,6 +351,7 @@ def restore_quote_from_cache(
     *,
     connection: str,
     ref_message_id: str,
+    scope_id: str | None = None,
 ) -> tuple[str, list[dict]]:
     if not connection or not ref_message_id:
         return "", []
@@ -351,7 +364,7 @@ def restore_quote_from_cache(
         )
     except Exception:
         return "", []
-    if cached is None:
+    if cached is None or (scope_id is not None and cached.chat_id != scope_id):
         return "", []
     now = utc_now()
     q_text = ""
@@ -371,19 +384,13 @@ def restore_quote_from_cache(
 
 
 def _parse_feishu_reply_context(db: Session, row_id: str, fallback_sender: str) -> dict[str, str]:
+    inbound = db.get(IMInbound, row_id)
+    if not inbound:
+        raise AppError(409, "channel_origin_missing", "无法确认原飞书会话。")
     msg_ctx = db.get(IMMessageContext, row_id)
-    if msg_ctx and msg_ctx.context_token and msg_ctx.context_token.lstrip().startswith("{"):
-        try:
-            data = json.loads(msg_ctx.context_token)
-            if isinstance(data, dict) and data.get("chat_type") == "group" and data.get("chat_id"):
-                return {
-                    "receive_id": str(data["chat_id"]),
-                    "receive_id_type": "chat_id",
-                    "reply_message_id": str(data.get("message_id") or ""),
-                }
-        except ValueError:
-            pass
-    return {"receive_id": fallback_sender, "receive_id_type": "open_id", "reply_message_id": ""}
+    route = task_adapter.audience(inbound.connection, fallback_sender, inbound.message_id,
+                                 msg_ctx.context_token if msg_ctx else None)
+    return {k: route[k] for k in ("receive_id", "receive_id_type", "reply_message_id")}
 
 
 def intake(
@@ -394,6 +401,7 @@ def intake(
     text: str,
     *,
     context_token: str | None = None,
+    authored_text: str | None = None,
     media: list[dict] | None = None,
     ref_message_id: str | None = None,
 ) -> None:
@@ -402,11 +410,26 @@ def intake(
     if db.scalar(select(IMInbound.id).where(IMInbound.connection == connection, IMInbound.message_id == message_id)):
         return
     binding = db.scalar(select(IMBinding).where(IMBinding.connection == connection, IMBinding.sender == sender))
+    route = task_adapter.audience(connection, sender, message_id, context_token)
+    group = route["receive_id_type"] == "chat_id"
     has_media = bool(media)
     if not text.strip() and not has_media:
         return
-    command = text.split(maxsplit=1) if text.strip() else []
+    own_text = (authored_text if authored_text is not None else ("" if "[引用" in text else text)).strip()
+    command = own_text.split(maxsplit=1) if own_text else []
     is_bind = bool(command and command[0] == "/bind")
+    if group and (is_bind or not binding):
+        # Never bind an account in a shared room or drop an unbound group message into a DM.
+        return
+    if group:
+        envelope = json.loads(context_token or "{}")
+        envelope.pop("scope_thread_id", None)  # scope overrides may only come from our own receipts
+        route = task_adapter.audience(connection, sender, message_id, json.dumps(envelope))
+        if envelope.get("verify_reply_parent"):
+            if not task_adapter.verify_group_parent(db, binding, route, envelope):
+                return
+        context_token = json.dumps(envelope, ensure_ascii=False)
+        route = task_adapter.audience(connection, sender, message_id, context_token)
     if is_bind:
         bind_code = command[1].strip() if len(command) == 2 else ""
         if len(bind_code) != 24:
@@ -480,13 +503,14 @@ def intake(
             context_token=context_token,
         )
         return
+    conv = task_adapter.conversation_for_route(db, binding, route) if not is_bind else None
     tts_requested = False
     clean_text = "" if is_bind else text
     if not is_bind and text.strip():
         tts_requested, clean_text = detect_tts_request(text)
     merged_media: list[dict] = list(media) if isinstance(media, list) else []
     if not is_bind and ref_message_id:
-        q_text, q_media = restore_quote_from_cache(db, connection=connection, ref_message_id=ref_message_id)
+        q_text, q_media = restore_quote_from_cache(db, connection=connection, ref_message_id=ref_message_id, scope_id=conv.id)
         if not q_text and not q_media and connection.startswith("feishu:"):
             try:
                 from app.core.config import get_settings
@@ -496,7 +520,11 @@ def intake(
                 if cfg is not None and f"feishu:{cfg.app_id}" == connection:
                     app_secret, domain = decrypt_feishu_credentials(get_settings(), cfg)
                     detail = fetch_message_detail(ref_message_id, app_id=cfg.app_id, app_secret=app_secret, domain=domain)
-                    if detail:
+                    # The message API is tenant-wide; a reference is not permission to read a different chat.
+                    envelope = json.loads(context_token or "{}")
+                    same_room = detail and detail.get("chat_id") and detail["chat_id"] == envelope.get("chat_id")
+                    same_topic = not group or (detail and (detail.get("thread_id") or "") == route["thread_id"])
+                    if same_room and same_topic:
                         q_text = detail.get("text") or ""
                         q_media = detail.get("media") or []
             except Exception:
@@ -508,7 +536,7 @@ def intake(
             for qm in q_media:
                 k = qm.get("file_key") or qm.get("encrypt_query_param") or qm.get("filename")
                 if k not in existing_keys:
-                    merged_media.append(qm)
+                    merged_media.append({**qm, "authored_voice": False})
     media_json = json.dumps(merged_media, ensure_ascii=False) if (not is_bind and merged_media) else ""
     if not is_bind:
         cache_quote_message(
@@ -518,6 +546,7 @@ def intake(
             sender=sender,
             text=clean_text,
             media=merged_media,
+            chat_id=conv.id,
         )
     try:
         db.flush()
@@ -527,6 +556,7 @@ def intake(
             message_id=message_id,
             binding_id=binding.id,
             text=clean_text,
+            authored_text="" if is_bind else own_text,
             media_json=media_json,
             tts_requested=tts_requested,
         )
@@ -540,6 +570,7 @@ def intake(
             record_inbound_channel_message(
                 db,
                 binding=binding,
+                conversation=conv,
                 external_message_id=message_id,
                 text=clean_text,
                 media_parts=merged_media or None,
@@ -706,6 +737,8 @@ def _prepare_inbound_media(
             )
             if transcript:
                 asr_transcripts.append(transcript)
+                if item.get("authored_voice") and transcript not in (row.authored_text or ""):
+                    row.authored_text = "\n".join(t for t in (row.authored_text, transcript[:8000]) if t)[:8000]
             else:
                 audio_asr_failed = True
         else:
@@ -719,6 +752,7 @@ def _prepare_inbound_media(
         sync_inbound_message_parts(
             db,
             binding=binding,
+            conversation=task_adapter.conversation_for_route(db, binding, task_adapter.row_route(db, row, binding)),
             external_message_id=row.message_id,
             resolved_files=resolved_ledger_files,
             transcript_text="\n".join(asr_transcripts).strip() if asr_transcripts else None,
@@ -910,6 +944,8 @@ def _answer(
             channel_binding_id=binding.id,
         )
     )
+    from app.services.channel_task_tools import bind_channel_task_tool
+    bind_channel_task_tool(service, db, row, binding, text=task_adapter.authored(row), file_ids=file_ids or [])
     query = select(MessageSubmission).where(MessageSubmission.workspace_id == row.workspace_id,
                                             MessageSubmission.session_id == session_id, MessageSubmission.idempotency_key_hash == digest(key))
     submission = db.scalar(query)
@@ -1224,6 +1260,9 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
     if older:
         return False
     binding, ctx = target
+    route = task_adapter.row_route(db, row, binding)
+    group = route["receive_id_type"] == "chat_id"
+    conv = task_adapter.conversation_for_route(db, binding, route)
     has_media = bool((row.media_json or "").strip())
     from app.services.im_commands import dispatch_im_command
 
@@ -1246,13 +1285,31 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
         anchor_time = row.created_at.replace(tzinfo=timezone.utc) if row.created_at.tzinfo is None else row.created_at
         last_time = anchor_time
         batch = []
+        batch_has_text = bool(row.text.strip())
+        batch_has_media = has_media
+        from app.services.channel_task_runner import may_route
+        batch_has_task_request = may_route(task_adapter.authored(row))
+        audience = task_adapter.audience_key(route)
         for next_row in following_rows:
             n_created = next_row.created_at.replace(tzinfo=timezone.utc) if next_row.created_at.tzinfo is None else next_row.created_at
             if (n_created - last_time) > _INBOUND_QUIET_WINDOW or (n_created - anchor_time) > _INBOUND_MAX_WINDOW:
                 break
             if not _can_batch_inbound(next_row):
                 break
+            if task_adapter.audience_key(task_adapter.row_route(db, next_row, binding)) != audience:
+                break
+            next_has_text = bool(next_row.text.strip())
+            next_has_media = bool((next_row.media_json or "").strip())
+            next_has_task_request = may_route(task_adapter.authored(next_row))
+            # Hold a burst of attachments together, not separate questions or steering events.
+            if batch_has_text and next_has_text and (
+                not (batch_has_media or next_has_media) or batch_has_task_request or next_has_task_request
+            ):
+                break
             batch.append(next_row)
+            batch_has_text = batch_has_text or next_has_text
+            batch_has_media = batch_has_media or next_has_media
+            batch_has_task_request = batch_has_task_request or next_has_task_request
             last_time = n_created
         else:
             if wait_for_batch and len(batch) < _INBOUND_MAX_FOLLOWERS:
@@ -1262,6 +1319,7 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
                     return remaining
         if batch:
             merged_texts = [row.text.strip()] if row.text.strip() else []
+            merged_authored = [task_adapter.authored(row)]
             merged_media: list[dict] = []
             if has_media:
                 try:
@@ -1273,6 +1331,7 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
             for next_row in batch:
                 if next_row.text.strip():
                     merged_texts.append(next_row.text.strip())
+                merged_authored.append(task_adapter.authored(next_row))
                 if (next_row.media_json or "").strip():
                     try:
                         nm = json.loads(next_row.media_json)
@@ -1282,80 +1341,101 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
                         pass
                 if next_row.tts_requested:
                     row.tts_requested = True
-                next_row.status, next_row.text, next_row.media_json = "processed", "", ""
+                next_row.status, next_row.text, next_row.authored_text, next_row.media_json = "processed", "", "", ""
             row.text = "\n".join(merged_texts)
+            row.authored_text = "\n".join(value for value in merged_authored if value)[:8000]
             row.media_json = json.dumps(merged_media, ensure_ascii=False) if merged_media else ""
             has_media = bool(merged_media)
             db.commit()
 
+    task_reply = None
     if not row.text and not has_media:
         from app.services.im_commands import WELCOME_COMMAND_SUMMARY
 
         text = WELCOME_COMMAND_SUMMARY
         outbound_media: list[dict] = []
-    elif not has_media and (cmd_result := dispatch_im_command(db, binding, row.text)) is not None:
+    elif group and not has_media and is_deterministic_command(task_adapter.authored(row)):
+        text, outbound_media = "账号、模型和私聊会话设置仅可在私聊中操作。", []
+    elif not has_media and (cmd_result := dispatch_im_command(db, binding, task_adapter.authored(row))) is not None:
         text = cmd_result.reply
         outbound_media = []
     else:
         wechat_thinking_timer: threading.Timer | None = None
-        if settings is not None:
-            if row.connection.startswith("wechat:"):
-                try:
-                    cfg = wechat_config_for_user(db, user_id=binding.user_id, workspace_id=binding.workspace_id)
-                    if cfg is not None and f"wechat:{cfg.app_id}" == row.connection:
-                        bot_token, base_url, _ilink_uid = decrypt_wechat_credentials(settings, cfg)
-                        msg_ctx = db.get(IMMessageContext, row.id)
-                        state = db.get(IMChannelState, cfg.id)
-                        ctx_token = (msg_ctx.context_token if msg_ctx else "") or (state.context_token if state else "")
-                        if ctx_token:
-                            sender_id = binding.sender
-                            thinking_nonce = f"thinking-{row.id}"
-
-                            def _send_delayed_wechat_thinking() -> None:
-                                try:
-                                    from app.services.im_wechat import send_text as send_wechat_text
-
-                                    send_wechat_text(
-                                        sender_id,
-                                        "⏳ 正在思考中，请稍候…",
-                                        thinking_nonce,
-                                        bot_token=bot_token,
-                                        base_url=base_url,
-                                        context_token=ctx_token,
-                                    )
-                                except Exception:
-                                    pass
-
-                            wechat_thinking_timer = threading.Timer(8.0, _send_delayed_wechat_thinking)
-                            wechat_thinking_timer.daemon = True
-                            wechat_thinking_timer.start()
-                except Exception:
-                    pass
-            else:
-                try:
-                    cfg = feishu_config_for_user(db, user_id=binding.user_id, workspace_id=binding.workspace_id)
-                    if cfg is not None and f"feishu:{cfg.app_id}" == row.connection:
-                        from app.services.im_feishu import send_thinking_card
-
-                        app_secret, domain = decrypt_feishu_credentials(settings, cfg)
-                        reply_ctx = _parse_feishu_reply_context(db, row.id, binding.sender)
-                        mid = send_thinking_card(
-                            reply_ctx["receive_id"],
-                            row.id,
-                            app_id=cfg.app_id,
-                            app_secret=app_secret,
-                            domain=domain,
-                            receive_id_type=reply_ctx["receive_id_type"],
-                            reply_message_id=reply_ctx["reply_message_id"] or None,
-                        )
-                        if mid:
-                            _store_feishu_placeholder(row.id, mid, db=db)
-                except Exception:
-                    pass
+        prompt, file_ids, origin = row.text, [], None
         try:
             if has_media:
-                prompt_text, file_ids = _prepare_inbound_media(db, settings, row, binding, ctx)
-                text = _answer(db, settings, row, binding, ctx, prompt_text=prompt_text, file_ids=file_ids)
+                prompt, file_ids = _prepare_inbound_media(db, settings, row, binding, ctx)
+            if settings is not None:
+                from app.services.channel_task_runner import may_route, route_channel_request
+                if group or file_ids or may_route(task_adapter.authored(row)):
+                    origin = task_adapter.make_scope(db, row, binding, conv, route)
+            if origin is not None:
+                from app.domain.models import FileRecord
+                attachments = [{"id": f.id, "name": f.original_name} for fid in file_ids
+                               if (f := db.get(FileRecord, fid)) is not None and f.workspace_id == row.workspace_id]
+                task_reply = route_channel_request(db, origin=origin, event_id=row.message_id, text=task_adapter.authored(row), attachments=attachments)
+            if settings is not None and task_reply is None and not group:
+                if row.connection.startswith("wechat:"):
+                    try:
+                        cfg = wechat_config_for_user(db, user_id=binding.user_id, workspace_id=binding.workspace_id)
+                        if cfg is not None and f"wechat:{cfg.app_id}" == row.connection:
+                            bot_token, base_url, _ilink_uid = decrypt_wechat_credentials(settings, cfg)
+                            msg_ctx = db.get(IMMessageContext, row.id)
+                            ctx_token = msg_ctx.context_token if msg_ctx else ""
+                            if ctx_token:
+                                sender_id = binding.sender
+                                thinking_nonce = f"thinking-{row.id}"
+
+                                def _send_delayed_wechat_thinking() -> None:
+                                    try:
+                                        from app.services.im_wechat import send_text as send_wechat_text
+
+                                        send_wechat_text(
+                                            sender_id,
+                                            "⏳ 正在思考中，请稍候…",
+                                            thinking_nonce,
+                                            bot_token=bot_token,
+                                            base_url=base_url,
+                                            context_token=ctx_token,
+                                        )
+                                    except Exception:
+                                        pass
+
+                                wechat_thinking_timer = threading.Timer(8.0, _send_delayed_wechat_thinking)
+                                wechat_thinking_timer.daemon = True
+                                wechat_thinking_timer.start()
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        cfg = feishu_config_for_user(db, user_id=binding.user_id, workspace_id=binding.workspace_id)
+                        if cfg is not None and f"feishu:{cfg.app_id}" == row.connection:
+                            from app.services.im_feishu import send_thinking_card
+
+                            app_secret, domain = decrypt_feishu_credentials(settings, cfg)
+                            reply_ctx = _parse_feishu_reply_context(db, row.id, binding.sender)
+                            mid = send_thinking_card(
+                                reply_ctx["receive_id"],
+                                row.id,
+                                app_id=cfg.app_id,
+                                app_secret=app_secret,
+                                domain=domain,
+                                receive_id_type=reply_ctx["receive_id_type"],
+                                reply_message_id=reply_ctx["reply_message_id"] or None,
+                            )
+                            if mid:
+                                _store_feishu_placeholder(row.id, mid, db=db)
+                    except Exception:
+                        pass
+            if task_reply is not None:
+                text = task_reply.text
+            elif group:
+                from app.services.channel_task_runner import scoped_inline_reply
+                if origin is None:
+                    raise AppError(409, "channel_scope_missing", "无法确认当前群聊。")
+                text = scoped_inline_reply(db, origin=origin, text=prompt)
+            elif has_media:
+                text = _answer(db, settings, row, binding, ctx, prompt_text=prompt, file_ids=file_ids)
             else:
                 text = _answer(db, settings, row, binding, ctx)
         except AppError as exc:
@@ -1374,7 +1454,7 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
         if (utc_now() - row.created_at.replace(tzinfo=timezone.utc)) < timedelta(minutes=20):
             return False
         text = "这次生成中断，请在 LearnGraph 查看会话。"
-    if text and (row.tts_requested or "```html" in text.casefold() or "<html" in text.casefold() or binding.session_id):
+    if text and not group and task_reply is None and (row.tts_requested or "```html" in text.casefold() or "<html" in text.casefold() or binding.session_id):
         if settings is not None:
             text, outbound_media = _build_outbound_media(db, settings, row, binding, ctx, text)
     encoded = text.encode("utf-8")
@@ -1384,23 +1464,28 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
             encoded[:24000].decode("utf-8", errors="ignore")
             + f"\n\n（内容过长已截断，完整内容请在 LearnGraph 网页端「{channel_session_title}」会话中查看。）"
         )
-    row.status, row.text, row.media_json = "processed", "", ""
+    row.status, row.text, row.authored_text, row.media_json = "processed", "", "", ""
+    partial_guard = None
+    if getattr(task_reply, "status", None) == "partial":
+        partial_guard = {"task_id": task_reply.task_id, "version": getattr(task_reply, "version", None)}
+    outbound_payload = {"partial_guard": partial_guard} if partial_guard else outbound_media
     db.add(IMOutbound(
         id=row.id,
         workspace_id=row.workspace_id,
         text=text,
-        media_json=json.dumps(outbound_media, ensure_ascii=False) if outbound_media else "",
+        media_json=json.dumps(outbound_payload, ensure_ascii=False) if outbound_payload else "",
     ))
     from app.services.channel_hub import create_outbound_channel_message
 
     create_outbound_channel_message(
         db,
         binding=binding,
-        text=text,
+        conversation=conv,
+        text="阶段结果等待回传。" if partial_guard else text,
         media_parts=outbound_media,
         external_message_id=f"im_outbound:{row.id}",
         source_kind="channel_chat",
-        source_session_id=binding.session_id,
+        source_session_id=conv.default_session_id,
         sender_role="assistant",
         idempotency_key=f"im_outbound:{row.id}",
         initial_status="pending",
@@ -1509,13 +1594,25 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
     resolved_settings = settings or get_settings()
     target = _target(db, row)
     media_items: list[dict] = []
+    partial_guard = None
     if outbound.media_json:
         try:
             parsed_media = json.loads(outbound.media_json)
             if isinstance(parsed_media, list):
                 media_items = parsed_media
+            elif isinstance(parsed_media, dict):
+                partial_guard = parsed_media.get("partial_guard") or {}
         except ValueError:
             media_items = []
+    partial_text = outbound.text if partial_guard is not None else None
+    if partial_guard is not None and not task_adapter.partial_delivery_allowed(db, row, target, partial_guard):
+        from app.services.channel_hub import update_outbound_delivery_status
+        outbound.status, outbound.text, outbound.media_json = "cancelled", "", ""
+        update_outbound_delivery_status(db, external_message_id=f"im_outbound:{row.id}",
+            workspace_id=row.workspace_id, status="failed", error_code="channel_task_partial_superseded",
+            error_message="任务或资料权限已变化，未发送旧阶段结果。")
+        db.commit()
+        return
     if not target:
         outbound.status, outbound.text, outbound.media_json = "cancelled", "", ""
         from app.services.channel_hub import update_outbound_delivery_status
@@ -1548,8 +1645,7 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
         else:
             bot_token, base_url, _ilink_user_id = decrypt_wechat_credentials(resolved_settings, cfg)
             msg_ctx = db.get(IMMessageContext, row.id)
-            state = db.get(IMChannelState, cfg.id)
-            context_token = (msg_ctx.context_token if msg_ctx else "") or (state.context_token if state else "")
+            context_token = msg_ctx.context_token if msg_ctx else ""
             outbound.status = "sending"
             outbound.first_attempt_at = outbound.first_attempt_at or utc_now()
             from app.services.channel_hub import update_outbound_delivery_status
@@ -1661,6 +1757,8 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                     feishu_call_kwargs["receive_id_type"] = reply_ctx["receive_id_type"]
                 if reply_ctx["reply_message_id"]:
                     feishu_call_kwargs["reply_message_id"] = reply_ctx["reply_message_id"]
+                    if task_adapter.row_route(db, row, target[0])["thread_id"]:
+                        feishu_call_kwargs["reply_in_thread"] = True
                 if placeholder_id:
                     feishu_call_kwargs["placeholder_id"] = placeholder_id
                 outbound.receipt = send_feishu_text(
@@ -1697,6 +1795,8 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                     f"fail-{row.id}",
                     placeholder_id=placeholder_id,
                     receive_id_type=reply_ctx["receive_id_type"],
+                    reply_message_id=reply_ctx["reply_message_id"] or None,
+                    reply_in_thread=bool(task_adapter.row_route(db, row, target[0])["thread_id"]),
                     **send_kwargs,
                 )
             except Exception:
@@ -1711,8 +1811,8 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                 error_message=exc.message,
             )
         else:
-            outbound.status, outbound.text, outbound.media_json = "sent", "", ""
             if outbound.receipt:
+                conv = task_adapter.conversation_for_route(db, target[0], task_adapter.row_route(db, row, target[0]))
                 cache_quote_message(
                     db,
                     connection=row.connection,
@@ -1720,7 +1820,9 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                     sender="assistant",
                     text=outbound.text,
                     media=media_items,
+                    chat_id=conv.id,
                 )
+            outbound.status, outbound.text, outbound.media_json = "sent", "", ""
             update_outbound_delivery_status(
                 db,
                 external_message_id=f"im_outbound:{row.id}",
@@ -1728,6 +1830,12 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                 status="accepted",
                 receipt=outbound.receipt,
             )
+    if partial_text and outbound.status == "sent":
+        from app.domain.im_models import ChannelMessage
+        entry = db.scalar(select(ChannelMessage).where(ChannelMessage.workspace_id == row.workspace_id,
+            ChannelMessage.external_message_id == f"im_outbound:{row.id}", ChannelMessage.direction == "outbound"))
+        if entry is not None:
+            entry.text = partial_text
     db.commit()
 
 

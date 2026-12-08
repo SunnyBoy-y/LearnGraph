@@ -70,6 +70,7 @@ import { useComposerDictation } from '@/hooks/use-composer-dictation'
 import { toast } from '@/lib/notifications'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import { cn } from '@/lib/utils'
+import { ChannelTasksDialog } from './channel-tasks-dialog'
 import { ChannelAttachmentPart } from './channel-attachment-part'
 import {
   ChannelAgentSelector,
@@ -895,6 +896,7 @@ export function ChannelHubPage() {
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    <ChannelTasksDialog key={activeConversation.id} workspaceId={workspaceId} conversationId={activeConversation.id} title={activeConversation.title} />
                     {livingAgentEnabled && <ChannelAgentSelector
                       conversation={activeConversation}
                       identities={identities}

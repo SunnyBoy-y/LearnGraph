@@ -71,6 +71,8 @@ class IMInbound(Base, TimestampMixin, WorkspaceScopedMixin):
     # Immutable generation of the binding. Unbind/rebind never resumes old work.
     binding_id: Mapped[str] = mapped_column(String(36), index=True)
     text: Mapped[str] = mapped_column(Text)
+    # Authored text is separated from quoted/forwarded evidence before task control routing.
+    authored_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     media_json: Mapped[str] = mapped_column(Text, default="")
     tts_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(24), default="queued")
