@@ -216,6 +216,9 @@ class AgentToolRuntime:
         # Clock is a host-local, side-effect-free fact. Always expose it in Agent
         # mode so the model does not guess "today" from training data.
         definitions = list(self._clock_tool_definitions())
+        from app.services import desktop_shell
+        if desktop_shell.enabled(self):
+            definitions.append(desktop_shell.definition())
         # Result recovery also applies to large non-sandbox tool results and
         # requires no code-execution permission.
         definitions.extend(d for d in SandboxAgentWorkspaceService.agent_tool_definitions()
@@ -3347,6 +3350,9 @@ class AgentToolRuntime:
             )
         try:
             arguments = self._parse_arguments(function.get("arguments"), tool_name=name)
+            from app.services import desktop_shell
+            if name == desktop_shell.TOOL:
+                return desktop_shell.execute(self, arguments, turn_id=source_message_id)
             from app.services.learning_resource_tools import RESOURCE_TOOL_NAMES, execute_resource_tool
             if name in RESOURCE_TOOL_NAMES:
                 result = execute_resource_tool(

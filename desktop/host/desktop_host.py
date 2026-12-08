@@ -121,6 +121,8 @@ def session_values() -> dict[str, str]:
                            last_seen_at=now, user_agent="LearnGraph Windows Desktop",
                            ip_address="127.0.0.1"))
         db.commit()
+        from app.services.desktop_shell import register_login
+        register_login(session_id, Path.cwd())
         return {
             "learngraph.access_token": token, "learngraph.workspace_id": "admin-workspace",
             "learngraph.user_id": user.id, "learngraph.username": user.username,
