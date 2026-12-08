@@ -160,6 +160,10 @@ class DurableQueue:
                 continue
             if candidate.lease_token:
                 self._end_attempt(candidate.lease_token, "lease_expired", now, "lease_expired")
+            if exhausted and candidate.kind in {"channel_task.run", "channel_task.deliver"}:
+                from app.services.channel_tasks import recover_exhausted_job
+
+                recover_exhausted_job(self.db, candidate.id)
             if not exhausted:
                 self.db.add(DurableJobAttempt(
                     lease_token=token, job_id=candidate.id, workspace_id=candidate.workspace_id,
@@ -432,6 +436,10 @@ def _execute_claimed_job(queue, job, settings, on_heartbeat):
 
                 run_chat_continue_once(job.payload)
                 queue.complete(job)
+            elif job.kind in {"channel_task.run", "channel_task.deliver"}:
+                from app.services.channel_task_runner import execute_task_job
+
+                execute_task_job(queue, job)
             elif job.kind in {"im.process", "im.send"}:
                 from app.services.im_channels import deliver, process
 

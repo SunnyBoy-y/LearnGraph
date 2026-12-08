@@ -239,6 +239,9 @@ class AgentToolRuntime:
         definitions.extend(sticker_tools())
         from app.services.im_tools import tool_definitions as im_tool_definitions
         definitions.extend(im_tool_definitions())
+        if callable(getattr(self, "_channel_task_command", None)):
+            from app.services.channel_task_tools import tool_definition as channel_task_tool
+            definitions.append(channel_task_tool())
         from app.services.feishu_ecosystem import tool_definitions as feishu_ecosystem_tools
         definitions.extend(feishu_ecosystem_tools())
         definitions.extend(self._learning_orchestration_tool_definitions())
@@ -3795,6 +3798,13 @@ class AgentToolRuntime:
                 identifier = arguments.get("uri" if kind == "resource" else "name", "")
                 result = invoke_content(self.extensions, server.id, kind, identifier, arguments.get("arguments"))
                 return self._success(self.extensions._invocation_data(result), {"extension_invocation_id": result.id}, [])
+            if name == "lg_channel_task":
+                command = getattr(self, "_channel_task_command", None)
+                if not callable(command):
+                    raise AppError(403, "channel_task_turn_required", "需要当前渠道消息的身份。")
+                result = command(arguments.get("action"), chat_session_id=chat_session_id,
+                                 assistant_message_id=assistant_message_id)
+                return self._success(result, {"tool": name}, [])
             if name == "lg_scheduled_tasks":
                 from app.services.scheduled_task_tools import execute as execute_schedule_tool
                 return execute_schedule_tool(self, arguments, chat_session_id=chat_session_id)

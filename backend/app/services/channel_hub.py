@@ -139,12 +139,13 @@ def record_inbound_channel_message(
     db: Session,
     *,
     binding: IMBinding,
+    conversation: ChannelConversation | None = None,
     external_message_id: str | None,
     text: str,
     media_parts: list[dict[str, Any]] | None = None,
     reply_to_preview: dict[str, Any] | None = None,
 ) -> ChannelMessage:
-    conv = ensure_conversation_for_binding(db, binding)
+    conv = conversation if conversation is not None else ensure_conversation_for_binding(db, binding)
     if external_message_id:
         existing = db.scalar(
             select(ChannelMessage).where(
@@ -163,7 +164,7 @@ def record_inbound_channel_message(
         sender_role="user",
         external_message_id=external_message_id,
         source_kind="channel_chat",
-        source_session_id=binding.session_id,
+        source_session_id=conv.default_session_id,
         source_title=conv.title,
         text=(text or "").strip(),
         reply_to_preview=reply_to_preview,
@@ -203,6 +204,7 @@ def sync_inbound_message_parts(
     db: Session,
     *,
     binding: IMBinding,
+    conversation: ChannelConversation | None = None,
     external_message_id: str,
     resolved_files: list[dict[str, Any]],
     transcript_text: str | None = None,
@@ -210,7 +212,7 @@ def sync_inbound_message_parts(
     """Attach stored workspace file_ids and ASR transcript to a previously recorded inbound ChannelMessage."""
     if not external_message_id:
         return
-    conv = ensure_conversation_for_binding(db, binding)
+    conv = conversation if conversation is not None else ensure_conversation_for_binding(db, binding)
     msg = db.scalar(
         select(ChannelMessage).where(
             ChannelMessage.conversation_id == conv.id,
@@ -220,8 +222,8 @@ def sync_inbound_message_parts(
     )
     if msg is None:
         return
-    if binding.session_id and not msg.source_session_id:
-        msg.source_session_id = binding.session_id
+    if conv.default_session_id and not msg.source_session_id:
+        msg.source_session_id = conv.default_session_id
     if transcript_text and not msg.text:
         msg.text = transcript_text.strip()
         _touch_conversation(conv, text=msg.text, media_parts=resolved_files)
@@ -260,6 +262,7 @@ def create_outbound_channel_message(
     db: Session,
     *,
     binding: IMBinding,
+    conversation: ChannelConversation | None = None,
     text: str | None,
     media_parts: list[dict[str, Any]] | None = None,
     external_message_id: str | None = None,
@@ -273,7 +276,7 @@ def create_outbound_channel_message(
     idempotency_key: str | None = None,
     initial_status: str = "pending",
 ) -> tuple[ChannelMessage, ChannelDeliveryRecord]:
-    conv = ensure_conversation_for_binding(db, binding)
+    conv = conversation if conversation is not None else ensure_conversation_for_binding(db, binding)
     resolved_title = source_title
     if not resolved_title and source_session_id:
         chat = db.get(ChatSession, source_session_id)

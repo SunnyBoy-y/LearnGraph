@@ -110,8 +110,8 @@ def format_feishu_text(text: str) -> str:
     return converted.strip()
 
 
-def _build_feishu_message_payload(text: str) -> tuple[str, str]:
-    if _has_markdown(text):
+def _build_feishu_message_payload(text: str, *, force_card: bool = False) -> tuple[str, str]:
+    if force_card or _has_markdown(text):
         card = {
             "config": {"wide_screen_mode": True},
             "elements": [{"tag": "markdown", "content": text}],
@@ -131,6 +131,8 @@ def send_text(
     placeholder_id: str | None = None,
     receive_id_type: str = "open_id",
     reply_message_id: str | None = None,
+    reply_in_thread: bool = False,
+    force_card: bool = False,
 ) -> str:
     api_base = open_api_base(domain)
     stripped = format_feishu_text(text)
@@ -161,15 +163,16 @@ def send_text(
             tenant_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
             for idx in range(start_idx, len(chunks)):
                 chunk = chunks[idx]
-                msg_type, content = _build_feishu_message_payload(chunk)
+                msg_type, content = _build_feishu_message_payload(chunk, force_card=force_card)
                 uuid = f"{nonce}-{idx}" if len(chunks) > 1 else nonce
-                if reply_message_id and idx == 0:
+                if reply_message_id:
                     reply = client.post(
                         f"{api_base}/im/v1/messages/{reply_message_id}/reply",
                         headers={"Authorization": f"Bearer {tenant_token}"},
                         json={
                             "msg_type": msg_type,
                             "uuid": uuid,
+                            **({"reply_in_thread": True} if reply_in_thread else {}),
                             "content": content,
                         },
                     )
@@ -689,7 +692,8 @@ def fetch_message_detail(
                                 text = f"{text}\n{elem['text']}".strip()
                 elif mtype == "interactive":
                     text = str(payload.get("header", {}).get("title", {}).get("content") or "[交互卡片消息]").strip()
-            return {"message_id": mid, "sender": sender_id, "text": text, "media": media}
+            return {"message_id": mid, "sender": sender_id, "chat_id": item.get("chat_id"),
+                    "thread_id": item.get("thread_id") or item.get("root_id"), "text": text, "media": media}
     except Exception:
         return None
 
@@ -750,11 +754,8 @@ def parse_event_rich(data, *, bot_open_id: str | None = None) -> dict | None:
     def _build_result(text_val: str, media_val: list[dict]) -> dict | None:
         cleaned_text, bot_mentioned = _clean_feishu_mentions(text_val, mentions, bot_open_id=bot_open_id)
         if chat_type == "group":
-            # In group chats, respond when @bot is mentioned (or if bot_open_id is unknown and someone was @-mentioned or replied).
-            if bot_open_id:
-                if not bot_mentioned and not parent_id:
-                    return None
-            elif not has_mentions and not parent_id:
+            # A reply without a mention must be verified against our delivery ledger during intake.
+            if not bot_mentioned and not parent_id:
                 return None
         if not cleaned_text and not media_val:
             return None
@@ -762,11 +763,13 @@ def parse_event_rich(data, *, bot_open_id: str | None = None) -> dict | None:
             "sender": user,
             "message_id": mid,
             "text": cleaned_text[:8000],
-            "media": media_val,
+            "authored_text": cleaned_text[:8000] if mtype in {"text", "post"} else "",
+            "media": [{**m, "authored_voice": True} if mtype == "audio" else m for m in media_val],
             "chat_type": chat_type,
             "chat_id": chat_id,
             "parent_id": parent_id,
             "root_id": root_id,
+            "thread_id": str(getattr(message, "thread_id", None) or ""),
             "mentions": mentions,
             "bot_mentioned": bot_mentioned,
             "links": re.findall(r"https?://[^\s<>\"'\]）)]+", cleaned_text),
@@ -1110,8 +1113,10 @@ def run_listener(app_id: str, app_secret: str, *, domain: str = "feishu") -> Non
                 "chat_id": parsed.get("chat_id") or "",
                 "parent_id": parsed.get("parent_id") or "",
                 "root_id": parsed.get("root_id") or "",
+                "thread_id": parsed.get("thread_id") or "",
                 "message_id": parsed.get("message_id") or "",
                 "mentions": parsed.get("mentions") or [],
+                "verify_reply_parent": parsed.get("chat_type") == "group" and not parsed.get("bot_mentioned"),
             }
             feishu_ctx_json = json.dumps(reply_context, ensure_ascii=False)
             with SessionLocal() as db:
@@ -1123,6 +1128,7 @@ def run_listener(app_id: str, app_secret: str, *, domain: str = "feishu") -> Non
                         parsed["sender"],
                         parsed["message_id"],
                         parsed["text"],
+                        authored_text=parsed.get("authored_text", ""),
                         context_token=feishu_ctx_json,
                         media=parsed.get("media") or None,
                         ref_message_id=parsed.get("parent_id") or None,
