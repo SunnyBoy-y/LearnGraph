@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'workspace.dart';
+
 const desktopChannel = MethodChannel('learngraph/desktop');
 
 void main() {
@@ -109,17 +111,8 @@ class _DesktopHomeState extends State<DesktopHome> {
       final output = host.stdout.transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter()).listen((line) {
         if (ready.isCompleted) return;
-        try {
-          final value = jsonDecode(line);
-          final url = value is Map && value['url'] is String ? Uri.tryParse(value['url'] as String) : null;
-          if (url != null && url.origin == 'http://127.0.0.1:18762' &&
-              RegExp(r'^/__desktop/start/[a-zA-Z0-9_-]{43}$').hasMatch(url.path) &&
-              !url.hasQuery && !url.hasFragment && url.userInfo.isEmpty) {
-            ready.complete(url);
-          }
-        } on FormatException {
-          // Not a readiness message.
-        }
+        final url = parseDesktopLaunchLine(line);
+        if (url != null) ready.complete(url);
       });
       unawaited(host.exitCode.then((code) async {
         if (!ready.isCompleted) ready.completeError(StateError('本地服务退出（代码 $code）。'));

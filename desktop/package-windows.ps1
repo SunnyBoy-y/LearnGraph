@@ -23,7 +23,7 @@ New-Item -ItemType Directory -Path $hostRoot | Out-Null
 if (!$ReuseFrontend) {
     Push-Location $frontend
     try {
-        # An empty value overrides a local Vite .env so API calls remain same-origin.
+        # Override a local Vite .env so API calls remain same-origin.
         $oldApiBase = $env:VITE_API_BASE_URL
         $env:VITE_API_BASE_URL = '/api/v1'
         Run 'npm.cmd' @('ci', '--no-audit', '--no-fund')
@@ -59,6 +59,6 @@ try {
 } finally { Pop-Location }
 Copy-Tree (Join-Path $backend 'app') (Join-Path $hostRoot 'app') @('/XD', '__pycache__')
 Copy-Tree (Join-Path $frontend 'dist') (Join-Path $hostRoot 'ui')
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'host\desktop_host.py') -Destination $hostRoot
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'host\desktop_host.py'), (Join-Path $root 'VERSION') -Destination $hostRoot
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $stage
 Write-Output $stage

@@ -1,5 +1,5 @@
 name: learngraph_desktop
-description: LearnGraph 自托管工作区的 Windows 桌面客户端
+description: LearnGraph 独立 Windows 单用户版
 publish_to: none
 version: 0.7.0+1
 
