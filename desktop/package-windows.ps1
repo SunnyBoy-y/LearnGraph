@@ -58,6 +58,11 @@ try {
                '--target', (Join-Path $pythonRoot 'Lib\site-packages'), '--require-hashes', '-r', $req)
 } finally { Pop-Location }
 Copy-Tree (Join-Path $backend 'app') (Join-Path $hostRoot 'app') @('/XD', '__pycache__')
+# These directories are replaced as a unit on release updates. Precompile hot imports
+# so a clean install does not have to build their caches while the workspace opens.
+$libs = Join-Path $pythonRoot 'Lib\site-packages'
+$hot = @((Join-Path $hostRoot 'app')) + (@('sqlalchemy','fastapi','uvicorn','starlette','pydantic','anyio','alembic','httpx','httpcore') | ForEach-Object { Join-Path $libs $_ } | Where-Object { Test-Path -LiteralPath $_ })
+Run (Join-Path $pythonRoot 'python.exe') (@('-I','-m','compileall','-q','-j','4','--invalidation-mode','unchecked-hash','-s',$hostRoot) + $hot)
 Copy-Tree (Join-Path $frontend 'dist') (Join-Path $hostRoot 'ui')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'host\desktop_host.py'), (Join-Path $root 'VERSION') -Destination $hostRoot
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $stage
