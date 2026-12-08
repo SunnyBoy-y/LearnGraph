@@ -45,7 +45,7 @@ void WorkspaceView::Start() {
       Check(hr, L"读取本地用户目录失败");
       return;
     }
-    profile = std::filesystem::path(local_data.value) / L"LearnGraph" / L"WebView2";
+    profile = std::filesystem::path(local_data.value) / L"LearnGraphDesktop" / L"WebView2";
   }
   Resize();
   const auto weak = weak_from_this();

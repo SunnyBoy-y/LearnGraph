@@ -1,24 +1,23 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'workspace.dart';
-
 const desktopChannel = MethodChannel('learngraph/desktop');
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(LearnGraphDesktop(settings: WorkspaceSettings.forUser()));
+  runApp(const DesktopApp());
 }
 
-class LearnGraphDesktop extends StatelessWidget {
-  const LearnGraphDesktop({super.key, required this.settings});
-  final WorkspaceSettings settings;
+class DesktopApp extends StatelessWidget {
+  const DesktopApp({super.key});
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'LearnGraph',
+    title: 'LearnGraph Desktop',
     debugShowCheckedModeBanner: false,
     locale: const Locale('zh', 'CN'),
     supportedLocales: const [Locale('zh', 'CN')],
@@ -26,149 +25,156 @@ class LearnGraphDesktop extends StatelessWidget {
     theme: ThemeData(
       colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff08745c)),
       fontFamilyFallback: const ['Microsoft YaHei UI', 'Segoe UI'],
-      useMaterial3: true,
     ),
-    home: ConnectionPage(settings: settings),
+    home: const DesktopHome(),
   );
 }
 
-class ConnectionPage extends StatefulWidget {
-  const ConnectionPage({super.key, required this.settings});
-  final WorkspaceSettings settings;
+class DesktopHome extends StatefulWidget {
+  const DesktopHome({super.key});
 
   @override
-  State<ConnectionPage> createState() => _ConnectionPageState();
+  State<DesktopHome> createState() => _DesktopHomeState();
 }
 
-class _ConnectionPageState extends State<ConnectionPage> {
-  final _address = TextEditingController(text: defaultWorkspace);
-  final _addressFocus = FocusNode();
-  bool _busy = true;
-  String? _error;
-  String? _notice;
+class _DesktopHomeState extends State<DesktopHome> {
+  Process? _host;
+  String? _message;
+  bool _starting = false;
 
   @override
   void initState() {
     super.initState();
     desktopChannel.setMethodCallHandler((call) async {
       if (call.method == 'workspaceClosed' && mounted) {
-        setState(() => _busy = false);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _addressFocus.requestFocus();
-        });
+        await _stop();
+        if (mounted) setState(() {});
       }
     });
-    _restore();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
 
-  Future<void> _restore() async {
-    final saved = await widget.settings.load();
-    if (!mounted) return;
-    setState(() => _busy = false);
-    if (saved != null) {
-      _address.text = saved;
-      await _connect();
-    }
-  }
-
-  Future<void> _connect() async {
-    if (_busy) return;
-    late final String origin;
+  Future<void> _stop() async {
+    final host = _host;
+    _host = null;
+    if (host == null) return;
+    unawaited(host.stdin.close());
     try {
-      origin = workspaceOrigin(_address.text);
-    } on FormatException catch (e) {
-      setState(() => _error = e.message);
-      return;
+      await host.exitCode.timeout(const Duration(seconds: 8));
+    } on TimeoutException {
+      host.kill();
+      await host.exitCode;
     }
+  }
+
+  Future<void> _start() async {
+    if (!mounted || _starting) return;
     setState(() {
-      _error = null;
-      _notice = null;
-      _busy = true;
+      _starting = true;
+      _message = null;
     });
+    IOSink? pendingLog;
     try {
-      await desktopChannel.invokeMethod<void>('openWorkspace', {'url': origin});
-      try {
-        await widget.settings.save(origin);
-      } on FileSystemException {
-        if (mounted) setState(() => _notice = '工作区已打开。本次服务地址未能保存到用户目录。');
+      await _stop();
+      final base = Platform.environment['LOCALAPPDATA'];
+      if (base == null || base.isEmpty) throw StateError('找不到 Windows 本地应用数据目录。');
+      final root = Directory('$base\\LearnGraphDesktop');
+      final folder = File(Platform.resolvedExecutable).parent.path;
+      final bundle = '$folder\\desktop-host';
+      final python = '$bundle\\python\\python.exe';
+      final entry = '$bundle\\desktop_host.py';
+      if (!File(python).existsSync() || !File(entry).existsSync() ||
+          !File('$bundle\\ui\\index.html').existsSync()) {
+        throw StateError('缺少桌面运行文件，请完整解压发行包后启动。');
       }
-    } on PlatformException catch (e) {
+      await root.create(recursive: true);
+      final rootPath = root.path;
+      final logfile = File('$rootPath\\startup.log');
+      if (await logfile.exists() && await logfile.length() > 1024 * 1024) {
+        await logfile.rename('$rootPath\\startup.previous.log');
+      }
+      final log = logfile.openWrite(mode: FileMode.append);
+      pendingLog = log;
+      log.writeln(DateTime.now().toIso8601String());
+      final host = await Process.start(python,
+          ['-I', '-u', entry, rootPath, '$bundle\\ui'],
+          workingDirectory: bundle);
+      if (!mounted) {
+        unawaited(host.stdin.close());
+        return;
+      }
+      _host = host;
+      final ready = Completer<Uri>();
+      final errors = host.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(log.write);
+      final output = host.stdout.transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter()).listen((line) {
+        if (ready.isCompleted) return;
+        try {
+          final value = jsonDecode(line);
+          final url = value is Map && value['url'] is String ? Uri.tryParse(value['url'] as String) : null;
+          if (url != null && url.origin == 'http://127.0.0.1:18762' &&
+              RegExp(r'^/__desktop/start/[a-zA-Z0-9_-]{43}$').hasMatch(url.path) &&
+              !url.hasQuery && !url.hasFragment && url.userInfo.isEmpty) {
+            ready.complete(url);
+          }
+        } on FormatException {
+          // Not a readiness message.
+        }
+      });
+      unawaited(host.exitCode.then((code) async {
+        if (!ready.isCompleted) ready.completeError(StateError('本地服务退出（代码 $code）。'));
+        if (mounted && identical(_host, host) && !_starting) {
+          setState(() => _message = '本地服务已退出，请返回首页重试。');
+        }
+        await output.cancel();
+        await errors.cancel();
+        await log.close();
+      }));
+      pendingLog = null;
+      final url = await ready.future.timeout(const Duration(seconds: 90));
+      if (!mounted) return;
+      await desktopChannel.invokeMethod<void>('openWorkspace', {'url': url.toString()});
+    } catch (error) {
+      await _stop();
       if (mounted) {
-        setState(() => _error = e.message ?? '连接失败，请检查服务地址并重试。');
+        final reason = switch (error) {
+          PlatformException e => e.message ?? '工作区打开失败。',
+          TimeoutException _ => '本地服务启动超时。',
+          StateError e => e.message,
+          _ => '无法启动本地服务。',
+        };
+        setState(() => _message = '$reason 详情见桌面数据目录的 startup.log。');
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      await pendingLog?.close();
+      if (mounted) setState(() => _starting = false);
     }
   }
 
   @override
   void dispose() {
     desktopChannel.setMethodCallHandler(null);
-    _addressFocus.dispose();
-    _address.dispose();
+    unawaited(_stop());
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Scaffold(
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(32),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'LearnGraph',
-                  style: theme.textTheme.headlineLarge?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                const Text('连接已部署的 LearnGraph，在工作区中继续学习。'),
-                const SizedBox(height: 28),
-                TextField(
-                  controller: _address,
-                  focusNode: _addressFocus,
-                  enabled: !_busy,
-                  autofocus: true,
-                  keyboardType: TextInputType.url,
-                  onSubmitted: (_) => _connect(),
-                  decoration: const InputDecoration(
-                    labelText: '服务地址',
-                    hintText: defaultWorkspace,
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                if (_error != null || _notice != null) ...[
-                  const SizedBox(height: 12),
-                  Semantics(
-                    liveRegion: true,
-                    child: SelectableText(
-                      _error ?? _notice!,
-                      style: TextStyle(
-                        color: _error == null ? null : theme.colorScheme.error,
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 20),
-                FilledButton(
-                  onPressed: _busy ? null : _connect,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    child: Text(_busy ? '正在连接…' : '打开工作区'),
-                  ),
-                ),
-              ],
-            ),
-          ),
+  Widget build(BuildContext context) => Scaffold(
+    body: Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('LearnGraph Desktop', style: Theme.of(context).textTheme.headlineLarge),
+            const SizedBox(height: 16),
+            Text(_message ?? (_starting ? '正在启动本地工作区…' : 'Windows 单用户工作区')),
+            const SizedBox(height: 20),
+            if (_starting) const CircularProgressIndicator()
+            else FilledButton(onPressed: _start, child: const Text('打开本地工作区')),
+          ],
         ),
       ),
-    );
-  }
+    ),
+  );
 }

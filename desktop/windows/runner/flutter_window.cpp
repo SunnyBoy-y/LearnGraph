@@ -2,6 +2,9 @@
 
 #include <flutter/standard_method_codec.h>
 
+#include <filesystem>
+#include <shellapi.h>
+#include <shlobj.h>
 #include <limits>
 #include <utility>
 
@@ -12,6 +15,40 @@
 namespace {
 constexpr UINT_PTR kOpeningTimer = 0x4c47;
 constexpr UINT kOpeningTimeoutMs = 60000;
+
+bool DesktopLaunchUrl(const std::wstring& value) {
+  const std::wstring prefix = L"http://127.0.0.1:18762/__desktop/start/";
+  if (value.size() != prefix.size() + 43 || value.compare(0, prefix.size(), prefix) != 0) return false;
+  for (wchar_t ch : value.substr(prefix.size())) {
+    if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+          (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'_')) return false;
+  }
+  return true;
+}
+
+void OpenLocalTerminal(HWND owner) {
+  wchar_t system[MAX_PATH]{};
+  const auto copied = GetSystemDirectoryW(system, MAX_PATH);
+  if (!copied || copied >= MAX_PATH) return;
+  PWSTR data = nullptr;
+  std::filesystem::path work;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &data))) {
+    work = std::filesystem::path(data) / L"LearnGraphDesktop";
+    CoTaskMemFree(data);
+  }
+  std::error_code error;
+  const wchar_t* cwd = !work.empty() && std::filesystem::is_directory(work, error)
+      ? work.c_str() : nullptr;
+  const auto powershell = std::filesystem::path(system) / L"WindowsPowerShell" / L"v1.0" / L"powershell.exe";
+  const auto command = std::filesystem::path(system) / L"cmd.exe";
+  auto result = ShellExecuteW(owner, L"open", powershell.c_str(), L"-NoLogo -NoProfile", cwd, SW_SHOWNORMAL);
+  if (reinterpret_cast<INT_PTR>(result) <= 32) {
+    result = ShellExecuteW(owner, L"open", command.c_str(), L"/D", cwd, SW_SHOWNORMAL);
+  }
+  if (reinterpret_cast<INT_PTR>(result) <= 32) {
+    MessageBoxW(owner, L"无法打开 PowerShell 或 CMD。", L"LearnGraph", MB_OK | MB_ICONERROR);
+  }
+}
 
 std::wstring DecodeUtf8(const std::string& input) {
   if (input.empty() || input.size() > static_cast<size_t>(std::numeric_limits<int>::max())) return {};
@@ -59,11 +96,14 @@ void FlutterWindow::HandleMethod(const flutter::MethodCall<Value>& call, std::un
   if (args) {
     const auto found = args->find(Value("url"));
     if (found != args->end()) {
-      if (auto text = std::get_if<std::string>(&found->second)) url = WebUrl::Parse(DecodeUtf8(*text));
+      if (auto text = std::get_if<std::string>(&found->second)) {
+        const auto candidate = DecodeUtf8(*text);
+        if (DesktopLaunchUrl(candidate)) url = WebUrl::Parse(candidate);
+      }
     }
   }
   if (!url) {
-    result->Error("invalid_url", "请输入完整的 HTTP 或 HTTPS 地址，地址中请勿包含用户名或密码。");
+    result->Error("invalid_url", "本地服务没有提供有效的启动凭据。");
     return;
   }
   opening_ = std::move(result);
@@ -131,7 +171,7 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LP
     return 0;
   }
   if (message == WM_TIMER && wparam == kOpeningTimer) {
-    if (opening_) ReturnToConnection("workspace_timeout", "连接工作区超时，请检查服务器和网络后重试。", false);
+    if (opening_) ReturnToConnection("workspace_timeout", "打开本地工作区超时，请重试。", false);
     return 0;
   }
   if (message == WM_COMMAND && !lparam) {
@@ -140,6 +180,7 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LP
       case IDM_BACK: if (workspace_) workspace_->GoBack(); return 0;
       case IDM_FORWARD: if (workspace_) workspace_->GoForward(); return 0;
       case IDM_RELOAD: if (workspace_) workspace_->Reload(); return 0;
+      case IDM_TERMINAL: OpenLocalTerminal(hwnd); return 0;
     }
   }
   if (message == WM_INITMENUPOPUP) UpdateMenu(reinterpret_cast<HMENU>(wparam));

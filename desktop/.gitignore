@@ -6,3 +6,4 @@ coverage/
 .idea/
 *.iml
 windows/flutter/ephemeral/
+__pycache__/
