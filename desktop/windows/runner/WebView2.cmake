@@ -12,7 +12,8 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
 endif()
 
 if(LEARNGRAPH_WEBVIEW2_SDK)
-  set(webview2_sdk "${LEARNGRAPH_WEBVIEW2_SDK}")
+  # Windows environment paths use backslashes; generated install scripts do not.
+  file(TO_CMAKE_PATH "${LEARNGRAPH_WEBVIEW2_SDK}" webview2_sdk)
 else()
   include(FetchContent)
   if(POLICY CMP0135)
