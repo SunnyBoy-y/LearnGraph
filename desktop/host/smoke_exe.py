@@ -49,6 +49,35 @@ def wait_for_page(port: int, launched: subprocess.Popen) -> None:
     raise RuntimeError("Release EXE did not load an authenticated React workspace before timeout.")
 
 
+def wait_for_host_exit(log_path: Path) -> None:
+    """Await the specific isolated Windows host, not just its listening socket."""
+    import ctypes
+    import ctypes.wintypes as wt
+    import re
+
+    if not log_path.is_file():
+        return
+    match = re.search(r"Started server process \[([0-9]+)\]", log_path.read_text(encoding="utf-8", errors="replace"))
+    if not match:
+        return
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    api.OpenProcess.restype = wt.HANDLE
+    api.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+    api.WaitForSingleObject.restype = wt.DWORD
+    api.CloseHandle.argtypes = [wt.HANDLE]
+    handle = api.OpenProcess(0x00100000, False, int(match[1]))  # SYNCHRONIZE
+    if not handle:
+        if ctypes.get_last_error() == 87:  # ERROR_INVALID_PARAMETER: PID exited.
+            return
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if api.WaitForSingleObject(handle, 15_000) != 0:
+            raise RuntimeError("Released the HTTP port but the isolated desktop backend process did not exit.")
+    finally:
+        api.CloseHandle(handle)
+
+
 def test_exe(release: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="LearnGraphRelease-") as root:
         with socket.socket() as sock:
@@ -82,6 +111,7 @@ def test_exe(release: Path) -> None:
                 time.sleep(0.1)
             else:
                 raise RuntimeError("Window exited but its local backend remained reachable.")
+            wait_for_host_exit(Path(root) / "LearnGraphDesktop" / "startup.log")
             time.sleep(2)  # Give WebView2 time to flush its isolated profile.
     print("PASS: Release EXE opened an authenticated local React workspace and stopped its backend on exit.")
 

@@ -11,7 +11,7 @@ import tempfile
 import time
 import winreg
 
-from smoke_exe import wait_for_page
+from smoke_exe import wait_for_host_exit, wait_for_page
 
 
 INSTALL_KEY = "LearnGraphDesktop-InstallerQA"
@@ -58,6 +58,7 @@ def launch(program: Path, profile: Path):
             time.sleep(0.1)
         else:
             raise RuntimeError("Installed application did not shut down its backend")
+        wait_for_host_exit(profile / "LearnGraphDesktop" / "startup.log")
         time.sleep(2)
 
 
