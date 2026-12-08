@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'workspace.dart';
 
 const desktopChannel = MethodChannel('learngraph/desktop');
+const _startupBudget = Duration(minutes: 4);
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -75,6 +76,8 @@ class _DesktopHomeState extends State<DesktopHome> {
       _starting = true;
       _message = null;
     });
+    final startupClock = Stopwatch()..start();
+    Duration remaining() => _startupBudget - startupClock.elapsed;
     IOSink? pendingLog;
     try {
       await _stop();
@@ -124,9 +127,9 @@ class _DesktopHomeState extends State<DesktopHome> {
         await log.close();
       }));
       pendingLog = null;
-      final url = await ready.future.timeout(const Duration(seconds: 90));
+      final url = await ready.future.timeout(remaining());
       if (!mounted) return;
-      await desktopChannel.invokeMethod<void>('openWorkspace', {'url': url.toString()});
+      await desktopChannel.invokeMethod<void>('openWorkspace', {'url': url.toString()}).timeout(remaining());
     } catch (error) {
       await _stop();
       if (mounted) {

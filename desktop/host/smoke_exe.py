@@ -16,7 +16,7 @@ from urllib.error import URLError
 def wait_for_page(port: int, launched: subprocess.Popen) -> None:
     from websockets.sync.client import connect
 
-    deadline = time.monotonic() + 115
+    deadline = time.monotonic() + 260
     while time.monotonic() < deadline:
         if launched.poll() is not None:
             raise RuntimeError(f"EXE exited before startup: {launched.returncode}")
@@ -57,8 +57,8 @@ def wait_for_host_exit(log_path: Path) -> None:
 
     if not log_path.is_file():
         return
-    match = re.search(r"Started server process \[([0-9]+)\]", log_path.read_text(encoding="utf-8", errors="replace"))
-    if not match:
+    pids = re.findall(r"Started server process \[([0-9]+)\]", log_path.read_text(encoding="utf-8", errors="replace"))
+    if not pids:
         return
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     api.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
@@ -66,7 +66,7 @@ def wait_for_host_exit(log_path: Path) -> None:
     api.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
     api.WaitForSingleObject.restype = wt.DWORD
     api.CloseHandle.argtypes = [wt.HANDLE]
-    handle = api.OpenProcess(0x00100000, False, int(match[1]))  # SYNCHRONIZE
+    handle = api.OpenProcess(0x00100000, False, int(pids[-1]))  # SYNCHRONIZE
     if not handle:
         if ctypes.get_last_error() == 87:  # ERROR_INVALID_PARAMETER: PID exited.
             return
