@@ -1286,7 +1286,6 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
         last_time = anchor_time
         batch = []
         batch_has_text = bool(row.text.strip())
-        batch_has_media = has_media
         from app.services.channel_task_runner import may_route
         batch_has_task_request = may_route(task_adapter.authored(row))
         audience = task_adapter.audience_key(route)
@@ -1299,16 +1298,12 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
             if task_adapter.audience_key(task_adapter.row_route(db, next_row, binding)) != audience:
                 break
             next_has_text = bool(next_row.text.strip())
-            next_has_media = bool((next_row.media_json or "").strip())
             next_has_task_request = may_route(task_adapter.authored(next_row))
-            # Hold a burst of attachments together, not separate questions or steering events.
-            if batch_has_text and next_has_text and (
-                not (batch_has_media or next_has_media) or batch_has_task_request or next_has_task_request
-            ):
+            # Preserve ordinary burst batching; never absorb a separate task or steering request.
+            if batch_has_text and next_has_text and (batch_has_task_request or next_has_task_request):
                 break
             batch.append(next_row)
             batch_has_text = batch_has_text or next_has_text
-            batch_has_media = batch_has_media or next_has_media
             batch_has_task_request = batch_has_task_request or next_has_task_request
             last_time = n_created
         else:
