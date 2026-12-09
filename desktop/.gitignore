@@ -1,0 +1,10 @@
+.dart_tool/
+.flutter-plugins*
+.packages
+build/
+coverage/
+.idea/
+*.iml
+windows/flutter/ephemeral/
+LearnGraphData/
+*.log

@@ -1,0 +1,27 @@
+name: learngraph_desktop
+description: LearnGraph 纯 Flutter 桌面版：本地学习图谱、对话、练习与资料管理
+publish_to: none
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.13.0 <4.0.0'
+  flutter: '>=3.47.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.12.0
+  http: ^1.6.0
+  crypto: ^3.0.7
+  uuid: ^4.6.0
+  intl: ^0.20.3
+  path: ^1.9.1
+  archive: ^3.6.1
+  collection: ^1.19.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
