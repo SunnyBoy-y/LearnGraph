@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.database import SessionLocal
 from app.core.errors import AppError
+from app.core.sqlite_document_projection import missing_active_files, write_document_fts_row
 from app.domain.models import (
     DocumentCollection,
     DocumentCollectionItem,
@@ -655,12 +656,8 @@ class DocumentLearningService:
                         )
                         self.db.add(cloned_chunk)
                         self.db.flush()
-                        self.db.execute(
-                            text(
-                                "INSERT INTO document_chunks_fts"
-                                "(chunk_id, workspace_id, file_id, content) "
-                                "VALUES (:chunk_id, :workspace_id, :file_id, :content)"
-                            ),
+                        write_document_fts_row(
+                            self.db,
                             {
                                 "chunk_id": cloned_chunk.id,
                                 "workspace_id": self.workspace_id,
@@ -834,12 +831,8 @@ class DocumentLearningService:
                     )
                     self.db.add(chunk)
                     self.db.flush()
-                    self.db.execute(
-                        text(
-                            "INSERT INTO document_chunks_fts"
-                            "(chunk_id, workspace_id, file_id, content) "
-                            "VALUES (:chunk_id, :workspace_id, :file_id, :content)"
-                        ),
+                    write_document_fts_row(
+                        self.db,
                         {
                             "chunk_id": chunk.id,
                             "workspace_id": self.workspace_id,
@@ -1122,6 +1115,15 @@ class DocumentLearningService:
 
         if not file_ids:
             return []
+        if self.db.connection().dialect.name == "sqlite":
+            # Only the selected file's live chunks are probed. Matching all
+            # identity columns matters: SQLite may reuse a deleted FTS rowid.
+            # Never treat an unrelated row at an old locator as a valid mirror.
+            missing = missing_active_files(self.db, self.workspace_id, file_ids)
+            for file_id in missing:
+                self._sync_fts(file_id)
+            return list(missing)
+
         chunk_counts = {
             str(file_id): int(count)
             for file_id, count in self.db.execute(
@@ -1297,6 +1299,8 @@ class DocumentLearningService:
                    bm25(document_chunks_fts) AS raw_score
               FROM document_chunks_fts
               JOIN file_text_chunks AS c ON c.id = document_chunks_fts.chunk_id
+               AND c.workspace_id = document_chunks_fts.workspace_id
+               AND c.file_id = document_chunks_fts.file_id
               JOIN files AS f ON f.id = c.file_id
              WHERE document_chunks_fts MATCH :query
                AND c.workspace_id = :workspace_id
@@ -1449,17 +1453,12 @@ class DocumentLearningService:
             ),
             {"workspace_id": self.workspace_id, "file_id": file_id},
         )
-        for chunk in self.db.scalars(
-            self.chunks.query()
-            .where(FileTextChunk.file_id == file_id)
-            .order_by(FileTextChunk.ordinal)
-        ).all():
-            self.db.execute(
-                text(
-                    "INSERT INTO document_chunks_fts"
-                    "(chunk_id, workspace_id, file_id, content) "
-                    "VALUES (:chunk_id, :workspace_id, :file_id, :content)"
-                ),
+        chunks = self.chunks.query().where(FileTextChunk.file_id == file_id)
+        if self.db.connection().dialect.name == "sqlite":
+            chunks = chunks.where(FileTextChunk.lifecycle_status == "active")
+        for chunk in self.db.scalars(chunks.order_by(FileTextChunk.ordinal)).all():
+            write_document_fts_row(
+                self.db,
                 {
                     "chunk_id": chunk.id,
                     "workspace_id": self.workspace_id,

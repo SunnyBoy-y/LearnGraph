@@ -1039,6 +1039,8 @@ def describe_pending_sqlite_migrations() -> list[str]:
                 if migration.revision not in applied
             )
 
+        if "_lg_document_fts_locators" not in existing_tables:
+            pending.append("create document FTS row locators")
         for name in _FTS_TRIGGER_NAMES:
             stored = _sqlite_object_sql(connection, "trigger", name)
             if stored is None:
@@ -2363,6 +2365,8 @@ def _apply_sqlite_additive_migrations(connection: Any = None) -> None:
                 "CREATE VIRTUAL TABLE IF NOT EXISTS document_chunks_fts USING fts5("
                 "chunk_id UNINDEXED, workspace_id UNINDEXED, file_id UNINDEXED, content)"
             )
+        from app.core.sqlite_document_projection import ensure_document_fts_locators
+        ensure_document_fts_locators(connection)
         ensure_sqlite_session_search_projection(connection)
 
 

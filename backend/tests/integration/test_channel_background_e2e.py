@@ -81,6 +81,8 @@ def schema(tmp_path_factory):
         # Application-managed virtual table, not expressible via model metadata.
         connection.exec_driver_sql('CREATE VIRTUAL TABLE document_chunks_fts USING fts5('
                                    'chunk_id UNINDEXED, workspace_id UNINDEXED, file_id UNINDEXED, content)')
+        from app.core.sqlite_document_projection import ensure_document_fts_locators
+        ensure_document_fts_locators(connection)
     engine.dispose()
     return path
 
