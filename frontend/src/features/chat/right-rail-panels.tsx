@@ -200,6 +200,10 @@ function railStreamError(data: Record<string, unknown>): string {
   return message.trim() || "侧边会话生成失败";
 }
 
+// Keep the original request on the optimistic message, in the same query cache
+// as the failure bubble. This is client-only and never sent as message data.
+type RailOptimisticMessage = Message & { railRetryRequest?: MessageCreateRequest };
+
 type RailStreamHandle = {
   controller: AbortController;
   assistantId: string;
@@ -454,9 +458,10 @@ export function SideConversationRail({
         fileIds?: string[];
         analysisOnly?: boolean;
       },
+      retry?: { assistant: RailOptimisticMessage; request: MessageCreateRequest },
     ) => {
       event?.preventDefault();
-      const content = (contentOverride ?? inputDraft).trim();
+      const content = (retry?.request.content ?? contentOverride ?? inputDraft).trim();
       if (!content || !canSend || selectedSession?.status === "closed") return;
       let targetSession = selectedSession;
       if (!targetSession && selection && !selection.explanationSessionId) {
@@ -468,12 +473,16 @@ export function SideConversationRail({
         }
       }
       if (!mountedRef.current || !targetSession || streamHandlesRef.current.has(targetSession.id)) return;
-      if (sourceId && !selection && referenceUnavailable) return;
       const sessionId = targetSession.id;
+      if (retry) {
+        if (retry.assistant.session_id !== sessionId || retry.assistant.workspace_id !== workspaceId) return;
+      } else if (sourceId && !selection && referenceUnavailable) {
+        return;
+      }
       persistComposerPrefs(sessionId);
       const stamp = Date.now();
       const userId = `rail-user-${stamp}-${createUuid()}`;
-      const assistantId = `rail-assistant-${stamp}-${createUuid()}`;
+      const assistantId = retry?.assistant.id ?? `rail-assistant-${stamp}-${createUuid()}`;
       const user: Message = {
         id: userId,
         workspace_id: workspaceId,
@@ -501,11 +510,11 @@ export function SideConversationRail({
             parent_session_id: selection.parentSessionId, action: selection.action },
         });
       }
-      const assistant: Message = {
+      const assistant: RailOptimisticMessage = {
         id: assistantId,
         workspace_id: workspaceId,
         session_id: sessionId,
-        parent_message_id: userId,
+        parent_message_id: retry ? retry.assistant.parent_message_id : userId,
         role: "assistant",
         version: 1,
         status: "streaming",
@@ -519,18 +528,12 @@ export function SideConversationRail({
           },
         ],
         provider_trace: {},
-        created_at: new Date().toISOString(),
+        created_at: retry?.assistant.created_at ?? new Date().toISOString(),
       };
-      patchMessages(sessionId, (current) => [
-        ...current.filter((message) => message.id !== userId && message.id !== assistantId),
-        user,
-        assistant,
-      ]);
-      if (contentOverride === undefined) updateDraft("");
 
       const prefs = getSessionComposerPrefs(sessionId);
       const searchRoute = selection ? "disabled" : prefs.searchRoute;
-      const request: MessageCreateRequest = {
+      const request: MessageCreateRequest = retry ? structuredClone(retry.request) : {
         content,
         generation_mode: "text",
         ...requestPreferences,
@@ -542,6 +545,15 @@ export function SideConversationRail({
         ...(options?.fileIds?.length ? { file_ids: options.fileIds } : {}),
         ...(options?.analysisOnly ? { analysis_only: true } : {}),
       };
+      assistant.railRetryRequest = structuredClone(request);
+      // Replace the failed bubble in place and leave its original user message
+      // and the current composer draft alone.
+      patchMessages(sessionId, (current) =>
+        retry ? current.map((message) => message.id === assistantId ? assistant : message)
+          : [...current, user, assistant],
+      );
+      if (!retry && contentOverride === undefined) updateDraft("");
+
       const controller = new AbortController();
       const handle: RailStreamHandle = {
         controller,
@@ -732,20 +744,14 @@ export function SideConversationRail({
       if (!sessionId || !canSend || selectedSession?.status === "closed") return;
       if (streamHandlesRef.current.has(sessionId)) return;
       if (target.id.startsWith("rail-assistant-")) {
-        const list = messages.data ?? [];
-        const targetIndex = list.findIndex((item) => item.id === target.id);
-        const previousUser = targetIndex > 0
-          ? [...list.slice(0, targetIndex)].reverse().find((item) => item.role === "user")
-          : undefined;
-        const prompt = previousUser?.content?.trim();
-        if (!prompt) {
-          toast.error("未找到可重新发送的用户消息");
+        if (sessionId !== activeSessionId || target.workspace_id !== workspaceId) return;
+        const assistant = queryClient.getQueryData<RailOptimisticMessage[]>(messageKey(sessionId))
+          ?.find((item) => item.id === target.id && item.status === "failed");
+        if (!assistant?.railRetryRequest) {
+          toast.error("找不到原始请求，请重新发送");
           return;
         }
-        patchMessages(sessionId, (current) =>
-          current.filter((item) => item.id !== target.id && item.id !== previousUser?.id),
-        );
-        await send(undefined, prompt);
+        await send(undefined, undefined, undefined, { assistant, request: assistant.railRetryRequest });
         return;
       }
 
@@ -847,13 +853,13 @@ export function SideConversationRail({
       activeSessionId,
       canSend,
       messageKey,
-      messages.data,
       patchMessages,
       queryClient,
       requestPreferences,
       selectedSession?.status,
       send,
       setStreaming,
+      workspaceId,
     ],
   );
 
