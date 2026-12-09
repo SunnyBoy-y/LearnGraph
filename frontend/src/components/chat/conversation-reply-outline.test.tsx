@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConversationReplyOutline } from "./conversation-reply-outline";
 import { MessageReading } from "./message-reading";
@@ -30,6 +30,45 @@ function Chat({ extra = false }: { extra?: boolean }) {
 afterEach(() => vi.restoreAllMocks());
 
 describe("ConversationReplyOutline", () => {
+  it("bounds scrolling reads and skips heading clones for streamed prose", async () => {
+    let rowReads = 0;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-message-mount-id")) {
+        rowReads++;
+        return rect(Number(this.dataset.messageMountId) * 200 - 20_000, 190);
+      }
+      return rect(0, 600);
+    });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    const clone = vi.spyOn(HTMLElement.prototype, "cloneNode");
+    render(<div><ConversationReplyOutline sessionId="long" /><div data-conversation-scroll data-testid="scroll">
+      <div className="chat-messages-content">
+        {Array.from({ length: 200 }, (_, i) => <div data-message-mount-id={i} key={i}>
+          <MessageReading managedOutline><div className="message-text-block">
+            <h2>First {i}</h2><h2>Second {i}</h2><h2>Third {i}</h2>
+            {i === 100 && <p data-testid="prose">Initial prose</p>}
+          </div></MessageReading>
+        </div>)}
+      </div>
+    </div></div>);
+    fireEvent.click(screen.getByRole("button", { name: "目录" }));
+    const outline = within(screen.getByRole("navigation", { name: "回复目录" }));
+    expect(outline.getByRole("button", { name: "First 100" })).toBeVisible();
+
+    await act(async () => {
+      screen.getByTestId("prose").textContent = "More prose streamed";
+      fireEvent.scroll(screen.getByTestId("scroll"));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(rowReads).toBeLessThan(50);
+    expect(clone).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      screen.getByRole("heading", { name: "First 100", exact: true }).textContent = "Changed chapter";
+    });
+    expect(await outline.findByRole("button", { name: "Changed chapter" })).toBeVisible();
+  });
+
   it("keeps one stationary outline as chapters stream, selects the reading row with hysteresis, and hides on a short reply", async () => {
     let position = 0;
     let toolbarHeight = 36;
