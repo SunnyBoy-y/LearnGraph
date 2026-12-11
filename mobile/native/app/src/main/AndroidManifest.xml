@@ -70,6 +70,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".BatchPhotoActivity"
+            android:exported="false"
+            android:theme="@style/Theme.LearnGraph" />
+
         <!-- 二维码扫码（连接页 → 扫描服务器地址） -->
         <activity
             android:name=".QrScanActivity"

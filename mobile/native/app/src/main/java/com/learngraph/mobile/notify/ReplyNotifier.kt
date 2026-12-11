@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import com.learngraph.mobile.data.AuthStore
 import com.learngraph.mobile.util.Haptics
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
@@ -57,10 +58,12 @@ object ReplyNotifier {
     var appInForeground = true
         private set
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val pollBudget = BackgroundPollBudget()
     private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(4, TimeUnit.SECONDS)
         .build()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -74,7 +77,7 @@ object ReplyNotifier {
         appInForeground = fg
         if (!fg && context != null) {
             // 后台化立即轮询一次：让刚投递的消息尽快完成并通知
-            scope.launch { poll(context.applicationContext, null) }
+            poll(context.applicationContext, null)
         }
     }
 
@@ -116,9 +119,10 @@ object ReplyNotifier {
     /** 由 BroadcastReceiver 调用；pendingResult 用于 goAsync 收尾 */
     fun poll(context: Context, pendingResult: android.content.BroadcastReceiver.PendingResult?) {
         scope.launch {
+          pollBudget.run(onFinished = { pendingResult?.finish() }) {
             try {
-                val auth = withContext(Dispatchers.IO) { readAuth(context) }
-                if (auth.token.isNullOrBlank() || auth.baseUrl.isBlank()) return@launch
+                val auth = readAuth(context)
+                if (auth.token.isNullOrBlank() || auth.baseUrl.isBlank()) return@run
 
                 // 回复完成才通知 + 聚合摘要
                 val replies = withContext(Dispatchers.IO) {
@@ -139,19 +143,20 @@ object ReplyNotifier {
                     fetchDueReviewCount(auth.baseUrl, auth.token, auth.workspaceId, auth.deviceId)
                 }
                 if (reviewCount != null) processReviewDue(context, reviewCount)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 // 任何异常静默，不打扰用户
-            } finally {
-                pendingResult?.finish()
             }
+          }
         }
     }
 
     private suspend fun readAuth(context: Context): AuthStore.AuthState =
         AuthStore(context).state.first()
 
-    private fun fetchSessions(baseUrl: String, token: String, workspaceId: String?, deviceId: String): List<SessionUpdate>? {
-        val url = "${baseUrl.trimEnd('/')}/api/v1/sessions"
+    private suspend fun fetchSessions(baseUrl: String, token: String, workspaceId: String?, deviceId: String): List<SessionUpdate>? {
+        val url = "${baseUrl.trimEnd('/')}/api/v1/sessions?limit=20"
         val request = Request.Builder().url(url)
             .header("Authorization", "Bearer $token")
             .apply {
@@ -160,11 +165,9 @@ object ReplyNotifier {
             }
             .build()
         return try {
-            http.newCall(request).execute().use { resp ->
-                if (resp.code != 200) return null
-                val body = resp.body?.string() ?: return null
-                parseSessions(body)
-            }
+            parseSessions(http.newCall(request).awaitNotificationBody() ?: return null)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             null
         }
@@ -196,7 +199,7 @@ object ReplyNotifier {
         val summary: String?,
     )
 
-    private fun fetchAgentTasks(
+    private suspend fun fetchAgentTasks(
         baseUrl: String, token: String, workspaceId: String?, deviceId: String,
     ): List<AgentTaskInfo>? {
         val url = baseUrl.trimEnd('/') + "/api/v1/sandbox/agent-tasks?limit=20"
@@ -208,10 +211,9 @@ object ReplyNotifier {
             }
             .build()
         return try {
-            http.newCall(request).execute().use { resp ->
-                if (resp.code != 200) return null
-                parseAgentTasks(resp.body?.string() ?: return null)
-            }
+            parseAgentTasks(http.newCall(request).awaitNotificationBody() ?: return null)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             null
         }
@@ -328,7 +330,7 @@ object ReplyNotifier {
      * status == "completed" 且尚未通知过该消息才纳入通知；streaming/pending
      * 不通知也不推进基线（等完成后下轮再判）。
      */
-    private fun computeReplies(context: Context, auth: AuthStore.AuthState): List<ReplyItem>? {
+    private suspend fun computeReplies(context: Context, auth: AuthStore.AuthState): List<ReplyItem>? {
         val token = auth.token ?: return null
         if (auth.baseUrl.isBlank()) return null
         val sessions = fetchSessions(auth.baseUrl, token, auth.workspaceId, auth.deviceId)
@@ -336,7 +338,7 @@ object ReplyNotifier {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val out = mutableListOf<ReplyItem>()
 
-        for (s in sessions) {
+        for (s in sessions.take(20)) {
             val updated = s.updated_at ?: continue
             val seenKey = "seen:" + s.id
             val seenUpdated = prefs.getString(seenKey, null)
@@ -368,7 +370,7 @@ object ReplyNotifier {
     }
 
     /** 拉某会话最新一条 assistant 消息的 id/status/首句摘要 */
-    private fun fetchLatestAssistant(auth: AuthStore.AuthState, sessionId: String): LatestAssistant? {
+    private suspend fun fetchLatestAssistant(auth: AuthStore.AuthState, sessionId: String): LatestAssistant? {
         val token = auth.token ?: return null
         val url = auth.baseUrl.trimEnd('/') + "/api/v1/sessions/" + sessionId + "/messages?limit=5"
         val request = Request.Builder().url(url)
@@ -378,14 +380,8 @@ object ReplyNotifier {
                 if (auth.deviceId.isNotBlank()) header("X-Device-ID", auth.deviceId)
             }
             .build()
-        val resp = try {
-            http.newCall(request).execute()
-        } catch (_: Exception) {
-            return null
-        }
         return try {
-            if (resp.code != 200) return null
-            val root = json.parseToJsonElement(resp.body?.string() ?: return null) as? JsonObject ?: return null
+            val root = json.parseToJsonElement(http.newCall(request).awaitNotificationBody() ?: return null) as? JsonObject ?: return null
             val items = root["items"] as? JsonArray ?: return null
             for (i in items.lastIndex downTo 0) {
                 val obj = items[i] as? JsonObject ?: continue
@@ -396,10 +392,10 @@ object ReplyNotifier {
                 return LatestAssistant(id, status, previewOf(content))
             }
             null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             null
-        } finally {
-            runCatching { resp.close() }
         }
     }
 
@@ -489,7 +485,7 @@ object ReplyNotifier {
     // ------------------------------------------------------------------ //
 
     /** 统计已到复习时间的知识点数量；网络/认证失败返回 null */
-    private fun fetchDueReviewCount(
+    private suspend fun fetchDueReviewCount(
         baseUrl: String, token: String, workspaceId: String?, deviceId: String,
     ): Int? {
         val url = baseUrl.trimEnd('/') + "/api/v1/mastery/schedules"
@@ -501,9 +497,8 @@ object ReplyNotifier {
             }
             .build()
         return try {
-            http.newCall(request).execute().use { resp ->
-                if (resp.code != 200) return null
-                val body = resp.body?.string() ?: return null
+            run {
+                val body = http.newCall(request).awaitNotificationBody() ?: return null
                 val arr = json.parseToJsonElement(body) as? JsonArray ?: return null
                 val now = java.time.Instant.now().toString()
                 arr.count { el ->
@@ -513,6 +508,8 @@ object ReplyNotifier {
                     next <= now
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             null
         }

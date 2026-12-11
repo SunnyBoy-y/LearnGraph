@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
@@ -47,6 +48,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.fragment.app.FragmentActivity
 import com.learngraph.mobile.LearnGraphApp
 import com.learngraph.mobile.BuildConfig
@@ -70,6 +73,7 @@ import com.learngraph.mobile.data.DownloadStatus
 import com.learngraph.mobile.data.DownloadStore
 import com.learngraph.mobile.util.PermissionGate
 import com.learngraph.mobile.util.PhotoCapture
+import com.learngraph.mobile.util.PhotoPolicy
 import com.learngraph.mobile.util.WebMicPermissionBridge
 import com.learngraph.mobile.util.parseTrustedOrigin
 import com.learngraph.mobile.util.Haptics
@@ -113,6 +117,12 @@ fun WebAppScreen(
     val authState by app.authStore.state.collectAsState(initial = initialAuth)
 
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    var rendererGeneration by remember { mutableStateOf(0) }
+    var rendererNeedsRetry by remember { mutableStateOf(false) }
+    var documentFailed by remember { mutableStateOf(false) }
+    var resumeUrl by remember { mutableStateOf<String?>(null) }
+    val deadViews = remember { mutableSetOf<WebView>() }
+    val recoveryPolicy = remember { RendererRecoveryPolicy() }
     val downloadTasks by DownloadStore.tasks.collectAsState()
     val activeDownloads = downloadTasks.count { it.status == DownloadStatus.DOWNLOADING }
     val scope = rememberCoroutineScope()
@@ -209,32 +219,37 @@ fun WebAppScreen(
         WebMicPermissionBridge(
             activity = { context as? FragmentActivity },
             trustedOrigins = {
-                listOf(
-                    webViewRef.value?.url,
-                    app.api.baseUrl,
-                ).mapNotNull { parseTrustedOrigin(it) }
+                listOfNotNull(parseTrustedOrigin(app.api.baseUrl))
             },
         )
     }
 
-    // 断网检测：离线时显示横幅，网络恢复后自动 reload 网页版
+    // Notify the existing voice transport; replacing the document destroys its session.
     var offline by remember { mutableStateOf(false) }
     val networkMonitor = remember {
         ConnectivityMonitor(
             webViewProvider = { webViewRef.value },
             onOffline = {
                 offline = true
-                if (remoteOnly) failConnection("网络已断开，请检查网络或修改服务器地址")
+                webViewRef.value?.evaluateJavascript("window.dispatchEvent(new Event('offline'));", null)
             },
             onOnline = { wv ->
                 offline = false
-                wv?.reload()
+                if (documentFailed) {
+                    documentFailed = false
+                    wv?.loadUrl(resumeUrl ?: app.api.baseUrl)
+                } else {
+                    wv?.evaluateJavascript("window.dispatchEvent(new Event('online'));", null)
+                }
             },
         )
     }
     DisposableEffect(Unit) {
         networkMonitor.register(context)
-        onDispose { networkMonitor.unregister(context) }
+        onDispose {
+            networkMonitor.unregister(context)
+            micBridge.dispose()
+        }
     }
 
     // 文件选择器（网页版「添加资料」按钮 → input[type=file] → 系统文件管理器）
@@ -325,6 +340,7 @@ fun WebAppScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.TopCenter)
+                            .zIndex(1f)
                             .background(Color(0xFFB3261E))
                             .statusBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -336,7 +352,13 @@ fun WebAppScreen(
                         )
                     }
                 }
-                AndroidView(
+                if (rendererNeedsRetry) {
+                    Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("页面因资源不足已停止，聊天记录仍保存在服务器。")
+                        Button(onClick = { rendererNeedsRetry = false; rendererGeneration++ }) { Text("重新加载") }
+                    }
+                } else key(rendererGeneration) {
+                  AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
                             layoutParams = ViewGroup.LayoutParams(
@@ -546,9 +568,12 @@ fun WebAppScreen(
                                     documentOwner = UUID.randomUUID().toString()
                                     loadFailed = false
                                     if (url != offlineFallbackUrl) offlineFallbackUrl = null
+                                    documentFailed = false
+                                    micBridge.dispose()
+                                    if (url != null && isSameServer(Uri.parse(url), app.api.baseUrl)) resumeUrl = url
                                 }
 
-                                // 网页加载失败（服务器不可达/网络异常）→ 自动调回连接页
+                                // Keep the page host and retry failed navigation when connectivity returns.
                                 override fun onReceivedError(
                                     view: WebView,
                                     request: WebResourceRequest,
@@ -557,6 +582,8 @@ fun WebAppScreen(
                                     super.onReceivedError(view, request, error)
                                     if (request.isForMainFrame && !loadFailed) {
                                         loadFailed = true
+                                        documentFailed = true
+                                        offline = true
                                         if (remoteOnly) {
                                             failConnection("无法打开网页，请检查网络和服务器地址（${error.errorCode}）")
                                             return
@@ -610,8 +637,7 @@ fun WebAppScreen(
                                  *
                                  * renderer（渲染/JS 进程）是独立进程，内存不足或渲染错误时可能
                                  * 被杀。默认行为是连带杀掉整个应用 → 表现为「进网页时闪退」。
-                                 * 返回 true 表示应用自行处理：记录日志并在原 URL 上重新加载
-                                 * （reload 会重新拉起 renderer 进程）。Android 6/7 为单进程
+                                 * 返回 true 后必须销毁旧 WebView，并创建全新实例。Android 6/7 为单进程
                                  * WebView，无此回调，崩溃只能靠减少内存压力规避。
                                  */
                                 @android.annotation.SuppressLint("WebViewClientOnRenderProcessGone")
@@ -626,33 +652,18 @@ fun WebAppScreen(
                                         )
                                     } catch (_: Exception) {
                                     }
-                                    loadFailed = true
-                                    if (remoteOnly) {
-                                        (view.parent as? ViewGroup)?.removeView(view)
-                                        view.destroy()
-                                        webViewRef.value = null
-                                        failConnection("网页进程已退出，请重新连接")
-                                        return true
-                                    }
-                                    val target = view.url ?: app.api.baseUrl
-                                    val current = authState
-                                    val retryUrl = target
-                                        .replace("?__lg_offline_shell=1", "")
-                                        .replace("&__lg_offline_shell=1", "")
-                                    if (NativeRendererPolicy.canRetryPackagedApplication(
-                                            retryUrl, app.api.baseUrl, current.workspaceId.orEmpty(),
-                                        )
-                                    ) {
-                                        offlineFallbackUrl = retryUrl
-                                        offlineDocumentActive = true
-                                    }
-                                    view.post {
-                                        try {
-                                            view.loadUrl(retryUrl)
-                                        } catch (_: Exception) {
-                                            onLoadFailed()
-                                        }
-                                    }
+                                    // A WebView whose renderer died can never be used again.
+                                    // Detach it synchronously, then let Compose create a fresh instance.
+                                    PhotoCapture.detach(view)
+                                    micBridge.dispose()
+                                    fileCallback?.onReceiveValue(null)
+                                    fileCallback = null
+                                    if (webViewRef.value === view) webViewRef.value = null
+                                    (view.parent as? ViewGroup)?.removeView(view)
+                                    deadViews.add(view)
+                                    view.destroy()
+                                    rendererNeedsRetry = !recoveryPolicy.allowAutomaticRecovery(android.os.SystemClock.elapsedRealtime())
+                                    rendererGeneration++
                                     return true
                                 }
 
@@ -745,8 +756,11 @@ fun WebAppScreen(
                                 ): Boolean {
                                     // 网页 input[type=file][capture] → 直接走系统相机（拍照即问）
                                     if (fileChooserParams.isCaptureEnabled) {
+                                        fileCallback?.onReceiveValue(null)
+                                        fileCallback = null
                                         PhotoCapture.setWebView(webView)
-                                        PhotoCapture.launch(ctx)
+                                        PhotoCapture.launch(ctx, filePathCallback,
+                                            if (fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE) PhotoPolicy.MAX_PHOTOS else 1)
                                         return true
                                     }
                                     // 取消上一次未消费的回调，避免 WebView 卡住
@@ -795,7 +809,7 @@ fun WebAppScreen(
                             } else if (!sessionId.isNullOrBlank() && !workspace.isNullOrBlank()) {
                                 Uri.parse(app.api.baseUrl).buildUpon().appendPath("w").appendPath(workspace)
                                     .appendPath("chat").appendPath(sessionId).build().toString()
-                            } else app.api.baseUrl
+                            } else resumeUrl ?: app.api.baseUrl
                             // Establish native identity before remote application JavaScript can run.
                             // Both stores are required: the web auth store reads sessionStorage first.
                             val handoff = org.json.JSONObject().apply {
@@ -818,11 +832,16 @@ fun WebAppScreen(
                     update = { },
                     // 页面离开组合时销毁 WebView，避免每次进出网页累积内存
                     // （WebView 不销毁会持续占用内存，最终 OOM 触发 renderer 崩溃）
-                    onRelease = { wv ->
-                        webViewRef.value = null
-                        PhotoCapture.setWebView(null)
+                    onRelease = release@ { wv ->
+                        if (webViewRef.value === wv) webViewRef.value = null
+                        if (deadViews.remove(wv)) return@release
+                        PhotoCapture.detach(wv)
+                        micBridge.dispose()
+                        fileCallback?.onReceiveValue(null)
+                        fileCallback = null
                         try {
                             wv.stopLoading()
+                            wv.removeJavascriptInterface("LearnGraphNative")
                             wv.removeAllViews()
                             wv.destroy()
                         } catch (_: Exception) {
@@ -830,6 +849,7 @@ fun WebAppScreen(
                         }
                     },
                 )
+                }
             }
         }
 
@@ -911,6 +931,9 @@ private class NativeBridge(
         onTakePhoto()
     }
 
+    @android.webkit.JavascriptInterface
+    fun photoDelivered(id: String) { PhotoCapture.photoDelivered(id) }
+
     /** 读取待消费的快捷动作（如 "new-chat"），消费后返回空字符串 */
     @android.webkit.JavascriptInterface
     fun consumeShortcutAction(): String = onShortcutAction() ?: ""
@@ -986,10 +1009,10 @@ private fun escapeJs(s: String): String =
 /**
  * 网络状态监测（断线重连）：
  *  - 离线 → onOffline（显示横幅）
- *  - 恢复在线 → onOnline（自动 reload 网页版）
+ *  - 恢复在线 → onOnline（通知现有传输层重连，不刷新通话页面）
  * 仅关注传输层连通性（Wi-Fi/蜂窝），与「服务器可达性」解耦——
- * 服务器不可达仍由 WebView 的 onReceivedError 处理（跳连接页）。
- * 所有回调统一 post 到主线程；注册后首次 onAvailable（当前已有网络）不触发 reload。
+ * 服务器不可达仍由 WebView 的 onReceivedError 处理。
+ * 所有回调统一 post 到主线程；首次注册不打断已有连接。
  */
 private class ConnectivityMonitor(
     private val webViewProvider: () -> WebView?,
@@ -997,29 +1020,20 @@ private class ConnectivityMonitor(
     private val onOnline: (webView: WebView?) -> Unit,
 ) {
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val state = DefaultNetworkState()
     @Volatile
     private var registered = false
-    private var currentNetwork: android.net.Network? = null
-    private var disconnected = false
 
     private val callback = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onLost(network: android.net.Network) {
             mainHandler.post {
-                if (registered && currentNetwork == network) {
-                    currentNetwork = null
-                    disconnected = true
-                    onOffline()
-                }
+                if (registered && state.lost(network.networkHandle) == NetworkTransition.OFFLINE) onOffline()
             }
         }
 
         override fun onAvailable(network: android.net.Network) {
             mainHandler.post {
-                if (registered) {
-                    currentNetwork = network
-                    if (disconnected) onOnline(webViewProvider())
-                    disconnected = false
-                }
+                if (registered && state.available(network.networkHandle) == NetworkTransition.ONLINE) onOnline(webViewProvider())
             }
         }
     }
@@ -1027,9 +1041,13 @@ private class ConnectivityMonitor(
     fun register(context: Context) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         registered = true
-        currentNetwork = cm.activeNetwork
-        disconnected = currentNetwork == null
-        if (disconnected) mainHandler.post { if (registered && disconnected) onOffline() }
+        val initial = cm.activeNetwork
+        if (initial == null) {
+            state.initiallyOffline()
+            onOffline()
+        } else {
+            state.available(initial.networkHandle)
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= 24) cm.registerDefaultNetworkCallback(callback)
             else cm.registerNetworkCallback(android.net.NetworkRequest.Builder()

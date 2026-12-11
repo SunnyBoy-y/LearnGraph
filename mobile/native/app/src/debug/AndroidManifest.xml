@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <application android:label="LearnGraph 0.16 修复验收" tools:replace="android:label">
+        <activity android:name=".StabilityHarnessActivity" android:exported="true" android:permission="android.permission.DUMP" />
+    </application>
+</manifest>
