@@ -13,14 +13,22 @@ android {
         applicationId = "com.learngraph.mobile"
         minSdk = 23
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.16.0"
+        versionCode = 40
+        versionName = "0.16.2"
     }
 
     buildTypes {
+        getByName("debug") {
+            applicationIdSuffix = providers.gradleProperty("validationApplicationIdSuffix").orNull
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        create("compact") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
         }
     }
     compileOptions {
@@ -62,4 +70,5 @@ dependencies {
     implementation("androidx.biometric:biometric:1.1.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 }

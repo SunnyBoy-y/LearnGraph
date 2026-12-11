@@ -151,6 +151,8 @@ temp/
 **/__tests__/
 **/tests/
 **/test/
+!mobile/native/app/src/test/
+!mobile/native/app/src/test/**
 **/*_test.py
 **/test_*.py
 **/*.test.*

@@ -139,6 +139,16 @@ class EmbeddedBrowserActivity : AppCompatActivity() {
                 updateUrlText(url ?: "")
                 updateNavState()
             }
+
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                micBridge?.dispose()
+                (view.parent as? android.view.ViewGroup)?.removeView(view)
+                view.destroy()
+                rendererGone = true
+                Toast.makeText(this@EmbeddedBrowserActivity, "网页已停止，请重新打开", Toast.LENGTH_LONG).show()
+                finish()
+                return true
+            }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -309,9 +319,13 @@ class EmbeddedBrowserActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        webView.destroy()
+        micBridge?.dispose()
+        PermissionGate.release(this)
+        if (!rendererGone) webView.destroy()
         super.onDestroy()
     }
+
+    private var rendererGone = false
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 }

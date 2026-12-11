@@ -97,6 +97,18 @@ object PermissionGate {
         current = activity to launcher
     }
 
+    fun release(activity: FragmentActivity) {
+        owners.remove(activity)
+        if (current?.first !== activity) return
+        current = null
+        guidanceDialog?.dismiss()
+        guidanceDialog = null
+        val abandoned = listOfNotNull(inFlight) + queue.toList()
+        inFlight = null
+        queue.clear()
+        abandoned.forEach { it.onResult(Result(granted = false, needsSystemSettings = false)) }
+    }
+
     /** 只读检查，不发起申请。 */
     fun isGranted(context: Context, permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED

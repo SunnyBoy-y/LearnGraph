@@ -63,6 +63,7 @@ class WebMicPermissionBridge(
         }
         // 系统权限已到手（含 Android 11+ 的「仅本次允许」）→ 直接放行网页侧。
         if (PermissionGate.isGranted(host, Manifest.permission.RECORD_AUDIO)) {
+            dispose()
             grant(request)
             return
         }
@@ -74,6 +75,7 @@ class WebMicPermissionBridge(
         pending = request
         PermissionGate.request(Manifest.permission.RECORD_AUDIO) { result ->
             // 回调期间页面若已跳转，pending 会被 onPermissionRequestCanceled 清掉。
+            if (pending !== request) return@request
             val held = pending ?: return@request
             pending = null
             if (result.granted) grant(held) else deny(held)
@@ -83,6 +85,12 @@ class WebMicPermissionBridge(
     /** 网页跳转 / 重复申请时 WebView 会取消挂起的申请，必须同步清引用。 */
     fun onPermissionRequestCanceled(request: PermissionRequest) {
         if (pending === request) pending = null
+    }
+
+    fun dispose() {
+        val held = pending
+        pending = null
+        held?.let { deny(it) }
     }
 
     private fun isAudioOnly(request: PermissionRequest): Boolean {
@@ -96,7 +104,8 @@ class WebMicPermissionBridge(
         val originHost = origin.host ?: return false
         return trustedOrigins().any { trusted ->
             val host = trusted.host ?: return@any false
-            host.equals(originHost, ignoreCase = true) &&
+            trusted.scheme.equals(origin.scheme, ignoreCase = true) &&
+                host.equals(originHost, ignoreCase = true) &&
                 effectivePort(origin) == effectivePort(trusted)
         }
     }

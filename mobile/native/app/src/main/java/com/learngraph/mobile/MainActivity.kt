@@ -18,7 +18,7 @@ import com.learngraph.mobile.ui.theme.LearnGraphTheme
 import com.learngraph.mobile.util.PermissionGate
 import com.learngraph.mobile.util.PhotoCapture
 import com.learngraph.mobile.util.ShortcutActions
-import java.util.concurrent.Executors
+import androidx.core.content.ContextCompat
 
 /**
  * LearnGraph 原生版入口。
@@ -48,7 +48,7 @@ import java.util.concurrent.Executors
  */
 class MainActivity : FragmentActivity() {
 
-    private val biometricExecutor = Executors.newSingleThreadExecutor()
+    private val biometricExecutor by lazy { ContextCompat.getMainExecutor(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -190,6 +190,12 @@ class MainActivity : FragmentActivity() {
                 ShortcutActions.ingestOpenSession(this, sessionId)
             }
         }
+    }
+
+    override fun onDestroy() {
+        PhotoCapture.release(this)
+        PermissionGate.release(this)
+        super.onDestroy()
     }
 
     /**
