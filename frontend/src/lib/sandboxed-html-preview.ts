@@ -27,7 +27,7 @@ const DEFAULT_AUTO_SIZE_PREVIEW_STYLE =
 /** Inline control channel used by the host preview pause controller. */
 export const PREVIEW_CONTROL_SHIM = `<script>(function(){
 'use strict';
-var paused=false, disposed=false, nextId=1, timers=new Map(), frames=new Map(), contexts=new Set(), webglContexts=new Set(), animations=[], playing=new Set();
+var paused=false, disposed=false, nextId=1, timers=new Map(), frames=new Map(), contexts=new Set(), webglContexts=new Set(), animations=[], playing=new Set(), svgTimelines=new Set();
 var isMobile=/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent||'')||(window.innerWidth>0&&window.innerWidth<=768);
 window.__lgRuntime=Object.freeze({isMobile:isMobile,maxPixelRatio:isMobile?1.25:Math.min(window.devicePixelRatio||1,2),capabilities:Object.freeze({webgl:true,canvas:true,pointerLock:true,fullscreen:true,esModules:true})});
 if(typeof HTMLCanvasElement!=='undefined'&&HTMLCanvasElement.prototype&&HTMLCanvasElement.prototype.getContext){
@@ -52,12 +52,16 @@ window.cancelAnimationFrame=function(id){var entry=frames.get(id);if(entry){nati
 ['AudioContext','webkitAudioContext'].forEach(function(name){var Original=window[name];if(!Original)return;window[name]=new Proxy(Original,{construct:function(target,args){var context=Reflect.construct(target,args);contexts.add(context);if(paused)void context.suspend().catch(function(){});return context;}});});
 function holdMedia(){document.querySelectorAll('audio,video').forEach(function(media){if(!media.paused&&!media.ended){playing.add(media);media.pause();}});}
 document.addEventListener('play',function(event){if(paused&&event.target&&event.target.pause){playing.add(event.target);event.target.pause();}},true);
+// SVG SMIL uses its own timeline and is not included in document.getAnimations().
+function holdSvgTimelines(){document.querySelectorAll('svg').forEach(function(svg){if(typeof svg.pauseAnimations==='function'&&!svg.animationsPaused()){svgTimelines.add(svg);svg.pauseAnimations();}});}
+var svgObserver=new MutationObserver(function(){if(paused&&!disposed)holdSvgTimelines();});
 function disposePreview(){
   if(disposed)return;
   disposed=true;paused=true;
   timers.forEach(function(entry){nativeClear(entry.native);});timers.clear();
   frames.forEach(function(entry){nativeCancel(entry.native);});frames.clear();
   holdMedia();playing.clear();
+  svgObserver.disconnect();svgTimelines.clear();
   contexts.forEach(function(context){try{void context.close();}catch(e){}});contexts.clear();
   try{if(document.pointerLockElement&&document.exitPointerLock)document.exitPointerLock();}catch(e){}
   try{window.dispatchEvent(new CustomEvent('learngraph:preview-dispose'));}catch(e){}
@@ -72,11 +76,13 @@ function setPaused(next){
     frames.forEach(function(entry){nativeCancel(entry.native);});
     holdMedia();contexts.forEach(function(context){if(context.state==='running'){context.__lgResume=true;void context.suspend().catch(function(){});}});
     animations=document.getAnimations?document.getAnimations().filter(function(animation){return animation.playState==='running';}):[];animations.forEach(function(animation){animation.pause();});
+    svgObserver.observe(document.documentElement,{childList:true,subtree:true});holdSvgTimelines();
   }else{
     timers.forEach(function(entry,id){scheduleTimer(id,entry);});frames.forEach(function(entry,id){scheduleFrame(id,entry.callback);});
     playing.forEach(function(media){void media.play().catch(function(){});});playing.clear();
     contexts.forEach(function(context){if(context.__lgResume){context.__lgResume=false;void context.resume().catch(function(){});}});
     animations.forEach(function(animation){try{animation.play();}catch(e){}});animations=[];
+    svgObserver.disconnect();svgTimelines.forEach(function(svg){try{svg.unpauseAnimations();}catch(e){}});svgTimelines.clear();
   }
   document.documentElement.dataset.lgPaused=next?'true':'false';
   window.dispatchEvent(new CustomEvent('learngraph:preview-control',{detail:{action:next?'pause':'resume'}}));

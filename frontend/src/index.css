@@ -4279,9 +4279,9 @@ body.is-resizing .workspace-resizer {
 /* List lives inside the shared drawer scroller — no nested scrollbar. */
 .sidebar-sessions__list, .sidebar-sessions__scroller { min-height: 0; overflow: visible; padding-right: 0; }
 .sidebar-sessions__no-results { padding: 18px 10px; color: #888; font-size: var(--lg-font-meta); text-align: center !important; }
-.sidebar-sessions__batch-bar { display: grid; grid-template-columns: minmax(0,1fr) auto auto; flex: none; align-items: center; gap: 4px; margin: 7px 5px 0; border-top: 1px solid #e5e5e5; padding: 8px 3px 0; }
-.sidebar-sessions__batch-bar > div { min-width: 0; color: #777; font-size: var(--lg-font-meta); }
-.sidebar-sessions__batch-bar strong { color: #222; font-family: ui-monospace,monospace; font-size: 12px; }
+.sidebar-sessions__batch-bar { display: flex; flex-direction: column; flex: none; gap: 6px; position: sticky; bottom: 0; z-index: 10; margin: 7px 5px 0; border-top: 1px solid var(--border); background: var(--sidebar, var(--background)); padding: 8px 4px 6px; }
+.sidebar-sessions__batch-bar > div { min-width: 0; color: var(--muted-foreground); font-size: var(--lg-font-meta); }
+.sidebar-sessions__batch-bar strong { color: var(--foreground); font-family: ui-monospace,monospace; font-size: 12px; }
 .sidebar-sessions__project-form { display: flex; gap: 5px; padding: 8px 12px 2px; }
 .sidebar-sessions__project-form input { height: 28px; min-width: 0; border-radius: 7px; font-size: 12px; }
 .sidebar-sessions__project-form button { flex: none; border-radius: 7px; }
@@ -4309,7 +4309,19 @@ body.is-resizing .workspace-resizer {
 /* Session titles: ~ChatGPT sidebar size (13px), regular weight. */
 .sidebar-project__session { display: flex; align-items: center; gap: 2px; min-width: 0; border-radius: 8px; padding-left: 26px; color: var(--foreground); font-size: 13px; font-weight: 400; line-height: 1.35; }
 .sidebar-project__session--folder { font-size: 13px; font-weight: 400; }
-.sidebar-project__session--nested { color: var(--muted-foreground); font-size: 13px; font-weight: 400; }
+.sidebar-project__session--nested { position: relative; color: var(--muted-foreground); font-size: 13px; font-weight: 400; }
+.sidebar-project__session--nested:not(.is-selecting)::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: calc(50% - 9px);
+  width: 9px;
+  height: 9px;
+  border-left: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  border-bottom-left-radius: 3px;
+  pointer-events: none;
+}
 .sidebar-project__session--nested .sidebar-project__session-title { padding-block: 5px; }
 .sidebar-project__session-title { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 7px 0; font-size: inherit; font-weight: inherit; color: inherit; }
 .sidebar-session__activity { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 12px; height: 12px; }
@@ -4721,6 +4733,9 @@ body.is-resizing .workspace-resizer {
 .right-rail-files__preview-body > .file-preview-canvas:is([data-preview-kind="powerpoint"], [data-preview-kind="pdf"]) { display: flex; flex: 1; flex-direction: column; }
 .right-rail-files__preview-body > .file-preview-canvas > :is(.document-ppt-viewer, .document-pdf-surface--continuous) { flex: 1; height: auto; min-height: 0; }
 .right-rail-files__preview-body .file-preview-toolbar { flex: 0 0 auto; }
+.right-rail-files__preview-body:has(> .file-preview-canvas[data-image-interactive="true"]) { display: flex; flex-direction: column; overflow: hidden; }
+.right-rail-files__preview-body > .file-preview-canvas[data-image-interactive="true"] { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.right-rail-files__preview-body .inline-image-viewer { min-height: 0; }
 .goal-graph-rail__empty { display: flex; min-height: 0; flex: 1; align-items: center; justify-content: center; gap: 11px; border-top: 1px solid #ededed; padding: 24px; color: #777; }
 .goal-graph-rail__empty > svg { flex: none; color: #555; }
 .goal-graph-rail__empty > div { display: grid; min-width: 0; max-width: 260px; gap: 5px; }
@@ -5214,6 +5229,10 @@ body.is-resizing .workspace-resizer {
   color: #8b8790;
 }
 .prompt-attachment__remove:hover { background: #f4eef6; color: #b6314d; }
+.prompt-attachment--text { width: 270px; max-width: 100%; }
+.prompt-attachment__text-action { display: flex; align-items: center; gap: 4px; }
+.prompt-attachment__text-action span { text-decoration: underline; text-underline-offset: 3px; }
+.prompt-attachment__text-action svg { width: 12px; height: 12px; flex: none; }
 @keyframes attachment-in { from { opacity: 0; transform: translateY(5px) scale(.985); } }
 
 .roadmap-page { gap: 18px !important; }
@@ -5619,7 +5638,7 @@ html[data-color-mode='mono'] .topbar-model-status {
 }
 .document-blob-image__zoom:hover .document-blob-image__zoom-hint { color: var(--foreground); opacity: 1; }
 
-.document-image-preview--interactive {
+.document-image-preview.document-image-preview--interactive {
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -5664,7 +5683,7 @@ html[data-color-mode='mono'] .topbar-model-status {
 .inline-image-viewer__stage[data-surface-tone="canvas"] { background: var(--card); border: 1px solid var(--border); }
 .inline-image-viewer__stage.is-zoomed { cursor: grab; }
 .inline-image-viewer__stage.is-dragging { cursor: grabbing; }
-.inline-image-viewer__image { display: block; max-width: calc(100% - 32px); max-height: calc(100% - 32px); object-fit: contain; -webkit-user-drag: none; }
+.inline-image-viewer__image { display: block; max-width: none; max-height: none; object-fit: contain; -webkit-user-drag: none; }
 .inline-image-viewer__toolbar { position: absolute; bottom: 12px; left: 50%; z-index: 4; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; max-width: calc(100% - 24px); padding: 4px 6px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in oklab, var(--background) 92%, transparent); color: var(--foreground); box-shadow: 0 4px 16px rgba(0,0,0,.1); backdrop-filter: blur(8px); transform: translateX(-50%); }
 .inline-image-viewer__toolbar button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; min-width: 26px; padding: 0 7px; border: 0; border-radius: 999px; background: transparent; color: inherit; cursor: pointer; font-size: 12px; font-weight: 500; white-space: nowrap; transition: background .15s ease; }
 .inline-image-viewer__toolbar button:hover:not(:disabled) { background: var(--muted); }

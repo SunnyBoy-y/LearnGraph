@@ -242,6 +242,16 @@ export function OptionGroup({
           </RadioGroup>
         ) : (
           <div className="option-group__choices">
+            {!disabled && options.length > 0 ? (
+              <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+                <Checkbox
+                  checked={options.every(option => selectedValues.includes(option.id)) ||
+                    (options.some(option => selectedValues.includes(option.id)) ? "indeterminate" : false)}
+                  onCheckedChange={checked => update(checked === true ? options.map(option => option.id) : [])}
+                />
+                全选
+              </label>
+            ) : null}
             {options.map((option) => {
               const selected = selectedValues.includes(option.id);
               const verdict = optionStates?.[option.id];

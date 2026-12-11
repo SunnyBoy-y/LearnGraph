@@ -44,6 +44,8 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { useComposerField } from "./composer-session-state";
+import type { Sticker } from "@/api/stickers";
+import { ComposerStickers } from "@/components/chat/composer-stickers";
 import { finalAnswerUpdate } from "./chat-message-parts";
 import { RailConversationComposer, RailConversationMessage } from "./rail-conversation";
 import { ConversationReferenceCard } from "./conversation-reference-card";
@@ -316,6 +318,7 @@ export function SideConversationRail({
       ? currentSessionId
       : null);
   const activeSessionId = selection ? selection.explanationSessionId : selectedSessionId;
+  const [pendingStickers, setPendingStickers] = useComposerField<Sticker[]>(`${workspaceId}:rail:${activeSessionId || selection?.id || "new"}`, "stickers", []);
   const selectedSessionQuery = useSessionDetail(workspaceId, activeSessionId);
   const selectedSession = selectedSessionQuery.data;
   const storedReference = selectedSession?.context_capsule?.side_reference;
@@ -457,7 +460,8 @@ export function SideConversationRail({
     ) => {
       event?.preventDefault();
       const content = (contentOverride ?? inputDraft).trim();
-      if (!content || !canSend || selectedSession?.status === "closed") return;
+      const stickers = contentOverride === undefined ? pendingStickers : [];
+      if ((!content && !stickers.length) || !canSend || selectedSession?.status === "closed") return;
       let targetSession = selectedSession;
       if (!targetSession && selection && !selection.explanationSessionId) {
         try {
@@ -501,6 +505,10 @@ export function SideConversationRail({
             parent_session_id: selection.parentSessionId, action: selection.action },
         });
       }
+      user.parts.push(...stickers.map(sticker => ({
+        id: `${userId}-sticker-${sticker.id}`, type: "sticker" as const, status: "completed" as const,
+        data: { sticker_id: sticker.id, asset_version: sticker.content_hash, alt: sticker.name },
+      })));
       const assistant: Message = {
         id: assistantId,
         workspace_id: workspaceId,
@@ -526,12 +534,16 @@ export function SideConversationRail({
         user,
         assistant,
       ]);
-      if (contentOverride === undefined) updateDraft("");
+      if (contentOverride === undefined) {
+        updateDraft("");
+        setPendingStickers([]);
+      }
 
       const prefs = getSessionComposerPrefs(sessionId);
       const searchRoute = selection ? "disabled" : prefs.searchRoute;
       const request: MessageCreateRequest = {
         content,
+        ...(stickers.length ? { sticker_ids: stickers.map(sticker => sticker.id) } : {}),
         generation_mode: "text",
         ...requestPreferences,
         search_route: searchRoute,
@@ -679,6 +691,8 @@ export function SideConversationRail({
     },
     [
       inputDraft,
+      pendingStickers,
+      setPendingStickers,
       updateDraft,
       messageKey,
       patchMessages,
@@ -1137,7 +1151,10 @@ export function SideConversationRail({
             inputRef={composerRef} label="侧边会话输入" placeholder="输入消息…" sendLabel="发送侧边会话消息" stopLabel="停止侧边会话生成"
             scrollButtonHostRef={setScrollButtonHost}
             value={inputDraft} onChange={updateDraft} onSubmit={() => void send()} onStop={() => void stop()} controls={modelControl}
+            hasAttachments={pendingStickers.length > 0}
+            onSelectSticker={sticker => setPendingStickers(current => current.some(item => item.id === sticker.id) ? current : [...current, sticker])}
           >
+            <ComposerStickers stickers={pendingStickers} onRemove={id => setPendingStickers(current => current.filter(sticker => sticker.id !== id))} />
             {sourceId ? <ConversationReferenceCard
               key={`${sourceId}:${selection?.id || "session"}`}
               title={source.data?.title || (initialSource?.session_id === sourceId && typeof initialSource.title === "string" ? initialSource.title : "来源会话")}

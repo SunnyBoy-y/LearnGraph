@@ -46,6 +46,7 @@ import { cn } from "@/lib/utils";
 import type { ChatStatus, FileUIPart, SourceDocumentUIPart } from "ai";
 import {
   CornerDownLeftIcon,
+  ChevronRightIcon,
   FileArchiveIcon,
   FileSpreadsheetIcon,
   FileTextIcon,
@@ -53,6 +54,7 @@ import {
   Monitor,
   PlusIcon,
   PresentationIcon,
+  ScanTextIcon,
   SquareIcon,
   XIcon,
 } from "lucide-react";
@@ -87,6 +89,8 @@ import { createPortal } from "react-dom";
 // ============================================================================
 // Helpers
 // ============================================================================
+
+const PromptInputSubmittingContext = createContext(false);
 
 const convertBlobUrlToDataUrl = async (url: string): Promise<string | null> => {
   try {
@@ -523,6 +527,8 @@ export const PromptInput = ({
   // Refs
   const inputRef = useRef<HTMLInputElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+  const submittingRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
 
   // ----- Local attachments (only used when no provider)
   const [items, setLocalItems] = useState<
@@ -864,16 +870,19 @@ export const PromptInput = ({
   const handleSubmit: FormEventHandler<HTMLFormElement> = useCallback(
     async (event) => {
       event.preventDefault();
-
-      const form = event.currentTarget;
-      const text = usingProvider
-        ? controller.textInput.value
-        : (() => {
-            const formData = new FormData(form);
-            return (formData.get("message") as string) || "";
-          })();
+      if (submittingRef.current) return;
+      submittingRef.current = true;
+      setSubmitting(true);
 
       try {
+        const form = event.currentTarget;
+        const text = usingProvider
+          ? controller.textInput.value
+          : (() => {
+              const formData = new FormData(form);
+              return (formData.get("message") as string) || "";
+            })();
+
         // Convert blob URLs to data URLs asynchronously
         const convertedFiles: FileUIPart[] = await Promise.all(
           files.map(async ({ id: _id, localFile, ...item }) => {
@@ -913,6 +922,9 @@ export const PromptInput = ({
         }
       } catch {
         // Don't clear on error - user may want to retry
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
       }
     },
     [usingProvider, controller, files, onSubmit, clear, controlledAttachments, setItems, clearReferencedSources],
@@ -938,15 +950,17 @@ export const PromptInput = ({
         title="Upload files"
         type="file"
       />
-      <form
-        className={cn("w-full", className)}
-        onSubmit={handleSubmit}
-        ref={formRef}
-        {...props}
-      >
-        {attachmentChildren}
-        <InputGroup className="overflow-hidden">{inputChildren}</InputGroup>
-      </form>
+      <PromptInputSubmittingContext.Provider value={submitting}>
+        <form
+          className={cn("w-full", className)}
+          onSubmit={handleSubmit}
+          ref={formRef}
+          {...props}
+        >
+          {attachmentChildren}
+          <InputGroup className="overflow-hidden">{inputChildren}</InputGroup>
+        </form>
+      </PromptInputSubmittingContext.Provider>
     </>
   );
 
@@ -1008,6 +1022,7 @@ export interface PromptInputAttachmentsProps
 
 export const PromptInputAttachments = ({
   className,
+  children,
   portalTarget,
   ...props
 }: PromptInputAttachmentsProps) => {
@@ -1016,7 +1031,7 @@ export const PromptInputAttachments = ({
   const imagePreview = preview && resolveFilePreviewKind(preview.filename ?? "", preview.mediaType) === "image" && preview.url
     ? preview
     : null;
-  if (!attachments.files.length) return null;
+  if (!attachments.files.length && !children) return null;
   const row = (
     <div
       aria-label="待发送附件"
@@ -1058,6 +1073,7 @@ export const PromptInputAttachments = ({
         </div>
         );
       })}
+      {children}
       {imagePreview ? (
         <ImageLightbox
           alt={imagePreview.filename ?? "附件预览"}
@@ -1080,6 +1096,48 @@ export const PromptInputAttachments = ({
   );
   return portalTarget ? createPortal(row, portalTarget) : row;
 };
+
+export function PromptInputTextAttachment({
+  text,
+  onInsert,
+  onRemove,
+}: {
+  text: string;
+  onInsert: () => void;
+  onRemove: () => void;
+}) {
+  const summary = text.slice(0, 200).replace(/\s+/g, " ").trim() || "粘贴的文本";
+  return (
+    <div className="prompt-attachment prompt-attachment--text" data-tone="document">
+      <button
+        aria-label="在文本框中显示"
+        className="prompt-attachment__open"
+        onClick={onInsert}
+        type="button"
+      >
+        <span className="prompt-attachment__preview">
+          <ScanTextIcon aria-hidden="true" />
+        </span>
+        <span className="prompt-attachment__copy">
+          <strong>{summary}</strong>
+          <small className="prompt-attachment__text-action">
+            <span>在文本框中显示</span>
+            <ChevronRightIcon aria-hidden="true" />
+          </small>
+        </span>
+      </button>
+      <button
+        aria-label="移除粘贴的文本"
+        className="prompt-attachment__remove"
+        onClick={onRemove}
+        title="移除粘贴的文本"
+        type="button"
+      >
+        <XIcon className="size-3.5" />
+      </button>
+    </div>
+  );
+}
 
 export const PromptInputBody = ({
   className,
@@ -1388,6 +1446,7 @@ export const PromptInputSubmit = ({
   children,
   ...props
 }: PromptInputSubmitProps) => {
+  const submitting = useContext(PromptInputSubmittingContext);
   const isGenerating = status === "submitted" || status === "streaming";
 
   let Icon = <CornerDownLeftIcon className="size-4" />;
@@ -1421,8 +1480,10 @@ export const PromptInputSubmit = ({
       type={isGenerating && onStop ? "button" : "submit"}
       variant={variant}
       {...props}
+      aria-busy={submitting || undefined}
+      disabled={submitting || props.disabled}
     >
-      {children ?? Icon}
+      {submitting ? <Spinner /> : children ?? Icon}
     </InputGroupButton>
   );
 };

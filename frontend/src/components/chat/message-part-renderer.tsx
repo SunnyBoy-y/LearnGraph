@@ -6,7 +6,8 @@ import {
   createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState,
   type ComponentProps,
 } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { StickerPart } from "./sticker-image";
 import {
   CheckCircle2,
@@ -74,7 +75,7 @@ import { UnifiedArtifactCard } from "@/components/chat/unified-artifact-card";
 import { resolveArtifactMeta } from "@/features/chat/response-composer";
 import { WorkspaceFileLink } from "@/components/resources/workspace-file-link";
 import { FilePreviewDialog } from "@/components/resources/file-preview-dialog";
-import { fileStreamUrl } from "@/api/files";
+import { fileStreamUrl, listSessionFiles } from "@/api/files";
 import { useFileStreamUrl } from "@/hooks/use-file-stream-url";
 import { apiClient } from "@/api/client";
 import {
@@ -96,7 +97,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useAuth } from "@/features/auth/auth-context-value";
-import { isFailedArtifactPart } from "@/features/chat/chat-message-parts";
+import { isEmptyFileArtifactPart, isFailedArtifactPart } from "@/features/chat/chat-message-parts";
 import { toast } from '@/lib/notifications';
 import {
   documentHref,
@@ -1197,11 +1198,29 @@ export function TextWithCitations({
   safeDocument?: boolean;
 }) {
   const { workspaceId } = useAuth();
+  const { sessionId } = useParams();
+  const sessionFiles = useQuery({
+    queryKey: ["workspaces", workspaceId, "sessions", sessionId, "files"],
+    queryFn: () => listSessionFiles(sessionId!),
+    enabled: Boolean(sessionId && sessionId !== "new" && /(?<!!)\[[^\]\n]+\]\(\s*sandbox:/i.test(content)),
+    staleTime: 10_000,
+  });
   const lookup = useCitationLookup(siblingParts, workspaceId);
-  const { markdown } = useMemo(
-    () => rewriteAllCitations(content, lookup.webIndexes, streaming),
-    [content, lookup.webIndexes, streaming],
-  );
+  const { markdown } = useMemo(() => {
+    const resolved = content.replace(/(?<!!)\[([^\]\n]+)\]\(\s*sandbox:([^)\s]+)\s*\)/gi, (match, label: string, rawPath: string) => {
+      const path = rawPath.replace(/^\.?\//, "");
+      const artifact = [...(siblingParts ?? [])].reverse().find((part) =>
+        part.type === "sandbox_artifact" &&
+        part.data?.path === path &&
+        typeof part.data.file_id === "string" &&
+        part.data.size_bytes !== 0
+      );
+      const sessionFile = sessionFiles.data?.find((file) => file.path === path && file.file_id && file.size_bytes !== 0);
+      const fileId = artifact?.data?.file_id ?? sessionFile?.file_id;
+      return fileId ? `[${label}](/__sandbox_file__/${encodeURIComponent(String(fileId))}/${encodeURIComponent(path.split("/").pop() || "download")})` : match;
+    });
+    return rewriteAllCitations(resolved, lookup.webIndexes, streaming);
+  }, [content, lookup.webIndexes, sessionFiles.data, siblingParts, streaming]);
 
   const components = useMemo<ComponentProps<typeof MessageResponse>["components"]>(
     () => ({
@@ -2226,6 +2245,7 @@ export function MessagePartRenderer({
   siblingParts?: MessagePart[];
   streaming?: boolean;
 }) {
+  if (isEmptyFileArtifactPart(part)) return null;
   if (
     part.data?.artifact_registry &&
     typeof part.data.artifact_registry === "object" &&

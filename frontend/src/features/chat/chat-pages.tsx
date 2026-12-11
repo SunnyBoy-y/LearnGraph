@@ -249,10 +249,10 @@ import {
   PromptInput,
   PromptInputActionAddAttachments,
   PromptInputActionMenuItem,
-  PromptInputBody,
   PromptInputAttachments,
   PromptInputButton,
   PromptInputSubmit,
+  PromptInputTextAttachment,
   PromptInputTextarea,
   type PromptInputMessage,
 } from "@/components/ai-elements/prompt-input";
@@ -348,7 +348,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { InputGroupAddon } from "@/components/ui/input-group";
+import { ChatComposerBody, ChatComposerEnd, ChatComposerStart } from "./composer-input-layout";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -7464,32 +7464,31 @@ export function ChatCanvasPage() {
           });
           if (isViewingStream()) {
             setStatus("error");
-            setStreamConnectionNotice({
+            // An optimistic failed message owns its error. If the durable
+            // rows could not be reconciled above, retain transport feedback.
+            setStreamConnectionNotice(persistedAssistantId ? {
               phase: "failed",
               attempt: DEFAULT_STREAM_RECONNECTS,
               maxAttempts: DEFAULT_STREAM_RECONNECTS,
               detail: streamErrorDetail(error),
-            });
+            } : null);
             setLocalMessages((current) =>
               current.map((message) =>
                 message.id === assistant.id
                   ? {
                       ...message,
                       status: "failed",
-                      parts: [
-                        ...message.parts.map((part) =>
-                          part.data?.optimistic === true
-                            ? { ...part, status: "failed" as const }
-                            : part,
-                        ),
-                        {
-                          id: `error-${stamp}`,
-                          type: "error",
-                          status: "failed",
-                          content:
-                            error instanceof Error ? error.message : "消息流失败",
+                      provider_trace: {
+                        ...message.provider_trace,
+                        last_error: message.provider_trace?.last_error ?? {
+                          message: streamErrorDetail(error),
                         },
-                      ],
+                      },
+                      parts: message.parts.map((part) =>
+                        part.data?.optimistic === true
+                          ? { ...part, status: "failed" as const }
+                          : part,
+                      ),
                     }
                   : message,
               ),
@@ -7651,7 +7650,7 @@ export function ChatCanvasPage() {
     [prepareStoredFile, queryClient, effectiveAgentMode, workspaceId],
   );
 
-  // 大文本粘贴被拦截后：点击「放入文本框」时把内容写回输入框（优先光标处，
+  // 大文本粘贴被拦截后：点击「在文本框中显示」时把内容写回输入框（优先光标处，
   // 无光标信息时追加到末尾），随后该文本不再作为附件。
   const insertLongPasteToComposer = useCallback(() => {
     if (longPaste === null) return;
@@ -11432,28 +11431,6 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         {effectiveAgentMode ? (
           <SandboxReadinessNotice workspaceId={workspaceId} />
         ) : null}
-      {longPaste ? (
-          <div className="mb-2 flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 shadow-sm dark:border-amber-900 dark:bg-amber-950/45 dark:text-amber-100">
-            <FilePlus2 className="size-4" />
-            <span className="min-w-0 flex-1">
-              <strong>检测到单次粘贴超过 10,000 字符，已自动转为附件。</strong>
-              该附件仅在发送时上传入库（发送前不会保存）；点击「放入文本框」将改按普通文本发送。
-            </span>
-            <Button
-              onClick={discardLongPaste}
-              size="xs"
-              variant="outline"
-            >
-              移除
-            </Button>
-            <Button
-              onClick={insertLongPasteToComposer}
-              size="xs"
-            >
-              放入文本框
-            </Button>
-          </div>
-        ) : null}
         {pendingFiles.length ? (
           <div className="mb-2 flex flex-wrap gap-2" aria-label="待发送附件">
             {pendingFiles.map((file) => (
@@ -11945,7 +11922,15 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           onAttachmentsChange={setComposerFiles}
           onSubmit={submitPrompt}
         >
-          <PromptInputAttachments portalTarget={attachmentRowHost} />
+          <PromptInputAttachments portalTarget={attachmentRowHost}>
+            {longPaste ? (
+              <PromptInputTextAttachment
+                text={longPaste}
+                onInsert={insertLongPasteToComposer}
+                onRemove={discardLongPaste}
+              />
+            ) : null}
+          </PromptInputAttachments>
           {composerExpanded || composerEnlarged ? (
             <button
               aria-controls={`${mentionMenuId}-input`}
@@ -11963,10 +11948,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               {composerEnlarged ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
             </button>
           ) : null}
-          <InputGroupAddon
-            align="inline-start"
-            className="chat-composer__start"
-          >
+          <ChatComposerStart>
             <ComposerActionMenu>
                 <DropdownMenuLabel>上下文</DropdownMenuLabel>
                 <PromptInputActionAddAttachments
@@ -12052,8 +12034,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   },
                 )}
             </ComposerActionMenu>
-          </InputGroupAddon>
-          <PromptInputBody>
+          </ChatComposerStart>
+          <ChatComposerBody>
             <PromptInputTextarea
               aria-activedescendant={
                 showMentionMenu
@@ -12169,8 +12151,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               role="combobox"
               value={composerText}
             />
-          </PromptInputBody>
-           <InputGroupAddon align="inline-end" className="chat-composer__end">
+          </ChatComposerBody>
+           <ChatComposerEnd>
              {(() => {
                const foldStickerIntoMore =
                  !isPhoneLayout && (chatPaneTier === "narrow" || chatPaneTier === "minimal");
@@ -12483,7 +12465,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 workspaceId={workspaceId}
               />
             ) : null}
-          </InputGroupAddon>
+          </ChatComposerEnd>
          </PromptInput>
         </div>
         {composerNotice ? <ComposerFeedback id={`${mentionMenuId}-feedback`} notice={composerNotice} onDismiss={clearComposerNotice} /> : null}
@@ -12788,6 +12770,19 @@ export function VersionsPage() {
           }
           title="真实版本"
         />
+        {versions.data?.length ? (
+          <label className="mt-4 flex w-fit cursor-pointer items-center gap-2 text-sm">
+            <Checkbox
+              checked={versions.data.every((version) => selected.includes(version.id))
+                ? true
+                : versions.data.some((version) => selected.includes(version.id)) ? "indeterminate" : false}
+              onCheckedChange={(checked) =>
+                setSelected(checked === true ? (versions.data ?? []).map((version) => version.id) : [])
+              }
+            />
+            全选版本
+          </label>
+        ) : null}
         <div className="mt-4 grid gap-4 lg:grid-cols-2">
           {versions.data?.map((version) => (
             <label className="rounded-xl border p-4" key={version.id}>

@@ -1838,7 +1838,10 @@ export function HtmlDocumentViewer({
           <code>{sourceText}</code>
         </pre>
       ) : null}
-      {mode === "preview" && !loading && !error ? (
+      {mode === "preview" && !loading && !error && !sourceText.trim() ? (
+        <p className="document-viewer-error p-4" role="alert">HTML 文件为空，无法预览。</p>
+      ) : null}
+      {mode === "preview" && !loading && !error && sourceText.trim() ? (
         <div
           className={
             viewScale === "original"
