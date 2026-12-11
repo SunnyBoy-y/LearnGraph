@@ -573,6 +573,20 @@ def _browser_profiles_and_web_monitors(connection: Connection) -> None:
     WebMonitorState.__table__.create(bind=connection, checkfirst=True)
 
 
+def _channel_tasks(connection: Connection) -> None:
+    from app.domain.channel_task_models import ChannelTask, ChannelTaskReceipt
+
+    # Old combined text can contain quoted/forwarded material; do not backfill
+    # it as user-authored controls. Nullable TEXT works for SQLite and PostgreSQL.
+    inspector = inspect(connection)
+    if inspector.has_table("im_inbound") and "authored_text" not in {
+        col["name"] for col in inspector.get_columns("im_inbound")
+    }:
+        connection.exec_driver_sql("ALTER TABLE im_inbound ADD COLUMN authored_text TEXT")
+    for table in (ChannelTask.__table__, ChannelTaskReceipt.__table__):
+        table.create(connection, checkfirst=True)
+
+
 MIGRATIONS = (
     SchemaMigration("0001_memory_foundation", "Create event-store FTS projection", _memory_foundation),
     SchemaMigration(
@@ -708,6 +722,9 @@ MIGRATIONS = (
         "v1.25.0",
         "Encrypted browser profiles and incremental web monitor state",
         _browser_profiles_and_web_monitors,
+    ),
+    SchemaMigration(
+        "v1.26.0", "Scoped channel tasks, idempotent controls and delivery fencing", _channel_tasks,
     ),
 )
 

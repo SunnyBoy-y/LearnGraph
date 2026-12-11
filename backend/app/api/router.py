@@ -22,6 +22,7 @@ from app.api.routers import (
     graphs,
     health,
     image_generations,
+    channel_tasks,
     im,
     learning_packages,
     learning_resources,
@@ -76,6 +77,7 @@ for router in (
     # Static browser endpoints precede the session-id detail route; legacy list stays intact.
     session_browser.router,
     chat.router,
+    channel_tasks.router,
     im.router,
     image_generations.router,
     files.router,

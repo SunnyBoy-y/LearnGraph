@@ -216,6 +216,9 @@ class AgentToolRuntime:
         # Clock is a host-local, side-effect-free fact. Always expose it in Agent
         # mode so the model does not guess "today" from training data.
         definitions = list(self._clock_tool_definitions())
+        from app.services import desktop_shell
+        if desktop_shell.enabled(self):
+            definitions.append(desktop_shell.definition())
         # Result recovery also applies to large non-sandbox tool results and
         # requires no code-execution permission.
         definitions.extend(d for d in SandboxAgentWorkspaceService.agent_tool_definitions()
@@ -239,6 +242,9 @@ class AgentToolRuntime:
         definitions.extend(sticker_tools())
         from app.services.im_tools import tool_definitions as im_tool_definitions
         definitions.extend(im_tool_definitions())
+        if callable(getattr(self, "_channel_task_command", None)):
+            from app.services.channel_task_tools import tool_definition as channel_task_tool
+            definitions.append(channel_task_tool())
         from app.services.feishu_ecosystem import tool_definitions as feishu_ecosystem_tools
         definitions.extend(feishu_ecosystem_tools())
         definitions.extend(self._learning_orchestration_tool_definitions())
@@ -3347,6 +3353,9 @@ class AgentToolRuntime:
             )
         try:
             arguments = self._parse_arguments(function.get("arguments"), tool_name=name)
+            from app.services import desktop_shell
+            if name == desktop_shell.TOOL:
+                return desktop_shell.execute(self, arguments, turn_id=source_message_id)
             from app.services.learning_resource_tools import RESOURCE_TOOL_NAMES, execute_resource_tool
             if name in RESOURCE_TOOL_NAMES:
                 result = execute_resource_tool(
@@ -3795,6 +3804,13 @@ class AgentToolRuntime:
                 identifier = arguments.get("uri" if kind == "resource" else "name", "")
                 result = invoke_content(self.extensions, server.id, kind, identifier, arguments.get("arguments"))
                 return self._success(self.extensions._invocation_data(result), {"extension_invocation_id": result.id}, [])
+            if name == "lg_channel_task":
+                command = getattr(self, "_channel_task_command", None)
+                if not callable(command):
+                    raise AppError(403, "channel_task_turn_required", "需要当前渠道消息的身份。")
+                result = command(arguments.get("action"), chat_session_id=chat_session_id,
+                                 assistant_message_id=assistant_message_id)
+                return self._success(result, {"tool": name}, [])
             if name == "lg_scheduled_tasks":
                 from app.services.scheduled_task_tools import execute as execute_schedule_tool
                 return execute_schedule_tool(self, arguments, chat_session_id=chat_session_id)

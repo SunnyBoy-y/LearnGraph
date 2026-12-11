@@ -57,6 +57,8 @@ def _make_db(tmp_path: Path):
                 "USING fts5(chunk_id UNINDEXED, workspace_id UNINDEXED, file_id UNINDEXED, content)"
             )
         )
+        from app.core.sqlite_document_projection import ensure_document_fts_locators
+        ensure_document_fts_locators(conn)
     Session = sessionmaker(bind=engine, future=True)
     db = Session()
     settings = Settings(

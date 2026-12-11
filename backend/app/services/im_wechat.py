@@ -79,11 +79,19 @@ def chunk_text(text: str, limit: int = MAX_TEXT_CHUNK) -> list[str]:
     return chunks
 
 
+def _is_shared_message(msg: dict) -> bool:
+    # This iLink binding has only a direct peer and a per-message context token.
+    # Do not silently send an explicitly shared-room event to that peer's DM.
+    return (any(msg.get(k) for k in ("group_id", "room_id", "chatroom_id"))
+            or str(msg.get("chat_type") or "").lower() in {"group", "room", "chatroom"}
+            or any(str(msg.get(k) or "").lower().endswith("@chatroom") for k in ("from_user_id", "to_user_id")))
+
+
 def parse_message(msg: dict) -> tuple[str, str, str, str] | None:
     """Return (sender_id, message_id, text, context_token) for a user text message."""
     if not isinstance(msg, dict):
         return None
-    if msg.get("message_type") != 1:
+    if msg.get("message_type") != 1 or _is_shared_message(msg):
         return None
     sender = str(msg.get("from_user_id") or "").strip()
     raw_mid = msg.get("message_id")
@@ -194,7 +202,7 @@ def _parse_ilink_item(item: dict, mid: str, idx: int, *, is_quote: bool = False)
                 kind="audio",
                 filename=f"{mid}_{'q_' if is_quote else ''}{idx}{ext}",
                 mime_type="audio/ogg" if ext == ".ogg" else f"audio/{ext.lstrip('.')}",
-                extra={"wechat_asr_text": asr_text, "playtime": voice.get("playtime")},
+                extra={"wechat_asr_text": asr_text, "playtime": voice.get("playtime"), "authored_voice": not is_quote},
             )
             if ref:
                 media.append(ref)
@@ -264,7 +272,7 @@ def parse_message_rich(msg: dict) -> dict | None:
     """Return structured message payload including text, quotes, ref_message_id, links, emojis, media items, and context_token."""
     if not isinstance(msg, dict):
         return None
-    if msg.get("message_type") != 1:
+    if msg.get("message_type") != 1 or _is_shared_message(msg):
         return None
     sender = str(msg.get("from_user_id") or "").strip()
     raw_mid = msg.get("message_id")
@@ -276,6 +284,7 @@ def parse_message_rich(msg: dict) -> dict | None:
     if not isinstance(items, list):
         return None
 
+    authored_parts: list[str] = []
     parts: list[str] = []
     media: list[dict] = []
     ref_message_id = ""
@@ -313,6 +322,11 @@ def parse_message_rich(msg: dict) -> dict | None:
                     if cand:
                         ref_message_id = cand
                         break
+        if isinstance(item, dict):
+            key = {1: "text_item", 3: "voice_item"}.get(item.get("type"))
+            body = item.get(key) if key else None
+            if isinstance(body, dict) and isinstance(body.get("text"), str) and body["text"].strip():
+                authored_parts.append(body["text"].strip())
         i_parts, i_media = _parse_ilink_item(item, mid, idx)
         parts.extend(i_parts)
         media.extend(i_media)
@@ -327,6 +341,7 @@ def parse_message_rich(msg: dict) -> dict | None:
         "sender": sender,
         "message_id": mid,
         "text": text,
+        "authored_text": "\n".join(authored_parts)[:8000],
         "context_token": context_token,
         "media": media,
         "ref_message_id": ref_message_id,
