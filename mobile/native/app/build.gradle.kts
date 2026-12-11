@@ -15,8 +15,8 @@ android {
         applicationId = "com.learngraph.mobile"
         minSdk = 23
         targetSdk = 35
-        versionCode = if (webShell) 42 else 38
-        versionName = if (webShell) "0.16.4" else "0.18.5"
+        versionCode = if (webShell) 43 else 38
+        versionName = if (webShell) "0.16.5" else "0.18.5"
         buildConfigField("boolean", "WEB_SHELL", webShell.toString())
     }
 

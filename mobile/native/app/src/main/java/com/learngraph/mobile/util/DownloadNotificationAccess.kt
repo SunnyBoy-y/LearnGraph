@@ -61,7 +61,11 @@ object DownloadNotificationAccess {
                 .setNegativeButton("取消", null)
                 .setPositiveButton("去设置") { _, _ ->
                     val intent = if (Build.VERSION.SDK_INT >= 26) {
-                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        val channelBlocked = manager.getNotificationChannel("lg_downloads")?.importance == NotificationManager.IMPORTANCE_NONE
+                        Intent(if (channelBlocked) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS else Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            .putExtra(Settings.EXTRA_CHANNEL_ID, "lg_downloads")
                     } else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
                     runCatching { activity.startActivity(intent) }
                 }.create()
