@@ -29,6 +29,7 @@ from app.domain import models as m
 from app.domain.extension_models import ExtensionPermissionGrant, SkillRecord
 from app.domain.models import utc_now
 from app.services.agent_runtime import AgentToolRuntime
+from app.services.sandbox import SandboxAgentWorkspaceService
 from app.services.mcp_skills import MCPAndSkillService, capability_query_tokens
 from app.services.skill_package import (
     OFFICIAL_SKILLS,
@@ -425,3 +426,141 @@ def test_overlapping_learning_skills_use_structured_routing(db: Session) -> None
     assert review["results"][0]["descriptor"]["capability_id"] == "skill:review-coach"
     assert exercise["results"][0]["descriptor"]["capability_id"] == "skill:node-learning"
     assert image["results"][0]["descriptor"]["capability_id"] == "skill:image-generation"
+
+
+@pytest.fixture()
+def catalog_runtime(db: Session) -> AgentToolRuntime:
+    settings = _settings()
+    provider = SimpleNamespace(
+        available=True, remote_capability=True, image_search=lambda: None,
+    )
+    runtime = AgentToolRuntime(
+        workspace_id=WORKSPACE,
+        actor_id=ACTOR,
+        search_provider=provider,
+        extensions=_service(db, settings),
+        sandbox=SimpleNamespace(
+            agent_tool_definitions=SandboxAgentWorkspaceService.agent_tool_definitions,
+        ),
+        sandbox_authorized=True,
+        settings=settings,
+        can_manage_providers=True,
+        image_provider=provider,
+        fetch_provider=provider,
+        image_search_provider=provider,
+    )
+    runtime.definitions(
+        agent_mode_enabled=True, web_search_enabled=True,
+        capability_families=set(), activated_capabilities=set(),
+    )
+    return runtime
+
+
+@pytest.mark.parametrize(("query", "expected"), [
+    ("删除临时文件", "sandbox_delete_file"),
+    ("取消子任务", "sandbox_subagent_cancel"),
+    ("重试失败任务", "sandbox_subagent_retry"),
+    ("视频时长分辨率", "sandbox_video_info"),
+    ("往文件里追加内容", "sandbox_append_file"),
+    ("查看余额", "get_provider_balance"),
+    ("帮我把消息发送到飞书", "send_im_message"),
+    ("把这张图片发到微信", "send_im_message"),
+    ("搜索一个开心的表情包", "search_stickers"),
+    ("发送选好的贴纸", "send_sticker"),
+    ("发布交互应用", "sandbox_publish_web_app"),
+    ("验证网页应用", "sandbox_validate_web_app"),
+    ("读取飞书文档", "feishu_doc_manage"),
+    ("查询飞书日历", "feishu_calendar_manage"),
+    ("sandbox_pubish_web_app", "sandbox_publish_web_app"),
+    ("ｓｅｎｄ＿ｉｍ＿ｍｅｓｓａｇｅ", "send_im_message"),
+])
+def test_capability_search_recalls_natural_language_and_typos(
+    catalog_runtime: AgentToolRuntime, query: str, expected: str,
+) -> None:
+    result = catalog_runtime.extensions.search_capabilities(query, limit=3)
+    assert expected in [item["descriptor"]["name"] for item in result["results"]]
+
+
+def test_direct_workflows_are_resident_and_searchable(
+    catalog_runtime: AgentToolRuntime,
+) -> None:
+    resident_names = {
+        tool["function"]["name"] for tool in catalog_runtime.definitions(
+            agent_mode_enabled=True, web_search_enabled=True,
+            capability_families=set(), activated_capabilities=set(),
+        )
+    }
+    direct_names = {
+        "im_channel_status", "send_im_message", "search_stickers", "send_sticker",
+        "feishu_doc_manage", "feishu_drive_wiki", "feishu_bitable_sheets",
+        "feishu_calendar_manage", "feishu_task_manage", "feishu_ecosystem_api",
+        "sandbox_validate_web_app", "sandbox_validate_interaction_contract",
+        "sandbox_publish_web_app", "artifact_publish_card",
+    }
+    assert direct_names <= resident_names
+    for name in direct_names:
+        result = catalog_runtime.extensions.search_capabilities(name)
+        descriptor = result["results"][0]["descriptor"]
+        assert descriptor["name"] == name
+        assert descriptor["activation_required"] is False
+
+
+def test_catalog_has_one_descriptor_per_builtin_function(
+    catalog_runtime: AgentToolRuntime,
+) -> None:
+    descriptors = catalog_runtime.extensions.capability_descriptors()
+    names = [item["function_name"] for item in descriptors if item.get("function_name")]
+    assert len(names) == len(set(names))
+
+
+def test_fuzzy_search_retains_exact_matches_and_family_filter(
+    catalog_runtime: AgentToolRuntime,
+) -> None:
+    service = catalog_runtime.extensions
+    exact = service.search_capabilities("sandbox_subagent_cancel", limit=1)
+    assert exact["results"][0]["descriptor"]["name"] == "sandbox_subagent_cancel"
+    assert service.search_capabilities(
+        "帮我把消息发送到飞书", family="mcp",
+    )["results"] == []
+    assert service.search_capabilities("完全无关的火星光谱术语")["results"] == []
+
+
+@pytest.mark.parametrize("user_message", [
+    "帮我把这条消息发送到飞书",
+    "把这张图片发到微信",
+    "把这份文件同时发到微信和飞书",
+])
+def test_explicit_send_is_disclosed_on_the_first_chat_round(
+    catalog_runtime: AgentToolRuntime, user_message: str,
+) -> None:
+    from app.services.chat import ChatService
+
+    service = ChatService(
+        catalog_runtime.extensions.db, WORKSPACE, ACTOR, None,
+        settings=catalog_runtime.settings, agent_tool_runtime=catalog_runtime,
+    )
+    service._active_user_message = user_message
+    definitions = service._agent_tool_definitions(
+        True, False, capability_families=set(), activated_capabilities=set(),
+    )
+    names = {tool["function"]["name"] for tool in definitions}
+    assert {"send_im_message", "im_channel_status"} <= names
+    policy = service._mode_tool_policy(agent_mode_enabled=True)
+    assert "send_im_message" in policy
+    assert "先按任务搜索能力" in policy
+
+
+def test_capability_search_preserves_negative_skill_routing(db: Session) -> None:
+    skill = _add_package_skill(
+        db, "specialist", "workflow",
+        manifest_json={
+            "description": "自定义专业流程",
+            "trigger_phrases": ["处理报告"],
+            "negative_phrases": ["不要使用专家流程"],
+        },
+    )
+    _grant(db, skill)
+    result = _service(db, _settings()).search_capabilities("不要使用专家流程")
+    assert "skill:specialist" not in [
+        item["descriptor"]["capability_id"] for item in result["results"]
+    ]

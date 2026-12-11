@@ -576,6 +576,90 @@ def test_real_context_counterfactual_does_not_change_generic_animation(env, them
     assert theme in personalized.prompt_block and "theme_suggestion" in personalized.prompt_block
 
 
+@pytest.mark.parametrize(("quote", "force"), [
+    ("今后用流式 SVG 图解抽象概念。", False),
+    ("我希望回答更温暖自然。", True),
+])
+@pytest.mark.parametrize("event_failure", [False, True])
+def test_saved_presentation_preference_reaches_next_session_model_input(env, monkeypatch, quote, force, event_failure):
+    from functools import partial
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from app.core.config import get_settings
+    from app.providers.remote.openai import OpenAIResponsesProvider
+    from app.services import memory_enhancement as enhancement
+    from app.services.chat import ChatService
+    from app.services.context_builder import ContextBuilder
+    from app.services.memory_router import MemoryRouter
+
+    db, memory, evidence = env
+    db.get(Message, "m").content = quote
+    evidence.content_hash = hashlib.sha256(quote.encode()).hexdigest()
+    db.commit()
+
+    def generate(prompt, name, schema):
+        assert name == "memory_extraction" and quote in prompt and 'id="e"' in prompt
+        return {"has_more": False, "memories": [{
+            "operation": "CREATE", "memory_type": "learning_preference", "title": "表达偏好",
+            "content": quote.replace("我", "用户"), "source_quote": quote, "confidence": 0.99, "evidence_ids": ["e"],
+        }]}
+
+    model = SimpleNamespace(available=True, provider_id="fake", model_id="fake", remote_capability=False,
+                            last_usage={}, max_output_tokens=4096, generate_json=generate)
+    monkeypatch.setattr(enhancement, "model_provider_for_workspace", lambda *a, **kw: model)
+    monkeypatch.setattr(enhancement, "memory_provider_for_workspace", lambda *a, **kw: memory.provider)
+    monkeypatch.setattr(enhancement, "BillingService", MagicMock())
+    result = enhancement.extract_session_memories(db, memory.workspace, "s", get_settings(), actor_id="u", force=force)
+    assert result["status"] == "ok" and result["auto_committed"] == 1
+    record = db.scalar(select(MemoryRecord).where(MemoryRecord.record_kind == "learning_preference"))
+    access_count = record.access_count
+    db.add(ChatSession(id="next", workspace_id="w", title="another chat", memory_enabled=True))
+    db.commit()
+
+    provider = OpenAIResponsesProvider(provider_id="test", base_url="https://api.openai.com/v1",
+                                       model_id="gpt-5.6-sol", api_key="test")
+    chat = ChatService(db, "w", "u", provider, tenant_id="t",
+                       memory_context_loader=partial(memory.context_for_session, read_only=True))
+    builder = ContextBuilder(db, MemoryRouter(MemoryHybridRetriever(db), db=db))
+    chat.context_builder = builder
+    monkeypatch.setattr(chat, "_write_shadow_telemetry", lambda *args: None)
+    if event_failure:
+        def fail(*args):
+            raise RuntimeError("event index unavailable")
+        monkeypatch.setattr(builder, "build", fail)
+    else:
+        def legacy_must_not_read(*args, **kwargs):
+            pytest.fail("successful event reads must not also inject legacy memory")
+        chat.memory_context_loader = legacy_must_not_read
+
+    preference_text = quote.removeprefix("我")
+    messages, _ = chat._build_structured_messages("next", "解释什么是梯度下降")
+    assert messages[-2].context_kind == "turn_evidence"
+    assert preference_text in messages[-2].content and "presentation" in messages[-2].content
+    assert preference_text not in messages[0].content
+    assert preference_text in str(provider._response_chat_context(messages)["input"][-2])
+    assert (chat._last_memory_telemetry.get("source") == "legacy_fallback") is event_failure
+    assert record.access_count == access_count
+    prompt, _ = chat._build_model_prompt("next", "解释什么是梯度下降", include_history=False)
+    assert preference_text in prompt
+    voice_memory, _ = chat.voice_memory_block("next", "解释什么是梯度下降")
+    assert preference_text in voice_memory
+    if "SVG" in quote:
+        messages, _ = chat._build_structured_messages("next", "解释什么是梯度下降，不要用 SVG。")
+        assert all(preference_text not in message.content for message in messages)
+
+    messages, _ = chat._build_structured_messages("next", "这次不要使用记忆。解释梯度下降。")
+    assert all(preference_text not in message.content for message in messages)
+    assert chat._last_memory_telemetry["manifest_status"] == "turn_opt_out"
+
+    db.get(ChatSession, "next").memory_recall_enabled = False
+    db.flush()
+    messages, _ = chat._build_structured_messages("next", "解释什么是梯度下降")
+    assert all(preference_text not in message.content for message in messages)
+    assert chat._last_memory_telemetry["manifest_status"] == "policy_disabled"
+
+
 def test_real_task_experience_stays_session_scoped_and_out_of_profile(env):
     db, service, _ = env
     draft = _remember(env, "我做过一个赛车游戏。", memory_type="event_summary")

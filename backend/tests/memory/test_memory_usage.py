@@ -108,6 +108,43 @@ def test_explicit_edits_and_task_boundaries_do_not_wait(text, closed):
     assert extraction_readiness(messages, session, settings, now=now).ready
 
 
+@pytest.mark.parametrize("statement", [
+    "用户喜欢用流式 SVG 图解抽象概念",
+    "用户喜欢回答更温暖自然",
+    "I prefer warmer answers",
+    "以后回答多举例。",
+])
+def test_verified_presentation_does_not_need_topic_overlap(statement):
+    for verified in (True, False):
+        decision = memory_usage("解释什么是梯度下降", statement, memory_type="learning_preference",
+                                preference_verified=verified)
+        assert decision.allowed is verified
+        if verified:
+            assert decision.allowed_effect == "presentation"
+
+
+@pytest.mark.parametrize("statement", ["我喜欢自然。", "用户喜欢用温暖语气讲解赛车。", "用户喜欢用图解讲解赛车。"])
+def test_tone_and_visual_keywords_do_not_promote_topic_to_presentation(statement):
+    assert not memory_usage("解释什么是梯度下降", statement, memory_type="learning_preference").allowed
+
+
+@pytest.mark.parametrize("text,ready", [
+    ("以后回答多举例。", True),
+    ("今后讲解用流式 SVG 图解抽象概念。", True),
+    ("回复多举例。", False),
+    ("这次回答多举例。", False),
+    ("假设以后回答多举例。", False),
+    ("他说：‘以后回答多举例。’", False),
+    ("> 以后回答多举例。", False),
+])
+def test_only_direct_durable_presentation_requests_accelerate_extraction(text, ready):
+    messages, session, settings, now = _batch(text=text)
+    result = extraction_readiness(messages, session, settings, now=now)
+    assert result.ready is ready
+    if ready:
+        assert result.reason == "explicit_presentation_preference"
+
+
 def test_later_turn_cannot_postpone_an_unprocessed_explicit_memory_edit():
     messages, session, settings, now = _batch(2)
     messages[0].content = "请记住我喜欢简洁讲解"

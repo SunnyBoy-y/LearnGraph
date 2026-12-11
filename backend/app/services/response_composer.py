@@ -589,6 +589,7 @@ class ResponseComposer:
                 "multiple_choice",
                 "fill_blank",
                 "short_answer_table",
+                "quiz",
             }
         return False
 
@@ -675,15 +676,16 @@ class ResponseComposer:
             part_id = str(getattr(part, "id", ""))
             if part_id in referenced_ids:
                 continue
-            if preserve_stream_order or is_implicitly_anchored(part):
-                anchored_ids.add(part_id)
-                self._stamp_placement(part, "anchored")
-            elif self.is_primary_deliverable(part, entry_by_part_id):
-                primary_deliverable_parts.append(part)
-                self._stamp_placement(part, "primary_first")
-            else:
+            is_primary = self.is_primary_deliverable(part, entry_by_part_id)
+            if not is_primary:
                 sink_parts.append(part)
                 self._stamp_placement(part, "sink")
+            elif preserve_stream_order or is_implicitly_anchored(part):
+                anchored_ids.add(part_id)
+                self._stamp_placement(part, "anchored")
+            else:
+                primary_deliverable_parts.append(part)
+                self._stamp_placement(part, "primary_first")
 
         primary_ids = {str(getattr(part, "id", "")) for part in primary_deliverable_parts}
         sink_ids = {str(getattr(part, "id", "")) for part in sink_parts}

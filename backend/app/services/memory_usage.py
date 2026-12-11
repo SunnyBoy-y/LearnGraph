@@ -13,12 +13,18 @@ import unicodedata
 
 _PREFERENCE = re.compile(r"喜欢|偏好|习惯|更愿意|总是|热衷|钟爱|爱好|最爱|喜爱|感兴趣|\b(?:prefers?|likes?|enjoys?|favorite|favourite)\b", re.I)
 _STYLE = re.compile(
-    r"图文并茂|图文|配图|图片|图表|图示|插图|可视化|流式\s*svg|svg|html|markdown|交互卡片|卡片|"
+    r"图文并茂|图文|配图|图片|图表|图解|图示|插图|可视化|流式\s*svg|svg|html|markdown|交互卡片|卡片|"
     r"竖屏|横屏|手机|移动端|桌面端|清晰|可读|易读|排版|格式|布局|尺寸|字号|字幕|无障碍|减少动态|减少动画|"
-    r"简洁|简短|精炼|详细|深入|通俗|大白话|分步|步骤|讲解|解释|例子|示例|案例|类比|对比|总结|要点|列表|结构化|"
+    r"简洁|简短|精炼|详细|深入|通俗|大白话|分步|步骤|讲解|解释|多举例|举例|例子|示例|案例|类比|对比|总结|要点|列表|结构化|"
     r"丰富|充实|快速|高效|冗长|拖沓|纯文字|文字|表格|代码|公式|中文|英文|双语|"
     r"\b(?:concise|brief|detailed|step-by-step|explanations?|examples?|subtitles|accessible|"
     r"visual|diagrams?|charts?|illustrations?|cards?|interactive|svg|html|markdown|tables?|mobile|readable|clear|format|layout|fast|rich)\b",
+    re.I,
+)
+_DURABLE_PRESENTATION = re.compile(
+    r"^(?:(?:我|用户)?(?:希望|要求)\s*)?(?:以后|今后|往后|从现在起|长期|每次)\s*[,，:：]?\s*"
+    r"(?:请\s*)?(?:你|助手)?\s*(?:在|给我)?\s*(?:(?:回答|回复|讲解|解释|输出)(?:时)?|使用|用)"
+    r"|^(?:from now on|in future)\s*[:,]?\s*(?:please\s+)?(?:reply|respond|explain|answer)\b",
     re.I,
 )
 _TASK = re.compile(r"做过|完成过|开发过|制作过|正在|这次|本次|当前任务|项目|任务|客户|作业|帮朋友|替别人|\b(?:project|assignment|client|working on|built|created)\b", re.I)
@@ -38,11 +44,18 @@ _NEW_TASK = re.compile(r"换个(?:任务|主题|话题)|另一个(?:任务|主�
 _STOP = {"用户", "喜欢", "偏好", "请你", "帮我", "做个", "一个", "制作", "生成", "实现", "需要", "希望", "之前", "上次", "继续", "记忆", "内容", "the", "and", "for", "user", "likes", "prefer", "please", "make", "create", "want"}
 
 
+_TONE = re.compile(r"温暖|温和|友善|自然|口语化|正式|语气|\b(?:warm(?:er)?|friendly|natural|tone)\b", re.I)
+_RESPONSE_WORD = re.compile(r"回答|回复|讲解|解释|输出|表达|语气|\b(?:reply|respond|explain|answer|responses?|answers?|explanations?|tone)\b", re.I)
+
+
 def _presentation_only(content: str) -> bool:
-    remaining = _STYLE.sub("", content)
+    remaining = _DURABLE_PRESENTATION.sub("", content.strip())
+    if _RESPONSE_WORD.search(content):
+        remaining = _TONE.sub("", remaining)
+    remaining = _STYLE.sub("", remaining)
     for filler in (
         "用户", "明确", "表示", "喜欢", "偏好", "习惯", "希望", "要求", "倾向", "总是", "每次", "必须",
-        "尽可能", "尽量", "应该", "保持", "采用", "使用", "通过", "具体", "先", "再", "理解", "概念",
+        "尽可能", "尽量", "应该", "保持", "采用", "使用", "通过", "具体", "先", "再", "理解", "抽象概念", "概念",
         "学习", "介绍", "方式", "形式", "风格", "教学", "进行", "提供", "生成", "制作", "设计", "配合",
         "辅助", "组成", "配有", "适配", "保证", "避免", "导致", "看不清", "过小", "观感", "复合", "助手",
         "回答", "回复", "输出", "呈现", "展示", "表达", "内容", "语言", "不要", "不要太", "不要用",
@@ -52,6 +65,15 @@ def _presentation_only(content: str) -> bool:
         remaining = remaining.replace(filler, "")
     remaining = re.sub(r"\b(?:user|i|prefer|prefers|like|likes|use|keep|responses?|answers?|explanations?|and|with|a|the)\b", "", remaining, flags=re.I)
     return not re.search(r"[\w\u3400-\u9fff]", remaining)
+
+
+def is_durable_presentation_request(text: str) -> bool:
+    text = unicodedata.normalize("NFKC", text).strip()
+    prefix = _DURABLE_PRESENTATION.match(text)
+    if not prefix or _TASK.search(text):
+        return False
+    style = text[prefix.end():]
+    return bool((_STYLE.search(style) or _TONE.search(style)) and _presentation_only(text))
 
 
 def terms(text: str) -> set[str]:
@@ -72,8 +94,14 @@ def classify_memory(content: str, memory_type: str = "semantic_memory") -> dict[
         return {"version": 1, "role": "fact", "status": "observed", "allowed_effect": "context"}
     if memory_type in {"event_summary", "decision", "strategy_effectiveness"}:
         return {"version": 1, "role": "task_episode", "status": "observed", "allowed_effect": "task_context"}
-    if (_PREFERENCE.search(content) or (memory_type == "learning_preference" and _STYLE.search(content) and _presentation_only(content))) and not _TASK.search(content):
-        effect = "presentation" if _STYLE.search(content) and _presentation_only(content) else "theme_suggestion"
+    durable = is_durable_presentation_request(content)
+    presentation = durable or (
+        bool(_STYLE.search(content) or (_RESPONSE_WORD.search(content) and _TONE.search(content)))
+        and _presentation_only(content)
+    )
+    if (_PREFERENCE.search(content) or durable
+        or (memory_type == "learning_preference" and presentation)) and not _TASK.search(content):
+        effect = "presentation" if presentation else "theme_suggestion"
         return {"version": 1, "role": "preference", "status": "explicit", "allowed_effect": effect}
     if memory_type == "learning_preference":
         return {"version": 1, "role": "hypothesis", "status": "candidate", "allowed_effect": "none"}

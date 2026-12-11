@@ -33,8 +33,13 @@ REQUIRED_STREAM_SVG_PROMPT = """本轮用户已开启「精致解答」。最终
 让图直接解释本题的关键关系、步骤、对比或结构；给图和关键元素加清楚的标签。不要用空图、装饰图、占位图，也不要用 Mermaid、图片搜索或纯文本代替这张图。正文继续使用用户的语言，图文互补。"""
 
 _SVG_CATALOG = """需要现画独立的正文示意图（如流程图、架构图、结构图）时，优先在正文用原生流式 SVG。无需开启「精致解答」，也无需调用工具。同一张图只交付一次；用户明确要 SVG 源码或文件时，按要求交付。简单问答无需配图。
-在独立行写 :::svg 唯一ID；下一行写 {"viewBox":[0,0,640,320],"title":"图的简短名称"}；然后每行一个完整节点 JSON，最后独立行 :::。可继续普通 Markdown。
-节点示例：{"id":"box","tag":"rect","attrs":{"x":20,"y":40,"width":120,"height":60,"rx":8,"fill":"#dbeafe"}}；节点可写 parent_id（先父后子）、text（仅 text/tspan/title/desc）。标签仅 g/path/rect/circle/ellipse/line/polyline/polygon/text/tspan/title/desc；严禁脚本、事件属性、foreignObject、style、href、url()、图片、外链、滤镜和动画。不要用 Markdown 代码围栏包裹声明。
+在独立行开始声明，下一行写画布头，再逐行发出节点，最后独立行关闭。以下仅为协议示例，实际标签和图形随问题调整：
+:::svg example
+{"viewBox":[0,0,640,320],"title":"起点示意"}
+{"id":"box","tag":"rect","attrs":{"x":20,"y":40,"width":120,"height":60,"rx":8,"fill":"#dbeafe"}}
+{"id":"label","tag":"text","attrs":{"x":40,"y":75,"font-size":18},"text":"起点"}
+:::
+节点可写 parent_id（先父后子）、text（仅 text/tspan/title/desc）。标签仅 g/path/rect/circle/ellipse/line/polyline/polygon/text/tspan/title/desc；严禁脚本、事件属性、foreignObject、style、href、url()、图片、外链、滤镜和动画。不要用 Markdown 代码围栏包裹声明。
 """ + f"""逻辑画布宽 80..{NATIVE_MAX_WIDTH}、高 80..{NATIVE_MAX_HEIGHT}，宽/高 {NATIVE_MIN_ASPECT_RATIO}..{NATIVE_MAX_ASPECT_RATIO}；最多 {NATIVE_MAX_NODES} 个节点、8 层，序列化 SVG 源码 UTF-8 硬上限 {NATIVE_MAX_SOURCE_BYTES // 1024} KiB。
 按内容选最轻的档：轻量（数学物理、简单概念）≤80 节点、建议 2–8 KiB；标准（流程、普通架构）≤180 节点、建议 8–24 KiB；复杂（大型架构、知识结构、信息长图）≤{NATIVE_MAX_NODES} 节点、建议 24–64 KiB。默认生成轻量或标准图，通常不超过 {NATIVE_RECOMMENDED_NODES} 节点、{NATIVE_RECOMMENDED_SOURCE_BYTES // 1024} KiB；这是建议，不是拒绝阈值。优先拉长画布并保留标签字号，不要为压进矮画布而缩小文字。
 """
@@ -87,7 +92,25 @@ class UICommandEvent:
     type: str = "ui_command"
 
 
-_RICH_INTENT = re.compile(r"图表|图谱|示意图|配图|图片|流程图|架构图|结构图|简图|可视化|时间线|画图|作图|原生图文|交互|思维导图|\b(?:charts?|diagrams?|flowcharts?|plot|svg|visuali[sz]\w*|timeline|infographic|images?)\b", re.I)
+_RICH_INTENT = re.compile(r"图表|图谱|示意图|配图|图片|流程图|架构图|结构图|简图|可视化|时间线|画图|作图|原生图文|交互|思维导图|流式(?:排版|布局|组件|图文)|图文混排|分栏|并排|绘图|\b(?:charts?|diagrams?|flowcharts?|plot|svg|visuali[sz]\w*|timeline|infographic|images?)\b", re.I)
+
+INLINE_LAYOUT_PROMPT = """需要流式排版时，在独立行写 :::ui 唯一ID，下一行输出一个 JSON 对象，再用独立行 ::: 结束。不要加代码围栏。最小示例：
+:::ui section
+{"props":{"title":"小节"},"upsert":{"blocks":[{"id":"summary","type":"paragraph","text":"小节内容"}]}}
+:::
+声明前后继续写正文；布局节点先于子节点，使用 parent_id 关联。"""
+
+
+def native_presentation_prompt(*, agent: bool) -> str:
+    layout = (
+        "流式排版使用本轮可用的 ui_stream 工具。以带有实际内容的 document mount 开始，后续用结果返回的修订号更新；校验失败时按返回的错误修正参数。"
+        if agent else INLINE_LAYOUT_PROMPT
+    )
+    return (
+        "用户明确要求原生图文、流式排版或正文示意图时，实际交付对应组件。"
+        "未指定媒介时，遇到用图更容易理解的结构、流程或空间关系，可以主动绘制；用户要求纯文字或指定其他格式时，按其要求交付。\n"
+        + layout + "\n" + _SVG_CATALOG
+    )
 
 
 def rich_prompt_needed(text: str) -> bool:
@@ -181,8 +204,8 @@ class InlineUIParser:
         # JSON, SVG or partial parameters as though they were answer content.
         return ProviderStreamEvent("text_delta", content="\n\n这部分图文未能生成，请重试。\n")
 
-    def _close(self):
-        body = "".join(self.body or [])
+    def _close(self, *, trailing: str = ""):
+        body = "".join(self.body or []) + trailing
         self.body = None
         self.body_line = []
         express = self.express
@@ -227,11 +250,10 @@ class InlineUIParser:
         out: list[str] = []
         for char in text:
             # Recover from a missing closer as soon as the next line is prose.
-            if (self.svg is not None and (self.svg.view_box or self.bare_svg_header is not None)
-                and not self.svg_overflow
+            if (self.svg is not None and not self.svg_overflow
                 and char not in " \t\r\n{:" and (not self.svg_line or self.svg_line.isspace())):
                 indentation, self.svg_line = self.svg_line, ""
-                if self.svg.view_box:
+                if self.svg.view_box or self.bare_svg_header is None:
                     yield from self._close_svg(interrupted=self.bare_svg_header is None)
                 else:
                     out.append(self.bare_svg_header)
@@ -346,14 +368,18 @@ class InlineUIParser:
                 yield from self._svg_line_events(newline="")
             if self.svg is not None:
                 yield from self._close_svg(interrupted=self.bare_svg_header is None)
-        if self.body is not None and "".join(self.body_line).strip() == ":::":
-            yield from self._close()
-        elif self.body is not None:
-            self.failed_declaration = True
-            body = "".join(self.body) + "".join(self.body_line)
-            self.body = None; self.express = None; self.mode = None
-            yield UICommandEvent({"op": "remove", "block_id": self.block_id, "base_revision": self.revision})
-            yield self._fallback(body)
+        if self.body is not None:
+            trailing = "".join(self.body_line)
+            if trailing.strip() == ":::":
+                yield from self._close()
+            elif self.mode == "json" or (self.mode is None and trailing.lstrip().startswith("{")):
+                self.mode = "json"
+                yield from self._close(trailing=trailing)
+            else:
+                self.failed_declaration = True
+                self.body = None; self.express = None; self.mode = None
+                yield UICommandEvent({"op": "remove", "block_id": self.block_id, "base_revision": self.revision})
+                yield self._fallback("")
         if self.header:
             yield ProviderStreamEvent("text_delta", content=self.header)
             self.header = ""
@@ -409,6 +435,10 @@ def rich_events(events, *, tool_names=(), allow_tool_calls=True):
                     function = call.get("function") or {}
                     fn_name = function.get("name")
                     key = str(call.get("index", call.get("id", "0")))
+                    if fn_name is None:
+                        fn_name = "ui_stream" if key in inputs else (
+                            "canvas_emit_magic_card" if key in magic_card_inputs else None
+                        )
                     if fn_name == "ui_stream" and "ui_stream" in tool_names:
                         if key not in inputs and len(inputs) >= 20:
                             continue
