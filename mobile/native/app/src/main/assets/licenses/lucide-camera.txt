@@ -1,4 +1,4 @@
-Camera controls use x and switch-camera geometry from lucide-react 1.24.0.
+Camera controls use x, switch-camera, flashlight and images geometry from lucide-react 1.24.0.
 
 ISC License
 

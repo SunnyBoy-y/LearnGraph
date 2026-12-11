@@ -37,16 +37,16 @@ async function request(method, params = {}) {
 }
 async function evaluate(expression) { return (await request('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result.value }
 async function tap(selector) {
-  const rect = await evaluate(`(() => {const e=Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(e=>e.getBoundingClientRect().width&&e.getBoundingClientRect().height);if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+  const rect = await evaluate(`(() => {const e=Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(e=>{const r=e.getBoundingClientRect();return r.width&&r.height&&r.left>=0&&r.top>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1&&getComputedStyle(e).visibility==='visible'});if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`)
   if (!rect) throw Error(`No visible control: ${selector}`)
-  for (const type of ['mousePressed', 'mouseReleased']) await request('Input.dispatchMouseEvent', { type, ...rect, button: 'left', clickCount: 1 })
+  for (const type of ['mousePressed', 'mouseReleased']) await request('Input.dispatchMouseEvent', { type, ...rect, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 })
   await sleep(250)
 }
 try {
-  const state = await evaluate(`({width:innerWidth,height:innerHeight,textLength:document.body?.innerText.length,buttons:document.querySelectorAll('button').length,avatars:document.querySelectorAll('.sidebar-user-menu').length,ready:document.readyState,connection:typeof window.LearnGraphConnection})`)
+  const state = await evaluate(`({width:innerWidth,height:innerHeight,textLength:document.body?.innerText.length,buttons:document.querySelectorAll('button').length,avatars:document.querySelectorAll('.sidebar-user-menu').length,ready:document.readyState,connection:typeof window.LearnGraphConnection,visibility:document.visibilityState,body:{display:getComputedStyle(document.body).display,visibility:getComputedStyle(document.body).visibility,opacity:getComputedStyle(document.body).opacity},root:{height:document.getElementById('root')?.getBoundingClientRect().height,visibility:document.getElementById('root')&&getComputedStyle(document.getElementById('root')).visibility},visibleButtons:Array.from(document.querySelectorAll('button')).filter(e=>e.getBoundingClientRect().width&&e.getBoundingClientRect().height&&getComputedStyle(e).visibility==='visible').length})`)
   console.log(JSON.stringify(state))
   if (!process.argv.includes('--inspect')) {
-    if (!await evaluate(`Array.from(document.querySelectorAll('.sidebar-user-menu')).some(e=>e.getBoundingClientRect().width>0)`)) {
+    if (!await evaluate(`Array.from(document.querySelectorAll('.sidebar-user-menu')).some(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth+1&&getComputedStyle(e).visibility==='visible'})`)) {
       await tap('button[aria-label="打开导航"],button[aria-label="Open navigation"]')
     }
     await tap('.sidebar-user-menu')

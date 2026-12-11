@@ -25,6 +25,7 @@ class DownloadHarnessActivity : FragmentActivity() {
     private lateinit var status: TextView
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         PermissionGate.install(this)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 120, 24, 24) }
         status = TextView(this).apply { text = "下载通知验收" }
@@ -66,7 +67,7 @@ class DownloadHarnessActivity : FragmentActivity() {
                 if (!complete) delay(200)
             }
             check(complete) { "System download timed out" }
-            val bytes = manager.openDownloadedFile(id).use { descriptor -> FileInputStream(descriptor.fileDescriptor).use { it.readBytes() } }
+            val bytes = android.os.ParcelFileDescriptor.AutoCloseInputStream(manager.openDownloadedFile(id)).use { it.readBytes() }
             result.put("bytes", bytes.size).put("sha256", MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }).put("passed", true)
             withContext(Dispatchers.Main) { status.text = "系统下载完成" }
         } catch (error: Exception) { result.put("passed", false).put("error", error.toString()) }

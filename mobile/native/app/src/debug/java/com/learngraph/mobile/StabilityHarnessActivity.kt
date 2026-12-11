@@ -21,10 +21,14 @@ import java.io.File
 class StabilityHarnessActivity : FragmentActivity() {
     lateinit var page: WebView
     private var zoomProbe: CameraZoomProbe? = null
+    private var galleryFixture: GalleryFixture? = null
     private val mic = WebMicPermissionBridge({ this }, { listOfNotNull(parseTrustedOrigin("https://native-test.invalid")) })
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra("prepare_gallery", false)) {
+            galleryFixture = GalleryFixture(applicationContext).also { it.create() }
+        }
         if (intent.getBooleanExtra("probe_zoom", false)) {
             zoomProbe = CameraZoomProbe(File(requireNotNull(getExternalFilesDir("stability-tests")), "zoom-state.json"))
                 .also { application.registerActivityLifecycleCallbacks(it) }
@@ -169,6 +173,7 @@ class StabilityHarnessActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        galleryFixture?.close()
         zoomProbe?.let { application.unregisterActivityLifecycleCallbacks(it) }
         mic.dispose()
         PhotoCapture.detach(page)
