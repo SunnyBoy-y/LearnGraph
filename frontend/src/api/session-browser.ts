@@ -5,6 +5,7 @@ import { recordSessionListMetric } from '@/lib/session-list-performance'
 
 export type SessionSummary = Omit<Session, 'model_snapshot' | 'context_capsule' | 'current_node_id'> & { has_children: boolean }
 export type SessionScope = {
+  limit?: number
   project_id?: string
   ungrouped?: boolean
   parent_session_id?: string
@@ -40,7 +41,7 @@ export async function listSessionPage(scope: SessionScope = {}, page: SessionPag
   const timeout = setTimeout(() => { timedOut = true; controller.abort() }, 12_000)
   const start = performance.now()
   try {
-    const result = await apiClient.get<SessionPage>('/sessions/page', { ...options, signal: controller.signal, query: { ...scope, ...page, limit: 20 } })
+    const result = await apiClient.get<SessionPage>('/sessions/page', { ...options, signal: controller.signal, query: { ...scope, ...page, limit: scope.limit ?? 20 } })
     recordSessionListMetric({ kind: 'network', duration: performance.now() - start, count: result.items.length })
     performance.measure('session-list:page-network', { start, end: performance.now(), detail: { count: result.items.length, continuation: !!page.cursor } })
     return result

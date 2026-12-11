@@ -82,6 +82,59 @@ describe('sidebar generation status', () => {
 })
 
 describe('sidebar sections', () => {
+  it('toggles project conversations from the title while selecting the project', () => {
+    const { selectProject, props } = fixture({ 'project:p1': false })
+    const title = screen.getByRole('button', { name: '选择项目 计算机网络' })
+    expect(title).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(title)
+    expect(title).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('TCP 三次握手')).toBeVisible()
+    expect(selectProject).toHaveBeenLastCalledWith('p1')
+    fireEvent.click(title)
+    expect(title).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('TCP 三次握手')).not.toBeInTheDocument()
+    expect(props.onSelectSession).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '在文件夹 计算机网络 中新建会话' }))
+    expect(title).toHaveAttribute('aria-expanded', 'true')
+    expect(props.onCreateConversation).toHaveBeenCalledExactlyOnceWith('p1')
+  })
+  it('loads project batches only on click and disables continuation while pending', () => {
+    const load = vi.fn()
+    const view = fixture({}, { projectPaging: { hasMore: true, pending: false, failed: false, load } })
+    expect(load).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '展开更多项目' }))
+    expect(load).toHaveBeenCalledTimes(1)
+    view.update({ projectPaging: { hasMore: true, pending: true, failed: false, load } })
+    expect(screen.getByRole('button', { name: '加载中…' })).toBeDisabled()
+    view.update({ projectPaging: { hasMore: true, pending: false, failed: true, load } })
+    fireEvent.click(screen.getByRole('button', { name: '项目加载失败，点击重试' }))
+    expect(load).toHaveBeenCalledTimes(2)
+    view.update({ projectPaging: { hasMore: false, pending: false, failed: false, load } })
+    expect(screen.queryByRole('button', { name: '展开更多项目' })).not.toBeInTheDocument()
+  })
+
+  it('marks only folder descendants for elbow connectors and removes them when collapsed', () => {
+    fixture({ 'session:parent': true, 'session:child-folder': true }, {
+      ungroupedSessions: [
+        { id: 'parent', title: 'Parent folder', pinned: false, status: 'active', children: [
+          { id: 'child', title: 'Child conversation', pinned: false, status: 'active' },
+          { id: 'child-folder', title: 'Child folder', pinned: false, status: 'active', children: [
+            { id: 'grandchild', title: 'Grandchild conversation', pinned: false, status: 'active' },
+          ] },
+        ] },
+        { id: 'standalone', title: 'Standalone conversation', pinned: false, status: 'active' },
+      ],
+    })
+    for (const title of ['Child conversation', 'Child folder', 'Grandchild conversation']) {
+      expect(screen.getByText(title).closest('.sidebar-project__session')).toHaveClass('sidebar-project__session--nested')
+    }
+    for (const title of ['Parent folder', 'Standalone conversation']) {
+      expect(screen.getByText(title).closest('.sidebar-project__session')).not.toHaveClass('sidebar-project__session--nested')
+    }
+    fireEvent.click(screen.getByText('Parent folder'))
+    expect(screen.queryByText('Child conversation')).not.toBeInTheDocument()
+    expect(screen.queryByText('Grandchild conversation')).not.toBeInTheDocument()
+  })
   it('renders project and recent headings without the redundant heading, search, or triangles', () => {
     fixture()
     expect(screen.getByRole('button', { name: '折叠项目分组' })).toHaveTextContent('项目')
@@ -117,15 +170,15 @@ describe('sidebar sections', () => {
     expect(screen.queryByText('最近阅读')).not.toBeInTheDocument()
     expect(retainScopes).toHaveBeenLastCalledWith(new Set(['project:p1']))
   })
-  it('keeps project selection and folder disclosure as separate actions', () => {
+  it('keeps the folder icon as a disclosure-only action', () => {
     const { selectProject } = fixture({ 'project:p1': true })
     fireEvent.click(screen.getByRole('button', { name: '选择项目 计算机网络' }))
     expect(selectProject).toHaveBeenCalledWith('p1')
-    expect(screen.getByRole('button', { name: '折叠文件夹 计算机网络' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: '展开文件夹 计算机网络' })).toHaveAttribute('aria-expanded', 'false')
     selectProject.mockClear()
-    fireEvent.click(screen.getByRole('button', { name: '折叠文件夹 计算机网络' }))
+    fireEvent.click(screen.getByRole('button', { name: '展开文件夹 计算机网络' }))
     expect(selectProject).not.toHaveBeenCalled()
-    expect(screen.queryByText('TCP 三次握手')).not.toBeInTheDocument()
+    expect(screen.getByText('TCP 三次握手')).toBeInTheDocument()
   })
   it('respects persisted collapsed groups even when they contain the active session', () => {
     fixture({ 'section:projects': false, 'section:recent': false, 'project:p1': true })
@@ -137,7 +190,8 @@ describe('sidebar sections', () => {
   it('reveals a collapsed project group before displaying the create form', () => {
     fixture({ 'section:projects': false })
     fireEvent.click(screen.getByRole('button', { name: '新建项目' }))
-    expect(screen.getByRole('button', { name: '折叠项目分组' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('dialog', { name: '新建项目' })).toBeVisible()
+    expect(screen.getByRole('button', { name: '折叠项目分组', hidden: true })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByRole('textbox', { name: '项目名称' })).toHaveFocus()
     expect(screen.getByRole('button', { name: '确认新建项目' })).toBeDisabled()
     fireEvent.keyDown(screen.getByRole('textbox', { name: '项目名称' }), { key: 'Escape' })
@@ -146,16 +200,26 @@ describe('sidebar sections', () => {
 })
 
 describe('sidebar batch management', () => {
-  it('offers batch management alongside existing project actions and preselects that project', async () => {
+  it('exposes project multi-select directly in the project heading', () => {
+    fixture()
+    fireEvent.click(screen.getByRole('button', { name: '多选项目' }))
+    expect(screen.getByRole('checkbox', { name: '选择项目 计算机网络' })).toBeVisible()
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择项目 计算机网络' }))
+    expect(screen.getByRole('checkbox', { name: '选择项目 计算机网络' })).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: '退出项目多选' }))
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+  })
+  it('offers batch management alongside existing project actions without preselecting items', async () => {
     const { props, selectProject } = fixture()
     await openMenu('管理项目 计算机网络')
     for (const name of ['新建会话', '重命名', '归档项目', '永久删除', '批量管理']) {
       expect(screen.getByRole('menuitem', { name })).toBeInTheDocument()
     }
     fireEvent.click(screen.getByRole('menuitem', { name: '批量管理' }))
-    await waitFor(() => expect(screen.getByRole('checkbox', { name: '选择项目 计算机网络' })).toBeChecked())
-    expect(screen.getByRole('checkbox', { name: '选择会话 TCP 三次握手' })).toBeChecked()
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: '选择项目 计算机网络' })).not.toBeChecked())
+    expect(screen.getByRole('checkbox', { name: '选择会话 TCP 三次握手' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: '选择会话 最近阅读' })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: '全选已加载' })).toBeVisible()
     expect(selectProject).not.toHaveBeenCalled()
     expect(props.onRequestProjectDeletion).not.toHaveBeenCalled()
     expect(props.onRequestMixedBatchDeletion).not.toHaveBeenCalled()
@@ -291,6 +355,7 @@ describe('sidebar batch management', () => {
   it('clears retained child selections when their project is explicitly unchecked', async () => {
     const { props, update } = fixture()
     await enterBatchMode('管理项目 计算机网络')
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择项目 计算机网络' }))
     update({ projects: [{ ...props.projects[0], sessions: [] }] })
     fireEvent.click(screen.getByRole('checkbox', { name: '选择项目 计算机网络' }))
     expect(screen.getByRole('button', { name: '批量删除' })).toBeDisabled()
@@ -356,6 +421,7 @@ describe('sidebar batch management', () => {
     const sessions = Array.from({ length: 101 }, (_, index) => ({ id: `s${String(index).padStart(3, '0')}`, title: `项目会话 ${index}`, pinned: false, status: 'active', project_id: 'p1' }))
     const { props } = fixture({ 'project:p1': true }, { projects: [{ id: 'p1', title: '大项目', status: 'active', sessions }], ungroupedSessions: [] })
     await enterBatchMode('管理项目 大项目')
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择项目 大项目' }))
     expect(screen.getByRole('checkbox', { name: '选择会话 项目会话 100' })).toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
     expect(props.onRequestMixedBatchDeletion).toHaveBeenCalledExactlyOnceWith(props.projects, [])

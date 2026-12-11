@@ -2,7 +2,6 @@ import { ContextMenuProvider, useContextMenu } from '@/components/shared/context
 import type { ContextTarget } from '@/components/shared/context-actions'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from 'react'
 import { Archive, ArrowDown, ArrowUp, Check, Folder, FolderOpen, ListChecks, LoaderCircle, MoreHorizontal, PanelRight, Pencil, Pin, Plus, Save, Share2, Trash2, X } from 'lucide-react'
-import { toast } from '@/lib/notifications'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -19,6 +18,7 @@ import type { SessionScope } from '@/api/session-browser'
 import type { ProjectSortMode } from '@/types/workflow'
 import type { SessionNavigator } from './use-session-navigator'
 import { VirtualSessionList, SessionPageSentinel } from './virtual-session-list'
+import { CreateProjectDialog } from './create-project-dialog'
 import { branchRowDisplayTitle, flattenSidebarSessions, legacyBranchSiblingIndex, type SidebarSession, type SidebarProject } from './session-sidebar-model'
 function findProjectForSession(projects: SidebarProject[], id: string) { return projects.find(project => flattenSidebarSessions(project.sessions).some(item => item.id === id)) }
 
@@ -62,6 +62,7 @@ function SessionProjectsContent({
   onReorderPinnedProjects,
   onOpenArchivedProjects,
   projects,
+  projectPaging,
   ungroupedSessions,
 }: {
   navigator: SessionNavigator;
@@ -107,6 +108,7 @@ function SessionProjectsContent({
   onReorderPinnedProjects?: (projectIds: string[]) => void;
   onOpenArchivedProjects?: () => void;
   projects: SidebarProject[];
+  projectPaging?: { hasMore: boolean; pending: boolean; failed: boolean; load: () => void };
   ungroupedSessions: SidebarSession[];
 }) {
   const [voiceMarkerVersion, setVoiceMarkerVersion] = useState(0);
@@ -120,7 +122,6 @@ function SessionProjectsContent({
     };
   }, []);
   const [creatingProject, setCreatingProject] = useState(false);
-  const [projectName, setProjectName] = useState("");
   const [renamingSessionId, setRenamingSessionId] = useState("");
   const [renameValue, setRenameValue] = useState("");
   const [renamePending, setRenamePending] = useState(false);
@@ -331,13 +332,12 @@ function SessionProjectsContent({
     if (!allSessions.length && !projects.length) setSelectionMode(false);
   }, [allSessions, projects]);
 
-  function beginSelection(project?: SidebarProject) {
+  function beginSelection() {
     setCreatingProject(false);
     selectedRecords.current.clear();
-    setSelectedProjectIds(new Set(project ? [project.id] : []));
-    setSelectedSessionIds(new Set(
-      project ? flattenSidebarSessions(project.sessions).slice(0, MAX_SELECTED_SESSIONS).map(session => session.id) : [],
-    ));
+    setSelectedProjectIds(new Set());
+    setSelectedSessionIds(new Set());
+    sessionAnchorRef.current = null;
     setSelectionMode(true);
   }
 
@@ -509,21 +509,6 @@ function SessionProjectsContent({
     }
     if (selectedStandaloneSessions.length) {
       onRequestSessionBatchDeletion(selectedStandaloneSessions);
-    }
-  }
-  async function addProject() {
-    const title = projectName.trim();
-    if (!title) return;
-    try {
-      const id = await onCreateProject(title);
-      // 刚建的空文件夹先展开，方便直接往里加对话；折叠回去同样会
-      // 写入前端本地偏好。
-      onToggleFolder("project", id, true);
-      onSelectProject(id);
-      setProjectName("");
-      setCreatingProject(false);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "新建项目失败");
     }
   }
 
@@ -755,7 +740,8 @@ function SessionProjectsContent({
 
   type NavigatorRow =
     | { key: string; kind: "project"; project: SidebarProject }
-    | { key: string; kind: "projects" | "recent" | "project-form" | "projects-divider" }
+    | { key: string; kind: "project-page" }
+    | { key: string; kind: "projects" | "recent" | "projects-divider" }
     | { key: string; kind: "page"; scope: SessionScope; direction: "next" | "previous" }
     | { key: string; kind: "session"; session: SidebarSession; project?: SidebarProject; depth: number; legacyBranchIndex?: number };
   const rows = useMemo(() => {
@@ -782,7 +768,6 @@ function SessionProjectsContent({
     };
     result.push({ key: "projects", kind: "projects" });
     if (projectsOpen) {
-      if (creatingProject) result.push({ key: "project-form", kind: "project-form" });
       let sawPinned = false;
       let addedDivider = false;
       for (const project of visibleProjects) {
@@ -797,14 +782,15 @@ function SessionProjectsContent({
           addPage(scope, "previous"); append(project.sessions, project); addPage(scope, "next");
         }
       }
+      if (projectPaging && (projectPaging.hasMore || projectPaging.pending || projectPaging.failed)) result.push({ key: "project-page", kind: "project-page" });
     }
     result.push({ key: "recent", kind: "recent" });
     if (recentOpen) {
-      const scope: SessionScope = { ungrouped: true, roots_only: true };
+      const scope: SessionScope = { ungrouped: true, roots_only: true, limit: 5 };
       addPage(scope, "previous"); append(visibleUngroupedSessions); addPage(scope, "next");
     }
     return result;
-  }, [creatingProject, navigator.scopes, projectFolderOpen, projectsOpen, recentOpen, sessionFolderOpen, visibleProjects, visibleUngroupedSessions]);
+  }, [navigator.scopes, projectPaging, projectFolderOpen, projectsOpen, recentOpen, sessionFolderOpen, visibleProjects, visibleUngroupedSessions]);
   function movePinnedProject(projectId: string, delta: -1 | 1) {
     if (!onReorderPinnedProjects) return;
     const ids = pinnedProjects.map((item) => item.id);
@@ -845,7 +831,7 @@ function SessionProjectsContent({
       }] : []),
       ...(project.status !== "archived" ? [{ id: "rename", label: "重命名", icon: <Pencil className="size-3.5" />, run: () => onRenameProject(project) }] : []),
       { id: "archive", label: project.status === "archived" ? "恢复项目" : "归档项目", icon: <Archive className="size-3.5" />, run: () => onToggleProjectArchive(project) },
-      { id: "select", label: "批量管理", icon: <ListChecks className="size-3.5" />, run: () => beginSelection(project) },
+      { id: "select", label: "批量管理", icon: <ListChecks className="size-3.5" />, run: () => beginSelection() },
       { id: "delete", label: "永久删除", icon: <Trash2 className="size-3.5" />, destructive: true, run: () => onRequestProjectDeletion(project) },
     ] };
     return <section className="sidebar-project"><div
@@ -900,9 +886,10 @@ function SessionProjectsContent({
       }}>
         {open ? <FolderOpen aria-hidden="true" className="size-3.5" /> : <Folder aria-hidden="true" className="size-3.5" />}
       </button>
-      <button aria-label={`选择项目 ${project.title}`} aria-pressed={selectedProjectId === project.id} className="sidebar-project__header" type="button" onClick={() => {
+      <button aria-label={`选择项目 ${project.title}`} aria-expanded={selectionMode ? undefined : open} aria-pressed={selectedProjectId === project.id} className="sidebar-project__header" type="button" onClick={() => {
         if (selectionMode) { toggleProjectSelection(project); return; }
         onSelectProject(project.id);
+        onToggleFolder("project", project.id, !open);
       }}>
         <span>{project.title}</span>{project.status === "archived" ? <small>已归档</small> : null}
       </button>
@@ -922,6 +909,7 @@ function SessionProjectsContent({
       <div className="sidebar-section__heading">
         <button aria-expanded={open} aria-label={`${open ? "折叠" : "展开"}${label}分组`} className="sidebar-section__toggle" type="button" onClick={() => onToggleFolder("section", section, !open)}>{label}</button>
         <div className="sidebar-section__actions">
+          {isProjects && <Tooltip><TooltipTrigger asChild><Button aria-label={selectionMode ? "退出项目多选" : "多选项目"} aria-pressed={selectionMode} className="sidebar-section__select" onClick={() => selectionMode ? exitSelection() : beginSelection()} size="icon-xs" variant={selectionMode ? "secondary" : "ghost"}><ListChecks className="size-3.5" /></Button></TooltipTrigger><TooltipContent side="right">{selectionMode ? "退出多选 (Esc)" : "多选项目"}</TooltipContent></Tooltip>}
           {isProjects ? <Tooltip><TooltipTrigger asChild><Button aria-label="新建项目" onClick={() => { onToggleFolder("section", "projects", true); setCreatingProject(value => !value); }} size="icon-xs" variant="ghost"><Plus className="size-3.5" /></Button></TooltipTrigger><TooltipContent side="right">新建项目</TooltipContent></Tooltip> : <>
             <Tooltip><TooltipTrigger asChild><Button aria-label={selectionMode ? "退出多选" : "多选会话"} aria-pressed={selectionMode} className="sidebar-section__select" onClick={() => selectionMode ? exitSelection() : beginSelection()} size="icon-xs" variant={selectionMode ? "secondary" : "ghost"}><ListChecks className="size-3.5" /></Button></TooltipTrigger><TooltipContent side="right">{selectionMode ? "退出多选 (Esc)" : "多选管理"}</TooltipContent></Tooltip>
             <Tooltip><TooltipTrigger asChild><Button aria-label="新建最近对话" className="sidebar-section__create" disabled={creatingConversation} onClick={() => { onToggleFolder("section", "recent", true); void onCreateConversation(null); }} size="icon-xs" variant="ghost"><Plus className="size-3.5" /></Button></TooltipTrigger><TooltipContent side="right">新建对话</TooltipContent></Tooltip>
@@ -954,19 +942,19 @@ function SessionProjectsContent({
 
   return (
     <section className="sidebar-recent sidebar-sessions" aria-label="项目和最近会话">
+      {creatingProject && <CreateProjectDialog onCreate={onCreateProject} onCreated={id => { onToggleFolder("project", id, true); onSelectProject(id); }} onClose={() => setCreatingProject(false)} />}
       <div className="sidebar-sessions__list">
         <VirtualSessionList rows={rows} workspaceId={workspaceId}
-          pinnedKeys={[...(renamingSessionId ? [`session:${renamingSessionId}`] : []), ...(creatingProject ? ["project-form"] : [])]}
+          layoutAnimationKey={JSON.stringify(projectFolderOpen)}
+          pinnedKeys={renamingSessionId ? [`session:${renamingSessionId}`] : []}
           renderRow={row => {
             if (row.kind === "projects" || row.kind === "recent") return renderSectionHeader(row.kind);
             if (row.kind === "projects-divider") return <div className="sidebar-projects__divider" role="separator" />;
             if (row.kind === "project") return renderProjectHeader(row.project);
+            if (row.kind === "project-page") return <div className="sidebar-page-sentinel" aria-live="polite" aria-busy={projectPaging?.pending}><button type="button" disabled={projectPaging?.pending} onClick={projectPaging?.load}>{projectPaging?.pending ? "加载中…" : projectPaging?.failed ? "项目加载失败，点击重试" : "展开更多项目"}</button></div>;
             if (row.kind === "session") return renderSessionRow(row.session, { project: row.project, ungrouped: !row.project, depth: row.depth, legacyBranchIndex: row.legacyBranchIndex });
             if (row.kind === "page") return <SessionPageSentinel scope={row.scope} navigator={navigator} direction={row.direction} />;
-            return <form className="sidebar-sessions__project-form" onSubmit={event => { event.preventDefault(); void addProject(); }}>
-              <Input aria-label="项目名称" autoFocus onChange={event => setProjectName(event.currentTarget.value)} onKeyDown={event => { if (event.key === "Escape") setCreatingProject(false); }} placeholder="项目名称" value={projectName} />
-              <Button aria-label="确认新建项目" disabled={!projectName.trim()} size="icon-xs" type="submit"><Plus className="size-3.5" /></Button>
-            </form>;
+            return null;
           }} />
       </div>
       {selectionMode ? (

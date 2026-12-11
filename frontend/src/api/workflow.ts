@@ -4,6 +4,9 @@ import type { ActionResponse } from '@/types/common'
 import type { Session } from '@/types/sessions'
 
 export const listProjects = (includeArchived = false, sort: ProjectSortMode = 'recent_activity') => apiClient.get<Project[]>('/projects', { query: { include_archived: includeArchived, sort } })
+export const listProjectPage = (sort: ProjectSortMode, offset: number, signal?: AbortSignal) => apiClient.get<Project[]>('/projects', { signal, query: { sort, offset, limit: 5 } })
+export const getProject = (id: string, signal?: AbortSignal) => apiClient.get<Project>(`/projects/${encodeURIComponent(id)}`, { signal })
+export const getProjectCounts = (signal?: AbortSignal) => apiClient.get<{ active: number }>('/projects/summary', { signal })
 export const createProject = (payload: ProjectCreate) => apiClient.post<Project, ProjectCreate>('/projects', payload)
 /** Resolve the server-persisted graph → learning folder ID mapping. No session mutation. */
 export const openGraphFolder = (graphId: string) => apiClient.post<Project>(`/graphs/${encodeURIComponent(graphId)}/learning-folder`)

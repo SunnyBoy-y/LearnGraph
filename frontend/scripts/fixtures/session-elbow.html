@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LearnGraph - 子会话折线对比预览</title>
+  <link rel="stylesheet" href="/src/index.css">
+  <link rel="stylesheet" href="/src/components/layout/sidebar-navigation.css">
+  <style>
+    body { margin: 0; padding: 24px; background: var(--background); color: var(--foreground); font-family: sans-serif; }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    p { font-size: 13px; color: var(--muted-foreground); margin-bottom: 24px; }
+    main { display: flex; flex-wrap: wrap; gap: 32px; }
+    section { width: 280px; max-width: 100%; }
+    h2 { font-size: 14px; margin-bottom: 12px; }
+    .sidebar-nav { background: var(--sidebar); padding: 12px; }
+    .sidebar-project__session { min-height: 36px; }
+    .sidebar-project__session--ungrouped { padding-left: 10px; }
+    .before .sidebar-project__session--nested::before { content: none; }
+    .folder-icon { width: 14px; height: 11px; border: 1.5px solid currentColor; border-radius: 2px; flex: none; }
+    input { width: 14px; height: 14px; flex: none; }
+    @media (max-width: 400px) { body { padding: 16px; } }
+  </style>
+</head>
+<body>
+  <h1>子会话折线</h1>
+  <p>重建对比预览，复用项目实际 CSS；非线上会话。</p>
+  <main id="comparison"></main>
+  <script>
+    const rows = `<div class="sidebar-project__session sidebar-project__session--ungrouped"><button class="sidebar-project__session-title"><span class="folder-icon"></span><span>问候</span></button></div>
+      <div class="sidebar-project__session sidebar-project__session--ungrouped is-active"><button class="sidebar-project__session-title"><span class="folder-icon"></span><span>课程期末考核方式说明</span></button></div>
+      <div class="sidebar-project__session sidebar-project__session--nested"><button class="sidebar-project__session-title"><span>侧边追问</span></button></div>
+      <div class="sidebar-project__session sidebar-project__session--nested"><button class="sidebar-project__session-title"><span class="truncate">课程期末考核方式说明（一个很长的子会话标题）</span></button></div>
+      <div class="sidebar-project__session sidebar-project__session--ungrouped"><button class="sidebar-project__session-title"><span>你好</span></button></div>
+      <div class="sidebar-project__session sidebar-project__session--nested is-selecting"><input type="checkbox" aria-label="选择子会话"><button class="sidebar-project__session-title"><span>批量选择中的子会话</span></button></div>`;
+    document.querySelector('#comparison').innerHTML = ['before', 'after'].map(state => `<section class="${state}"><h2>${state === 'before' ? '修改前' : '修改后'}</h2><nav class="sidebar-nav">${rows}</nav></section>`).join('');
+  </script>
+</body>
+</html>
