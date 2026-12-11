@@ -55,6 +55,7 @@ type ResourceEntry = {
 type Props = {
   workspaceId: string
   launcherId: string
+  initialView?: 'home' | 'file'
   mainSessionId?: string
   projectId?: string
   voiceEnabled: boolean
@@ -176,6 +177,7 @@ function ResourceIcon({ entry }: { entry: Pick<ResourceEntry, 'kind' | 'title' |
 export function NewTabPage({
   workspaceId,
   launcherId,
+  initialView = 'home',
   mainSessionId,
   projectId,
   voiceEnabled,
@@ -188,7 +190,7 @@ export function NewTabPage({
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [composing, setComposing] = useState(false)
-  const [viewMode, setViewMode] = useState<ViewMode>('home')
+  const [viewMode, setViewMode] = useState<ViewMode>(initialView)
   const [fileCategory, setFileCategory] = useState<FileCategory>('all')
   const [sortOrder, setSortOrder] = useState<SortOrder>('recent')
   const [menuOpen, setMenuOpen] = useState(false)
@@ -198,11 +200,11 @@ export function NewTabPage({
   useEffect(() => {
     setQuery('')
     setDebouncedQuery('')
-    setViewMode('home')
+    setViewMode(initialView)
     setFileCategory('all')
     setSortOrder('recent')
     setMenuOpen(false)
-  }, [launcherId])
+  }, [launcherId, initialView])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -622,6 +624,10 @@ export function NewTabPage({
             <button type="button" className="new-tab-page__card" onClick={() => setViewMode('artifact')}>
               <Box size={20} />
               <span>{tx('产物', 'Artifacts')}</span>
+            </button>
+            <button type="button" className="new-tab-page__card" onClick={() => onSelectTab(toolTab('files'))}>
+              <FolderOpen size={20} />
+              <span>{tx('会话文件', 'Chat files')}</span>
             </button>
           </div>
         )}

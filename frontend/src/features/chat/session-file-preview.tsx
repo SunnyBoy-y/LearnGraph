@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, ChevronUp, Download, Folder, GitFork, Maximize2, MessageSquareText, Minus, Pin, Plus, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight, ChevronUp, Download, Folder, GitFork, Maximize2, MessageSquareText, Minus, Pin, Plus, Sparkles, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { downloadFile, fileStreamUrl, listSessionArchive, readSessionArchiveEntry, readWorkspaceFile, type SessionArchiveLocation } from "@/api/files";
 import { getMaterialReadingSummary, updateMaterialReadingState } from "@/api/node-resources";
@@ -14,6 +14,7 @@ import type { SessionFile } from "@/types/files";
 import { useContextMenu } from "@/components/shared/context-menu";
 import { toast } from "@/lib/notifications";
 import { workspaceContextBridge } from "./workspace-context-bridge";
+import { useI18n } from "@/lib/i18n";
 import "./session-file-preview.css";
 
 const MIB = 1024 * 1024;
@@ -231,7 +232,8 @@ function ArchivePreview({ workspaceId, sessionId, file }: { workspaceId: string;
   </div>;
 }
 
-export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId = sessionFileKey(file) }: { workspaceId: string; sessionId: string; file: SessionFile; resourceId?: string }) {
+export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId = sessionFileKey(file), onOpenSources }: { workspaceId: string; sessionId: string; file: SessionFile; resourceId?: string; onOpenSources?: () => void }) {
+  const { tx } = useI18n();
   const contextMenu = useContextMenu();
   const [downloading, setDownloading] = useState(false);
   const [pdfPage, setPdfPage] = useState<number>(1);
@@ -347,7 +349,8 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId
     actions: () => [{ id: "download", label: "下载文件", icon: <Download />, disabled, run: () => void download() }],
   })} className="session-file-preview-panel" aria-label={`文件预览：${file.filename}`}>
     <header className="right-rail-files__preview-head">
-      <div className="min-w-0"><strong title={file.filename}>{file.filename}</strong>{file.path && <span title={file.path}>{file.path}</span>}</div>
+      {onOpenSources ? <Button size="icon-xs" variant="ghost" className="shrink-0" aria-label={tx("返回文件资料", "Back to sources")} title={tx("返回文件资料", "Back to sources")} onClick={onOpenSources}><ArrowLeft className="size-3.5" /></Button> : null}
+      <div className="grid min-w-0 flex-1 gap-0.5"><strong title={file.filename}>{file.filename}</strong>{file.path && <span title={file.path}>{file.path}</span>}</div>
       <div className="flex shrink-0 items-center gap-1">
         {readingExcluded ? (
           <Button size="xs" variant="secondary" onClick={() => workspaceContextBridge.setFileReadingIncluded(resourceId, true)}>

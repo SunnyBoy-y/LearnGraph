@@ -26,7 +26,6 @@ from app.services.session_workspace import SessionWorkspaceService
 from app.services.subapp_bundles import SubAppBundleService
 with SessionLocal() as db:
     user=db.scalar(select(User).where(User.username=='admin'))
-    user.must_change_password=False
     workspace=db.scalar(select(Workspace).limit(1))
     chat=ChatSession(workspace_id=workspace.id,title='Combined runtime acceptance')
     db.add(chat);db.commit()
@@ -70,7 +69,6 @@ def main():
     environment = {
         "LEARNGRAPH_ENV": "test", "LEARNGRAPH_DATABASE_URL": "sqlite:////data/learngraph.db",
         "LEARNGRAPH_STORAGE_ROOT": "/data/storage", "LEARNGRAPH_MEMORY_ROOT": "/data/memory",
-        "LEARNGRAPH_BOOTSTRAP_ADMIN_PASSWORD": password,
         "LEARNGRAPH_ENABLE_DEMO_SEED": "false", "LEARNGRAPH_ENABLE_DEMO_LOGIN": "false",
         "LEARNGRAPH_VOICE_RUNTIME_EMBEDDED": "false",
     }
@@ -117,10 +115,10 @@ def main():
             "from sqlalchemy import text; "
             "db=engine.connect(); assert db.scalar(text('PRAGMA query_only'))==1; db.close()"])
         results.append("preview read-only database mode retained; no Docker socket")
-        seeded = json.loads(agent.command(["exec", container, "learngraph-entrypoint", "python", "-c", SEED]))
         with httpx.Client(base_url=agent.api_url(), timeout=30, trust_env=False) as client:
-            login = client.post("/auth/login", json={"username": "admin", "password": password})
+            login = client.post("/auth/register", json={"username": "admin", "display_name": "Admin", "password": password})
             login.raise_for_status()
+            seeded = json.loads(agent.command(["exec", container, "learngraph-entrypoint", "python", "-c", SEED]))
             token = login.json()
             client.headers.update({"Authorization": "Bearer " + token["access_token"],
                                    "X-Workspace-ID": token["default_workspace_id"]})

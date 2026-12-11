@@ -10,6 +10,20 @@ const visible = (parts: MessagePart[], live = true, finalPartId?: string) =>
     .flatMap((segment) => segment.parts.filter((p) => p.content?.trim()).map((p) => p.content));
 
 describe("text/reasoning stream presentation", () => {
+  it("omits completed empty file artifacts during streaming and history replay", () => {
+    const empty: MessagePart = { id: "empty", type: "sandbox_artifact", status: "completed", data: { file_id: "empty-file", size_bytes: 0 } };
+    const ready: MessagePart = { id: "ready", type: "sandbox_artifact", status: "completed", data: { file_id: "ready-file", size_bytes: 4188 } };
+    for (const live of [true, false]) {
+      expect(groupPartsForDisplay([empty, ready], { live }).flatMap((segment) => segment.parts.map((item) => item.id))).toEqual(["ready"]);
+      expect(groupPartsForDisplay([empty], { live })).toEqual([]);
+    }
+    const pending = { ...empty, id: "pending", status: "streaming" as const, data: { file_id: "pending-file", size_bytes: 0 } };
+    const unknownSize = { ...empty, id: "unknown", data: { file_id: "unknown-file" } };
+    const withPreview = { ...empty, id: "preview", data: { file_id: "preview-file", size_bytes: 0, preview_html: "<p>内容</p>" } };
+    expect(groupPartsForDisplay([pending, unknownSize, withPreview]).flatMap((segment) => segment.parts.map((item) => item.id)))
+      .toEqual(["pending", "unknown", "preview"]);
+  });
+
   it("keeps a chart between prose sections as they arrive and after settlement", () => {
     const intro = part("intro", "text", 0, "final_answer");
     const chart = part("chart", "chart", 1);
@@ -65,5 +79,54 @@ describe("text/reasoning stream presentation", () => {
     expect(groupPartsForDisplay(stream, { live: true, boundary: { finalPartId: "answer" } })
       .map((s) => [s.kind, s.parts.map((p) => p.id)]))
       .toEqual([["chain", ["think"]], ["parts", ["answer"]]]);
+  });
+
+  it("defers leading unreferenced interactive choice cards after text in ordinal flow", () => {
+    const quiz: MessagePart = {
+      id: "quiz-1",
+      type: "component",
+      sequence: 1,
+      status: "completed",
+      data: { component_type: "single_choice", component_id: "cmp_1" },
+    };
+    const answer: MessagePart = {
+      id: "answer-1",
+      type: "text",
+      sequence: 2,
+      content: "第一站考点解析",
+      status: "completed",
+      data: { kind: "final_answer", answer_flow: "ordinal" },
+    };
+    expect(
+      groupPartsForDisplay([quiz, answer], { live: true })
+        .flatMap((s) => s.parts.map((p) => p.id)),
+    ).toEqual(["answer-1", "quiz-1"]);
+    expect(
+      groupPartsForDisplay([quiz, answer], { live: false })
+        .flatMap((s) => s.parts.map((p) => p.id)),
+    ).toEqual(["answer-1", "quiz-1"]);
+  });
+
+  it("places component_id-referenced interactive cards inline within text", () => {
+    const quiz: MessagePart = {
+      id: "quiz-1",
+      type: "component",
+      sequence: 1,
+      status: "completed",
+      data: { component_type: "single_choice", component_id: "cmp_1" },
+    };
+    const prefix = "第一站讲解[[artifact:component_id:cmp_1]]";
+    const answer: MessagePart = {
+      id: "answer-1",
+      type: "text",
+      sequence: 2,
+      content: `${prefix}下一站预告`,
+      status: "completed",
+      data: { kind: "final_answer", answer_flow: "ordinal" },
+    };
+    expect(
+      groupPartsForDisplay([quiz, answer], { live: true })
+        .flatMap((s) => s.parts.map((p) => p.id)),
+    ).toEqual(["answer-1", "quiz-1", `answer-1:rich:${prefix.length}`]);
   });
 });

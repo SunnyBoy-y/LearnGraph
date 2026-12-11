@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import logging
-import secrets
-
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.core.admin_setup import admin_setup_complete, claim_admin_setup
 from app.core.config import get_settings
 from app.core.security import hash_password, normalize_identity
 from app.domain.models import (
@@ -29,23 +27,10 @@ from app.domain.models import (
 )
 from app.repositories.domain import GraphNodeRepository
 from app.services.authorization import ensure_permission_catalog
-from app.services.auth import validate_new_password
 
 
 DEMO_WORKSPACE_ID = "demo-workspace"
 LOCAL_TENANT_ID = "local-tenant"
-logger = logging.getLogger(__name__)
-
-
-def format_bootstrap_credentials(username: str, password: str) -> str:
-    return (
-        "\n=========\n"
-        "ONE-TIME LearnGraph bootstrap credentials\n"
-        f"username={username}\n"
-        f"password={password}\n"
-        "Password change is required after login.\n"
-        "========"
-    )
 
 
 def ensure_auth_identities(db: Session) -> None:
@@ -57,58 +42,9 @@ def ensure_auth_identities(db: Session) -> None:
         db.flush()
     ensure_permission_catalog(db)
 
-    admin_name = settings.bootstrap_admin_username.strip()
-    # Anchor the bootstrap identity on its primary key, not on the username:
-    # account deletion (AuthService.delete_account) renames the row to
-    # "deleted-<id>" and sets status="deleted", so a username lookup misses and
-    # the insert below then collides with "UNIQUE constraint failed: users.id"
-    # — every restart crashed once the bootstrap admin had deleted itself. A
-    # deleted bootstrap identity is deliberate state and is never resurrected
-    # (its password hash was replaced on deletion).
-    admin = db.get(User, "bootstrap-admin")
-    if admin is None:
-        admin = db.scalar(
-            select(User).where(
-                User.tenant_id == LOCAL_TENANT_ID,
-                User.username_normalized == normalize_identity(admin_name),
-            )
-        )
-    if admin is None:
-        bootstrap_password = settings.bootstrap_admin_password or (
-            "Lg!" + secrets.token_urlsafe(24) + "9"
-        )
-        if settings.bootstrap_admin_password:
-            validate_new_password(bootstrap_password)
-        admin = User(
-            id="bootstrap-admin",
-            tenant_id=LOCAL_TENANT_ID,
-            username=admin_name,
-            username_normalized=normalize_identity(admin_name),
-            display_name="LearnGraph Administrator",
-            password_hash=hash_password(bootstrap_password),
-            is_system_admin=True,
-            must_change_password=True,
-        )
-        db.add(admin)
-        db.flush()
-        db.add(
-            Workspace(
-                id="admin-workspace",
-                tenant_id=LOCAL_TENANT_ID,
-                owner_user_id=admin.id,
-                workspace_kind="personal",
-                name="管理员私有空间",
-                description="系统管理身份的私有工作区；系统管理员权限不绕过其他用户 ACL。",
-            )
-        )
-        if settings.bootstrap_admin_password:
-            logger.warning(
-                "Created bootstrap admin '%s' from LEARNGRAPH_BOOTSTRAP_ADMIN_PASSWORD; password change is required",
-                admin_name,
-            )
-        else:
-            logger.warning(format_bootstrap_credentials(admin_name, bootstrap_password))
-
+    if admin_setup_complete(db):
+        # Record legacy installations before their original admins can be removed.
+        claim_admin_setup(db)
     demo = db.get(User, "demo-user")
     # The host configuration owns this built-in identity's availability.
     # Seed data is independent and must never activate the account.

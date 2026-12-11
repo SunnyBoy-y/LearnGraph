@@ -244,7 +244,7 @@ npm.cmd run check</code></pre>
           <div class="section-heading"><div><p class="overline">Deployment</p><h2>部署与更新</h2></div></div>
           <p>Docker Compose 默认启动 app、sandboxd 和 egress-proxy。主站与 API 使用 18000，交互式子应用预览使用 18001。</p>
           <div class="code-block"><div class="code-header"><span>Shell</span><button type="button" data-copy-code>复制</button></div><pre><code>docker compose up -d --build</code></pre></div>
-          <p>首次登录使用容器日志中的管理员临时密码，用户名为 <code>admin</code>。数据库、上传文件和主密钥需随数据卷备份；迁移到 PostgreSQL 后还需备份数据库卷。</p>
+          <p>新安装的第一个注册账户将成为系统管理员，请先在本机注册，再对外开放服务。已有安装继续使用原账号。数据库、上传文件和主密钥需随数据卷备份；迁移到 PostgreSQL 后还需备份数据库卷。</p>
           <p>管理员可在「设置 → 关于 → 版本与更新」通过独立的宿主机更新器升级或回退。网页更新和命令行 <code>--database-only</code> 模式都会创建并校验主库备份，附件和沙箱状态仍在原数据卷中。需要完整备份时使用指南中的 <code>--backup-only</code> 流程。</p>
           <div class="source-ref"><a href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/docs/deployment-and-updates.md">安装、备份与更新</a> · <a href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/docs/container-topology.md">容器拓扑</a> · <a href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/docs/storage/sqlite-postgresql-online-migration.md">数据库迁移</a></div>
         </section>

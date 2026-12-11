@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError
 from app.domain.models import MemoryEvidence, MemoryRecord, MemoryRevision, Message
 from app.services.memory_sensitive_filter import SensitiveDataFilter
-from app.services.memory_usage import evidence_has_preference
+from app.services.memory_usage import classify_memory, evidence_has_preference, is_durable_presentation_request
 
 
 def _normalized(text: str) -> str:
@@ -79,9 +79,13 @@ def direct_user_assertions(text: str) -> str:
             if re.search(r"[?？]|假如|假设|如果|例如|比如|角色扮演|他说|她说|文中|作者|这次|本次|当前任务|临时|仅限|\b(?:if|suppose|imagine|said|says|roleplay|temporary)\b", sentence, re.I):
                 continue
             # Third-party facts and task imperatives are not personal assertions.
-            if re.search(r"(?:^|[\s，,:：])(?:我(?:们)?(?:一直|通常|平时|长期|一般|更|最)?(?:是|在|有|住|喜欢|偏好|习惯|希望|需要|计划|打算|决定|不|已|每|做过|完成|开发|制作|正在)|I\s+(?:am|have|live|like|prefer|want|need|plan|will|do|don't|built|created))", sentence, re.I):
+            if is_durable_presentation_request(sentence) or re.search(r"(?:^|[\s，,:：])(?:我(?:们)?(?:一直|通常|平时|长期|一般|更|最)?(?:是|在|有|住|喜欢|偏好|习惯|希望|需要|计划|打算|决定|不|已|每|做过|完成|开发|制作|正在)|I\s+(?:am|have|live|like|prefer|want|need|plan|will|do|don't|built|created))", sentence, re.I):
                 assertions.append(sentence.strip())
     return "\n".join(assertions)
+
+
+def durable_presentation_assertions(text: str) -> list[str]:
+    return [line for line in direct_user_assertions(text).splitlines() if is_durable_presentation_request(line)]
 
 
 def _assertion_key(text: str) -> str:
@@ -245,6 +249,8 @@ def record_preference_verified(db: Session, record: MemoryRecord, content: str, 
     if record.source.startswith("user"):
         return True
     rows = _evidence_rows(db, record.workspace_id, record.evidence_ids or [], batch)
+    presentation = classify_memory(content, record.record_kind)["allowed_effect"] == "presentation"
+    content_key = _assertion_key(content) if presentation else ""
     for evidence in rows:
         if evidence.authorship != "user" or not evidence.profile_eligible or evidence.deleted_at is not None:
             continue
@@ -256,6 +262,11 @@ def record_preference_verified(db: Session, record: MemoryRecord, content: str, 
             if message is None or message.workspace_id != record.workspace_id or message.role != "user":
                 continue
             source = message.content or ""
-        if evidence_has_preference(direct_user_assertions(source), content):
+        assertions = direct_user_assertions(source or "")
+        if (content_key and evidence.source_kind == "user_statement"
+            and hashlib.sha256((source or "").strip().encode("utf-8")).hexdigest() == evidence.content_hash
+            and any(_assertion_key(line) == content_key for line in assertions.splitlines())):
+            return True
+        if evidence_has_preference(assertions, content):
             return True
     return False

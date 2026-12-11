@@ -6,10 +6,37 @@ import { sessionScopeId } from '@/lib/session-queries'
 import type { SessionNavigator } from './use-session-navigator'
 import './virtual-session-list.css'
 
-export function VirtualSessionList<T extends { key: string }>({ rows, renderRow, workspaceId, pinnedKeys = [] }: {
-  rows: T[]; renderRow: (row: T, index: number) => ReactNode; workspaceId: string; pinnedKeys?: string[]
+export function VirtualSessionList<T extends { key: string }>({ rows, renderRow, workspaceId, pinnedKeys = [], layoutAnimationKey }: {
+  rows: T[]; renderRow: (row: T, index: number) => ReactNode; workspaceId: string; pinnedKeys?: string[]; layoutAnimationKey?: string
 }) {
   const container = useRef<HTMLDivElement>(null)
+  const previousLayout = useRef<{ key?: string; positions: Map<string, number> }>({ positions: new Map() })
+  useLayoutEffect(() => {
+    const previous = previousLayout.current
+    const elements = container.current?.querySelectorAll<HTMLElement>('[data-virtual-key]') ?? []
+    const positions = new Map<string, number>()
+    const animate = previous.key !== undefined && previous.key !== layoutAnimationKey &&
+      !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    for (const element of elements) {
+      const key = element.dataset.virtualKey!
+      const top = typeof DOMMatrixReadOnly === 'undefined' ? 0 : new DOMMatrixReadOnly(element.style.transform).m42
+      positions.set(key, top)
+      if (!animate || !element.animate) continue
+      const from = previous.positions.get(key)
+      element.getAnimations().forEach(animation => animation.cancel())
+      if (from !== undefined && from !== top) {
+        // Independent translate leaves the virtualizer's transform untouched.
+        element.animate([{ translate: `0 ${from - top}px` }, { translate: '0 0' }], {
+          duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)',
+        })
+      } else if (from === undefined) {
+        element.animate([{ opacity: 0, clipPath: 'inset(0 0 100% 0)' }, { opacity: 1, clipPath: 'inset(0)' }], {
+          duration: 200, easing: 'ease-out',
+        })
+      }
+    }
+    previousLayout.current = { key: layoutAnimationKey, positions }
+  })
   const [root, setRoot] = useState<HTMLElement | null>(null)
   const [margin, setMargin] = useState(0)
   const [focusedKey, setFocusedKey] = useState('')
@@ -156,6 +183,7 @@ export function SessionPageSentinel({ scope, navigator, direction = 'next' }: {
     if (!target || !root) return
     const maybeLoad = () => {
       if (!state) { activate(scope); return }
+      if (scope.ungrouped) return
       if (!hasMore || state.isFetching || state.isError) return
       if (lastAutomatic.current === root.scrollTop && root.scrollHeight > root.clientHeight + 1) return
       lastAutomatic.current = root.scrollTop
@@ -181,7 +209,7 @@ export function SessionPageSentinel({ scope, navigator, direction = 'next' }: {
   return <div ref={element} className="sidebar-page-sentinel" aria-live="polite" aria-busy={pending}>
     {failed ? <button type="button" onClick={() => void navigator.load(scope, direction, true)}>加载失败，点击重试</button>
       : pending ? <span role="status">加载中…</span>
-      : hasMore ? <button type="button" onClick={() => void load(scope, direction)}>{direction === 'previous' ? '加载较新的会话' : '加载更多'}</button>
+      : hasMore ? <button type="button" onClick={() => void load(scope, direction)}>{direction === 'previous' ? '加载较新的会话' : scope.ungrouped ? '展开更多最近会话' : '加载更多'}</button>
       : state?.data?.pages.every(page => page.items.length === 0) ? <span>暂无会话</span> : null}
   </div>
 }

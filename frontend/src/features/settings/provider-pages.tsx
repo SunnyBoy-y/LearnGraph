@@ -1512,18 +1512,26 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                           </SelectContent>
                         </SearchableModelSelect>
                       ) : hasConfigurableDefaultModel ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Input aria-label={`${provider.display_name} 默认模型`} className="h-7 min-w-0 flex-1 font-mono text-xs"
-                            onChange={(event) => setDefaultModels((current) => ({ ...current, [provider.id]: event.target.value }))}
-                            placeholder="手动输入模型 ID" value={modelValue} />
-                          <Button type="button" size="xs" variant="outline" disabled={update.isPending || !modelValue.trim()}
-                            onClick={() => update.mutate({ id: provider.id,
-                              default_model: isModelProvider || isEmbeddingProvider ? modelValue.trim() : undefined,
-                              default_image_generation_model_id: isImageGenerationProvider ? modelValue.trim() : undefined,
-                              default_transcription_model_id: isTranscriptionProvider ? modelValue.trim() : undefined,
-                              default_vision_model_id: isVisionProvider ? modelValue.trim() : undefined,
-                            })}>保存默认模型</Button>
-                        </div>
+                        <Input aria-label={`${provider.display_name} 默认模型`} className="h-7 min-w-0 w-full font-mono text-xs"
+                          disabled={update.isPending}
+                          onBlur={(event) => {
+                            const next = event.currentTarget.value.trim();
+                            if (next && next !== configuredModel && !update.isPending) {
+                              update.mutate({ id: provider.id,
+                                default_model: isModelProvider || isEmbeddingProvider ? next : undefined,
+                                default_image_generation_model_id: isImageGenerationProvider ? next : undefined,
+                                default_transcription_model_id: isTranscriptionProvider ? next : undefined,
+                                default_vision_model_id: isVisionProvider ? next : undefined,
+                              });
+                            }
+                          }}
+                          onChange={(event) => setDefaultModels((current) => ({ ...current, [provider.id]: event.target.value }))}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                              event.currentTarget.blur();
+                            }
+                          }}
+                          placeholder="手动输入模型 ID" value={modelValue} />
                       ) : (
                         <p className="text-xs text-muted-foreground">
                           {providerSpec
@@ -4061,6 +4069,7 @@ export function ModelCapabilitiesDialog({
     },
     onError: (error) => toast.error(error.message),
   });
+  const [savingAll, setSavingAll] = useState(false);
   const updateConnection = useMutation({
     mutationFn: (draft: typeof savedConnection) =>
       updateProvider(provider.id, {
@@ -4076,15 +4085,14 @@ export function ModelCapabilitiesDialog({
         ),
       );
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-balance-status", provider.id) });
-      toast.success("连接配置已保存");
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error) => toast.error(error.message),
   });
   const saveModelStates = useMutation({
-    mutationFn: (input: { states: Record<string, boolean>; keepOpen: boolean }) =>
+    mutationFn: (input: { states: Record<string, boolean> }) =>
       updateProviderModelStates(provider.id, input.states),
-    onSuccess: (result, { keepOpen }) => {
+    onSuccess: (result) => {
       setModelsList((current) => ({
         ...current,
         models: current.models.map((model) => ({
@@ -4099,8 +4107,6 @@ export function ModelCapabilitiesDialog({
       );
       onStatesSaved(result);
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
-      toast.success("模型开关已保存");
-      if (!keepOpen) onClose();
     },
     onError: (error) => toast.error(error.message),
   });
@@ -4109,7 +4115,6 @@ export function ModelCapabilitiesDialog({
     onSuccess: () => {
       setSecret("");
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-balance-status", provider.id) });
-      toast.success("Secret 已更新");
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error) => toast.error(error.message),
@@ -4118,14 +4123,16 @@ export function ModelCapabilitiesDialog({
   const connectionDraft = { baseUrl, protocolType, headers };
   const connectionDirty = baseUrl.trim() !== savedConnection.baseUrl.trim() || protocolType !== savedConnection.protocolType || headers.trim() !== savedConnection.headers.trim();
   const modelsDirty = modelsList.models.some((model) => modelStates[model.id] !== (model.enabled !== false));
+  const secretDirty = Boolean(secret.trim());
+  const hasSaveableChanges = modelsDirty || connectionDirty || secretDirty;
   const unsavedSections = [
     modelsDirty && "模型开关",
     connectionDirty && "连接配置",
-    Boolean(secret.trim()) && "Secret",
+    secretDirty && "Secret",
     Boolean(manualModelId.trim()) && "待添加的模型 ID",
   ].filter(Boolean);
   useSettingsDirty(`provider-configuration-${provider.id}`, unsavedSections.length > 0);
-  const saving = saveModelStates.isPending || updateConnection.isPending || rotateSecretHere.isPending || addManualModel.isPending;
+  const saving = savingAll || saveModelStates.isPending || updateConnection.isPending || rotateSecretHere.isPending || addManualModel.isPending;
   const connectionUrl = baseUrl.trim();
   const urlError = connectionUrl && !isValidHttpUrl(connectionUrl) ? invalidBaseUrlMessage(connectionUrl) : null;
   const urlHint = urlError ? null : missingApiPathHint(connectionUrl);
@@ -4134,14 +4141,46 @@ export function ModelCapabilitiesDialog({
     catch { return 0; }
   })();
 
-  function submitConnection(event: FormEvent) {
-    event.preventDefault();
-    if (saving || !connectionDirty) return;
-    if (urlError) {
-      toast.error(urlError);
-      return;
+  async function saveAll() {
+    if (saving || !hasSaveableChanges) return;
+    if (connectionDirty) {
+      if (urlError) {
+        toast.error(urlError);
+        return;
+      }
+      try {
+        parseExtraHeadersInput(headers);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "请求头格式无效");
+        return;
+      }
     }
-    updateConnection.mutate(connectionDraft);
+    setSavingAll(true);
+    try {
+      let savedCount = 0;
+      let lastLabel = "供应商配置已保存";
+      if (connectionDirty) {
+        await updateConnection.mutateAsync(connectionDraft);
+        savedCount += 1;
+        lastLabel = "连接配置已保存";
+      }
+      if (secretDirty) {
+        await rotateSecretHere.mutateAsync();
+        savedCount += 1;
+        lastLabel = "Secret 已更新";
+      }
+      if (modelsDirty) {
+        await saveModelStates.mutateAsync({ states: modelStates });
+        savedCount += 1;
+        lastLabel = "模型开关已保存";
+      }
+      toast.success(savedCount > 1 ? "供应商配置已保存" : lastLabel);
+      if (!manualModelId.trim()) onClose();
+    } catch {
+      // 失败提示已由各 mutation 的 onError 处理，保留弹窗以便用户重试
+    } finally {
+      setSavingAll(false);
+    }
   }
 
   function addManualModelHandler() {
@@ -4446,12 +4485,9 @@ export function ModelCapabilitiesDialog({
                   ))}
                 </div>
               </section>
-              <form className="space-y-2.5 border-t pt-5" aria-labelledby="provider-connection-title" onSubmit={submitConnection}>
+              <section className="space-y-2.5 border-t pt-5" aria-labelledby="provider-connection-title">
                 <div className="flex items-center justify-between gap-2">
                   <h3 id="provider-connection-title" className="text-sm font-semibold">连接配置</h3>
-                  <Button disabled={saving || !connectionDirty} size="xs" type="submit" variant="outline">
-                    {updateConnection.isPending ? "保存中…" : "保存连接"}
-                  </Button>
                 </div>
                 <div className="provider-config-field">
                   <Label className="whitespace-nowrap" htmlFor="provider-config-protocol">协议类型</Label>
@@ -4475,10 +4511,7 @@ export function ModelCapabilitiesDialog({
                 </div>
                 <div className="provider-config-field">
                   <Label htmlFor="provider-config-secret">Secret</Label>
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Input id="provider-config-secret" autoComplete="new-password" className="h-9 min-w-0" disabled={saving} onChange={(event) => setSecret(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} placeholder="输入新 Secret" type="password" value={secret} />
-                    <Button className="h-9" disabled={saving || !secret.trim()} onClick={() => rotateSecretHere.mutate()} type="button" variant="outline">{rotateSecretHere.isPending ? "更新中…" : "更新密钥"}</Button>
-                  </div>
+                  <Input id="provider-config-secret" autoComplete="new-password" className="h-9 min-w-0" disabled={saving} onChange={(event) => setSecret(event.target.value)} placeholder="输入新 Secret" type="password" value={secret} />
                 </div>
                 <Collapsible>
                   <CollapsibleTrigger className="group flex min-h-9 w-full flex-wrap items-center gap-x-2 rounded-md px-1 py-1 text-left text-sm hover:bg-muted" type="button">
@@ -4493,7 +4526,7 @@ export function ModelCapabilitiesDialog({
                     </div>
                   </CollapsibleContent>
                 </Collapsible>
-              </form>
+              </section>
               <section className="space-y-2.5 border-t pt-5" aria-labelledby="provider-balance-title">
                 <ProviderBalanceStatus providerId={provider.id} />
                 <Collapsible>
@@ -4524,11 +4557,11 @@ export function ModelCapabilitiesDialog({
           <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none rounded-b-2xl px-5 py-4">
             <Button disabled={saving} onClick={requestClose} type="button" variant="outline">关闭</Button>
             <Button
-              disabled={saving || !modelsDirty}
-              onClick={() => saveModelStates.mutate({ states: modelStates, keepOpen: connectionDirty || Boolean(secret.trim() || manualModelId.trim()) })}
+              disabled={saving || !hasSaveableChanges}
+              onClick={() => void saveAll()}
               type="button"
             >
-              {saveModelStates.isPending ? "保存中…" : "保存模型配置"}
+              {savingAll || saveModelStates.isPending ? "保存中…" : "保存配置"}
             </Button>
           </DialogFooter>
         </div>

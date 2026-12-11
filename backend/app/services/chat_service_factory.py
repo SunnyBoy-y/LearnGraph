@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from functools import partial
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -375,7 +377,7 @@ def build_chat_service(
         ),
         search_provider=search_provider,
         memory_context_loader=(
-            None
+            partial(memory_service.context_for_session, read_only=True)
             if settings.memory_context_builder_v2 and settings.memory_read_mode == "events"
             else memory_service.context_for_session
         ),

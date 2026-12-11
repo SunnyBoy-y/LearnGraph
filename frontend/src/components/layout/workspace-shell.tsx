@@ -17,7 +17,7 @@ import {
 import { lazy, memo, Suspense } from "react";
 import { applyAppearance } from "@/lib/appearance";
 import { applyLocale, useI18n } from "@/lib/i18n";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Link,
   NavLink,
@@ -155,7 +155,9 @@ import {
   getSessionBatchDeleteImpact,
   listGraphs,
   listNodeQuestions,
-  listProjects,
+  listProjectPage,
+  getProject,
+  getProjectCounts,
   listSettings,
   reorderPinnedProjects,
   restoreProject,
@@ -399,14 +401,40 @@ function SidebarNav({
       ),
     [settingsQuery.data, workspaceId],
   );
-  const projectsQuery = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "projects", projectSortMode),
-    queryFn: () => listProjects(false, projectSortMode),
+  /** The target for new conversations may be outside the first project page. */
+  const [selectedProjectId, setSelectedProjectId] = useState<string>();
+  const projectPages = useInfiniteQuery({
+    queryKey: workspaceQueryKey(workspaceId, "projects", "sidebar-pages", projectSortMode),
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => listProjectPage(projectSortMode, pageParam, signal),
+    getNextPageParam: (page, pages) => page.length === 5 ? pages.reduce((total, entry) => total + entry.length, 0) : undefined,
     staleTime: 30_000,
+    retry: false,
   });
   const sessionNavigator = useSessionNavigator(workspaceId);
   const routedSessionId = new URLSearchParams(search).get("sidebarSession") ?? pathname.match(/\/chat\/([^/]+)/)?.[1];
   const routedSession = useSessionDetail(workspaceId, routedSessionId);
+  const routedProjectId = routedSession.data?.project_id;
+  const routedProject = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "projects", "detail", routedProjectId),
+    queryFn: ({ signal }) => getProject(routedProjectId!, signal),
+    enabled: Boolean(routedProjectId) && !projectPages.data?.pages.some(page => page.some(project => project.id === routedProjectId)),
+    staleTime: 30_000,
+  });
+  const selectedProject = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "projects", "detail", selectedProjectId),
+    queryFn: ({ signal }) => getProject(selectedProjectId!, signal),
+    enabled: Boolean(selectedProjectId) && !projectPages.data?.pages.some(page => page.some(project => project.id === selectedProjectId)),
+    staleTime: 30_000,
+  });
+  const loadedProjects = useMemo(() => {
+    if (!projectPages.data) return undefined;
+    const records = new Map(projectPages.data.pages.flat().map(project => [project.id, project]));
+    if (routedProject.data && routedProject.data.id === routedProjectId && !records.has(routedProject.data.id)) records.set(routedProject.data.id, routedProject.data);
+    if (selectedProject.data && selectedProject.data.id === selectedProjectId && !records.has(selectedProject.data.id)) records.set(selectedProject.data.id, selectedProject.data);
+    return [...records.values()];
+  }, [projectPages.data, routedProject.data, routedProjectId, selectedProject.data, selectedProjectId]);
+  const projectsQuery = { data: loadedProjects };
   const ancestors = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "sessions", "ancestors", routedSessionId),
     queryFn: ({ signal }) => getSessionAncestors(routedSessionId!, { signal }),
@@ -427,8 +455,6 @@ function SidebarNav({
     [settingsQuery.data],
   );
   const [activeSessionId, setActiveSessionId] = useState("");
-  /** The project folder targeted by both "new conversation" entry points. */
-  const [selectedProjectId, setSelectedProjectId] = useState<string>();
   const routedSessionIdRef = useRef("");
   /**
    * 项目文件夹和父会话文件夹共用一份前端本地状态。按 workspace 隔离，
@@ -594,11 +620,13 @@ function SidebarNav({
     if (
       selectedProjectId &&
       projectsQuery.data &&
+      !projectPages.hasNextPage &&
+      !projectPages.isFetching &&
       !projects.some((project) => project.id === selectedProjectId)
     ) {
       setSelectedProjectId(undefined);
     }
-  }, [projects, projectsQuery.data, selectedProjectId]);
+  }, [projects, projectsQuery.data, selectedProjectId, projectPages.hasNextPage, projectPages.isFetching]);
 
   const trackDraftSession = useCallback(
     (sessionId: string, projectId: string | null = null) => {
@@ -1925,6 +1953,7 @@ function SidebarNav({
         ) : null}
 
         <SessionProjects
+          projectPaging={{ hasMore: Boolean(projectPages.hasNextPage), pending: projectPages.isFetching, failed: projectPages.isError, load: () => { if (!projectPages.isFetching) void (projectPages.data ? projectPages.fetchNextPage() : projectPages.refetch()); } }}
           navigator={sessionNavigator}
           activeSessionId={activeSessionId}
           creatingConversation={creatingConversation}
@@ -2412,10 +2441,11 @@ export function ContextRail({
     useState<SelectionExplanationOpenDetail | null>(null);
   const [contentMounted, setContentMounted] = useState(!collapsed);
   useEffect(() => { if (!collapsed) setContentMounted(true); }, [collapsed]);
-  const railProjects = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "projects"),
-    queryFn: () => listProjects(),
+  const railProjectCounts = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "projects", "counts"),
+    queryFn: ({ signal }) => getProjectCounts(signal),
     staleTime: 30_000,
+    enabled: !collapsed && !pathname.includes("/chat/") && !pathname.includes("/settings/"),
   });
   const railCounts = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "sessions", "counts"),
@@ -2448,6 +2478,13 @@ export function ContextRail({
   const activeGoalPreview = goalPreview && goalPreview.scopeKey === goalPreviewScope &&
     (goalPreview.phase !== "draft" || goalPreview.graphNodes.length) ? goalPreview : null;
   const railSession = useSessionDetail(workspaceId, sessionId);
+  const railProjectId = railSession.data?.project_id ?? (sessionId === "new" ? params.get("project") : undefined);
+  const railProject = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "projects", "detail", railProjectId),
+    queryFn: ({ signal }) => getProject(railProjectId!, signal),
+    enabled: Boolean(railProjectId) && !collapsed,
+    staleTime: 30_000,
+  });
   const activeSession = railSession.data;
   const creationParentSessionId = activeSession?.parent_session_id ?? sessionId;
   const showActivity = [
@@ -2468,7 +2505,7 @@ export function ContextRail({
         : [
             [
               "学习项目",
-              `${railProjects.data?.filter((item) => item.status !== "archived").length ?? 0} 个活跃项目`,
+              `${railProjectCounts.data?.active ?? "—"} 个活跃项目`,
             ],
             [
               "会话",
@@ -2480,15 +2517,11 @@ export function ContextRail({
             ],
             ["当前范围", sessionId ? "当前会话" : "当前工作区"],
           ],
-    [isSettings, railProjects.data, railCounts.data, sessionId],
+    [isSettings, railProjectCounts.data, railCounts.data, sessionId],
   );
 
   useEffect(() => {
-    const session = railSession.data;
-    const draftProjectId = new URLSearchParams(search).get("project");
-    const project = railProjects.data?.find(
-      (item) => item.id === (session?.project_id ?? (sessionId === "new" ? draftProjectId : undefined)),
-    );
+    const project = railProject.data?.id === railProjectId ? railProject.data : undefined;
     setProjectContext({
       project: project
         ? {
@@ -2502,7 +2535,7 @@ export function ContextRail({
         : undefined,
       sessionId,
     });
-  }, [railProjects.data, railSession.data, sessionId, search]);
+  }, [railProject.data, railProjectId, sessionId]);
 
   useEffect(() => {
     const update = (event: Event) => {

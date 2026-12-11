@@ -112,6 +112,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
   const contextMenu = useContextMenu()
   const serverTabs = useUserPreference<SavedWorkbenchTab[]>(WORKBENCH_TABS_PATH, workspaceId)
   const [state, setState] = useState(() => readWorkspaceTabs(workspaceId, serverTabs.scope.userId))
+  const [sourcesLauncherId, setSourcesLauncherId] = useState<string>()
   const [hydratedRevision, setHydratedRevision] = useState<number>()
   const [savingTabs, setSavingTabs] = useState(false)
   const saveLock = useRef(false)
@@ -381,6 +382,11 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
     const tab = nextLauncher()
     setState(current => openWorkspaceTab(current, tab))
   }
+  const openSources = () => {
+    const tab = state.tabs.find(tab => tab.kind === 'launcher') ?? nextLauncher()
+    setSourcesLauncherId(tab.id)
+    setState(current => openWorkspaceTab(current, tab))
+  }
   const openFromLauncher = (launcherId: string, tab: WorkspaceTab) => {
     setState(current => replaceWorkspaceLauncher(current, launcherId, tab))
   }
@@ -510,6 +516,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
         <NewTabPage
           workspaceId={workspaceId}
           launcherId={launcher.id}
+          initialView={launcher.id === sourcesLauncherId ? 'file' : 'home'}
           mainSessionId={sessionId}
           projectId={projectId}
           voiceEnabled={voiceEnabled}
@@ -521,7 +528,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
         />
       </div>
     )}
-    {active && active.kind !== 'chat' && active.kind !== 'launcher' && <div className="chat-graph-rail__panel" role="tabpanel" id={`${domId}-panel-${active.id}`} aria-labelledby={`${domId}-tab-${active.id}`} key={active.id}>{active.kind === 'file' ? (railVisible && active.file ? <Suspense fallback={<p role="status">正在打开文件…</p>}><SessionFilePreviewTab workspaceId={workspaceId} sessionId={active.file.sessionId} file={active.file.data} resourceId={active.file.data.file_id ?? active.id} /></Suspense> : null) : active.kind === 'artifact' ? (railVisible && active.artifact ? <Suspense fallback={<p role="status">正在打开产物…</p>}><ArtifactPreview workspaceId={workspaceId} card={active.artifact} /></Suspense> : null) : renderTool(active.kind, openFile)}</div>}
+    {active && active.kind !== 'chat' && active.kind !== 'launcher' && <div className="chat-graph-rail__panel" role="tabpanel" id={`${domId}-panel-${active.id}`} aria-labelledby={`${domId}-tab-${active.id}`} key={active.id}>{active.kind === 'file' ? (railVisible && active.file ? <Suspense fallback={<p role="status">正在打开文件…</p>}><SessionFilePreviewTab workspaceId={workspaceId} sessionId={active.file.sessionId} file={active.file.data} resourceId={active.file.data.file_id ?? active.id} onOpenSources={openSources} /></Suspense> : null) : active.kind === 'artifact' ? (railVisible && active.artifact ? <Suspense fallback={<p role="status">正在打开产物…</p>}><ArtifactPreview workspaceId={workspaceId} card={active.artifact} /></Suspense> : null) : renderTool(active.kind, openFile)}</div>}
     {mountedChats.map(saved => {
       const tab = state.tabs.find(item => item.id === saved.id) ?? saved
       const details = selections[tab.id]

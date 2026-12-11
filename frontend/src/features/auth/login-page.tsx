@@ -41,6 +41,7 @@ export function LoginPage() {
   const [passwordConfirmation, setPasswordConfirmation] = useState("");
   const [registerMode, setRegisterMode] = useState(false);
   const [registrationEnabled, setRegistrationEnabled] = useState(true);
+  const [needsInitialAdminSetup, setNeedsInitialAdminSetup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(() =>
     searchParams.get("reason") === "session_expired"
@@ -61,6 +62,11 @@ export function LoginPage() {
       .then((profile) => {
         if (!cancelled) {
           setRegistrationEnabled(profile.registration_enabled);
+          const noAdminYet = profile.admin_setup_required === true;
+          setNeedsInitialAdminSetup(noAdminYet);
+          if (noAdminYet && profile.registration_enabled) {
+            setRegisterMode(true);
+          }
           setDemoLoginEnabled(
             profile.demo_login_enabled && import.meta.env.VITE_ENABLE_DEMO_LOGIN !== "false",
           );
@@ -171,7 +177,9 @@ export function LoginPage() {
             </div>
             <h1 id="auth-title">{tx("注册 LearnGraph", "Sign up for LearnGraph")}</h1>
             <p className="form-intro">
-              {tx("注册后会自动创建个人工作区，完成后直接进入学习空间。", "A personal workspace is created automatically after registration.")}
+              {needsInitialAdminSetup
+                ? tx("首个成功注册的账户将成为系统管理员。", "The first account registered becomes the system administrator.")
+                : tx("注册后会自动创建个人工作区，完成后直接进入学习空间。", "A personal workspace is created automatically after registration.")}
             </p>
             <div className="field-stack">
               <Label htmlFor="display-name">{tx("显示名称", "Display name")}</Label>

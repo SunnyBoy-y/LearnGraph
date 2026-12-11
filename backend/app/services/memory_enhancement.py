@@ -78,7 +78,7 @@ from app.services.memory_plan import (
     resolve_target_for_operation,
 )
 from app.services.temporal_normalizer import TemporalNormalizer
-from app.services.memory_safety import direct_user_assertions, unsafe_memory_reason
+from app.services.memory_safety import direct_user_assertions, durable_presentation_assertions, unsafe_memory_reason
 from app.services.token_estimate import estimate_tokens
 
 logger = logging.getLogger(__name__)
@@ -159,7 +159,7 @@ def _is_low_signal_extraction_batch(
         return True
     if any(_EXPLICIT_MEMORY_INTENT_RE.search(text) for text in texts):
         return False
-    if any(_MEMORY_SIGNAL_RE.search(text) for text in texts):
+    if any(_MEMORY_SIGNAL_RE.search(text) or durable_presentation_assertions(text) for text in texts):
         return False
 
     substantive_texts: list[str] = []
@@ -1778,6 +1778,8 @@ def _extraction_prompt(
         "做过某个题材的项目只能形成任务经历，不能推断用户喜欢该题材。"
         "同一任务的多轮修改只算一次经历；客户、作业或替别人提出的要求不属于用户偏好。"
         "只有用户明确表达稳定偏好时才使用 learning_preference；其余任务细节使用 event_summary 或 NOOP。"
+        "‘以后回答多举例’和‘今后用流式 SVG 图解抽象概念’是明确的长期表达偏好，"
+        "按原话保留，不与单次任务的输出要求混淆。"
         "计划过去不代表已经完成；取消用 CANCEL，"
         "改期用 RESCHEDULE，没有足够证据用 NOOP。\n"
         "summary_eligibility 取值：durable（稳定长期事实）、current（当前有效状态）、"

@@ -22,6 +22,7 @@ from app.domain.models import (
 from app.providers.remote.sandbox import validate_agent_workspace_path
 from app.providers.storage_factory import object_storage_provider
 from app.repositories.audit import AuditRepository
+from app.services.session_file_scope import resolve_session_file_scope
 
 
 class BlobStore:
@@ -181,7 +182,7 @@ class BlobStore:
 
 
 class SessionWorkspaceService:
-    """Session-scoped logical workspace paths over content blobs."""
+    """Project/family-scoped logical workspace paths over content blobs."""
 
     def __init__(
         self,
@@ -197,18 +198,23 @@ class SessionWorkspaceService:
         self.blobs = BlobStore(db, workspace_id, settings)
         self.audit = AuditRepository(db, workspace_id)
 
-    def list_entries(self, chat_session_id: str) -> list[SessionWorkspaceEntry]:
-        return list(
-            self.db.scalars(
-                select(SessionWorkspaceEntry)
-                .where(
-                    SessionWorkspaceEntry.workspace_id == self.workspace_id,
-                    SessionWorkspaceEntry.owner_user_id == self.actor_id,
-                    SessionWorkspaceEntry.chat_session_id == chat_session_id,
-                )
-                .order_by(SessionWorkspaceEntry.path)
-            ).all()
+    def _entry_query(self, chat_session_id: str):
+        scope = resolve_session_file_scope(self.db, self.workspace_id, chat_session_id)
+        return (
+            select(SessionWorkspaceEntry).where(
+                SessionWorkspaceEntry.workspace_id == self.workspace_id,
+                SessionWorkspaceEntry.owner_user_id == self.actor_id,
+                SessionWorkspaceEntry.chat_session_id.in_(scope.session_ids),
+            ).order_by(SessionWorkspaceEntry.updated_at.desc(), SessionWorkspaceEntry.id.desc())
         )
+
+    def list_entries(self, chat_session_id: str) -> list[SessionWorkspaceEntry]:
+        # Older isolated directories may contain the same path. Expose the
+        # newest version consistently to reads, writes, previews and tools.
+        by_path: dict[str, SessionWorkspaceEntry] = {}
+        for entry in self.db.scalars(self._entry_query(chat_session_id)).all():
+            by_path.setdefault(entry.path, entry)
+        return [by_path[path] for path in sorted(by_path)]
 
     def put_bytes(
         self,
@@ -245,10 +251,7 @@ class SessionWorkspaceService:
                 role = "output"
 
         entry = self.db.scalar(
-            select(SessionWorkspaceEntry).where(
-                SessionWorkspaceEntry.workspace_id == self.workspace_id,
-                SessionWorkspaceEntry.owner_user_id == self.actor_id,
-                SessionWorkspaceEntry.chat_session_id == chat_session_id,
+            self._entry_query(chat_session_id).where(
                 SessionWorkspaceEntry.path == safe_path,
             )
         )
@@ -300,10 +303,7 @@ class SessionWorkspaceService:
     def get_entry(self, chat_session_id: str, path: str) -> SessionWorkspaceEntry:
         safe_path = validate_agent_workspace_path(path)
         entry = self.db.scalar(
-            select(SessionWorkspaceEntry).where(
-                SessionWorkspaceEntry.workspace_id == self.workspace_id,
-                SessionWorkspaceEntry.owner_user_id == self.actor_id,
-                SessionWorkspaceEntry.chat_session_id == chat_session_id,
+            self._entry_query(chat_session_id).where(
                 SessionWorkspaceEntry.path == safe_path,
             )
         )
@@ -374,10 +374,7 @@ class SessionWorkspaceService:
         # Prefer an existing entry already bound to this file_id so re-attaches
         # are idempotent; otherwise choose a stable inputs/ path.
         entry = self.db.scalar(
-            select(SessionWorkspaceEntry).where(
-                SessionWorkspaceEntry.workspace_id == self.workspace_id,
-                SessionWorkspaceEntry.owner_user_id == self.actor_id,
-                SessionWorkspaceEntry.chat_session_id == chat_session_id,
+            self._entry_query(chat_session_id).where(
                 SessionWorkspaceEntry.file_id == file_id,
             )
         )
@@ -387,10 +384,7 @@ class SessionWorkspaceService:
             preferred = path or f"inputs/{name}"
             safe_path = validate_agent_workspace_path(preferred)
             occupied = self.db.scalar(
-                select(SessionWorkspaceEntry).where(
-                    SessionWorkspaceEntry.workspace_id == self.workspace_id,
-                    SessionWorkspaceEntry.owner_user_id == self.actor_id,
-                    SessionWorkspaceEntry.chat_session_id == chat_session_id,
+                self._entry_query(chat_session_id).where(
                     SessionWorkspaceEntry.path == safe_path,
                 )
             )
@@ -490,7 +484,10 @@ class SessionWorkspaceService:
 
     def delete_entry(self, chat_session_id: str, path: str) -> None:
         entry = self.get_entry(chat_session_id, path)
-        self.db.delete(entry)
+        for version in self.db.scalars(
+            self._entry_query(chat_session_id).where(SessionWorkspaceEntry.path == entry.path)
+        ).all():
+            self.db.delete(version)
         self.audit.record(
             actor_id=self.actor_id,
             action="sandbox.workspace.entry_deleted",

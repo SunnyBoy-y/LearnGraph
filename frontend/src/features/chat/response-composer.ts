@@ -588,7 +588,7 @@ export function reconcileArtifacts(parts: MessagePart[]): {
   return { parts: reconciled, entriesByPartId: entryByPartId };
 }
 
-function isTrailingNonPrimary(part: MessagePart): boolean {
+export function isTrailingNonPrimary(part: MessagePart): boolean {
   if (part.type === "quiz") return true;
   if (part.type !== "component") return false;
   const ct = typeof part.data?.component_type === "string" ? part.data.component_type : "";

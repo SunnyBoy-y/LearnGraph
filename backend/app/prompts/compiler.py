@@ -150,7 +150,7 @@ def build_style_instructions(
     parts = [
         CORE_INSTRUCTIONS.strip(),
         "# 体裁与语气\n先遵守本轮明确要求的语言、体裁和格式，再应用下列风格。严格格式不加开场、过渡、进度播报或尾注。",
-        BASE_STYLE_PROMPTS[style.base_style].strip() if style.base_style != "default" else "",
+        BASE_STYLE_PROMPTS[style.base_style].strip(),
         WARMTH_PROMPTS[style.warmth].strip() if style.warmth else "",
         ENTHUSIASM_PROMPTS[style.enthusiasm].strip() if style.enthusiasm else "",
         HEADINGS_PROMPTS[style.headings_and_lists].strip() if style.headings_and_lists else "",

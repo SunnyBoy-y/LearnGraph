@@ -1,6 +1,7 @@
 import { webActivityLabel } from "@/lib/web-activity";
 import {
   composeAnswerOrdering,
+  isTrailingNonPrimary,
   reconcileArtifacts,
 } from "@/features/chat/response-composer";
 import type { UnknownRecord } from "@/types/common";
@@ -82,6 +83,18 @@ export function isArtifactPart(part: MessagePart): boolean {
 /** Failed generation/publication attempts are process details, not deliverables. */
 export function isFailedArtifactPart(part: MessagePart): boolean {
   return isArtifactPart(part) && part.status === "failed";
+}
+
+export function isEmptyFileArtifactPart(part: MessagePart): boolean {
+  const data = part.data;
+  return (
+    (part.type === "sandbox_artifact" || part.type === "sandbox") &&
+    part.status === "completed" &&
+    typeof data?.file_id === "string" &&
+    data.size_bytes === 0 &&
+    !(typeof data.preview_html === "string" && data.preview_html.trim()) &&
+    !(typeof data.svg_markup === "string" && data.svg_markup.trim())
+  );
 }
 
 /**
@@ -263,7 +276,9 @@ export function partitionMessageParts(parts: MessagePart[]): {
   chainParts: MessagePart[];
   answerParts: MessagePart[];
 } {
-  const { parts: reconciled, entriesByPartId } = reconcileArtifacts(parts);
+  const { parts: reconciled, entriesByPartId } = reconcileArtifacts(
+    parts.filter((part) => !isEmptyFileArtifactPart(part)),
+  );
   const ordered = orderedMessageParts(reconciled);
   const chainParts: MessagePart[] = [];
   const answerParts: MessagePart[] = [];
@@ -316,7 +331,7 @@ export function placeRichResponseParts(parts: MessagePart[]): MessagePart[] {
   const references = new Map<string, MessagePart>();
   for (const part of parts) {
     if (!isArtifactPart(part) || isFailedArtifactPart(part) || part.data?.state === "removed") continue;
-    for (const field of ["block_id", "file_id", "bundle_id"]) {
+    for (const field of ["block_id", "file_id", "bundle_id", "component_id"]) {
       const value = part.data?.[field];
       if (typeof value === "string" && !references.has(`${field}:${value}`)) references.set(`${field}:${value}`, part);
     }
@@ -328,7 +343,7 @@ export function placeRichResponseParts(parts: MessagePart[]): MessagePart[] {
     if (part.type !== "text" || !text || !/\[\[\s*artifact\s*:/i.test(text)) return [{ part, placed: false }];
     const result: { part: MessagePart; placed: boolean }[] = [];
     let offset = 0;
-    for (const match of text.matchAll(/\[\[\s*artifact\s*:\s*(block_id|file_id|bundle_id)\s*:\s*([^|\]\s]+)((?:\s*\|\s*(?:layout|mode)\s*=\s*[a-z_]+)*)\s*\]\]/gi)) {
+    for (const match of text.matchAll(/\[\[\s*artifact\s*:\s*(block_id|file_id|bundle_id|component_id)\s*:\s*([^|\]\s]+)((?:\s*\|\s*(?:layout|mode)\s*=\s*[a-z_]+)*)\s*\]\]/gi)) {
       const block = references.get(`${match[1].toLowerCase()}:${match[2]}`);
       if (!block || moved.has(block.id)) continue;
       const start = match.index!;
@@ -437,11 +452,52 @@ export function isArtifactAnchoringText(
  * Legacy messages (no `kind` marks and no live boundary) keep the old
  * type-based partition so history renders unchanged.
  */
+function deferLeadingInteractiveComponents(answerParts: MessagePart[]): MessagePart[] {
+  const firstTextIndex = answerParts.findIndex(
+    (part) => part.type === "text" && Boolean(part.content?.trim()),
+  );
+  if (firstTextIndex <= 0) return answerParts;
+  let lastTextIndex = firstTextIndex;
+  for (let i = answerParts.length - 1; i > firstTextIndex; i -= 1) {
+    if (answerParts[i].type === "text" && answerParts[i].content?.trim()) {
+      lastTextIndex = i;
+      break;
+    }
+  }
+  const deferred: MessagePart[] = [];
+  const deferredIds = new Set<string>();
+  for (let i = 0; i < firstTextIndex; i += 1) {
+    const part = answerParts[i];
+    if (!isTrailingNonPrimary(part)) continue;
+    const registry = part.data?.artifact_registry as { placement?: string } | undefined;
+    if (registry?.placement === "referenced") continue;
+    const layout = typeof part.data?.layout === "string" ? part.data.layout : "";
+    const displayMode = typeof part.data?.display_mode === "string" ? part.data.display_mode : "";
+    if (layout === "side" || layout === "inline" || displayMode === "inline") continue;
+    deferred.push(part);
+    deferredIds.add(part.id);
+  }
+  if (!deferred.length) return answerParts;
+  const result: MessagePart[] = [];
+  for (let i = 0; i < answerParts.length; i += 1) {
+    const part = answerParts[i];
+    if (!deferredIds.has(part.id)) {
+      result.push(part);
+    }
+    if (i === lastTextIndex) {
+      result.push(...deferred);
+    }
+  }
+  return result;
+}
+
 export function groupPartsForDisplay(
   parts: MessagePart[],
   options?: DisplayGroupOptions,
 ): DisplaySegment[] {
-  const { parts: reconciled, entriesByPartId } = reconcileArtifacts(parts);
+  const { parts: reconciled, entriesByPartId } = reconcileArtifacts(
+    parts.filter((part) => !isEmptyFileArtifactPart(part)),
+  );
   const ordered = placeRichResponseParts(orderedMessageParts(reconciled));
   const ordinalFlow = options?.live || ordered.some(part => part.data?.answer_flow === "ordinal");
   const boundaryIndex = findFinalAnswerBoundaryIndex(ordered, options?.boundary);
@@ -523,7 +579,7 @@ export function groupPartsForDisplay(
   }
 
   const composedAnswer = ordinalFlow
-    ? answerParts
+    ? deferLeadingInteractiveComponents(answerParts)
     : composeAnswerOrdering(answerParts, entriesByPartId);
   composedAnswer.push(...deferredGraphProposals);
   const segments: DisplaySegment[] = [];

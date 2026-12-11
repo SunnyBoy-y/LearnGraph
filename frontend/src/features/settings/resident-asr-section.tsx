@@ -390,6 +390,7 @@ export function ResidentAsrSection({
             binding?.providerId === row?.id &&
             binding?.modelId === model.id;
           const active = Boolean(row?.enabled) && bound;
+          const draftDirty = Boolean(draft.key.trim() || draft.address !== rowAddress(row, model));
           const patchDraft = (patch: Partial<AsrDraft>) =>
             setDrafts((current) => ({
               ...current,
@@ -460,7 +461,7 @@ export function ResidentAsrSection({
               </div>
               <div>
                 <Button
-                  disabled={rowBusy || locked}
+                  disabled={rowBusy || locked || !draftDirty}
                   onClick={() =>
                     save.mutate({
                       model,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from itertools import islice
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -64,6 +65,8 @@ class WorkflowService:
         self,
         include_archived: bool = False,
         sort: ProjectSortMode = "recent_activity",
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[Project]:
         stmt = select(Project).where(Project.workspace_id == self.workspace_id)
         if not include_archived:
@@ -90,7 +93,16 @@ class WorkflowService:
                 Project.created_at.desc(),
                 Project.id.asc(),
             )
-        return list(self.db.scalars(stmt.order_by(*order_clauses)))
+        stmt = stmt.order_by(*order_clauses)
+        if limit is not None:
+            stmt = stmt.execution_options(yield_per=100)
+        records = self.db.scalars(stmt)
+        if limit is not None:
+            accessible = (item for item in records if self.authz.can_access_resource(
+                self.workspace, "project", item.id, "read",
+            ))
+            return list(islice(accessible, offset, offset + limit))
+        return list(records)
 
     def _project(self, project_id: str) -> Project:
         item = self.db.scalar(select(Project).where(Project.workspace_id == self.workspace_id, Project.id == project_id))

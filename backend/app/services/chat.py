@@ -1257,25 +1257,9 @@ class ChatService:
         ``main_agent`` for every caller.
         """
 
-        settings = get_settings()
-        budget = int(token_budget or self._memory_prompt_token_budget())
-        if self.memory_context_loader is not None and (settings.memory_read_mode != "events" or not settings.memory_context_builder_v2):
-            block = self.memory_context_loader(
-                session_id,
-                query_text=query,
-                node_ids=node_ids or None,
-                prompt_token_budget=budget,
-            )
-            return str(block or ""), {
-                "read_mode": settings.memory_read_mode,
-                "source": "legacy_loader",
-            }
-        block, telemetry = self._build_v2_memory_context(
-            session_id,
-            query,
-            node_ids=node_ids,
-            task_id=task_id,
-            agent_id=agent_id,
+        block, telemetry = self._recall_turn_memory(
+            session_id, query, node_ids=node_ids, task_id=task_id,
+            agent_id=agent_id, token_budget=token_budget,
         )
         return str(block or ""), telemetry
 
@@ -2507,6 +2491,41 @@ class ChatService:
 
         return max(400, min(3_000, int(self._input_token_budget() * 0.08)))
 
+    def _recall_turn_memory(
+        self, session_id: str, query: str, *,
+        node_ids: list[str] | None = None, task_id: str | None = None,
+        agent_id: str | None = None, token_budget: int | None = None,
+    ) -> tuple[str | None, dict]:
+        from app.prompts.turn import memory_opt_out
+
+        if memory_opt_out(query):
+            return None, {"manifest_status": "turn_opt_out"}
+        settings = get_settings()
+        use_events = settings.memory_read_mode == "events" and settings.memory_context_builder_v2
+        block, telemetry = self._build_v2_memory_context(
+            session_id, query, node_ids=node_ids, task_id=task_id, agent_id=agent_id,
+        )
+        if use_events and (block is not None or not telemetry.get("event_read_failed")):
+            return block, telemetry
+        if self.memory_context_loader is None or telemetry.get("manifest_status") == "policy_disabled":
+            return block, telemetry
+        legacy_args = {
+            "query_text": query,
+            "node_ids": node_ids or None,
+            "prompt_token_budget": token_budget or self._memory_prompt_token_budget(),
+        }
+        if not use_events:
+            return self.memory_context_loader(session_id, **legacy_args), {
+                **telemetry, "read_mode": settings.memory_read_mode, "source": "legacy_loader",
+            }
+        try:
+            with self.db.begin_nested():
+                legacy_block = self.memory_context_loader(session_id, **legacy_args)
+        except Exception:
+            logger.warning("Legacy memory recall failed", exc_info=True)
+            return None, {**telemetry, "manifest_status": "recall_failed", "degraded": True}
+        return legacy_block, {**telemetry, "source": "legacy_fallback"}
+
     def _build_v2_memory_context(
         self,
         session_id: str,
@@ -2555,8 +2574,10 @@ class ChatService:
         settings = get_settings()
         if not self._session_memory_policy_enabled(session_id):
             return None, {"manifest_status": "policy_disabled", "request_sent": False}, None
-        if self.context_builder is None or not settings.memory_context_builder_v2:
+        if not settings.memory_context_builder_v2:
             return None, {}, None
+        if self.context_builder is None:
+            return None, {"event_read_failed": True, "degraded": True, "read_mode": settings.memory_read_mode}, None
 
         # B1-5: in shadow mode the v2 build runs purely for comparison; sample
         # it at memory_shadow_sample_rate so most requests run only the legacy
@@ -2601,7 +2622,8 @@ class ChatService:
                 provider_id=self.model_provider.provider_id,
                 model_id=str(getattr(self.model_provider, "model_id", "")),
             )
-            built = self.context_builder.build(scope, request)
+            with self.db.begin_nested():
+                built = self.context_builder.build(scope, request)
             telemetry = {
                 "context_build_id": built.view.context_build_id,
                 "trace_id": built.view.trace_id,
@@ -2644,8 +2666,8 @@ class ChatService:
             return None, telemetry, built
 
         except Exception:
-            logger.debug("v2 context builder failed, degrading to legacy", exc_info=True)
-            return None, {"degraded": True, "read_mode": settings.memory_read_mode}, None
+            logger.warning("Event memory recall failed", exc_info=True)
+            return None, {"event_read_failed": True, "degraded": True, "read_mode": settings.memory_read_mode}, None
 
     def _write_shadow_telemetry(self, scope, request, view, telemetry: dict) -> None:
         """Best-effort telemetry write; never blocks chat.
@@ -2724,7 +2746,9 @@ class ChatService:
             try:
                 from app.services.session_files import collect_session_files
 
-                session_files = collect_session_files(db, self.workspace_id, session_id)
+                session_files = collect_session_files(
+                    db, workspace_id=self.workspace_id, session_id=session_id,
+                )
             except Exception:
                 session_files = []
         return build_rehydration_note(
@@ -3291,25 +3315,12 @@ class ChatService:
             ]
             if not ignore_memory and session.session_kind == "concept_branch" and session.context_capsule:
                 context_sections.append(self._concept_capsule_prompt(session.context_capsule))
-            if include_memory and not ignore_memory and self.memory_context_loader is not None and (get_settings().memory_read_mode != "events" or not get_settings().memory_context_builder_v2):
-                # Current message + selected nodes let recall rank node-scoped
-                # memories and (when configured) apply the embedding plugin.
-                # ``events`` read mode must not double-inject legacy memory: the
-                # v2 Context Builder block below fully replaces this section.
-                context_sections.append(
-                    self.memory_context_loader(
-                        session_id,
-                        query_text=current_content,
-                        node_ids=node_ids or None,
-                        prompt_token_budget=self._memory_prompt_token_budget(),
-                    )
-                )
-            v2_block, _v2_telemetry = (self._build_v2_memory_context(
-                session_id, current_content, node_ids=node_ids, agent_id=agent_id
-            ) if include_memory and not ignore_memory else (None, {}))
-            self._last_memory_telemetry = dict(_v2_telemetry or {})
-            if v2_block is not None:
-                context_sections.append(v2_block)
+            memory_block, telemetry = (self._recall_turn_memory(
+                session_id, current_content, node_ids=node_ids, agent_id=agent_id,
+            ) if include_memory else (None, {}))
+            self._last_memory_telemetry = telemetry
+            if memory_block:
+                context_sections.append(memory_block)
             if additional_context:
                 context_sections.append(additional_context)
             authorized_context = "\n\n".join(section for section in context_sections if section)
@@ -3850,21 +3861,11 @@ class ChatService:
         ]
         if not ignore_memory and session.session_kind == "concept_branch" and session.context_capsule:
             context_sections.append(self._concept_capsule_prompt(session.context_capsule))
-        if not ignore_memory and self.memory_context_loader is not None and (get_settings().memory_read_mode != "events" or not get_settings().memory_context_builder_v2):
-            context_sections.append(
-                self.memory_context_loader(
-                    session_id,
-                    query_text=current_content,
-                    node_ids=node_ids or None,
-                    prompt_token_budget=self._memory_prompt_token_budget(),
-                )
-            )
-        v2_block, _v2_telemetry = (None, {"manifest_status": "turn_opt_out"}) if ignore_memory else self._build_v2_memory_context(
-            session_id, current_content, node_ids=node_ids
+        memory_block, self._last_memory_telemetry = self._recall_turn_memory(
+            session_id, current_content, node_ids=node_ids,
         )
-        self._last_memory_telemetry = dict(_v2_telemetry or {})
-        if v2_block is not None:
-            context_sections.append(v2_block)
+        if memory_block:
+            context_sections.append(memory_block)
         if additional_context:
             context_sections.append(additional_context)
         authorized_context = "\n\n".join(
@@ -3926,14 +3927,11 @@ class ChatService:
         except Exception:
             pass
         is_im = self._prompt_origin() in {"wechat", "feishu"}
-        from app.services.rich_response import rich_prompt_needed
+        from app.services.rich_response import native_presentation_prompt, rich_prompt_needed
 
         needs_rich = require_stream_svg or rich_prompt_needed(current_content)
         static_presentation = IM_POLICY if is_im else (
-            RICH_POLICY + (
-                " 按本轮提供的展示协议绘制正文示意图；交互组件用 ui_stream。" if agent_mode_enabled else
-                " 按本轮提供的展示协议绘制正文示意图；其他原生组件可用 :::ui。"
-            )
+            RICH_POLICY + "\n\n" + native_presentation_prompt(agent=agent_mode_enabled)
         )
         base_style, runtime_style = self._style_instruction_parts()
         durable_clock = bool(getattr(self.model_provider, "supports_stable_turn_time", False))
@@ -5317,7 +5315,7 @@ class ChatService:
             # Always split here so an invalid tag is stripped from the text.
             segments.append(final_text[cursor : match.start()])
             cursor = match.end()
-            if ref_kind not in {"file_id", "bundle_id", "block_id"} or not ref_value:
+            if ref_kind not in {"file_id", "bundle_id", "block_id", "component_id"} or not ref_value:
                 markers.append({"kind": "drop"})
                 continue
             referenced = self._find_referenced_part(
@@ -10349,6 +10347,13 @@ class ChatService:
             return (
                 "当前为智能体模式。你可以调用本轮请求中实际提供且已授权的工具；"
                 "仅在完成用户请求确有需要时调用，并依据真实工具结果回答。"
+                "需要执行操作而当前工具没有明显匹配时，若提供 lg_capability_search，"
+                "先按任务搜索能力；无结果时换用简短关键词重试，找到后按 activation_required 决定是否激活。"
+                "用户明确要求发送到微信或飞书时，使用本轮提供的 send_im_message；"
+                "需要核查绑定时使用 im_channel_status，按真实连接、授权和发送回执报告结果。"
+                "发送或发布成功后引用返回的文件、产物或发送回执完成交付；"
+                "内容和接收方均未变化时避免重复发送或发布。"
+                "授权过期或缺少权限时先报告并解决连接条件，条件变化后再重试。"
             )
         # web_search_results_present 已不再改变本指令：预检索联网结果的引用规则
         # 由 source_context 自带（见 _run_web_search），无需在此重复。

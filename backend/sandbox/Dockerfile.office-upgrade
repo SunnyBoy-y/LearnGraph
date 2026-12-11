@@ -1,0 +1,15 @@
+# Upgrade an existing ABI-1 runner without rebuilding its Python/Node toolchain.
+# Pass a verified immutable runner digest as RUNNER_BASE.
+ARG RUNNER_BASE
+FROM ${RUNNER_BASE}
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress \
+    && rm -rf /var/lib/apt/lists/*
+COPY --chown=65532:65532 runner.py /opt/learngraph/runner.py
+COPY --chown=65532:65532 mcp_session.py /opt/learngraph/mcp_session.py
+RUN chmod 0555 /opt/learngraph/runner.py \
+    && command -v libreoffice >/dev/null \
+    && python /opt/learngraph/runner.py --help | grep -q office_pdf_preview
+LABEL com.learngraph.office-pdf-preview="true"
+USER 65532:65532

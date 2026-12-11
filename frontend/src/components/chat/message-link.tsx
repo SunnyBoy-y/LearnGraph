@@ -9,6 +9,7 @@ import {
   Popover, PopoverAnchor, PopoverContent, PopoverTrigger,
 } from "@/components/ui/popover";
 import { citationHttpUrl } from "@/lib/citation-url";
+import { fileStreamUrl } from "@/api/files";
 import { decodeUrlForDisplay } from "@/lib/url-display";
 import { cn } from "@/lib/utils";
 import "./message-link.css";
@@ -62,6 +63,20 @@ export function MessageLink({
   const label = text && /%[0-9a-f]{2}/i.test(text) ? decodeUrlForDisplay(text) : children;
   if (!external) {
     if (!internal) return <span>{label}</span>;
+    const fileMatch = /^\/__sandbox_file__\/([^/]+)\/([^/]+)$/.exec(internal);
+    if (fileMatch) {
+      return <a href={internal} className={cn("message-file-link", className)} onClick={(event) => {
+        event.preventDefault();
+        void fileStreamUrl(decodeURIComponent(fileMatch[1]!)).then((url) => {
+          const anchor = document.createElement("a");
+          anchor.href = url;
+          anchor.download = decodeURIComponent(fileMatch[2]!);
+          document.body.appendChild(anchor);
+          anchor.click();
+          anchor.remove();
+        }).catch(() => toast.error("文件下载失败"));
+      }}>{label}</a>;
+    }
     const isConversationLink = /^\/w\/[^/]+\/chat\/[^/?#]+(?:[?#]|$)/.test(internal);
     if (isConversationLink) {
       const conversationClassName = cn("message-link message-conversation-link", className);

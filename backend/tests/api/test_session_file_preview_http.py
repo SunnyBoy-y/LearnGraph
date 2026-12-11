@@ -7,6 +7,46 @@ from app.core.database import SessionLocal
 from app.services.session_workspace import SessionWorkspaceService
 
 
+def test_project_and_side_sessions_read_the_same_file_directory(client, register_user, auth_headers):
+    from app.domain.models import ChatSession, Project
+
+    token, workspace, _, _ = register_user()
+    headers = auth_headers(token, workspace)
+    owner = client.get('/api/v1/auth/me', headers=headers).json()['id']
+    session_ids = []
+    for title in ('Parent', 'Project sibling', 'Side', 'Nested side', 'Unrelated'):
+        response = client.post('/api/v1/sessions', headers=headers, json={'title': title})
+        assert response.status_code == 201, response.text
+        session_ids.append(response.json()['id'])
+    parent, sibling, side, nested, unrelated = session_ids
+    with SessionLocal() as db:
+        project = Project(workspace_id=workspace, title='Shared files')
+        db.add(project)
+        db.flush()
+        db.get(ChatSession, parent).project_id = project.id
+        db.get(ChatSession, sibling).project_id = project.id
+        db.get(ChatSession, side).parent_session_id = parent
+        db.get(ChatSession, nested).parent_session_id = side
+        db.commit()
+        files = SessionWorkspaceService(db, workspace, owner, get_settings())
+        files.put_bytes(chat_session_id=parent, path='work/shared.txt', data=b'parent file')
+        files.put_bytes(chat_session_id=nested, path='work/from-side.txt', data=b'side file')
+
+    for session in (parent, sibling, side, nested):
+        prefix = f'/api/v1/sessions/{session}/files'
+        listing = client.get(prefix, headers=headers)
+        assert listing.status_code == 200, listing.text
+        assert {item['path'] for item in listing.json()} == {'work/shared.txt', 'work/from-side.txt'}
+        for path, expected in (('work/shared.txt', b'parent file'), ('work/from-side.txt', b'side file')):
+            response = client.get(prefix + '/workspace-content', params={'path': path}, headers=headers)
+            assert response.status_code == 200, response.text
+            assert response.content == expected
+    assert client.get(
+        f'/api/v1/sessions/{unrelated}/files/workspace-content',
+        params={'path': 'work/shared.txt'}, headers=headers,
+    ).status_code == 404
+
+
 def test_session_file_preview_reads_only_scoped_persisted_content(client, register_user, auth_headers):
     token, workspace, _, _ = register_user()
     headers = auth_headers(token, workspace)

@@ -82,6 +82,49 @@ describe('ChannelHubPage', () => {
     expect(screen.getByTestId('channel-detail-header')).toHaveTextContent('微信会话')
   })
 
+  it('starts batch selection empty and only deletes the confirmed selection', async () => {
+    const user = userEvent.setup()
+    const conversations = [
+      { id: 'first', platform: 'feishu', title: '飞书会话', bound: false },
+      { id: 'second', platform: 'wechat', title: '微信会话', bound: true },
+    ]
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path: string) => {
+      if (path === '/im/hub/conversations') return { conversations }
+      if (path.startsWith('/im/hub/conversations/')) return { messages: [] }
+      return []
+    })
+    const deleteRequest = vi.spyOn(apiClient, 'delete').mockImplementation(async (path) => {
+      if (path.endsWith('/second')) throw new Error('删除失败')
+      conversations.shift()
+      return { ok: true }
+    })
+
+    renderHub()
+    const enter = await screen.findByRole('button', { name: '多选', exact: true })
+    await user.click(enter)
+    const selectAll = screen.getByRole('checkbox', { name: '全选渠道会话' })
+    const first = screen.getByRole('checkbox', { name: '选择渠道会话 飞书会话' })
+    const second = screen.getByRole('checkbox', { name: '选择渠道会话 微信会话' })
+    expect(first).not.toBeChecked()
+    expect(second).not.toBeChecked()
+    await user.click(selectAll)
+    expect(first).toBeChecked()
+    expect(second).toBeChecked()
+    const deleteButton = screen.getByRole('button', { name: '删除', exact: true })
+    await user.click(deleteButton)
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('2 个渠道会话')
+    await user.click(screen.getByRole('button', { name: '取消', exact: true }))
+    expect(deleteRequest).not.toHaveBeenCalled()
+    await user.click(deleteButton)
+    await user.click(screen.getByRole('button', { name: '确认删除', exact: true }))
+    await waitFor(() => expect(first).not.toBeInTheDocument())
+    expect(deleteRequest).toHaveBeenCalledTimes(2)
+    expect(second).toBeChecked()
+    await user.click(screen.getByRole('button', { name: '退出多选', exact: true }))
+    await user.click(enter)
+    expect(screen.getByRole('checkbox', { name: '选择渠道会话 微信会话' })).not.toBeChecked()
+  })
+
   it('renders channel list, ledger messages with source attribution, dual-mode send, and retry', async () => {
     const user = userEvent.setup()
 

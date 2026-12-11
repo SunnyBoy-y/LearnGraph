@@ -1,5 +1,10 @@
-import type { ReactNode, Ref } from "react";
-import { PromptInput, PromptInputTextarea } from "@/components/ai-elements/prompt-input";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import {
+  PromptInput,
+  PromptInputButton,
+  PromptInputSubmit,
+  PromptInputTextarea,
+} from "@/components/ai-elements/prompt-input";
 import { ArrowUp, Mic, RefreshCcw, Square } from "lucide-react";
 import { CopyMessageAction } from '@/components/shared/copy-feedback';
 import { Message as AiMessage, MessageAction, MessageContent, MessageActions } from "@/components/ai-elements/message";
@@ -11,9 +16,11 @@ import { ThinkingChain } from "@/components/chat/thinking-chain";
 import { MessageReading } from "@/components/chat/message-reading";
 import { StreamStatsAction, StreamStatsBadge } from "@/components/chat/stream-stats-badge";
 import { DictationBar } from "@/components/chat/dictation-bar";
+import { StickerPicker } from "@/components/chat/sticker-picker";
+import type { Sticker } from "@/api/stickers";
+import { syncComposerTextareaHeight, type ComposerCollapsedMetrics } from "./composer-height";
 import { TurnErrorNotice } from "@/components/chat/turn-error-notice";
-import { Button } from "@/components/ui/button";
-import { InputGroupAddon } from "@/components/ui/input-group";
+import { ChatComposerBody, ChatComposerEnd, ChatComposerStart } from "./composer-input-layout";
 import { useComposerDictation } from "@/hooks/use-composer-dictation";
 import { cn } from "@/lib/utils";
 import { groupPartsForDisplay, isReasoningTextPart, thinkingDurationSeconds, toolCallCount } from "@/features/chat/chat-message-parts";
@@ -200,7 +207,7 @@ export function RailConversationMessage({
   );
 }
 
-export function RailConversationComposer({ workspaceId = "", value, onChange, onSubmit, onStop, busy, disabled, inputRef, label, placeholder, sendLabel, stopLabel = "停止生成", controls, scrollButtonHostRef, children }: {
+export function RailConversationComposer({ workspaceId = "", value, onChange, onSubmit, onStop, busy, disabled, inputRef, label, placeholder, sendLabel, stopLabel = "停止生成", controls, scrollButtonHostRef, children, onSelectSticker, hasAttachments = false }: {
   workspaceId?: string;
   value: string;
   onChange: (value: string) => void;
@@ -216,7 +223,43 @@ export function RailConversationComposer({ workspaceId = "", value, onChange, on
   controls?: ReactNode;
   scrollButtonHostRef?: Ref<HTMLDivElement>;
   children?: ReactNode;
+  onSelectSticker?: (sticker: Sticker) => void;
+  hasAttachments?: boolean;
 }) {
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const metrics = useRef<ComposerCollapsedMetrics | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const syncHeight = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const result = syncComposerTextareaHeight(el, el.closest(".chat-composer")?.classList.contains("is-expanded") ?? false, metrics.current);
+    metrics.current = result.collapsedMetrics;
+    setExpanded(result.expanded);
+  }, []);
+  useLayoutEffect(syncHeight, [value, expanded, syncHeight]);
+  useLayoutEffect(() => {
+    const group = textareaRef.current?.closest("[data-slot='input-group']");
+    if (!group) return;
+    let width = group.getBoundingClientRect().width;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = group.getBoundingClientRect().width;
+      if (nextWidth === width) return;
+      width = nextWidth;
+      syncHeight();
+    });
+    observer.observe(group);
+    return () => observer.disconnect();
+  }, [syncHeight]);
+  const insertExpression = (text: string) => {
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? value.length;
+    const end = el?.selectionEnd ?? start;
+    onChange(value.slice(0, start) + text + value.slice(end));
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(start + text.length, start + text.length);
+    });
+  };
   const dictation = useComposerDictation({
     workspaceId,
     draft: value,
@@ -242,44 +285,49 @@ export function RailConversationComposer({ workspaceId = "", value, onChange, on
             onStop={dictation.stopDictation}
           />
         ) : null}
-        <PromptInput aria-hidden={dictation.active || undefined} className="chat-composer rail-chat-composer" onSubmit={() => { if (!busy && !disabled && value.trim()) onSubmit(); }}>
-          <InputGroupAddon align="inline-start" className="chat-composer__start">
+        <PromptInput aria-hidden={dictation.active || undefined} className={cn("chat-composer rail-chat-composer", expanded && "is-expanded")} onSubmit={() => { if (!busy && !disabled && (value.trim() || hasAttachments)) onSubmit(); }}>
+          <ChatComposerStart>{null}</ChatComposerStart>
+          <ChatComposerBody>
+            <PromptInputTextarea
+              aria-label={label}
+              className="chat-composer__textarea rail-chat-composer__textarea"
+              disabled={disabled}
+              ref={(el) => {
+                textareaRef.current = el;
+                if (typeof inputRef === "function") inputRef(el);
+                else if (inputRef) inputRef.current = el;
+              }}
+              rows={1}
+              value={value}
+              placeholder={placeholder}
+              onChange={(event) => onChange(event.currentTarget.value)}
+            />
+          </ChatComposerBody>
+          <ChatComposerEnd>
             {controls}
-          </InputGroupAddon>
-          <PromptInputTextarea
-            aria-label={label}
-            className="chat-composer__textarea rail-chat-composer__textarea"
-            disabled={disabled}
-            ref={inputRef}
-            rows={1}
-            value={value}
-            placeholder={placeholder}
-            onChange={(event) => onChange(event.currentTarget.value)}
-          />
-          <InputGroupAddon align="inline-end" className="chat-composer__end">
-            <Button
+            {onSelectSticker ? <StickerPicker disabled={disabled || busy} onSelect={onSelectSticker} onInsertText={insertExpression} /> : null}
+            <PromptInputButton
               aria-label={dictation.isListening ? "停止语音输入" : "开始语音输入"}
               aria-pressed={dictation.isListening}
               className="chat-composer__microphone"
               disabled={Boolean(disabled || busy)}
               onClick={dictation.toggleDictation}
-              size="icon-sm"
               title={dictation.isListening ? "停止语音输入" : "语音输入"}
               type="button"
               variant="ghost"
             >
               <Mic className="size-4" />
-            </Button>
+            </PromptInputButton>
             {busy ? (
-              <Button aria-label={stopLabel} className="chat-composer__submit chat-composer__submit--stop" onClick={onStop} size="icon-sm" type="button" variant="secondary">
+              <PromptInputButton aria-label={stopLabel} className="chat-composer__submit chat-composer__submit--stop" onClick={onStop} size="icon-sm" type="button" variant="secondary">
                 <Square className="size-3.5" fill="currentColor" strokeWidth={0} />
-              </Button>
+              </PromptInputButton>
             ) : (
-              <Button aria-label={sendLabel} className="chat-composer__submit" disabled={disabled || !value.trim()} size="icon-sm" type="submit">
+              <PromptInputSubmit aria-label={sendLabel} className="chat-composer__submit" disabled={disabled || (!value.trim() && !hasAttachments)}>
                 <ArrowUp className="size-4" />
-              </Button>
+              </PromptInputSubmit>
             )}
-          </InputGroupAddon>
+          </ChatComposerEnd>
         </PromptInput>
       </div>
     </div>

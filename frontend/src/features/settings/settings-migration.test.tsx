@@ -267,7 +267,7 @@ describe('settings information architecture', () => {
     details.open = true
     fireEvent(details, new Event('toggle'))
     fireEvent.change(await screen.findByRole('textbox', { name: '手动 Embedding 模型 ID' }), { target: { value: 'new-model' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存模型', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: '保存配置', exact: true }))
     await screen.findByRole('button', { name: '确认切换' })
     authState.workspaceId = 'ws-b'
     authStore.setWorkspaceId('ws-b')
@@ -394,7 +394,7 @@ describe('settings information architecture', () => {
     details.open = true
     fireEvent(details, new Event('toggle'))
     fireEvent.change(await screen.findByRole('textbox', { name: '手动 Embedding 模型 ID' }), { target: { value: 'custom-embedding-v3' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存模型', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: '保存配置', exact: true }))
     expect(updateMemoryEnhancement).not.toHaveBeenCalled()
     fireEvent.click(await screen.findByRole('button', { name: '确认切换' }))
     await waitFor(() => expect(updateMemoryEnhancement).toHaveBeenCalledWith({ embedding: { model_id: 'custom-embedding-v3' } }, { headers: { "X-Workspace-ID": "ws-a" } }))

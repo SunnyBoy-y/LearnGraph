@@ -61,7 +61,6 @@ def main():
     environment = {
         "LEARNGRAPH_ENV": "test", "LEARNGRAPH_DATABASE_URL": "sqlite:////data/learngraph.db",
         "LEARNGRAPH_STORAGE_ROOT": "/data/storage", "LEARNGRAPH_MEMORY_ROOT": "/data/memory",
-        "LEARNGRAPH_BOOTSTRAP_ADMIN_PASSWORD": PASSWORD,
         "LEARNGRAPH_ENABLE_DEMO_SEED": "false", "LEARNGRAPH_ENABLE_DEMO_LOGIN": "false",
         "LEARNGRAPH_DATABASE_MIGRATION_AGENT_URL": "http://database-migration-agent:8092",
         "LEARNGRAPH_DATABASE_MIGRATION_AGENT_TOKEN_FILE": "/data/database-migration-agent/token",
@@ -130,8 +129,8 @@ HEALTHCHECK --interval=2s --timeout=4s --start-period=35s --retries=5 CMD python
         agent.compose(["up", "-d", "--wait", "--wait-timeout", "160"], 240)
         check("fresh isolated application + preview + egress proxy + migration agent healthy")
         app_id = agent.containers()["app"]["Id"]
-        agent.command(["exec", app_id, "learngraph-entrypoint", "python", "-c", "from app.core.database import SessionLocal; from app.domain.models import User; from sqlalchemy import update; db=SessionLocal(); db.execute(update(User).where(User.username=='admin').values(must_change_password=False)); db.commit()"])
         client = httpx.Client(base_url=agent.api_url(), timeout=3600 if args.large else 90, trust_env=False)
+        client.post("/auth/register", json={"username": "admin", "display_name": "Admin", "password": PASSWORD}).raise_for_status()
         def login():
             result = client.post("/auth/login", json={"username": "admin", "password": PASSWORD})
             result.raise_for_status()

@@ -7,6 +7,7 @@ from uuid import uuid4
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.core.admin_setup import admin_setup_complete, claim_admin_setup
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.security import (
@@ -197,6 +198,7 @@ class AuthService:
         user_agent: str = "",
         ip_address: str = "",
         device_id: str = "",
+        allow_initial_admin: bool = True,
     ) -> LoginResponse:
         username = payload.username.strip()
         email = payload.email.strip() if payload.email else None
@@ -209,6 +211,11 @@ class AuthService:
             raise AppError(409, "identity_conflict", "Username or email already exists")
         validate_new_password(payload.password)
 
+        setup_complete = admin_setup_complete(self.db)
+        if not setup_complete and not allow_initial_admin:
+            raise AppError(409, "admin_setup_required", "Register the initial administrator first")
+        is_first_admin = not setup_complete and claim_admin_setup(self.db)
+
         tenant = Tenant(id=str(uuid4()), name=f"{payload.display_name.strip()} 的 LearnGraph", status="active")
         self.db.add(tenant)
         self.db.flush()
@@ -220,6 +227,7 @@ class AuthService:
             email_normalized=email_normalized,
             display_name=payload.display_name.strip(),
             password_hash=hash_password(payload.password),
+            is_system_admin=is_first_admin,
         )
         self.db.add(user)
         self.db.flush()
@@ -238,7 +246,7 @@ class AuthService:
             user=user,
             ip_address=ip_address,
             user_agent=user_agent,
-            details={"workspace_id": workspace.id},
+            details={"workspace_id": workspace.id, "is_system_admin": user.is_system_admin},
         )
         # New personal workspaces receive the official first-party Skill set at
         # creation time, so read-only listing endpoints never need to write.

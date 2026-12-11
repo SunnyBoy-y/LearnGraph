@@ -42,6 +42,30 @@ def test_every_chunk_boundary_and_single_character_stream():
         assert "追赶时间有限" not in prose
 
 
+def test_complete_json_without_closing_delimiter_still_renders():
+    for ending in ("", "\n"):
+        events, snapshots = consume(list(":::ui panel\n" + json.dumps(declaration()) + ending))
+        assert next(iter(snapshots.values()))["state"] == "completed"
+        assert not any("未能生成" in (event.content or "") for event in events if event.type == "text_delta")
+
+
+def test_invalid_svg_without_header_preserves_following_prose():
+    parser = InlineUIParser()
+    events = [*parser.feed(":::svg bad\n后面的正文仍应显示。"), *parser.finish()]
+    assert any(event.type == "text_delta" and "后面的正文仍应显示。" in (event.content or "") for event in events)
+    assert any(isinstance(event, UICommandEvent) and event.command["_svg"].get("state") == "removed" for event in events)
+
+
+def test_tool_preview_receives_argument_chunks_without_repeated_tool_name():
+    mount = json.dumps({"op": "mount", "block_id": "panel", "component": "document", **declaration()})
+    events = [
+        ProviderStreamEvent("tool_call_delta", tool_calls=[{"index": 0, "function": {"name": "ui_stream", "arguments": mount[:20]}}]),
+        ProviderStreamEvent("tool_call_delta", tool_calls=[{"index": 0, "function": {"arguments": mount[20:]}}]),
+    ]
+    emitted = list(rich_events(events, tool_names={"ui_stream"}))
+    assert any(isinstance(event, UICommandEvent) and event.command.get("_preview") for event in emitted)
+
+
 def test_first_text_and_placeholder_do_not_wait_for_json():
     parser = InlineUIParser()
     assert next(parser.feed("第一段" )).content == "第一段"

@@ -27,6 +27,7 @@ import {
   Search,
   Send,
   Settings2,
+  SquareCheck,
   Trash2,
   X,
 } from 'lucide-react'
@@ -51,6 +52,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   DropdownMenu,
@@ -67,6 +69,7 @@ import { useAuth } from '@/features/auth/auth-context-value'
 import { useExperimentalFeatures } from '@/features/settings/use-experimental-features'
 import { IMChannelsSettings } from '@/features/settings/im-channels-settings'
 import { useComposerDictation } from '@/hooks/use-composer-dictation'
+import { useListSelection } from '@/lib/list-selection'
 import { toast } from '@/lib/notifications'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import { cn } from '@/lib/utils'
@@ -275,6 +278,7 @@ export function ChannelHubPage() {
   const [mobileShowDetail, setMobileShowDetail] = useState(Boolean(routeConversationId))
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [createAgentOpen, setCreateAgentOpen] = useState(false)
+  const [batchDeleteIds, setBatchDeleteIds] = useState<string[]>([])
   const [conversationToDelete, setConversationToDelete] = useState<ChannelConversationSummary | null>(null)
   const [sendMode, setSendMode] = useState<'agent' | 'direct'>('agent')
   const [selectedModel, setSelectedModel] = useState<{ providerId: string; modelId: string }>({
@@ -347,6 +351,9 @@ export function ChannelHubPage() {
   const identities = identitiesQuery.data ?? []
 
   const conversations = conversationsQuery.data?.conversations ?? []
+  const conversationSelection = useListSelection(
+    useMemo(() => conversations.map((conv) => conv.id), [conversations]),
+  )
   const activeConversation = useMemo(() => {
     if (!conversations.length) return null
     if (selectedId) {
@@ -443,34 +450,59 @@ export function ChannelHubPage() {
     }
   }, [activeConversation?.id, messages, scrollToBottom])
 
+  const removeDeletedConversations = async (ids: string[]) => {
+    if (!ids.length) return
+    const deleted = new Set(ids)
+    conversationSelection.removeIds(ids)
+    await queryClient.cancelQueries({ queryKey: conversationsKey })
+    queryClient.setQueryData<typeof conversationsQuery.data>(conversationsKey, (previous) =>
+      previous && {
+        ...previous,
+        conversations: previous.conversations.filter((conv) => !deleted.has(conv.id)),
+      },
+    )
+    for (const id of ids) {
+      queryClient.removeQueries({ queryKey: workspaceQueryKey(workspaceId, 'channel-hub', 'messages', id) })
+    }
+    if (activeConversation && deleted.has(activeConversation.id)) {
+      setSelectedId(null)
+      setMobileShowDetail(false)
+      setDraftText('')
+      setQuotedDraft(null)
+      setPendingFiles([])
+    }
+    if (routeConversationId && deleted.has(routeConversationId)) {
+      navigate(`/w/${workspaceId}/channels`, { replace: true })
+    }
+    void queryClient.invalidateQueries({ queryKey: conversationsKey })
+  }
+
   const deleteMutation = useMutation({
     mutationFn: (conversationId: string) => deleteChannelHubConversation(conversationId),
     onSuccess: async (_result, conversationId) => {
-      await queryClient.cancelQueries({ queryKey: conversationsKey })
-      queryClient.setQueryData<typeof conversationsQuery.data>(conversationsKey, (previous) =>
-        previous && {
-          ...previous,
-          conversations: previous.conversations.filter((conv) => conv.id !== conversationId),
-        },
-      )
-      queryClient.removeQueries({
-        queryKey: workspaceQueryKey(workspaceId, 'channel-hub', 'messages', conversationId),
-      })
-      if (activeConversation?.id === conversationId) {
-        setSelectedId(null)
-        setMobileShowDetail(false)
-        setDraftText('')
-        setQuotedDraft(null)
-        setPendingFiles([])
-      }
-      if (routeConversationId === conversationId) {
-        navigate(`/w/${workspaceId}/channels`, { replace: true })
-      }
+      await removeDeletedConversations([conversationId])
       setConversationToDelete(null)
-      void queryClient.invalidateQueries({ queryKey: conversationsKey })
       toast.success('已删除渠道会话')
     },
     onError: (error) => toast.error(error.message || '删除渠道会话失败'),
+  })
+
+  const batchDeleteMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      const results = await Promise.allSettled(ids.map((id) => deleteChannelHubConversation(id)))
+      const deleted = ids.filter((_id, index) => results[index]?.status === 'fulfilled')
+      return { deleted, failed: ids.length - deleted.length }
+    },
+    onSuccess: async ({ deleted, failed }) => {
+      await removeDeletedConversations(deleted)
+      setBatchDeleteIds([])
+      if (failed === 0) toast.success(`已删除 ${deleted.length} 个渠道会话`)
+      else if (deleted.length > 0) toast.warning(`已删除 ${deleted.length} 个渠道会话，${failed} 个失败`)
+      else toast.error('批量删除渠道会话失败')
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : '批量删除渠道会话失败')
+    },
   })
 
   const sendMutation = useMutation({
@@ -753,9 +785,67 @@ export function ChannelHubPage() {
               </div>
             </div>
 
-            <div className="shrink-0 px-3.5 pb-1.5 text-[11px] font-medium text-muted-foreground">
-              已连接 · {connectedCount}
+            <div className="flex shrink-0 items-center justify-between gap-2 px-3.5 pb-1.5 text-[11px] font-medium text-muted-foreground">
+              <span>已连接 · {connectedCount}</span>
+              {conversations.length > 0 ? (
+                <Button
+                  aria-pressed={conversationSelection.multiSelect}
+                  className="h-6 px-1.5 text-[11px]"
+                  onClick={conversationSelection.toggleMultiSelect}
+                  size="xs"
+                  type="button"
+                  variant={conversationSelection.multiSelect ? 'secondary' : 'ghost'}
+                >
+                  <SquareCheck className="size-3" />
+                  {conversationSelection.multiSelect ? '退出多选' : '多选'}
+                </Button>
+              ) : null}
             </div>
+
+            {conversationSelection.multiSelect && conversations.length > 0 ? (
+              <div
+                aria-label="渠道会话批量操作"
+                className="mx-2 mb-2 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-2.5 py-1.5 text-xs"
+                role="region"
+              >
+                <label className="flex cursor-pointer items-center gap-1.5">
+                  <Checkbox
+                    aria-label="全选渠道会话"
+                    checked={conversationSelection.visibleCheckboxState}
+                    disabled={batchDeleteMutation.isPending}
+                    onCheckedChange={(checked) => conversationSelection.toggleVisible(checked === true)}
+                  />
+                  全选
+                </label>
+                <span className="tabular-nums text-muted-foreground">
+                  已选 {conversationSelection.selectedCount}
+                </span>
+                <div className="ml-auto flex items-center gap-1">
+                  <Button
+                    disabled={batchDeleteMutation.isPending || !conversationSelection.selectedCount}
+                    onClick={(event) => {
+                      deleteTriggerRef.current = event.currentTarget
+                      setBatchDeleteIds(conversationSelection.selectedList)
+                    }}
+                    size="xs"
+                    type="button"
+                    variant="destructive"
+                  >
+                    <Trash2 className="size-3" />
+                    删除
+                  </Button>
+                  <Button
+                    disabled={batchDeleteMutation.isPending || !conversationSelection.selectedCount}
+                    onClick={conversationSelection.clear}
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    清空
+                  </Button>
+                </div>
+              </div>
+            ) : null}
 
             <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" data-testid="channel-list-scroll">
               {conversationsQuery.isPending ? (
@@ -785,14 +875,32 @@ export function ChannelHubPage() {
                       <li
                         className={cn(
                           'flex items-center rounded-lg pr-1.5 transition-colors',
-                          selected ? 'bg-muted/85' : 'hover:bg-muted/45 focus-within:bg-muted/45',
+                          conversationSelection.multiSelect && conversationSelection.selectedIds.has(conv.id)
+                            ? 'bg-primary/5'
+                            : selected
+                              ? 'bg-muted/85'
+                              : 'hover:bg-muted/45 focus-within:bg-muted/45',
                         )}
                         key={conv.id}
                       >
+                        {conversationSelection.multiSelect ? (
+                          <Checkbox
+                            aria-label={`选择渠道会话 ${conv.title}`}
+                            className="ml-2 shrink-0"
+                            disabled={batchDeleteMutation.isPending}
+                            {...conversationSelection.checkboxProps(conv.id)}
+                          />
+                        ) : null}
                         <button
                           className="flex min-h-[60px] min-w-0 flex-1 items-center gap-2.5 rounded-lg py-2 pr-1.5 pl-2.5 text-left text-foreground"
                           data-testid={`channel-item-${conv.platform}`}
-                          onClick={() => handleSelectConversation(conv)}
+                          onClick={() => {
+                            if (conversationSelection.multiSelect) {
+                              conversationSelection.toggleItem(conv.id)
+                              return
+                            }
+                            handleSelectConversation(conv)
+                          }}
                           type="button"
                         >
                           <PlatformAvatar platform={conv.platform} />
@@ -1453,9 +1561,12 @@ export function ChannelHubPage() {
 
       <AlertDialog
         onOpenChange={(open) => {
-          if (!open && !deleteMutation.isPending) setConversationToDelete(null)
+          if (!open && !deleteMutation.isPending && !batchDeleteMutation.isPending) {
+            setConversationToDelete(null)
+            setBatchDeleteIds([])
+          }
         }}
-        open={Boolean(conversationToDelete)}
+        open={Boolean(conversationToDelete) || batchDeleteIds.length > 0}
       >
         <AlertDialogContent onCloseAutoFocus={(event) => {
           if (deleteTriggerRef.current?.isConnected) {
@@ -1464,23 +1575,25 @@ export function ChannelHubPage() {
           }
         }}>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除渠道会话？</AlertDialogTitle>
+            <AlertDialogTitle>{batchDeleteIds.length ? '批量删除渠道会话？' : '删除渠道会话？'}</AlertDialogTitle>
             <AlertDialogDescription>
-              将删除「{conversationToDelete?.title}」在渠道中心的通信记录，删除后无法恢复。
-              {conversationToDelete?.bound ? '渠道仍可接收消息，有新消息时会话会重新显示。' : ''}
+              {batchDeleteIds.length
+                ? `将删除 ${batchDeleteIds.length} 个渠道会话的通信记录，删除后无法恢复。绑定的渠道有新消息时，会话会重新显示。`
+                : `将删除「${conversationToDelete?.title}」在渠道中心的通信记录，删除后无法恢复。${conversationToDelete?.bound ? '渠道仍可接收消息，有新消息时会话会重新显示。' : ''}`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleteMutation.isPending}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={deleteMutation.isPending || batchDeleteMutation.isPending}>取消</AlertDialogCancel>
             <Button
-              disabled={deleteMutation.isPending}
+              disabled={deleteMutation.isPending || batchDeleteMutation.isPending}
               onClick={() => {
-                if (conversationToDelete) deleteMutation.mutate(conversationToDelete.id)
+                if (batchDeleteIds.length) batchDeleteMutation.mutate(batchDeleteIds)
+                else if (conversationToDelete) deleteMutation.mutate(conversationToDelete.id)
               }}
               type="button"
               variant="destructive"
             >
-              {deleteMutation.isPending ? '正在删除…' : '确认删除'}
+              {deleteMutation.isPending || batchDeleteMutation.isPending ? '正在删除…' : '确认删除'}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -13,6 +13,8 @@ import { WorkspaceTabs } from './workspace-tabs'
 import { chatTab, ensureWorkspaceTabs, launcherTab, moveWorkspaceTab, openWorkspaceTab, readWorkspaceTabs, removeWorkspaceTabs, toolTab, workspaceTabsKey } from './workspace-tabs-state'
 
 vi.mock('@/api/sessions', () => ({ createSession: vi.fn() }))
+vi.mock('@/components/resources/file-preview-content', () => ({ FilePreviewContent: () => <p>Preview content</p> }))
+vi.mock('@/api/node-resources', () => ({ getMaterialReadingSummary: vi.fn().mockResolvedValue({ state: {} }), updateMaterialReadingState: vi.fn() }))
 vi.mock('@/api/session-browser', () => ({ getSession: vi.fn() }))
 vi.mock('@/api/graphs', () => ({
   listGraphs: vi.fn().mockResolvedValue([
@@ -56,6 +58,27 @@ afterEach(() => { cleanup(); localStorage.clear() })
 function setup(entry = '/') {
   return render(<MemoryRouter initialEntries={[entry]}><QueryClientProvider client={new QueryClient()}><WorkspaceTabs workspaceId="w" sessionId="main" projectId="p" projectTitle="测试项目" voiceEnabled={false} settingsReady railVisible renderTool={kind => <p>{kind}</p>} /></QueryClientProvider></MemoryRouter>)
 }
+
+it.each([false, true])('returns from a file preview to sources without closing or duplicating tabs (existing launcher: %s)', async existingLauncher => {
+  const user = userEvent.setup()
+  vi.mocked(getFile).mockResolvedValueOnce({ id: 'return-file', original_name: 'return.txt', mime_type: 'text/plain', size_bytes: 12, source_session_id: 'main', storage_status: 'ready' } as Awaited<ReturnType<typeof getFile>>)
+  setup('/w/w/chat/main?previewFile=return-file')
+  await screen.findByRole('button', { name: '返回文件资料' })
+  if (existingLauncher) {
+    await user.click(screen.getByRole('button', { name: '打开工作台标签' }))
+    await user.click(screen.getByRole('tab', { name: 'return.txt' }))
+  }
+  await user.click(await screen.findByRole('button', { name: '返回文件资料' }))
+  expect(await screen.findByRole('heading', { name: '资料' })).toBeVisible()
+  expect(screen.getByRole('tablist', { name: '资料分类筛选' })).toBeVisible()
+  expect(screen.getAllByRole('tab', { name: '新标签页' })).toHaveLength(1)
+  await user.click(screen.getByRole('tab', { name: 'return.txt' }))
+  expect(await screen.findByRole('button', { name: '返回文件资料' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '返回文件资料' }))
+  expect(await screen.findByRole('heading', { name: '资料' })).toBeVisible()
+  expect(screen.getAllByRole('tab', { name: 'return.txt' })).toHaveLength(1)
+  expect(screen.getAllByRole('tab', { name: '新标签页' })).toHaveLength(1)
+})
 
 async function chooseSession(user: ReturnType<typeof userEvent.setup>, title: RegExp) {
   await user.click(screen.getByRole('button', { name: '打开工作台标签' }))
@@ -144,6 +167,7 @@ describe('workspace tabs', () => {
     expect(within(launcher).getByRole('button', { name: '知识图谱' })).toBeInTheDocument()
     expect(within(launcher).getByRole('button', { name: '资料' })).toBeInTheDocument()
     expect(within(launcher).getByRole('button', { name: '产物' })).toBeInTheDocument()
+    expect(within(launcher).getByRole('button', { name: '会话文件', exact: true })).toBeInTheDocument()
     expect(createSession).not.toHaveBeenCalled()
 
     // Selecting 知识图谱 replaces the NewTabPage and activates the existing 图谱 tab
@@ -162,6 +186,21 @@ describe('workspace tabs', () => {
     await user.click(await screen.findByRole('button', { name: /当前会话文件/ }))
     expect(screen.getAllByRole('tab')).toHaveLength(1)
     expect(screen.getByRole('tabpanel', { name: '会话文件' })).toHaveTextContent('files')
+  })
+
+  it('opens session files directly from the launcher and reuses its existing tab', async () => {
+    const user = userEvent.setup()
+    setup()
+    await user.click(screen.getByRole('button', { name: '打开工作台标签' }))
+    await user.click(screen.getByRole('button', { name: '会话文件', exact: true }))
+    expect(screen.getByRole('tab', { name: '会话文件', selected: true })).toBeVisible()
+    expect(screen.getByRole('tabpanel', { name: '会话文件' })).toHaveTextContent('files')
+    expect(screen.queryByRole('tab', { name: '新标签页' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '打开工作台标签' }))
+    await user.click(screen.getByRole('button', { name: '会话文件', exact: true }))
+    expect(screen.getAllByRole('tab', { name: '会话文件' })).toHaveLength(1)
+    expect(screen.getByRole('tab', { name: '会话文件', selected: true })).toBeVisible()
   })
 
   it('renders the redesigned files subview without duplicate headings and filters by segmented tabs and sort', async () => {

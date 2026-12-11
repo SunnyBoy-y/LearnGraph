@@ -59,6 +59,12 @@ def client():
     from app.main import app
 
     with TestClient(app) as c:
+        if c.get("/api/v1/deployment/profile").json()["admin_setup_required"]:
+            response = c.post("/api/v1/auth/register", json={
+                "username": "api-fixture-admin", "display_name": "Fixture Admin",
+                "password": "ApiFixture@Pass2026!",
+            })
+            assert response.status_code == 201, response.text
         yield c
 
 

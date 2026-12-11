@@ -35,21 +35,29 @@ function FieldControl({ field, value, set }: { field: Field; value: Value; set: 
       </label>)}
     </RadioGroup>
   </fieldset>;
-  if (field.kind === "multiselect") return <fieldset className="space-y-1.5">
-    <legend className="font-medium">{title}</legend>
-    <div className="space-y-1.5">
-      {options.map(option => {
-        const selected = Array.isArray(value) && value.includes(option.value);
-        return <label key={option.value} className="flex cursor-pointer items-center gap-2">
+  if (field.kind === "multiselect") {
+    const selectedValues = Array.isArray(value) ? value : [];
+    const selectedCount = options.filter(option => selectedValues.includes(option.value)).length;
+    return <fieldset className="space-y-1.5">
+      <legend className="font-medium">{title}</legend>
+      {options.length > 0 && <label className="flex cursor-pointer items-center gap-2">
+        <Checkbox
+          checked={selectedCount === options.length || (selectedCount > 0 ? "indeterminate" : false)}
+          onCheckedChange={checked => set(checked === true ? options.map(option => option.value) : [])}
+        />
+        <span>全选</span>
+      </label>}
+      <div className="space-y-1.5">
+        {options.map(option => <label key={option.value} className="flex cursor-pointer items-center gap-2">
           <Checkbox
-            checked={selected}
-            onCheckedChange={checked => set(checked === true ? [...(Array.isArray(value) ? value : []), option.value] : (Array.isArray(value) ? value : []).filter(v => v !== option.value))}
+            checked={selectedValues.includes(option.value)}
+            onCheckedChange={checked => set(checked === true ? [...selectedValues, option.value] : selectedValues.filter(v => v !== option.value))}
           />
           <span>{option.label}</span>
-        </label>;
-      })}
-    </div>
-  </fieldset>;
+        </label>)}
+      </div>
+    </fieldset>;
+  }
   if (field.kind === "switch") return <label className="flex cursor-pointer items-center justify-between gap-3 font-medium"><span>{title}</span><Switch checked={value === true} onCheckedChange={checked => set(checked)} /></label>;
   if (field.kind === "checkbox") return <label className="flex cursor-pointer items-center gap-2 font-medium"><Checkbox checked={value === true} required={field.required} onCheckedChange={checked => set(checked === true)} /><span>{title}</span></label>;
   const stringValue = typeof value === "string" || typeof value === "number" ? value : "";
@@ -78,7 +86,11 @@ export function InteractiveCard({ partId, workspaceId, resource }: { partId: str
   const query = useQuery({ queryKey: key, queryFn: ({signal}) => apiClient.get<Result>(path, {signal}),
     refetchInterval: ({state}) => progress && state.data && active.has(state.data.status) || state.data?.status === "waiting" ? 2000 : false,
     retry: false });
-  const [values, setValues] = useState<Record<string, Value>>(() => Object.fromEntries(fields.map(field => [field.key, field.default ?? (field.kind === "slider" ? field.minimum ?? null : ["checkbox", "switch"].includes(field.kind) ? false : null)])));
+  const [values, setValues] = useState<Record<string, Value>>(() => Object.fromEntries(fields.map(field => {
+    if (field.kind === "multiselect") return [field.key, []];
+    const fallback = field.kind === "slider" ? field.minimum ?? null : ["checkbox", "switch"].includes(field.kind) ? false : null;
+    return [field.key, field.default ?? fallback];
+  })));
   const [note, setNote] = useState("");
   const [mode, setMode] = useState<"edit" | "reject" | null>(null);
   const retry = useRef({ signature: "", id: "" });

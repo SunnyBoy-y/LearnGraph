@@ -509,6 +509,12 @@ export function linkFileToGraph(fileId: string, graphId: string): Promise<FileRe
   });
 }
 
+export function linkFileToProject(fileId: string, projectId: string): Promise<FileReference> {
+  return apiClient.post<FileReference>(`/files/${encodeURIComponent(fileId)}/references`, {
+    target_type: "project", target_id: projectId, relation: "learning_material",
+  });
+}
+
 export function listFileReferences(fileId: string): Promise<FileReference[]> {
   return apiClient.get<FileReference[]>(
     `/files/${encodeURIComponent(fileId)}/references`,

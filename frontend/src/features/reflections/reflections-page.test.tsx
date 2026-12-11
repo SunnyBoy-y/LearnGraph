@@ -197,6 +197,9 @@ describe("ReflectionsPage", () => {
     expect(screen.getByText("45%")).toBeInTheDocument();
     expect(screen.getByText("偏好单一、高效率的学习图谱视图")).toBeInTheDocument();
 
+    const selectAllCheckbox = screen.getByRole("checkbox", { name: "全选候选记忆" });
+    expect(selectAllCheckbox).not.toBeChecked();
+    fireEvent.click(selectAllCheckbox);
     const confirmBtn = screen.getByRole("button", { name: /确认 1 条记忆/ });
     fireEvent.click(confirmBtn);
 

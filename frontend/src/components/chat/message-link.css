@@ -1,4 +1,5 @@
 .message-link-group { display: inline; position: relative; }
+.message-file-link { color: var(--primary); text-decoration: underline; text-underline-offset: 4px; cursor: pointer; overflow-wrap: anywhere; }
 .message-link-group a.message-link {
   color: inherit;
   font-weight: 500;

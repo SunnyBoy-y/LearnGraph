@@ -96,6 +96,14 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
     [selection.selectedIds, sessions],
   )
 
+  const visibleProjectIds = useMemo(() => filteredProjects.map(p => p.id), [filteredProjects])
+  const projectSelection = useListSelection(visibleProjectIds)
+
+  const selectedProjects = useMemo(
+    () => archivedProjects.filter(project => projectSelection.selectedIds.has(project.id)),
+    [archivedProjects, projectSelection.selectedIds],
+  )
+
   const restore = useMutation({
     mutationFn: restoreSession,
     onSuccess: session => {
@@ -131,11 +139,31 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
 
   const restoreProj = useMutation({
     mutationFn: restoreProject,
-    onSuccess: () => {
+    onSuccess: (_result, projectId) => {
+      projectSelection.removeIds([projectId])
       void client.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'projects') })
       toast.success('项目已恢复')
     },
     onError: error => toast.error(error.message || '恢复项目失败'),
+  })
+
+  const batchRestoreProjects = useMutation({
+    mutationFn: async (targets: Project[]) => {
+      const results = await Promise.allSettled(targets.map(project => restoreProject(project.id)))
+      const restored: string[] = []
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') restored.push(targets[index].id)
+      })
+      return { restored, failed: results.length - restored.length }
+    },
+    onSuccess: ({ restored, failed }) => {
+      projectSelection.removeIds(restored)
+      void client.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'projects') })
+      if (failed === 0) toast.success(`已恢复 ${restored.length} 个项目`)
+      else if (restored.length > 0) toast.warning(`已恢复 ${restored.length} 个项目，${failed} 个失败`)
+      else toast.error('批量恢复项目失败')
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : '批量恢复项目失败'),
   })
 
   const deleteImpact = useQuery({
@@ -174,6 +202,7 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
     },
     onSuccess: result => {
       if (result.kind === 'project') {
+        projectSelection.removeIds(result.ids)
         setDeleteTarget(null)
         void client.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'projects') })
         void scheduleSessionRefresh(client, workspaceId)
@@ -191,7 +220,7 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
     onError: error => toast.error(error instanceof Error ? error.message : '删除失败'),
   })
 
-  const busy = restore.isPending || restoreProj.isPending || batchRestore.isPending || confirmDelete.isPending
+  const busy = restore.isPending || restoreProj.isPending || batchRestore.isPending || batchRestoreProjects.isPending || confirmDelete.isPending
 
   return (
     <PageFrame className={embedded ? 'px-0 py-0' : undefined}>
@@ -206,6 +235,16 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
             >
               <SquareCheck className="size-4" />
               {selection.multiSelect ? '退出多选' : '多选'}
+            </Button>
+          ) : activeTab === 'projects' && archivedProjects.length ? (
+            <Button
+              aria-pressed={projectSelection.multiSelect}
+              onClick={projectSelection.toggleMultiSelect}
+              size="sm"
+              variant={projectSelection.multiSelect ? 'secondary' : 'outline'}
+            >
+              <SquareCheck className="size-4" />
+              {projectSelection.multiSelect ? '退出多选' : '多选'}
             </Button>
           ) : null
         }
@@ -238,13 +277,52 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
       {activeTab === 'projects' ? (
         <>
           {archivedProjects.length ? (
-            <ClearableSearchInput
-              aria-label="搜索已归档项目"
-              containerClassName="min-w-52 sm:max-w-sm"
-              onChange={setSearch}
-              placeholder="搜索已归档项目…"
-              value={search}
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <ClearableSearchInput
+                aria-label="搜索已归档项目"
+                containerClassName="min-w-52 flex-1 sm:max-w-sm"
+                onChange={setSearch}
+                placeholder="搜索已归档项目…"
+                value={search}
+              />
+              {projectSelection.multiSelect ? (
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox
+                    aria-label="全选当前项目列表"
+                    checked={projectSelection.visibleCheckboxState}
+                    disabled={busy || !filteredProjects.length}
+                    onCheckedChange={checked => projectSelection.toggleVisible(checked === true)}
+                  />
+                  全选当前列表
+                </label>
+              ) : null}
+            </div>
+          ) : null}
+          {projectSelection.multiSelect && projectSelection.selectedCount > 0 ? (
+            <div
+              aria-label="已归档项目批量操作"
+              className="flex flex-wrap items-center gap-2 rounded-xl border bg-muted/30 px-3 py-2 text-sm"
+              role="region"
+            >
+              <span>
+                已选 <strong>{projectSelection.selectedCount}</strong> 个项目
+                {projectSelection.otherSelectedCount > 0 ? `（另有 ${projectSelection.otherSelectedCount} 个不在当前筛选）` : ''}
+              </span>
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                <Button
+                  disabled={busy}
+                  onClick={() => batchRestoreProjects.mutate(selectedProjects)}
+                  size="xs"
+                  variant="outline"
+                >
+                  <RotateCcw className="size-3.5" />
+                  {batchRestoreProjects.isPending ? '恢复中…' : '批量恢复'}
+                </Button>
+                <Button disabled={busy} onClick={projectSelection.clear} size="xs" variant="ghost">
+                  取消选择
+                </Button>
+              </div>
+            </div>
           ) : null}
           {projects.isPending ? <p className="text-sm text-muted-foreground" role="status">正在加载已归档项目…</p> : null}
           {projects.isSuccess && !archivedProjects.length ? (
@@ -255,8 +333,17 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
           ) : null}
           {filteredProjects.length ? (
             <ul aria-label="已归档项目列表" className="divide-y rounded-xl border">
-              {filteredProjects.map(project => (
-                <li className="flex min-w-0 items-center gap-3 px-3 py-2.5 sm:px-4" key={project.id}>
+              {filteredProjects.map(project => {
+                const selected = projectSelection.selectedIds.has(project.id)
+                return (
+                <li className={`flex min-w-0 items-center gap-3 px-3 py-2.5 sm:px-4 ${selected ? 'bg-primary/5' : ''}`} key={project.id}>
+                  {projectSelection.multiSelect ? (
+                    <Checkbox
+                      aria-label={`选择项目 ${project.title}`}
+                      disabled={busy}
+                      {...projectSelection.checkboxProps(project.id)}
+                    />
+                  ) : null}
                   <Folder className="size-4 shrink-0 text-muted-foreground" />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium" title={project.title}>{project.title}</p>
@@ -282,7 +369,8 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
                     </Button>
                   </div>
                 </li>
-              ))}
+                )
+              })}
             </ul>
           ) : null}
         </>

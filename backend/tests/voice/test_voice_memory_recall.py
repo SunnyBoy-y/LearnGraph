@@ -394,29 +394,26 @@ def test_topic_change_preserves_dialogue_without_old_task_or_error_injection(mon
 
 
 def test_voice_memory_block_falls_back_to_the_legacy_loader_outside_events_mode(monkeypatch):
-    fake = SimpleNamespace(
-        memory_context_loader=lambda session_id, query_text=None, node_ids=None, prompt_token_budget=None: "LEGACY",
-        _memory_prompt_token_budget=lambda: 1234,
-        _build_v2_memory_context=lambda *a, **k: ("V2", {"context_build_id": "ctx_1"}),
-    )
+    fake = chat_module.ChatService(None, "workspace", "user", None,
+                                   memory_context_loader=lambda *a, **k: "LEGACY")
+    monkeypatch.setattr(fake, "_memory_prompt_token_budget", lambda: 1234)
+    monkeypatch.setattr(fake, "_build_v2_memory_context", lambda *a, **k: (None, {}))
     monkeypatch.setattr(
-        chat_module, "get_settings", lambda: SimpleNamespace(memory_read_mode="shadow")
+        chat_module, "get_settings", lambda: SimpleNamespace(memory_read_mode="shadow", memory_context_builder_v2=True)
     )
-    block, telemetry = chat_module.ChatService.voice_memory_block(fake, "sess", "问题")
+    block, telemetry = fake.voice_memory_block("sess", "问题")
     assert block == "LEGACY"
     assert telemetry["read_mode"] == "shadow"
 
 
 def test_voice_memory_block_uses_the_event_builder_in_events_mode(monkeypatch):
-    fake = SimpleNamespace(
-        memory_context_loader=lambda *a, **k: "LEGACY",
-        _memory_prompt_token_budget=lambda: 1234,
-        _build_v2_memory_context=lambda *a, **k: ("V2", {"context_build_id": "ctx_1"}),
-    )
+    fake = chat_module.ChatService(None, "workspace", "user", None,
+                                   memory_context_loader=lambda *a, **k: pytest.fail("legacy recall is not needed"))
+    monkeypatch.setattr(fake, "_build_v2_memory_context", lambda *a, **k: ("V2", {"context_build_id": "ctx_1"}))
     monkeypatch.setattr(
         chat_module, "get_settings", lambda: SimpleNamespace(memory_read_mode="events", memory_context_builder_v2=True)
     )
-    block, telemetry = chat_module.ChatService.voice_memory_block(fake, "sess", "问题")
+    block, telemetry = fake.voice_memory_block("sess", "问题")
     assert block == "V2"
     assert telemetry["context_build_id"] == "ctx_1"
 

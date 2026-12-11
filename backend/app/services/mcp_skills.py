@@ -84,6 +84,7 @@ from app.repositories.extensions import (
 )
 from app.services.authorization import AuthorizationService
 from app.services.billing import BillingService
+from app.services.capability_search import fuzzy_capability_match, normalize_capability_text
 from app.services.learning import EvidenceService
 from app.services.management import UsageService
 from app.services.mcp_oauth import MCPOAuthLifecycle
@@ -105,13 +106,13 @@ CAPABILITY_QUERY_TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]+")
 def capability_query_tokens(text: str) -> list[str]:
     """Split mixed CJK/ASCII capability queries without merging scripts."""
 
-    return CAPABILITY_QUERY_TOKEN_RE.findall((text or "").casefold())
+    return CAPABILITY_QUERY_TOKEN_RE.findall(normalize_capability_text(text or ""))
 
 
 def compact_capability_phrase(text: str) -> str:
     """Normalize whitespace so phrase matching works across mixed-language input."""
 
-    return re.sub(r"\s+", "", (text or "").casefold())
+    return re.sub(r"\s+", "", normalize_capability_text(text or ""))
 
 
 SENSITIVE_KEYS = {
@@ -981,7 +982,11 @@ class MCPAndSkillService:
                     "when the current tool list does not obviously cover the task before "
                     "assuming a capability is unavailable. Returns compact descriptors "
                     "(names, purpose, when-to-use, activation requirement) — never full "
-                    "schemas, full Skill instructions, or secrets. Discovery is not "
+                    "schemas, full Skill instructions, or secrets. Supports Chinese "
+                    "task phrases and approximate tool names. Resident tools are also "
+                    "searchable: call them directly when activation_required is false. "
+                    "If nothing matches, retry with shorter task keywords before "
+                    "concluding the capability is unavailable. Discovery is not "
                     "authorization: activating a capability never grants permissions, and "
                     "the host still enforces them at execution."
                 ),
@@ -1306,7 +1311,16 @@ class MCPAndSkillService:
         may *know* exists; authorization and execution still go through the
         existing grant/snapshot/policy gates.
         """
-        descriptors: list[dict[str, Any]] = list(getattr(self, "runtime_tool_descriptors", []))
+        builtin_functions = {spec["function_name"] for spec in BUILTIN_TOOL_SPECS.values()}
+        descriptors: list[dict[str, Any]] = [
+            descriptor
+            for descriptor in getattr(self, "runtime_tool_descriptors", [])
+            if descriptor["name"] not in builtin_functions
+            and descriptor["name"] not in {
+                CAPABILITY_SEARCH_FUNCTION_NAME, CAPABILITY_ACTIVATE_FUNCTION_NAME,
+            }
+            and not re.fullmatch(r"lg_(?:skill|mcp)_[0-9a-f]{20}", descriptor["name"])
+        ]
         for tool, spec in BUILTIN_TOOL_SPECS.items():
             descriptors.append(self._builtin_descriptor(tool, spec))
         for skill in self._authorized_packages():
@@ -1335,10 +1349,11 @@ class MCPAndSkillService:
         kinds: list[str] | None = None,
         limit: int | None = None,
     ) -> dict[str, Any]:
-        """Deterministic lexical search over redacted capability descriptors.
+        """Deterministic multilingual search over redacted capability descriptors.
 
         This is the high-recall floor: capability_id/name/title/summary/
         when_to_use/keywords are token-matched (case-insensitive, CJK-aware).
+        CJK bigram coverage and ASCII edit similarity recover approximate queries.
         Explicit trigger/negative phrases provide deterministic routing for
         overlapping skills, while precedence breaks remaining ties.
         An exact capability_id or function name always wins. Semantic ranking
@@ -1355,7 +1370,7 @@ class MCPAndSkillService:
         if kinds:
             allowed = set(kinds)
             descriptors = [d for d in descriptors if d["kind"] in allowed]
-        text_query = (query or "").strip().lower()
+        text_query = normalize_capability_text(query or "").strip()
         if not text_query:
             ordered = sorted(descriptors, key=lambda d: (d["family"], d["name"]))
             return {
@@ -1378,13 +1393,16 @@ class MCPAndSkillService:
                     d.get("when_to_use", ""),
                     " ".join(d.get("keywords") or []),
                     " ".join(d.get("trigger_phrases") or []),
-                    " ".join(d.get("negative_phrases") or []),
                 ]
-            ).lower()
+            )
+            haystack = normalize_capability_text(haystack)
             compact_haystack = compact_capability_phrase(haystack)
-            score = 0
-            matched: list[str] = []
-            if text_query in {d.get("capability_id"), d.get("name"), d.get("function_name")}:
+            score, matched = fuzzy_capability_match(text_query, d)
+            exact_names = {
+                normalize_capability_text(str(d.get(key) or ""))
+                for key in ("capability_id", "name", "function_name")
+            }
+            if text_query in exact_names:
                 score += 100
                 matched.append("exact")
             for phrase in d.get("trigger_phrases") or []:
