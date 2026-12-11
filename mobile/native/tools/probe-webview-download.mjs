@@ -44,12 +44,15 @@ async function evaluate(expression) {
 try {
   if (!process.argv.includes('--baseline') && !process.argv.includes('--inject')) {
     let ready = false
-    for (let attempt = 0; attempt < 40; attempt++) {
+    for (let attempt = 0; attempt < 200; attempt++) {
       ready = await evaluate(`document.readyState === 'complete' && typeof window.__lgNativeDownload === 'function'`)
       if (ready) break
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
-    if (!ready) throw new Error('The installed APK did not initialize its download bridge')
+    if (!ready) {
+      const state = await evaluate(`({state:document.readyState,shim:typeof window.__lgNativeDownload,maxBytes:window.__lgNativeSaveBlob?.maxBytes,path:location.pathname})`)
+      throw new Error('The installed APK did not initialize its download bridge: ' + JSON.stringify(state))
+    }
   }
   console.log(JSON.stringify(await evaluate(`({phase:'page',state:document.readyState,shim:typeof window.__lgNativeDownload,maxBytes:window.__lgNativeSaveBlob?.maxBytes,bridge:typeof window.LearnGraphNative,download:typeof window.LearnGraphNative?.download,saveBase64:typeof window.LearnGraphNative?.saveBase64,top:window.top===window})`)))
   if (process.argv.includes('--inject')) {

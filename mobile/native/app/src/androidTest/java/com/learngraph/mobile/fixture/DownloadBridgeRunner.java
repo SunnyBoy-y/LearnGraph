@@ -4,6 +4,8 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
@@ -12,6 +14,7 @@ import com.learngraph.mobile.data.DownloadStatus;
 import com.learngraph.mobile.data.DownloadStore;
 import com.learngraph.mobile.data.DownloadTask;
 import com.learngraph.mobile.ui.web.WebDownloadBridge;
+import com.learngraph.mobile.ui.web.WebDownloadPolicy;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
@@ -30,6 +33,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import com.learngraph.mobile.util.DownloadNotificationAccess;
 
 /** Isolated loopback pages and synthetic files only; never changes the saved user identity. */
 public class DownloadBridgeRunner extends Instrumentation {
@@ -42,7 +47,18 @@ public class DownloadBridgeRunner extends Instrumentation {
 
     public final class Bridge {
         @JavascriptInterface public void download(String url, String name) {
+            Bundle progress = new Bundle();
+            progress.putString("stream", "REQUEST: " + name + "\n");
+            sendStatus(1, progress);
             WebDownloadBridge.INSTANCE.download(view, origin, url, name, null, null, null);
+            new Handler(Looper.getMainLooper()).post(() -> {
+                Bundle state = new Bundle();
+                boolean queued = false;
+                for (DownloadTask task : DownloadStore.INSTANCE.getTasks().getValue()) if (name.equals(task.getFileName())) queued = true;
+                state.putString("stream", "DISPATCH: " + name + "; trusted=" + WebDownloadPolicy.INSTANCE.sameOrigin(view.getUrl(), origin) +
+                    "; resolved=" + WebDownloadPolicy.INSTANCE.resolve(url, view.getUrl()) + "; notifications=" + DownloadNotificationAccess.INSTANCE.enabled(view.getContext()) + "; queued=" + queued + "\n");
+                sendStatus(1, state);
+            });
         }
         @JavascriptInterface public void saveBase64(String data, String name) {
             DownloadStore.INSTANCE.saveBase64(context, data, name);
@@ -74,7 +90,14 @@ public class DownloadBridgeRunner extends Instrumentation {
             }
             SystemClock.sleep(30);
         }
-        throw new AssertionError("Synthetic download did not finish: " + name);
+        AtomicReference<String> page = new AtomicReference<>("");
+        runOnMainSync(() -> page.set(view.getUrl()));
+        List<String> states = new ArrayList<>();
+        for (DownloadTask task : DownloadStore.INSTANCE.getTasks().getValue()) {
+            if (task.getFileName().startsWith("lg-download-fixture-")) states.add(task.getFileName() + ":" + task.getStatus() + ":" + task.getError());
+        }
+        throw new AssertionError("Synthetic download did not finish: " + name + "; page=" + page.get() +
+            "; notifications=" + DownloadNotificationAccess.INSTANCE.enabled(context) + "; tasks=" + states);
     }
 
     private void assertBytes(String name, String expected) throws Exception {
@@ -211,10 +234,23 @@ public class DownloadBridgeRunner extends Instrumentation {
             socket = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
             Thread worker = new Thread(() -> {
                 while (!socket.isClosed()) {
-                    try (Socket client = socket.accept()) {
+                    try {
+                        Socket client = socket.accept();
+                        Thread request = new Thread(() -> serve(client), "lg-download-request");
+                        request.setDaemon(true);
+                        request.start();
+                    } catch (Exception ignored) { if (socket.isClosed()) return; }
+                }
+            }, "lg-download-fixture");
+            worker.setDaemon(true);
+            worker.start();
+        }
+        private void serve(Socket client) {
+                    try (client) {
                         client.setSoTimeout(10000);
                         BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
                         String request = reader.readLine();
+                        if (request == null) return;
                         Map<String, String> received = new HashMap<>();
                         String line;
                         while ((line = reader.readLine()) != null && !line.isEmpty()) {
@@ -240,11 +276,7 @@ public class DownloadBridgeRunner extends Instrumentation {
                                 if (slow) Thread.sleep(20);
                             }
                         } else client.getOutputStream().write(body);
-                    } catch (Exception ignored) { if (socket.isClosed()) return; }
-                }
-            }, "lg-download-fixture");
-            worker.setDaemon(true);
-            worker.start();
+                    } catch (Exception ignored) { }
         }
         String origin() { return "http://127.0.0.1:" + socket.getLocalPort(); }
         @Override public void close() throws Exception { socket.close(); }

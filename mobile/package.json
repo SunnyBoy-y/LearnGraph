@@ -17,7 +17,8 @@
     "apk:release": "node scripts/android-build.mjs release",
     "test:native": "node scripts/android-build.mjs test",
     "build:renderer": "node scripts/build-native-renderer.mjs",
-    "apk:legacy": "cd android && ./gradlew assembleDebug"
+    "apk:legacy": "cd android && ./gradlew assembleDebug",
+    "apk:webshell": "node scripts/android-build.mjs webshell"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",
