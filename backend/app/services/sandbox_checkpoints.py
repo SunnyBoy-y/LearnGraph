@@ -74,14 +74,12 @@ class SandboxCheckpointService:
         self.audit = AuditRepository(db, workspace_id)
 
     def _current_entry(self, chat_session_id: str, path: str) -> SessionWorkspaceEntry | None:
-        return self.db.scalar(
-            select(SessionWorkspaceEntry).where(
-                SessionWorkspaceEntry.workspace_id == self.workspace_id,
-                SessionWorkspaceEntry.owner_user_id == self.actor_id,
-                SessionWorkspaceEntry.chat_session_id == chat_session_id,
-                SessionWorkspaceEntry.path == path,
-            )
-        )
+        try:
+            return self.workspace_files.get_entry(chat_session_id, path)
+        except AppError as exc:
+            if exc.code != "session_workspace_entry_not_found":
+                raise
+            return None
 
     def capture_before_state(self, chat_session_id: str, path: str) -> tuple[bool, str | None, int]:
         """Snapshot the current workspace entry hash/size before a mutation occurs."""

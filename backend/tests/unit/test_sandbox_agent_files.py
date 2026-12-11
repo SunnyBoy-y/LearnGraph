@@ -235,7 +235,7 @@ class TestWriteReadRoundtrip:
                     chat_session_id=CHAT_SESSION_ID, agent_authorized=True)
         assert found["matches"][0]["path"] == "work/generated.txt"
         published = service.publish_workspace_file(chat_session_id=CHAT_SESSION_ID,
-            path="work/live.txt", content=None, title=None, sandbox_session_id=session.id)
+            path="work/live.txt", content="", title=None, sandbox_session_id=session.id)
         assert published["size_bytes"] == 3
         del data["work/live.txt"]
         with pytest.raises(AppError) as exc:

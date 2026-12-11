@@ -856,6 +856,14 @@ class SandboxTaskService:
                 output_limit=min(self.settings.sandbox_output_bytes, 64 * 1024),
             )
             if result.exit_code or result.timed_out or result.truncated:
+                if (
+                    result.exit_code == 2
+                    and b"invalid choice: 'office_pdf_preview'" in result.stderr
+                ) or (
+                    b"FileNotFoundError" in result.stderr
+                    and b"/usr/bin/libreoffice" in result.stderr
+                ):
+                    raise SandboxBackendUnavailable("Office preview requires an updated sandbox runner with LibreOffice")
                 raise SandboxBackendError("Office preview conversion failed; rebuild the sandbox image if LibreOffice is missing")
             payload = self.backend.read(handle, target, self.settings.max_document_parse_bytes)
             if not payload.startswith(b"%PDF-"):
@@ -1431,13 +1439,16 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         runtime_kind: str = "python-node",
     ) -> SandboxSession:
         self._require_chat_session(chat_session_id)
+        from app.services.session_file_scope import resolve_session_file_scope
+
+        scope = resolve_session_file_scope(self.db, self.workspace_id, chat_session_id)
         if sandbox_session_id is not None:
             session = self._get_session(sandbox_session_id)
-            if session.chat_session_id != chat_session_id:
+            if session.chat_session_id not in scope.session_ids:
                 raise AppError(
                     409,
                     "sandbox_session_scope_mismatch",
-                    "A sandbox session cannot be reused by a different chat session",
+                    "A sandbox session cannot be reused outside its file directory",
                 )
             if not self._not_expired(session):
                 raise AppError(409, "sandbox_session_expired", "Sandbox session has expired")
@@ -1450,7 +1461,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
             .where(
                 SandboxSession.workspace_id == self.workspace_id,
                 SandboxSession.owner_user_id == self.actor_id,
-                SandboxSession.chat_session_id == chat_session_id,
+                SandboxSession.chat_session_id.in_(scope.session_ids),
                 SandboxSession.policy_revision == AGENT_SANDBOX_POLICY_REVISION,
                 SandboxSession.runtime_kind == runtime_kind,
                 SandboxSession.status == "ready",
@@ -1480,9 +1491,12 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
     # ── execution-pool instance reuse (design doc §3.1, §5) ─────────────
 
     def _chat_workspace_key(self, chat_session_id: str) -> str:
-        """Stable, opaque per-chat workspace key inside a shared instance."""
+        """Stable, opaque project/family directory key inside a shared instance."""
+        from app.services.session_file_scope import resolve_session_file_scope
+
+        scope = resolve_session_file_scope(self.db, self.workspace_id, chat_session_id)
         digest = hashlib.sha256(
-            f"{self.workspace_id}:{chat_session_id}".encode("utf-8")
+            f"{self.workspace_id}:{scope.key}".encode("utf-8")
         ).hexdigest()
         return digest[:20]
 
@@ -1839,7 +1853,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         *,
         pooled: bool,
     ) -> None:
-        """Reconcile durable chat inputs into the active sandbox runtime.
+        """Reconcile durable shared files into the active sandbox runtime.
 
         ``seed_chat_attachments`` intentionally tolerates a temporarily
         unavailable backend so the durable session entry can still be saved.
@@ -1852,8 +1866,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
             entries = [
                 entry
                 for entry in self.workspace_files.list_entries(chat_session_id)
-                if entry.role == "input"
-                and not entry.mime_type.casefold().startswith("video/")
+                if not entry.mime_type.casefold().startswith("video/")
             ]
         except Exception:  # noqa: BLE001 - reconciliation must not block startup
             logger.exception(
@@ -1882,6 +1895,10 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 else entry.path
             )
             if existing.get(container_path) == int(entry.size_bytes or 0):
+                continue
+            # Commands may have modified working files without publishing
+            # them yet. Only restore those paths when absent from runtime.
+            if entry.role != "input" and container_path in existing:
                 continue
             try:
                 data = self.workspace_files.materialize_bytes(
@@ -3915,21 +3932,21 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 "type": "function",
                 "function": {
                     "name": "sandbox_read_file",
-                    "description": "Read UTF-8 files from the isolated Agent workspace. Pass paths (list) to read several files in one call instead of looping read_file calls; pass start_line/end_line to read only a line range (1-based, inclusive) and max_chars to bound each file's returned text; the response reports total_lines/total_bytes so you can page through large files without re-reading everything. Reads and searches see live files changed by sandbox_exec.",
+                    "strict": False,
+                    "description": "Read UTF-8 files from the isolated Agent workspace. Provide exactly one of path (one file), paths (several files), or items (several files or ranges with per-item options). Use the top-level cursor only with path. Use start_line/end_line for a 1-based inclusive line range, and max_chars to bound the returned text per file. The response reports total_lines/total_bytes for paging. Reads and searches see live files changed by sandbox_exec.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "items": {"type": "array", "minItems": 1, "maxItems": 16, "description": "Read multiple paths or ranges in one call, each with its own line range/cursor.", "items": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1}, "end_line": {"type": "integer", "minimum": 1}, "cursor": {"type": "string"}, "max_chars": {"type": "integer", "minimum": 1}}, "required": ["path"], "additionalProperties": False}},
                             "max_total_chars": {"type": "integer", "minimum": 256, "maximum": 64000, "default": 16000, "description": "Total text budget across a batch; each file retains its continuation cursor."},
-                            "path": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Single file; provide exactly one of path or paths."},
-                            "cursor": {"type": "string", "minLength": 1, "maxLength": 2048, "description": "Continue one path using its next_cursor; do not use with paths."},
-                            "paths": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 255}, "minItems": 1, "maxItems": 16, "uniqueItems": True, "description": "Batch read; mutually exclusive with path."},
+                            "path": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Single file. Do not combine with paths or items."},
+                            "cursor": {"type": "string", "minLength": 1, "maxLength": 2048, "description": "Continue a single path using its next_cursor. For items, set each cursor within its item."},
+                            "paths": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 255}, "minItems": 1, "maxItems": 16, "uniqueItems": True, "description": "Batch read. Do not combine with path or items."},
                             "start_line": {"type": "integer", "minimum": 1, "description": "First line to return (1-based)."},
                             "end_line": {"type": "integer", "minimum": 1, "description": "Last line to return (inclusive); values beyond the file are clamped."},
                             "max_chars": {"type": "integer", "minimum": 1, "maximum": 1048576, "default": 16384, "description": "Character limit per page. Continue truncated reads with next_cursor."},
                             "sandbox_session_id": session_property,
                         },
-                        "oneOf": [{"required": ["path"], "not": {"anyOf": [{"required": ["paths"]}, {"required": ["items"]}]}}, {"required": ["paths"], "not": {"anyOf": [{"required": ["path"]}, {"required": ["items"]}, {"required": ["cursor"]}]}}, {"required": ["items"], "not": {"anyOf": [{"required": ["path"]}, {"required": ["paths"]}, {"required": ["cursor"]}]}}],
                         "additionalProperties": False,
                     },
                 },
@@ -4008,6 +4025,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 "type": "function",
                 "function": {
                     "name": "sandbox_exec",
+                    "strict": False,
                     "description": "Execute a shell command or an existing Python/Node script in the isolated workspace. Use command for inline code, pipes, file inspection and batch work; argv for a saved script. Choose exactly one. By default the server waits through busy capacity and returns final stdout/stderr in THIS call; do not poll or resubmit. Only set yield_time_ms for explicit background execution; then sandbox_get_job waits for the final result by default. Large output includes result_ref for sandbox_read_result. Runtime and sandbox session are selected automatically.",
                     "parameters": {
                         "type": "object",
@@ -4033,7 +4051,6 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                             },
                             "sandbox_session_id": session_property,
                         },
-                        "oneOf": [{"required": ["command"], "not": {"required": ["argv"]}}, {"required": ["argv"], "not": {"required": ["command"]}}],
                         "additionalProperties": False,
                     },
                 },
@@ -4713,8 +4730,8 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
     def _normalize_agent_session_id(self, raw: Any, chat_session_id: str) -> str | None:
         """Agent-path leniency: models often send "" or "new" instead of omitting
         the field, or replay a stale/foreign session ID.  Anything that is not a
-        live session of this chat resolves to ``None`` so ``_resolve_session``
-        silently reuses or creates the chat workspace session instead of failing
+        live session of this file scope resolves to ``None`` so ``_resolve_session``
+        silently reuses or creates the shared workspace session instead of failing
         the tool call."""
 
         if not isinstance(raw, str):
@@ -4726,7 +4743,10 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
             session = self._get_session(candidate)
         except AppError:
             return None
-        if session.chat_session_id != chat_session_id:
+        from app.services.session_file_scope import resolve_session_file_scope
+
+        scope = resolve_session_file_scope(self.db, self.workspace_id, chat_session_id)
+        if session.chat_session_id not in scope.session_ids:
             return None
         if session.cleanup_status == "cleaned" or session.status in {"deleted", "stopped"}:
             return None
@@ -5082,7 +5102,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
     ) -> dict[str, Any]:
         self._require_chat_session(chat_session_id)
         session = self._resolve_session(sandbox_session_id, chat_session_id)
-        if content is not None:
+        if content:
             data = content.encode("utf-8")
             if len(data) > self.settings.sandbox_agent_file_bytes:
                 raise AppError(422, "sandbox_file_too_large", "Sandbox Agent file exceeds the configured byte limit")

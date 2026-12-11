@@ -6,13 +6,14 @@ from urllib.parse import quote
 from sqlalchemy import select
 
 from app.core.errors import AppError
-from app.domain.models import ContentBlob, SessionWorkspaceEntry
+from app.domain.models import ContentBlob
 from app.providers.ports.storage import ObjectStoragePort
 from app.providers.remote.sandbox import SandboxCapabilityMismatch, validate_agent_workspace_path
 from app.providers.storage_factory import object_storage_provider
 from app.services.authorization import AuthorizationService
 from app.services.files import FileService
 from app.services.session_files import has_session_file
+from app.services.session_workspace import SessionWorkspaceService
 
 
 def attachment_headers(name: str):
@@ -68,14 +69,14 @@ def session_file_object(db, context, settings, session_id: str, *, path=None, fi
             raise ValueError("Noncanonical workspace path")
     except (SandboxCapabilityMismatch, ValueError) as exc:
         raise AppError(404, "session_file_not_found", "会话文件不存在。") from exc
-    entry = db.scalar(select(SessionWorkspaceEntry).where(
-        SessionWorkspaceEntry.workspace_id == workspace_id,
-        SessionWorkspaceEntry.chat_session_id == session_id,
-        SessionWorkspaceEntry.owner_user_id == context.principal.user_id,
-        SessionWorkspaceEntry.path == path,
-    ))
-    if entry is None:
-        raise AppError(404, "session_file_not_found", "会话文件不存在或无权访问。")
+    try:
+        entry = SessionWorkspaceService(
+            db, workspace_id, context.principal.user_id, settings,
+        ).get_entry(session_id, path)
+    except AppError as exc:
+        if exc.code != "session_workspace_entry_not_found":
+            raise
+        raise AppError(404, "session_file_not_found", "会话文件不存在或无权访问。") from exc
     blob = db.scalar(select(ContentBlob).where(ContentBlob.workspace_id == workspace_id, ContentBlob.sha256 == entry.blob_sha256))
     if blob is None:
         raise AppError(410, "session_file_not_persisted", "文件未持久化或已清理，无法读取。")
