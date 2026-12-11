@@ -12,6 +12,8 @@
 
 下载回归：仓库根目录运行 `node --test mobile/native/tools/native-download.test.mjs`；安卓单元测试在本目录运行 `./gradlew :app:testDebugUnitTest -PwebShell=true`。安装主包与 `assembleDebugAndroidTest` 测试包后，运行 `adb shell am instrument -w com.learngraph.mobile.test/com.learngraph.mobile.fixture.DownloadBridgeRunner`，只使用本机回环服务器、独立页面存储与临时文件验证下载，不改变真实账号和服务器配置。已登录真实网页的手机可运行 `node mobile/native/tools/probe-webview-download.mjs --verify` 与 `node mobile/native/tools/probe-webview-download.mjs --blob --verify`，逐字节校验真实文件及导出文件；校验成功后删除对应临时文件。
 
+本轮验收边界：212 项安卓单元测试、13 项下载脚本测试、21 项前端定向测试及完整 TypeScript 检查通过；手机实际加载的网页下载模块完成 32 MiB + 17 字节导出，落盘 SHA-256 一致。2 GiB 是配置与单元测试覆盖的上限，未进行整份 2 GiB 真机传输。扩展真机回归在外链下载用例处未通过，因此后续计划的 256 MiB 服务器流式文件与 96 MiB 网页导出用例不计为已验证。用户确认现有功能可用后结束扩展排查，保留此验证缺口，不宣称全量端到端回归通过。
+
 首次启动、地址无效、主网页连接失败、HTTP 错误、证书异常和 25 秒加载超时会进入连接设置；网页上方齿轮可随时修改地址。启动还会并行执行上限 15 秒、不经过 Service Worker 的服务器健康检查，避免缓存网页的 HTTP 200 掩盖服务器断线。保留已有生物识别门禁和登录存储。分享接收支持文本、富文本、单文件、多文件及 ClipData，文件在 IO 线程限量复制，接收后打开主界面；单文件上限 15 MiB。新版网页使用带确认的逐项消费，失败文件保留，可在回前台或联网后重试。旧服务器网页仍兼容通过重新加载接收新分享，但其上传失败保护需要部署本次前端修改后才完整生效。
 
 回归测试：`./gradlew :app:testDebugUnitTest -PwebShell=true`；前端 `npx vitest run src/features/mobile/PendingShareConsumer.test.tsx`。`assembleDebugAndroidTest` 还会生成仅用于验收的独立分享发送器，支持 `text`、`single`、`multiple`、`clip-only`、`oversize`；测试发送器不包含在正式 APK 中。

@@ -6,16 +6,18 @@ const tasks = {
   compact: ':app:assembleCompact',
   release: ':app:assembleRelease',
   test: ':app:testDebugUnitTest',
+  webshell: ':app:assembleDebug',
 }
 const task = tasks[process.argv[2] ?? 'debug']
-if (!task) throw new Error('Expected debug, compact, release or test')
+if (!task) throw new Error('Expected debug, compact, release, test or webshell')
 const windows = process.platform === 'win32'
-if (process.argv[2] !== 'test') {
+if (!['test', 'webshell'].includes(process.argv[2])) {
   const renderer = spawnSync(process.execPath, [fileURLToPath(new URL('./build-native-renderer.mjs', import.meta.url))], { stdio: 'inherit' })
   if (renderer.error) throw renderer.error
   if (renderer.status !== 0) process.exit(renderer.status ?? 1)
 }
 const args = [task, '--no-daemon']
+if (process.argv[2] === 'webshell') args.push('-PwebShell=true')
 // gradlew reads JAVA_HOME itself; passing it through cmd arguments breaks paths with spaces.
 const result = spawnSync(windows ? 'gradlew.bat' : 'bash', windows ? args : ['./gradlew', ...args], {
   cwd: fileURLToPath(new URL('../native/', import.meta.url)),
