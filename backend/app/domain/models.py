@@ -65,6 +65,11 @@ class Tenant(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(32), default="active", index=True)
 
 
+class AdminSetupClaim(Base):
+    __tablename__ = "admin_setup_claims"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+
+
 class User(Base, TimestampMixin):
     __tablename__ = "users"
     __table_args__ = (

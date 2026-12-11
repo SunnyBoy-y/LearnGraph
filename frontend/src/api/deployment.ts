@@ -6,6 +6,7 @@ export interface DeploymentProfile {
   registration_enabled: boolean;
   demo_login_enabled: boolean;
   sandbox_enabled: boolean;
+  admin_setup_required?: boolean;
 }
 
 /** Public deployment capability flags (no auth required, safe for the login page). */

@@ -178,6 +178,7 @@ def bootstrap(
     login = AuthService(db, settings).register(
         RegisterRequest(username=username, display_name=display_name, password=password),
         user_agent="learngraph-memory-eval",
+        allow_initial_admin=False,
     )
     workspace_id = login.default_workspace_id
     if not workspace_id:

@@ -29,7 +29,7 @@ def main():
     environment = {
         "LEARNGRAPH_ENV": "test", "LEARNGRAPH_DATABASE_URL": "sqlite:////data/learngraph.db",
         "LEARNGRAPH_STORAGE_ROOT": "/data/storage", "LEARNGRAPH_MEMORY_ROOT": "/data/memory",
-        "LEARNGRAPH_BOOTSTRAP_ADMIN_PASSWORD": password, "LEARNGRAPH_ENABLE_DEMO_SEED": "false",
+        "LEARNGRAPH_ENABLE_DEMO_SEED": "false",
         "LEARNGRAPH_ENABLE_DEMO_LOGIN": "false", "LEARNGRAPH_VOICE_RUNTIME_EMBEDDED": "false",
         "LEARNGRAPH_DATABASE_MIGRATION_AGENT_URL": "http://database-migration-agent:8092",
         "LEARNGRAPH_DATABASE_MIGRATION_AGENT_TOKEN_FILE": "/data/database-migration-agent/token",
@@ -74,13 +74,8 @@ def main():
         require(not agent.compose(["ps", "--all", "--quiet", "database-migration-agent"]),
                 "agent was created before migration")
         check("three resident services healthy; migration agent absent")
-        app = agent.containers()["app"]["Id"]
-        agent.command(["exec", app, "learngraph-entrypoint", "python", "-c",
-            "from app.core.database import SessionLocal; from app.domain.models import User; "
-            "from sqlalchemy import update; db=SessionLocal(); "
-            "db.execute(update(User).where(User.username=='admin').values(must_change_password=False));db.commit();db.close()"])
         with httpx.Client(base_url=agent.api_url(), timeout=180, trust_env=False) as client:
-            login = client.post("/auth/login", json={"username": "admin", "password": password})
+            login = client.post("/auth/register", json={"username": "admin", "display_name": "Admin", "password": password})
             login.raise_for_status()
             credentials = login.json()
             client.headers.update({"Authorization": "Bearer " + credentials["access_token"],

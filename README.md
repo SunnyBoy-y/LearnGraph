@@ -47,8 +47,8 @@
 3. **Practice Hands-On** — Ask for an **interactive sub-app** (algorithm visualizer, parameter lab, drag-and-drop drill, or quiz) or execute code inside the isolated **Docker Sandbox**; every interaction feeds back to the Agent.
 4. **Track Evidence & Keep Going** — Quizzes, exercises, and practice update node mastery and suggest the next step. Switch to **Full-Duplex Voice** anytime to review or interrupt hands-free.
 
-> [!NOTE]
-> LearnGraph is in early development and is intended for self-hosted evaluation and contributions, not production use. To try the core workspace, use **Docker and a chat model that supports tool calling and structured output**. Cloud providers may require credentials; local Ollama does not require an API key by default. Voice and Android are optional.
+> [!IMPORTANT]
+> This project is in early development and is intended for evaluation, research, and collaboration. Do not use it in production.
 
 ## 🚀 Quick Start
 
@@ -62,7 +62,7 @@ cd LearnGraph
 docker compose up -d --build
 ```
 
-Open **http://127.0.0.1:18000** and sign in with username `admin` and the temporary admin password printed in the container logs on first startup. Change the password after logging in.
+Open **http://127.0.0.1:18000** and register. On a new installation, the first account becomes the system administrator. [Complete setup locally](docs/deployment-and-updates.md#首次设置管理员) before exposing the service to the network.
 
 | URL | Purpose |
 | --- | --- |

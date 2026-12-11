@@ -62,3 +62,11 @@ it('enters password change without embedding a demo password in route state', as
   expect(demoLogin).toHaveBeenCalledWith()
   expect(screen.getByRole('status')).toHaveTextContent('null')
 })
+
+it('opens normal registration on a fresh installation', async () => {
+  vi.mocked(fetchDeploymentProfile).mockResolvedValue({ ...profile, admin_setup_required: true })
+  renderLogin()
+  expect(await screen.findByRole('heading', { name: '注册 LearnGraph' })).toBeInTheDocument()
+  expect(screen.getByText('首个成功注册的账户将成为系统管理员。')).toBeInTheDocument()
+  expect(screen.queryByLabelText('初始化口令')).not.toBeInTheDocument()
+})

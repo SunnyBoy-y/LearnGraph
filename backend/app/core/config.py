@@ -317,8 +317,6 @@ class Settings(BaseSettings):
     # lockout DoS and the registration surface from scripted abuse.
     auth_rate_limit_max: int = 30
     auth_rate_limit_window_seconds: int = 60
-    bootstrap_admin_username: str = "admin"
-    bootstrap_admin_password: str | None = None
     enable_local_demo_provider: bool = False
     # Desktop/host installs use the operating-system credential vault by
     # default.  It creates the first versioned master key when a user first
