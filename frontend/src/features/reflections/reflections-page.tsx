@@ -268,13 +268,11 @@ export function ReflectionsPage() {
     }
   }, [prefsQuery.data]);
 
-  // Default select all pending candidates whenever active report changes
+  // Reset candidate selections whenever active report changes (never default-check)
   const activeReport: ReflectionReportDetail | undefined = reportDetailQuery.data;
   useEffect(() => {
     if (activeReport) {
-      setSelectedCandidateIds(
-        activeReport.candidates.filter((c) => c.status === "pending").map((c) => c.id),
-      );
+      setSelectedCandidateIds([]);
       setNotesDraft(activeReport.manual_notes_text || "");
       setShareDraft(
         activeReport.share_snippet ||
@@ -1263,10 +1261,32 @@ export function ReflectionsPage() {
                       {/* Candidate Memories */}
                       {activeReport.candidates.length > 0 && (
                         <section className="reflections-section">
-                          <h3 className="reflections-section-title">
-                            <Brain className="h-4 w-4" />
-                            发现了 {activeReport.candidates.length} 条候选记忆
-                          </h3>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h3 className="reflections-section-title">
+                              <Brain className="h-4 w-4" />
+                              发现了 {activeReport.candidates.length} 条候选记忆
+                            </h3>
+                            {pendingCandidates.length > 0 && (
+                              <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                                <Checkbox
+                                  aria-label="全选候选记忆"
+                                  checked={
+                                    pendingCandidates.every((c) => selectedCandidateIds.includes(c.id))
+                                      ? true
+                                      : pendingCandidates.some((c) => selectedCandidateIds.includes(c.id))
+                                        ? "indeterminate"
+                                        : false
+                                  }
+                                  onCheckedChange={(val) =>
+                                    setSelectedCandidateIds(
+                                      val === true ? pendingCandidates.map((c) => c.id) : [],
+                                    )
+                                  }
+                                />
+                                全选
+                              </label>
+                            )}
+                          </div>
                           <div className="reflections-candidate-list">
                             {activeReport.candidates.map((cand) => {
                               const checked = selectedCandidateIds.includes(cand.id);
@@ -1725,10 +1745,32 @@ export function ReflectionsPage() {
                   <div className="mt-3 space-y-4">
                     {activeReport.candidates.length > 0 && (
                       <div>
-                        <h3 className="reflections-section-title">
-                          <Brain className="h-4 w-4" />
-                          发现了 {activeReport.candidates.length} 条候选记忆
-                        </h3>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="reflections-section-title">
+                            <Brain className="h-4 w-4" />
+                            发现了 {activeReport.candidates.length} 条候选记忆
+                          </h3>
+                          {pendingCandidates.length > 0 && (
+                            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                              <Checkbox
+                                aria-label="全选候选记忆"
+                                checked={
+                                  pendingCandidates.every((c) => selectedCandidateIds.includes(c.id))
+                                    ? true
+                                    : pendingCandidates.some((c) => selectedCandidateIds.includes(c.id))
+                                      ? "indeterminate"
+                                      : false
+                                }
+                                onCheckedChange={(val) =>
+                                  setSelectedCandidateIds(
+                                    val === true ? pendingCandidates.map((c) => c.id) : [],
+                                  )
+                                }
+                              />
+                              全选
+                            </label>
+                          )}
+                        </div>
                         <div className="reflections-candidate-list">
                           {activeReport.candidates.map((cand) => {
                             const checked = selectedCandidateIds.includes(cand.id);
@@ -2123,7 +2165,31 @@ export function ReflectionsPage() {
 
             {/* Excluded Sessions */}
             <div className="flex flex-col gap-2 border-t pt-4">
-              <Label className="text-sm font-medium">排除指定会话</Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-sm font-medium">排除指定会话</Label>
+                {(sessionsQuery.data ?? []).length > 0 && (() => {
+                  const visibleExcluded = (sessionsQuery.data ?? []).slice(0, 15);
+                  const allExcluded = visibleExcluded.every((s) => prefExcludedIds.includes(s.id));
+                  const someExcluded = !allExcluded && visibleExcluded.some((s) => prefExcludedIds.includes(s.id));
+                  return (
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                      <Checkbox
+                        aria-label="全选可排除会话"
+                        checked={allExcluded ? true : someExcluded ? "indeterminate" : false}
+                        onCheckedChange={(val) => {
+                          const visibleIds = visibleExcluded.map((s) => s.id);
+                          setPrefExcludedIds((prev) =>
+                            val === true
+                              ? [...new Set([...prev, ...visibleIds])]
+                              : prev.filter((id) => !visibleIds.includes(id)),
+                          );
+                        }}
+                      />
+                      全选
+                    </label>
+                  );
+                })()}
+              </div>
               <div className="text-xs text-muted-foreground">
                 勾选的会话不会参与回顾统计、AI 点评或候选记忆提取。
               </div>

@@ -189,14 +189,39 @@ function useTaskModelSettings() {
             toast.success("已更新 Embedding 维度与指令配置（若已开启语义检索将自动后台重建索引）");
         },
     });
-    return { embeddingModelDraft, setEmbeddingModelDraft, embeddingDimensionsDraft, setEmbeddingDimensionsDraft, embeddingQueryInstDraft, setEmbeddingQueryInstDraft, embeddingDocInstDraft, setEmbeddingDocInstDraft, saveEmbeddingProviderParams, settings, memoryEnhancement, providers, saveFeatureModel, featureModelChoices, autoTitleModel, suggestedPromptsModel, dictationCleanupModel, exerciseModel, saveMemoryEnhancement, memoryModelChoices, memoryModelValue, auth, embeddingProviders, applyEmbeddingPatch, selectedEmbeddingProvider, embeddingDiscovery, visibleEmbeddingModels, configuredEmbeddingModelNotice, pendingEmbeddingSwitch, setPendingEmbeddingSwitch };
+    const savedDim = selectedEmbeddingProvider?.capabilities && typeof selectedEmbeddingProvider.capabilities.embedding_dimensions === 'number'
+        ? String(selectedEmbeddingProvider.capabilities.embedding_dimensions)
+        : '';
+    const savedQueryInst = selectedEmbeddingProvider?.capabilities && typeof selectedEmbeddingProvider.capabilities.embedding_query_instruction === 'string'
+        ? selectedEmbeddingProvider.capabilities.embedding_query_instruction
+        : '';
+    const savedDocInst = selectedEmbeddingProvider?.capabilities && typeof selectedEmbeddingProvider.capabilities.embedding_document_instruction === 'string'
+        ? selectedEmbeddingProvider.capabilities.embedding_document_instruction
+        : '';
+    const manualModelChanged = Boolean(embeddingModelDraft.trim() && embeddingModelDraft.trim() !== configuredEmbeddingModelId);
+    const manualParamsChanged = embeddingDimensionsDraft !== savedDim || embeddingQueryInstDraft !== savedQueryInst || embeddingDocInstDraft !== savedDocInst;
+    const manualDirty = manualModelChanged || manualParamsChanged;
+    async function saveManualEmbeddingConfig() {
+        if (!selectedEmbeddingProvider?.enabled || !manualDirty) return;
+        if (manualParamsChanged) {
+            await saveEmbeddingProviderParams.mutateAsync({
+                dimensions: embeddingDimensionsDraft,
+                queryInst: embeddingQueryInstDraft,
+                docInst: embeddingDocInstDraft,
+            });
+        }
+        if (manualModelChanged) {
+            applyEmbeddingPatch({ embedding: { model_id: embeddingModelDraft.trim() } });
+        }
+    }
+    return { embeddingModelDraft, setEmbeddingModelDraft, embeddingDimensionsDraft, setEmbeddingDimensionsDraft, embeddingQueryInstDraft, setEmbeddingQueryInstDraft, embeddingDocInstDraft, setEmbeddingDocInstDraft, saveEmbeddingProviderParams, manualDirty, saveManualEmbeddingConfig, settings, memoryEnhancement, providers, saveFeatureModel, featureModelChoices, autoTitleModel, suggestedPromptsModel, dictationCleanupModel, exerciseModel, saveMemoryEnhancement, memoryModelChoices, memoryModelValue, auth, embeddingProviders, applyEmbeddingPatch, selectedEmbeddingProvider, embeddingDiscovery, visibleEmbeddingModels, configuredEmbeddingModelNotice, pendingEmbeddingSwitch, setPendingEmbeddingSwitch };
 }
 export function TaskModelSettings() {
     const { workspaceId } = useAuth();
     return <TaskModelSettingsForm key={workspaceId}/>;
 }
 function TaskModelSettingsForm() {
-    const { embeddingModelDraft, setEmbeddingModelDraft, embeddingDimensionsDraft, setEmbeddingDimensionsDraft, embeddingQueryInstDraft, setEmbeddingQueryInstDraft, embeddingDocInstDraft, setEmbeddingDocInstDraft, saveEmbeddingProviderParams, settings, memoryEnhancement, providers, saveFeatureModel, featureModelChoices, autoTitleModel, suggestedPromptsModel, dictationCleanupModel, exerciseModel, saveMemoryEnhancement, memoryModelChoices, memoryModelValue, auth, embeddingProviders, applyEmbeddingPatch, selectedEmbeddingProvider, embeddingDiscovery, visibleEmbeddingModels, configuredEmbeddingModelNotice, pendingEmbeddingSwitch, setPendingEmbeddingSwitch } = useTaskModelSettings();
+    const { embeddingModelDraft, setEmbeddingModelDraft, embeddingDimensionsDraft, setEmbeddingDimensionsDraft, embeddingQueryInstDraft, setEmbeddingQueryInstDraft, embeddingDocInstDraft, setEmbeddingDocInstDraft, saveEmbeddingProviderParams, manualDirty, saveManualEmbeddingConfig, settings, memoryEnhancement, providers, saveFeatureModel, featureModelChoices, autoTitleModel, suggestedPromptsModel, dictationCleanupModel, exerciseModel, saveMemoryEnhancement, memoryModelChoices, memoryModelValue, auth, embeddingProviders, applyEmbeddingPatch, selectedEmbeddingProvider, embeddingDiscovery, visibleEmbeddingModels, configuredEmbeddingModelNotice, pendingEmbeddingSwitch, setPendingEmbeddingSwitch } = useTaskModelSettings();
     const ollamaConnectionFailed = ["ollama", "ollama_embedding"].includes(selectedEmbeddingProvider?.provider_type ?? "") &&
         /connection refused|econnrefused|errno 111|10061|all connection attempts failed/i.test(embeddingDiscovery.error?.message ?? "");
     const optionsFor = (configured: typeof autoTitleModel) => withConfiguredModelChoice(featureModelChoices, configured.provider_id ?? '', configured.model_id ?? '', providers.data?.find(item => item.id === configured.provider_id)?.display_name).map(choice => ({ value: choice.value, label: choice.label + (featureModelChoices.some(item => item.value === choice.value) ? '' : '（当前配置，未发现或已停用）') }));
@@ -290,10 +315,7 @@ function TaskModelSettingsForm() {
             </div> : null}
             <AdvancedSettings title="手动配置检索模型" description="用于手动指定未发现的模型 ID，以及覆盖输出维度或模型检索指令前缀（留空使用模型默认）。">
               <SettingRow title="Embedding 模型 ID">
-                <div className="flex flex-wrap gap-2">
-                  <Input aria-label="手动 Embedding 模型 ID" value={embeddingModelDraft} placeholder={memoryEnhancement.data?.embedding.model_id || '输入模型 ID'} onChange={event => setEmbeddingModelDraft(event.target.value)}/>
-                  <Button size="sm" variant="outline" disabled={!embeddingModelDraft.trim() || !selectedEmbeddingProvider?.enabled || saveMemoryEnhancement.isPending} onClick={() => applyEmbeddingPatch({ embedding: { model_id: embeddingModelDraft.trim() } })}>保存模型</Button>
-                </div>
+                <Input aria-label="手动 Embedding 模型 ID" value={embeddingModelDraft} placeholder={memoryEnhancement.data?.embedding.model_id || '输入模型 ID'} onChange={event => setEmbeddingModelDraft(event.target.value)}/>
               </SettingRow>
               {selectedEmbeddingProvider?.enabled ? (
                 <>
@@ -306,13 +328,13 @@ function TaskModelSettingsForm() {
                   <SettingRow title="Document 指令前缀" description="构建记忆索引时附加的前缀，留空按模型自动匹配。">
                     <Input aria-label="Embedding Document 指令前缀" value={embeddingDocInstDraft} placeholder="留空使用模型默认指令" onChange={event => setEmbeddingDocInstDraft(event.target.value)}/>
                   </SettingRow>
-                  <div className="flex justify-end pt-1">
-                    <Button size="sm" variant="outline" disabled={saveEmbeddingProviderParams.isPending} onClick={() => saveEmbeddingProviderParams.mutate({ dimensions: embeddingDimensionsDraft, queryInst: embeddingQueryInstDraft, docInst: embeddingDocInstDraft })}>
-                      {saveEmbeddingProviderParams.isPending ? "保存中…" : "保存维度与指令"}
-                    </Button>
-                  </div>
                 </>
               ) : null}
+              <div className="flex justify-end pt-1">
+                <Button size="sm" variant="outline" disabled={!selectedEmbeddingProvider?.enabled || !manualDirty || saveEmbeddingProviderParams.isPending || saveMemoryEnhancement.isPending} onClick={() => void saveManualEmbeddingConfig()}>
+                  {saveEmbeddingProviderParams.isPending || saveMemoryEnhancement.isPending ? "保存中…" : "保存配置"}
+                </Button>
+              </div>
             </AdvancedSettings>
             <Link className="mt-3 inline-block text-xs underline underline-offset-4" to={`/w/${auth.workspaceId}/settings/memory`}>管理检索索引</Link>
             <AlertDialog open={pendingEmbeddingSwitch !== null} onOpenChange={(open) => {

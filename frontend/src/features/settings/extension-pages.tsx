@@ -208,6 +208,30 @@ export function ExtensionsOverviewPanel({
     },
     onError: (error) => toast.error(error.message),
   });
+  const installedPlugins = useMemo(
+    () => (plugins.data ?? []).filter((plugin) => plugin.plugin_type !== "agent_subapp"),
+    [plugins.data],
+  );
+  const pluginSelection = useListSelection(
+    useMemo(() => installedPlugins.map((plugin) => plugin.id), [installedPlugins]),
+  );
+  const batchTogglePlugins = useMutation({
+    mutationFn: async ({ ids, enabled }: { ids: string[]; enabled: boolean }) => {
+      const results = await Promise.allSettled(ids.map((id) => togglePlugin(id, { enabled })));
+      const updated = ids.filter((_id, index) => results[index]?.status === "fulfilled");
+      return { updated, failed: ids.length - updated.length, enabled };
+    },
+    onSuccess: ({ updated, failed, enabled }) => {
+      pluginSelection.removeIds(updated);
+      void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "plugins") });
+      if (failed === 0) toast.success(`已${enabled ? "启用" : "停用"} ${updated.length} 个插件`);
+      else if (updated.length > 0) toast.warning(`已${enabled ? "启用" : "停用"} ${updated.length} 个插件，${failed} 个失败`);
+      else toast.error("批量更新插件状态失败");
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : "批量更新插件状态失败"),
+  });
+  const pluginBusy = toggle.isPending || batchTogglePlugins.isPending;
+
   if (plugins.isPending || skills.isPending || mcpServers.isPending)
     return embedded ? (
       <LoadingState />
@@ -233,7 +257,6 @@ export function ExtensionsOverviewPanel({
       </PageFrame>
     );
   // Older servers may still include the internal manifest owner of a subapp.
-  const installedPlugins = plugins.data.filter((plugin) => plugin.plugin_type !== "agent_subapp");
   const capabilityRows = [
     ...skills.data.map((skill) => ({
       category: "Skill",
@@ -333,16 +356,80 @@ export function ExtensionsOverviewPanel({
           </div>
         </Surface>
       <Surface className="overflow-hidden" id="installed-plugins">
-        <div className="border-b p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b p-5">
           <SectionHeading title="已安装插件" />
+          {installedPlugins.length ? (
+            <Button
+              aria-pressed={pluginSelection.multiSelect}
+              onClick={pluginSelection.toggleMultiSelect}
+              size="sm"
+              variant={pluginSelection.multiSelect ? "secondary" : "outline"}
+            >
+              <SquareCheck className="size-4" />
+              {pluginSelection.multiSelect ? "退出多选" : "多选"}
+            </Button>
+          ) : null}
         </div>
+        {pluginSelection.multiSelect && installedPlugins.length ? (
+          <div
+            aria-label="已安装插件批量操作"
+            className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-5 py-2.5 text-sm"
+            role="region"
+          >
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                aria-label="全选当前插件"
+                checked={pluginSelection.visibleCheckboxState}
+                disabled={pluginBusy}
+                onCheckedChange={(checked) => pluginSelection.toggleVisible(checked === true)}
+              />
+              全选当前列表
+            </label>
+            <span className="tabular-nums text-muted-foreground">
+              已选 {pluginSelection.selectedCount} 个
+            </span>
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <Button
+                disabled={pluginBusy || !pluginSelection.selectedCount}
+                onClick={() => batchTogglePlugins.mutate({ ids: pluginSelection.selectedList, enabled: true })}
+                size="xs"
+                variant="outline"
+              >
+                批量启用
+              </Button>
+              <Button
+                disabled={pluginBusy || !pluginSelection.selectedCount}
+                onClick={() => batchTogglePlugins.mutate({ ids: pluginSelection.selectedList, enabled: false })}
+                size="xs"
+                variant="outline"
+              >
+                批量停用
+              </Button>
+              <Button
+                disabled={pluginBusy || !pluginSelection.selectedCount}
+                onClick={pluginSelection.clear}
+                size="xs"
+                variant="ghost"
+              >
+                取消选择
+              </Button>
+            </div>
+          </div>
+        ) : null}
         {installedPlugins.length ? (
           <div className="divide-y">
             {installedPlugins.map((plugin) => (
               <div
-                className="flex flex-col gap-4 px-5 py-4 sm:flex-row sm:items-center"
+                className={`flex flex-col gap-4 px-5 py-4 sm:flex-row sm:items-center ${pluginSelection.multiSelect && pluginSelection.selectedIds.has(plugin.id) ? "bg-primary/5" : ""}`}
                 key={plugin.id}
               >
+                {pluginSelection.multiSelect ? (
+                  <Checkbox
+                    aria-label={`选择插件 ${plugin.name}`}
+                    disabled={pluginBusy}
+                    {...pluginSelection.checkboxProps(plugin.id)}
+                  />
+                ) : null}
                 <span className="grid size-9 place-items-center rounded-xl bg-muted">
                   <Puzzle className="size-4" />
                 </span>
@@ -373,7 +460,7 @@ export function ExtensionsOverviewPanel({
                   </Label>
                   <Switch
                     checked={plugin.enabled}
-                    disabled={toggle.isPending}
+                    disabled={pluginBusy}
                     id={`plugin-${plugin.id}`}
                     onCheckedChange={(enabled) =>
                       toggle.mutate({ id: plugin.id, enabled })

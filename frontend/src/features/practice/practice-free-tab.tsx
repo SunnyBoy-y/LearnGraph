@@ -138,7 +138,7 @@ export function PracticeFreeTab() {
     enabled: filesOpen || fileIds.length > 0,
   });
   const nodes = mastery.data ?? [];
-  const ids = selection ?? (nodes[0] ? [nodes[0].node_id] : []);
+  const ids = selection ?? [];
   const selected = new Set(ids);
   const nodeMap = new Map(nodes.map((node) => [node.node_id, node]));
   const titles = new Map(graphs.data?.map((graph) => [graph.id, graph.title]));
@@ -159,6 +159,15 @@ export function PracticeFreeTab() {
   const indexedFiles = useMemo(
     () => (files.data ?? []).filter((file) => file.parse_status === "indexed"),
     [files.data],
+  );
+  const filteredIndexedFiles = useMemo(
+    () =>
+      indexedFiles.filter((file) =>
+        file.original_name
+          .toLocaleLowerCase()
+          .includes(fileSearch.trim().toLocaleLowerCase()),
+      ),
+    [fileSearch, indexedFiles],
   );
   const config = JSON.stringify([
     ids,
@@ -528,45 +537,63 @@ export function PracticeFreeTab() {
               onRetry={() => void files.refetch()}
             />
           ) : (
-            <ul className="max-h-[45vh] divide-y overflow-y-auto">
-              {indexedFiles
-                .filter((file) =>
-                  file.original_name
-                    .toLocaleLowerCase()
-                    .includes(fileSearch.trim().toLocaleLowerCase()),
-                )
-                .map((file) => (
-                  <li key={file.id}>
-                    <label className="flex cursor-pointer items-center gap-2 py-2 text-sm">
-                      <Checkbox
-                        aria-label={file.original_name}
-                        checked={fileIds.includes(file.id)}
-                        onCheckedChange={(checked) =>
-                          setFileIds((current) =>
-                            checked
-                              ? [...new Set([...current, file.id])]
-                              : current.filter((id) => id !== file.id),
-                          )
-                        }
-                      />
-                      <span className="min-w-0 break-words">
-                        {file.original_name}
-                      </span>
-                    </label>
-                  </li>
-                ))}
-              {!indexedFiles.some((file) =>
-                file.original_name
-                  .toLocaleLowerCase()
-                  .includes(fileSearch.trim().toLocaleLowerCase()),
-              ) ? (
-                <li className="py-2 text-sm text-muted-foreground">
-                  {indexedFiles.length
-                    ? "没有匹配的资料。"
-                    : "暂无已索引资料。"}
-                </li>
+            <div className="space-y-2">
+              {filteredIndexedFiles.length > 0 ? (
+                <div className="flex items-center justify-between border-b pb-2 text-xs text-muted-foreground">
+                  <label className="flex cursor-pointer items-center gap-2 text-sm text-foreground">
+                    <Checkbox
+                      aria-label="全选当前参考资料"
+                      checked={
+                        filteredIndexedFiles.every((f) => fileIds.includes(f.id))
+                          ? true
+                          : filteredIndexedFiles.some((f) => fileIds.includes(f.id))
+                            ? "indeterminate"
+                            : false
+                      }
+                      onCheckedChange={(checked) => {
+                        const visibleFileIds = filteredIndexedFiles.map((f) => f.id);
+                        setFileIds((current) =>
+                          checked === true
+                            ? [...new Set([...current, ...visibleFileIds])]
+                            : current.filter((id) => !visibleFileIds.includes(id)),
+                        );
+                      }}
+                    />
+                    全选当前列表
+                  </label>
+                  <span>已选 {fileIds.length} 个</span>
+                </div>
               ) : null}
-            </ul>
+              <ul className="max-h-[45vh] divide-y overflow-y-auto">
+                {filteredIndexedFiles.map((file) => (
+                    <li key={file.id}>
+                      <label className="flex cursor-pointer items-center gap-2 py-2 text-sm">
+                        <Checkbox
+                          aria-label={file.original_name}
+                          checked={fileIds.includes(file.id)}
+                          onCheckedChange={(checked) =>
+                            setFileIds((current) =>
+                              checked
+                                ? [...new Set([...current, file.id])]
+                                : current.filter((id) => id !== file.id),
+                            )
+                          }
+                        />
+                        <span className="min-w-0 break-words">
+                          {file.original_name}
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                {!filteredIndexedFiles.length ? (
+                  <li className="py-2 text-sm text-muted-foreground">
+                    {indexedFiles.length
+                      ? "没有匹配的资料。"
+                      : "暂无已索引资料。"}
+                  </li>
+                ) : null}
+              </ul>
+            </div>
           )}
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm text-muted-foreground">

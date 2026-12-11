@@ -52,6 +52,21 @@ export function StickerSettingsPanel() {
   const configure = useMutation({ mutationFn: configureStickers, onSuccess: refresh, onError: failure });
   const rebuild = useMutation({ mutationFn: rebuildStickerIndex, onSuccess: refresh, onError: failure });
   const togglePack = useMutation({ mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => setStickerPackEnabled(id, enabled), onSuccess: refresh, onError: failure });
+  const togglePacks = useMutation({
+    mutationFn: async ({ ids, enabled }: { ids: string[]; enabled: boolean }) => {
+      const updated: string[] = [];
+      for (const id of ids) {
+        try {
+          await setStickerPackEnabled(id, enabled);
+          updated.push(id);
+        } catch (error) {
+          failure(error instanceof Error ? error : new Error('更新表情包状态失败'));
+        }
+      }
+      return updated;
+    },
+    onSuccess: refresh,
+  });
   const reorder = useMutation({ mutationFn: reorderStickerPacks, onSuccess: refresh, onError: failure });
   const upload = useMutation({ mutationFn: (files: File[]) => importStickerPack(files, ''), onSuccess: data => { toast.success(data.imported ? `已导入 ${data.imported} 张表情，按排序启用前 100 张` : '这套表情已经导入'); void refresh(); }, onError: failure });
   const save = useMutation({ mutationFn: updateSticker, onSuccess: () => { setEditing(null); void refresh(); toast.success('表情描述已更新'); }, onError: failure });
@@ -221,7 +236,7 @@ export function StickerSettingsPanel() {
               ) : null}
             </div>
 
-            <StickerPackList busy={togglePack.isPending || reorder.isPending} downloading={download.isPending} onDownload={pack => download.mutate({ id: pack.id, name: pack.name })} onReorder={ids => reorder.mutate(ids)} onToggle={(id, enabled) => togglePack.mutate({ id, enabled })} packs={data?.packs ?? []} />
+            <StickerPackList busy={togglePack.isPending || togglePacks.isPending || reorder.isPending} downloading={download.isPending} onDownload={pack => download.mutate({ id: pack.id, name: pack.name })} onReorder={ids => reorder.mutate(ids)} onToggle={(id, enabled) => togglePack.mutate({ id, enabled })} onToggleMany={(ids, enabled) => togglePacks.mutateAsync({ ids, enabled })} packs={data?.packs ?? []} />
             <p className="text-[11px] leading-5 text-muted-foreground">支持多张图片或 ZIP，保留单图及 ZIP 安全检查。按排序启用前 100 张，可逐包开关，边界包允许部分启用。导入仅自己可见；远程语义检索会发送描述给所选 Provider。</p>
             <AdvancedSettings description="管理 AI 语义分析、主动使用与检索模型。" title="表情设置">
               <StickerPipelinePanel />
