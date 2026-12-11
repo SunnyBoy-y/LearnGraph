@@ -63,6 +63,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.learngraph.mobile.LearnGraphApp
 import com.learngraph.mobile.BuildConfig
 import com.learngraph.mobile.data.NativeCacheStore
@@ -126,6 +129,22 @@ fun WebAppScreen(
     val downloadTasks by DownloadStore.tasks.collectAsState()
     val activeDownloads = downloadTasks.count { it.status == DownloadStatus.DOWNLOADING }
     val scope = rememberCoroutineScope()
+    val sessionState = remember { WebSessionState(context.applicationContext) }
+    val speechBridges = remember { mutableMapOf<WebView, NativeSpeechBridge>() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, authState) {
+        val observer = LifecycleEventObserver { _, event ->
+            val view = webViewRef.value ?: return@LifecycleEventObserver
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                view.url?.let { sessionState.save(it, authState) }
+                view.evaluateJavascript("window.speechSynthesis?.cancel()", null)
+                speechBridges[view]?.stop()
+                view.onPause()
+            } else if (event == Lifecycle.Event.ON_RESUME) view.onResume()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var loadingDocument by remember { mutableStateOf(true) }
     var loadGeneration by remember { mutableIntStateOf(0) }
     var connectionFailed by remember { mutableStateOf(false) }
@@ -231,10 +250,12 @@ fun WebAppScreen(
             webViewProvider = { webViewRef.value },
             onOffline = {
                 offline = true
+                webViewRef.value?.settings?.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
                 webViewRef.value?.evaluateJavascript("window.dispatchEvent(new Event('offline'));", null)
             },
             onOnline = { wv ->
                 offline = false
+                wv?.settings?.cacheMode = WebSettings.LOAD_DEFAULT
                 if (documentFailed) {
                     documentFailed = false
                     wv?.loadUrl(resumeUrl ?: app.api.baseUrl)
@@ -430,7 +451,11 @@ fun WebAppScreen(
                                         }
                                     },
                                     onClearAuth = {
-                                        scope.launch { runCatching { app.authStore.clearAuth() } }
+                                        scope.launch {
+                                            sessionState.clear(authState)
+                                            speechBridges[webViewRef.value]?.stop()
+                                            runCatching { app.authStore.clearAuth() }
+                                        }
                                     },
                                     onDownload = { url, fileName ->
                                         webViewRef.value?.let { view ->
@@ -470,11 +495,17 @@ fun WebAppScreen(
                                 "LearnGraphNative",
                             )
 
+                            val publicAssets = WebAssetCache(ctx, app.api.baseUrl)
+                            publicAssets.installServiceWorkerCache()
+                            val nativeSpeech = NativeSpeechBridge(this, app.api.baseUrl).also { it.install() }
+                            speechBridges[this] = nativeSpeech
+                            sessionState.install(this, app.api.baseUrl) { authState }
                             webViewClient = object : WebViewClient() {
                                 private var loadFailed = false
                                 private var offlineFallbackUrl: String? = null
 
                                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                    publicAssets.intercept(request)?.let { return it }
                                     if (remoteOnly) return null
                                     val current = authState
                                     if (current.token != app.api.token || current.workspaceId != app.api.workspaceId ||
@@ -505,6 +536,8 @@ fun WebAppScreen(
 
                                 override fun onPageFinished(view: WebView, url: String?) {
                                     super.onPageFinished(view, url)
+                                    nativeSpeech.pageFinished()
+                                    url?.let { sessionState.save(it, authState) }
                                     // Downloads must not depend on unrelated login/parity injection succeeding.
                                     if (url != null && WebDownloadPolicy.sameOrigin(url, app.api.baseUrl)) {
                                         runCatching { WebDownloadBridge.install(view) }.onFailure {
@@ -569,6 +602,7 @@ fun WebAppScreen(
                                     loadFailed = false
                                     if (url != offlineFallbackUrl) offlineFallbackUrl = null
                                     documentFailed = false
+                                    nativeSpeech.pageStarted()
                                     micBridge.dispose()
                                     if (url != null && isSameServer(Uri.parse(url), app.api.baseUrl)) resumeUrl = url
                                 }
@@ -655,6 +689,7 @@ fun WebAppScreen(
                                     // A WebView whose renderer died can never be used again.
                                     // Detach it synchronously, then let Compose create a fresh instance.
                                     PhotoCapture.detach(view)
+                                    speechBridges.remove(view)?.close()
                                     micBridge.dispose()
                                     fileCallback?.onReceiveValue(null)
                                     fileCallback = null
@@ -809,7 +844,7 @@ fun WebAppScreen(
                             } else if (!sessionId.isNullOrBlank() && !workspace.isNullOrBlank()) {
                                 Uri.parse(app.api.baseUrl).buildUpon().appendPath("w").appendPath(workspace)
                                     .appendPath("chat").appendPath(sessionId).build().toString()
-                            } else resumeUrl ?: app.api.baseUrl
+                            } else resumeUrl ?: sessionState.restore(authState) ?: app.api.baseUrl
                             // Establish native identity before remote application JavaScript can run.
                             // Both stores are required: the web auth store reads sessionStorage first.
                             val handoff = org.json.JSONObject().apply {
@@ -833,6 +868,8 @@ fun WebAppScreen(
                     // 页面离开组合时销毁 WebView，避免每次进出网页累积内存
                     // （WebView 不销毁会持续占用内存，最终 OOM 触发 renderer 崩溃）
                     onRelease = release@ { wv ->
+                        if (!deadViews.contains(wv)) wv.url?.let { sessionState.save(it, authState) }
+                        speechBridges.remove(wv)?.close()
                         if (webViewRef.value === wv) webViewRef.value = null
                         if (deadViews.remove(wv)) return@release
                         PhotoCapture.detach(wv)
@@ -992,6 +1029,9 @@ private class NativeBridge(
     fun speak(text: String) {
         com.learngraph.mobile.util.TtsSynth.speak(context, text)
     }
+
+    @android.webkit.JavascriptInterface
+    fun stopSpeaking() { com.learngraph.mobile.util.TtsSynth.stop() }
 }
 
 private fun isSameServer(url: Uri, baseUrl: String): Boolean {
