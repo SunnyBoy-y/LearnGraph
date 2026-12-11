@@ -7,9 +7,10 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.SeekBar
 import android.widget.TextView
 import androidx.camera.core.Camera
+import androidx.camera.core.FocusMeteringResult
+import androidx.camera.core.TorchState
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.lifecycleScope
 import com.google.common.util.concurrent.ListenableFuture
@@ -45,8 +46,11 @@ internal class CameraZoomProbe(private val output: File) : Application.ActivityL
                 val decor = activity.window.decorView
                 waitUntil { activity.hasWindowFocus() && camera()?.cameraInfo?.zoomState?.value != null }
                 val preview = views(decor).filterIsInstance<PreviewView>().single()
-                val slider = views(decor).filterIsInstance<SeekBar>().single()
-                waitUntil { preview.isLaidOut && preview.width > 0 && preview.height > 0 && slider.isEnabled }
+                val dial = views(decor).filterIsInstance<ZoomDialView>().single()
+                waitUntil {
+                    preview.isLaidOut && preview.width > 0 && preview.height > 0 && dial.isEnabled &&
+                        preview.previewStreamState.value == PreviewView.StreamState.STREAMING
+                }
                 result.put("previewWidth", preview.width).put("previewHeight", preview.height)
                 if (android.os.Build.VERSION.SDK_INT >= 29) {
                     result.put("minimumScalingSpan", android.view.ViewConfiguration.get(activity).scaledMinimumScalingSpan)
@@ -56,6 +60,25 @@ internal class CameraZoomProbe(private val output: File) : Application.ActivityL
                 val state = requireNotNull(camera()?.cameraInfo?.zoomState?.value)
                 check(state.maxZoomRatio > state.minZoomRatio) { "This lens does not support zoom" }
                 result.put("minRatio", state.minZoomRatio).put("maxRatio", state.maxZoomRatio).put("initialRatio", initial)
+
+                tap(preview)
+                val focus = field<ListenableFuture<FocusMeteringResult>?>(activity, "focusOperation") ?: error("Tap did not submit native focus")
+                waitUntil { focus.isDone }
+                result.put("focusCompleted", true).put("focusSuccessful", focus.get().isFocusSuccessful)
+                if (camera()?.cameraInfo?.hasFlashUnit() == true) {
+                    waitUntil { control("打开手电筒").isEnabled }
+                    control("打开手电筒").performClick()
+                    val on = field<ListenableFuture<Void>?>(activity, "torchOperation") ?: error("No native torch operation")
+                    waitUntil { on.isDone }; on.get()
+                    waitUntil { camera()?.cameraInfo?.torchState?.value == TorchState.ON }
+                    result.put("torchOn", true)
+                    delay(100)
+                    control("关闭手电筒").performClick()
+                    val off = field<ListenableFuture<Void>?>(activity, "torchOperation") ?: error("No torch off operation")
+                    waitUntil { off.isDone }; off.get()
+                    waitUntil { camera()?.cameraInfo?.torchState?.value == TorchState.OFF }
+                    result.put("torchOff", true)
+                }
 
                 result.put("initialRequest", field<Int>(activity, "zoomRequest"))
                 pinch(preview, 1.9f)
@@ -68,10 +91,10 @@ internal class CameraZoomProbe(private val output: File) : Application.ActivityL
                 check(inward < out - 0.05f) { "Pinch in did not decrease native zoom: $out -> $inward" }
                 result.put("pinchInRatio", inward)
 
-                slide(slider, 0.7f)
-                val sliderRatio = appliedRatio()
-                check((camera()?.cameraInfo?.zoomState?.value?.linearZoom ?: 0f) > 0.6f)
-                result.put("sliderRatio", sliderRatio)
+                dragDial(dial)
+                val dialRatio = appliedRatio()
+                check(dialRatio > inward + 0.1f)
+                result.put("dialRatio", dialRatio)
                 control("恢复 1 倍").performClick()
                 val reset = appliedRatio()
                 check(abs(reset - 1f.coerceIn(state.minZoomRatio, state.maxZoomRatio)) < 0.01f)
@@ -90,12 +113,16 @@ internal class CameraZoomProbe(private val output: File) : Application.ActivityL
                 val previous = camera()
                 control("切换摄像头").performClick()
                 waitUntil { camera() != null && camera() !== previous }
+                waitUntil { preview.previewStreamState.value == PreviewView.StreamState.STREAMING }
                 val front = appliedRatio()
                 check(abs(front - 1f) < 0.01f)
                 result.put("frontResetRatio", front)
+                result.put("frontHasTorch", camera()?.cameraInfo?.hasFlashUnit())
+                if (camera()?.cameraInfo?.hasFlashUnit() == false) check(!control("当前镜头不支持手电筒").isEnabled)
                 val frontCamera = camera()
                 control("切换摄像头").performClick()
                 waitUntil { camera() != null && camera() !== frontCamera }
+                waitUntil { preview.previewStreamState.value == PreviewView.StreamState.STREAMING }
                 check(abs(appliedRatio() - 1f) < 0.01f)
 
                 pinch(preview, 1.8f)
@@ -112,6 +139,8 @@ internal class CameraZoomProbe(private val output: File) : Application.ActivityL
             } catch (error: Exception) {
                 result.put("passed", false).put("error", error.stackTraceToString())
                 report()
+            } finally {
+                runCatching { field<Camera?>(activity, "camera")?.cameraControl?.enableTorch(false) }
             }
         }
     }
@@ -156,15 +185,24 @@ internal class CameraZoomProbe(private val output: File) : Application.ActivityL
         send(MotionEvent.ACTION_UP, 1, span * factor)
     }
 
-    private suspend fun slide(view: SeekBar, fraction: Float) {
+    private suspend fun tap(view: View) {
         val start = SystemClock.uptimeMillis()
-        val width = view.width - view.paddingLeft - view.paddingRight
-        val x = view.paddingLeft + width * fraction
-        for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)) {
-            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, view.height / 2f, 0)
+        for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, view.width * 0.4f, view.height * 0.35f, 0)
             try { check(view.dispatchTouchEvent(event)) } finally { event.recycle() }
-            delay(30)
+            delay(80)
         }
+    }
+
+    private suspend fun dragDial(view: View) {
+        val start = SystemClock.uptimeMillis()
+        fun send(action: Int, fraction: Float) {
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, view.width * fraction, view.height * 0.6f, 0)
+            try { check(view.dispatchTouchEvent(event)) } finally { event.recycle() }
+        }
+        send(MotionEvent.ACTION_DOWN, 0.8f)
+        repeat(12) { delay(20); send(MotionEvent.ACTION_MOVE, 0.8f - 0.4f * (it + 1) / 12) }
+        send(MotionEvent.ACTION_UP, 0.4f)
     }
 
     override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit

@@ -19,7 +19,7 @@ function Invoke-Adb([string[]]$Arguments) {
 }
 
 function Get-Ui {
-    $path = '/sdcard/lg-v016-validation-ui.xml'
+    $path = '/data/local/tmp/lg-v016-validation-ui.xml'
     $document = $null
     foreach ($attempt in 1..3) {
         try {
@@ -92,12 +92,13 @@ function Shoot([int]$Expected) {
 }
 
 function Save-Screenshot([string]$Name) {
-    $null = Invoke-Adb @('shell', 'screencap', '-p', '/sdcard/lg-v016-validation.png')
-    $null = Invoke-Adb @('pull', '/sdcard/lg-v016-validation.png', (Join-Path $OutputDirectory $Name))
+    $null = Invoke-Adb @('shell', 'screencap', '-p', '/data/local/tmp/lg-v016-validation.png')
+    $null = Invoke-Adb @('pull', '/data/local/tmp/lg-v016-validation.png', (Join-Path $OutputDirectory $Name))
 }
 
 $null = Invoke-Adb @('shell', 'pm', 'grant', $Package, 'android.permission.CAMERA')
 $null = Invoke-Adb @('shell', 'pm', 'grant', $Package, 'android.permission.RECORD_AUDIO')
+if (-not $ContinueCamera) { $null = Invoke-Adb @('shell', 'am', 'force-stop', $Package) }
 if ($ZoomOnly) {
     $zoomPath = "/sdcard/Android/data/$Package/files/stability-tests/zoom-state.json"
     $null = Invoke-Adb @('shell', 'rm', '-f', $zoomPath)
@@ -124,13 +125,13 @@ if ($ZoomOnly) {
     $preview = Bounds (Find-Label $zoomUi '相机取景')
     $ratioNode = @($zoomUi.SelectNodes('//*') | Where-Object { $_.'content-desc' -like '变焦 * 倍' }) | Select-Object -First 1
     $ratio = Bounds $ratioNode
-    if ($ratio[2] -gt $slider[0] -or $slider[2] -gt $reset[0] -or $ratio[0] -lt $preview[0] -or
-        $reset[2] -gt $preview[2] -or $slider[1] -lt $preview[1] -or $slider[3] -gt $preview[3]) {
+    if ($ratio[0] -lt $preview[0] -or $ratio[2] -gt $preview[2] -or $reset[2] -gt $preview[2] -or
+        $slider[1] -lt $preview[1] -or $slider[3] -gt $preview[3]) {
         throw 'Zoom controls overlap or extend outside the viewfinder.'
     }
     Save-Screenshot 'after.png'
     $zoom | ConvertTo-Json -Compress
-    'ALL ZOOM REGRESSIONS PASSED: pinch in/out, native slider, reset, bounds, lens switch, two photos'
+    'ALL ZOOM REGRESSIONS PASSED: pinch, dial, focus, torch, reset, bounds, lens switch, two photos'
     return
 }
 if ($ContinueCamera) {

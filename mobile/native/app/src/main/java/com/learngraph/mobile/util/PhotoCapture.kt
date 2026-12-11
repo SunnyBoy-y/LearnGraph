@@ -218,7 +218,7 @@ object PhotoCapture {
         File(context.cacheDir, "photos").listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
     }
 
-    private fun encodeJpeg(file: File): ByteArray {
+    internal fun encodeJpeg(file: File): ByteArray {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
         var bitmap: Bitmap? = null
@@ -226,9 +226,10 @@ object PhotoCapture {
             bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply {
                 inSampleSize = PhotoPolicy.sampleSize(bounds.outWidth, bounds.outHeight)
             }) ?: error("Invalid photo")
-            val exif = ExifInterface(file.path)
+            val orientation = runCatching { ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+                .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
             val matrix = Matrix().apply {
-                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                when (orientation) {
                     ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
                     ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
                     ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
