@@ -2,6 +2,16 @@ package com.learngraph.mobile.ui.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
@@ -32,7 +42,12 @@ fun AppNav(startAtConnect: Boolean = false) {
     val context = LocalContext.current
     val app = context.applicationContext as LearnGraphApp
 
-    val authState by app.authStore.state.collectAsState(initial = AuthStore.AuthState())
+    val loadedAuth by app.authStore.state.collectAsState(initial = null)
+    val authState = loadedAuth
+    if (authState == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
 
     LaunchedEffect(authState) {
         app.api.baseUrl = authState.baseUrl
@@ -41,8 +56,8 @@ fun AppNav(startAtConnect: Boolean = false) {
         app.api.deviceId = authState.deviceId
     }
 
-    // 启动路由：切换服务器快捷方式 → 连接页；否则始终从连接页开始（地址自动预填）
-    val start = Routes.CONNECT
+    // Wait for persisted settings before choosing the initial destination.
+    val start = remember { if (startAtConnect || authState.baseUrl.isBlank()) Routes.CONNECT else Routes.WEBAPP }
     val navController = rememberNavController()
 
     NavHost(navController = navController, startDestination = start) {
@@ -54,12 +69,21 @@ fun AppNav(startAtConnect: Boolean = false) {
             )
         }
         composable(Routes.WEBAPP) {
-            WebAppScreen(
-                onOpenDownloads = { navController.navigate(Routes.DOWNLOADS) },
+            var downloadsOpen by rememberSaveable { mutableStateOf(false) }
+            Box(Modifier.fillMaxSize()) {
+              WebAppScreen(
+                initialAuth = authState,
+                visible = !downloadsOpen,
+                onOpenDownloads = { downloadsOpen = true },
                 onLoadFailed = {
                     navController.navigate(Routes.CONNECT) { popUpTo(0) { inclusive = true } }
                 },
-            )
+              )
+              if (downloadsOpen) {
+                  DownloadsScreen(onBack = { downloadsOpen = false })
+                  BackHandler { downloadsOpen = false }
+              }
+            }
         }
         composable(Routes.DOWNLOADS) {
             DownloadsScreen(onBack = { navController.popBackStack() })

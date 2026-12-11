@@ -13,6 +13,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -41,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.learngraph.mobile.LearnGraphApp
 import com.learngraph.mobile.data.AuthStore
 import com.learngraph.mobile.data.DownloadStatus
@@ -78,17 +83,50 @@ import kotlinx.coroutines.launch
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebAppScreen(
+    initialAuth: AuthStore.AuthState,
+    visible: Boolean = true,
     onOpenDownloads: () -> Unit,
     onLoadFailed: () -> Unit,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as LearnGraphApp
-    val authState by app.authStore.state.collectAsState(initial = AuthStore.AuthState())
+    val authState by app.authStore.state.collectAsState(initial = initialAuth)
 
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     val downloadTasks by DownloadStore.tasks.collectAsState()
     val activeDownloads = downloadTasks.count { it.status == DownloadStatus.DOWNLOADING }
     val scope = rememberCoroutineScope()
+    val sessionState = remember { WebSessionState(context.applicationContext) }
+    var speechBridge by remember { mutableStateOf<NativeSpeechBridge?>(null) }
+    var mainDocumentFailed by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, visible) {
+        val observer = LifecycleEventObserver { _, event ->
+            val view = webViewRef.value
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                view?.url?.let { sessionState.save(it, authState) }
+                view?.evaluateJavascript("window.speechSynthesis?.cancel()", null)
+                speechBridge?.stop()
+                view?.onPause()
+            } else if (event == Lifecycle.Event.ON_RESUME && visible) view?.onResume()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(visible) {
+        webViewRef.value?.let { view ->
+            if (visible) {
+                view.visibility = android.view.View.VISIBLE
+                view.onResume()
+            } else {
+                view.url?.let { sessionState.save(it, authState) }
+                view.evaluateJavascript("window.speechSynthesis?.cancel()", null)
+                speechBridge?.stop()
+                view.onPause()
+                view.visibility = android.view.View.INVISIBLE
+            }
+        }
+    }
 
     // 麦克风授权桥：把网页的 getUserMedia 与系统运行时权限串起来。
     // 不变量 —— 只有在系统真的授予 RECORD_AUDIO 之后，才对网页放行麦克风。
@@ -105,15 +143,20 @@ fun WebAppScreen(
         )
     }
 
-    // 断网检测：离线时显示横幅，网络恢复后自动 reload 网页版
+    // Preserve the live document, drafts and scroll on reconnect. Only retry a failed main document.
     var offline by remember { mutableStateOf(false) }
     val networkMonitor = remember {
         ConnectivityMonitor(
             webViewProvider = { webViewRef.value },
-            onOffline = { offline = true },
+            onOffline = {
+                offline = true
+                webViewRef.value?.settings?.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+            },
             onOnline = { wv ->
                 offline = false
-                wv?.reload()
+                wv?.settings?.cacheMode = WebSettings.LOAD_DEFAULT
+                if (mainDocumentFailed) wv?.reload()
+                else wv?.evaluateJavascript("window.dispatchEvent(new Event('online'))", null)
             },
         )
     }
@@ -167,23 +210,6 @@ fun WebAppScreen(
                     .imePadding()
                     .navigationBarsPadding(),
             ) {
-                // 断网横幅（网络恢复后自动消失并 reload）
-                if (offline) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopCenter)
-                            .background(Color(0xFFB3261E))
-                            .statusBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Text(
-                            text = "网络已断开，正在等待恢复…",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                        )
-                    }
-                }
                 AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
@@ -193,6 +219,7 @@ fun WebAppScreen(
                             )
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.cacheMode = if (offline) WebSettings.LOAD_CACHE_ELSE_NETWORK else WebSettings.LOAD_DEFAULT
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             // WebRTC：bot 的声音走 <audio autoplay>，断线自动重连时没有
                             // 新的用户手势；默认 mediaPlaybackRequiresUserGesture=true
@@ -221,6 +248,8 @@ fun WebAppScreen(
                                 NativeBridge(
                                     context = ctx,
                                     onClearAuth = {
+                                        sessionState.clear(authState)
+                                        speechBridge?.stop()
                                         scope.launch { runCatching { app.authStore.clearAuth() } }
                                     },
                                     onDownload = { url, fileName ->
@@ -284,8 +313,16 @@ fun WebAppScreen(
                                 "LearnGraphNative",
                             )
 
+                            val publicAssets = WebAssetCache(ctx, initialAuth.baseUrl)
+                            publicAssets.installServiceWorkerCache()
+                            val nativeSpeech = NativeSpeechBridge(this, initialAuth.baseUrl).also { it.install() }
+                            speechBridge = nativeSpeech
+                            sessionState.install(this, initialAuth.baseUrl) { authState }
                             webViewClient = object : WebViewClient() {
                                 private var loadFailed = false
+
+                                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                                    publicAssets.intercept(request) ?: super.shouldInterceptRequest(view, request)
 
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                     val url = request.url
@@ -303,6 +340,8 @@ fun WebAppScreen(
 
                                 override fun onPageFinished(view: WebView, url: String?) {
                                     super.onPageFinished(view, url)
+                                    nativeSpeech.pageFinished()
+                                    url?.let { sessionState.save(it, authState) }
                                     try {
                                         syncLoginState(view)
                                     } catch (_: Exception) {
@@ -319,6 +358,8 @@ fun WebAppScreen(
                                 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(view, url, favicon)
                                     loadFailed = false
+                                    mainDocumentFailed = false
+                                    nativeSpeech.pageStarted()
                                 }
 
                                 // 网页加载失败（服务器不可达/网络异常）→ 自动调回连接页
@@ -330,7 +371,7 @@ fun WebAppScreen(
                                     super.onReceivedError(view, request, error)
                                     if (request.isForMainFrame && !loadFailed) {
                                         loadFailed = true
-                                        onLoadFailed()
+                                        mainDocumentFailed = true
                                     }
                                 }
 
@@ -496,13 +537,16 @@ fun WebAppScreen(
 
                             webViewRef.value = this
                             PhotoCapture.setWebView(this)
-                            loadUrl(app.api.baseUrl)
+                            loadUrl(sessionState.restore(authState) ?: initialAuth.baseUrl)
                         }
                     },
                     update = { },
                     // 页面离开组合时销毁 WebView，避免每次进出网页累积内存
                     // （WebView 不销毁会持续占用内存，最终 OOM 触发 renderer 崩溃）
                     onRelease = { wv ->
+                        wv.url?.let { sessionState.save(it, authState) }
+                        speechBridge?.close()
+                        speechBridge = null
                         webViewRef.value = null
                         PhotoCapture.setWebView(null)
                         try {
@@ -514,6 +558,17 @@ fun WebAppScreen(
                         }
                     },
                 )
+                if (offline || mainDocumentFailed) {
+                    Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color(0xFFB3261E))
+                        .padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (mainDocumentFailed) "页面暂时无法加载" else "网络已断开，已保留当前页面", color = Color.White,
+                            fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        if (mainDocumentFailed) {
+                            Text("重试", color = Color.White, modifier = Modifier.clickable { webViewRef.value?.reload() }.padding(8.dp))
+                            Text("连接设置", color = Color.White, modifier = Modifier.clickable(onClick = onLoadFailed).padding(8.dp))
+                        }
+                    }
+                }
             }
         }
 
@@ -664,6 +719,9 @@ private class NativeBridge(
     fun speak(text: String) {
         com.learngraph.mobile.util.TtsSynth.speak(context, text)
     }
+
+    @android.webkit.JavascriptInterface
+    fun stopSpeaking() { com.learngraph.mobile.util.TtsSynth.stop() }
 }
 
 private fun isSameServer(url: Uri, baseUrl: String): Boolean {

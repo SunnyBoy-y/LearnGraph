@@ -19,6 +19,8 @@ import com.learngraph.mobile.util.Haptics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,7 +60,9 @@ object ReplyNotifier {
         private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val boundedPoll = BoundedPoll()
     private val http = OkHttpClient.Builder()
+        .callTimeout(4, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
@@ -117,11 +121,12 @@ object ReplyNotifier {
     fun poll(context: Context, pendingResult: android.content.BroadcastReceiver.PendingResult?) {
         scope.launch {
             try {
+              boundedPoll.run(finish = { pendingResult?.finish() }) {
                 val auth = withContext(Dispatchers.IO) { readAuth(context) }
-                if (auth.token.isNullOrBlank() || auth.baseUrl.isBlank()) return@launch
+                if (auth.token.isNullOrBlank() || auth.baseUrl.isBlank()) return@run
 
                 // 回复完成才通知 + 聚合摘要
-                val replies = withContext(Dispatchers.IO) {
+                val replies = runInterruptible(Dispatchers.IO) {
                     computeReplies(context, auth)
                 }
                 if (replies != null && replies.isNotEmpty() && !appInForeground) {
@@ -129,20 +134,21 @@ object ReplyNotifier {
                 }
 
                 // B1：后台 agent 任务完成 → 摘要通知
-                val agentTasks = withContext(Dispatchers.IO) {
+                val agentTasks = runInterruptible(Dispatchers.IO) {
                     fetchAgentTasks(auth.baseUrl, auth.token, auth.workspaceId, auth.deviceId)
                 }
                 if (agentTasks != null) processAgentTasks(context, agentTasks)
 
                 // B2：待复习知识点 → 周期提醒
-                val reviewCount = withContext(Dispatchers.IO) {
+                val reviewCount = runInterruptible(Dispatchers.IO) {
                     fetchDueReviewCount(auth.baseUrl, auth.token, auth.workspaceId, auth.deviceId)
                 }
                 if (reviewCount != null) processReviewDue(context, reviewCount)
+              }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 // 任何异常静默，不打扰用户
-            } finally {
-                pendingResult?.finish()
             }
         }
     }
@@ -337,6 +343,7 @@ object ReplyNotifier {
         val out = mutableListOf<ReplyItem>()
 
         for (s in sessions) {
+            if (Thread.currentThread().isInterrupted) break
             val updated = s.updated_at ?: continue
             val seenKey = "seen:" + s.id
             val seenUpdated = prefs.getString(seenKey, null)
