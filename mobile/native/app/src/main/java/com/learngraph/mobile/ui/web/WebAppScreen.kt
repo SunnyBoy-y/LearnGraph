@@ -95,8 +95,8 @@ import java.util.UUID
  * 纯网页模式（v0.8.0）：
  *  - 无原生控件：没有底栏、没有顶栏按钮；顶部仅一层很薄的白色
  *  - 全屏 WebView 承载网页版；Cookie 保存（登录态跨重启保持）
- *  - 内置下载器：网页下载链接由 DownloadStore 接管（进度/通知/打开/管理），
- *    顶部工具栏入口（仅存在下载任务时显示）进入下载管理页，不覆盖网页操作
+ *  - 下载仅使用通知栏；普通链接交给系统下载器，私有文件保留安全认证通道
+ *  - 服务器连接入口嵌入网页头像菜单，不增加顶栏或浮窗
  *  - 登录态注入：localStorage（learngraph.*）写入后 reload 一次
  *  - 系统返回键：WebView 可后退则后退，否则退出
  */
@@ -126,8 +126,6 @@ fun WebAppScreen(
     var resumeUrl by remember { mutableStateOf<String?>(null) }
     val deadViews = remember { mutableSetOf<WebView>() }
     val recoveryPolicy = remember { RendererRecoveryPolicy() }
-    val downloadTasks by DownloadStore.tasks.collectAsState()
-    val activeDownloads = downloadTasks.count { it.status == DownloadStatus.DOWNLOADING }
     val scope = rememberCoroutineScope()
     val sessionState = remember { WebSessionState(context.applicationContext) }
     val speechBridges = remember { mutableMapOf<WebView, NativeSpeechBridge>() }
@@ -321,32 +319,6 @@ fun WebAppScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-            if (onOpenConnectionSettings != null || downloadTasks.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().height(48.dp).background(MaterialTheme.colorScheme.surface)
-                    .padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(Uri.parse(authState.baseUrl).host.orEmpty(), Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    if (downloadTasks.isNotEmpty()) {
-                        IconButton(onClick = { leaveWeb(onOpenDownloads) }, modifier = Modifier.size(48.dp)) {
-                            BadgedBox(badge = {
-                                if (activeDownloads > 0) {
-                                    Badge { Text(if (activeDownloads > 99) "99+" else activeDownloads.toString()) }
-                                }
-                            }) {
-                                WebGlyph(WebIcon.Download,
-                                    if (activeDownloads > 0) "下载管理，$activeDownloads 个任务正在下载" else "下载管理")
-                            }
-                        }
-                    }
-                    if (onOpenConnectionSettings != null) {
-                        IconButton(onClick = onOpenConnectionSettings, modifier = Modifier.size(48.dp)) {
-                            WebGlyph(WebIcon.Settings, "连接设置，更改服务器地址")
-                        }
-                    }
-                }
-            }
-
             // 全屏网页（imePadding：键盘弹出时 WebView 整体抬升，输入框不被键盘遮挡；
             // navigationBarsPadding：三键导航时底部内容显示在导航键上方）
             Box(
@@ -463,10 +435,8 @@ fun WebAppScreen(
                                         }
                                     },
                                     onSaveBase64 = { dataUrl, fileName ->
-                                        scope.launch {
-                                            runCatching {
-                                                DownloadStore.saveBase64(ctx.applicationContext, dataUrl, fileName)
-                                            }
+                                        webViewRef.value?.let { view ->
+                                            WebDownloadBridge.saveBase64(view, app.api.baseUrl, dataUrl, fileName)
                                         }
                                     },
                                     onGetInbox = {
@@ -538,6 +508,7 @@ fun WebAppScreen(
                                     super.onPageFinished(view, url)
                                     nativeSpeech.pageFinished()
                                     url?.let { sessionState.save(it, authState) }
+                                    ConnectionSettingsBridge.pageFinished(view, app.api.baseUrl)
                                     // Downloads must not depend on unrelated login/parity injection succeeding.
                                     if (url != null && WebDownloadPolicy.sameOrigin(url, app.api.baseUrl)) {
                                         runCatching { WebDownloadBridge.install(view) }.onFailure {
@@ -771,7 +742,6 @@ fun WebAppScreen(
 
                             // 内置下载器：拦截网页下载
                             setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-                                requestNotifPermissionIfNeeded()
                                 WebDownloadBridge.download(
                                     view = this,
                                     serverUrl = app.api.baseUrl,
@@ -833,6 +803,9 @@ fun WebAppScreen(
                             }
 
                             webViewRef.value = this
+                            if (onOpenConnectionSettings != null) ConnectionSettingsBridge.install(this, app.api.baseUrl) {
+                                if (webViewRef.value === this) leaveWeb(onOpenConnectionSettings)
+                            }
                             WebDownloadBridge.prepare(this, app.api.baseUrl)
                             knownWebClientVersion = null
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
@@ -891,12 +864,6 @@ fun WebAppScreen(
         }
 
     }
-}
-
-/** 通知权限（仅 API 33+ 需要）：统一走 PermissionGate，避免与其它权限申请互相挤掉。 */
-private fun requestNotifPermissionIfNeeded() {
-    if (Build.VERSION.SDK_INT < 33) return
-    PermissionGate.request(Manifest.permission.POST_NOTIFICATIONS)
 }
 
 /** 网页 → 原生 JS bridge（Android 4.2+ 需要 @JavascriptInterface 才暴露） */

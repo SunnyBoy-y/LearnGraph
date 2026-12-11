@@ -20,16 +20,23 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
+import okhttp3.Call
 import okhttp3.Request
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 
 enum class DownloadStatus { DOWNLOADING, COMPLETED, FAILED, CANCELLED }
 
@@ -79,7 +86,10 @@ object DownloadStore {
     private val _tasks = MutableStateFlow<List<DownloadTask>>(emptyList())
     val tasks: StateFlow<List<DownloadTask>> = _tasks
 
-    private val jobs = mutableMapOf<String, Job>()
+    private val jobs = ConcurrentHashMap<String, Job>()
+    private val calls = ConcurrentHashMap<String, Call>()
+    private var chunkStorage: ChunkedDownloadStorage? = null
+    private val chunkOwners = ConcurrentHashMap<String, String>()
     private var appContext: Context? = null
 
     private const val CH_DOWNLOADS = "lg_downloads"
@@ -110,6 +120,10 @@ object DownloadStore {
             fileNameOverride?.takeIf { it.isNotBlank() }
                 ?: URLUtil.guessFileName(url, contentDisposition, mimeType),
         )
+        // Unlike our guarded client, DownloadManager cannot strip identity headers on redirects.
+        if (DownloadRoutingPolicy.useSystem(url, authToken, workspaceId, deviceId, cookie)) {
+            runCatching { SystemDownloads.enqueue(ctx, url, fileName, mimeType, userAgent) }.getOrNull()?.let { return it }
+        }
         val id = UUID.randomUUID().toString()
         _tasks.update { listOf(
             DownloadTask(
@@ -127,10 +141,13 @@ object DownloadStore {
         ) + it }
         ensureChannel(ctx)
 
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            notifyProgress(ctx, task(id), -1)
+            var target: File? = null
             try {
                 val dir = downloadDir(ctx)
-                val target = uniqueFile(dir, fileName)
+                val file = uniqueFile(dir, fileName)
+                target = file
                 val request = Request.Builder().url(url)
                     .header("User-Agent", userAgent ?: "LearnGraph-Android")
                     .apply {
@@ -142,18 +159,23 @@ object DownloadStore {
                         if (!cookie.isNullOrBlank()) header("Cookie", cookie)
                     }
                     .build()
-                val response = http.newCall(request).execute()
+                currentCoroutineContext().ensureActive()
+                val call = http.newCall(request)
+                calls[id] = call
+                currentCoroutineContext().ensureActive()
+                val response = call.execute()
                 try {
                     if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
                     val body = response.body ?: throw IllegalStateException("空响应体")
                     val total = body.contentLength().takeIf { it > 0 }
+                    var written = 0L
                     body.byteStream().use { input ->
-                        target.outputStream().use { output ->
+                        file.outputStream().use { output ->
                             val buf = ByteArray(64 * 1024)
-                            var written = 0L
                             var lastNotify = 0L
                             var lastPercent = -1
                             while (true) {
+                                currentCoroutineContext().ensureActive()
                                 val n = input.read(buf)
                                 if (n <= 0) break
                                 output.write(buf, 0, n)
@@ -169,17 +191,15 @@ object DownloadStore {
                                     }
                                 }
                             }
-                            updateTask(id) {
-                                it.copy(
-                                    downloadedBytes = written,
-                                    totalBytes = total,
-                                    status = DownloadStatus.COMPLETED,
-                                    localPath = target.absolutePath,
-                                )
-                            }
-                            notifyDone(ctx, task(id), success = true)
                         }
                     }
+                    currentCoroutineContext().ensureActive()
+                    check(total == null || written == total) { "文件传输不完整，请重新下载" }
+                    updateTask(id) {
+                        it.copy(downloadedBytes = written, totalBytes = total,
+                            status = DownloadStatus.COMPLETED, localPath = file.absolutePath)
+                    }
+                    notifyDone(ctx, task(id), success = true)
                 } finally {
                     response.close()
                 }
@@ -187,18 +207,115 @@ object DownloadStore {
                 updateTask(id) { it.copy(status = DownloadStatus.CANCELLED) }
                 notifyDone(ctx, task(id), success = false)
             } catch (e: Exception) {
-                updateTask(id) { it.copy(status = DownloadStatus.FAILED, error = e.message) }
+                val cancelled = !currentCoroutineContext().isActive
+                updateTask(id) { it.copy(status = if (cancelled) DownloadStatus.CANCELLED else DownloadStatus.FAILED,
+                    error = if (cancelled) null else e.message) }
                 notifyDone(ctx, task(id), success = false)
             } finally {
+                calls.remove(id)?.cancel()
+                if (task(id)?.status != DownloadStatus.COMPLETED) target?.delete()
                 jobs.remove(id)
             }
         }
         jobs[id] = job
+        job.start()
         return id
     }
 
     fun cancel(id: String) {
-        jobs[id]?.cancel()
+        jobs.remove(id)?.cancel()
+        calls.remove(id)?.cancel()
+        if (chunkStorage?.abortAny(id) == true) {
+            chunkOwners.remove(id)
+        }
+        if (task(id)?.status == DownloadStatus.DOWNLOADING) {
+            updateTask(id) { it.copy(status = DownloadStatus.CANCELLED) }
+            appContext?.let { notifyDone(it, task(id), success = false) }
+        }
+    }
+
+    @Synchronized
+    private fun chunkStorage(context: Context): ChunkedDownloadStorage =
+        chunkStorage ?: ChunkedDownloadStorage(downloadDir(context)).also { chunkStorage = it }
+
+    fun beginChunked(context: Context, name: String, mime: String, size: Long, owner: String): String {
+        val ctx = context.applicationContext
+        appContext = ctx
+        val id = UUID.randomUUID().toString()
+        val fileName = sanitizeFileName(name)
+        val storage = chunkStorage(ctx)
+        storage.begin(id, owner, fileName, size)
+        chunkOwners[id] = owner
+        _tasks.update { listOf(DownloadTask(id, "blob:", fileName, mime.ifBlank { null }, totalBytes = size)) + it }
+        ensureChannel(ctx)
+        notifyProgress(ctx, task(id), -1)
+        jobs[id] = scope.launch {
+            try {
+                while (task(id)?.status == DownloadStatus.DOWNLOADING) {
+                    delay(30_000)
+                    if (id in storage.expiredIds(TimeUnit.MINUTES.toNanos(2))) {
+                        storage.abortAny(id)
+                        chunkOwners.remove(id)
+                        updateTask(id) { it.copy(status = DownloadStatus.FAILED, error = "导出传输超时，请重新导出") }
+                        notifyDone(ctx, task(id), success = false)
+                    }
+                }
+            } finally { jobs.remove(id) }
+        }
+        return id
+    }
+
+    fun appendChunked(id: String, owner: String, base64: String): Boolean = try {
+        require(chunkOwners[id] == owner) { "下载任务不属于当前页面" }
+        require(base64.length <= ((ChunkedDownloadStorage.CHUNK_BYTES + 2) / 3) * 4) { "下载分块过大" }
+        val bytes = android.util.Base64.decode(base64, android.util.Base64.NO_WRAP)
+        val previous = task(id)
+        val written = (chunkStorage ?: error("下载任务不存在")).append(id, owner, bytes)
+        updateTask(id) { it.copy(downloadedBytes = written) }
+        if (previous != null && percent(previous.totalBytes, previous.downloadedBytes) != percent(previous.totalBytes, written)) {
+            appContext?.let { notifyProgress(it, task(id), percent(previous.totalBytes, written)) }
+        }
+        true
+    } catch (error: Exception) {
+        failChunked(id, owner, error)
+        false
+    }
+
+    fun finishChunked(id: String, owner: String): Boolean = try {
+        require(chunkOwners[id] == owner) { "下载任务不属于当前页面" }
+        val file = (chunkStorage ?: error("下载任务不存在")).finish(id, owner)
+        chunkOwners.remove(id)
+        updateTask(id) { it.copy(status = DownloadStatus.COMPLETED, localPath = file.absolutePath) }
+        jobs.remove(id)?.cancel()
+        appContext?.let { notifyDone(it, task(id), success = true) }
+        true
+    } catch (error: Exception) {
+        failChunked(id, owner, error)
+        false
+    }
+
+    private fun failChunked(id: String, owner: String, error: Exception) {
+        // A capability belonging to another page cannot fail or delete this task.
+        val storage = chunkStorage ?: return
+        if (chunkOwners[id] != owner) return
+        runCatching { storage.abort(id, owner) }.onFailure { return }
+        chunkOwners.remove(id)
+        jobs.remove(id)?.cancel()
+        updateTask(id) { it.copy(status = DownloadStatus.FAILED, error = error.message) }
+        appContext?.let { notifyDone(it, task(id), success = false) }
+    }
+
+    fun abortChunked(id: String, owner: String) {
+        if (runCatching { chunkStorage?.abort(id, owner) == true }.getOrDefault(false)) {
+            chunkOwners.remove(id)
+            jobs.remove(id)?.cancel()
+            updateTask(id) { it.copy(status = DownloadStatus.CANCELLED) }
+            appContext?.let { notifyDone(it, task(id), success = false) }
+        }
+    }
+
+    fun abortChunkedOwner(owner: String) {
+        chunkStorage?.ownedIds(owner)?.forEach { abortChunked(it, owner) }
     }
 
     /**
@@ -206,6 +323,7 @@ object DownloadStore {
      * bridge 传回 base64 落盘。dataUrl 形如 data:<mime>;base64,<payload>。
      */
     fun saveBase64(context: Context, dataUrl: String, fileName: String?) {
+        require(dataUrl.length <= 28 * 1024 * 1024) { "请使用分块导出保存大文件" }
         val ctx = context.applicationContext
         appContext = ctx
         val name = sanitizeFileName(fileName?.takeIf { it.isNotBlank() } ?: "download.bin")
@@ -219,6 +337,7 @@ object DownloadStore {
         ensureChannel(ctx)
         scope.launch {
             try {
+                notifyProgress(ctx, task(id), -1)
                 val dir = downloadDir(ctx)
                 val target = uniqueFile(dir, name)
                 val payload = if (comma >= 0) dataUrl.substring(comma + 1) else dataUrl
@@ -247,6 +366,14 @@ object DownloadStore {
 
     fun retry(id: String) {
         val t = _tasks.value.firstOrNull { it.id == id } ?: return
+        if (t.url == "blob:" || t.url == "data:") {
+            appContext?.let { ctx ->
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(ctx, "此文件由网页生成，请回到原页面重新导出", Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
         _tasks.update { list -> list.filterNot { it.id == id } }
         val ctx = appContext ?: return
         enqueue(
@@ -264,7 +391,7 @@ object DownloadStore {
     }
 
     fun remove(id: String) {
-        jobs[id]?.cancel()
+        cancel(id)
         val t = _tasks.value.firstOrNull { it.id == id }
         t?.localPath?.let { runCatching { File(it).delete() } }
         _tasks.update { list -> list.filterNot { it.id == id } }
@@ -316,14 +443,14 @@ object DownloadStore {
     }
 
     private fun uniqueFile(dir: File, fileName: String): File {
-        if (!File(dir, fileName).exists()) return File(dir, fileName)
+        if (File(dir, fileName).createNewFile()) return File(dir, fileName)
         val dot = fileName.lastIndexOf('.')
         val base = if (dot > 0) fileName.substring(0, dot) else fileName
         val ext = if (dot > 0) fileName.substring(dot) else ""
         var i = 1
         while (true) {
             val candidate = File(dir, "${base}(${i})$ext")
-            if (!candidate.exists()) return candidate
+            if (candidate.createNewFile()) return candidate
             i++
         }
     }

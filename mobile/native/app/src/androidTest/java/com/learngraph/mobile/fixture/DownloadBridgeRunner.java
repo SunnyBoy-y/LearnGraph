@@ -20,6 +20,9 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.io.FileInputStream;
+import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -61,7 +64,7 @@ public class DownloadBridgeRunner extends Instrumentation {
     }
 
     private DownloadTask awaitStatus(String name, DownloadStatus expected) throws Exception {
-        long deadline = SystemClock.elapsedRealtime() + 15000;
+        long deadline = SystemClock.elapsedRealtime() + 90000;
         while (SystemClock.elapsedRealtime() < deadline) {
             for (DownloadTask task : DownloadStore.INSTANCE.getTasks().getValue()) {
                 if (!name.equals(task.getFileName())) continue;
@@ -78,6 +81,27 @@ public class DownloadBridgeRunner extends Instrumentation {
         DownloadTask task = awaitFile(name);
         String actual = new String(Files.readAllBytes(new File(task.getLocalPath()).toPath()), StandardCharsets.UTF_8);
         require(expected.equals(actual), "Saved file bytes differ");
+    }
+
+    private void assertLargeBytes(String name, long size, int value) throws Exception {
+        DownloadTask task = awaitFile(name);
+        File file = new File(task.getLocalPath());
+        require(file.length() == size && task.getDownloadedBytes() == size, "Large file byte count differs");
+        MessageDigest actual = MessageDigest.getInstance("SHA-256");
+        MessageDigest expected = MessageDigest.getInstance("SHA-256");
+        byte[] buffer = new byte[64 * 1024];
+        byte[] pattern = new byte[buffer.length];
+        Arrays.fill(pattern, (byte) value);
+        long remaining = size;
+        try (FileInputStream input = new FileInputStream(file)) {
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                actual.update(buffer, 0, count);
+                expected.update(pattern, 0, count);
+                remaining -= count;
+            }
+        }
+        require(remaining == 0 && Arrays.equals(actual.digest(), expected.digest()), "Large file SHA-256 differs");
     }
 
     @Override public void onStart() {
@@ -142,9 +166,29 @@ public class DownloadBridgeRunner extends Instrumentation {
             DownloadTask failed = awaitStatus(prefix + "-retry-original-name.txt", DownloadStatus.FAILED);
             DownloadStore.INSTANCE.retry(failed.getId());
             assertBytes(prefix + "-retry-original-name.txt", "fixture bytes");
+            js("LearnGraphNative.download('/large','" + prefix + "-large-http.bin')");
+            assertLargeBytes(prefix + "-large-http.bin", 256L * 1024 * 1024 + 17, 61);
+            js("var p=new Uint8Array(256*1024);p.fill(37);var parts=[];for(var i=0;i<384;i++)parts.push(p);parts.push(p.slice(0,17));" +
+                "var a=document.createElement('a');a.href=URL.createObjectURL(new Blob(parts,{type:'application/octet-stream'}));" +
+                "a.download='" + prefix + "-large-export.bin';a.click();");
+            assertLargeBytes(prefix + "-large-export.bin", 96L * 1024 * 1024 + 17, 37);
+            js("LearnGraphNative.download('/slow','" + prefix + "-cancel.bin')");
+            DownloadTask cancelling = awaitStatus(prefix + "-cancel.bin", DownloadStatus.DOWNLOADING);
+            long progressDeadline = SystemClock.elapsedRealtime() + 10000;
+            while (SystemClock.elapsedRealtime() < progressDeadline) {
+                cancelling = awaitStatus(prefix + "-cancel.bin", DownloadStatus.DOWNLOADING);
+                if (cancelling.getDownloadedBytes() > 0) break;
+                SystemClock.sleep(20);
+            }
+            require(cancelling.getDownloadedBytes() > 0, "Slow HTTP transfer did not start before cancellation");
+            DownloadStore.INSTANCE.cancel(cancelling.getId());
+            awaitStatus(prefix + "-cancel.bin", DownloadStatus.CANCELLED);
+            SystemClock.sleep(100);
+            File parent = new File(awaitFile(prefix + "-large-http.bin").getLocalPath()).getParentFile();
+            require(!new File(parent, prefix + "-cancel.bin").exists(), "Cancelled partial HTTP file was retained");
             passed = true;
-            result.putString("stream", "PASS: live session identity; workspace and device; same-origin cookies; detached Blob export; direct Blob bridge; data export; relative HTTP anchor; SPA workspace change; cross-origin redirect and external credential isolation; retry preserves filename; exact saved bytes\n");
-            result.putInt("passed", 11);
+            result.putString("stream", "PASS: live identity; cookies; detached/direct Blob and data exports; relative HTTP; SPA workspace; cross-origin isolation; retry filename; 256 MiB server streaming SHA-256; 96 MiB chunked export SHA-256; HTTP cancellation and partial cleanup\n");
+            result.putInt("passed", 14);
         } catch (Throwable error) {
             result.putString("stream", "FAIL: " + error.getClass().getSimpleName() + ": " + error.getMessage() + "\n");
         } finally {
@@ -182,10 +226,20 @@ public class DownloadBridgeRunner extends Instrumentation {
                         byte[] body = (document ? "<html><body>Download fixture</body></html>" : "fixture bytes").getBytes(StandardCharsets.UTF_8);
                         boolean moved = request != null && request.startsWith("GET /redirect ");
                         boolean failed = request != null && request.startsWith("GET /retry ") && retryRequests++ == 0;
+                        boolean large = request != null && request.startsWith("GET /large ");
+                        boolean slow = request != null && request.startsWith("GET /slow ");
+                        long size = large || slow ? 256L * 1024 * 1024 + 17 : body.length;
                         String head = (moved ? "HTTP/1.1 302 Found\r\nLocation: " + redirect : failed ? "HTTP/1.1 503 Service Unavailable" : "HTTP/1.1 200 OK") +
-                            "\r\nContent-Type: " + (document ? "text/html" : "text/plain") + "\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n";
+                            "\r\nContent-Type: " + (document ? "text/html" : "text/plain") + "\r\nContent-Length: " + size + "\r\nConnection: close\r\n\r\n";
                         client.getOutputStream().write(head.getBytes(StandardCharsets.UTF_8));
-                        client.getOutputStream().write(body);
+                        if (large || slow) {
+                            byte[] block = new byte[64 * 1024];
+                            Arrays.fill(block, (byte) 61);
+                            for (long offset = 0; offset < size; offset += block.length) {
+                                client.getOutputStream().write(block, 0, (int) Math.min(block.length, size - offset));
+                                if (slow) Thread.sleep(20);
+                            }
+                        } else client.getOutputStream().write(body);
                     } catch (Exception ignored) { if (socket.isClosed()) return; }
                 }
             }, "lg-download-fixture");

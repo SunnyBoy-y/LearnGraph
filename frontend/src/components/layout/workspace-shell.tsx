@@ -95,6 +95,7 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { defaultUserAvatar } from "@/lib/user-avatar";
+import { NativeConnectionMenuItem } from "@/features/mobile/native-connection-menu-item";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import {
   useSessionGraphBinding,
@@ -2182,6 +2183,7 @@ function UserMenu({
           <Settings />
           {tx("设置", "Settings")}
         </DropdownMenuItem>
+        <NativeConnectionMenuItem onNavigate={onNavigate} />
         <DropdownMenuItem
           onSelect={() => {
             onNavigate?.();

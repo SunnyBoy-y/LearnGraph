@@ -30,6 +30,8 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.learngraph.mobile.util.PermissionGate
+import com.learngraph.mobile.util.DownloadNotificationAccess
+import com.learngraph.mobile.data.DownloadStore
 import com.learngraph.mobile.util.WebMicPermissionBridge
 import com.learngraph.mobile.util.parseTrustedOrigin
 
@@ -168,18 +170,13 @@ class EmbeddedBrowserActivity : AppCompatActivity() {
         }
 
         webView.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            DownloadNotificationAccess.run(this) {
             try {
-                val request = DownloadManager.Request(Uri.parse(url))
-                request.setMimeType(mimeType)
-                request.addRequestHeader("User-Agent", userAgent)
-                request.setDescription("LearnGraph 正在下载文件")
-                val filename = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
-                request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-                Toast.makeText(this, "已开始下载：$filename", Toast.LENGTH_SHORT).show()
+                DownloadStore.enqueue(this, url, contentDisposition, mimeType, userAgent,
+                    cookie = android.webkit.CookieManager.getInstance().getCookie(url))
             } catch (e: Exception) {
                 Toast.makeText(this, "下载失败", Toast.LENGTH_SHORT).show()
+            }
             }
         })
     }

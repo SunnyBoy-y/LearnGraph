@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
 
 const adb = join(process.env.ANDROID_HOME || join(homedir(), 'AppData/Local/Android/Sdk'), 'platform-tools/adb.exe')
-const shell = (...args) => execFileSync(adb, args, { timeout: 20_000 })
+const shell = (...args) => execFileSync(adb, args, { timeout: 20_000, maxBuffer: 384 * 1024 * 1024 })
 shell('shell', 'am', 'start', '-W', '-n', 'com.learngraph.mobile/.MainActivity')
 let target
 for (let attempt = 0; attempt < 15 && !target; attempt++) {
@@ -51,13 +51,25 @@ try {
     }
     if (!ready) throw new Error('The installed APK did not initialize its download bridge')
   }
-  console.log(JSON.stringify(await evaluate(`({phase:'page',state:document.readyState,shim:typeof window.__lgNativeDownload,bridge:typeof window.LearnGraphNative,download:typeof window.LearnGraphNative?.download,saveBase64:typeof window.LearnGraphNative?.saveBase64,top:window.top===window})`)))
+  console.log(JSON.stringify(await evaluate(`({phase:'page',state:document.readyState,shim:typeof window.__lgNativeDownload,maxBytes:window.__lgNativeSaveBlob?.maxBytes,bridge:typeof window.LearnGraphNative,download:typeof window.LearnGraphNative?.download,saveBase64:typeof window.LearnGraphNative?.saveBase64,top:window.top===window})`)))
   if (process.argv.includes('--inject')) {
     // Diagnostic override only; normal APK acceptance must not inject test code.
     await evaluate(readFileSync(new URL('../app/src/main/assets/native-download.js', import.meta.url), 'utf8'))
     console.log(JSON.stringify(await evaluate(`({phase:'injected',shim:typeof window.__lgNativeDownload})`)))
   }
-  const report = process.argv.includes('--blob') ? await evaluate(`(() => {
+  const report = process.argv.includes('--runtime-large') ? await evaluate(`(async () => {
+    const entry = performance.getEntriesByType('resource').find(r => /\\/native-download-[^/]+\\.js(?:\\?|$)/.test(r.name));
+    if (!entry) throw new Error('The live page has not loaded its download module');
+    const module = await import(entry.name);
+    const save = Object.values(module).find(value => typeof value === 'function' && value.constructor.name === 'AsyncFunction');
+    if (!save) throw new Error('The live page still uses an older download module');
+    const part = new Uint8Array(256 * 1024); part.fill(37);
+    const parts = Array(128).fill(part); parts.push(part.slice(0,17));
+    const blob = new Blob(parts, { type: 'application/octet-stream' });
+    const name = 'lg-download-runtime-probe-' + Date.now() + '.bin';
+    if (!await save(blob, name)) throw new Error('The live frontend rejected a large native export');
+    return { name, size: blob.size, patternByte: 37, sourceModule: new URL(entry.name).pathname };
+  })()`) : process.argv.includes('--blob') ? await evaluate(`(() => {
     const text = 'LearnGraph WebView Blob download regression';
     const name = 'lg-download-blob-probe-' + Date.now() + '.txt';
     const a = document.createElement('a');
@@ -91,13 +103,20 @@ try {
       await new Promise((resolve) => setTimeout(resolve, 1_000))
       try {
         shell('shell', 'test', '-f', path)
+        if (Number(shell('shell', 'stat', '-c', '%s', path).toString().trim()) !== report.size) continue
         data = shell('exec-out', 'cat', path)
         if (data.length === report.size) break
       } catch { /* The downloader has not created the file yet. */ }
     }
     if (!data) throw new Error('Native downloader did not create the requested file')
     const hash = createHash('sha256').update(data).digest('hex')
-    const expectedHash = report.sha256 || createHash('sha256').update(report.text).digest('hex')
+    let expectedHash = report.sha256
+    if (report.patternByte !== undefined) {
+      const expected = createHash('sha256')
+      const block = Buffer.alloc(64 * 1024, report.patternByte)
+      for (let remaining = report.size; remaining > 0; remaining -= block.length) expected.update(block.subarray(0, Math.min(block.length, remaining)))
+      expectedHash = expected.digest('hex')
+    } else expectedHash ||= createHash('sha256').update(report.text).digest('hex')
     if (data.length !== report.size || hash !== expectedHash) throw new Error(`Downloaded bytes differ: expected ${report.size}, received ${data.length}`)
     console.log(JSON.stringify({ phase: 'verified', bytes: data.length, sha256: hash }))
     shell('shell', 'rm', path)

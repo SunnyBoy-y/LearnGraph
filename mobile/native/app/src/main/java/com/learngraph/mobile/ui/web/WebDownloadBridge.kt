@@ -9,25 +9,52 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.learngraph.mobile.data.DownloadStore
 import com.learngraph.mobile.BuildConfig
+import com.learngraph.mobile.util.DownloadNotificationAccess
 import org.json.JSONObject
 import org.json.JSONTokener
+import android.view.View
+import java.util.WeakHashMap
 
 /** Read the live tab's identity, not the native login snapshot from page creation. */
 internal object WebDownloadBridge {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val chunkBridges = WeakHashMap<WebView, NativeDownloadChunks>()
+
+    private fun script(view: WebView): String {
+        val bridge = chunkBridges[view] ?: error("Download bridge must be prepared before loading a page")
+        return view.context.assets.open("native-download.js").bufferedReader().use { it.readText() }
+            .replace("\"__LG_DOWNLOAD_CAPABILITY__\"", JSONObject.quote(bridge.capability))
+    }
 
     fun prepare(view: WebView, serverUrl: String) {
         val origin = NativeRendererPolicy.origin(serverUrl) ?: return
+        if (!chunkBridges.containsKey(view)) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.addWebMessageListener(view, "LearnGraphDownloadPermission", setOf(origin)) { _, message, source, mainFrame, reply ->
+                    if (!mainFrame || WebShellPolicy.origin(source.toString()) != origin) return@addWebMessageListener
+                    val request = runCatching { JSONObject(message.data.orEmpty()) }.getOrNull() ?: return@addWebMessageListener
+                    val id = request.optString("id").takeIf { it.length in 1..80 } ?: return@addWebMessageListener
+                    DownloadNotificationAccess.request(view.context) { granted ->
+                        runCatching { reply.postMessage(JSONObject().put("id", id).put("granted", granted).toString()) }
+                    }
+                }
+            }
+            val bridge = NativeDownloadChunks(view.context.applicationContext)
+            chunkBridges[view] = bridge
+            view.addJavascriptInterface(bridge, "LearnGraphDownloads")
+            view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) = Unit
+                override fun onViewDetachedFromWindow(view: View) { bridge.dispose() }
+            })
+        }
         if (BuildConfig.DEBUG) Log.d("LearnGraphDownload", "Preparing document download bridge")
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            val script = view.context.assets.open("native-download.js").bufferedReader().use { it.readText() }
-            WebViewCompat.addDocumentStartJavaScript(view, script, setOf(origin))
+            WebViewCompat.addDocumentStartJavaScript(view, script(view), setOf(origin))
         }
     }
 
     fun install(view: WebView) {
-        val script = view.context.assets.open("native-download.js").bufferedReader().use { it.readText() }
-        view.evaluateJavascript(script) { result ->
+        view.evaluateJavascript(script(view)) { result ->
             if (BuildConfig.DEBUG) Log.d("LearnGraphDownload", "Download bridge install result: $result")
         }
     }
@@ -54,11 +81,13 @@ internal object WebDownloadBridge {
                 )
                 return@post
             }
+            DownloadNotificationAccess.run(view.context) permission@{
+            if (!view.isAttachedToWindow || view.url != pageUrl) return@permission
             val sameServer = WebDownloadPolicy.sameOrigin(resolved, serverUrl)
             val agent = userAgent ?: view.settings.userAgentString
             if (!sameServer) {
                 DownloadStore.enqueue(view.context, resolved, contentDisposition, mimeType, agent, fileNameOverride = fileName)
-                return@post
+                return@permission
             }
             view.evaluateJavascript("""(function(){
                 function read(key){try{var v=sessionStorage.getItem(key);if(v!==null)return v}catch(e){}try{return localStorage.getItem(key)}catch(e){return null}}
@@ -77,6 +106,17 @@ internal object WebDownloadBridge {
                     workspaceId = value("workspace"), deviceId = value("device").orEmpty(),
                     cookie = CookieManager.getInstance().getCookie(resolved),
                 )
+            }
+            }
+        }
+    }
+
+    fun saveBase64(view: WebView, serverUrl: String, data: String, name: String?) {
+        mainHandler.post {
+            val page = view.url ?: return@post
+            if (!WebDownloadPolicy.sameOrigin(page, serverUrl)) return@post
+            DownloadNotificationAccess.run(view.context) {
+                if (view.isAttachedToWindow && view.url == page) runCatching { DownloadStore.saveBase64(view.context, data, name) }
             }
         }
     }
