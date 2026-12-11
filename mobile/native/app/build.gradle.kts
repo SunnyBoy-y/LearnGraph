@@ -5,6 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val webShell = providers.gradleProperty("webShell").orNull == "true"
+
 android {
     namespace = "com.learngraph.mobile"
     compileSdk = 35
@@ -13,8 +15,9 @@ android {
         applicationId = "com.learngraph.mobile"
         minSdk = 23
         targetSdk = 35
-        versionCode = 38
-        versionName = "0.18.5"
+        versionCode = if (webShell) 40 else 38
+        versionName = if (webShell) "0.16.2" else "0.18.5"
+        buildConfigField("boolean", "WEB_SHELL", webShell.toString())
     }
 
     buildTypes {
@@ -48,6 +51,9 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+    if (webShell) {
+        androidResources.ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!*~:renderer"
     }
 }
 
@@ -84,6 +90,7 @@ dependencies {
 
 val verifySharedRendererAssets by tasks.registering {
     doLast {
+        if (webShell) return@doLast
         val renderer = file("src/main/assets/renderer")
         check(renderer.resolve("native-renderer.html").isFile && renderer.resolve("native-app.html").isFile && renderer.resolve("manifest-native.json").isFile) {
             "Build the shared renderer first: node mobile/scripts/build-native-renderer.mjs (install frontend dependencies with npm ci)."

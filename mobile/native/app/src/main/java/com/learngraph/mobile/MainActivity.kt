@@ -191,6 +191,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         // 快捷方式/分享在 App 已运行时点击 → 注入动作（网页版消费）
         ShortcutActions.ingestFromIntent(this, intent)
         // 通知「打开会话」→ 注入待打开会话

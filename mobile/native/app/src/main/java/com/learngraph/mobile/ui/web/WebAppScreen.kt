@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -17,15 +18,14 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.SslErrorHandler
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,23 +35,25 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -71,6 +73,14 @@ import com.learngraph.mobile.util.PhotoCapture
 import com.learngraph.mobile.util.WebMicPermissionBridge
 import com.learngraph.mobile.util.parseTrustedOrigin
 import com.learngraph.mobile.util.Haptics
+import com.learngraph.mobile.ui.components.WebGlyph
+import com.learngraph.mobile.ui.components.WebIcon
+import com.learngraph.mobile.data.ShareInbox
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
+import com.learngraph.mobile.ui.connect.ServerHealthPolicy
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -79,7 +89,7 @@ import java.util.UUID
  *  - 无原生控件：没有底栏、没有顶栏按钮；顶部仅一层很薄的白色
  *  - 全屏 WebView 承载网页版；Cookie 保存（登录态跨重启保持）
  *  - 内置下载器：网页下载链接由 DownloadStore 接管（进度/通知/打开/管理），
- *    右下角悬浮入口（仅存在下载任务时显示）进入下载管理页
+ *    顶部工具栏入口（仅存在下载任务时显示）进入下载管理页，不覆盖网页操作
  *  - 登录态注入：localStorage（learngraph.*）写入后 reload 一次
  *  - 系统返回键：WebView 可后退则后退，否则退出
  */
@@ -93,6 +103,10 @@ fun WebAppScreen(
     initialFeature: String? = null,
     initialAuth: AuthStore.AuthState = AuthStore.AuthState(),
     resumeCheckEpoch: Int = 0,
+    remoteOnly: Boolean = false,
+    navigationEpoch: Int = 0,
+    onOpenConnectionSettings: (() -> Unit)? = null,
+    onConnectionError: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as LearnGraphApp
@@ -102,6 +116,51 @@ fun WebAppScreen(
     val downloadTasks by DownloadStore.tasks.collectAsState()
     val activeDownloads = downloadTasks.count { it.status == DownloadStatus.DOWNLOADING }
     val scope = rememberCoroutineScope()
+    var loadingDocument by remember { mutableStateOf(true) }
+    var loadGeneration by remember { mutableIntStateOf(0) }
+    var connectionFailed by remember { mutableStateOf(false) }
+    var pendingShareWake by remember { mutableStateOf(false) }
+    fun wakeShareConsumer(view: WebView) {
+        if (ShareInbox.count(context) == 0) return
+        view.evaluateJavascript("(function(){if(window.__lgShareConsumerReady){window.dispatchEvent(new Event('learngraph:share-inbox'));return true}return false})()") { handled ->
+            if (handled != "true") view.reload()
+        }
+    }
+    fun failConnection(message: String) {
+        if (connectionFailed) return
+        connectionFailed = true
+        loadingDocument = false
+        if (onConnectionError != null) onConnectionError(message) else onLoadFailed()
+    }
+    LaunchedEffect(remoteOnly, authState.baseUrl) {
+        if (!remoteOnly || authState.baseUrl.isBlank()) return@LaunchedEffect
+        try {
+            // A service worker can serve a cached HTTP 200 while the server is down.
+            // Probe outside WebView's cache without delaying the saved webpage.
+            val profile = withTimeout(15_000) {
+                app.api.get("/deployment/profile", auth = false, workspace = false)
+            }
+            if (!ServerHealthPolicy.accepts(profile)) failConnection("此地址不是可用的 LearnGraph 服务器，请检查或更改地址")
+        } catch (error: CancellationException) {
+            if (error is TimeoutCancellationException) failConnection("服务器响应超时，请检查网络或更改地址")
+            else throw error
+        } catch (_: Exception) {
+            failConnection("无法连接 LearnGraph 服务器，请检查网络或更改地址")
+        }
+    }
+    LaunchedEffect(loadGeneration) {
+        if (remoteOnly && loadingDocument) {
+            delay(25_000)
+            if (loadingDocument) failConnection("连接超时，请检查网络或修改服务器地址")
+        }
+    }
+    LaunchedEffect(navigationEpoch) {
+        if (navigationEpoch > 0 && ShareInbox.count(context) > 0) {
+            // Older deployed pages only check their inbox when mounted.
+            val view = webViewRef.value
+            if (view == null || loadingDocument) pendingShareWake = true else wakeShareConsumer(view)
+        }
+    }
     val sidebarActivity = remember { NativeSidebarActivityStore.get(context) }
     val activityScope = remember(authState) {
         NativeCacheStore.scope(authState.baseUrl, authState.workspaceId, authState.userId ?: authState.username, authState.token)
@@ -163,7 +222,10 @@ fun WebAppScreen(
     val networkMonitor = remember {
         ConnectivityMonitor(
             webViewProvider = { webViewRef.value },
-            onOffline = { offline = true },
+            onOffline = {
+                offline = true
+                if (remoteOnly) failConnection("网络已断开，请检查网络或修改服务器地址")
+            },
             onOnline = { wv ->
                 offline = false
                 wv?.reload()
@@ -223,6 +285,31 @@ fun WebAppScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+            if (onOpenConnectionSettings != null || downloadTasks.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().height(48.dp).background(MaterialTheme.colorScheme.surface)
+                    .padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(Uri.parse(authState.baseUrl).host.orEmpty(), Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    if (downloadTasks.isNotEmpty()) {
+                        IconButton(onClick = { leaveWeb(onOpenDownloads) }, modifier = Modifier.size(48.dp)) {
+                            BadgedBox(badge = {
+                                if (activeDownloads > 0) {
+                                    Badge { Text(if (activeDownloads > 99) "99+" else activeDownloads.toString()) }
+                                }
+                            }) {
+                                WebGlyph(WebIcon.Download,
+                                    if (activeDownloads > 0) "下载管理，$activeDownloads 个任务正在下载" else "下载管理")
+                            }
+                        }
+                    }
+                    if (onOpenConnectionSettings != null) {
+                        IconButton(onClick = onOpenConnectionSettings, modifier = Modifier.size(48.dp)) {
+                            WebGlyph(WebIcon.Settings, "连接设置，更改服务器地址")
+                        }
+                    }
+                }
+            }
 
             // 全屏网页（imePadding：键盘弹出时 WebView 整体抬升，输入框不被键盘遮挡；
             // navigationBarsPadding：三键导航时底部内容显示在导航键上方）
@@ -324,23 +411,8 @@ fun WebAppScreen(
                                         scope.launch { runCatching { app.authStore.clearAuth() } }
                                     },
                                     onDownload = { url, fileName ->
-                                        val appCtx = ctx.applicationContext
-                                        val token = if (isSameServer(Uri.parse(url), app.api.baseUrl)) {
-                                            authState.token
-                                        } else {
-                                            null
-                                        }
-                                        scope.launch {
-                                            runCatching {
-                                                DownloadStore.enqueue(
-                                                    appCtx,
-                                                    url,
-                                                    authToken = token,
-                                                    fileNameOverride = fileName,
-                                                    workspaceId = authState.workspaceId,
-                                                    deviceId = authState.deviceId,
-                                                )
-                                            }
+                                        webViewRef.value?.let { view ->
+                                            WebDownloadBridge.download(view, app.api.baseUrl, url, fileName)
                                         }
                                     },
                                     onSaveBase64 = { dataUrl, fileName ->
@@ -355,18 +427,10 @@ fun WebAppScreen(
                                             .encode(com.learngraph.mobile.data.ShareInbox.list(ctx.applicationContext))
                                     },
                                     onClearInboxItem = { id ->
-                                        scope.launch {
-                                            runCatching {
-                                                com.learngraph.mobile.data.ShareInbox.remove(ctx.applicationContext, id)
-                                            }
-                                        }
+                                        ShareInbox.remove(ctx.applicationContext, id)
                                     },
                                     onClearInbox = {
-                                        scope.launch {
-                                            runCatching {
-                                                com.learngraph.mobile.data.ShareInbox.clear(ctx.applicationContext)
-                                            }
-                                        }
+                                        ShareInbox.clear(ctx.applicationContext)
                                     },
                                     onGetInboxImageDataUrl = { id ->
                                         com.learngraph.mobile.data.ShareInbox.imageDataUrl(ctx.applicationContext, id)
@@ -389,6 +453,7 @@ fun WebAppScreen(
                                 private var offlineFallbackUrl: String? = null
 
                                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                    if (remoteOnly) return null
                                     val current = authState
                                     if (current.token != app.api.token || current.workspaceId != app.api.workspaceId ||
                                         !NativeRendererPolicy.sameOrigin(current.baseUrl, app.api.baseUrl)) return null
@@ -418,6 +483,18 @@ fun WebAppScreen(
 
                                 override fun onPageFinished(view: WebView, url: String?) {
                                     super.onPageFinished(view, url)
+                                    // Downloads must not depend on unrelated login/parity injection succeeding.
+                                    if (url != null && WebDownloadPolicy.sameOrigin(url, app.api.baseUrl)) {
+                                        runCatching { WebDownloadBridge.install(view) }.onFailure {
+                                            android.util.Log.w("LearnGraphDownload", "Could not install download bridge", it)
+                                        }
+                                    }
+                                    if (loadFailed || connectionFailed) return
+                                    loadingDocument = false
+                                    if (pendingShareWake) {
+                                        pendingShareWake = false
+                                        wakeShareConsumer(view)
+                                    }
                                     try {
                                         if (!offlineDocumentActive) {
                                             NativeRendererPolicy.recordServedWebShell(url, app.api.baseUrl)
@@ -462,6 +539,8 @@ fun WebAppScreen(
 
                                 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(view, url, favicon)
+                                    loadingDocument = true
+                                    loadGeneration++
                                     offlineDocumentActive = url != null && url == offlineFallbackUrl
                                     activityScope?.let { sidebarActivity.releaseOwner(it, documentOwner) }
                                     documentOwner = UUID.randomUUID().toString()
@@ -478,6 +557,10 @@ fun WebAppScreen(
                                     super.onReceivedError(view, request, error)
                                     if (request.isForMainFrame && !loadFailed) {
                                         loadFailed = true
+                                        if (remoteOnly) {
+                                            failConnection("无法打开网页，请检查网络和服务器地址（${error.errorCode}）")
+                                            return
+                                        }
                                         val failedUrl = request.url.toString()
                                         val current = authState
                                         if (error.errorCode !in setOf(
@@ -506,6 +589,22 @@ fun WebAppScreen(
                                     }
                                 }
 
+                                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                                    super.onReceivedHttpError(view, request, response)
+                                    if (remoteOnly && request.isForMainFrame && !loadFailed) {
+                                        loadFailed = true
+                                        failConnection("服务器返回 HTTP ${response.statusCode}，请检查或更改地址")
+                                    }
+                                }
+
+                                override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                                    handler.cancel()
+                                    if (remoteOnly && !loadFailed && error.url == view.url) {
+                                        loadFailed = true
+                                        failConnection("服务器安全证书异常，请检查 HTTPS 地址和证书")
+                                    }
+                                }
+
                                 /**
                                  * WebView renderer 进程崩溃接管（API 26+，Android 8+）。
                                  *
@@ -528,6 +627,13 @@ fun WebAppScreen(
                                     } catch (_: Exception) {
                                     }
                                     loadFailed = true
+                                    if (remoteOnly) {
+                                        (view.parent as? ViewGroup)?.removeView(view)
+                                        view.destroy()
+                                        webViewRef.value = null
+                                        failConnection("网页进程已退出，请重新连接")
+                                        return true
+                                    }
                                     val target = view.url ?: app.api.baseUrl
                                     val current = authState
                                     val retryUrl = target
@@ -620,16 +726,13 @@ fun WebAppScreen(
                             // 内置下载器：拦截网页下载
                             setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                                 requestNotifPermissionIfNeeded()
-                                val token = if (isSameServer(Uri.parse(url), app.api.baseUrl)) authState.token else null
-                                DownloadStore.enqueue(
-                                    context = ctx,
+                                WebDownloadBridge.download(
+                                    view = this,
+                                    serverUrl = app.api.baseUrl,
                                     url = url,
                                     contentDisposition = contentDisposition,
                                     mimeType = mimeType,
                                     userAgent = userAgent,
-                                    authToken = token,
-                                    workspaceId = authState.workspaceId,
-                                    deviceId = authState.deviceId,
                                 )
                             }
 
@@ -681,6 +784,7 @@ fun WebAppScreen(
                             }
 
                             webViewRef.value = this
+                            WebDownloadBridge.prepare(this, app.api.baseUrl)
                             knownWebClientVersion = null
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
                             PhotoCapture.setWebView(this)
@@ -707,7 +811,8 @@ fun WebAppScreen(
                             }.toString().replace("<", "\\u003c")
                             val quotedTarget = org.json.JSONObject.quote(target).replace("<", "\\u003c")
                             val bootstrap = """<!doctype html><meta charset="utf-8"><script>(function(){var a=$handoff;Object.keys(a).forEach(function(k){[localStorage,sessionStorage].forEach(function(s){if(a[k]===null)s.removeItem(k);else s.setItem(k,a[k]);});});location.replace($quotedTarget);})()</script>"""
-                            loadDataWithBaseURL(app.api.baseUrl, bootstrap, "text/html", "UTF-8", null)
+                            if (remoteOnly) loadUrl(target)
+                            else loadDataWithBaseURL(app.api.baseUrl, bootstrap, "text/html", "UTF-8", null)
                         }
                     },
                     update = { },
@@ -728,32 +833,6 @@ fun WebAppScreen(
             }
         }
 
-        // 右下角悬浮下载入口（仅存在下载任务时显示，不破坏纯网页体验）
-        if (downloadTasks.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(16.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xEFFFFFFF))
-                    .clickable(onClick = { leaveWeb(onOpenDownloads) })
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "↓",
-                    fontSize = 16.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = if (activeDownloads > 0) "$activeDownloads 个下载中" else "下载",
-                    fontSize = 13.sp,
-                    color = Color(0xFF2A2E35),
-                )
-            }
-        }
     }
 }
 
@@ -920,24 +999,41 @@ private class ConnectivityMonitor(
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     @Volatile
     private var registered = false
+    private var currentNetwork: android.net.Network? = null
+    private var disconnected = false
 
     private val callback = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onLost(network: android.net.Network) {
-            mainHandler.post { if (registered) onOffline() }
+            mainHandler.post {
+                if (registered && currentNetwork == network) {
+                    currentNetwork = null
+                    disconnected = true
+                    onOffline()
+                }
+            }
         }
 
         override fun onAvailable(network: android.net.Network) {
-            // 注册本身会立即触发一次 onAvailable：仅当之后真的断开又恢复才 reload
-            if (!registered) return
-            mainHandler.post { if (registered) onOnline(webViewProvider()) }
+            mainHandler.post {
+                if (registered) {
+                    currentNetwork = network
+                    if (disconnected) onOnline(webViewProvider())
+                    disconnected = false
+                }
+            }
         }
     }
 
     fun register(context: Context) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         registered = true
+        currentNetwork = cm.activeNetwork
+        disconnected = currentNetwork == null
+        if (disconnected) mainHandler.post { if (registered && disconnected) onOffline() }
         runCatching {
-            cm.registerDefaultNetworkCallback(callback)
+            if (Build.VERSION.SDK_INT >= 24) cm.registerDefaultNetworkCallback(callback)
+            else cm.registerNetworkCallback(android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), callback)
         }
     }
 

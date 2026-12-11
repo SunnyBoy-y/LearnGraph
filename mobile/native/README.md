@@ -1,5 +1,19 @@
 # LearnGraph Android 0.18.4
 
+## 0.16 网页壳维护版
+
+`mobile` 目录运行 `npm run apk:webshell`，或在此目录运行 `./gradlew :app:assembleDebug -PwebShell=true`，生成 `0.16.2`（versionCode 40）。默认原生版构建仍为 `0.18.5`，两条入口互不替换。网页壳直接加载上次保存的服务器网页，不捆绑 renderer 资源，也不先进入原生登录或聊天页。
+
+0.16.2 修复网页壳下载：每次下载读取当前页面的 sessionStorage / localStorage 登录凭证、工作区与设备标识，并携带同源 Cookie，不再依赖建页时的原生登录快照。相对地址先解析；网页导出的 Blob / data URL（包括脱离 DOM 的下载链接）改由 WebView 读取并经原生 base64 通道保存，不再交给 OkHttp 请求。下载接管在受信任页面的文档启动时注册，旧 WebView 在页面完成时补装；不依赖其他 UI 或登录注入脚本。跨源下载及重定向不携带认证、工作区、设备或 Cookie，失败重试保留原文件名。纯前端导出仍受既有 20 MiB bridge 上限约束，服务器文件直接流式下载不受此上限限制。
+
+下载回归：仓库根目录运行 `node --test mobile/native/tools/native-download.test.mjs`；安卓单元测试在本目录运行 `./gradlew :app:testDebugUnitTest -PwebShell=true`。安装主包与 `assembleDebugAndroidTest` 测试包后，运行 `adb shell am instrument -w com.learngraph.mobile.test/com.learngraph.mobile.fixture.DownloadBridgeRunner`，只使用本机回环服务器、独立页面存储与临时文件验证下载，不改变真实账号和服务器配置。已登录真实网页的手机可运行 `node mobile/native/tools/probe-webview-download.mjs --verify` 与 `node mobile/native/tools/probe-webview-download.mjs --blob --verify`，逐字节校验真实文件及导出文件；校验成功后删除对应临时文件。
+
+首次启动、地址无效、主网页连接失败、HTTP 错误、证书异常和 25 秒加载超时会进入连接设置；网页上方齿轮可随时修改地址。启动还会并行执行上限 15 秒、不经过 Service Worker 的服务器健康检查，避免缓存网页的 HTTP 200 掩盖服务器断线。保留已有生物识别门禁和登录存储。分享接收支持文本、富文本、单文件、多文件及 ClipData，文件在 IO 线程限量复制，接收后打开主界面；单文件上限 15 MiB。新版网页使用带确认的逐项消费，失败文件保留，可在回前台或联网后重试。旧服务器网页仍兼容通过重新加载接收新分享，但其上传失败保护需要部署本次前端修改后才完整生效。
+
+回归测试：`./gradlew :app:testDebugUnitTest -PwebShell=true`；前端 `npx vitest run src/features/mobile/PendingShareConsumer.test.tsx`。`assembleDebugAndroidTest` 还会生成仅用于验收的独立分享发送器，支持 `text`、`single`、`multiple`、`clip-only`、`oversize`；测试发送器不包含在正式 APK 中。
+
+安装主包和测试包后，运行 `node tools/run-share-storage-test.mjs` 可在手机验证私有跨应用 URI 授权、文件内容、连续保存、逐项清理和超限拒收。只创建和删除测试条目，不修改服务器地址、账号或生物识别开关；收件箱接近上限时拒绝测试，以免挤掉已有分享。验收结束可卸载 `com.learngraph.mobile.test`，不要卸载主应用。
+
 应用默认进入 Kotlin / Jetpack Compose 的登录、聊天与会话侧栏。输入、流式传输、本地缓存、重试、停止、队列、滚动与抽屉由原生处理；消息和右侧图谱使用打包在 APK 内的现有 Web 组件，由安卓系统 WebView 渲染。主聊天以现有 WebUI 手机端为基准。
 
 UI 依据 `frontend/src/index.css` 的最终级联和 `chat-pages.tsx` / `use-conversation-scroll-controller.ts`：悬浮导航及模型胶囊、左对齐空态、12dp 内容边距、80% 用户气泡、20dp 输入框、目标/联网工具条、40dp 输入动作、深浅主题、抽屉 320ms 指定曲线与阅读锚。`answer.started` 保留最终正文边界与冻结思考时间，思考与工具过程共用一条过程链；文本与思考增量分别按约 50ms / 16ms 合批显示。

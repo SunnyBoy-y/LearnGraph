@@ -49,6 +49,10 @@ object Routes {
 /** Native authentication and conversations are the normal path; web features remain an explicit destination. */
 @Composable
 fun AppNav(startAtConnect: Boolean = false) {
+    if (com.learngraph.mobile.BuildConfig.WEB_SHELL) {
+        WebShellNav(startAtConnect)
+        return
+    }
     val context = LocalContext.current
     val app = context.applicationContext as LearnGraphApp
     val authState by app.authStore.state.collectAsState(initial = null)
@@ -120,7 +124,7 @@ fun AppNav(startAtConnect: Boolean = false) {
                         if (!navController.popBackStack(Routes.HOME, false)) goHome()
                     }
                 }
-                pending.isNotBlank() -> {
+                pending.isNotBlank() || ShareInbox.count(context) > 0 -> {
                     if (currentEntry?.destination?.route == Routes.WEBAPP) webEpoch++ else openWeb(null)
                 }
             }

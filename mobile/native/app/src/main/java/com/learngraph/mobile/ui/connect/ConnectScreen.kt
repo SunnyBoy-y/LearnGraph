@@ -49,10 +49,7 @@ import com.learngraph.mobile.data.ShareInbox
 import kotlinx.coroutines.launch
 
 fun normalizeBaseUrl(input: String): String {
-    var value = input.trim()
-    if (value.isEmpty()) return ""
-    if (!value.startsWith("http://") && !value.startsWith("https://")) value = "http://$value"
-    return value.trimEnd('/')
+    return ServerAddress.normalize(input).orEmpty()
 }
 
 /**
@@ -65,7 +62,7 @@ fun normalizeBaseUrl(input: String): String {
  *  - 收件箱提示：有未处理的分享内容时提示
  */
 @Composable
-fun ConnectScreen(onConnected: () -> Unit) {
+fun ConnectScreen(onConnected: () -> Unit, initialError: String? = null) {
     val context = LocalContext.current
     val app = context.applicationContext as LearnGraphApp
     val scope = rememberCoroutineScope()
@@ -73,7 +70,7 @@ fun ConnectScreen(onConnected: () -> Unit) {
 
     var address by rememberSaveable { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember(initialError) { mutableStateOf(initialError) }
     var biometricOn by rememberSaveable { mutableStateOf(readBiometric(context)) }
     var hapticOn by rememberSaveable { mutableStateOf(readHaptic(context)) }
     val inboxCount = remember { mutableStateOf(ShareInbox.count(context.applicationContext)) }
@@ -137,7 +134,7 @@ fun ConnectScreen(onConnected: () -> Unit) {
 
         OutlinedTextField(
             value = address,
-            onValueChange = { address = it },
+            onValueChange = { address = it; error = null },
             modifier = Modifier.fillMaxWidth(),
             label = { Text("服务器地址") },
             placeholder = { Text("http://192.168.1.5:18000") },
@@ -172,7 +169,7 @@ fun ConnectScreen(onConnected: () -> Unit) {
             onClick = {
                 val normalized = normalizeBaseUrl(address)
                 if (normalized.isEmpty()) {
-                    error = "请输入服务器地址"
+                    error = "请输入有效的 HTTP 或 HTTPS 服务器地址"
                     return@Button
                 }
                 loading = true
@@ -181,7 +178,9 @@ fun ConnectScreen(onConnected: () -> Unit) {
                     try {
                         val probe = com.learngraph.mobile.data.ApiClient(kotlinx.serialization.json.Json { ignoreUnknownKeys = true })
                         probe.baseUrl = normalized
-                        probe.get("/deployment/profile", auth = false, workspace = false)
+                        check(ServerHealthPolicy.accepts(probe.get("/deployment/profile", auth = false, workspace = false))) {
+                            "此地址不是可用的 LearnGraph 服务器"
+                        }
                         if (normalized != authState.baseUrl) {
                             app.authStore.clearAuth()
                             app.api.token = null

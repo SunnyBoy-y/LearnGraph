@@ -64,6 +64,7 @@ object ShareInbox {
     // ------------------------------------------------------------------ //
 
     /** 从分享 Intent 读取 EXTRA_TEXT 存入收件箱（自动截断超长文本）。 */
+    @Synchronized
     fun addText(context: Context, text: String, source: String = ""): Item {
         val trimmed = text.trim()
         val item = Item(
@@ -80,30 +81,29 @@ object ShareInbox {
      * 从 content:// 或 file:// URI 复制任意文件到应用私有缓存并登记（通用）。
      * 失败（URI 无权限/损坏/超限）返回 null。
      */
-    fun addFile(context: Context, uri: Uri, source: String = ""): Item? {
+    @Synchronized
+    fun addFile(context: Context, uri: Uri, source: String = "", mimeHint: String? = null): Item? {
+        var target: File? = null
         return try {
             val resolver = context.contentResolver
-            val mime = resolver.getType(uri) ?: "application/octet-stream"
+            val mime = resolver.getType(uri) ?: mimeHint?.takeUnless { '*' in it } ?: "application/octet-stream"
             val name = queryDisplayName(resolver, uri)
                 ?: "share-${System.currentTimeMillis()}"
             val ext = guessFileExtension(name, mime)
             val dir = File(context.filesDir, "inbox").apply { mkdirs() }
-            val target = File(dir, "${UUID.randomUUID()}.$ext")
+            val id = UUID.randomUUID().toString()
+            val destination = File(dir, "$id.$ext")
+            target = destination
 
             resolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            } ?: return null
-
-            if (target.length() > MAX_FILE_BYTES) {
-                target.delete()
-                return null
-            }
+                destination.outputStream().use { output -> ShareFileStorage.copyLimited(input, output, MAX_FILE_BYTES.toLong()) }
+            } ?: throw java.io.IOException("Cannot read shared file")
 
             val item = Item(
-                id = UUID.randomUUID().toString(),
+                id = id,
                 kind = "file",
                 text = "",
-                imagePath = target.absolutePath,
+                imagePath = destination.absolutePath,
                 mime = mime,
                 name = name,
                 source = source,
@@ -111,6 +111,7 @@ object ShareInbox {
             addItem(context, item)
             item
         } catch (_: Exception) {
+            target?.delete()
             null
         }
     }
@@ -119,6 +120,7 @@ object ShareInbox {
     // 读取 / 删除
     // ------------------------------------------------------------------ //
 
+    @Synchronized
     fun list(context: Context): List<Item> {
         val raw = prefs(context).getString(KEY_ITEMS, null) ?: return emptyList()
         return try {
@@ -130,17 +132,20 @@ object ShareInbox {
 
     fun count(context: Context): Int = list(context).size
 
+    @Synchronized
     fun remove(context: Context, id: String) {
         val updated = list(context).filterNot { it.id == id }
         save(context, updated)
     }
 
+    @Synchronized
     fun clear(context: Context) {
         save(context, emptyList())
         File(context.filesDir, "inbox").listFiles()?.forEach { it.delete() }
     }
 
     /** 文件转 base64 data URL 供网页版直接上传（限制大小防撑爆 bridge）。 */
+    @Synchronized
     fun fileDataUrl(context: Context, id: String): String? {
         val item = list(context).firstOrNull { it.id == id } ?: return null
         if (item.kind != "file" && item.kind != "image") return null
@@ -171,11 +176,8 @@ object ShareInbox {
     private fun save(context: Context, items: List<Item>) {
         prefs(context).edit().putString(KEY_ITEMS, json.encodeToString(items)).apply()
         // 清理已被删除条目对应的孤儿文件
-        val keepIds = items.mapTo(HashSet()) { it.id }
-        File(context.filesDir, "inbox").listFiles()?.forEach { file ->
-            val id = file.name.substringBeforeLast('.').takeIf { keepIds.contains(it) }
-            if (id == null) file.delete()
-        }
+        // Older releases used unrelated UUIDs for metadata and filenames.
+        ShareFileStorage.prune(File(context.filesDir, "inbox"), items.map { it.imagePath })
     }
 
     private fun prefs(context: Context) =

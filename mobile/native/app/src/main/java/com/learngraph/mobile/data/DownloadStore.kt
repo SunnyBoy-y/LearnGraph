@@ -43,6 +43,7 @@ data class DownloadTask(
     val authToken: String? = null,
     val workspaceId: String? = null,
     val deviceId: String = "",
+    val cookie: String? = null,
     val totalBytes: Long? = null,
     val downloadedBytes: Long = 0,
     val status: DownloadStatus = DownloadStatus.DOWNLOADING,
@@ -64,6 +65,15 @@ object DownloadStore {
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .addNetworkInterceptor { chain ->
+            val original = chain.call().request().url
+            val current = chain.request().url
+            val sameOrigin = original.scheme == current.scheme && original.host == current.host && original.port == current.port
+            val request = if (sameOrigin) chain.request() else chain.request().newBuilder()
+                .removeHeader("Authorization").removeHeader("X-Workspace-ID")
+                .removeHeader("X-Device-ID").removeHeader("Cookie").build()
+            chain.proceed(request)
+        }
         .build()
 
     private val _tasks = MutableStateFlow<List<DownloadTask>>(emptyList())
@@ -92,6 +102,7 @@ object DownloadStore {
         fileNameOverride: String? = null,
         workspaceId: String? = null,
         deviceId: String = "",
+        cookie: String? = null,
     ): String {
         val ctx = context.applicationContext
         appContext = ctx
@@ -111,6 +122,7 @@ object DownloadStore {
                 authToken = authToken,
                 workspaceId = workspaceId,
                 deviceId = deviceId,
+                cookie = cookie,
             ),
         ) + it }
         ensureChannel(ctx)
@@ -127,6 +139,7 @@ object DownloadStore {
                         // 同源 API 文件/备份下载必须带上，否则必然失败。
                         if (!workspaceId.isNullOrBlank()) header("X-Workspace-ID", workspaceId)
                         if (deviceId.isNotBlank()) header("X-Device-ID", deviceId)
+                        if (!cookie.isNullOrBlank()) header("Cookie", cookie)
                     }
                     .build()
                 val response = http.newCall(request).execute()
@@ -243,8 +256,10 @@ object DownloadStore {
             t.mimeType,
             t.userAgent,
             t.authToken,
+            fileNameOverride = t.fileName,
             workspaceId = t.workspaceId,
             deviceId = t.deviceId,
+            cookie = t.cookie,
         )
     }
 

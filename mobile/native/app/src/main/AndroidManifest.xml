@@ -42,6 +42,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:launchMode="singleTask"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
@@ -56,7 +57,6 @@
             android:name=".ShareReceiverActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:noHistory="true"
             android:theme="@style/Theme.LearnGraph.Transparent">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
