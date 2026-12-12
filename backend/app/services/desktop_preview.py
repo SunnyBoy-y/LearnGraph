@@ -137,7 +137,9 @@ def status(runtime, session_id, preview_id):
     ready = False
     if running:
         try:
-            with httpx.Client(timeout=.5, trust_env=False) as client:
+            # Static files require two supervised file-worker requests.
+            timeout = 2 if record['server'] is not None else .5
+            with httpx.Client(timeout=timeout, trust_env=False) as client:
                 response = client.get(record['url'])
             ready = 200 <= response.status_code < 400
         except httpx.HTTPError:

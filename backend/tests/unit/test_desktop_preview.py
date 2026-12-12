@@ -82,6 +82,24 @@ def test_legacy_project_gets_persisted_root_and_child_uses_it(native):
     assert preparation.workspace_context(runtime, 'preview-chat') == first
 
 
+def test_static_preview_status_waits_for_supervised_file_reads(native, monkeypatch):
+    from app.services import desktop_file_io, desktop_preview_server
+    runtime, _, root = native
+    (root / 'index.html').write_text('<p>Slow supervised preview</p>')
+    request = desktop_file_io.request
+
+    def delayed_request(payload, **kwargs):
+        time.sleep(.3)
+        return request(payload, **kwargs)
+
+    monkeypatch.setattr(desktop_preview_server, 'desktop_file_io',
+        NS(normalize=desktop_file_io.normalize, request=delayed_request))
+    result, _ = dispatch(runtime, preview.START, {})
+    assert result['ready'], result
+    state, _ = dispatch(runtime, preview.STATUS, {'preview_id': result['preview_id']})
+    assert state['ready'], state
+
+
 def test_static_preview_full_dispatch_live_edits_assets_sdk_and_stop(native):
     runtime, _, root = native
     output = root / 'site'
