@@ -20,6 +20,7 @@ from app.domain.schemas.chat import (
     MessageCreateRequest,
     WorkspaceActiveResource,
     WorkspaceContextSnapshot,
+    WorkspaceOpenResource,
     WorkspacePinnedReference,
     WorkspaceSelectionSnapshot,
 )
@@ -301,3 +302,33 @@ def test_agent_resource_tools_and_workspace_context_formatting(db_and_workspace)
     assert "第 12/40 页" in formatted
     assert "第一段现象引出" in formatted
     assert "不强制限定对话范围" in formatted
+
+    long_path_id = "path:87c50b9e-9d25-47e7-8823-8ebffd4a90ab:" + ("a" * 300)
+    long_req = MessageCreateRequest(
+        content="当前有哪些 git 记录",
+        workspace_context=WorkspaceContextSnapshot(
+            active_tab_kind="learning",
+            open_resources=[
+                WorkspaceOpenResource(kind="file", id=long_path_id, title="L2-寝室检查优秀记录+1分.png"),
+            ],
+            active_resource=WorkspaceActiveResource(
+                kind="file",
+                id=long_path_id,
+                title="L2-寝室检查优秀记录+1分.png",
+            ),
+            selection=WorkspaceSelectionSnapshot(
+                resource_id=long_path_id,
+                title="L2-寝室检查优秀记录+1分.png",
+                text="片段",
+            ),
+            pinned_references=[
+                WorkspacePinnedReference(
+                    kind="file",
+                    resource_id=long_path_id,
+                    title="L2-寝室检查优秀记录+1分.png",
+                )
+            ],
+        ),
+    )
+    assert long_req.workspace_context is not None
+    assert long_req.workspace_context.open_resources[0].id == long_path_id

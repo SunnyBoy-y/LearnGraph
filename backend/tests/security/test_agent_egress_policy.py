@@ -172,6 +172,7 @@ def test_ensure_policy_drops_consumed_lease(db: Session, settings, policy_dir: P
 
 def test_ensure_policy_no_approvals_fails_closed(db: Session, settings, policy_dir: Path, monkeypatch):
     monkeypatch.setattr("app.providers.factory.access_allow_all", lambda *_a, **_k: False)
+    monkeypatch.setattr("app.providers.factory.sandbox_egress_allow_public", lambda *_a, **_k: False)
     service = EgressApprovalService(db, WORKSPACE, settings)
     assert service.ensure_agent_egress_policy() is None
     assert not (policy_dir / f"{WORKSPACE}.json").exists()

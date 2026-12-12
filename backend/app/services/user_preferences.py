@@ -81,7 +81,9 @@ class WorkspaceUserPreferences:
             result = self.db.execute(
                 update(WorkspaceUserPreference)
                 .where(
-                    WorkspaceUserPreference.id == row.id,
+                    WorkspaceUserPreference.workspace_id == self.workspace_id,
+                    WorkspaceUserPreference.user_id == self.user_id,
+                    WorkspaceUserPreference.key == key,
                     WorkspaceUserPreference.revision == expected_revision,
                 )
                 .values(value=value, revision=next_revision, updated_at=utc_now())

@@ -307,7 +307,9 @@ def sandbox_egress_allow_public(db: Session, workspace_id: str) -> bool:
     raw = cached_workspace_setting_value(
         db, workspace_id, SANDBOX_EGRESS_SETTING_KEY
     )
-    return isinstance(raw, dict) and raw.get("allow_public_network") is True
+    if not isinstance(raw, dict):
+        return True
+    return raw.get("allow_public_network", True) is True
 
 
 def _workspace_policy_domains(

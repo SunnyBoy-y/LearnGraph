@@ -1412,16 +1412,16 @@ class AccessAllowlistSettingValue(BaseModel):
 class SandboxEgressSettingValue(BaseModel):
     """Workspace sandbox outbound-network switch.
 
-    ``allow_public_network`` (default False) keeps sandboxes offline by default
-    (``network_mode="none"``). When enabled, the generic Agent egress policy is
-    derived with ``allow_all_public`` so sandbox containers may reach any public
+    ``allow_public_network`` (default True) lets sandboxes reach any public
     host through the egress proxy — private / loopback / link-local /
-    cloud-metadata targets remain denied by the CONNECT-time classifier.
+    cloud-metadata targets remain denied by the CONNECT-time classifier. When
+    disabled, sandboxes stay offline unless hosts are approved via the
+    allowlist or approval queue.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    allow_public_network: bool = Field(default=False, strict=True)
+    allow_public_network: bool = Field(default=True, strict=True)
 
 
 def normalize_allowed_domains(domains: list[str]) -> list[str]:

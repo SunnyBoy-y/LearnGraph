@@ -34,14 +34,16 @@ def build(root: Path, overwrite: bool) -> Path:
     if index.is_file() and not (root / "package.json").is_file():
         # Plain single-file HTML: no build step; treat the file itself as dist.
         dist = root / "dist"
-        if dist.exists() and not overwrite:
-            raise RuntimeError("dist exists; pass --overwrite to replace")
+        if dist.exists():
+            if not overwrite:
+                raise RuntimeError("dist exists; pass --overwrite to replace")
+            shutil.rmtree(dist)
         dist.mkdir(parents=True, exist_ok=True)
         shutil.copy2(index, dist / "index.html")
         return dist
     if not (root / "package.json").is_file():
         raise RuntimeError("no package.json; scaffold a project first (scaffold_vite.py)")
-    if not (root / "node_modules").exists():
+    if not (root / "node_modules").exists() and not Path("/node_modules").is_dir():
         raise RuntimeError("node_modules missing; cannot build offline (no npm install allowed)")
     _run(["npm", "run", "build"], cwd=root)
     dist = root / "dist"

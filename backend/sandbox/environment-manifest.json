@@ -2,9 +2,16 @@
   "schema_version": "1.0",
   "runtime": "unified-python-node-browser",
   "workspace_root": "/workspace",
+  "node_modules_path": "/node_modules",
   "network": "offline_by_default",
-  "browser": {"name": "chromium", "executable_path": "/usr/bin/chromium"},
-  "binaries": ["python", "node", "npm", "chromium", "ffmpeg", "ffprobe", "antiword", "catppt", "7z", "git", "jq", "zip", "unzip"],
+  "browser": {
+    "name": "chromium",
+    "executable_path": "/usr/local/bin/chromium",
+    "raw_executable_path": "/usr/bin/chromium",
+    "launch_helper": "/opt/learngraph/browser-launch.js",
+    "playwright_package": "playwright-core"
+  },
+  "binaries": ["python", "node", "npm", "chromium", "rg", "ffmpeg", "ffprobe", "antiword", "catppt", "7z", "git", "jq", "zip", "unzip"],
   "python_packages": ["Pillow", "pypdf", "openpyxl", "pandas", "mammoth", "playwright-core", "learngraph_tasks"],
-  "node_packages": ["playwright-core", "vite", "react", "react-dom", "vue", "three", "echarts", "d3", "matter-js", "p5", "typescript", "tsx"]
+  "node_packages": ["playwright-core", "vite", "react", "react-dom", "vue", "three", "echarts", "d3", "matter-js", "p5", "lucide-react", "typescript", "tsx", "pptxgenjs", "@vitejs/plugin-react", "@vitejs/plugin-vue", "vite-plugin-singlefile"]
 }

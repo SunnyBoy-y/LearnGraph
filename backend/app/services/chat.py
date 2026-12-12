@@ -4366,6 +4366,10 @@ class ChatService:
                 recent = provider_trace.get("prompt_cache_diagnostics", [])[-7:]
                 usage = getattr(self.model_provider, "last_usage", {}) or {}
                 reported = {key: usage[key] for key in ("input_tokens", "cached_input_tokens", "cache_creation_input_tokens") if key in usage}
+                cached = reported.get("cached_input_tokens")
+                reported["cache_status"] = (
+                    "not_reported" if cached is None else "reported_hit" if cached else "reported_zero"
+                )
                 provider_trace["prompt_cache_diagnostics"] = [*recent, {"attempt": attempt_no, **diagnostics, **reported}]
 
     def _stream_rich_answer(self, prompt, *, on_start=None):

@@ -3900,7 +3900,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                         "properties": {
                             "path": {"type": "string"},
                             "content": {"type": "string"},
-                            "expected_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                            "expected_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Optional SHA-256 hash of the expected file version; omit to automatically use the version observed by the last sandbox_read_file."},
                             "sandbox_session_id": session_property,
                         },
                         "required": ["path", "content"],
@@ -3919,7 +3919,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                             "path": {"type": "string"},
                             "old_string": {"type": "string"},
                             "new_string": {"type": "string"},
-                            "expected_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                            "expected_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Optional SHA-256 hash of the expected file version; omit to automatically use the version observed by the last sandbox_read_file."},
                             "replace_all": {"type": "boolean", "description": "Replace every occurrence instead of requiring exactly one match (safety cap 100)."},
                             "sandbox_session_id": session_property,
                         },
@@ -3971,7 +3971,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 "type": "function",
                 "function": {
                     "name": "sandbox_grep",
-                    "description": "Search workspace file contents with a regular expression and return matching lines with optional context. Set include_content=true to also get a per-file hit snippet so you can judge a match without a follow-up read_file call. Use this instead of sandbox_exec for locating symbols, error strings, or patterns before editing — it runs host-side without starting a container command. Searches the durable session workspace (chat attachments and files written by sandbox tools); files created by sandbox_exec inside the container are not indexed — read those files first or search them inside the script.",
+                    "description": "Search workspace file contents with a regular expression and return matching lines with optional context. Set include_content=true to also get a per-file hit snippet so you can judge a match without a follow-up read_file call. Use this instead of sandbox_exec for locating symbols, error strings, or patterns before editing — it runs host-side without starting a container command. Searches the active session workspace (chat attachments, files written by sandbox tools, and live files created or modified by sandbox_exec inside the container).",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -4932,6 +4932,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 ).validate_interaction_contract(
                     chat_session_id=chat_session_id,
                     path=str(payload.get("path") or ""),
+                    sandbox_session_id=payload.get("sandbox_session_id") if isinstance(payload.get("sandbox_session_id"), str) else None,
                 )
             if name == "sandbox_validate_web_app":
                 from app.services.subapp_bundles import SubAppBundleService

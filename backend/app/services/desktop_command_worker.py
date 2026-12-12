@@ -9,6 +9,22 @@ import threading
 import time
 
 
+# This worker also runs directly under python -I. Keep the shared policy import-free.
+HOST_ENV_NAMES = frozenset({
+    'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'TEMP', 'TMP', 'PATHEXT', 'COMSPEC',
+    'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA', 'APPDATA',
+    'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'PROGRAMDATA', 'ALLUSERSPROFILE',
+    'COMMONPROGRAMFILES', 'COMMONPROGRAMFILES(X86)', 'COMMONPROGRAMW6432',
+    'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS',
+    'FLUTTER_ROOT', 'PUB_CACHE', 'NSIS_HOME', 'JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+})
+SKILL_ENV_NAMES = frozenset({
+    'LEARNGRAPH_SKILL_ROOT', 'LEARNGRAPH_WORKSPACE_ROOT', 'LEARNGRAPH_OUTPUT_DIR', 'PYTHONPATH',
+})
+COMMAND_ENV_NAMES = HOST_ENV_NAMES | SKILL_ENV_NAMES | {'PATH', 'PYTHONIOENCODING', 'PYTHONUTF8'}
+
+
 def run(payload):
     helpers=runpy.run_path(str(Path(__file__).with_name('desktop_file_worker.py')))
     proof=payload.get('cwd_info') or {'root':payload['cwd'],'path':''}
@@ -20,13 +36,16 @@ def run(payload):
     if payload.get('binary_identity') is not None:
         helpers['runtime_info']({'runtime':'python','python':payload['binary'],'identity':payload['binary_identity']})
     command=helpers['command_launch_args'](payload['binary'],payload['arguments'])
-    allowed={'SYSTEMROOT','WINDIR','TEMP','TMP','PATHEXT','USERPROFILE','LOCALAPPDATA','APPDATA','PATH',
-        'PYTHONIOENCODING','PYTHONUTF8','PYTHONPATH','LEARNGRAPH_SKILL_ROOT','LEARNGRAPH_WORKSPACE_ROOT','LEARNGRAPH_OUTPUT_DIR',
-        'HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','COMSPEC'}
     environment=payload['environment']
-    if any(key.upper() not in allowed or not isinstance(value,str) or '\0' in value for key,value in environment.items()):
+    if any(key.upper() not in COMMAND_ENV_NAMES or not isinstance(value,str) or '\0' in value for key,value in environment.items()):
         raise ValueError('Invalid native environment')
-    started=time.monotonic();output=bytearray();lock=threading.Lock();overflow=threading.Event()
+    started = time.monotonic()
+    head, tail = bytearray(), bytearray()
+    lock = threading.Lock()
+    total = 0
+    # Separate the response budget from the runaway producer safety limit.
+    flood = threading.Event()
+    hard_limit = 64 * 1024 * 1024
     limit=int(payload.get('output_limit',65536))
     if not 1<=limit<=1024*1024: raise ValueError('Invalid output bound')
     try:
@@ -35,24 +54,47 @@ def run(payload):
     except OSError as error:
         raise helpers['FileFailure']('desktop_shell_launch_failed','Could not start the approved native executable',503) from error
     def capture():
+        nonlocal total
         try:
-            while chunk:=os.read(process.stdout.fileno(),8192):
+            while chunk := os.read(process.stdout.fileno(), 8192):
                 with lock:
-                    remaining=limit-len(output)
-                    output.extend(chunk[:remaining])
-                    if len(chunk)>remaining: overflow.set();return
-        except OSError: pass
-    reader=threading.Thread(target=capture,daemon=True);reader.start()
-    timed_out=False
+                    total += len(chunk)
+                    take = min(len(chunk), limit // 2 - len(head))
+                    head.extend(chunk[:take])
+                    tail.extend(chunk[take:])
+                    del tail[:max(0, len(tail) + len(head) - limit)]
+                    if total > hard_limit:
+                        flood.set()
+                        return
+        except OSError:
+            pass
+
+    reader = threading.Thread(target=capture, daemon=True)
+    reader.start()
+    timed_out = False
     while process.poll() is None:
-        if overflow.wait(.02): break
-        if time.monotonic()-started>=payload['timeout_seconds']: timed_out=True;break
-    reader.join(timeout=.2)
-    with lock: text=bytes(output).decode('utf-8',errors='replace').replace('\r\n','\n').strip()
-    encoded=text.encode('utf-8')
-    return {'output':encoded[:limit].decode('utf-8',errors='ignore'),'exit_code':process.poll(),
-        'timed_out':timed_out,'truncated':overflow.is_set() or len(encoded)>limit,
-        'latency_ms':int((time.monotonic()-started)*1000)}
+        if flood.wait(.02):
+            break
+        if time.monotonic() - started >= payload['timeout_seconds']:
+            timed_out = True
+            break
+    reader.join(timeout=.2)  # descendants may inherit stdout
+    with lock:
+        count = total
+        raw = bytes(head + tail)
+    if count > limit:
+        marker = b'\n... [output omitted] ...\n' if limit >= 64 else b''
+        left = (limit - len(marker)) // 2
+        right = limit - len(marker) - left
+        text = raw[:left].decode('utf-8', 'ignore') + marker.decode() + raw[-right:].decode('utf-8', 'ignore')
+    else:
+        text = raw.decode('utf-8', 'replace')
+    encoded = text.replace('\r\n', '\n').removesuffix('\n').encode('utf-8')
+    reason = 'timeout' if timed_out else 'output_limit' if flood.is_set() else 'exited'
+    return {'output': encoded[:limit].decode('utf-8', 'ignore'), 'exit_code': process.poll(),
+            'timed_out': timed_out, 'termination_reason': reason, 'total_output_bytes': count,
+            'truncated': count > limit or len(encoded) > limit or reader.is_alive(),
+            'latency_ms': int((time.monotonic() - started) * 1000)}
 
 
 if __name__=='__main__':

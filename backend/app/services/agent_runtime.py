@@ -102,6 +102,126 @@ SUBAPP_OBSERVE_PAYLOAD_SCALAR_CHARS = 80
 SUBAPP_OBSERVE_PAYLOAD_PREVIEW_CHARS = 200
 
 
+def _classify_tool_failure(
+    code: str,
+    message: str,
+    details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    normalized = (code or "").strip().lower()
+    msg_lower = (message or "").strip().lower()
+    if normalized in {
+        "fetch_domain_authorization_required",
+        "egress_authorization_required",
+        "sandbox_auth_required",
+        "desktop_shell_confirmation_required",
+    }:
+        return {
+            "category": "authorization_required",
+            "retryable": False,
+            "side_effects": "none",
+            "recovery": {
+                "action": "await_user_authorization",
+                "hint": "Wait for user authorization before retrying.",
+            },
+        }
+    if normalized in {
+        "invalid_tool_arguments",
+        "invalid_tool_call",
+        "invalid_request",
+        "validation_error",
+        "missing_required_field",
+    } or "invalid_tool" in normalized:
+        return {
+            "category": "validation",
+            "retryable": True,
+            "side_effects": "none",
+            "recovery": {
+                "action": "fix_arguments",
+                "hint": "Check parameter names, types, and required fields, then retry.",
+            },
+        }
+    if normalized in {
+        "forbidden",
+        "permission_denied",
+        "unauthorized",
+        "capability_not_authorized",
+        "desktop_shell_unavailable",
+        "sandbox_agent_unavailable",
+    }:
+        return {
+            "category": "permission",
+            "retryable": False,
+            "side_effects": "none",
+            "recovery": {
+                "action": "stop_retrying",
+                "hint": "Permission or capability is unavailable; do not retry blindly.",
+            },
+        }
+    if "conflict" in normalized or normalized in {"stale_sha256", "desktop_shell_redirected"}:
+        suggested = "sandbox_read_file" if "sandbox" in normalized else "desktop_read_file" if "desktop" in normalized else None
+        recovery: dict[str, Any] = {
+            "action": "refresh_version",
+            "hint": "Re-read the resource to obtain the latest version/sha256 before editing.",
+        }
+        if suggested:
+            recovery["suggested_tool"] = suggested
+        return {
+            "category": "conflict",
+            "retryable": True,
+            "side_effects": "none",
+            "recovery": recovery,
+        }
+    if "not_found" in normalized or normalized in {"unknown_tool", "unknown_canvas_tool"}:
+        recovery = {
+            "action": "resolve_resource",
+            "hint": "Verify the target identifier before retrying.",
+        }
+        if "file" in normalized or "file_id" in msg_lower:
+            recovery["suggested_tool"] = "list_session_files"
+        elif "goal" in normalized:
+            recovery["suggested_tool"] = "lg_goal_read"
+        elif "unknown" in normalized:
+            recovery["suggested_tool"] = "lg_capability_search"
+        return {
+            "category": "not_found",
+            "retryable": True,
+            "side_effects": "none",
+            "recovery": recovery,
+        }
+    if "timeout" in normalized or "timed_out" in normalized:
+        return {
+            "category": "timeout",
+            "retryable": True,
+            "side_effects": "unknown",
+            "recovery": {
+                "action": "check_status_before_retry",
+                "hint": "Verify whether the operation already completed or left partial state before retrying.",
+            },
+        }
+    if normalized in {
+        "rate_limit",
+        "rate_limited",
+        "temporarily_unavailable",
+        "network_error",
+        "connection_error",
+        "upstream_unavailable",
+    }:
+        return {
+            "category": "transient",
+            "retryable": True,
+            "side_effects": "unknown",
+            "recovery": {
+                "action": "backoff_retry",
+                "hint": "Safe read-only operations can be retried; verify state before retrying writes.",
+            },
+        }
+    return {
+        "category": "execution",
+        "retryable": False,
+        "side_effects": "unknown",
+    }
+
+
 class AgentToolRuntime:
     """Dispatch user-authorized Agent tools without exposing host internals."""
 
@@ -273,6 +393,7 @@ class AgentToolRuntime:
         # addressable in Agent mode; without these tools the model cannot see
         # or reference an image from an earlier turn.
         definitions.extend(self._session_file_tool_definitions(native=desktop_shell.is_native_host(self.settings)))
+        definitions.extend(self._runtime_snapshot_tool_definitions())
         from app.services.document_harness_tools import document_harness_tool_definitions
 
         definitions.extend(document_harness_tool_definitions())
@@ -1783,6 +1904,31 @@ class AgentToolRuntime:
                     },
                 },
             },
+        ]
+
+    @staticmethod
+    def _runtime_snapshot_tool_definitions() -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": "agent_runtime_snapshot",
+                    "strict": False,
+                    "description": (
+                        "Read-only snapshot of the current session's authoritative "
+                        "runtime state: execution environment (desktop_native vs "
+                        "docker_sandbox vs web), bound Goal/Graph, session file count, "
+                        "and active background jobs/processes. Call this after context "
+                        "compaction, interruption, or resume instead of guessing state "
+                        "from conversation history."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                },
+            }
         ]
 
     @staticmethod
@@ -3409,18 +3555,23 @@ class AgentToolRuntime:
             arguments = self._parse_arguments(function.get("arguments"), tool_name=name)
             from app.services import desktop_shell
             from app.services import desktop_commands
-            if assistant_version_id and name.startswith("desktop_"):
+            def desktop_turn_cancelled() -> bool:
+                if not assistant_version_id:
+                    return False
                 from app.domain.models import MessageControl, MessageVersion
 
                 db = self.extensions.db
+                db.commit()
                 control = db.get(MessageControl, assistant_version_id, populate_existing=True)
                 version = db.get(MessageVersion, assistant_version_id, populate_existing=True)
-                if (control and control.cancel_requested) or version is None or version.status in {"cancelled", "failed"}:
-                    return json.dumps({"error": "desktop_turn_cancelled"}), {"status": "cancelled"}, []
+                return bool((control and control.cancel_requested) or version is None or version.status in {"cancelled", "failed"})
+
+            if assistant_version_id and name.startswith("desktop_") and desktop_turn_cancelled():
+                return json.dumps({"error": "desktop_turn_cancelled"}), {"status": "cancelled"}, []
             if name == desktop_shell.TOOL:
                 return desktop_shell.execute(self, arguments, turn_id=source_message_id)
             if name == desktop_commands.TOOL:
-                return desktop_commands.execute(self, arguments, turn_id=source_message_id)
+                return desktop_commands.execute(self, arguments, turn_id=source_message_id, cancel_check=desktop_turn_cancelled)
             from app.services import desktop_files
             if name in {desktop_files.LIST_TOOL, desktop_files.READ_TOOL}:
                 return desktop_files.execute(self, name, arguments, session_id=chat_session_id, turn_id=source_message_id)
@@ -3436,7 +3587,7 @@ class AgentToolRuntime:
                     return desktop_code_files.execute(self, name, arguments, session_id=chat_session_id, turn_id=source_message_id)
                 from app.services import desktop_coding
                 if name in desktop_coding.TOOL_NAMES:
-                    return desktop_coding.execute(self, name, arguments, session_id=chat_session_id, turn_id=source_message_id)
+                    return desktop_coding.execute(self, name, arguments, session_id=chat_session_id, turn_id=source_message_id, cancel_check=desktop_turn_cancelled)
             from app.services.learning_resource_tools import RESOURCE_TOOL_NAMES, execute_resource_tool
             if name in RESOURCE_TOOL_NAMES:
                 result = execute_resource_tool(
@@ -3837,6 +3988,8 @@ class AgentToolRuntime:
                 return self._list_session_files(
                     arguments, chat_session_id=chat_session_id
                 )
+            if name == "agent_runtime_snapshot":
+                return self._agent_runtime_snapshot(chat_session_id=chat_session_id)
             if name == "read_session_file":
                 return self._read_session_file(
                     arguments,
@@ -9193,6 +9346,77 @@ class AgentToolRuntime:
         content, truncated = self._bounded_content(data)
         return content, {"status": "completed", **meta, "result_truncated": truncated}, sources
 
+    def _agent_runtime_snapshot(
+        self,
+        *,
+        chat_session_id: str,
+    ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+        from app.services import desktop_shell
+
+        is_native = bool(desktop_shell.enabled(self))
+        sandbox_ready = bool(self.sandbox is not None and self.sandbox_authorized)
+        mode = "desktop_native" if is_native else ("docker_sandbox" if sandbox_ready else "web")
+        goal_summary: dict[str, Any] | None = None
+        try:
+            goal = self._load_session_goal(chat_session_id)
+            if goal is not None:
+                goal_summary = {
+                    "id": str(getattr(goal, "id", "")),
+                    "title": str(getattr(goal, "title", "")),
+                    "status": str(getattr(goal, "status", "")),
+                    "graph_id": getattr(goal, "graph_id", None),
+                }
+        except Exception:
+            goal_summary = None
+
+        session_files_count = 0
+        try:
+            from app.services.session_files import list_workspace_session_files
+
+            if self.db is not None and self.settings is not None:
+                rows = list_workspace_session_files(
+                    self.db,
+                    self.settings,
+                    workspace_id=self.workspace_id,
+                    session_id=chat_session_id,
+                )
+                session_files_count = len(rows)
+        except Exception:
+            session_files_count = 0
+
+        running_jobs: list[dict[str, Any]] = []
+        if is_native:
+            try:
+                from app.services import desktop_processes
+
+                procs = desktop_processes.list_processes(self, chat_session_id)
+                if isinstance(procs, dict):
+                    for item in procs.get("processes", []):
+                        if isinstance(item, dict) and item.get("status") in {"running", "pending"}:
+                            running_jobs.append({
+                                "id": item.get("process_id"),
+                                "kind": "desktop_process",
+                                "status": item.get("status"),
+                                "command": item.get("command"),
+                            })
+            except Exception:
+                pass
+
+        snapshot = {
+            "environment": {
+                "mode": mode,
+                "desktop_native": is_native,
+                "sandbox_available": sandbox_ready,
+                "browser_available": bool(self._native_browser_available or sandbox_ready),
+            },
+            "goal": goal_summary,
+            "resources": {
+                "session_files_count": session_files_count,
+                "running_jobs": running_jobs,
+            },
+        }
+        return self._success(snapshot, {"tool": "agent_runtime_snapshot"}, [])
+
     def _failure(
         self,
         code: str,
@@ -9201,13 +9425,26 @@ class AgentToolRuntime:
         data: dict[str, Any] | None = None,
     ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
         details = data or {}
-        content, truncated = self._bounded_content(
-            {"error": code, "message": message, "details": details}
-        )
+        classification = _classify_tool_failure(code, message, details)
+        payload: dict[str, Any] = {
+            "ok": False,
+            "error": code,
+            "category": classification["category"],
+            "message": message,
+            "retryable": classification["retryable"],
+            "side_effects": classification["side_effects"],
+            "details": details,
+        }
+        if classification.get("recovery"):
+            payload["recovery"] = classification["recovery"]
+        content, truncated = self._bounded_content(payload)
         meta: dict[str, Any] = {
             "status": "failed",
             "reason": code,
             "error_code": code,
+            "error_category": classification["category"],
+            "retryable": classification["retryable"],
+            "side_effects": classification["side_effects"],
             "error_message": message,
             "details": details,
             "result_truncated": truncated,

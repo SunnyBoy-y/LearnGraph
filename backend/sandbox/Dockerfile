@@ -46,13 +46,14 @@ LABEL com.learngraph.office-pdf-preview="true"
 COPY --from=node-runtime /usr/local /usr/local
 
 ENV DEBIAN_FRONTEND=noninteractive \
+    PATH="/node_modules/.bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin" \
     NODE_PATH=/node_modules \
     HOME=/tmp \
     XDG_CONFIG_HOME=/tmp/.config \
     XDG_CACHE_HOME=/tmp/.cache \
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
     PLAYWRIGHT_BROWSERS_PATH=0 \
-    PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
+    PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/local/bin/chromium
 
 # Chromium-only browser stack plus the fixed task toolchain. Do not add
 # Poppler, WPS tooling, Firefox, WebKit or OpenCV. LibreOffice's headless
@@ -96,6 +97,7 @@ RUN set -eu; \
         p7zip-full \
         procps \
         qpdf \
+        ripgrep \
         tini \
         unzip \
         xz-utils \
@@ -171,6 +173,16 @@ COPY tasks/learngraph_tasks /usr/local/lib/python3.12/site-packages/learngraph_t
 # toolchain drifts. Browser launch itself is exercised by the hardened smoke
 # container because it must use the production seccomp profile.
 RUN chmod 0555 /opt/learngraph/runner.py /opt/learngraph/browser-launch.js /opt/learngraph/browser-smoke.js /opt/learngraph/tasks/render.js /opt/learngraph/tasks/web_render.js \
+    && printf '%s\n' \
+        '#!/bin/sh' \
+        'case "${1:-}" in' \
+        '  --version|--help|-h) exec /usr/bin/chromium "$@" ;;' \
+        'esac' \
+        'arch_flags=""' \
+        'if [ "$(uname -m)" = "aarch64" ]; then arch_flags="--no-zygote"; fi' \
+        'exec /usr/bin/chromium --no-sandbox --disable-gpu $arch_flags "$@"' \
+        > /usr/local/bin/chromium \
+    && chmod 0755 /usr/local/bin/chromium \
     && test -s /opt/learngraph/environment-manifest.json \
     && chmod -R a+rX /usr/local/lib/python3.12/site-packages/learngraph_tasks /node_modules \
     && python --version \
@@ -182,8 +194,9 @@ RUN chmod 0555 /opt/learngraph/runner.py /opt/learngraph/browser-launch.js /opt/
     && command -v libreoffice >/dev/null \
     && command -v catppt >/dev/null \
     && command -v 7z >/dev/null \
+    && command -v rg >/dev/null \
     && python -c "import av, bs4, docx, fitz, mammoth, markdown_it, numpy, odf, openpyxl, pandas, pdfplumber, PIL, pydub, pypdf, pptx, pyxlsb, trafilatura, xlsxwriter, learngraph_tasks" \
-    && cd /tmp && node -e "require('playwright-core'); Promise.all(['vite','vue','react','react-dom','three','echarts','d3','matter-js','p5','typescript','tsx','pptxgenjs','@vitejs/plugin-vue','@vitejs/plugin-react','vite-plugin-singlefile'].map((m) => import(m))).then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); })"
+    && cd /tmp && node -e "require('playwright-core'); require.resolve('p5'); Promise.all(['vite','vue','react','react-dom','three','echarts','d3','matter-js','lucide-react','typescript','tsx','pptxgenjs','@vitejs/plugin-vue','@vitejs/plugin-react','vite-plugin-singlefile'].map((m) => import(m))).then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); })"
 
 USER 65532:65532
 WORKDIR /workspace

@@ -29,6 +29,22 @@ BrandingText "${PRODUCT_NAME} Windows x64"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "English"
 
+!macro STOP_RUNNING_APP UN
+Function ${UN}StopRunningApp
+  ; Gracefully close any LearnGraph instance running from $INSTDIR\program, then force-stop stragglers.
+  FindWindow $0 "FLUTTER_RUNNER_WIN32_WINDOW" "${PRODUCT_NAME}"
+  ${If} $0 != 0
+    SendMessage $0 0x0010 0 0
+  ${EndIf}
+  System::Call 'Kernel32::SetEnvironmentVariable(t "LG_INSTALL_PROGRAM", t "$INSTDIR\program")'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [IO.Path]::GetFullPath($$env:LG_INSTALL_PROGRAM).TrimEnd([char]92) + [char]92; $$match = { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$dir, [StringComparison]::OrdinalIgnoreCase) } }; $$procs = @(& $$match); if ($$procs.Count -gt 0) { $$procs | ForEach-Object { $$p = Get-Process -Id $$_.ProcessId -ErrorAction SilentlyContinue; if ($$p) { $$null = $$p.CloseMainWindow() } }; for ($$i = 0; $$i -lt 35 -and @(& $$match).Count -gt 0; $$i++) { Start-Sleep -Milliseconds 150 }; $$left = @(& $$match); if ($$left.Count -gt 0) { $$left | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }; for ($$i = 0; $$i -lt 25 -and @(& $$match).Count -gt 0; $$i++) { Start-Sleep -Milliseconds 150 } } }"'
+  Pop $0
+FunctionEnd
+!macroend
+
+!insertmacro STOP_RUNNING_APP ""
+!insertmacro STOP_RUNNING_APP "un."
+
 Function .onInit
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "This package requires 64-bit Windows." /SD IDOK
@@ -36,16 +52,11 @@ Function .onInit
   ${EndIf}
   ; Keep recursive cleanup limited to our dedicated per-user program directory.
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${INSTALL_KEY}"
-  FindWindow $0 "FLUTTER_RUNNER_WIN32_WINDOW" "LearnGraph"
-  ${If} $0 != 0
-    MessageBox MB_OK|MB_ICONSTOP "请先退出 LearnGraph，再运行安装或更新。$\r$\nClose LearnGraph before installing or updating." /SD IDOK
-    SetErrorLevel 2
-    Abort
-  ${EndIf}
 FunctionEnd
 
 Section "LearnGraph"
   SetShellVarContext current
+  Call StopRunningApp
   ; Recover an interrupted swap before cleaning abandoned staging files.
   IfFileExists "$INSTDIR\program\learngraph.exe" have_current
   IfFileExists "$INSTDIR\previous\learngraph.exe" 0 have_current
@@ -97,16 +108,11 @@ SectionEnd
 
 Function un.onInit
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${INSTALL_KEY}"
-  FindWindow $0 "FLUTTER_RUNNER_WIN32_WINDOW" "LearnGraph"
-  ${If} $0 != 0
-    MessageBox MB_OK|MB_ICONSTOP "请先退出 LearnGraph，再卸载。$\r$\nClose LearnGraph before uninstalling." /SD IDOK
-    SetErrorLevel 2
-    Abort
-  ${EndIf}
 FunctionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  Call un.StopRunningApp
   SetOutPath "$TEMP"
   ClearErrors
   RMDir /r "$INSTDIR\program"

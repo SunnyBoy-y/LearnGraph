@@ -4,14 +4,37 @@ from app.services import desktop_file_io, desktop_files, desktop_shell
 
 WRITE = 'desktop_write_file'
 EDIT = 'desktop_edit_file'
-TOOL_NAMES = frozenset({WRITE, EDIT})
+PATCH = 'desktop_apply_patch'
+GREP = 'desktop_grep'
+GLOB = 'desktop_glob'
+ACTIONS = {WRITE: 'write', EDIT: 'edit', PATCH: 'patch', GREP: 'grep', GLOB: 'glob'}
+TOOL_NAMES = frozenset(ACTIONS)
 
 
 def definitions():
     text = {'type': 'string', 'maxLength': 262144}
     path = {'type': 'string', 'minLength': 1, 'maxLength': 1024}
     digest = {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}
+    search = {'path': path, 'glob': {'type': 'string', 'minLength': 1, 'maxLength': 256},
+              'offset': {'type': 'integer', 'minimum': 0, 'maximum': 1000000},
+              'max_matches': {'type': 'integer', 'minimum': 1, 'maximum': 50}}
+    edit = {'type': 'object', 'properties': {'old_text': {**text, 'minLength': 1}, 'new_text': text},
+            'required': ['old_text', 'new_text'], 'additionalProperties': False}
+    patch_file = {'type': 'object', 'properties': {'path': path, 'expected_sha256': digest,
+                  'edits': {'type': 'array', 'minItems': 1, 'maxItems': 32, 'items': edit}},
+                  'required': ['path', 'expected_sha256', 'edits'], 'additionalProperties': False}
     specs = [
+        (GLOB, 'Find project file paths by glob, including untracked files. Skips hidden, build and dependency trees. '
+         'Use offset=next_offset for another page; narrow path if scan_truncated.', search, ['glob']),
+        (GREP, 'Search Windows project UTF-8 source files (up to 2 MiB each) by literal or regex, recursively. '
+         'Optional directory path, glob, context_lines and offset=next_offset. Skips hidden/build/dependencies.',
+         {**search, 'pattern': {'type': 'string', 'minLength': 1, 'maxLength': 512},
+          'regex': {'type': 'boolean'}, 'case_sensitive': {'type': 'boolean'},
+          'context_lines': {'type': 'integer', 'minimum': 0, 'maximum': 3}}, ['pattern']),
+        (PATCH, 'Apply ordered unique replacements to existing UTF-8 files (1 MiB each). Read hashes first. '
+         'All files checked before writes. dry_run=true previews a bounded diff; rollback on write errors is best effort.',
+         {'files': {'type': 'array', 'minItems': 1, 'maxItems': 12, 'items': patch_file},
+          'dry_run': {'type': 'boolean'}}, ['files']),
         (WRITE, 'Create or replace one UTF-8 source/configuration file inside the Windows project. '
          'Creates missing parent folders. Before replacing an existing file, read it with desktop_read_file '
          'and supply its sha256 as expected_sha256. Returns the saved hash. Use native shell tools for binary files.',
@@ -36,16 +59,21 @@ def execute(runtime, name, arguments, *, session_id, turn_id):
     if not isinstance(arguments, dict) or not Draft202012Validator(schema).is_valid(arguments):
         return runtime._failure('native_code_invalid', 'Provide a project-relative path and valid code edit arguments')
     root, scope = desktop_files.root_for(runtime, session_id, verify=False)
-    path = desktop_file_io.normalize(arguments['path'])
     try:
+        if any(type(arguments[k]) is not int for k in ('offset', 'max_matches', 'context_lines') if k in arguments):
+            raise AppError(422, 'native_code_invalid', 'Expected integer search options')
+        path = desktop_file_io.normalize(arguments.get('path', ''), allow_root=name in (GREP, GLOB, PATCH))
         result, _ = desktop_file_io.code_request({
-            **arguments, 'path': path, 'action': 'write' if name == WRITE else 'edit',
+            **arguments, 'path': path, 'action': ACTIONS[name],
             'root': str(root), 'require_root': scope != 'terminal-workspace',
         })
         if desktop_files.root_for(runtime, session_id, verify=False) != (root, scope):
             raise AppError(409, 'native_workspace_changed', 'The selected project changed during editing')
-        runtime.audit.record(actor_id=runtime.actor_id, action='desktop.code_edit', resource_type='chat_session',
-            resource_id=session_id, details={'path': path, 'sha256': result['sha256']})
+        if name in (GREP, GLOB) or arguments.get('dry_run'):
+            return runtime._success(result, {'tool': name, 'platform': 'windows_native'}, [])
+        for row in result['files'] if name == PATCH else [result]:
+            runtime.audit.record(actor_id=runtime.actor_id, action='desktop.code_edit', resource_type='chat_session',
+                resource_id=session_id, details={'path': row['path'], 'sha256': row['sha256']})
         runtime.extensions.db.commit()
         return runtime._success(result, {'tool': name, 'platform': 'windows_native'}, [])
     except AppError as error:

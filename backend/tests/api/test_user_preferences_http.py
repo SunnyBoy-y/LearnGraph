@@ -32,6 +32,9 @@ def test_workbench_preserves_tab_references_and_rejects_stale_order(client, regi
     assert client.put(path, headers=headers, json={'expected_revision': 0, 'tabs': tabs}).status_code == 200
     assert client.put(path, headers=headers, json={'expected_revision': 0, 'tabs': list(reversed(tabs))}).status_code == 409
     assert client.get(path, headers=headers).json() == {'value': tabs, 'revision': 1}
+    updated = client.put(path, headers=headers, json={'expected_revision': 1, 'tabs': list(reversed(tabs))})
+    assert updated.status_code == 200
+    assert updated.json() == {'value': list(reversed(tabs)), 'revision': 2}
 
 
 def test_workspace_preference_patches_merge_on_the_server(client, register_user, auth_headers):

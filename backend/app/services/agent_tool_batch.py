@@ -73,6 +73,7 @@ PARALLEL_SAFE_TOOL_NAMES: frozenset[str] = frozenset(
         # 保持串行，避免 SQLite 写门闸的跨线程并发冲突。
         "canvas_get_render_contract",
         "lg_goal_read",
+        "agent_runtime_snapshot",
         # M1（批量只读并行）：以下 builtin 只读查询已审计为执行路径零写——
         # 正常路径走 _success 返回，不写 ExtensionInvocation、不调 audit.record、
         # 不 commit，因此可在隔离 Session 上并发。添加新工具前必须逐个审计其
@@ -139,6 +140,7 @@ _DATABASE_READ_TOOLS: frozenset[str] = frozenset(
         "lg_goal_read",
         "component_list",
         "list_session_files",
+        "agent_runtime_snapshot",
     }
 )
 

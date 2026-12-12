@@ -69,11 +69,11 @@ def scaffold(root: Path, framework: str, title: str) -> int:
         if framework in ("react", "vite-ts"):
             _write_text(root / "index.html", '<div id="root"></div>\n<script type="module" src="/src/main.tsx"></script>\n')
             _write_text(root / "src" / "main.tsx", _REACT_MAIN.replace("__TITLE__", title))
-            _write_text(root / "vite.config.ts", "import react from '@vitejs/plugin-react'\nimport { defineConfig } from 'vite'\nexport default defineConfig({ plugins: [react()] })\n")
+            _write_text(root / "vite.config.ts", "import react from '@vitejs/plugin-react'\nimport { defineConfig } from 'vite'\nexport default defineConfig({ base: './', plugins: [react()] })\n")
         elif framework == "vue":
             _write_text(root / "index.html", '<div id="root"></div>\n<script type="module" src="/src/main.ts"></script>\n')
             _write_text(root / "src" / "main.ts", _VUE_MAIN.replace("__TITLE__", title))
-            _write_text(root / "vite.config.ts", "import vue from '@vitejs/plugin-vue'\nimport { defineConfig } from 'vite'\nexport default defineConfig({ plugins: [vue()] })\n")
+            _write_text(root / "vite.config.ts", "import vue from '@vitejs/plugin-vue'\nimport { defineConfig } from 'vite'\nexport default defineConfig({ base: './', plugins: [vue()] })\n")
         else:
             raise RuntimeError(f"unsupported framework: {framework}")
         _write_text(root / "scaffold.lg", f"{framework}\n")

@@ -606,3 +606,194 @@ class TestAgentToolRouting:
         part_data = result["part"]["data"]
         assert part_data["subapp_mode"] is True
         assert part_data["artifact_version_id"] == result["artifact_version_id"]
+
+    def test_validate_web_app_syncs_active_sandbox_without_session_id(
+        self, db: Session, monkeypatch
+    ) -> None:
+        from datetime import timedelta
+        from app.core.config import get_settings
+        from app.services.sandbox import (
+            AGENT_SANDBOX_POLICY_REVISION,
+            SandboxAgentWorkspaceService,
+        )
+
+        now = m.utc_now()
+        session_row = m.SandboxSession(
+            id="sb-active-1",
+            workspace_id=WORKSPACE,
+            owner_user_id=ACTOR,
+            chat_session_id=CHAT_SESSION_ID,
+            backend_id="docker",
+            runtime_kind="python-node",
+            policy_revision=AGENT_SANDBOX_POLICY_REVISION,
+            manifest_hash="manifest-hash-1",
+            status="ready",
+            cleanup_status="active",
+            backend_session_ref="container-ref-1",
+            expires_at=now + timedelta(hours=1),
+            last_used_at=now,
+        )
+        db.add(session_row)
+        db.commit()
+
+        container_files = {
+            "dist/index.html": (
+                b'<!doctype html><html><head><link rel="stylesheet" href="./assets/app.css"></head>'
+                b'<body><div id="app"></div><script type="module" src="./assets/app.js"></script></body></html>'
+            ),
+            "dist/assets/app.css": b"body { color: #222; }",
+            "dist/assets/app.js": b"console.log('ok');",
+        }
+
+        def fake_list_files(self, payload):
+            return {
+                "files": [
+                    {"path": p, "size_bytes": len(b), "source": "container"}
+                    for p, b in container_files.items()
+                ],
+                "truncated": False,
+            }
+
+        def fake_read_bytes(self, chat_session_id, path, session, limit_bytes=None):
+            return container_files[path]
+
+        monkeypatch.setattr(SandboxAgentWorkspaceService, "list_files", fake_list_files)
+        monkeypatch.setattr(SandboxAgentWorkspaceService, "_read_workspace_bytes", fake_read_bytes)
+
+        service = SandboxAgentWorkspaceService(
+            db,
+            WORKSPACE,
+            ACTOR,
+            get_settings(),
+        )
+        validated = service.execute_agent_tool(
+            "sandbox_validate_web_app",
+            {"output_root": "dist", "entry_path": "dist/index.html"},
+            chat_session_id=CHAT_SESSION_ID,
+            agent_authorized=True,
+        )
+        assert validated["status"] == "passed"
+        assert validated["file_count"] == 3
+
+        published = service.execute_agent_tool(
+            "sandbox_publish_web_app",
+            {"validation_id": validated["validation_id"], "title": "容器构建页面"},
+            chat_session_id=CHAT_SESSION_ID,
+            agent_authorized=True,
+        )
+        assert published["bundle_id"] is not None
+        assert published["subapp_mode"] is False
+
+    def test_validate_web_app_hints_on_root_relative_paths(self, db: Session) -> None:
+        from app.core.config import get_settings
+        from app.core.errors import AppError
+        from app.services.session_workspace import SessionWorkspaceService
+
+        settings = get_settings()
+        ws = SessionWorkspaceService(db, WORKSPACE, ACTOR, settings)
+        ws.put_bytes(
+            chat_session_id=CHAT_SESSION_ID,
+            path="dist/index.html",
+            data=b'<!doctype html><html><script type="module" src="/assets/app.js"></script></html>',
+            role="work",
+            source="test",
+            publish_file=False,
+        )
+        ws.put_bytes(
+            chat_session_id=CHAT_SESSION_ID,
+            path="dist/assets/app.js",
+            data=b"console.log(1);",
+            role="work",
+            source="test",
+            publish_file=False,
+        )
+        svc = SubAppBundleService(db, WORKSPACE, ACTOR, settings)
+        with pytest.raises(AppError) as exc_info:
+            svc.validate(
+                chat_session_id=CHAT_SESSION_ID,
+                sandbox_session_id=None,
+                output_root="dist",
+                entry_path="dist/index.html",
+            )
+        assert exc_info.value.code == "subapp_bundle_asset_missing"
+        assert "base: './'" in exc_info.value.message
+        assert "/assets/app.js" in exc_info.value.details["root_relative_paths"]
+
+    def test_validate_web_app_rebuild_excludes_stale_assets(
+        self, db: Session, monkeypatch
+    ) -> None:
+        from datetime import timedelta
+        from app.core.config import get_settings
+        from app.services.sandbox import (
+            AGENT_SANDBOX_POLICY_REVISION,
+            SandboxAgentWorkspaceService,
+        )
+        from app.services.session_workspace import SessionWorkspaceService
+
+        settings = get_settings()
+        ws = SessionWorkspaceService(db, WORKSPACE, ACTOR, settings)
+        # Seed stale asset from an earlier build in durable storage.
+        ws.put_bytes(
+            chat_session_id=CHAT_SESSION_ID,
+            path="dist/assets/old-111.js",
+            data=b"console.log('old');",
+            role="work",
+            source="bundle_validation",
+            publish_file=False,
+        )
+
+        now = m.utc_now()
+        db.add(
+            m.SandboxSession(
+                id="sb-rebuild-1",
+                workspace_id=WORKSPACE,
+                owner_user_id=ACTOR,
+                chat_session_id=CHAT_SESSION_ID,
+                backend_id="docker",
+                runtime_kind="python-node",
+                policy_revision=AGENT_SANDBOX_POLICY_REVISION,
+                manifest_hash="manifest-hash-rebuild",
+                status="ready",
+                cleanup_status="active",
+                backend_session_ref="container-ref-rebuild",
+                expires_at=now + timedelta(hours=1),
+                last_used_at=now,
+            )
+        )
+        db.commit()
+
+        new_files = {
+            "dist/index.html": (
+                b'<!doctype html><html><body><img src="./images/logo.png">'
+                b'<script type="module" src="./assets/new-222.js"></script></body></html>'
+            ),
+            "dist/assets/new-222.js": b"console.log('new');",
+            "dist/images/logo.png": b"\x89PNG\r\n\x1a\n",
+        }
+
+        monkeypatch.setattr(
+            SandboxAgentWorkspaceService,
+            "list_files",
+            lambda self, payload: {
+                "files": [
+                    {"path": p, "size_bytes": len(b), "source": "container"}
+                    for p, b in new_files.items()
+                ],
+                "truncated": False,
+            },
+        )
+        monkeypatch.setattr(
+            SandboxAgentWorkspaceService,
+            "_read_workspace_bytes",
+            lambda self, chat_session_id, path, session, limit_bytes=None: new_files[path],
+        )
+
+        svc = SubAppBundleService(db, WORKSPACE, ACTOR, settings)
+        validated = svc.validate(
+            chat_session_id=CHAT_SESSION_ID,
+            sandbox_session_id="sb-rebuild-1",
+            output_root="dist",
+            entry_path="dist/index.html",
+        )
+        assert validated["status"] == "passed"
+        assert validated["file_count"] == 3

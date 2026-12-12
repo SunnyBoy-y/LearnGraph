@@ -10,6 +10,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from app.services.desktop_command_worker import HOST_ENV_NAMES, SKILL_ENV_NAMES
+
 TOOL = "desktop_shell_exec"
 _MAX_COMMAND_REQUEST_BYTES = 256 * 1024
 
@@ -23,12 +25,17 @@ def definition():
         "and network. cwd is an existing subdirectory of the current project, or the dedicated "
         "terminal workspace outside projects. Bundled Python is available as python. "
         "After creating a requested output, deliver it with desktop_publish_file(path=...). "
-        "Child processes are stopped when execution ends.",
+        "Fresh shell; 60 s deadline, 64 KiB head/tail preview, 64 MiB producer cap. "
+        "PowerShell 5: check $LASTEXITCODE after each program. Use cmd for combined stderr log redirection. "
+        "Use desktop_run_command for builds and tests. Child processes are stopped when execution ends.",
         "parameters": {"type": "object", "properties": {
             "command": {"type": "string", "minLength": 1, "maxLength": 16000},
             "shell": {"type": "string", "enum": ["auto", "powershell", "cmd"]},
             "cwd": {"type": "string", "maxLength": 255},
             "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 60},
+            "then": {"type": "array", "minItems": 1, "maxItems": 12,
+                     "description": "PowerShell only: subsequent steps, one program per step. Stop on first failed exit code.",
+                     "items": {"type": "string", "minLength": 1, "maxLength": 16000}},
         }, "required": ["command"], "additionalProperties": False},
     }}
 
@@ -141,15 +148,12 @@ def run_command(binary, arguments, cwd, timeout_seconds, output_limit=65536, *, 
 
 def command_environment(extra_env=None):
     """Share the existing credential-filtered host environment with previews."""
-    names = {"systemroot", "windir", "temp", "tmp", "pathext", "userprofile", "localappdata", "appdata",
-             "http_proxy", "https_proxy", "all_proxy", "no_proxy", "comspec"}
-    env = {k: v for k, v in os.environ.items() if k.lower() in names}
+    env = {k: v for k, v in os.environ.items() if k.upper() in HOST_ENV_NAMES}
     path = next((v for k, v in os.environ.items() if k.lower() == "path"), "")
     env.update(PATH=str(Path(sys.executable).parent) + os.pathsep + path,
                PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     if extra_env:
-        allowed = {'LEARNGRAPH_SKILL_ROOT', 'LEARNGRAPH_WORKSPACE_ROOT', 'LEARNGRAPH_OUTPUT_DIR', 'PYTHONPATH'}
-        if set(extra_env) - allowed or any(not isinstance(value, str) or '\0' in value for value in extra_env.values()):
+        if set(extra_env) - SKILL_ENV_NAMES or any(not isinstance(value, str) or '\0' in value for value in extra_env.values()):
             raise ValueError('Unsupported native execution environment')
         env.update(extra_env)
     return env
@@ -175,14 +179,32 @@ def stop_all_processes():
     stop_all()
 
 
-def execute(runtime, arguments, *, turn_id):
+def command_steps(arguments):
+    """Never split user shell syntax. Only explicit step boundaries enable fail-fast."""
+    from app.core.errors import AppError
+    if 'then' not in arguments:
+        return arguments
+    steps = arguments['then']
+    if (arguments.get('shell') == 'cmd' or not isinstance(steps, list) or not 1 <= len(steps) <= 12
+            or any(not isinstance(s, str) or not s.strip() or '\0' in s for s in [arguments['command'], *steps])):
+        raise AppError(422, 'desktop_shell_invalid', 'Use nonempty PowerShell steps')
+    boundary = '\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\n'
+    command = boundary.join([arguments['command'], *steps])
+    if len(command) > 16000:
+        raise AppError(422, 'desktop_shell_invalid', 'Combined command exceeds 16000 characters')
+    options = dict(arguments, command=command, shell='powershell')
+    del options['then']
+    return options
+
+
+def execute(runtime, arguments, *, turn_id, cancel_check=None):
     from app.services import desktop_shell as shell
     from app.services import desktop_preparation
     from app.core.errors import AppError
 
     if not shell.enabled(runtime):
         return runtime._failure("desktop_shell_unavailable", "Only the signed-in local desktop owner can run commands.")
-    if (not isinstance(arguments, dict) or set(arguments) - {"command", "shell", "cwd", "timeout_seconds"}
+    if (not isinstance(arguments, dict) or set(arguments) - {"command", "shell", "cwd", "timeout_seconds", "then"}
             or not isinstance(arguments.get("command"), str) or not arguments["command"].strip()
             or len(arguments["command"]) > 16000 or "\0" in arguments["command"]
             or arguments.get("shell", "auto") not in ("auto", "powershell", "cmd")
@@ -192,6 +214,10 @@ def execute(runtime, arguments, *, turn_id):
         return runtime._failure("desktop_shell_invalid", "Provide a Windows command, relative cwd and timeout of 1-60 seconds.")
     if not turn_id:
         return runtime._failure("desktop_shell_noninteractive", "An interactive user turn is required.")
+    try:
+        arguments = command_steps(arguments)
+    except AppError as error:
+        return runtime._failure(error.code, error.message)
     relative=Path(arguments.get('cwd','.'))
     if relative.is_absolute() or relative.drive or '..' in relative.parts or any(c in str(relative) for c in '\0:'):
         return runtime._failure('desktop_shell_invalid','cwd must be inside the current project or terminal workspace.')
@@ -205,18 +231,25 @@ def execute(runtime, arguments, *, turn_id):
         key = (shell._login[0], turn_id, hashlib.sha256(json.dumps([str(binary), str(cwd), argv]).encode()).hexdigest())
         if key in shell._prompted:
             return runtime._failure("desktop_shell_already_requested", "This command was already requested for this turn; do not retry.")
-        shell._prompted.append(key)
         if not shell._approve(binary, cwd, argv[-1]) or not shell.enabled(runtime):
+            shell._prompted.append(key)  # Never re-prompt after denial; completed tests are repeatable.
             return runtime._failure("desktop_shell_declined", "Command not run (declined or timed out). Do not retry.")
         prepared=desktop_preparation.directory(runtime,session_id,arguments.get('cwd','.'),initial=prepared,create=True)
+        is_cancelled = lambda: (not shell.enabled(runtime)) or bool(cancel_check and cancel_check())
         result = run_command(binary, argv, cwd, arguments.get("timeout_seconds", 60),
-            cwd_info=desktop_preparation.launch_proof(prepared),cancel_check=lambda:not shell.enabled(runtime))
+            cwd_info=desktop_preparation.launch_proof(prepared),cancel_check=is_cancelled)
+        if cancel_check and cancel_check():
+            return json.dumps({"error": "desktop_turn_cancelled"}), {"status": "cancelled"}, []
         if not shell.enabled(runtime):
             return runtime._failure('desktop_command_canceled','The native owner session changed during execution.')
         payload,meta,sources=runtime._success({**result,"shell":binary.name,"cwd":str(cwd)},{'tool':TOOL},[])
-        if result['timed_out'] or result['truncated'] or result['exit_code']!=0:
-            meta.update(status='failed',reason='desktop_command_timeout' if result['timed_out'] else
-                        'desktop_command_output_limit' if result['truncated'] else 'desktop_command_failed')
+        overflow = result.get('termination_reason') == 'output_limit'
+        if result['exit_code'] == 0xffffffff:
+            # Windows PowerShell can stop an upstream program on Select-Object -First.
+            meta['exit_code_signed'] = -1
+        if result['timed_out'] or overflow or result['exit_code'] != 0:
+            meta.update(status='failed', reason='desktop_command_timeout' if result['timed_out'] else
+                        'desktop_command_output_limit' if overflow else 'desktop_command_failed')
         return payload,meta,sources
     except AppError as error:
         code='desktop_shell_redirected' if error.code in {'project_directory_missing','session_file_not_found','native_path_redirected'} else error.code
