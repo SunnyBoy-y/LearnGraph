@@ -11,6 +11,11 @@
   let toastTimer;
 
   const en = document.documentElement.lang === 'en';
+  const icons = ['compass','book-open','layers','cpu','hard-drive','code-xml'];
+  document.querySelectorAll('.nav-group p').forEach((label, index) => {
+    label.insertAdjacentHTML('afterbegin', '<svg aria-hidden="true"><use href="#i-' + icons[index] + '"/></svg>');
+  });
+  if (navigator.platform.includes('Mac')) document.querySelector('.search-trigger kbd').textContent = '⌘ K';
   const main = document.querySelector('main');
   const crumb = document.createElement('div');
   const pages = document.createElement('nav');
@@ -22,6 +27,13 @@
   sections.forEach(section => {
     section.querySelectorAll('h3').forEach((title,i) => { title.id ||= `${section.id}-${i+1}`; });
   });
+  let headings = [];
+  function updateContents() {
+    const reachedEnd = window.scrollY > 0 && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+    const current = reachedEnd ? headings.at(-1) : headings.filter(node => node.getBoundingClientRect().top <= 120).pop() || headings[0];
+    for (const item of toc.children) item.classList.toggle('is-active', item.hash === '#' + current.id);
+  }
+  window.addEventListener('scroll', updateContents, {passive:true});
   function navigate() {
     const target = document.getElementById(location.hash.slice(1));
     const section = target?.closest('.doc-section') || sections[0];
@@ -33,7 +45,7 @@
     document.querySelector('.language').href = (en ? 'guide.html' : '?lang=en') +
       (en || ['desktop','deployment','android','learning-workflow','workspace','voice','subapps'].includes(section.id) ? link.hash : '#overview');
     toc.replaceChildren();
-    const headings = [section, ...section.querySelectorAll('h3')];
+    headings = [section, ...section.querySelectorAll('h3')];
     for (const node of headings) {
       const item = document.createElement('a');
       item.href = `#${node.id}`;
@@ -61,6 +73,12 @@
   window.addEventListener('hashchange', navigate);
   navigate();
 
+  main.tabIndex = -1;
+  document.querySelector('.skip-link').addEventListener('click', event => {
+    event.preventDefault();
+    main.focus();
+    window.scrollTo(0,0);
+  });
   menuToggle?.addEventListener("click", () => {
     const isOpen = sidebar?.classList.toggle("is-open");
     menuToggle.setAttribute("aria-expanded", String(Boolean(isOpen)));
@@ -90,26 +108,16 @@
   }));
 
   const openSearch = () => {
-    dialog?.classList.add("is-open");
-    dialog?.setAttribute("aria-hidden", "false");
-    document.body.style.overflow = "hidden";
+    dialog.showModal();
     searchInput.value = "";
     renderSearch("");
-    setTimeout(() => searchInput?.focus(), 20);
+    searchInput.focus();
   };
-  const closeSearch = () => {
-    dialog?.classList.remove("is-open");
-    dialog?.setAttribute("aria-hidden", "true");
-    document.body.style.overflow = "";
-  };
-
+  const closeSearch = () => dialog.close();
+  let selected = 0;
   const renderSearch = (query) => {
-    if (!searchResults) return;
+    selected = 0;
     const normalized = query.trim().toLocaleLowerCase();
-    if (!normalized) {
-      searchResults.innerHTML = `<p class="search-hint">${en ? 'Type to search chapters' : '输入关键词以搜索本文档章节'}</p>`;
-      return;
-    }
     const hits = searchIndex
       .filter((item) => item.text.toLocaleLowerCase().includes(normalized))
       .sort((a, b) => {
@@ -119,7 +127,7 @@
           title === normalized ? 3 : title.startsWith(normalized) ? 2 : title.includes(normalized) ? 1 : 0;
         return score(bTitle) - score(aTitle);
       })
-      .slice(0, 9);
+      .slice(0, normalized ? 9 : 5);
     if (!hits.length) {
       searchResults.innerHTML = `<p class="search-empty">${en ? 'No matching chapters' : '没有找到匹配章节'}</p>`;
       return;
@@ -133,6 +141,7 @@
         return `<a class="search-result" href="#${item.id}"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(excerpt)}…</span></a>`;
       })
       .join("");
+    searchResults.firstElementChild.classList.add('is-selected');
     searchResults.querySelectorAll(".search-result").forEach((result) => {
       result.addEventListener("click", closeSearch);
     });
@@ -150,7 +159,15 @@
   document.querySelectorAll("[data-open-search]").forEach((button) => button.addEventListener("click", openSearch));
   document.querySelectorAll("[data-close-search]").forEach((button) => button.addEventListener("click", closeSearch));
   searchInput?.addEventListener('keydown', event => {
-    if (event.key === 'Enter') searchResults.querySelector('a')?.click();
+    const links = searchResults.querySelectorAll('a');
+    if (!links.length) return;
+    if (event.key === 'Enter') links[selected].click();
+    if (!['ArrowUp','ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    links[selected].classList.remove('is-selected');
+    selected = (selected + (event.key === 'ArrowUp' ? -1 : 1) + links.length) % links.length;
+    links[selected].classList.add('is-selected');
+    links[selected].scrollIntoView({block:'nearest'});
   });
   searchInput?.addEventListener("input", (event) => renderSearch(event.target.value));
   document.addEventListener("keydown", (event) => {
@@ -160,6 +177,7 @@
     }
     if (event.key === "Escape") {
       closeSearch();
+      menuToggle.setAttribute("aria-expanded", "false");
       sidebar?.classList.remove("is-open");
     }
   });
@@ -224,18 +242,4 @@
       { idle: "逐层展开工具上下文", done: "上下文已展开", toast: "能力地图、工具契约与执行轨迹已展开" }
     )
   );
-
-  const revealTargets = document.querySelectorAll(
-    ".timeline-item, .principle-grid article, .tool-matrix article, .callout"
-  );
-  revealTargets.forEach((element) => element.setAttribute("data-reveal", ""));
-  const revealObserver = new IntersectionObserver(
-    (entries) => entries.forEach((entry) => {
-      if (!entry.isIntersecting) return;
-      entry.target.classList.add("is-revealed");
-      revealObserver.unobserve(entry.target);
-    }),
-    { threshold: 0.12 }
-  );
-  revealTargets.forEach((element) => revealObserver.observe(element));
 })();

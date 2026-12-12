@@ -1,7 +1,7 @@
 # LearnGraph · GitHub Pages
 
 - [产品首页](index.html) · [英文首页](index.html?lang=en) · [文档中心](guide.html) · [English guide](guide.html?lang=en)
-- `site/` 存放首页、阅读器样式、Canvas 地形与互动学习路径（`terrain.js`）、Geist 字体和从 `.github/assets` 转换的 WebP 截图。旧版首页的章节链接会跳转到 `guide.html`。
+- `site/` 存放首页和阅读器样式、Three.js 书本与知识图谱（`book.js`）、静态预览图、Geist 字体和产品截图。旧版首页的章节链接会跳转到 `guide.html`。
 - 可直接打开 `index.html`，或从仓库根目录运行 `python -m http.server 8080 --bind 127.0.0.1 --directory docs`。GitHub Actions 直接发布 `docs/`，无需安装依赖或构建。
 
 公开站点：<https://sunnyboy-y.github.io/LearnGraph/>

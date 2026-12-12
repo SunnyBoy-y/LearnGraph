@@ -9,81 +9,84 @@
   <link rel="stylesheet" href="site/home.css">
   <script>
     // Before the homepage existed, links to chapters pointed at the site root.
-    if (location.hash && !['#top','#tour','#features','#start','#faq'].includes(location.hash)) {
+    const legacyChapter = location.hash && !['#top','#tour','#features','#start','#faq'].includes(location.hash);
+    if (legacyChapter) {
       location.replace('guide.html' + location.search + location.hash);
     }
   </script>
+  <script defer src="site/icons.js"></script>
   <script defer src="site/home.js"></script>
-  <script defer src="site/terrain.js"></script>
 </head>
 <body id="top">
-  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <symbol id="arr" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
-    <symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
-    <symbol id="read" viewBox="0 0 24 24"><path d="M2 5q5-2 10 1 5-3 10-1v15q-5-2-10 1-5-3-10-1zM12 6v15"/></symbol>
-    <symbol id="gh" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 0C5.37 0 0 5.37 0 12c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58v-2.23c-3.34.73-4.04-1.42-4.04-1.42-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.21.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.49.99.11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.55 11.55 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18a4.64 4.64 0 0 1 1.24 3.22c0 4.61-2.81 5.62-5.49 5.92.43.38.81 1.11.81 2.24v3.29c0 .32.22.69.83.58A12 12 0 0 0 12 0"/></symbol>
-  </svg>
   <header><div class="wrap bar">
     <a href="#top" class="brand"><img src="site/mark.svg" alt="" width="36" height="36">LearnGraph</a>
     <nav id="nav">
-      <a href="#tour" data-en="Tour">产品演示</a><a href="#features" data-en="Features">功能</a><a href="#start" data-en="Get started">快速开始</a><a href="guide.html" data-guide data-en="Docs">文档</a>
+      <a href="#top" data-en="Overview">首页</a>
+      <a href="#tour" data-en="Tour">产品演示</a>
+      <a href="#features" data-en="Features">核心功能</a>
+      <a href="#start" data-en="Get started">快速开始</a>
+      <a href="guide.html" data-guide data-en="Docs">文档</a>
     </nav>
     <div class="tools">
-      <button id="locale" aria-label="Switch to English"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M3 12h18"/></svg><span data-en="中文">EN</span></button>
-      <a class="github" href="https://github.com/SunnyBoy-y/LearnGraph" aria-label="GitHub"><svg><use href="#gh"/></svg><span>GitHub</span><svg><use href="#out"/></svg></a>
-      <button id="menu" aria-expanded="false" aria-controls="nav" aria-label="菜单 / Menu"><svg viewBox="0 0 24 24"><path d="M3 7h18M3 16h18"/></svg></button>
+      <button id="locale" aria-label="Switch to English"><svg aria-hidden="true"><use href="#i-globe"/></svg><span data-en="中文">EN</span></button>
+      <a class="github" href="https://github.com/SunnyBoy-y/LearnGraph" aria-label="GitHub"><svg><use href="#gh"/></svg><span>GitHub</span><svg aria-hidden="true"><use href="#i-arrow-up-right"/></svg></a>
+      <button id="menu" aria-expanded="false" aria-controls="nav" aria-label="菜单 / Menu"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
     </div>
   </div></header>
   <main>
-    <div class="sky">
-      <section class="wrap intro">
-        <div class="copy">
-          <a class="badge" href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/LICENSE"><i></i><span data-en="Open source AI workspace">开源 AI 学习工作台</span><b>MIT</b></a>
-          <h1><span data-en="From one page">从一页讲义</span><br><span data-en="to a ">到一张</span><em data-en="map.">知识图</em></h1>
-          <p data-en="LearnGraph maps the concepts in your notes. Follow a connection, ask AI to explain it, then try a question to see what stuck.">把讲义交给 LearnGraph，看看哪些概念相互关联。沿着图谱选一个知识点，让 AI 讲清楚，再用一道题试试自己。</p>
-          <div class="actions"><a class="button primary" href="#start"><span data-en="Get started">开始使用</span><svg><use href="#arr"/></svg></a><a class="button" href="guide.html" data-guide><svg><use href="#read"/></svg><span data-en="Read the docs">阅读文档</span></a></div>
+    <section class="wrap hero">
+      <div class="intro">
+        <a class="badge" href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/LICENSE"><i></i><span data-en="Open source · MIT License">开源项目 · MIT License</span><svg aria-hidden="true"><use href="#i-chevron-right"/></svg></a>
+        <h1>LearnGraph</h1>
+        <h2 data-en="Your AI learning workspace">开源 AI 学习工作台</h2>
+        <p data-en="Turn your notes into a knowledge graph. Ask AI about a tricky passage, practise a concept and see what to review next.">把讲义、论文和笔记变成知识图谱。跟着 AI 逐点学习，在对话、练习和复习中掌握每个概念。</p>
+        <div class="actions">
+          <a class="button primary" href="#start"><span data-en="Get started">快速开始</span><svg aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
+          <a class="button" href="guide.html" data-guide><svg aria-hidden="true"><use href="#i-book-open"/></svg><span data-en="Read docs">阅读文档</span></a>
         </div>
-        <section class="atlas" aria-label="地形图互动示例 / Interactive terrain lesson">
-          <div class="terrain">
-            <img class="workspace" src="site/workspace.webp" alt="LearnGraph 多标签学习工作台与课程资料" fetchpriority="high">
-          <div class="tagline"><span data-en="A quiet workspace for focused study.">为专注学习，留一张安静的工作台。</span><span>资料 → 图谱 → 练习</span></div>
+      </div>
+      <div class="scene">
+        <img src="site/book.webp" alt="" fetchpriority="high">
+        <canvas id="book" role="img" aria-label="书本上展开的知识图谱 / Knowledge graph above an open book"></canvas>
+        <div class="controls" hidden>
+          <button id="rotate"><svg aria-hidden="true"><use href="#i-rotate-3d"/></svg></button>
+          <button id="motion"><svg aria-hidden="true"><use href="#i-pause"/></svg><svg aria-hidden="true"><use href="#i-play"/></svg></button>
         </div>
-      </section>
-      <section class="wrap showcase" id="tour">
-        <div class="kicker" data-en="01 / Product tour">01 / 产品演示</div>
-        <h2 data-en="Inside the workspace">一节课，四个视角</h2>
-        <div class="switches" aria-label="产品演示 / Tour">
-          <button data-key="graph" aria-pressed="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="18" r="3"/><circle cx="19" cy="18" r="3"/><path d="M6 15l4-7m4 0 4 7M8 18h8"/></svg><span data-en="Knowledge graph">知识图谱</span></button>
-          <button data-key="reading" aria-pressed="false"><svg><use href="#read"/></svg><span data-en="Reading">资料伴读</span></button>
-          <button data-key="practice" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M11 4H4v16h16v-7M10 14l1-4 8-8 3 3-8 8z"/></svg><span data-en="Practice">互动练习</span></button>
-          <button data-key="review" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M2 4l1 6 6-1M12 7v6l4 2"/></svg><span data-en="Review">间隔复习</span></button>
-        </div>
-        <figure>
-          <button id="zoom" aria-label="放大截图 / Enlarge"><img id="shot" src="site/graph.webp" alt="知识图谱" fetchpriority="high"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button>
-          <figcaption aria-live="polite">
-            <span data-en="See prerequisites at a glance. Pick a node to begin a guided lesson.">看清哪些概念要先学，选中一个节点，开始这节课。</span>
+      </div>
+    </section>
+    <section class="wrap showcase" id="tour">
+      <div class="switches" aria-label="产品演示 / Tour">
+        <button data-key="workspace" aria-pressed="true"><svg aria-hidden="true"><use href="#i-panels-top-left"/></svg><span data-en="Workspace">学习工作台</span></button>
+        <button data-key="graph" aria-pressed="false"><svg aria-hidden="true"><use href="#i-share-2"/></svg><span data-en="Graph">知识图谱</span></button>
+        <button data-key="reading" aria-pressed="false"><svg aria-hidden="true"><use href="#i-book-open"/></svg><span data-en="Reading">资料伴读</span></button>
+        <button data-key="practice" aria-pressed="false"><svg aria-hidden="true"><use href="#i-notebook-pen"/></svg><span data-en="Practice">互动练习</span></button>
+        <button data-key="review" aria-pressed="false"><svg aria-hidden="true"><use href="#i-history"/></svg><span data-en="Review">间隔复习</span></button>
+      </div>
+      <figure>
+        <button id="zoom" aria-label="放大截图 / Enlarge"><img id="shot" src="site/workspace.webp" alt="学习工作台"><svg aria-hidden="true"><use href="#i-maximize-2"/></svg></button>
+        <figcaption aria-live="polite">
+            <span data-en="Keep your courses, files and conversations together in one workspace.">在工作台里打开课程、查阅资料，接着上次的对话继续学。</span>
+            <span hidden data-en="See prerequisites at a glance. Pick a node to begin a guided lesson.">看清哪些概念要先学，选中一个节点，开始这节课。</span>
             <span hidden data-en="Read the source and ask about a difficult passage without losing your place.">对照原文提问，读到难懂的段落就停下来一起推敲。</span>
             <span hidden data-en="Test your understanding with a question about the concept you just studied.">针对刚学的概念做一道题，检验自己是否真的理解。</span>
             <span hidden data-en="Return to concepts due for review and practise recalling them.">回到到期的知识点，先凭记忆作答，再核对思路。</span>
           </figcaption>
         </figure>
       </section>
-    </div>
     <section class="wrap block" id="features">
-      <div class="kicker" data-en="02 / Study tools">02 / 学习工具</div>
-      <h2 data-en="More ways to explore">换个方式理解它</h2>
+      <h2 data-en="More ways to explore">更多学习方式</h2>
       <div class="tiles">
-        <article><div class="wave" aria-hidden="true"></div><h3 data-en="Talk it through">全双工语音</h3><p data-en="Think out loud with your tutor. Interrupt an explanation to ask about the step you missed.">跟 AI 讲一遍自己的解法。听到没跟上的步骤，随时打断，追问那一步。</p><a href="guide.html#voice" data-ref="voice" data-en="Voice setup →">配置语音 →</a></article>
-        <article><div class="lab" aria-hidden="true"><b>ƒ(x)</b><i></i><i></i><i></i></div><h3 data-en="Experiment with ideas">交互式子应用</h3><p data-en="Ask for a visual experiment. Move a slider, change a parameter, and watch a curve respond.">把抽象的公式做成一个小实验。拖动滑块，看看参数如何改变曲线。</p><a href="guide.html#subapps" data-ref="subapps" data-en="Explore sub-apps →">了解子应用 →</a></article>
-        <article><div class="stack" aria-hidden="true"><i></i><i></i><i></i></div><h3 data-en="Build a study library">个人资料库</h3><p data-en="Bring notes and papers together. Follow a concept back to the page where you first found it.">把零散的笔记、讲义和论文放在一起，从图谱中的概念回到对应的原文。</p><a href="guide.html#workspace" data-ref="workspace" data-en="Explore the workspace →">探索工作台 →</a></article>
+        <article><svg aria-hidden="true"><use href="#i-audio-lines"/></svg><h3 data-en="Talk it through">全双工语音</h3><p data-en="Think out loud with your tutor. Interrupt an explanation to ask about the step you missed.">跟 AI 讲一遍自己的解法。听到没跟上的步骤，随时打断，追问那一步。</p><a href="guide.html#voice" data-ref="voice" data-en="Voice setup →">配置语音 →</a></article>
+        <article><svg aria-hidden="true"><use href="#i-square-function"/></svg><h3 data-en="Experiment with ideas">交互式子应用</h3><p data-en="Ask for a visual experiment. Move a slider, change a parameter, and watch a curve respond.">把抽象的公式做成一个小实验。拖动滑块，看看参数如何改变曲线。</p><a href="guide.html#subapps" data-ref="subapps" data-en="Explore sub-apps →">了解子应用 →</a></article>
+        <article><svg aria-hidden="true"><use href="#i-library-big"/></svg><h3 data-en="Build a study library">个人资料库</h3><p data-en="Bring notes and papers together. Follow a concept back to the page where you first found it.">把零散的笔记、讲义和论文放在一起，从图谱中的概念回到对应的原文。</p><a href="guide.html#workspace" data-ref="workspace" data-en="Explore the workspace →">探索工作台 →</a></article>
       </div>
     </section>
     <section class="wrap block" id="start">
-      <div class="kicker" data-en="03 / Get started">03 / 快速开始</div><h2 data-en="Choose your edition">选择适合你的版本</h2>
+      <h2 data-en="Choose your edition">选择运行方式</h2>
       <div class="tiles modes">
-        <article><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/></svg><small data-en="Best for individuals">个人单机首选</small><h3>Windows <b>EXE</b></h3><p data-en="Learn from files on your own PC. Run the desktop app without deploying a server.">直接用电脑里的文件学习。运行桌面版即可开始，无需自行部署服务器。</p><a class="button primary" href="https://github.com/SunnyBoy-y/LearnGraph/releases"><span data-en="Browse releases">前往发布页</span><svg><use href="#out"/></svg></a></article>
-        <article><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6h1m-1 11h1"/></svg><h3>Docker</h3><p data-en="Self-host on a server. Give each person a separate account on the same deployment.">在服务器上自托管，支持多人通过独立账号登录同一套服务。</p><a class="button" href="guide.html#deployment" data-ref="deployment"><span data-en="Deployment guide">部署指南</span><svg><use href="#arr"/></svg></a></article>
-        <article><svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M11 18h2"/></svg><h3>Android <b>APK</b></h3><p data-en="Access an existing Docker deployment from your phone. The APK requires a server.">在手机上继续学习。APK 是移动客户端，需连接已通过 Docker 部署的服务。</p><a class="button" href="guide.html#android" data-ref="android"><span data-en="Connect your phone">连接说明</span><svg><use href="#arr"/></svg></a></article>
+        <article><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/></svg><h3>Windows <b>EXE</b></h3><p data-en="Learn from files on your own PC. Run the desktop app without deploying a server.">直接用电脑里的文件学习。运行桌面版即可开始，无需自行部署服务器。</p><a class="button primary" href="https://github.com/SunnyBoy-y/LearnGraph/releases"><span data-en="Browse releases">前往发布页</span><svg><use href="#i-arrow-up-right"/></svg></a></article>
+        <article><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6h1m-1 11h1"/></svg><h3>Docker</h3><p data-en="Self-host on a server. Give each person a separate account on the same deployment.">在服务器上自托管，支持多人通过独立账号登录同一套服务。</p><a class="button" href="guide.html#deployment" data-ref="deployment"><span data-en="Deployment guide">部署指南</span><svg><use href="#i-arrow-right"/></svg></a></article>
+        <article><svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M11 18h2"/></svg><h3>Android <b>APK</b></h3><p data-en="Access an existing Docker deployment from your phone. The APK requires a server.">在手机上继续学习。APK 是移动客户端，需连接已通过 Docker 部署的服务。</p><a class="button" href="guide.html#android" data-ref="android"><span data-en="Connect your phone">连接说明</span><svg><use href="#i-arrow-right"/></svg></a></article>
       </div>
     </section>
     <section class="wrap block faq" id="faq"><h2 data-en="Common questions">常见问题</h2><div>
@@ -93,6 +96,6 @@
     </div></section>
   </main>
   <footer><div class="wrap"><a href="#top" class="brand"><img src="site/mark.svg" alt="" width="30" height="30">LearnGraph</a><a href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/LICENSE">MIT License</a><a href="guide.html" data-guide data-en="Docs">文档</a><a href="https://github.com/SunnyBoy-y/LearnGraph">GitHub ↗</a></div></footer>
-  <dialog id="viewer"><form method="dialog"><button aria-label="关闭 / Close">×</button></form><div><img alt=""></div></dialog>
+  <dialog id="viewer"><form method="dialog"><button aria-label="关闭 / Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button></form><div><img alt=""></div></dialog>
 </body>
 </html>

@@ -11,6 +11,7 @@
     <link rel="icon" href="site/mark.svg">
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="site/reader.css" />
+    <script defer src="site/icons.js"></script>
     <script src="site/english.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
@@ -22,7 +23,7 @@
         <img src="site/mark.svg" width="32" height="32" alt="">
         <span class="brand-name">LearnGraph</span>
         <span class="brand-divider"></span>
-        <span class="brand-context">开发者文档</span>
+        <span class="brand-context">文档</span>
       </a>
 
       <div class="topbar-actions">
@@ -32,10 +33,10 @@
             <path d="m20 20-3.4-3.4"></path>
           </svg>
           <span>搜索文档</span>
-          <kbd>⌘ K</kbd>
+          <kbd>Ctrl K</kbd>
         </button>
         <a class="language" href="?lang=en">EN</a>
-        <a class="repository" href="https://github.com/SunnyBoy-y/LearnGraph">GitHub ↗</a>
+        <a class="repository" href="https://github.com/SunnyBoy-y/LearnGraph"><svg aria-hidden="true"><use href="#gh"/></svg><span>GitHub</span></a>
         <button class="icon-button menu-button" type="button" data-menu-toggle aria-label="打开章节目录">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M4 7h16M4 12h16M4 17h16"></path>
@@ -107,69 +108,32 @@
           </nav>
           <div class="sidebar-footer">
             <span class="live-dot"></span>
-            <span>基于仓库代码与设计共识</span>
+            <span><a href="https://github.com/SunnyBoy-y/LearnGraph/releases">版本发布记录 ↗</a></span>
           </div>
         </div>
       </aside>
 
       <main id="main-content" class="content">
         <section id="overview" class="doc-section hero-section" data-title="概览">
-          <div class="guide-banner"><div class="eyebrow">LEARNGRAPH / DOCS</div>
-          <h1>从这里开始</h1><p>选好版本，试着用一份自己的讲义学完第一节。</p></div>
+          <div class="guide-banner">
+            <h1>LearnGraph 文档</h1>
+            <p>从安装到第一节课，用自己的资料开始学习。</p>
+          </div>
+          <h3>选择运行方式</h3>
           <div class="pathways">
-            <a href="#desktop"><small>01 / WINDOWS</small>在电脑上学习 ↗</a>
-            <a href="#deployment"><small>02 / DOCKER</small>部署多人服务 ↗</a>
-            <a href="#android"><small>03 / ANDROID</small>连接手机 ↗</a>
+            <a href="#desktop"><svg aria-hidden="true"><use href="#i-monitor"/></svg>Windows<small>在电脑上独立运行</small><svg aria-hidden="true"><use href="#i-arrow-up-right"/></svg></a>
+            <a href="#deployment"><svg aria-hidden="true"><use href="#i-server"/></svg>Docker<small>自托管多人服务</small><svg aria-hidden="true"><use href="#i-arrow-up-right"/></svg></a>
+            <a href="#android"><svg aria-hidden="true"><use href="#i-smartphone"/></svg>Android<small>用手机连接已有服务</small><svg aria-hidden="true"><use href="#i-arrow-up-right"/></svg></a>
           </div>
-          <h3>一次学习是怎样发生的？</h3>
-          <p class="hero-lead">
-            LearnGraph 将学习目标、课程资料、知识图谱和会话连接起来。本页从课程图谱和对话工作台出发，介绍后端如何装配上下文、执行工具、保存学习证据并恢复流式回复。
-          </p>
-          <p class="muted">更新于 <time datetime="2026-12-06">2026 年 12 月 6 日</time>。本页覆盖截至 <a href="https://github.com/SunnyBoy-y/LearnGraph/commit/7990571fcf35c207d9d6f3815e91ff3353480f7a"><code>7990571</code></a> 的主分支代码，发布包见 <a href="https://github.com/SunnyBoy-y/LearnGraph/releases/tag/v0.7">v0.7 发布说明</a>。</p>
-          <div class="hero-actions">
-            <a class="button button-primary" href="#learning-workflow">查看学习流程</a>
-            <a class="button button-secondary" href="#architecture">阅读架构</a>
-          </div>
-
-          <div class="loop-visual" aria-label="G-R-E-M-A 学习闭环">
-            <div class="loop-line"></div>
-            <div class="loop-node is-current">
-              <span>G</span>
-              <strong>Goal</strong>
-              <small>结构化目标</small>
-            </div>
-            <div class="loop-node">
-              <span>R</span>
-              <strong>Representation</strong>
-              <small>可审核图谱</small>
-            </div>
-            <div class="loop-node">
-              <span>E</span>
-              <strong>Evidence</strong>
-              <small>可追溯证据</small>
-            </div>
-            <div class="loop-node">
-              <span>M</span>
-              <strong>Mastery</strong>
-              <small>掌握度判断</small>
-            </div>
-            <div class="loop-node">
-              <span>A</span>
-              <strong>Action</strong>
-              <small>下一步行动</small>
-            </div>
-          </div>
-
-          <div class="callout callout-note">
-            <span class="callout-icon">i</span>
-            <div>
-              <strong>本文档的事实边界</strong>
-              <p>
-                “已注册接口”不等于“外部服务已连通”，“支持 Provider”不等于“当前部署已配置”。
-                文中始终把代码能力、运行配置和真实远程验收分开描述。
-              </p>
-            </div>
-          </div>
+          <h3>完成第一节课</h3>
+          <ol class="lesson">
+            <li><strong>配置对话模型</strong><p>在设置中选好模型，发送一条消息，确认可以收到回复。</p></li>
+            <li><strong>带着问题读讲义</strong><p>在<a href="#workspace">对话工作台</a>中打开一份 PDF。等解析完成后，试着问「第二节的三个核心概念是什么？请标出它们在原文中的位置。」</p></li>
+            <li><strong>沿着图谱练习</strong><p>请 AI 生成<a href="#learning-workflow">课程图谱</a>，核对先后顺序并确认。选一个节点，让 AI 举例，再独立完成一道练习。</p></li>
+          </ol>
+          <h3>开发者参考</h3>
+          <p>要在本地修改 LearnGraph，可以<a href="#quickstart">从源码启动</a>，再对照<a href="#architecture">系统架构</a>和<a href="#repo-map">代码地图</a>定位模块。</p>
+          <p class="muted">架构说明基于 2026 年 12 月 6 日的<a href="https://github.com/SunnyBoy-y/LearnGraph/commit/7990571fcf35c207d9d6f3815e91ff3353480f7a">仓库快照</a>。配置要求见<a href="#status-language">实现状态与阅读约定</a>。</p>
         </section>
 
         <section id="desktop" class="doc-section" data-title="Windows 桌面版">
@@ -1660,19 +1624,19 @@ python -m http.server 4173 --directory docs</code></pre>
       </aside>
     </div>
 
-    <div class="search-dialog" data-search-dialog aria-hidden="true">
+    <dialog class="search-dialog" data-search-dialog aria-label="搜索文档">
       <button class="search-backdrop" type="button" data-close-search aria-label="关闭搜索"></button>
-      <section class="search-panel" role="dialog" aria-modal="true" aria-labelledby="search-title">
+      <section class="search-panel">
         <div class="search-field">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.4-3.4"></path></svg>
           <input id="search-title" type="search" placeholder="搜索架构、Agent、MCP、Sandbox…" autocomplete="off" data-search-input />
-          <kbd>Esc</kbd>
+          <button type="button" data-close-search>Esc</button>
         </div>
         <div class="search-results" data-search-results>
           <p class="search-hint">输入关键词以搜索本文档章节</p>
         </div>
       </section>
-    </div>
+    </dialog>
 
     <div class="toast" role="status" aria-live="polite" data-toast>已复制到剪贴板</div>
   </body>

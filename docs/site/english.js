@@ -4,9 +4,16 @@
   if (new URLSearchParams(location.search).get('lang') !== 'en') return;
   const $ = selector => document.querySelector(selector);
   const chapters = {
-    overview: ['Welcome', `<div class="guide-banner"><div class="eyebrow">LEARNGRAPH / DOCS</div><h1>Start here</h1><p>Turn a document into your first guided lesson.</p></div>
-      <div class="pathways"><a href="#desktop"><small>01 / WINDOWS</small>Study locally ↗</a><a href="#deployment"><small>02 / DOCKER</small>Host a server ↗</a><a href="#android"><small>03 / ANDROID</small>Connect a phone ↗</a></div>
-      <h3>Choose your path</h3><p>Choose Windows to work directly with local files. Choose Docker to share a server with other learners. The Android client connects to that server.</p>
+    overview: ['Welcome', `<div class="guide-banner">
+            <h1>LearnGraph Docs</h1>
+            <p>Set up a workspace and use your own notes for a first lesson.</p>
+          </div>
+          <h3>Choose an edition</h3>
+          <div class="pathways">
+            <a href="#desktop"><svg aria-hidden="true"><use href="#i-monitor"/></svg>Windows<small>Local desktop app</small><svg aria-hidden="true"><use href="#i-arrow-up-right"/></svg></a>
+            <a href="#deployment"><svg aria-hidden="true"><use href="#i-server"/></svg>Docker<small>Share a server</small><svg aria-hidden="true"><use href="#i-arrow-up-right"/></svg></a>
+            <a href="#android"><svg aria-hidden="true"><use href="#i-smartphone"/></svg>Android<small>Connect to a server</small><svg aria-hidden="true"><use href="#i-arrow-up-right"/></svg></a>
+          </div>
       <h3>Run your first lesson</h3><p>Configure a chat model, then <a href="#workspace">open a document</a>. Ask for one concept and an example before building a <a href="#learning-workflow">knowledge graph</a>.</p>
       <h3>For developers</h3><p>See the <a href="https://github.com/SunnyBoy-y/LearnGraph#-development--checks">development commands</a> or open the full <a href="guide.html#architecture">architecture reference in Chinese</a>.</p>`],
     desktop: ['Windows desktop', `<p>For one learner on one PC, use the Windows EXE. No Docker server is needed.</p><h3>Set up your workspace</h3><p>Check the Windows packages and instructions on <a href="https://github.com/SunnyBoy-y/LearnGraph/releases">GitHub Releases ↗</a>. Run the desktop app, configure a chat model in Settings, and send a short test message.</p><h3>Learn from a file</h3><p>Select a PDF on your computer. Once the document is ready, try asking:</p><blockquote>Use only section two. Identify three key ideas and their page numbers. Explain the first one and ask me a question before continuing.</blockquote><h3>Privacy and permissions</h3><p>Desktop tools run with your Windows user permissions, not in the server’s Docker sandbox. Check commands before running them. If you use a cloud model, relevant file contents may be sent to that provider.</p>`],
@@ -18,7 +25,7 @@
     subapps: ['Interactive sub-apps', `<p>Ask the assistant for an experiment with one variable you can control.</p><blockquote>Build a plot of y = ax². Give me a slider for a and let me predict what happens when the sign changes.</blockquote><h3>Check your prediction</h3><p>Move the slider and compare the curve with your prediction. Ask the tutor to explain the discrepancy. On Docker, check the preview address if the experiment does not load.</p>`]
   };
   const current = location.hash.slice(1);
-  if (current && !Object.hasOwn(chapters,current)) {
+  if (current && !Object.hasOwn(chapters,current.replace(/-\d+$/, ''))) {
     location.replace('guide.html'+location.hash);
     return;
   }
@@ -42,5 +49,6 @@
   $('[data-search-input]').placeholder='Search the guide…';
   $('[data-copy-code]').textContent='Copy';
   $('[data-menu-toggle]').setAttribute('aria-label','Chapters');
+  $('.search-dialog').setAttribute('aria-label','Search docs');
   $('[data-close-search]').setAttribute('aria-label','Close');
 })();

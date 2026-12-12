@@ -1,4 +1,5 @@
 (() => {
+  if (legacyChapter) return;
   const $ = selector => document.querySelector(selector);
   const menu = $('#menu');
   function openNav(open) {
@@ -29,11 +30,14 @@
     viewer.querySelector('div').scrollTo(0,0);
   };
   viewer.onclick = event => {if (event.target === viewer) viewer.close();};
-  for (let i=0;i<23;i++) {
-    const bar = document.createElement('i');
-    bar.style.height = `${12 + 96 * Math.sin(i/22*Math.PI) * (.2+.8*Math.cos(i*1.6)**2)}px`;
-    $('.wave').append(bar);
+  const items = [...document.querySelectorAll('#nav a[href^="#"]')];
+  function syncNav() {
+    const active = items.filter(link => $(link.hash).getBoundingClientRect().top <= 108).pop();
+    items.forEach(link => link.classList.toggle('active', link === active));
+    $('header').classList.toggle('scrolled', scrollY > 20);
   }
+  addEventListener('scroll', syncNav, {passive: true});
+  syncNav();
 
   const english = new URL(location.href).searchParams.get('lang') === 'en';
   if (english) {
@@ -51,4 +55,12 @@
     url.searchParams.set('lang', english ? 'zh' : 'en');
     location.assign(url);
   };
+
+  // Keep the static image visible until both scripts have executed in order.
+  for (const src of ['site/three.min.js', 'site/book.js']) {
+    const script = document.createElement('script');
+    script.async = false;
+    script.src = src;
+    document.head.append(script);
+  }
 })();
