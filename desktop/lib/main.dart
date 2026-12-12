@@ -105,7 +105,10 @@ class _DesktopHomeState extends State<DesktopHome> {
       pendingLog = log;
       log.writeln(DateTime.now().toIso8601String());
       final host = await Process.start(python,
-          ['-I', '-u', ...storage.pythonOptions, entry, rootPath, '$bundle\\ui', '--port', '0'],
+          [
+            '-I', '-u', ...storage.pythonOptions, entry, rootPath, '$bundle\\ui',
+            '--port', '0', if (storage.portable) '--portable',
+          ],
           workingDirectory: bundle, environment: storage.environment);
       if (!mounted) {
         unawaited(host.stdin.close());

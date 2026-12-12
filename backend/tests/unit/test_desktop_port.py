@@ -10,6 +10,19 @@ def host_module():
     return module
 
 
+def test_portable_credentials_follow_profile_and_are_separate_from_install(tmp_path):
+    host = host_module()
+    first = tmp_path / 'first'
+    second = tmp_path / 'second'
+    first.mkdir()
+    second.mkdir()
+    service = host.portable_keyring_service(first)
+    assert service.startswith('LearnGraph-Portable-')
+    assert host.portable_keyring_service(second) != service
+    moved = first.rename(tmp_path / 'moved')
+    assert host.portable_keyring_service(moved) == service
+
+
 def test_profile_port_is_reused_without_a_global_fixed_port(tmp_path):
     host=host_module()
     with socket.socket() as first:

@@ -182,7 +182,20 @@ def session_values() -> dict[str, str]:
         }
 
 
-def run(root: Path, dist: Path, *, port: int = PORT) -> None:
+def portable_keyring_service(root: Path) -> str:
+    """Called under the profile lock. Keep the credential namespace across moves."""
+    identifier = root / 'profile-id.txt'
+    if not identifier.exists():
+        pending = root / 'profile-id.tmp'
+        pending.write_text(secrets.token_hex(16), encoding='ascii')
+        pending.replace(identifier)
+    value = identifier.read_text(encoding='ascii').strip()
+    if len(value) != 32 or any(c not in '0123456789abcdef' for c in value):
+        raise RuntimeError('Invalid portable profile-id.txt. Restore the file from backup.')
+    return f'LearnGraph-Portable-{value}'
+
+
+def run(root: Path, dist: Path, *, port: int = PORT, portable: bool = False) -> None:
     import uvicorn
 
     if not (dist / "index.html").is_file():
@@ -256,6 +269,8 @@ def run(root: Path, dist: Path, *, port: int = PORT) -> None:
             raise RuntimeError("LearnGraph Desktop backend did not become ready.")
 
     with lock_profile(root), socket.socket() as sock, socket.socket() as preview_sock:
+        if portable:
+            os.environ['LEARNGRAPH_KEYRING_SERVICE_NAME'] = portable_keyring_service(root)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         bind_local_socket(sock, root, port)
         authority = f"127.0.0.1:{sock.getsockname()[1]}"
@@ -275,5 +290,6 @@ if __name__ == "__main__":
     parser.add_argument("profile", type=Path)
     parser.add_argument("ui", type=Path)
     parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument('--portable', action='store_true')
     args = parser.parse_args()
-    run(args.profile.resolve(), args.ui.resolve(), port=args.port)
+    run(args.profile.resolve(), args.ui.resolve(), port=args.port, portable=args.portable)

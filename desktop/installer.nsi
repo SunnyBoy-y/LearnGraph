@@ -38,10 +38,6 @@ BrandingText "${PRODUCT_NAME} Windows x64"
 !macro STOP_RUNNING_APP UN
 Function ${UN}StopRunningApp
   ; Gracefully close any LearnGraph instance running from $INSTDIR\program, then force-stop stragglers.
-  FindWindow $0 "FLUTTER_RUNNER_WIN32_WINDOW" "${PRODUCT_NAME}"
-  ${If} $0 != 0
-    SendMessage $0 0x0010 0 0
-  ${EndIf}
   System::Call 'Kernel32::SetEnvironmentVariable(t "LG_INSTALL_PROGRAM", t "$INSTDIR\program")'
   nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [IO.Path]::GetFullPath($$env:LG_INSTALL_PROGRAM).TrimEnd([char]92) + [char]92; $$match = { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$dir, [StringComparison]::OrdinalIgnoreCase) } }; $$procs = @(& $$match); if ($$procs.Count -gt 0) { $$procs | ForEach-Object { $$p = Get-Process -Id $$_.ProcessId -ErrorAction SilentlyContinue; if ($$p) { $$null = $$p.CloseMainWindow() } }; for ($$i = 0; $$i -lt 35 -and @(& $$match).Count -gt 0; $$i++) { Start-Sleep -Milliseconds 150 }; $$left = @(& $$match); if ($$left.Count -gt 0) { $$left | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }; for ($$i = 0; $$i -lt 25 -and @(& $$match).Count -gt 0; $$i++) { Start-Sleep -Milliseconds 150 } } }"'
   Pop $0
