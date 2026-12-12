@@ -282,9 +282,23 @@ async def relay_sandbox_net_request(
     url = payload.url.strip()
     scheme, host, port, _ = _parse_url(url)
 
+    def authorize_target(target: str) -> None:
+        from app.services.desktop_shell import is_native_host
+        if is_native_host(settings):
+            from app.providers.desktop_fetch import validate_url
+            from app.providers.factory import access_allow_all, access_allowlist_domains
+            from app.providers.remote.fetch import UnsafeFetchURL
+            try:
+                validate_url(target, access_allowlist_domains(db, context.workspace_id),
+                             allow_all=access_allow_all(db, context.workspace_id))
+            except UnsafeFetchURL as exc:
+                raise AppError(403, "sandbox_net_url_blocked", str(exc)) from exc
+        else:
+            _authorize_public_host(_parse_url(target)[1])
+
     # Resolve + classify at request time; every answer must be public.
     try:
-        _authorize_public_host(host)
+        authorize_target(url)
     except AppError as exc:
         audit.record(
             actor_id=context.principal.user_id,
@@ -305,7 +319,7 @@ async def relay_sandbox_net_request(
     transport = httpx.AsyncHTTPTransport(retries=0)
     async with httpx.AsyncClient(transport=transport, follow_redirects=False) as client:
         while True:
-            _authorize_public_host(_parse_url(current_url)[1])
+            authorize_target(current_url)
             response = await _relay_once(
                 client,
                 url=current_url,

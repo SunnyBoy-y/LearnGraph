@@ -83,7 +83,7 @@ class TestWindowsCommands:
         assert dispatch(desktop, args, None)["error"] == "desktop_shell_noninteractive"
         assert dispatch(desktop, args)["error"] == "desktop_shell_declined"
         assert dispatch(desktop, args)["error"] == "desktop_shell_already_requested"
-        assert not (tmp_path / "terminal-workspace").exists()
+        assert list((tmp_path / "terminal-workspace").iterdir()) == []
 
     def test_revocation_while_confirming_prevents_execution(self, desktop, monkeypatch):
         from datetime import datetime, timedelta, timezone
@@ -148,7 +148,7 @@ class TestWindowsCommands:
 
     def test_directory_replaced_at_same_path_during_consent_is_rejected(self, desktop, monkeypatch, tmp_path):
         root = tmp_path/'terminal-workspace'
-        root.mkdir()
+        root.mkdir(exist_ok=True)
         (root/'keep.txt').write_text('original')
         def approve(*args):
             root.rename(tmp_path/'original-workspace')
@@ -190,7 +190,7 @@ class TestWindowsCommands:
         monkeypatch.setattr(shell, "_approve", lambda *_: True)
         monkeypatch.setenv("LEARNGRAPH_MASTER_KEY", "must-not-be-inherited")
         cwd = tmp_path / "terminal-workspace" / "nested"
-        cwd.mkdir(parents=True)
+        cwd.mkdir(parents=True, exist_ok=True)
         (cwd / "probe.py").write_text(
             "import os,pathlib; pathlib.Path('result.txt').write_text('native'); "
             "print(os.environ.get('LEARNGRAPH_MASTER_KEY', 'clean')); print('python-ok')", encoding="utf-8")
@@ -220,7 +220,7 @@ class TestWindowsCommands:
         import ctypes.wintypes as wt
         monkeypatch.setattr(shell, "_approve", lambda *_: True)
         cwd = tmp_path / "terminal-workspace"
-        cwd.mkdir()
+        cwd.mkdir(exist_ok=True)
         (cwd / "tree.py").write_text(
             "import subprocess,sys,time; p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
             "print(p.pid,flush=True); time.sleep(60)", encoding="utf-8")
@@ -243,7 +243,7 @@ class TestWindowsCommands:
     def test_output_limit_stops_flood(self, desktop, monkeypatch, tmp_path):
         monkeypatch.setattr(shell, "_approve", lambda *_: True)
         cwd = tmp_path / "terminal-workspace"
-        cwd.mkdir()
+        cwd.mkdir(exist_ok=True)
         (cwd / "flood.py").write_text("while True: print('x'*8192, flush=True)", encoding="utf-8")
         result = dispatch(desktop, {"command": "python flood.py", "timeout_seconds": 5})
         assert result["truncated"] and len(result["output"].encode()) <= 65536, result

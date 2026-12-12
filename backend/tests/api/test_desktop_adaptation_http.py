@@ -14,7 +14,6 @@ def test_native_skill_script_http_runs_original_bytes_without_docker(client,regi
     monkeypatch.setattr(desktop_shell,'_login',('native-test',tmp_path/'terminal-workspace'))
     monkeypatch.setattr(desktop_shell,'enabled',lambda _:True)
     monkeypatch.setattr(desktop_shell,'is_native_host',lambda _:True)
-    monkeypatch.setattr(desktop_shell,'_approve',lambda *a:True)
     monkeypatch.setattr('app.services.skill_sandbox_run.SandboxAgentWorkspaceService',lambda *a,**kw:(_ for _ in ()).throw(AssertionError('No Docker construction')))
     app.dependency_overrides[get_settings]=lambda:settings
     try:

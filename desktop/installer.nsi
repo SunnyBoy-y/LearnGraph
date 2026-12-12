@@ -14,6 +14,8 @@ Name "${PRODUCT_NAME}"
 OutFile "${OUTPUT_EXE}"
 RequestExecutionLevel user
 XPStyle on
+!define MUI_ICON "${__FILEDIR__}\windows\runner\resources\app_icon.ico"
+!define MUI_UNICON "${__FILEDIR__}\windows\runner\resources\app_icon.ico"
 SetCompressor zlib
 InstallDir "$LOCALAPPDATA\Programs\${INSTALL_KEY}"
 BrandingText "${PRODUCT_NAME} Windows x64"

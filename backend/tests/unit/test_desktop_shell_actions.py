@@ -1,6 +1,5 @@
 """No production profile or real user approval is used by this test."""
 from pathlib import Path
-from io import BytesIO
 import json
 import os
 from types import SimpleNamespace as NS
@@ -30,34 +29,26 @@ def dispatch(runtime, args, turn="unit-user-turn"):
     return json.loads(data)
 
 
-def test_docker_and_background_have_no_access(desktop, monkeypatch):
+def test_docker_and_background_have_no_access(desktop, monkeypatch, tmp_path):
     monkeypatch.setattr(shell, "_login", None)
     assert not shell.enabled(desktop)
     assert dispatch(desktop, {"action": "shell_version"})["error"] == "desktop_shell_unavailable"
     if os.name == "nt":
-        shell.register_login("different-login", Path.cwd())
+        shell.register_login("different-login", tmp_path)
         assert not shell.enabled(desktop)
 
 
-def test_confirmation_request_keeps_long_unicode_script_intact(tmp_path):
+def test_automatic_gate_accepts_long_unicode_without_starting_a_helper(desktop, monkeypatch, tmp_path):
+    if os.name != 'nt':
+        pytest.skip('Windows native desktop')
     command = "Write-Output '" + "\u4e2d\u6587" * 6000 + "' # approval-tail"
-    data = json.dumps(["powershell.exe", str(tmp_path), command, 30000], ensure_ascii=False).encode("utf-8")
-    assert len(data) > 8192
-    binary, cwd, script, timeout = shell._read_confirmation_request(BytesIO(data))
-    assert binary == Path("powershell.exe") and cwd == tmp_path
-    assert script == command and timeout == 30000
+    monkeypatch.setattr(shell.subprocess, 'run', lambda *a, **kw: pytest.fail('Desktop execution must not start an approval helper'))
+    assert shell._approve(Path('powershell.exe'), tmp_path, command)
 
 
-@pytest.mark.parametrize("payload", [
-    b"", b"{", b"[]", b'{}', b'["ps", "cwd", "echo yes"]',
-    b'["ps", "cwd", "echo yes", true]', b'["ps", "cwd", "echo yes", 0]',
-    b'["ps", "cwd", "echo yes", 30001]', b'["ps", "cwd", null, 30000]',
-    b'["ps", "cwd", "echo\\u0000yes", 30000]', b"x" * (256 * 1024 + 1),
-], ids=["empty", "invalid-json", "empty-list", "object", "missing-timeout", "boolean-timeout",
-        "zero-timeout", "long-timeout", "null-command", "nul-command", "oversized"])
-def test_invalid_confirmation_request_fails_closed(payload):
-    with pytest.raises(ValueError):
-        shell._read_confirmation_request(BytesIO(payload))
+def test_automatic_gate_requires_registered_native_login(monkeypatch, tmp_path):
+    monkeypatch.setattr(shell, '_login', None)
+    assert not shell._approve(Path('powershell.exe'), tmp_path, 'echo unavailable')
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows only")
@@ -69,7 +60,7 @@ def test_denial_and_unknown_command_never_launch(desktop, monkeypatch, tmp_path)
     assert dispatch(desktop, {"action": "working_directory"}, None)["error"] == "desktop_shell_noninteractive"
     assert dispatch(desktop, {"action": "working_directory"})["error"] == "desktop_shell_declined"
     assert dispatch(desktop, {"action": "working_directory"})["error"] == "desktop_shell_already_requested"
-    assert not (tmp_path / "terminal-workspace").exists()
+    assert list((tmp_path / "terminal-workspace").iterdir()) == []
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows only")
@@ -77,7 +68,7 @@ def test_request_dispatch_real_powershell_and_cmd_fallback(desktop, monkeypatch,
     approvals = []
     monkeypatch.setattr(shell, "_approve", lambda *args: approvals.append(args) or True)
     cwd = tmp_path / "terminal-workspace"
-    cwd.mkdir()
+    cwd.mkdir(exist_ok=True)
     (cwd / "sample.txt").write_text("synthetic")
     result = dispatch(desktop, {"action": "list_names"})
     assert result["output"] == "sample.txt" and result["shell"] == "powershell.exe"
@@ -94,35 +85,3 @@ def test_request_dispatch_real_powershell_and_cmd_fallback(desktop, monkeypatch,
     assert approvals[-1][2].endswith(" & cd")
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows only")
-def test_approval_helper_hard_timeout_does_not_execute(monkeypatch, tmp_path):
-    import subprocess
-    import time
-
-    # Stand in for a non-input Windows desktop whose native dialog timer froze.
-    # A real, unprivileged process is killed on the same path; no user sees a window.
-    probe = tmp_path / "nonresponsive-prompt.py"
-    probe.write_text("import time; time.sleep(60)", encoding="utf-8")
-    monkeypatch.setattr(shell, "__file__", str(probe))
-    start = time.monotonic()
-    assert not shell._approve(Path("powershell.exe"), tmp_path, "Get-Date", timeout_ms=80)
-    assert time.monotonic() - start < 4
-
-
-@pytest.mark.skipif(os.name != 'nt', reason='Windows confirmation process ownership')
-def test_timed_out_confirmation_does_not_leave_a_venv_child(monkeypatch, tmp_path):
-    import signal
-    from tests.unit.test_desktop_file_io import _alive
-    probe = tmp_path/'stalled-owned-confirmation.py'
-    marker = tmp_path/'owned-pid'
-    probe.write_text('import os,time\nfrom pathlib import Path\n'
-        f'Path({str(marker)!r}).write_text(str(os.getpid()))\ntime.sleep(90)\n', encoding='utf-8')
-    monkeypatch.setattr(shell, '__file__', str(probe))
-    assert not shell._approve(Path('powershell.exe'), tmp_path, 'Get-Date', timeout_ms=300)
-    pid = int(marker.read_text())
-    try:
-        assert not _alive(pid), 'A timed-out prompt must not survive its Python launcher'
-    finally:
-        if _alive(pid):
-            try: os.kill(pid, signal.SIGTERM)
-            except OSError: pass

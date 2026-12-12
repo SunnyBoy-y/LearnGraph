@@ -2,7 +2,7 @@ import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useSettingsDirty } from '@/lib/settings-dirty';
 import { AdvancedSettings, SettingsSection } from './settings-primitives';
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { CircleAlert, Plus, RefreshCcw, SquareCheck } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { toast } from '@/lib/notifications';
@@ -58,8 +58,9 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useListSelection } from "@/lib/list-selection";
+import { useDesktopDeployment } from "@/lib/deployment-profile";
 import { workspaceResourcePrefix } from "@/lib/query-keys";
-import type { WebFetchChannel } from "@/types/fetch-authorization";
+import type { WebFetchChannel, WebFetchRuntimeSettings } from "@/types/fetch-authorization";
 import type {
   EgressAuthorizationDecision,
   EgressAuthorizationRequest,
@@ -118,13 +119,12 @@ function DecisionButtons({
 }
 
 /** 网页抓取通道设置（工作区级：沙箱开关 + 通道优先级）。 */
-function FetchChannelSettings() {
+function FetchChannelSettings({ nativeDesktop, settingsQuery }: {
+  nativeDesktop: boolean;
+  settingsQuery: UseQueryResult<WebFetchRuntimeSettings, Error>;
+}) {
   useUiLocale();
   const queryClient = useQueryClient();
-  const settingsQuery = useQuery({
-    queryKey: ["fetch-authorization-settings"],
-    queryFn: getWebFetchSettings,
-  });
   const save = useMutation({
     mutationFn: updateWebFetchSettings,
     onSuccess: (next) => {
@@ -163,7 +163,9 @@ function FetchChannelSettings() {
     next.splice(Math.min(rank - 1, next.length), 0, channel);
     return next;
   };
-  const effectiveLabel = data?.sandbox_effective && data.effective_channel === "sandbox"
+  const effectiveLabel = data?.effective_channel === "native"
+    ? translateUi("本机网络抓取", "Native host fetch")
+    : data?.sandbox_effective && data.effective_channel === "sandbox"
     ? "沙箱隔离抓取"
     : data?.effective_channel === "remote"
       ? "远程抓取 Provider"
@@ -172,7 +174,7 @@ function FetchChannelSettings() {
         : "当前无可用抓取通道";
   if (settingsQuery.isPending) return <LoadingState label="正在读取抓取设置…" />;
   if (settingsQuery.isError) return <ErrorState message={settingsQuery.error.message} />;
-  return (
+  const channelSettings = (
     <div className="space-y-5">
       <div className="flex items-start justify-between gap-4">
         <div className="space-y-1">
@@ -254,6 +256,68 @@ function FetchChannelSettings() {
           {save.isPending ? translateUi("保存中…", "Saving…") : "保存设置"}
         </Button>
       </div>
+    </div>
+  );
+  if (!nativeDesktop || !data) return channelSettings;
+  const nativeReady = data.native_effective === true && data.effective_channel === "native";
+  const nativeStatusKnown = typeof data.native_effective === "boolean";
+  const browserKnown = typeof data.native_browser_available === "boolean";
+  const browserName = data.native_browser_name?.trim() || "Chrome / Edge";
+  return (
+    <div className="space-y-5">
+      <section aria-label={translateUi("本机网页抓取", "Native web fetch")} className="space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <p className="text-sm font-medium">{translateUi("本机网络", "Host network")}</p>
+            <p className="text-xs leading-5 text-muted-foreground">
+              {translateUi("默认通过此电脑的网络抓取网页，遵循系统网络与代理设置。", "Web fetch uses this computer’s network and system proxy settings by default.")}
+            </p>
+          </div>
+          <Button disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()} size="sm" variant="outline">
+            <RefreshCcw className="size-4" />
+            {translateUi("刷新状态", "Refresh status")}
+          </Button>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <StatePill
+            label={nativeReady
+              ? translateUi("本机抓取：就绪", "Native fetch ready")
+              : nativeStatusKnown
+                ? translateUi("本机抓取：未就绪", "Native fetch unavailable")
+                : translateUi("本机抓取状态待更新", "Native fetch status pending")}
+            status={nativeReady ? "healthy" : "warning"}
+          />
+          <StatePill
+            label={data.native_browser_available
+              ? translateUi(`已检测到 ${browserName}`, `${browserName} detected`)
+              : browserKnown
+                ? translateUi("未检测到 Chrome / Edge", "Chrome / Edge not detected")
+                : translateUi("浏览器状态待更新", "Browser status pending")}
+            status={data.native_browser_available ? "healthy" : "warning"}
+          />
+          {nativeStatusKnown ? <StatePill
+            label={data.allow_all
+              ? translateUi("网络访问：不拦截", "Network access unrestricted")
+              : translateUi("网络访问：按工作区策略", "Network access follows workspace policy")}
+            status={data.allow_all ? "healthy" : "warning"}
+          /> : null}
+        </div>
+        <p className="text-xs leading-5 text-muted-foreground">
+          {!nativeStatusKnown
+            ? translateUi("当前后端尚未返回本机抓取状态，请更新桌面运行时后刷新。", "Update the desktop runtime and refresh to retrieve native fetch status.")
+            : !nativeReady
+              ? translateUi("请刷新本机抓取状态，或重新打开桌面工作区。", "Refresh native fetch status or reopen the desktop workspace.")
+            : data.native_browser_available
+              ? translateUi("动态网页可使用检测到的浏览器加载。", "Dynamic pages can load using the detected browser.")
+              : translateUi("基础网页抓取仍可使用；动态网页需要本机安装 Chrome 或 Edge，安装后刷新状态。", "Basic web fetch remains available. Install Chrome or Edge for dynamic pages, then refresh status.")}
+        </p>
+      </section>
+      <AdvancedSettings
+        title={translateUi("其他抓取通道", "Other fetch channels")}
+        description={translateUi("管理沙箱、远程 Provider 与托管抓取的工作区偏好。本机通道由桌面运行时管理。", "Manage workspace preferences for sandbox, remote, and hosted fetch. The desktop runtime manages the native channel.")}
+      >
+        {channelSettings}
+      </AdvancedSettings>
     </div>
   );
 }
@@ -1105,6 +1169,12 @@ function BrowserProfilesSection() {
 
 export function SearchFetchPage() {
   useUiLocale();
+  const deployment = useDesktopDeployment();
+  const settingsQuery = useQuery({
+    queryKey: ["fetch-authorization-settings"],
+    queryFn: getWebFetchSettings,
+  });
+  const nativeDesktop = deployment.data?.native_runtime === "windows" || settingsQuery.data?.native_effective === true;
   const { workspaceId = "" } = useParams();
   const egressPrefix = workspaceResourcePrefix(workspaceId, "egress-approvals");
   const pending = useQuery({
@@ -1113,14 +1183,7 @@ export function SearchFetchPage() {
     enabled: Boolean(workspaceId),
   });
   const pendingItems = pending.data?.items ?? [];
-  return (
-    <PageFrame>
-      <PageIntro
-        description="统一管理搜索、网页抓取与沙箱出站的拦截策略与审批。"
-        eyebrow="Search, fetch & egress"
-        title="搜索与抓取"
-      />
-      <SettingsSection title="搜索能力" description="搜索服务连接统一在模型与服务中管理。"><Button asChild variant="outline" size="sm"><Link to={`/w/${workspaceId}/settings/models`}>管理搜索服务连接</Link></Button></SettingsSection>
+  const accessPolicy = (
       <Surface className="space-y-5 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <SectionHeading
@@ -1149,16 +1212,30 @@ export function SearchFetchPage() {
           </div>
         </div>
       </Surface>
+  );
+  return (
+    <PageFrame>
+      <PageIntro
+        description={nativeDesktop
+          ? translateUi("管理本机网页抓取、浏览器与搜索服务。", "Manage native web fetch, browser capabilities, and search services.")
+          : "统一管理搜索、网页抓取与沙箱出站的拦截策略与审批。"}
+        eyebrow="Search, fetch & egress"
+        title="搜索与抓取"
+      />
+      <SettingsSection title="搜索能力" description="搜索服务连接统一在模型与服务中管理。"><Button asChild variant="outline" size="sm"><Link to={`/w/${workspaceId}/settings/models`}>管理搜索服务连接</Link></Button></SettingsSection>
+      {!nativeDesktop ? accessPolicy : null}
       <Surface className="space-y-5 p-5">
         <SectionHeading
           description="网页抓取走哪个通道（工作区级，对所有会话生效）。"
           title="网页抓取通道"
         />
-        <FetchChannelSettings />
+        <FetchChannelSettings nativeDesktop={nativeDesktop} settingsQuery={settingsQuery} />
       </Surface>
       <BrowserProfilesSection />
-      <EgressApprovalQueue />
-      <AdvancedSettings title="高级工具设置" description="沙箱联网控制、抓取审批历史与出站诊断"><Surface className="space-y-5 p-5">
+      {!nativeDesktop ? <EgressApprovalQueue /> : null}
+      <AdvancedSettings title="高级工具设置" description="沙箱联网控制、抓取审批历史与出站诊断">
+        {nativeDesktop ? <>{accessPolicy}<EgressApprovalQueue /></> : null}
+        <Surface className="space-y-5 p-5">
         <SectionHeading
           description="控制沙箱（Agent 代码执行环境）的出站网络。关闭时沙箱完全断网，仅能按白名单审批出网。"
           title="沙箱联网"

@@ -18,6 +18,7 @@ TRANSFER_TIMEOUT=60
 _slots=threading.BoundedSemaphore(4)
 _command_slots=threading.BoundedSemaphore(2)
 _mcp_slots=threading.BoundedSemaphore(2)
+_fetch_slots=threading.BoundedSemaphore(4)
 
 
 class _CleanupPending(AppError):
@@ -62,6 +63,16 @@ def command_request(payload,*,timeout,cancel_check=None):
 def mcp_request(payload,*,timeout,cancel_check=None):
     return _in_pool(payload,timeout,_mcp_slots,
         helper=Path(__file__).with_name('desktop_mcp_worker.py'),cancel_check=cancel_check)
+
+
+def fetch_request(payload, *, timeout):
+    return _in_pool(payload, timeout, _fetch_slots,
+        helper=Path(__file__).parents[1] / 'providers' / 'desktop_fetch_worker.py')
+
+
+def code_request(payload):
+    return _in_pool(payload, READ_TIMEOUT, _slots,
+        helper=Path(__file__).with_name('desktop_code_worker.py'))
 
 
 def _in_pool(payload,timeout,pool,*,helper=None,cancel_check=None):

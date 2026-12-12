@@ -66,11 +66,30 @@ def test_host(bundle: Path) -> None:
                     me = json.loads(get("/api/v1/auth/me", headers={
                         "Authorization": "Bearer " + session["learngraph.access_token"]}))
                     assert me["id"] == "bootstrap-admin" and not me["must_change_password"]
+                    auth = {"Authorization": "Bearer " + session["learngraph.access_token"],
+                            "X-Workspace-ID": "admin-workspace"}
+                    fetch = json.loads(get("/api/v1/fetch-authorizations/settings", headers=auth))
+                    assert fetch["native_effective"] and fetch["effective_channel"] == "native", fetch
+                    assert fetch["allow_all"] and not fetch["sandbox_effective"], fetch
+                    libraries = json.loads(get("/api/v1/runtime-libs/manifest.json"))
+                    assert "three" in libraries["imports"], libraries
+                    module_request = urllib.request.Request(base + "/api/v1/runtime-libs/" + libraries["imports"]["three"],
+                        headers={"Origin": "null", "Sec-Fetch-Site": "cross-site"})
+                    with urllib.request.urlopen(module_request, timeout=10) as response:
+                        assert response.status == 200 and response.headers.get("Access-Control-Allow-Origin") == "*"
+                    preview = json.loads(get("/api/v1/sandbox/preview-config", headers=auth))
+                    preview_origin = preview["origin"]
+                    assert urlsplit(preview_origin).hostname == "127.0.0.1"
+                    assert urlsplit(preview_origin).port != address.port
+                    with urllib.request.urlopen(preview_origin + "/api/v1/runtime-libs/manifest.json", timeout=10) as response:
+                        assert "three" in json.load(response)["imports"]
                     readiness = json.loads(get("/api/v1/sandbox/agent/readiness", headers={
                         "Authorization": "Bearer " + session["learngraph.access_token"],
                         "X-Workspace-ID": "admin-workspace"}))
                     assert readiness["available"] and readiness["backend_id"] == "desktop", readiness
                     assert not readiness["sandbox_enabled"] and "native_shell" in readiness["capabilities"]
+                    assert 'automatic_execution' in readiness['capabilities']
+                    assert 'user_confirmation' not in readiness['capabilities']
                     updates = json.loads(get("/api/v1/updates/status", headers={
                         "Authorization": "Bearer " + session["learngraph.access_token"],
                         "X-Workspace-ID": "admin-workspace"}))
@@ -98,6 +117,8 @@ def test_host(bundle: Path) -> None:
                         p.wait()
                         raise
             assert p.returncode == 0, (profile / "stderr.log").read_text(errors="replace")
+            with socket.socket() as probe:
+                assert probe.connect_ex(("127.0.0.1", urlsplit(preview_origin).port)) != 0, "Native preview server survived host shutdown"
     print("PASS: two launches, stable profile origin, real SQLite, built UI, single-user login, "
           "localhost/origin checks, native capabilities/manual updater, disabled registration/sandbox, clean shutdown")
 

@@ -19,10 +19,10 @@ def run(payload):
     os.chdir(helpers['command_directory'](payload['binary'], directory))
     if payload.get('binary_identity') is not None:
         helpers['runtime_info']({'runtime':'python','python':payload['binary'],'identity':payload['binary_identity']})
-    command=[payload['binary'],*payload['arguments']]
-    if any(not isinstance(value,str) or '\0' in value for value in command): raise ValueError('Invalid command')
+    command=helpers['command_launch_args'](payload['binary'],payload['arguments'])
     allowed={'SYSTEMROOT','WINDIR','TEMP','TMP','PATHEXT','USERPROFILE','LOCALAPPDATA','APPDATA','PATH',
-        'PYTHONIOENCODING','PYTHONUTF8','PYTHONPATH','LEARNGRAPH_SKILL_ROOT','LEARNGRAPH_WORKSPACE_ROOT','LEARNGRAPH_OUTPUT_DIR'}
+        'PYTHONIOENCODING','PYTHONUTF8','PYTHONPATH','LEARNGRAPH_SKILL_ROOT','LEARNGRAPH_WORKSPACE_ROOT','LEARNGRAPH_OUTPUT_DIR',
+        'HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','COMSPEC'}
     environment=payload['environment']
     if any(key.upper() not in allowed or not isinstance(value,str) or '\0' in value for key,value in environment.items()):
         raise ValueError('Invalid native environment')

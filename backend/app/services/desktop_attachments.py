@@ -72,5 +72,5 @@ def _materialize(runtime,session_id,file,*,timeout):
 def processing_note(view,fallback):
     if view.get('runtime_mode')!='windows_native': return fallback
     return ('Original attachment bytes are present in the current Windows project or terminal workspace at workspace_path. '
-            'Use desktop_list_files / desktop_read_file, or desktop_shell_exec with PowerShell/CMD after native approval. '
+            'Use desktop_list_files / desktop_read_file, or desktop_shell_exec with PowerShell/CMD automatically in the active EXE owner session. '
             'Do not use Linux/Docker sandbox tools. Input copies do not overwrite existing user edits.')

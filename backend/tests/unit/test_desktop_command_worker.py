@@ -12,6 +12,17 @@ from app.services import desktop_commands, desktop_file_io
 pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Native Windows command worker')
 
 
+def test_cmd_launch_keeps_approved_script_quotes_and_powershell_argv():
+    from app.services.desktop_file_worker import command_launch_args
+    binary = r'C:\Windows with spaces\System32\cmd.exe'
+    script = 'python -c "print(\'quoted code\')" "file with spaces.txt"'
+    assert command_launch_args(binary, ['/D', '/Q', '/C', script]) == (
+        f'"{binary}" /D /Q /S /C "{script}"')
+    powershell = r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+    argv = ['-NoProfile', '-Command', 'Write-Output "quoted argument"']
+    assert command_launch_args(powershell, argv) == [powershell, *argv]
+
+
 def test_launch_rechecks_directory_identity_before_user_code(tmp_path):
     prepared, _ = desktop_file_io.request({'action':'prepare','root':str(tmp_path),'path':''})
     with pytest.raises(AppError) as error:

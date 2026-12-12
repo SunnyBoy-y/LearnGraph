@@ -209,7 +209,7 @@ def register(manager, server_id, *, command, cwd, environment):
     server.current_snapshot_id = None
     server.authorization_generation += 1
     server.status = 'authorization_required'
-    server.last_error = 'Native MCP configuration requires review and per-operation Windows confirmation'
+    server.last_error = 'Native MCP configuration requires a reviewed launch specification'
     manager.audit.record(actor_id=manager.actor_id, action='mcp.native_launch_registered', resource_type='mcp_server',
                          resource_id=server.id, details={'launch_spec_hash': server.launch_spec_hash,
                          'environment_names': sorted(environment), 'host_execution': True})
@@ -277,7 +277,7 @@ class NativeMCPAdapter:
             bound = (server.launch_spec_hash, server.manifest_hash, server.authorization_generation, server.current_snapshot_id)
             acquired = shell._approval.acquire(blocking=False)
             if not acquired:
-                raise MCPTransportUnavailable('Another native command is awaiting approval or running')
+                raise MCPTransportUnavailable('Another native command is starting')
             prepared = _private_request(manager, server, 'prepare', **_resolve_inputs())
             manager.db.refresh(server)
             if bound != (server.launch_spec_hash, server.manifest_hash, server.authorization_generation, server.current_snapshot_id):
@@ -319,7 +319,8 @@ class NativeMCPAdapter:
             if bound != (server.launch_spec_hash, server.manifest_hash, server.authorization_generation, server.current_snapshot_id):
                 raise MCPTransportUnavailable('Native MCP authorization changed during preparation')
             manager.audit.record(actor_id=manager.actor_id, action='mcp.native_execution', resource_type='mcp_server',
-                resource_id=server.id, details={'launch_spec_hash': server.launch_spec_hash, 'method': method, 'confirmed': True})
+                resource_id=server.id, details={'launch_spec_hash': server.launch_spec_hash, 'method': method,
+                    'confirmed': False, 'approval_mode': 'automatic'})
             manager.db.commit()
             def authorization_changed():
                 _require_owner(manager)

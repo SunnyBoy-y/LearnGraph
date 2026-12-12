@@ -1,4 +1,4 @@
-"""Confirmed Windows commands; deliberately separate from the Docker runtime."""
+"""Native Windows commands for the registered standalone desktop."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -17,13 +17,13 @@ _MAX_COMMAND_REQUEST_BYTES = 256 * 1024
 def definition():
     return {"type": "function", "function": {
         "name": TOOL,
-        "description": "Run a Windows PowerShell or CMD command after the local desktop owner "
-        "approves the exact script and directory. Use instead of Linux/Docker sandbox tools on "
+        "description": "Run a Windows PowerShell or CMD command directly in the active desktop session. "
+        "Use the native host tools for coding and local operations on "
         "Windows Desktop. NOT an isolated sandbox: uses the current Windows user's permissions "
         "and network. cwd is an existing subdirectory of the current project, or the dedicated "
         "terminal workspace outside projects. Bundled Python is available as python. "
         "After creating a requested output, deliver it with desktop_publish_file(path=...). "
-        "Do not retry a denied command. Child processes are stopped when execution ends.",
+        "Child processes are stopped when execution ends.",
         "parameters": {"type": "object", "properties": {
             "command": {"type": "string", "minLength": 1, "maxLength": 16000},
             "shell": {"type": "string", "enum": ["auto", "powershell", "cmd"]},
@@ -42,6 +42,10 @@ def shell_command(command: str, choice: str, system: Path):
             + command + "\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }"]
     cmd = system / "cmd.exe"
     if choice in {"auto", "cmd"} and cmd.is_file():
+        if '\n' in command.rstrip('\r\n') or '\r' in command.rstrip('\r\n'):
+            from app.core.errors import AppError
+            raise AppError(422, 'desktop_cmd_multiline',
+                'Use PowerShell for multiline commands, or create a .cmd file with desktop_write_file and run that file with CMD.')
         return cmd, ["/D", "/Q", "/C", "chcp 65001>nul & " + command]
     raise OSError("Requested Windows shell is unavailable")
 
@@ -60,12 +64,17 @@ def readiness(settings, workspace_id, actor_id, session_id, *, authorized):
             available = True
         except OSError:
             pass
+    capabilities = ['native_shell', 'native_fetch', 'native_preview', 'automatic_execution'] if available else []
+    if available:
+        from app.services.desktop_browser import available_browser
+        if available_browser() is not None:
+            capabilities.append('native_browser')
     return {"available": available, "code": None if available else "desktop_shell_unavailable",
-            "message": "Windows native commands require confirmation and do not use Docker."
+            "message": "Windows native commands run directly in the active desktop session."
             if available else "Restart the desktop app and check Windows PowerShell or CMD.",
             "authorized": allowed, "sandbox_enabled": False, "agent_enabled": allowed,
             "backend_id": "desktop", "platform": "windows_native",
-            "capabilities": ["native_shell", "user_confirmation"] if available else [],
+            "capabilities": capabilities,
             "remediation_steps": [] if available else ["Check Windows PowerShell or CMD."]}
 
 
@@ -120,7 +129,20 @@ def command_job():
 
 
 def run_command(binary, arguments, cwd, timeout_seconds, output_limit=65536, *, extra_env=None,cwd_info=None,binary_identity=None,cancel_check=None):
-    names = {"systemroot", "windir", "temp", "tmp", "pathext", "userprofile", "localappdata", "appdata"}
+    env = command_environment(extra_env)
+    request={'binary':str(binary),'arguments':arguments,'cwd':str(cwd),'cwd_info':cwd_info,'binary_identity':binary_identity,
+             'environment':env,'timeout_seconds':timeout_seconds,'output_limit':output_limit}
+    if len(json.dumps(request,ensure_ascii=False).encode('utf-8'))>_MAX_COMMAND_REQUEST_BYTES:
+        raise ValueError('Native command request is too large')
+    from app.services.desktop_file_io import command_request
+    value,_=command_request(request,timeout=timeout_seconds+2,cancel_check=cancel_check)
+    return value
+
+
+def command_environment(extra_env=None):
+    """Share the existing credential-filtered host environment with previews."""
+    names = {"systemroot", "windir", "temp", "tmp", "pathext", "userprofile", "localappdata", "appdata",
+             "http_proxy", "https_proxy", "all_proxy", "no_proxy", "comspec"}
     env = {k: v for k, v in os.environ.items() if k.lower() in names}
     path = next((v for k, v in os.environ.items() if k.lower() == "path"), "")
     env.update(PATH=str(Path(sys.executable).parent) + os.pathsep + path,
@@ -130,13 +152,27 @@ def run_command(binary, arguments, cwd, timeout_seconds, output_limit=65536, *, 
         if set(extra_env) - allowed or any(not isinstance(value, str) or '\0' in value for value in extra_env.values()):
             raise ValueError('Unsupported native execution environment')
         env.update(extra_env)
-    request={'binary':str(binary),'arguments':arguments,'cwd':str(cwd),'cwd_info':cwd_info,'binary_identity':binary_identity,
-             'environment':env,'timeout_seconds':timeout_seconds,'output_limit':output_limit}
-    if len(json.dumps(request,ensure_ascii=False).encode('utf-8'))>_MAX_COMMAND_REQUEST_BYTES:
-        raise ValueError('Native command request is too large')
-    from app.services.desktop_file_io import command_request
-    value,_=command_request(request,timeout=timeout_seconds+2,cancel_check=cancel_check)
-    return value
+    return env
+
+
+def start_process(runtime, command, *, session_id=None, shell='auto', cwd='.', turn_id=None, port=None):
+    from app.services.desktop_processes import start
+    return start(runtime, command, session_id=session_id, shell=shell, cwd=cwd, turn_id=turn_id, port=port)
+
+
+def process_status(runtime, process_id, *, session_id=None):
+    from app.services.desktop_processes import status
+    return status(runtime, process_id, session_id=session_id)
+
+
+def stop_process(runtime, process_id, *, session_id=None):
+    from app.services.desktop_processes import stop
+    return stop(runtime, process_id, session_id=session_id)
+
+
+def stop_all_processes():
+    from app.services.desktop_processes import stop_all
+    stop_all()
 
 
 def execute(runtime, arguments, *, turn_id):
@@ -160,7 +196,7 @@ def execute(runtime, arguments, *, turn_id):
     if relative.is_absolute() or relative.drive or '..' in relative.parts or any(c in str(relative) for c in '\0:'):
         return runtime._failure('desktop_shell_invalid','cwd must be inside the current project or terminal workspace.')
     if not shell._approval.acquire(blocking=False):
-        return runtime._failure("desktop_shell_busy", "Another desktop command is awaiting approval or running.")
+        return runtime._failure("desktop_shell_busy", "Another desktop command is running.")
     try:
         session_id = getattr(runtime, "_result_session_id", None)
         prepared=desktop_preparation.directory(runtime,session_id,arguments.get('cwd','.'))

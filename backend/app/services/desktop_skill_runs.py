@@ -1,4 +1,4 @@
-"""Confirmed original-package runs, never a fallback from the Docker sandbox."""
+"""Native original-package runs in the active desktop owner session."""
 from __future__ import annotations
 
 import hashlib
@@ -69,14 +69,14 @@ def run(service, skill, payload, script_path, expected_hash, *, require_authoriz
         argv = [str(script), *payload.argv_extra]
         argv_redacted = _redacted_agent_argv((str(binary), *argv))
         store,entries=service.native_package_sources(skill)
-        # Release the DB write transaction before waiting for user consent.
+        # Release the DB write transaction before supervised native preparation.
         invocation.status = 'running'
         invocation.result_json = {'runtime_mode': 'windows_native', 'chat_session_id': chat_id,
-                                  'package_root': package_relative, 'cwd_mode': payload.cwd_mode,'phase':'awaiting_approval'}
+                                  'package_root': package_relative, 'cwd_mode': payload.cwd_mode,'phase':'preparing'}
         service.db.commit()
         acquired = desktop_shell._approval.acquire(blocking=False)
         if not acquired:
-            raise AppError(409, 'desktop_shell_busy', 'Another native command is awaiting approval or running')
+            raise AppError(409, 'desktop_shell_busy', 'Another native command is running')
         if turn_id:
             fingerprint = hashlib.sha256(json.dumps([skill.id, expected_hash, script_path, payload.argv_extra,
                                                     payload.cwd_mode, chat_id]).encode('utf-8')).hexdigest()
@@ -175,7 +175,8 @@ def run(service, skill, payload, script_path, expected_hash, *, require_authoriz
         invocation.result_size_bytes = len(encoded)
         service.audit.record(actor_id=service.actor_id, action='skill.native_run', resource_type='skill',
             resource_id=skill.id, outcome=invocation.status, details={'script_path': script_path,
-            'content_hash': expected_hash, 'host_execution': True, 'confirmed': approved, 'error_code': error_code})
+            'content_hash': expected_hash, 'host_execution': True, 'confirmed': False,
+            'approval_mode': 'automatic', 'error_code': error_code})
         service.db.commit()
         return response
     finally:

@@ -134,6 +134,9 @@ def effective_subapp_preview_origin(settings: Settings) -> str | None:
     derivation from ``LEARNGRAPH_SUBAPP_PREVIEW_PORT``; otherwise None (fail
     closed when no preview origin is available).
     """
+    from app.services.desktop_shell import is_native_host
+    if is_native_host(settings) and settings.subapp_preview_origin:
+        return validate_preview_origin(settings.subapp_preview_origin)
     persisted = load_preview_config(settings)
     if persisted is not None:
         return persisted.origin

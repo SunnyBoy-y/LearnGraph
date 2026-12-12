@@ -10,6 +10,7 @@ import os
 import shutil
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import stat
+import subprocess
 import sys
 from uuid import uuid4
 
@@ -85,6 +86,23 @@ def command_directory(binary, directory):
     if directory_identity(root,root)!=directory_identity(root,extended_path(Path(alias))):
         raise FileFailure('desktop_shell_redirected','The native working directory alias changed')
     return alias
+
+
+def command_launch_args(binary, arguments):
+    """Keep CMD's approved script raw through CreateProcess command-line parsing."""
+    command = [str(binary), *arguments]
+    if any(not isinstance(value, str) or '\0' in value for value in command):
+        raise ValueError('Invalid native command')
+    if (os.name == 'nt' and Path(binary).name.casefold() == 'cmd.exe'
+            and len(arguments) >= 2 and arguments[-2].casefold() == '/c'):
+        switches = list(arguments[:-2])
+        if not any(value.casefold() == '/s' for value in switches):
+            switches.append('/S')
+        # list2cmdline is correct for the executable and fixed switches. CMD
+        # parses its script itself and requires literal, unescaped inner quotes.
+        prefix = subprocess.list2cmdline([str(binary), *switches, '/C'])
+        return prefix + ' "' + arguments[-1] + '"'
+    return command
 
 
 def target_in(root,name):
@@ -421,7 +439,8 @@ def dispatch(request):
         text=decoder.decode(raw[:limit],final=len(raw)<=limit)
     except UnicodeError as exc: raise FileFailure('native_file_encoding','Select the correct Windows text encoding',422) from exc
     if '\0' in text: raise FileFailure('native_file_binary','Use the file preview for binary content',422)
-    return {'path':name,'encoding':encoding,'content':text[:40000],'truncated':len(raw)>limit or len(text)>40000},b''
+    return {'path':name,'encoding':encoding,'content':text[:40000],'truncated':len(raw)>limit or len(text)>40000,
+        'sha256':hashlib.sha256(raw).hexdigest() if len(raw)<=limit else None},b''
 
 
 if __name__=='__main__':

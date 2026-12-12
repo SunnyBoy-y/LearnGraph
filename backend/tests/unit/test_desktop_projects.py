@@ -1,4 +1,5 @@
 import hashlib
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -10,7 +11,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.migrations import _project_local_directories
 from app.core.security import Principal
-from app.domain.models import Base, ChatSession, FileRecord, Project, Workspace
+from app.domain.models import AuthSession, Base, ChatSession, FileRecord, Project, Workspace, utc_now
 from app.domain.schemas.workflow import ProjectCreate, ProjectUpdate
 from app.services import desktop_projects as native, desktop_shell
 from app.services.session_file_content import session_file_object
@@ -30,6 +31,8 @@ def desktop(tmp_path, monkeypatch):
     with Session(engine, expire_on_commit=False) as db:
         workspace = Workspace(id='admin-workspace', name='Desktop', owner_user_id=principal.user_id)
         db.add(workspace)
+        db.add(AuthSession(id='desktop-login', tenant_id='tenant', user_id=principal.user_id,
+            token_hash='desktop-project-test', expires_at=utc_now() + timedelta(days=1)))
         db.commit()
         yield db, WorkflowService(db, workspace, principal, settings), settings, tmp_path
     engine.dispose()
@@ -137,7 +140,7 @@ def test_native_diagnostic_uses_the_current_projects_folder(desktop, monkeypatch
     monkeypatch.setattr(desktop_shell, '_approve', approve)
     monkeypatch.setattr(desktop_shell, '_command', lambda *_args, **_kwargs: (Path('powershell.exe'), ['Get-Location']))
     monkeypatch.setattr(desktop_shell, '_system_directory', lambda: tmp)
-    monkeypatch.setattr(desktop_shell, '_run', lambda _binary, _args, cwd: str(cwd))
+    monkeypatch.setattr(desktop_shell, '_run', lambda _binary, _args, cwd, **_kwargs: str(cwd))
     runtime = NS(extensions=NS(db=db), settings=settings, workspace_id=project.workspace_id, _result_session_id='child',
                  _success=lambda data, *_: data, _failure=lambda code, _: {'error': code})
     result = desktop_shell.execute(runtime, {'action': 'working_directory'}, turn_id=f'project-dir-test-{move_during_approval}')

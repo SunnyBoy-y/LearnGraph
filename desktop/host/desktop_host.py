@@ -65,6 +65,11 @@ class DesktopBoundary:
         req = HTTPConnection(scope)
         path = req.url.path.rstrip("/")
         origin = req.headers.get("origin")
+        if (scope["type"] == "http" and scope["method"] in {"GET", "HEAD", "OPTIONS"}
+                and req.headers.get("host") == self.authority
+                and path.startswith("/api/v1/runtime-libs/")):
+            # Opaque-origin HTML canvases load the shipped public ES modules with Origin:null.
+            return await self.app(scope, receive, send)
         denied = (
             req.headers.get("host") != self.authority
             or (origin is not None and origin != f"http://{self.authority}")
@@ -182,6 +187,8 @@ def run(root: Path, dist: Path, *, port: int = PORT) -> None:
         "LEARNGRAPH_STORAGE_ROOT": str(root / "storage"),
         "LEARNGRAPH_MEMORY_ROOT": str(root / "memory"),
         "LEARNGRAPH_FRONTEND_DIST": str(dist),
+        "LEARNGRAPH_RUNTIME_LIBS_ROOT": str(Path(__file__).resolve().parent / "runtime-libs"),
+        "LEARNGRAPH_SANDBOX_NET_ENABLED": "true",
         "LEARNGRAPH_ENABLE_DEMO_SEED": "false",
         "LEARNGRAPH_ENABLE_DEMO_LOGIN": "false",
         "LEARNGRAPH_SANDBOX_ENABLED": "false",
@@ -190,7 +197,6 @@ def run(root: Path, dist: Path, *, port: int = PORT) -> None:
         "LEARNGRAPH_SANDBOX_EXECUTION_SCHEDULER_ENABLED": "false",
     })
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from app.main import app
     ticket = secrets.token_urlsafe(32)
 
     async def serve(sock: socket.socket) -> None:
@@ -199,6 +205,11 @@ def run(root: Path, dist: Path, *, port: int = PORT) -> None:
                                 lifespan="on", access_log=False, proxy_headers=False, ws="auto",
                                 timeout_graceful_shutdown=5)
         server = uvicorn.Server(config)
+        from app.preview import preview_app
+        preview_server = uvicorn.Server(uvicorn.Config(
+            preview_app, lifespan="off", access_log=False, proxy_headers=False,
+            timeout_graceful_shutdown=5,
+        ))
         stopped = threading.Event()
 
         def parent_guard():
@@ -209,22 +220,39 @@ def run(root: Path, dist: Path, *, port: int = PORT) -> None:
 
         threading.Thread(target=parent_guard, daemon=True).start()
         task = asyncio.create_task(server.serve(sockets=[sock]))
+        preview_task = asyncio.create_task(preview_server.serve(sockets=[preview_sock]))
         while not task.done() and not server.started and not stopped.is_set():
             await asyncio.sleep(0.05)
+        while not preview_task.done() and not preview_server.started and not stopped.is_set():
+            await asyncio.sleep(0.05)
+        if preview_task.done() and not preview_server.started:
+            server.should_exit = True
+            await task
+            await preview_task
+            raise RuntimeError("LearnGraph Desktop preview server did not become ready.")
         if server.started and not stopped.is_set():
             print(json.dumps({"url": f"http://{authority}/__desktop/start/{ticket}"}), flush=True)
-        while not task.done() and not stopped.is_set():
+        while not task.done() and not preview_task.done() and not stopped.is_set():
             await asyncio.sleep(0.2)
         server.should_exit = True
+        preview_server.should_exit = True
         await task
+        await preview_task
+        from app.services.desktop_shell import shutdown
+        await asyncio.to_thread(shutdown)
         if not server.started:
             raise RuntimeError("LearnGraph Desktop backend did not become ready.")
 
-    with lock_profile(root), socket.socket() as sock:
+    with lock_profile(root), socket.socket() as sock, socket.socket() as preview_sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         bind_local_socket(sock, root, port)
         authority = f"127.0.0.1:{sock.getsockname()[1]}"
         sock.listen()
+        preview_sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        preview_sock.bind(("127.0.0.1", 0))
+        preview_sock.listen()
+        os.environ["LEARNGRAPH_SUBAPP_PREVIEW_ORIGIN"] = f"http://127.0.0.1:{preview_sock.getsockname()[1]}"
+        from app.main import app
         asyncio.run(serve(sock))
 
 

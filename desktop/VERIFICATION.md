@@ -5,7 +5,7 @@
 - The React UI and Python business services remain shared with Docker deployments. Deployment capability flags select the runtime and settings UI; browser type is not a platform detector.
 - A registered native Windows host, not `personal_desktop` alone, selects native commands, project directories, local configuration discovery and desktop updates. A source/container deployment using that profile retains server capabilities instead of gaining access to the host's home directory.
 - The native desktop host does not construct the Docker agent workspace service, disables container schedulers and blocks container bootstrap endpoints.
-- Desktop commands require the registered local owner's active login, an interactive turn and fresh native approval. Tool workers preserve the caller's login identity; background workers do not inherit native execution rights.
+- Desktop commands run automatically for the registered local owner's active login and interactive turn. Tool workers preserve the caller's login identity, and background workers do not inherit native execution rights.
 - PowerShell/CMD use a Windows Job Object with kill-on-close. The helper waits for job assignment before starting the command, closing the process-tree escape race. This is lifecycle control, not filesystem or network isolation.
 - Desktop identity initialization is private to the host. Web registration and first-administrator initialization remain unchanged.
 

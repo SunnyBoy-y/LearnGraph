@@ -1,0 +1,55 @@
+"""Registered EXE commands run using the production gate without a GUI helper."""
+import os
+import pytest
+
+from app.services import desktop_commands, desktop_shell
+from tests.unit.test_desktop_preview import native, dispatch
+
+_AUTOMATIC_GATE = desktop_shell._approve
+pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows native desktop')
+
+
+@pytest.fixture
+def automatic(native, monkeypatch):
+    monkeypatch.setattr(desktop_shell, '_approve', _AUTOMATIC_GATE)
+    monkeypatch.setattr(desktop_shell.subprocess, 'run', lambda *a, **kw:
+        pytest.fail('Execution must not create a separate approval process'))
+    assert not hasattr(desktop_shell, '_native_prompt')
+    return native
+
+
+@pytest.mark.parametrize('choice,command', [('cmd', 'echo automatic-cmd'),
+    ('powershell', "Write-Output 'automatic-powershell'")])
+def test_native_shell_executes_without_confirmation(automatic, choice, command):
+    runtime, _, _ = automatic
+    result, meta = dispatch(runtime, desktop_commands.TOOL, {'command': command, 'shell': choice})
+    assert result['exit_code'] == 0 and ('automatic-' + choice) in result['output'], (result, meta)
+
+
+def test_coding_command_and_preview_run_without_confirmation(automatic):
+    runtime, _, root = automatic
+    started, _ = dispatch(runtime, 'desktop_run_command', {'command': 'echo automatic-coding', 'shell': 'cmd'})
+    assert 'process_id' in started, started
+    result, _ = dispatch(runtime, 'desktop_get_command', {'process_id': started['process_id'], 'wait_seconds': 5})
+    assert not result['running'] and result['exit_code'] == 0 and 'automatic-coding' in result['output']
+    (root / 'index.html').write_text('<h1>Automatic native preview</h1>')
+    preview, _ = dispatch(runtime, 'desktop_preview_start', {
+        'command': 'python -m http.server {port} --bind {host}', 'shell': 'cmd'})
+    assert preview['ready'], preview
+    stopped, _ = dispatch(runtime, 'desktop_preview_stop', {'preview_id': preview['preview_id']})
+    assert not stopped['running']
+
+
+def test_web_cannot_enable_automatic_native_execution(automatic, monkeypatch):
+    runtime, _, _ = automatic
+    monkeypatch.setattr(desktop_shell, '_login', None)
+    result, _ = dispatch(runtime, desktop_commands.TOOL, {'command': 'echo unavailable', 'shell': 'cmd'})
+    assert result['error'] == 'desktop_shell_unavailable'
+
+
+def test_readiness_reports_automatic_execution(automatic):
+    runtime, _, _ = automatic
+    result = desktop_commands.readiness(runtime.settings, runtime.workspace_id, runtime.actor_id,
+        'preview-login', authorized=True)
+    assert result['available'] and 'automatic_execution' in result['capabilities']
+    assert 'user_confirmation' not in result['capabilities']

@@ -21,9 +21,30 @@ if ($Flutter -eq 'flutter' -and $env:FLUTTER_ROOT) {
 if ($Makensis -eq 'makensis' -and $env:NSIS_HOME) {
     $Makensis = Join-Path $env:NSIS_HOME 'makensis.exe'
 }
+if ($Flutter -eq 'flutter' -and !(Get-Command $Flutter -ErrorAction SilentlyContinue)) {
+    $config = Join-Path $PSScriptRoot 'windows\flutter\ephemeral\generated_config.cmake'
+    if (Test-Path -LiteralPath $config) {
+        $match = [regex]::Match((Get-Content -LiteralPath $config -Raw), '"([^"]+)" FLUTTER_ROOT')
+        if ($match.Success) {
+            $candidate = Join-Path ($match.Groups[1].Value.Replace('\\', '\')) 'bin\flutter.bat'
+            if (Test-Path -LiteralPath $candidate) { $Flutter = $candidate }
+        }
+    }
+}
+if ($Makensis -eq 'makensis' -and !(Get-Command $Makensis -ErrorAction SilentlyContinue)) {
+    $candidates = @(
+        (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'),
+        (Join-Path $env:ProgramFiles 'NSIS\makensis.exe')
+    )
+    $candidates += @(Get-ChildItem -Path (Join-Path $env:TEMP 'lg-nsis-*\nsis-*\makensis.exe') -ErrorAction SilentlyContinue | ForEach-Object FullName)
+    $candidate = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if ($candidate) { $Makensis = $candidate }
+}
+Get-Command $Makensis -ErrorAction Stop | Out-Null
 if ($BuildVersion -notmatch '^\d+\.\d+(\.\d+){0,2}([+-][a-zA-Z0-9.-]+)?$') { throw 'Invalid product version' }
 
 if (!$Package) {
+    Get-Command $Flutter -ErrorAction Stop | Out-Null
     $Package = (& (Join-Path $PSScriptRoot 'package-windows.ps1') -Flutter $Flutter | Select-Object -Last 1)
 }
 $Package = (Resolve-Path -LiteralPath $Package).Path
@@ -33,6 +54,16 @@ foreach ($file in @('learngraph.exe','flutter_windows.dll','data\flutter_assets\
 }
 if (!$Output) {
     $Output = Join-Path $PSScriptRoot "build\LearnGraph-Setup-$BuildVersion-x64.exe"
+    if (Test-Path -LiteralPath $Output) {
+        try {
+            $existing = [IO.File]::Open($Output, 'Open', 'ReadWrite', 'None')
+            $existing.Dispose()
+        } catch [IO.IOException] {
+            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+            $Output = Join-Path $PSScriptRoot "build\LearnGraph-Setup-$BuildVersion-x64-$stamp.exe"
+            Write-Host "The earlier installer is in use. Building $Output"
+        }
+    }
 }
 $Output = [IO.Path]::GetFullPath($Output)
 $inside = $Package.TrimEnd('\') + '\'

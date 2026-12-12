@@ -11,7 +11,7 @@ $backend = Join-Path $root 'backend'
 $ui = if ($FrontendDirectory) { [IO.Path]::GetFullPath($FrontendDirectory) } else { Join-Path $frontend 'dist' }
 
 function Run([string]$Executable, [string[]]$Argv) {
-    & $Executable @Argv
+    & $Executable @Argv | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "$Executable failed ($LASTEXITCODE)" }
 }
 function Copy-Tree([string]$Source, [string]$Target, [string[]]$Extra = @()) {
@@ -74,7 +74,15 @@ $libs = Join-Path $pythonRoot 'Lib\site-packages'
 $hot = @((Join-Path $hostRoot 'app')) + (@('sqlalchemy','fastapi','uvicorn','starlette','pydantic','anyio','alembic','httpx','httpcore') | ForEach-Object { Join-Path $libs $_ } | Where-Object { Test-Path -LiteralPath $_ })
 Run (Join-Path $pythonRoot 'python.exe') (@('-I','-m','compileall','-q','-j','4','--invalidation-mode','unchecked-hash','-s',$hostRoot) + $hot)
 Copy-Tree $ui (Join-Path $hostRoot 'ui')
-if (!$ReuseFrontend) { Remove-Item -LiteralPath $frontendBuild -Recurse -Force }
+Copy-Tree (Join-Path $root 'runtime-libs') (Join-Path $hostRoot 'runtime-libs') @('/XD', 'node_modules', '.git')
+if (!$ReuseFrontend) {
+    $cleanup = (Resolve-Path -LiteralPath $frontendBuild).Path
+    $stagePrefix = (Resolve-Path -LiteralPath $stage).Path.TrimEnd('\') + '\'
+    if (!$cleanup.StartsWith($stagePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Frontend cleanup path is outside the generated package stage.'
+    }
+    Remove-Item -LiteralPath $cleanup -Recurse -Force
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'host\desktop_host.py'), (Join-Path $root 'VERSION') -Destination $hostRoot
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $stage
 Write-Output $stage

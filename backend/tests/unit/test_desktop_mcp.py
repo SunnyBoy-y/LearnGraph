@@ -310,7 +310,8 @@ def test_native_resolver_never_passes_batch_arguments_to_cmd():
 def test_capabilities_never_probe_docker_on_native_host(native):
     manager,*_=native
     stdio=next(c for c in manager.transport_capabilities(manager.settings) if c['transport']=='stdio')
-    assert stdio['available'] and 'not an isolated sandbox' in stdio['reason']
+    assert stdio['available'] and 'executes automatically' in stdio['reason']
+    assert 'Windows user filesystem and network permissions' in stdio['reason']
 
 
 def test_real_native_node_stdio_uses_argv_without_a_shell(tmp_path):

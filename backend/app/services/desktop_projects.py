@@ -20,10 +20,11 @@ from app.domain.models import Project
 from app.services import desktop_shell
 
 _picker = threading.Lock()
+_root_binding = threading.Lock()
 
 
 def native_enabled(settings) -> bool:
-    return settings.deployment_profile == "personal_desktop" and desktop_shell._login is not None
+    return desktop_shell.is_native_host(settings)
 
 
 def require_owner(settings, workspace_id, principal) -> Path:
@@ -83,6 +84,15 @@ def session_project_root(db, settings, workspace_id: str, session_id: str, *, ve
     if not scope.key.startswith("project:"):
         return None
     project = db.scalar(select(Project).where(Project.workspace_id == workspace_id, Project.id == scope.key[8:]))
+    if project is not None and not project.local_path:
+        # Existing desktop projects predate local_path. Bind them once to the
+        # same physical directory convention used by new projects.
+        with _root_binding:
+            db.refresh(project, attribute_names=['local_path'])
+            if not project.local_path:
+                principal = SimpleNamespace(user_id='bootstrap-admin', session_id=desktop_shell._login[0])
+                prepare_directory(db, settings, workspace_id, principal, project, None)
+                db.flush()
     return project_root(project, settings, verify=verify) if project else None
 
 

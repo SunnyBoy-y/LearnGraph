@@ -30,6 +30,8 @@ import type { SubappChannel } from "@/lib/subapp-bridge";
 import { createSandboxRuntimeBridge } from "@/lib/sandbox-runtime-bridge";
 import { useMessageHistory } from "./message-history-context";
 import type { SandboxRuntimeBridge } from "@/lib/sandbox-runtime-bridge";
+import { useDesktopDeployment } from "@/lib/deployment-profile";
+import { NATIVE_PREVIEW_RUNTIME, nativePreviewUrl } from "@/lib/native-preview";
 
 type MagicCardData = {
   card_instance_id?: string;
@@ -104,24 +106,7 @@ function MagicCardFallback({
   );
 }
 
-/**
- * Host shell for channel-B generative micro-apps.
- *
- * AI-generated React never mounts in the main app tree. Only an origin-verified
- * HTTPS runtime URL (or a sandboxed srcDoc dynamic preview with scripts) is
- * allowed. Any load, runtime, or heartbeat failure collapses to a local fallback
- * card.
- */
-export function MagicCardHost({
-  data,
-  hideHeader = false,
-  fillContainer = false,
-  fitArtifact = false,
-  expandedArtifact = false,
-  streaming = false,
-  displayMode = "artifact",
-  onContentSize,
-}: {
+type MagicCardHostProps = {
   data: Record<string, unknown>;
   hideHeader?: boolean;
   fillContainer?: boolean;
@@ -130,7 +115,35 @@ export function MagicCardHost({
   streaming?: boolean;
   displayMode?: "inline" | "artifact";
   onContentSize?: (size: { height: number; contentWidth?: number }) => void;
-}) {
+};
+
+/** Native live previews resolve host capabilities before opening their loopback URL. */
+export function MagicCardHost(props: MagicCardHostProps) {
+  return props.data.runtime === NATIVE_PREVIEW_RUNTIME
+    ? <NativeMagicCardHost {...props} />
+    : <MagicCardRuntime {...props} />;
+}
+
+function NativeMagicCardHost(props: MagicCardHostProps) {
+  const deployment = useDesktopDeployment();
+  return <MagicCardRuntime {...props}
+    nativeRuntime={deployment.data?.native_runtime === "windows"}
+    nativePending={deployment.isPending} />;
+}
+
+/** Host shell for isolated inline, bundled, remote, and native micro-app previews. */
+function MagicCardRuntime({
+  data,
+  hideHeader = false,
+  fillContainer = false,
+  fitArtifact = false,
+  expandedArtifact = false,
+  streaming = false,
+  displayMode = "artifact",
+  onContentSize,
+  nativeRuntime = false,
+  nativePending = false,
+}: MagicCardHostProps & { nativeRuntime?: boolean; nativePending?: boolean }) {
   useUiLocale();
   const history = useMessageHistory();
   const card = useMemo(() => asRecord(data), [data]);
@@ -160,8 +173,10 @@ export function MagicCardHost({
     [card.stream_patches],
   );
   const originVerified = card.origin_verified === true;
-  const canRenderRemote =
-    originVerified && /^https:\/\//i.test(artifactUrl.trim());
+  const nativeUrl = history ? null : nativePreviewUrl(data, nativeRuntime);
+  const canRenderRemote = card.runtime === NATIVE_PREVIEW_RUNTIME
+    ? Boolean(nativeUrl)
+    : originVerified && /^https:\/\//i.test(artifactUrl.trim());
   const [failed, setFailed] = useState(false);
   const [failureReason, setFailureReason] = useState(translateUi("卡片运行时不可用。", "Card runtime unavailable."));
   const [previewExpanded, setPreviewExpanded] = useState(false);
@@ -470,19 +485,20 @@ export function MagicCardHost({
   // net.fetch (approval-free networking) between the sandbox shim and the
   // backend. Mounted for every non-subapp preview (srcDoc or bundle URL).
   const runtimePreviewActive =
-    !history && !subappTrigger && Boolean(previewHtml || bundlePreviewUrl || usePersistentStream);
+    !history && !subappTrigger && Boolean(previewHtml || bundlePreviewUrl || usePersistentStream || nativeUrl);
   useEffect(() => {
     if (!runtimePreviewActive) return;
-    const bridge = createSandboxRuntimeBridge(runtimeIframeRef.current, {
+    const bridge = createSandboxRuntimeBridge(nativeUrl ? iframeRef.current : runtimeIframeRef.current, {
       bundleId: bundleId || null,
       bundlePreviewUrl,
+      nativePreviewUrl: nativeUrl,
     });
     runtimeBridgeRef.current = bridge;
     return () => {
       bridge.destroy();
       runtimeBridgeRef.current = null;
     };
-  }, [runtimePreviewActive, bundleId, bundlePreviewUrl, subappTrigger]);
+  }, [runtimePreviewActive, bundleId, bundlePreviewUrl, subappTrigger, nativeUrl]);
 
   // Persistent Streaming HTML bridge: delivers theme tokens, incremental HTML
   // chunks, DOM patch ops, and final JS commit over `lg:1` postMessage without
@@ -587,7 +603,7 @@ export function MagicCardHost({
   }, [artifactUrl, previewHtml, originVerified]);
 
   useEffect(() => {
-    if (!canRenderRemote || failed) return;
+    if (!canRenderRemote || failed || nativeUrl) return;
 
     function onMessage(event: MessageEvent) {
       const frame = iframeRef.current;
@@ -642,7 +658,11 @@ export function MagicCardHost({
       window.removeEventListener("message", onMessage);
       window.clearInterval(timer);
     };
-  }, [canRenderRemote, failed]);
+  }, [canRenderRemote, failed, nativeUrl]);
+
+  if (card.runtime === NATIVE_PREVIEW_RUNTIME && nativePending) {
+    return inlineLoading(translateUi("正在检查本机预览环境…", "Checking native preview capabilities…"));
+  }
 
   if (subappTrigger) {
     const hasSubappContent = Boolean(previewHtml || bundlePreviewUrl || canRenderRemote);
@@ -818,7 +838,7 @@ export function MagicCardHost({
             ref={iframeRef}
             referrerPolicy="no-referrer"
             sandbox="allow-scripts"
-            src={artifactUrl}
+            src={nativeUrl ?? artifactUrl}
             style={frameStyle}
             title={`${title} 隔离运行时`}
           />

@@ -57,7 +57,10 @@ class WebFetchRuntimeView(BaseModel):
     sandbox_effective: bool
     remote_configured: bool
     hosted_configured: bool
-    effective_channel: FetchChannel | None
+    effective_channel: Literal["sandbox", "remote", "hosted", "native"] | None
+    native_effective: bool = False
+    native_browser_available: bool = False
+    native_browser_name: str | None = None
 
 
 class FetchAuthorizationRequestView(ORMModel):

@@ -238,7 +238,8 @@ def test_declined_run_never_stages_or_executes_and_is_not_reprompted(native, mon
     second = runner.run(skill.id, payload, require_authorization=True, native_turn_id='same-turn')
     assert first.error_code == 'desktop_skill_declined'
     assert second.error_code == 'desktop_shell_already_requested'
-    assert len(approvals) == 1 and not (profile/'terminal-workspace').exists()
+    assert len(approvals) == 1
+    assert list((profile/'terminal-workspace').iterdir()) == []
 
 
 @pytest.mark.parametrize('change', ['login', 'grant', 'version'])
