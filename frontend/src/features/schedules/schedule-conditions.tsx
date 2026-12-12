@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -14,8 +15,9 @@ export function ScheduleConditions({ conditions, onChange, paths, required }: {
   paths: string[];
   required: boolean;
 }) {
+  useUiLocale();
   return <fieldset className="space-y-3">
-    <legend className="mb-2 text-sm font-medium">匹配条件{required ? "（至少一项）" : "（可选）"}</legend>
+    <legend className="mb-2 text-sm font-medium">匹配条件{required ? "（至少一项）" : translateUi("（可选）", "(Optional)")}</legend>
     {conditions.map((condition, index) => {
       const update = (patch: Partial<EventPredicate>) => onChange(conditions.map((item, i) => i === index ? { ...item, ...patch } : item));
       return <div key={index} className="grid gap-2 rounded-lg border p-3">

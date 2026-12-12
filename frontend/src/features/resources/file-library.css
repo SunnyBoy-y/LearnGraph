@@ -97,6 +97,20 @@
   font-weight: 400;
 }
 
+.library-folders { min-width: 0; margin-bottom: 10px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+.library-folders__bar { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.file-library-folder-card[data-drop="true"] { border-color: var(--primary); background: var(--accent); }
+.file-library-folder-row[data-drop="true"] { background: var(--accent); outline: 1px solid var(--primary); outline-offset: -1px; }
+.library-ai-dialog { max-height: 90dvh; display: flex; flex-direction: column; }
+.library-ai-dialog__body { min-height: 0; overflow-y: auto; display: grid; gap: 16px; padding: 2px; }
+.library-ai-plan { display: grid; gap: 12px; min-width: 0; }
+.library-ai-plan__row { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; border-top: 1px solid var(--border); padding-top: 12px; }
+.library-ai-plan__fields { display: grid; grid-template-columns: 16px minmax(0, 1.2fr) minmax(0, 1fr); align-items: center; gap: 8px; }
+@media (max-width: 600px) {
+  .library-ai-plan__fields { grid-template-columns: 16px minmax(0, 1fr); }
+  .library-ai-plan__fields input:last-child { grid-column: 2; }
+}
+
 /* 工具栏：搜索 + 统一筛选按钮合成一行。 */
 .file-library-toolbar {
   display: flex;
@@ -374,6 +388,40 @@
   flex: 1;
 }
 
+.file-library-preview[data-reader-kind="pdf"] {
+  container: library-reader / inline-size;
+}
+
+.file-workspace-reader-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+@container library-reader (min-width: 720px) {
+  .file-workspace-reader-body { flex-direction: row; }
+  .file-workspace-reader-marks {
+    display: flex;
+    flex-direction: column;
+    width: 260px;
+    min-height: 0;
+    overflow: hidden;
+    border-block-end: 0;
+    border-inline-end: 1px solid var(--border);
+  }
+  .file-workspace-reader-marks > section {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .file-workspace-reader-marks > section > :not(.reader-marks-list) { flex: none; }
+  .file-workspace-reader-marks .reader-marks-list { flex: 1; min-height: 0; max-height: none; }
+}
+
 .file-library-preview-content {
   display: flex;
   flex-direction: column;
@@ -387,6 +435,24 @@
 
 .file-library-preview-content > * {
   min-width: 0;
+}
+
+.file-library-preview-content:has(> .file-preview-canvas[data-preview-kind="pdf"]) {
+  overflow: hidden;
+}
+.file-library-preview-content > .file-preview-canvas[data-preview-kind="pdf"] {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+}
+.file-library-preview-content .file-preview-canvas[data-preview-kind="pdf"] > .file-preview-toolbar {
+  flex: none;
+}
+.file-library-preview-content .file-preview-canvas[data-preview-kind="pdf"] > .document-pdf-surface--continuous {
+  flex: 1;
+  height: auto;
+  min-height: 0;
 }
 
 .file-library-preview-content .file-preview-canvas[data-preview-kind="html"] {

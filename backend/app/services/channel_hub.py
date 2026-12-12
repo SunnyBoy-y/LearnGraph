@@ -18,9 +18,11 @@ from app.domain.im_models import (
     ChannelMessage,
     ChannelMessagePart,
     IMBinding,
+    IMOutbound,
 )
 from app.domain.living_agent_models import AgentSelfState
-from app.domain.models import ChatSession, Message, MessageSubmission, Workspace, utc_now
+from app.domain.models import ChatSession, DurableJob, Message, MessageSubmission, Workspace, utc_now
+from app.services.channel_rich_content import INTERNAL_PART_TYPES, SNAPSHOT_PART_TYPE, completed_reply_text, display_parts, legacy_source_parts, source_parts
 
 
 PLATFORM_TITLES = {
@@ -139,12 +141,14 @@ def record_inbound_channel_message(
     db: Session,
     *,
     binding: IMBinding,
+    conversation: ChannelConversation | None = None,
     external_message_id: str | None,
     text: str,
     media_parts: list[dict[str, Any]] | None = None,
     reply_to_preview: dict[str, Any] | None = None,
+    reply_to_message_id: str | None = None,
 ) -> ChannelMessage:
-    conv = ensure_conversation_for_binding(db, binding)
+    conv = conversation if conversation is not None else ensure_conversation_for_binding(db, binding)
     if external_message_id:
         existing = db.scalar(
             select(ChannelMessage).where(
@@ -163,10 +167,11 @@ def record_inbound_channel_message(
         sender_role="user",
         external_message_id=external_message_id,
         source_kind="channel_chat",
-        source_session_id=binding.session_id,
+        source_session_id=conv.default_session_id,
         source_title=conv.title,
         text=(text or "").strip(),
         reply_to_preview=reply_to_preview,
+        reply_to_message_id=reply_to_message_id,
         delivery_status="delivered",
     )
     db.add(msg)
@@ -203,6 +208,7 @@ def sync_inbound_message_parts(
     db: Session,
     *,
     binding: IMBinding,
+    conversation: ChannelConversation | None = None,
     external_message_id: str,
     resolved_files: list[dict[str, Any]],
     transcript_text: str | None = None,
@@ -210,7 +216,7 @@ def sync_inbound_message_parts(
     """Attach stored workspace file_ids and ASR transcript to a previously recorded inbound ChannelMessage."""
     if not external_message_id:
         return
-    conv = ensure_conversation_for_binding(db, binding)
+    conv = conversation if conversation is not None else ensure_conversation_for_binding(db, binding)
     msg = db.scalar(
         select(ChannelMessage).where(
             ChannelMessage.conversation_id == conv.id,
@@ -220,8 +226,8 @@ def sync_inbound_message_parts(
     )
     if msg is None:
         return
-    if binding.session_id and not msg.source_session_id:
-        msg.source_session_id = binding.session_id
+    if conv.default_session_id and not msg.source_session_id:
+        msg.source_session_id = conv.default_session_id
     if transcript_text and not msg.text:
         msg.text = transcript_text.strip()
         _touch_conversation(conv, text=msg.text, media_parts=resolved_files)
@@ -260,12 +266,14 @@ def create_outbound_channel_message(
     db: Session,
     *,
     binding: IMBinding,
+    conversation: ChannelConversation | None = None,
     text: str | None,
     media_parts: list[dict[str, Any]] | None = None,
     external_message_id: str | None = None,
     source_kind: str = "channel_chat",
     source_session_id: str | None = None,
     source_message_id: str | None = None,
+    source_message_version_id: str | None = None,
     source_title: str | None = None,
     sender_role: str = "assistant",
     sender_agent_identity_id: str | None = None,
@@ -273,7 +281,7 @@ def create_outbound_channel_message(
     idempotency_key: str | None = None,
     initial_status: str = "pending",
 ) -> tuple[ChannelMessage, ChannelDeliveryRecord]:
-    conv = ensure_conversation_for_binding(db, binding)
+    conv = conversation if conversation is not None else ensure_conversation_for_binding(db, binding)
     resolved_title = source_title
     if not resolved_title and source_session_id:
         chat = db.get(ChatSession, source_session_id)
@@ -326,6 +334,13 @@ def create_outbound_channel_message(
                 delivery_status=initial_status,
             )
         )
+
+    rich_parts = source_parts(db, workspace_id=binding.workspace_id,
+        session_id=source_session_id, message_id=source_message_id, message_version_id=source_message_version_id)
+    if rich_parts:
+        db.add(ChannelMessagePart(workspace_id=binding.workspace_id, channel_message_id=msg.id,
+            ordinal=len(media_parts or []), part_type=SNAPSHOT_PART_TYPE,
+            payload={"parts": rich_parts}, delivery_status="not_applicable"))
 
     record = ChannelDeliveryRecord(
         workspace_id=binding.workspace_id,
@@ -415,15 +430,22 @@ def update_outbound_delivery_status(
     if part_outcomes:
         outcome_map = {ord_idx: (st, ext_id, err) for ord_idx, st, ext_id, err in part_outcomes}
         for part in parts:
+            if part.part_type in INTERNAL_PART_TYPES:
+                continue
             if part.ordinal in outcome_map:
                 st, ext_id, err = outcome_map[part.ordinal]
                 part.delivery_status = st
                 if ext_id:
                     part.external_item_id = ext_id
                 part.error_message = err
+            elif status in {'accepted', 'delivered', 'failed'} and part.delivery_status not in {'accepted', 'delivered'}:
+                part.delivery_status = status
+                part.error_message = error_message if status == 'failed' else None
     elif status in {"sending", "accepted", "delivered", "failed"}:
         for part in parts:
-            if part.delivery_status not in {"accepted", "delivered"} or status == "sending":
+            if part.part_type in INTERNAL_PART_TYPES:
+                continue
+            if part.delivery_status not in {"accepted", "delivered"}:
                 part.delivery_status = status
                 if status == "failed" and error_message:
                     part.error_message = error_message
@@ -448,7 +470,10 @@ def _serialize_message(
     record: ChannelDeliveryRecord | None,
     *,
     existing_session_ids: set[str],
+    legacy_rich_parts: list[dict] | None = None,
 ) -> dict[str, Any]:
+    snapshot = next((part for part in parts if part.part_type == SNAPSHOT_PART_TYPE), None)
+    rich_parts = display_parts((snapshot.payload or {}).get("parts", [])) if snapshot else (legacy_rich_parts or [])
     return {
         "id": msg.id,
         "conversation_id": msg.conversation_id,
@@ -463,8 +488,10 @@ def _serialize_message(
         "source_message_id": msg.source_message_id,
         "source_title": msg.source_title,
         "text": msg.text,
+        "rich_parts": rich_parts,
         "reply_to_message_id": msg.reply_to_message_id,
-        "reply_to_preview": msg.reply_to_preview,
+        "reply_to_preview": ({key: value for key, value in msg.reply_to_preview.items() if not key.startswith("_lg_")} or None)
+            if isinstance(msg.reply_to_preview, dict) else msg.reply_to_preview,
         "delivery_status": msg.delivery_status,
         "error_code": msg.error_code,
         "error_message": msg.error_message,
@@ -487,6 +514,7 @@ def _serialize_message(
                 "error_message": part.error_message,
             }
             for part in parts
+            if part.part_type not in INTERNAL_PART_TYPES
         ],
     }
 
@@ -783,6 +811,37 @@ def list_hub_messages(
     )
     rows.reverse()
 
+    # A worker can finish (or exhaust retries) after the ledger's sending commit.
+    # Reconcile from durable evidence, never from elapsed time or a receipt alone.
+    changed = False
+    for row in rows:
+        if row.direction != 'outbound' or row.delivery_status not in {'pending', 'sending'}:
+            continue
+        external_id = row.external_message_id or ''
+        if not external_id.startswith('im_outbound:'):
+            continue
+        outbound_id = external_id.removeprefix('im_outbound:')
+        outbound = db.get(IMOutbound, outbound_id)
+        if outbound is None or outbound.workspace_id != workspace_id:
+            continue
+        status = {'sent': 'accepted', 'failed': 'failed', 'cancelled': 'failed'}.get(outbound.status)
+        if status is None:
+            job = db.scalar(select(DurableJob).where(
+                DurableJob.workspace_id == workspace_id, DurableJob.kind == 'im.send',
+                DurableJob.dedupe_key == f'im.send:{outbound_id}',
+                DurableJob.status.in_(['failed', 'cancelled']),
+            ))
+            if job is not None:
+                status = 'failed'
+        if status:
+            update_outbound_delivery_status(db, channel_message_id=row.id, status=status,
+                receipt=outbound.receipt,
+                error_code='im_delivery_failed' if status == 'failed' else None,
+                error_message='渠道投递已结束但未成功，请确认平台记录后重试。' if status == 'failed' else None)
+            changed = True
+    if changed:
+        db.commit()
+
     msg_ids = [row.id for row in rows]
     parts_map: dict[str, list[ChannelMessagePart]] = {mid: [] for mid in msg_ids}
     records_map: dict[str, ChannelDeliveryRecord] = {}
@@ -821,6 +880,9 @@ def list_hub_messages(
                 parts_map.get(row.id, []),
                 records_map.get(row.id),
                 existing_session_ids=existing_session_ids,
+                legacy_rich_parts=legacy_source_parts(db, row)
+                if row.source_session_id in existing_session_ids and not any(
+                    p.part_type == SNAPSHOT_PART_TYPE for p in parts_map.get(row.id, [])) else [],
             )
             for row in rows
         ],
@@ -845,7 +907,9 @@ def _serialize_single_message(db: Session, msg_id: str) -> dict[str, Any] | None
     if msg.source_session_id:
         if db.get(ChatSession, msg.source_session_id) is not None:
             existing_sessions.add(msg.source_session_id)
-    return _serialize_message(msg, parts, record, existing_session_ids=existing_sessions)
+    return _serialize_message(msg, parts, record, existing_session_ids=existing_sessions,
+        legacy_rich_parts=legacy_source_parts(db, msg)
+        if existing_sessions and not any(p.part_type == SNAPSHOT_PART_TYPE for p in parts) else [])
 
 
 def send_hub_message(
@@ -865,6 +929,7 @@ def send_hub_message(
     from app.services.chat_service_factory import build_chat_service
     from app.services.im_channels import (
         _collect_assistant_part_media,
+        _prepare_im_media,
         _resolve_proactive_target,
         digest,
         proactive_send_im,
@@ -1000,11 +1065,22 @@ def send_hub_message(
     assistant_msg_id: str | None = None
     if submission and submission.assistant_message_id:
         assistant_msg_id = submission.assistant_message_id
-        ans = db.get(Message, assistant_msg_id)
-        if ans and ans.content:
-            assistant_text = ans.content.strip()
+        if submission.status == "completed":
+            assistant_text = completed_reply_text(db, submission).strip()
+        else:
+            ans = db.get(Message, assistant_msg_id)
+            if ans and ans.content:
+                assistant_text = ans.content.strip()
 
     generated_media = _collect_assistant_part_media(db, submission)
+    prepared_media = []
+    for item in generated_media:
+        try:
+            _prepare_im_media(db, settings, ctx, [item])
+            prepared_media.append(item)
+        except Exception:
+            assistant_text += "\n[图片或文件准备失败，请在 LearnGraph 网页端查看原始产物]"
+    generated_media = prepared_media
     if not assistant_text and not generated_media:
         raise AppError(502, "channel_agent_empty_reply", "Agent 未生成可投递的回复内容")
 
@@ -1019,6 +1095,7 @@ def send_hub_message(
         source_kind="channel_chat",
         source_session_id=session_id,
         source_message_id=assistant_msg_id,
+        source_message_version_id=submission.message_version_id if submission else None,
         source_title=chat_row.title if chat_row else conv.title,
         sender_role="assistant",
     )

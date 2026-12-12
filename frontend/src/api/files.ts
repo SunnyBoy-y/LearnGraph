@@ -605,6 +605,15 @@ export function readWorkspaceFile(sessionId: string, path: string, options: ApiR
   return apiClient.getBlob(sessionFileEndpoint(sessionId, "workspace-content", { path, download: String(download) }), options, download ? undefined : 16 * 1024 * 1024);
 }
 
+export async function workspaceFileStream(sessionId:string,path:string,options:ApiRequestOptions={}) {
+  const value=await apiClient.get<{ticket:string;path:string;revision:string;size_bytes:number;filename:string}>(
+    sessionFileEndpoint(sessionId,'workspace-stream-ticket',{path}),{timeoutMs:45_000,...options});
+  const endpoint=sessionFileEndpoint(sessionId,'workspace-stream',{
+    path:value.path,revision:value.revision,ticket:value.ticket,
+  });
+  return {url:apiClient.baseUrl.replace(/\/$/,'')+endpoint,size:value.size_bytes,revision:value.revision};
+}
+
 function archiveEndpoint(sessionId: string, location: SessionArchiveLocation, params: Record<string, string> = {}) {
   if ("file_id" in location) return `/files/${encodeURIComponent(location.file_id)}/archive?${new URLSearchParams(params)}`;
   return sessionFileEndpoint(sessionId, "archive", { ...location, ...params });

@@ -97,8 +97,7 @@ class PaperService:
             raise AppError(403, "paper_source_domain_denied", "论文来源不在工作区允许的来源范围内")
         return paper
 
-    def read(self, request: PaperReadRequest, *, paper: Paper | None = None) -> PaperReadResponse:
-        paper = paper or self._resolve(request)
+    def _download_pdf(self, request: PaperReadRequest, paper: Paper, *, max_bytes: int = 20_000_000):
         if not paper.open_access or not paper.pdf_url:
             raise AppError(422, "paper_full_text_unavailable", "未找到可公开获取的 PDF；目前仅有元数据或摘要，不能声称已读取正文")
         domains, allow_all = self._allowed_domains(request.authorized_domains)
@@ -115,7 +114,7 @@ class PaperService:
             # Every actual hop still receives pinned public-IP validation.
             for _ in range(self.settings.external_download_max_redirects + 1):
                 try:
-                    response = downloader._download(paper.pdf_url, allowed_hosts=permitted, max_bytes=20_000_000,
+                    response = downloader._download(paper.pdf_url, allowed_hosts=permitted, max_bytes=max_bytes,
                                                     accept="application/pdf")
                     break
                 except AcquisitionApprovalRequired as exc:
@@ -131,6 +130,11 @@ class PaperService:
             downloader.close()
         if not response.data.lstrip().startswith(b"%PDF-"):
             raise AppError(422, "paper_not_pdf", "返回内容不是有效 PDF，可能是登录或访问限制页面；未读取正文")
+        return response
+
+    def read(self, request: PaperReadRequest, *, paper: Paper | None = None) -> PaperReadResponse:
+        paper = paper or self._resolve(request)
+        response = self._download_pdf(request, paper)
         try:
             parsed = _parse_pdf(response.data, max_pages=200)
         except DocumentParseError as exc:
@@ -156,8 +160,10 @@ class PaperService:
         self.db.commit()
         return result
 
-    def save(self, request: PaperSaveRequest) -> SourceRecord:
-        paper = self._resolve(request)
+    def save(self, request: PaperSaveRequest, *, paper: Paper | None = None, commit: bool = True) -> SourceRecord:
+        if not commit and (paper is None or request.include_full_text):
+            raise ValueError("An uncommitted paper save requires resolved metadata and no remote body read")
+        paper = paper or self._resolve(request)
         # Deterministic primary key provides concurrent/idempotent saves without
         # altering the existing SourceRecord schema or deduping unrelated sources.
         identity = paper.doi.casefold() if paper.doi else f"{paper.provider}:{paper.paper_id}"
@@ -168,7 +174,8 @@ class PaperService:
                 raise AppError(404, "source_not_found", "Source was not found")
             if record.metadata_json.get("evidence_kind") == "full_text" or not request.include_full_text:
                 return record
-        self.db.commit()
+        if commit:
+            self.db.commit()
         reading = self.read(request, paper=paper) if request.include_full_text else None
         excerpts = reading.excerpts if reading else []
         content = "\n\n".join(f"[{e.locator}]\n{e.content}" for e in excerpts) if reading else paper.abstract
@@ -201,8 +208,11 @@ class PaperService:
             raise AppError(404, "source_not_found", "Source was not found")
         if not inserted:
             if not reading:
-                self.db.commit()
-                self.db.refresh(record)
+                if commit:
+                    self.db.commit()
+                    self.db.refresh(record)
+                else:
+                    self.db.flush()
                 return record
             # Compare-and-swap is enforced by the database, including SQLite.
             # Only one concurrent reader may upgrade metadata to a body snapshot.
@@ -222,8 +232,11 @@ class PaperService:
                                           quote=excerpt.content, locator=excerpt.locator))
         self.audit.record(actor_id=self.actor_id, action="paper.save", resource_type="source", resource_id=record.id,
                           details={"provider": paper.provider, "evidence_kind": metadata["evidence_kind"]})
-        self.db.commit()
-        self.db.refresh(record)
+        if commit:
+            self.db.commit()
+            self.db.refresh(record)
+        else:
+            self.db.flush()
         return record
 
     def library(self) -> list[SourceRecord]:

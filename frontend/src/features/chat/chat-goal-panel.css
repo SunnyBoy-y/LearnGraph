@@ -1,0 +1,33 @@
+.chat-goal-panel {
+  container-type: inline-size;
+  min-width: 0;
+  margin: 0 18px -16px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+  border-radius: 24px 24px 0 0;
+  padding: 8px 12px 22px;
+  background: var(--card);
+}
+.chat-goal-panel__bar { display: flex; min-width: 0; min-height: 32px; align-items: center; gap: 10px; }
+.chat-goal-panel__icon { flex: none; width: 18px; height: 18px; color: var(--muted-foreground); opacity: .7; stroke-width: 1.5; }
+.chat-goal-panel__summary { display: flex; flex: 1; min-width: 0; align-items: baseline; gap: 6px; font-size: 18px; line-height: 26px; }
+.chat-goal-panel__status { flex: none; font-weight: 400; white-space: nowrap; }
+.chat-goal-panel__objective { min-width: 0; overflow: hidden; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
+.chat-goal-panel__elapsed { display: inline-flex; flex: none; align-items: baseline; gap: 6px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chat-goal-panel__actions { display: flex; flex: none; align-items: center; gap: 8px; }
+.chat-goal-panel__action { width: 32px; height: 32px; color: var(--muted-foreground); }
+.chat-goal-panel__action svg { width: 17px; height: 17px; stroke-width: 1.6; }
+.chat-goal-panel[data-status='completed'] .chat-goal-panel__icon { color: var(--foreground); }
+
+/* The composer covers the lower lip, matching the attached goal tab. */
+.chat-composer-anchor > .chat-goal-panel { position: relative; z-index: 0; }
+.chat-composer-anchor > .chat-goal-panel ~ .chat-composer { position: relative; z-index: 1; }
+
+@container (max-width: 430px) {
+  .chat-goal-panel__bar { gap: 7px; }
+  .chat-goal-panel__summary { gap: 4px; font-size: 14px; line-height: 24px; }
+  .chat-goal-panel__icon { width: 16px; height: 16px; }
+  .chat-goal-panel__actions { gap: 0; }
+  .chat-goal-panel__action { width: 28px; height: 32px; }
+  .chat-goal-panel__action svg { width: 15px; height: 15px; }
+  .chat-goal-panel__elapsed { gap: 4px; font-size: 12px; }
+}

@@ -9,6 +9,7 @@ import copy
 import json
 import time
 from dataclasses import asdict
+from datetime import timezone
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
@@ -20,7 +21,7 @@ from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent
 from app.services.agent_execution_profiles import resolve_agent_execution_profile
 
 
-def ensure_child_session(db, task, job) -> ChatSession:
+def ensure_child_session(db, task, job, *, commit=True) -> ChatSession:
     """Stable identity also covers jobs submitted before this migration."""
     child_id = str(uuid5(NAMESPACE_URL, 'learngraph:agent-session:' + task.id))
     child = db.get(ChatSession, child_id)
@@ -42,7 +43,10 @@ def ensure_child_session(db, task, job) -> ChatSession:
     child.writeback_policy = parent.writeback_policy
     spec['agent_session_id'] = child_id
     task.spec_json = spec
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return child
 
 
@@ -108,6 +112,7 @@ class SessionControl:
         self.interactive = interactive
         self.spec = dict(task.spec_json or {})
         self.payload = dict(job.payload_json or {})
+        self.claim_token = getattr(job, 'claim_token', None) if not interactive else None
         self.version = int(self.payload.get('requirement_version') or 1)
         # Role selects reasoning and delivery behavior, not a narrower permission set.
         self.profile = resolve_agent_execution_profile(task.role_key, tools=None)
@@ -146,6 +151,13 @@ class SessionControl:
         self.last_poll = time.monotonic()
         self.db.refresh(self.task)
         self.db.refresh(self.job)
+        lease = getattr(self.job, 'worker_lease_until', None)
+        if lease is not None and lease.tzinfo is None:
+            lease = lease.replace(tzinfo=timezone.utc)
+        if self.claim_token and (self.job.claim_token != self.claim_token
+                or lease is None or lease <= utc_now()):
+            from app.services.sandbox_scheduler import JobOwnershipLost
+            raise JobOwnershipLost('Delegated execution lost its worker lease')
         spec = self.task.spec_json or {}
         if self.job.cancel_requested or self.task.status == 'CANCELLED':
             self.halted = 'CANCELLED'
@@ -188,9 +200,15 @@ class DelegatedProvider:
     def stream_chat(self, messages, **options):
         c = self.control
         c.check(force=True)
-        if c.state.get('inflight_call_id'):
-            c.halted = 'PARTIAL'
-            raise SessionStopped('Uncertain tool execution requires reconciliation')
+        uncertain_call = c.state.get('inflight_call_id')
+        if uncertain_call:
+            if not (c.interactive and getattr(c, 'interactive_prompt', None)):
+                c.halted = 'PARTIAL'
+                raise SessionStopped('Uncertain tool execution requires reconciliation')
+            # Explicit human takeover can inspect the effects, but must not
+            # replay the interrupted call as if it had never been dispatched.
+            c.state.setdefault('uncertain_operations', {})[uncertain_call] = 'user_takeover'
+            c.state['inflight_call_id'] = None
         restored = c.first_model and bool(c.state['messages'])
         c.first_model = False
         if restored:
@@ -205,8 +223,18 @@ class DelegatedProvider:
             elif c.interactive:
                 for pending in _pending_tool_calls(messages):
                     messages.append(ProviderChatMessage(role='tool', tool_call_id=pending['id'],
-                        content='{"status":"not_executed","reason":"user_takeover"}'))
+                        content='{"status":"unknown","reason":"interrupted_during_execution","next_action":"inspect_actual_effects_before_repeating"}'
+                        if pending['id'] == uncertain_call else '{"status":"not_executed","reason":"user_takeover"}'))
                 messages.append(ProviderChatMessage(role='user', content='用户接管后补充：'+str(c.interactive_prompt)))
+            revision = c.payload.get('_retry_instruction')
+            revision_id = c.payload.get('_retry_generation')
+            if revision and revision_id != c.state.get('last_retry_generation'):
+                # A scoped retry supersedes unanswered calls, not committed effects.
+                for pending in _pending_tool_calls(messages):
+                    messages.append(ProviderChatMessage(role='tool', tool_call_id=pending['id'],
+                        content='{"status":"not_executed","reason":"task_revised"}'))
+                messages.append(ProviderChatMessage(role='user', content=str(revision)))
+                c.state['last_retry_generation'] = revision_id
             pending = _pending_tool_calls(messages)
             if pending:
                 # Feed the ordinary tool loop only the unanswered suffix of a committed batch.

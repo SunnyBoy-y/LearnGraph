@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState } from "react";
 import { AnswerParts } from "@/components/chat/answer-parts";
 import { ChatStreamPartRenderer } from "@/components/chat/chat-stream-part-renderer";
@@ -13,6 +14,7 @@ export function VoiceTaskScene({ task, open, onRender, onExplain }: {
   onRender?: (taskId: string, anchors: string[], status?: "rendered" | "failed") => void | Promise<void>;
   onExplain?: (taskId: string, anchor: string) => void;
 }) {
+  useUiLocale();
   const root = useRef<HTMLDivElement>(null);
   const [displayState, setDisplayState] = useState<"waiting" | "visible" | "failed">("waiting");
   const activeAnchor = task.focusId ? task.focusAnchor : task.playbackStatus === "speaking"
@@ -160,7 +162,7 @@ export function VoiceTaskScene({ task, open, onRender, onExplain }: {
     {task.findings?.length ? <ol aria-label="研究结论" className="space-y-2">
       {task.findings.map((finding, index) => <li key={`finding-${index}`} data-voice-anchor={`finding-${index}`} data-voice-focused={isHighlighted(`finding-${index}`) || undefined} className={`rounded-lg border p-3 text-sm ${highlight(`finding-${index}`)}`}>
         <p>{finding}</p>
-        {onExplain && task.status !== "stale" ? <Button type="button" size="sm" variant="ghost" onClick={() => onExplain(task.taskId, `finding-${index}`)}>解释第 {index + 1} 项</Button> : null}
+        {onExplain && task.status !== "stale" ? <Button type="button" size="sm" variant="ghost" onClick={() => onExplain(task.taskId, `finding-${index}`)}>解释第 {index + 1} {translateUi("项", " items")}</Button> : null}
       </li>)}
     </ol> : null}
     {task.limitations.length ? <div className="rounded-lg bg-muted/60 p-3 text-xs text-muted-foreground">

@@ -7,6 +7,8 @@ import { markSessionGenerationFinished, markSessionRunning, markSessionViewed, s
 import { SessionProjects } from './session-projects'
 import type { SessionNavigator } from './use-session-navigator'
 
+vi.mock('@/api/deployment', () => ({ fetchDeploymentProfile: async () => ({ native_project_directories: false }) }))
+
 vi.mock('./virtual-session-list', () => ({
   VirtualSessionList: ({ rows, renderRow }: { rows: { key: string }[]; renderRow: (row: { key: string }) => ReactNode }) => <div>{rows.map(row => <div key={row.key}>{renderRow(row)}</div>)}</div>,
   SessionPageSentinel: () => null,
@@ -187,12 +189,12 @@ describe('sidebar sections', () => {
     expect(screen.queryByText('TCP 三次握手')).not.toBeInTheDocument()
     expect(screen.queryByText('最近阅读')).not.toBeInTheDocument()
   })
-  it('reveals a collapsed project group before displaying the create form', () => {
+  it('reveals a collapsed project group before displaying the create form', async () => {
     fixture({ 'section:projects': false })
     fireEvent.click(screen.getByRole('button', { name: '新建项目' }))
     expect(screen.getByRole('dialog', { name: '新建项目' })).toBeVisible()
     expect(screen.getByRole('button', { name: '折叠项目分组', hidden: true })).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('textbox', { name: '项目名称' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '项目名称' })).toHaveFocus())
     expect(screen.getByRole('button', { name: '确认新建项目' })).toBeDisabled()
     fireEvent.keyDown(screen.getByRole('textbox', { name: '项目名称' }), { key: 'Escape' })
     expect(screen.queryByRole('textbox', { name: '项目名称' })).not.toBeInTheDocument()

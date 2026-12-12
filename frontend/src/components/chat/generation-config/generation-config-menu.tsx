@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useRef, useState, type ReactNode } from "react";
 import { Bot, Brain, Layers } from "lucide-react";
 
@@ -189,7 +190,7 @@ export function GenerationConfigMenu({
   align = "end",
   side = "top",
   layout = "submenu",
-  title = "生成配置",
+  title = translateUi("生成配置", "Generation settings"),
   extraContent,
   contentClassName,
   groups,
@@ -211,6 +212,7 @@ export function GenerationConfigMenu({
   modelSearch,
   onModelSearchChange,
 }: GenerationConfigMenuProps) {
+  useUiLocale();
   const nonOffThinkingModes = thinkingModes.filter((mode) => mode !== "off");
   const hasThinkingModes = nonOffThinkingModes.length > 0;
 
@@ -244,7 +246,7 @@ export function GenerationConfigMenu({
             <div className="shrink-0 space-y-2.5 px-2 pb-2 pt-1">
               <div className="space-y-1">
                 <p className="text-[11px] font-medium text-muted-foreground">
-                  响应模式
+                  {translateUi("响应模式", "Response mode")}
                 </p>
                 <ResponseModeSelector
                   variant="inline"
@@ -265,7 +267,7 @@ export function GenerationConfigMenu({
             </div>
             <DropdownMenuSeparator className="mx-1 my-1" />
             <DropdownMenuLabel className="px-2.5 pb-1 pt-1 text-[11px] font-medium text-muted-foreground">
-              模型
+              {translateUi("模型", "Model")}
             </DropdownMenuLabel>
             <ModelSelector
               groups={groups}

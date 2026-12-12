@@ -23,7 +23,9 @@ class CommitRequest(BaseModel):
 
 def service(db, context, settings):
     context.require_permission('workspace.manage')
-    return ProviderService(db, context.workspace_id, context.principal.user_id, settings)
+    result = ProviderService(db, context.workspace_id, context.principal.user_id, settings)
+    result._native_session_id = getattr(context.principal, 'session_id', None)
+    return result
 
 
 @router.get('/sources')

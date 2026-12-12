@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type MouseEvent, type PointerEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -58,6 +59,7 @@ function ContextMenuRoot({ children }: { children: ReactNode }) {
 }
 
 function ContextMenu({ menu, close }: { menu: OpenMenu; close: () => void }) {
+  useUiLocale();
   const [level, setLevel] = useState<MenuAction>();
   const selected = useRef(false);
   const run = (callback: () => void) => {
@@ -96,7 +98,7 @@ function ContextMenu({ menu, close }: { menu: OpenMenu; close: () => void }) {
         event.preventDefault();
         if (!selected.current && menu.focus?.isConnected) menu.focus.focus({ preventScroll: true });
       }}>
-      {level && <DropdownMenuItem onSelect={event => { event.preventDefault(); setLevel(undefined); }}>‹ 返回</DropdownMenuItem>}
+      {level && <DropdownMenuItem onSelect={event => { event.preventDefault(); setLevel(undefined); }}>{translateUi("‹ 返回", "‹ Back")}</DropdownMenuItem>}
       {renderActions(level?.children ?? menu.actions)}
     </DropdownMenuContent>
   </DropdownMenu>;

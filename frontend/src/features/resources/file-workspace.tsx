@@ -1,9 +1,12 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
+import { pdfInkStorageKey } from "@/components/resources/pdf-ink";
 import {
   lazy,
   Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useId,
   useRef,
   useState,
   type CSSProperties,
@@ -11,6 +14,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  BookMarked,
   ChevronLeft,
   Download,
   Info,
@@ -24,15 +28,15 @@ import { createPortal } from "react-dom";
 import { toast } from "@/lib/notifications";
 
 import { FilePreviewContent } from "@/components/resources/file-preview-content";
-import type { DocumentLocatorHint } from "@/components/resources/document-previewers";
+import type { DocumentLocatorHint, PdfPageRect } from "@/components/resources/document-previewers";
 import { LoadingState } from "@/components/shared/page-elements";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Textarea } from "@/components/ui/textarea";
 import { resolveFilePreviewKind } from "@/lib/file-preview";
 import type { FileRecord } from "@/types/files";
 import type { PendingDocumentSelection } from "./document-chat-panel";
 import { createSelectionMark, useReaderMarks, type ReaderMark } from "./reader-marks";
+import { ReaderMarksPanel } from "./reader-marks-panel";
+import { ReaderNoteDialog, type ReaderNoteDraft } from "./reader-note-dialog";
 
 const DocumentChatPanel = lazy(() =>
   import("./document-chat-panel").then((module) => ({
@@ -106,6 +110,7 @@ export function FileWorkspace({
   onDownload,
   onChatWidthChange,
 }: FileWorkspaceProps) {
+  useUiLocale();
   const workspaceRef = useRef<HTMLDivElement>(null);
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const savedScrollByFileRef = useRef<Map<string, number>>(new Map());
@@ -115,8 +120,13 @@ export function FileWorkspace({
   const [activeSelection, setActiveSelection] = useState<PendingDocumentSelection | null>(null);
   const [questionSeed, setQuestionSeed] = useState<{ id: string; text: string } | undefined>();
   const [autoSubmitSeed, setAutoSubmitSeed] = useState(false);
-  const [noteDraft, setNoteDraft] = useState<{ mark: ReaderMark; text: string }>();
-  const { highlightsByPage, saveMarks } = useReaderMarks(workspaceId, inspectedFile?.id ?? "");
+  const [noteDraft, setNoteDraft] = useState<ReaderNoteDraft>();
+  const [marksOpen, setMarksOpen] = useState(false);
+  const marksPanelId = useId();
+  const [readerPosition, setReaderPosition] = useState<{ fileId: string; page: number; jumpTo?: { rect?: PdfPageRect } }>();
+  const { marks, highlightsByPage, saveMarks, toggleBookmark, saveNote } = useReaderMarks(workspaceId, inspectedFile?.id ?? "");
+  const isPdf = Boolean(inspectedFile && resolveFilePreviewKind(inspectedFile.original_name, inspectedFile.mime_type) === "pdf");
+  const readerPage = readerPosition?.fileId === inspectedFile?.id ? readerPosition?.page ?? 1 : 1;
 
   const hasChat = chatFiles.length > 0;
   const primaryFile = inspectedFile ?? chatFiles[0];
@@ -151,6 +161,7 @@ export function FileWorkspace({
     setSelectionDraft(null);
     setSelectionAnchor(undefined);
     setNoteDraft(undefined);
+    setMarksOpen(false);
   }, [inspectedFile?.id]);
 
   useEffect(() => {
@@ -184,6 +195,7 @@ export function FileWorkspace({
   const quoteSelectionToChat = useCallback(
     (explainImmediately: boolean) => {
       if (!selectionDraft || selectionDraft.file_id !== inspectedFile?.id) return;
+      if (document.fullscreenElement?.matches('.file-preview-canvas[data-preview-kind="pdf"]')) void document.exitFullscreen?.().catch(() => toast.error(translateUi("无法退出全屏，请手动退出后查看对话", "Exit fullscreen manually to view the conversation.")));
       setActiveSelection(selectionDraft);
       onOpenChatForFile(inspectedFile);
       onActiveViewChange("chat");
@@ -223,6 +235,19 @@ export function FileWorkspace({
     setSelectionDraft(null);
     setSelectionAnchor(undefined);
   }, []);
+
+  const changeReaderPage = useCallback((page: number) => {
+    if (inspectedFile) setReaderPosition({ fileId: inspectedFile.id, page });
+    dismissSelection();
+  }, [dismissSelection, inspectedFile]);
+
+  function goToMark(mark: ReaderMark) {
+    if (!inspectedFile) return;
+    setReaderPosition({ fileId: inspectedFile.id, page: mark.page, jumpTo: { rect: mark.rects[0] } });
+    const readerBody = previewScrollRef.current?.parentElement;
+    if (!readerBody || window.getComputedStyle(readerBody).flexDirection !== "row") setMarksOpen(false);
+    dismissSelection();
+  }
 
   useLayoutEffect(() => {
     const toolbar = selectionToolbarRef.current;
@@ -264,7 +289,7 @@ export function FileWorkspace({
     const mark = createSelectionMark(kind, selectionDraft.selected_text, selectionDraft.locator);
     if (!mark) return;
     if (kind === "note") {
-      setNoteDraft({ mark, text: "" });
+      setNoteDraft({ mark, isNew: true });
       dismissSelection();
     } else if (saveMarks((current) => [...current, mark])) {
       dismissSelection();
@@ -357,16 +382,20 @@ export function FileWorkspace({
   const selectionToolbar = draft && selectionAnchor ? createPortal(
     <div aria-label="选区操作" className="file-workspace-selection-toolbar" role="toolbar" ref={selectionToolbarRef}
       onMouseDown={(event) => event.preventDefault()}>
-        <Button onClick={() => void copySelection()} size="xs" type="button" variant="ghost">复制</Button>
-        <Button onClick={() => quoteSelectionToChat(false)} size="xs" type="button" variant="ghost">引用到对话</Button>
-        <Button onClick={() => quoteSelectionToChat(true)} size="xs" type="button" variant="ghost"><Sparkles className="size-3" /> 解释</Button>
+        <Button onClick={() => void copySelection()} size="xs" type="button" variant="ghost">{translateUi("复制", "Copy")}</Button>
+        <Button onClick={() => quoteSelectionToChat(false)} size="xs" type="button" variant="ghost">{translateUi("引用到对话", "Quote in conversation")}</Button>
+        <Button onClick={() => quoteSelectionToChat(true)} size="xs" type="button" variant="ghost"><Sparkles className="size-3" /> {translateUi("解释", "Explain")}</Button>
         {canMark ? <>
           <Button onClick={() => markSelection("highlight")} size="xs" type="button" variant="ghost">高亮</Button>
           <Button onClick={() => markSelection("note")} size="xs" type="button" variant="ghost">批注</Button>
         </> : null}
         <Button aria-label="清除选区提示" onClick={dismissSelection} size="icon-xs" type="button" variant="ghost"><X className="size-3" /></Button>
-    </div>, document.body,
+    </div>, document.fullscreenElement ?? document.body,
   ) : null;
+
+  const marksToggle = isPdf ? <Button type="button" variant={marksOpen ? "secondary" : "ghost"} size="icon-sm"
+    title={translateUi("阅读标记", "Reading marks")} aria-label={translateUi("阅读标记", "Reading marks")}
+    aria-expanded={marksOpen} aria-controls={marksPanelId} onClick={() => setMarksOpen(open => !open)}><BookMarked className="size-4" /></Button> : null;
 
   return (
     <div
@@ -396,6 +425,7 @@ export function FileWorkspace({
           <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={primaryTitle}>
             {primaryTitle}
           </h2>
+          {marksToggle}
           {primaryFile && moreTriggerProps ? (
             <Button
               {...moreTriggerProps}
@@ -431,7 +461,7 @@ export function FileWorkspace({
                 role="tab"
                 type="button"
               >
-                文件预览
+                {translateUi("文件预览", "File preview")}
               </button>
               <button
                 aria-selected={effectiveView === "chat"}
@@ -453,6 +483,7 @@ export function FileWorkspace({
           <aside
             aria-label="快速预览"
             className="file-library-preview"
+            data-reader-kind={isPdf ? "pdf" : undefined}
             data-pane-active={effectiveView === "preview"}
             {...previewContextMenuProps}
           >
@@ -463,6 +494,7 @@ export function FileWorkspace({
               >
                 {inspectedFile.original_name}
               </h2>
+              {marksToggle}
               <Button
                 aria-label={chatOpen && hasChat ? "收起文件对话" : "围绕此文件提问"}
                 aria-pressed={chatOpen && hasChat}
@@ -477,10 +509,10 @@ export function FileWorkspace({
                 <MessageSquareText className="size-4" />
               </Button>
               <Button
-                aria-label="完整阅读"
+                aria-label={translateUi("完整阅读", "Read full document")}
                 onClick={() => onOpenFullReader(inspectedFile)}
                 size="icon-sm"
-                title="完整阅读"
+                title={translateUi("完整阅读", "Read full document")}
                 type="button"
                 variant="ghost"
               >
@@ -497,11 +529,11 @@ export function FileWorkspace({
                 <Info className="size-4" />
               </Button>
               <Button
-                aria-label="下载"
+                aria-label={translateUi("下载", "Download")}
                 disabled={downloadPending}
                 onClick={() => onDownload(inspectedFile)}
                 size="icon-sm"
-                title="下载"
+                title={translateUi("下载", "Download")}
                 type="button"
                 variant="ghost"
               >
@@ -511,13 +543,21 @@ export function FileWorkspace({
                 aria-label="关闭快速预览"
                 onClick={onClosePreview}
                 size="icon-sm"
-                title="关闭预览"
+                title={translateUi("关闭预览", "Close preview")}
                 type="button"
                 variant="ghost"
               >
                 <X className="size-4" />
               </Button>
             </header>
+
+            <div className="file-workspace-reader-body">
+            {isPdf && marksOpen ? <div id={marksPanelId} className="file-workspace-reader-marks shrink-0 border-b bg-background px-3 py-2">
+              <ReaderMarksPanel key={inspectedFile.id} sourceFile={inspectedFile} marks={marks} currentPage={readerPage} onNavigate={goToMark}
+                onToggleBookmark={() => toggleBookmark(readerPage)}
+                onEditNote={mark => setNoteDraft({ mark, isNew: false })}
+                onRemove={mark => saveMarks(current => current.filter(item => item.id !== mark.id))} />
+            </div> : null}
 
             <div
               className="file-library-preview-content"
@@ -526,15 +566,19 @@ export function FileWorkspace({
             >
               <FilePreviewContent
                 fileId={inspectedFile.id}
+                pdfInkKey={isPdf ? pdfInkStorageKey(workspaceId, inspectedFile.id) : undefined}
                 fileSize={inspectedFile.size_bytes}
                 filename={inspectedFile.original_name}
                 htmlCompactHeader
                 imageInteractive
                 mimeType={inspectedFile.mime_type}
-                onPdfPageChange={dismissSelection}
+                onPdfPageChange={isPdf ? changeReaderPage : dismissSelection}
                 onTextSelection={handleTextSelection}
                 pdfHighlightsByPage={highlightsByPage}
+                pdfPage={isPdf ? readerPage : undefined}
+                pdfJumpTo={isPdf && readerPosition?.fileId === inspectedFile.id ? readerPosition.jumpTo : undefined}
               />
+            </div>
             </div>
 
           </aside>
@@ -613,27 +657,12 @@ export function FileWorkspace({
         ) : null}
       </div>
       {selectionToolbar}
-      <Dialog open={Boolean(noteDraft)} onOpenChange={(open) => { if (!open) setNoteDraft(undefined); }}>
-        {noteDraft ? <DialogContent className="sm:max-w-md">
-          <DialogTitle>添加阅读批注</DialogTitle>
-          <DialogDescription>第 {noteDraft.mark.page} 页</DialogDescription>
-          <blockquote className="max-h-32 overflow-auto border-l-2 pl-3 text-sm whitespace-pre-wrap text-muted-foreground">{noteDraft.mark.text}</blockquote>
-          <form className="grid gap-3" onSubmit={(event) => {
-            event.preventDefault();
-            const note = noteDraft.text.trim();
-            if (!note || !saveMarks((current) => [...current, { ...noteDraft.mark, note }])) return;
-            setNoteDraft(undefined);
-            dismissSelection();
-            toast.success("已保存批注，可在完整阅读的标记列表中查看");
-          }}>
-            <Textarea aria-label="批注内容" placeholder="写下你的想法…" value={noteDraft.text} onChange={(event) => setNoteDraft({ ...noteDraft, text: event.currentTarget.value })} />
-            <div className="flex justify-end gap-2">
-              <Button onClick={() => setNoteDraft(undefined)} size="sm" type="button" variant="outline">取消</Button>
-              <Button disabled={!noteDraft.text.trim()} size="sm" type="submit">保存批注</Button>
-            </div>
-          </form>
-        </DialogContent> : null}
-      </Dialog>
+      <ReaderNoteDialog draft={noteDraft} onClose={() => setNoteDraft(undefined)} onSave={note => {
+        if (!noteDraft || !saveNote(noteDraft.mark, note, noteDraft.isNew)) return false;
+        dismissSelection();
+        toast.success(translateUi("已保存批注", "Note saved"));
+        return true;
+      }} />
     </div>
   );
 }

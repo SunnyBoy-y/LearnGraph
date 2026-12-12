@@ -13,6 +13,7 @@ class FileView(ORMModel):
     id: str
     workspace_id: str
     original_name: str
+    folder_id: str | None = None
     mime_type: str
     size_bytes: int
     sha256: str

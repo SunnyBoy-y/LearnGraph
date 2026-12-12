@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { GitCompareArrows, History, Undo2 } from "lucide-react";
@@ -64,6 +65,7 @@ export function GraphReviewDialog({
   open,
   workspaceId,
 }: GraphReviewDialogProps) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const [sourceNodeId, setSourceNodeId] = useState("");
   const [targetNodeId, setTargetNodeId] = useState("");
@@ -152,8 +154,8 @@ export function GraphReviewDialog({
     preview.target_node_id === targetNodeId
       ? preview
       : undefined;
-  const sourceLabel = nodeById.get(sourceNodeId)?.label ?? "未选择";
-  const targetLabel = nodeById.get(targetNodeId)?.label ?? "未选择";
+  const sourceLabel = nodeById.get(sourceNodeId)?.label ?? translateUi("未选择", "Not selected");
+  const targetLabel = nodeById.get(targetNodeId)?.label ?? translateUi("未选择", "Not selected");
 
   function changeSource(nodeId: string) {
     setSourceNodeId(nodeId);
@@ -186,27 +188,27 @@ export function GraphReviewDialog({
     <Dialog onOpenChange={handleOpenChange} open={open}>
       <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>图谱合并审核与修订历史</DialogTitle>
+          <DialogTitle>{translateUi("图谱合并审核与修订历史", "Graph merge review & revision history")}</DialogTitle>
           <DialogDescription>
             合并在这里是可追溯、可撤销的节点关系决策，不会绕过审核静默改写目标图谱。
           </DialogDescription>
         </DialogHeader>
 
-        <section aria-label="节点合并审核" className="space-y-4 rounded-xl border p-4">
+        <section aria-label={translateUi("节点合并审核", "Node merge review")} className="space-y-4 rounded-xl border p-4">
           <div className="flex items-center gap-2">
             <GitCompareArrows className="size-4 text-primary" />
-            <h3 className="font-medium">比较两个节点</h3>
+            <h3 className="font-medium">{translateUi("比较两个节点", "Compare two nodes")}</h3>
           </div>
           {graph.nodes.length < 2 ? (
-            <p className="text-sm text-muted-foreground">至少需要两个节点才能创建关系决策。</p>
+            <p className="text-sm text-muted-foreground">{translateUi("至少需要两个节点才能创建关系决策。", "At least two nodes are required for a relationship decision.")}</p>
           ) : (
             <>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="grid gap-1.5">
-                  <Label htmlFor="merge-source-node">节点 A</Label>
+                  <Label htmlFor="merge-source-node">{translateUi("节点 A", "Node A")}</Label>
                   <Select onValueChange={changeSource} value={sourceNodeId}>
                     <SelectTrigger id="merge-source-node">
-                      <SelectValue placeholder="选择第一个节点" />
+                      <SelectValue placeholder={translateUi("选择第一个节点", "Select first node")} />
                     </SelectTrigger>
                     <SelectContent>
                       {graph.nodes.map((node) => (
@@ -218,10 +220,10 @@ export function GraphReviewDialog({
                   </Select>
                 </div>
                 <div className="grid gap-1.5">
-                  <Label htmlFor="merge-target-node">节点 B</Label>
+                  <Label htmlFor="merge-target-node">{translateUi("节点 B", "Node B")}</Label>
                   <Select onValueChange={changeTarget} value={targetNodeId}>
                     <SelectTrigger id="merge-target-node">
-                      <SelectValue placeholder="选择第二个节点" />
+                      <SelectValue placeholder={translateUi("选择第二个节点", "Select second node")} />
                     </SelectTrigger>
                     <SelectContent>
                       {graph.nodes.map((node) => (
@@ -234,10 +236,10 @@ export function GraphReviewDialog({
                 </div>
               </div>
               <Textarea
-                aria-label="节点关系决策说明"
+                aria-label={translateUi("节点关系决策说明", "Relationship decision notes")}
                 maxLength={2000}
                 onChange={(event) => setRationale(event.target.value)}
-                placeholder="可补充人工审核依据；空白时保存服务端预览说明。"
+                placeholder={translateUi("可补充人工审核依据；空白时保存服务端预览说明。", "Optionally add review evidence. Leave empty to use the server preview notes.")}
                 value={rationale}
               />
               <div className="flex flex-wrap gap-2">
@@ -257,7 +259,7 @@ export function GraphReviewDialog({
                   type="button"
                   variant="outline"
                 >
-                  仅标记有关联
+                  {translateUi("仅标记有关联", "Mark as related only")}
                 </Button>
                 <Button
                   disabled={!validPair || decide.isPending}
@@ -266,30 +268,30 @@ export function GraphReviewDialog({
                   type="button"
                   variant="outline"
                 >
-                  保持分开
+                  {translateUi("保持分开", "Keep separate")}
                 </Button>
               </div>
               {previewMutation.error ? (
                 <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" role="alert">
-                  无法生成审核预览：{previewMutation.error.message}
+                  {translateUi("无法生成审核预览：", "Unable to generate review preview: ")}{previewMutation.error.message}
                 </p>
               ) : null}
               {matchingPreview ? (
                 <div className="space-y-3 rounded-xl border border-primary/20 bg-primary/[.03] p-4">
                   <div className="flex flex-wrap items-center gap-2">
                     <StatePill label={matchingPreview.recommendation} status={matchingPreview.recommendation === "merge" ? "approved" : "reviewing"} />
-                    <Badge variant="secondary">判断：{matchingPreview.decision}</Badge>
+                    <Badge variant="secondary">{translateUi("判断：", "Decision: ")}{matchingPreview.decision}</Badge>
                     <Badge variant="secondary">Provider：{matchingPreview.provider}</Badge>
                   </div>
                   <p className="text-sm leading-6">{matchingPreview.rationale}</p>
-                  <JsonDetails label="查看服务端证据" value={matchingPreview.evidence} />
+                  <JsonDetails label={translateUi("查看服务端证据", "View server evidence")} value={matchingPreview.evidence} />
                   <label className="flex cursor-pointer items-start gap-2 rounded-lg border bg-background p-3 text-sm">
                     <Checkbox
                       checked={mergeConfirmed}
                       onCheckedChange={(checked) => setMergeConfirmed(checked === true)}
                     />
                     <span>
-                      我已审阅「{sourceLabel}」与「{targetLabel}」的证据，并确认将它们标记为相同概念。
+                      {translateUi("我已审阅「", "I reviewed the evidence for “")}{sourceLabel}{translateUi("」与「", "” and “")}{targetLabel}{translateUi("」的证据，并确认将它们标记为相同概念。", "” and confirm they represent the same concept.")}
                     </span>
                   </label>
                   <Button
@@ -302,7 +304,7 @@ export function GraphReviewDialog({
                     size="sm"
                     type="button"
                   >
-                    {decide.isPending ? "保存中…" : "确认相同并保存决策"}
+                    {decide.isPending ? translateUi("保存中…", "Saving…") : "确认相同并保存决策"}
                   </Button>
                   {matchingPreview.recommendation === "do_not_merge" ? (
                     <p className="text-xs text-muted-foreground">
@@ -315,54 +317,54 @@ export function GraphReviewDialog({
           )}
         </section>
 
-        <section aria-label="当前图谱修订历史" className="space-y-3 rounded-xl border p-4">
+        <section aria-label={translateUi("当前图谱修订历史", "Graph revision history")} className="space-y-3 rounded-xl border p-4">
           <div className="flex items-center gap-2">
             <History className="size-4 text-primary" />
-            <h3 className="font-medium">当前图谱修订历史</h3>
+            <h3 className="font-medium">{translateUi("当前图谱修订历史", "Graph revision history")}</h3>
           </div>
-          {revisions.isPending ? <p className="text-sm text-muted-foreground">正在读取修订历史…</p> : null}
+          {revisions.isPending ? <p className="text-sm text-muted-foreground">{translateUi("正在读取修订历史…", "Loading revision history…")}</p> : null}
           {revisions.isError ? (
-            <p className="text-sm text-destructive" role="alert">无法读取修订历史：{revisions.error.message}</p>
+            <p className="text-sm text-destructive" role="alert">{translateUi("无法读取修订历史：", "Unable to load revision history: ")}{revisions.error.message}</p>
           ) : null}
           {!revisions.isPending && !revisions.isError && !revisions.data?.length ? (
-            <p className="text-sm text-muted-foreground">服务端尚未记录此图谱的修订。</p>
+            <p className="text-sm text-muted-foreground">{translateUi("服务端尚未记录此图谱的修订。", "No revisions are recorded for this graph yet.")}</p>
           ) : null}
           <ol className="space-y-3">
             {(revisions.data ?? []).map((revision) => (
               <li className="rounded-lg border p-3" key={revision.id}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="secondary">修订 {revision.revision}</Badge>
+                  <Badge variant="secondary">{translateUi("修订", "Revision")} {revision.revision}</Badge>
                   <StatePill status={revision.change_type} />
                   <span className="ml-auto text-xs text-muted-foreground">{formattedDate(revision.created_at)}</span>
                 </div>
-                <p className="mt-2 font-mono text-[11px] text-muted-foreground">资源：{revision.resource_id}</p>
+                <p className="mt-2 font-mono text-[11px] text-muted-foreground">{translateUi("资源：", "Resource: ")}{revision.resource_id}</p>
                 <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                  <JsonDetails label="变更前" value={revision.before} />
-                  <JsonDetails label="变更后" value={revision.after} />
+                  <JsonDetails label={translateUi("变更前", "Before")} value={revision.before} />
+                  <JsonDetails label={translateUi("变更后", "After")} value={revision.after} />
                 </div>
               </li>
             ))}
           </ol>
         </section>
 
-        <section aria-label="当前图谱节点关系决策" className="space-y-3 rounded-xl border p-4">
+        <section aria-label={translateUi("当前图谱节点关系决策", "Graph relationship decisions")} className="space-y-3 rounded-xl border p-4">
           <div className="flex items-center gap-2">
             <GitCompareArrows className="size-4 text-primary" />
-            <h3 className="font-medium">已保存的节点关系决策</h3>
+            <h3 className="font-medium">{translateUi("已保存的节点关系决策", "Saved relationship decisions")}</h3>
           </div>
-          {merges.isPending ? <p className="text-sm text-muted-foreground">正在读取节点关系决策…</p> : null}
+          {merges.isPending ? <p className="text-sm text-muted-foreground">{translateUi("正在读取节点关系决策…", "Loading relationship decisions…")}</p> : null}
           {merges.isError ? (
-            <p className="text-sm text-destructive" role="alert">无法读取节点关系决策：{merges.error.message}</p>
+            <p className="text-sm text-destructive" role="alert">{translateUi("无法读取节点关系决策：", "Unable to load relationship decisions: ")}{merges.error.message}</p>
           ) : null}
           {!merges.isPending && !merges.isError && !relevantMerges.length ? (
-            <p className="text-sm text-muted-foreground">尚未为当前图谱保存节点关系决策。</p>
+            <p className="text-sm text-muted-foreground">{translateUi("尚未为当前图谱保存节点关系决策。", "No relationship decisions saved for this graph yet.")}</p>
           ) : null}
           <ol className="space-y-3">
             {relevantMerges.map((record) => (
               <li className="rounded-lg border p-3" key={record.id}>
                 <div className="flex flex-wrap items-center gap-2">
                   <StatePill status={record.status} />
-                  {record.reverted_at ? <Badge variant="secondary">已于 {formattedDate(record.reverted_at)} 撤销</Badge> : null}
+                  {record.reverted_at ? <Badge variant="secondary">{translateUi("已于", "At ")} {formattedDate(record.reverted_at)} {translateUi("撤销", "Undo")}</Badge> : null}
                   <span className="ml-auto text-xs text-muted-foreground">{formattedDate(record.created_at)}</span>
                 </div>
                 <p className="mt-2 text-sm">
@@ -372,7 +374,7 @@ export function GraphReviewDialog({
                 </p>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">{record.rationale}</p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <Badge variant="secondary">人工决策：{record.decision_source}</Badge>
+                  <Badge variant="secondary">{translateUi("人工决策：", "Manual decision: ")}{record.decision_source}</Badge>
                   {!record.reverted_at ? (
                     <Button
                       disabled={undo.isPending}

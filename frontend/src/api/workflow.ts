@@ -8,6 +8,7 @@ export const listProjectPage = (sort: ProjectSortMode, offset: number, signal?: 
 export const getProject = (id: string, signal?: AbortSignal) => apiClient.get<Project>(`/projects/${encodeURIComponent(id)}`, { signal })
 export const getProjectCounts = (signal?: AbortSignal) => apiClient.get<{ active: number }>('/projects/summary', { signal })
 export const createProject = (payload: ProjectCreate) => apiClient.post<Project, ProjectCreate>('/projects', payload)
+export const chooseProjectDirectory = () => apiClient.post<{ path: string | null }>('/desktop/project-directory', undefined, { timeoutMs: 130_000 })
 /** Resolve the server-persisted graph → learning folder ID mapping. No session mutation. */
 export const openGraphFolder = (graphId: string) => apiClient.post<Project>(`/graphs/${encodeURIComponent(graphId)}/learning-folder`)
 export const updateProject = (id: string, payload: Partial<ProjectCreate & { position: number; is_pinned: boolean }>) => apiClient.patch<Project, typeof payload>(`/projects/${encodeURIComponent(id)}`, payload)

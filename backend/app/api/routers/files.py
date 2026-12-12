@@ -40,9 +40,13 @@ from app.services.file_previews import FilePreviewService
 from app.services.file_stream_tickets import issue_file_stream_ticket, read_file_stream_ticket
 from app.services.authorization import AuthorizationService
 from app.services.document_learning import DocumentLearningService
+from app.api.routers.file_library import router as file_library_router
 
 
 router = APIRouter(prefix="/files", tags=["files"])
+router.include_router(file_library_router)
+
+router.include_router(file_library_router)
 
 
 def _content_disposition(original_name: str) -> str:

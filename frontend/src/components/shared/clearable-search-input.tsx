@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useRef, type InputHTMLAttributes } from "react";
 import { Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -15,13 +16,14 @@ export interface ClearableSearchInputProps
 export function ClearableSearchInput({
   value,
   onChange,
-  clearLabel = "清空搜索",
+  clearLabel = translateUi("清空搜索", "Clear search"),
   containerClassName,
   inputClassName,
   className,
-  placeholder = "搜索…",
+  placeholder = translateUi("搜索…", "Search…"),
   ...rest
 }: ClearableSearchInputProps) {
+  useUiLocale();
   const inputRef = useRef<HTMLInputElement>(null);
   return (
     <div className={cn("relative", containerClassName, className)}>

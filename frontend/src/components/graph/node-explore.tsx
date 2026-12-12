@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from "react";
 import { Link2, MessageCircle } from "lucide-react";
 
@@ -93,6 +94,7 @@ export function NodeExploreChain({
   onJump?: (round: NodeExploreRound, index: number) => void;
   onClose?: () => void;
 }) {
+  useUiLocale();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   if (!rounds.length) return null;
   return (
@@ -101,12 +103,12 @@ export function NodeExploreChain({
         <div>
           <strong>{title}</strong>
           <span>
-            {rounds.length} 轮探索 · {onJump ? "点击条目定位对应问答" : "点击条目展开历史问题"}
+            {rounds.length} {translateUi("轮探索 ·", " exploration turns · ")} {onJump ? "点击条目定位对应问答" : "点击条目展开历史问题"}
           </span>
         </div>
         {onClose ? (
           <button
-            aria-label="关闭探索链"
+            aria-label={translateUi("关闭探索链", "Close exploration history")}
             className="chain-panel-close"
             onClick={onClose}
             type="button"
@@ -152,13 +154,14 @@ export function NodeExploreEmpty({
 }: {
   onLearn?: () => void;
 }) {
+  useUiLocale();
   return (
     <div className="node-explore-empty">
-      <p>还没有围绕这个节点的深入记录。</p>
+      <p>{translateUi("还没有围绕这个节点的深入记录。", "No detailed exploration recorded for this node yet.")}</p>
       {onLearn ? (
         <Button onClick={onLearn} size="sm" variant="outline">
           <MessageCircle className="size-3.5" />
-          开始围绕此节点学习
+          {translateUi("开始围绕此节点学习", "Start learning this node")}
         </Button>
       ) : null}
     </div>

@@ -233,6 +233,7 @@ class Project(Base, TimestampMixin, WorkspaceScopedMixin):
     __tablename__ = "projects"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     title: Mapped[str] = mapped_column(String(240))
+    local_path: Mapped[str | None] = mapped_column(String(1024), nullable=True, unique=True, index=True)
     status: Mapped[str] = mapped_column(String(32), default="active", index=True)
     primary_goal_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     primary_graph_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
@@ -1005,6 +1006,16 @@ class ExternalAcquisitionFile(Base, TimestampMixin, WorkspaceScopedMixin):
     mime_type: Mapped[str] = mapped_column(String(160), default="application/octet-stream")
 
 
+class FileLibraryFolder(Base, TimestampMixin, WorkspaceScopedMixin):
+    __tablename__ = "file_library_folders"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "path_key", name="uq_file_library_folder_path"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    path: Mapped[str] = mapped_column(String(500))
+    path_key: Mapped[str] = mapped_column(String(500))
+
+
 class FileRecord(Base, TimestampMixin, WorkspaceScopedMixin):
     __tablename__ = "files"
     __table_args__ = (
@@ -1013,6 +1024,9 @@ class FileRecord(Base, TimestampMixin, WorkspaceScopedMixin):
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     original_name: Mapped[str] = mapped_column(String(255))
+    folder_id: Mapped[str | None] = mapped_column(
+        ForeignKey("file_library_folders.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     object_key: Mapped[str] = mapped_column(String(500), unique=True)
     mime_type: Mapped[str] = mapped_column(String(160), default="application/octet-stream")
     size_bytes: Mapped[int] = mapped_column(Integer)
@@ -1262,10 +1276,12 @@ class ChatGoalRun(Base, TimestampMixin, WorkspaceScopedMixin):
     options: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     job_id: Mapped[str] = mapped_column(String(36))
     status: Mapped[str] = mapped_column(String(32), default="queued")
-    max_rounds: Mapped[int] = mapped_column(Integer)
+    # Legacy non-null column: zero denotes outcome-driven continuation.
+    max_rounds: Mapped[int] = mapped_column(Integer, default=0)
     rounds_used: Mapped[int] = mapped_column(Integer, default=0)
     summary: Mapped[str] = mapped_column(Text, default="")
     last_message_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    checkpoint: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
 
 
 class DocumentJobEvent(Base, WorkspaceScopedMixin):
@@ -2272,6 +2288,8 @@ class SandboxJob(Base, TimestampMixin, WorkspaceScopedMixin):
     attempt: Mapped[int] = mapped_column(Integer, default=0)
     queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    claim_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    worker_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

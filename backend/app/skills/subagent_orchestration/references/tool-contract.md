@@ -1,4 +1,6 @@
-# sandbox_subagent 系列工具契约 v2
+# 子代理工具契约
+
+本轮实际提供的函数 schema 是参数的最终依据。内部 HTTP 请求字段不一定是模型可调用参数。
 
 ## sandbox_subagent
 
@@ -8,19 +10,12 @@
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `prompt` | string | ✅ | 自包含 Context Pack（子代理看不到主对话历史），≤16k |
-| `title` | string | 否 | 可读任务名（UI 展示），默认"子代理任务" |
-| `role_key` | string | 否 | `generic`（默认）/ scout / architect / implementer / reviewer / artifact |
-| `tools` | array\<string\> | 否 | 工具名子集；缺省用离线默认集 |
-| `skills` | array\<string\> | 否 | 预激活 Skill key 列表（≤8） |
-| `max_rounds` | int 1-12 | 否 | 工具循环轮数上限（默认 6） |
-| `max_seconds` | int 30-900 | 否 | 墙钟上限（默认配置 300） |
-| `max_tool_calls` | int 1-200 | 否 | 工具调用总数上限 |
-| `max_tokens` | int | 否 | token 预算（默认配置 60k） |
-| `max_cost_usd` | float | 否 | 费用预算（默认配置 $0.15） |
-| `write_set` | array\<string\> | 否 | 允许写路径前缀；缺省=任务车道 `work/subagents/<task_id>/` |
-| `output_contract` | object | 否 | 交付契约自定义字段 |
-| `sandbox_session_id` | string | 否 | 绑定沙箱会话（注入到每个工具调用） |
+| `prompt` | string | 是 | 自包含目标、准确输入、限制、交付与完成标准；不假定拥有完整父对话 |
+| `tools` | array\<string\> | 否 | 任务工具偏好；通常省略，保留主代理已有授权能力，不构成独立安全边界 |
+| `network_capability` | string | 否 | `OFFLINE` / `FETCH` / `BROWSER` / `RESTRICTED_EGRESS`；服务器只会降低能力，不授予直接沙箱联网 |
+| `write_set` | array\<string\> | 否 | 输出目录偏好；避免协作覆盖仍需明确分工，实际权限由服务端决定 |
+
+会话与运行时由宿主绑定；不要发送 schema 中没有的角色、技能、轮数、token、费用或时间参数。当前持久化委派不采用旧的每任务预算字段。
 
 ### 出参
 
@@ -29,6 +24,7 @@
   "subagent_id": "sa_<uuid>",
   "task_id": "sa_<uuid>",
   "job_id": "<job id>",
+  "agent_session_id": "<child conversation id>",
   "status": "queued",
   "sandbox_session_id": "..."
 }
@@ -41,7 +37,8 @@
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `subagent_id` | string | ✅ | |
-| `after_event_seq` | int | 否 | 只返回此 seq 之后的事件（增量） |
+
+状态快照字段以真实返回为准；事件游标通过支持它的等待接口续读。
 
 ### 出参
 
@@ -50,8 +47,8 @@
   "subagent_id": "sa_...",
   "task_id": "sa_...",
   "title": "视觉样式",
-  "role_key": "implementer",
-  "status": "queued|running|finalizing|succeeded|partial|failed|timed_out|cancelled|interrupted",
+  "role_key": "generic",
+  "status": "queued|starting|running|finalizing|paused|succeeded|partial|failed|timed_out|cancelled|interrupted",
   "status_reason": null,
   "error_class": null,
   "error_message": null,
@@ -75,7 +72,7 @@
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `subagent_ids` | array\<string\> | ✅ | 1..8 个任务 |
+| `subagent_ids` | array\<string\> | 是 | 实际已创建的任务 ID 列表，数量上限以本轮 schema 为准 |
 | `mode` | `any` \| `all` | 否 | `all`（默认）等全部；`any` 首个变化即返回 |
 | `timeout_ms` | int 1000-60000 | 否 | 本次等待上限（默认 30000；服务端按片执行） |
 | `after_event_seq` | int | 否 | 增量事件游标 |
@@ -91,6 +88,7 @@
 ```
 
 未达终态时 `timed_out: true` + `retry_after_ms`（建议模型按此间隔再次调用，不要连续轮询）。
+`timeout_ms` 是本次等待时长，不是子任务执行期限。
 
 ## sandbox_subagent_cancel
 
@@ -115,15 +113,19 @@
 
 ### 出参：任务快照
 
+## 暂停与接管
+
+本轮提供 `sandbox_subagent_control` 时可用 `pause`、`resume` 或 `takeover`。接管是否就绪以 `controller=user` 的真实返回为准，不把请求接管当成已经接管。
+
 ## 状态机
 
 ```text
 queued → running → finalizing → succeeded
-                       ├→ partial   （预算/交付契约不满足，可能有产物）
+                       ├→ partial   （部分完成或交付不完整，可能有产物）
                        ├→ failed    （异常/空结果）
-                       ├→ timed_out （墙钟）
+                       ├→ timed_out （执行路径报告超时）
                        └→ cancelled （确认取消）
 interrupted：进程/租约丢失后恢复判定（重启场景）
 ```
 
-只有 `succeeded` 表示交付成功；`partial` 时必须检查 `deliverables` 与工作区文件。
+`succeeded` 或兼容的 `completed` 表示执行完成，不代替主代理对内容和文件的验收；`partial` 时必须检查已有产物和剩余工作。

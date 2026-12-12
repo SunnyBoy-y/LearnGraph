@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, RotateCcw } from "lucide-react";
@@ -23,6 +24,7 @@ import { errorTypeLabel, formatDateTime } from "./practice-format";
 import { GraphNodeLink, RecentResultDots } from "./practice-shared";
 
 export function PracticeWrongBookTab() {
+  useUiLocale();
   const { workspaceId = "" } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -114,7 +116,7 @@ export function PracticeWrongBookTab() {
           size="sm"
           variant="ghost"
         >
-          刷新
+          {translateUi("刷新", "Refresh")}
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -295,7 +297,7 @@ export function PracticeWrongBookTab() {
                         {exercise.attempts?.length ? (
                           <details className="text-xs text-muted-foreground">
                             <summary className="cursor-pointer">
-                              最近 {exercise.attempts.length} 次作答记录
+                              {translateUi("最近", "Recent")} {exercise.attempts.length} 次作答记录
                             </summary>
                             <ol className="mt-2 space-y-1">
                               {exercise.attempts.map((attempt) => (
@@ -334,7 +336,7 @@ export function PracticeWrongBookTab() {
           role="region"
         >
           <span className="mr-auto text-xs text-muted-foreground">
-            已选 {selectedIds.length} 项
+            {translateUi("已选", "Selected ")} {selectedIds.length} {translateUi("项", " items")}
             {selection.otherSelectedCount
               ? `（${selection.otherSelectedCount} 项不在当前筛选）`
               : ""}
@@ -353,7 +355,7 @@ export function PracticeWrongBookTab() {
             size="sm"
             variant="ghost"
           >
-            取消选择
+            {translateUi("取消选择", "Deselect")}
           </Button>
         </div>
       ) : null}

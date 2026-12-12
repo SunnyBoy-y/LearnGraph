@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -738,6 +739,7 @@ export function useGoalSetupFlow({
 export type GoalSetupController = ReturnType<typeof useGoalSetupFlow>;
 
 function GoalQuestionnaire({ flow }: { flow: GoalSetupController }) {
+  useUiLocale();
   const questions = flow.result?.questions ?? [];
   const question = questions[flow.questionIndex];
   const sectionRef = useRef<HTMLElement>(null);
@@ -761,12 +763,12 @@ function GoalQuestionnaire({ flow }: { flow: GoalSetupController }) {
             {flow.questionIndex + 1} / {questions.length}
           </strong>
           <span className="goal-quiz-sub">
-            回答会影响图谱边界与顺序；也可跳过，系统会记下透明假设。
+            {translateUi("回答会影响图谱边界与顺序；也可跳过，系统会记下透明假设。", "Answers affect graph scope and order. You may skip; assumptions will be recorded explicitly.")}
           </span>
         </div>
         <div className="goal-quiz-head__tools">
           <Badge variant="outline">
-            {flow.graphMode === "fast" ? "极速" : "思考"}生成
+            {flow.graphMode === "fast" ? translateUi("极速", "Fast") : translateUi("思考", "Think")}生成
           </Badge>
           <StatePill
             label={flow.result?.remote_model_used ? "远程模型" : flow.result?.provider}
@@ -775,8 +777,8 @@ function GoalQuestionnaire({ flow }: { flow: GoalSetupController }) {
         </div>
       </div>
       {completedCount > 0 ? (
-        <div className="goal-quiz-stash" aria-label="已答进度">
-          <span className="goal-quiz-stash-tag">已答 {completedCount} 题</span>
+        <div className="goal-quiz-stash" aria-label={translateUi("已答进度", "Answer progress")}>
+          <span className="goal-quiz-stash-tag">已答 {completedCount} {translateUi("题", " question")}</span>
           <span className="goal-quiz-stash-text">
             {questions
               .filter((item) => flow.answers[item.key])
@@ -801,8 +803,8 @@ function GoalQuestionnaire({ flow }: { flow: GoalSetupController }) {
             flow.questionIndex < questions.length - 1
               ? remaining > 1
                 ? `确认 · 还差 ${remaining - (currentAnswer ? 0 : 1)} 题`
-                : "确认并继续"
-              : "确认本题"
+                : translateUi("确认并继续", "Confirm and continue")
+              : translateUi("确认本题", "Confirm answer")
           }
           title={question.prompt}
           value={
@@ -814,7 +816,7 @@ function GoalQuestionnaire({ flow }: { flow: GoalSetupController }) {
       </div>
       <div className="goal-flow-questionnaire__footer goal-quiz-actions">
         <Button
-          aria-label="上一个澄清问题"
+          aria-label={translateUi("上一个澄清问题", "Previous clarification")}
           disabled={flow.questionIndex === 0}
           onClick={() => flow.setQuestionIndex(flow.questionIndex - 1)}
           size="icon-sm"
@@ -823,10 +825,10 @@ function GoalQuestionnaire({ flow }: { flow: GoalSetupController }) {
           <ChevronLeft className="size-4" />
         </Button>
         <span>
-          {completedCount}/{questions.length} 已处理
+          {completedCount}/{questions.length} {translateUi("已处理", "Processed ")}
         </span>
         <Button
-          aria-label="下一个澄清问题"
+          aria-label={translateUi("下一个澄清问题", "Next clarification")}
           disabled={flow.questionIndex === questions.length - 1}
           onClick={() => flow.setQuestionIndex(flow.questionIndex + 1)}
           size="icon-sm"
@@ -850,6 +852,7 @@ function GoalQuestionnaire({ flow }: { flow: GoalSetupController }) {
 }
 
 function GoalSummaryReview({ flow }: { flow: GoalSetupController }) {
+  useUiLocale();
   if (!flow.draft || !flow.result) return null;
   const answers = flow.result.questions.map((question) => ({
     key: question.key,
@@ -860,7 +863,7 @@ function GoalSummaryReview({ flow }: { flow: GoalSetupController }) {
     <section className="goal-flow-review topic-preview-panel" aria-label="审核学习目标摘要">
       <div className="topic-preview-head">
         <div>
-          <strong>确认学习目标</strong>
+          <strong>{translateUi("确认学习目标", "Confirm learning goal")}</strong>
           <span className="topic-preview-sub">
             看一下、改一下措辞，再生成候选图谱。跳过的问题会变成透明假设。
           </span>
@@ -869,9 +872,9 @@ function GoalSummaryReview({ flow }: { flow: GoalSetupController }) {
       </div>
       <div className="goal-flow-review__form">
         <label>
-          <span>目标名称</span>
+          <span>{translateUi("目标名称", "Goal name")}</span>
           <Input
-            aria-label="目标名称"
+            aria-label={translateUi("目标名称", "Goal name")}
             onChange={(event) =>
               flow.setDraft((current) =>
                 current ? { ...current, title: event.target.value } : current,
@@ -881,9 +884,9 @@ function GoalSummaryReview({ flow }: { flow: GoalSetupController }) {
           />
         </label>
         <label>
-          <span>学习意图</span>
+          <span>{translateUi("学习意图", "Learning intent")}</span>
           <Input
-            aria-label="学习意图"
+            aria-label={translateUi("学习意图", "Learning intent")}
             onChange={(event) =>
               flow.setDraft((current) =>
                 current ? { ...current, intent: event.target.value } : current,
@@ -893,9 +896,9 @@ function GoalSummaryReview({ flow }: { flow: GoalSetupController }) {
           />
         </label>
         <label className="goal-flow-review__wide">
-          <span>期望结果</span>
+          <span>{translateUi("期望结果", "Expected outcome")}</span>
           <Textarea
-            aria-label="期望结果"
+            aria-label={translateUi("期望结果", "Expected outcome")}
             onChange={(event) =>
               flow.setDraft((current) =>
                 current
@@ -907,9 +910,9 @@ function GoalSummaryReview({ flow }: { flow: GoalSetupController }) {
           />
         </label>
         <label>
-          <span>时间约束</span>
+          <span>{translateUi("时间约束", "Time constraints")}</span>
           <Input
-            aria-label="时间约束"
+            aria-label={translateUi("时间约束", "Time constraints")}
             onChange={(event) =>
               flow.setDraft((current) =>
                 current ? { ...current, time_limit: event.target.value } : current,
@@ -924,7 +927,7 @@ function GoalSummaryReview({ flow }: { flow: GoalSetupController }) {
           <article className="topic-preview-card" key={answer.key}>
             <div className="topic-preview-card-body">
               <strong>{answer.prompt}</strong>
-              <span>{answer.value || "未提供"}</span>
+              <span>{answer.value || translateUi("未提供", "Not provided")}</span>
             </div>
           </article>
         ))}
@@ -966,6 +969,7 @@ function GoalGraphNodeReview({
   onRetry: (instruction: string) => Promise<unknown>;
   onSave: (body: Partial<GraphNode>) => Promise<unknown>;
 }) {
+  useUiLocale();
   const [editing, setEditing] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [retryInstruction, setRetryInstruction] = useState("");
@@ -1044,7 +1048,7 @@ function GoalGraphNodeReview({
               size="sm"
               variant="ghost"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               disabled={busy || retryInstruction.trim().length < 2}
@@ -1088,7 +1092,7 @@ function GoalGraphNodeReview({
               size="sm"
             >
               <Save className="size-3.5" />
-              保存
+              {translateUi("保存", "Save")}
             </Button>
           </>
         ) : (
@@ -1098,7 +1102,7 @@ function GoalGraphNodeReview({
               disabled={busy || retrying}
               onClick={() => setEditing(true)}
               size="icon-sm"
-              title="编辑节点"
+              title={translateUi("编辑节点", "Edit node")}
               variant="ghost"
             >
               <Pencil className="size-3.5" />
@@ -1131,6 +1135,7 @@ function GoalGraphNodeReview({
 }
 
 function GoalGraphReview({ flow }: { flow: GoalSetupController }) {
+  useUiLocale();
   if (flow.graphLoading)
     return (
       <div className="goal-flow-thinking" role="status">
@@ -1143,7 +1148,7 @@ function GoalGraphReview({ flow }: { flow: GoalSetupController }) {
     <section className="goal-flow-graph-review topic-preview-panel" aria-label="候选图谱审核">
       <div className="topic-preview-head">
         <div>
-          <strong>审核初始图谱</strong>
+          <strong>{translateUi("审核初始图谱", "Review initial graph")}</strong>
           <span className="topic-preview-sub">
             未修改的节点视为已接受。需要改名/改权重时直接点卡片上的编辑；局部重试请先输入建议。
           </span>
@@ -1153,7 +1158,7 @@ function GoalGraphReview({ flow }: { flow: GoalSetupController }) {
         </div>
       </div>
       <p className="goal-flow-graph-review__summary">
-        {flow.graph.nodes.length} 个节点 · {flow.graph.edges.length} 条关系 · 默认全部接受
+        {flow.graph.nodes.length} {translateUi("个节点 ·", " nodes · ")} {flow.graph.edges.length} 条关系 · 默认全部接受
       </p>
       <div className="goal-flow-node-grid topic-preview-list">
         {flow.graph.nodes.map((node) => (
@@ -1168,10 +1173,10 @@ function GoalGraphReview({ flow }: { flow: GoalSetupController }) {
           />
         ))}
       </div>
-      <div className="goal-flow-edge-review" aria-label="候选图谱关系">
+      <div className="goal-flow-edge-review" aria-label={translateUi("候选图谱关系", "Candidate graph relationships")}>
         <div className="goal-flow-edge-review__head">
-          <strong>节点关系</strong>
-          <span>{flow.graph.edges.length} 条</span>
+          <strong>{translateUi("节点关系", "Node relationships")}</strong>
+          <span>{flow.graph.edges.length} {translateUi("条", " items")}</span>
         </div>
         {flow.graph.edges.length ? (
           <ul>
@@ -1215,9 +1220,10 @@ function GoalGraphReview({ flow }: { flow: GoalSetupController }) {
 }
 
 function GoalGraphStreamPreview({ flow }: { flow: GoalSetupController }) {
+  useUiLocale();
   const preview = flow.streamPreview;
   const root = preview.nodes.find((node) => node.node_type === "root");
-  const modeLabel = flow.graphMode === "fast" ? "极速" : "思考";
+  const modeLabel = flow.graphMode === "fast" ? translateUi("极速", "Fast") : translateUi("思考", "Think");
 
   // 由边构建父子树：先主干（root 直连），再每个主干节点的两层分层展开。
   const childrenByParent = new Map<string, GraphStreamNode[]>();
@@ -1277,10 +1283,10 @@ function GoalGraphStreamPreview({ flow }: { flow: GoalSetupController }) {
           <strong>正在生成候选图谱</strong>
           <span className="topic-preview-sub">
             <Badge variant="secondary">{modeLabel}模式</Badge>
-            已生成 {preview.nodes.length} 个节点 · {preview.edges.length} 条关系。先出主干，再逐主干节点展开两层分层。
+            已生成 {preview.nodes.length} {translateUi("个节点 ·", " nodes · ")} {preview.edges.length} 条关系。先出主干，再逐主干节点展开两层分层。
           </span>
         </div>
-        <StatePill status="building" label="生成中" />
+        <StatePill status="building" label={translateUi("生成中", "Generating")} />
       </div>
       {root ? (
         <article className="goal-flow-node topic-preview-card is-root">
@@ -1333,8 +1339,8 @@ function GoalGraphStreamPreview({ flow }: { flow: GoalSetupController }) {
       {preview.edges.length ? (
         <div className="goal-flow-edge-review" aria-label="已生成节点关系">
           <div className="goal-flow-edge-review__head">
-            <strong>节点关系</strong>
-            <span>{preview.edges.length} 条</span>
+            <strong>{translateUi("节点关系", "Node relationships")}</strong>
+            <span>{preview.edges.length} {translateUi("条", " items")}</span>
           </div>
           <ul>
             {preview.edges.slice(0, 8).map((edge) => {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import os
 from pathlib import Path
 from threading import Lock
 
@@ -17,6 +18,30 @@ from app.providers.ports.storage import ObjectStoragePort
 _STORAGE_CACHE_TTL_SECONDS = 5.0
 _STORAGE_CACHE_LOCK = Lock()
 _STORAGE_CACHE: dict[tuple[str, str], tuple[float, ObjectStoragePort]] = {}
+
+
+def _active_binding(db,workspace_id):
+    return db.scalar(select(InfrastructureBinding).where(
+        InfrastructureBinding.workspace_id==workspace_id,InfrastructureBinding.capability=='object_storage',
+        InfrastructureBinding.role=='active',InfrastructureBinding.status=='active',
+        InfrastructureBinding.write_enabled.is_(True)))
+
+
+def native_reader_source(db,workspace_id,settings,object_key):
+    """Private worker envelope: selection only, no filesystem or network I/O here."""
+    binding=_active_binding(db,workspace_id)
+    if binding is None: return {'kind':'local','root':str(settings.storage_root),'object_key':object_key}
+    if binding.provider_kind=='local':
+        root=binding.locator.get('root')
+        if not isinstance(root,str) or not root: raise AppError(503,'storage_binding_invalid','Active local storage has no root')
+        return {'kind':'local','root':root,'object_key':object_key}
+    if binding.provider_kind=='minio':
+        values={name:os.getenv('LEARNGRAPH_MINIO_'+name.upper(),'').strip()
+                for name in ('endpoint','access_key','secret_key','bucket')}
+        if not all(values.values()): raise AppError(503,'minio_unavailable','MinIO configuration is incomplete')
+        return {'kind':'minio',**values,'secure':os.getenv('LEARNGRAPH_MINIO_SECURE','true').casefold() not in {'0','false','no'},
+                'ca_file':os.getenv('SSL_CERT_FILE') or None,'object_key':object_key}
+    raise AppError(503,'storage_provider_unavailable','Unsupported object-storage provider')
 
 
 def invalidate_object_storage_cache(workspace_id: str | None = None) -> None:
@@ -40,15 +65,7 @@ def object_storage_provider(
         if cached is not None and now < cached[0]:
             return cached[1]
 
-    binding = db.scalar(
-        select(InfrastructureBinding).where(
-            InfrastructureBinding.workspace_id == workspace_id,
-            InfrastructureBinding.capability == "object_storage",
-            InfrastructureBinding.role == "active",
-            InfrastructureBinding.status == "active",
-            InfrastructureBinding.write_enabled.is_(True),
-        )
-    )
+    binding = _active_binding(db,workspace_id)
     if binding is None:
         provider: ObjectStoragePort = LocalObjectStorageProvider(settings.storage_root)
     elif binding.provider_kind == "local":

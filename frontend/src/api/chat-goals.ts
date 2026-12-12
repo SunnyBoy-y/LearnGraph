@@ -1,5 +1,6 @@
 import type { MessageCreateRequest } from '@/types/sessions'
 import { apiClient } from './client'
+import { getLocale } from '@/lib/i18n'
 
 export type ChatGoalStatus = 'queued' | 'running' | 'pausing' | 'clearing' | 'paused'
   | 'completed' | 'blocked' | 'failed' | 'budget_exhausted'
@@ -9,14 +10,14 @@ export type ChatGoal = {
   objective: string
   status: ChatGoalStatus
   rounds_used: number
-  max_rounds: number
+  max_rounds: number | null
   summary: string
   last_message_id: string | null
+  created_at?: string
   updated_at: string
 }
-export type ChatGoalStart = Pick<MessageCreateRequest, 'model_id' | 'provider_id' | 'thinking_mode' | 'search_route'> & {
+export type ChatGoalStart = Pick<MessageCreateRequest, 'model_id' | 'provider_id' | 'thinking_mode' | 'search_route' | 'response_locale'> & {
   objective: string
-  max_rounds?: number
 }
 
 const path = (sessionId: string) => `/sessions/${encodeURIComponent(sessionId)}/goal`
@@ -27,7 +28,7 @@ export async function readChatGoal(sessionId: string, signal?: AbortSignal): Pro
 }
 
 export function startChatGoal(sessionId: string, payload: ChatGoalStart) {
-  return apiClient.post<ChatGoal, ChatGoalStart>(path(sessionId), payload)
+  return apiClient.post<ChatGoal, ChatGoalStart>(path(sessionId), { ...payload, response_locale: getLocale() })
 }
 
 export function controlChatGoal(sessionId: string, goalId: string, action: ChatGoalAction) {

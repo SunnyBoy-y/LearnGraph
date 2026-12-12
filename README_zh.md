@@ -34,6 +34,35 @@
   <a href="./README.md">English</a> · <strong>简体中文</strong>
 </p>
 
+## 🖼 产品截图
+
+<table>
+  <tr>
+    <th width="50%">v0.7 多标签工作台</th>
+    <th width="50%">学习图谱</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-v07-workspace.png" alt="LearnGraph v0.7 多标签工作台"></td>
+    <td><img src=".github/assets/product-graph-clean.png" alt="LearnGraph 学习图谱"></td>
+  </tr>
+  <tr>
+    <th width="50%">Intellectual UI 流式排版</th>
+    <th width="50%">文档学习与溯源问答</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-intellectual-ui.jpg" alt="LearnGraph Intellectual UI 流式排版"></td>
+    <td><img src=".github/assets/product-document-learning-clean.png" alt="LearnGraph 文档学习与溯源问答"></td>
+  </tr>
+  <tr>
+    <th>双工语音交互</th>
+    <th>Android 移动端</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-voice.png" alt="LearnGraph 双工语音交互"></td>
+    <td><img src=".github/assets/product-android-home.png" alt="LearnGraph Android 客户端主界面"></td>
+  </tr>
+</table>
+
 > **LearnGraph 解决什么问题？** 面对陌生领域，普通对话只会零散地“回答一次”，而 LearnGraph 会把你的目标变成一张可生长的知识图谱，带着你持续学下去——无论是：
 > - 三天入门 Agent
 > - 从零搭建一个 RAG 项目
@@ -102,38 +131,8 @@ npm run dev           # 后续启动
 | ⏱ **长程与定时任务** | 用 `/goal` 在会话中启动可暂停、继续的多轮任务；定时任务可按计划执行已授权的 Skill 或 MCP 工具。 |
 | 📱 **Android 客户端** | 用手机连接自己的工作区，支持拍照、分享、扫码、文件下载、通知和语音。 |
 
-## 🖼 产品截图
-
-<table>
-  <tr>
-    <th width="50%">v0.7 多标签工作台</th>
-    <th width="50%">学习图谱</th>
-  </tr>
-  <tr>
-    <td><img src=".github/assets/product-v07-workspace.png" alt="LearnGraph v0.7 多标签工作台"></td>
-    <td><img src=".github/assets/product-graph-clean.png" alt="LearnGraph 学习图谱"></td>
-  </tr>
-  <tr>
-    <th width="50%">Intellectual UI 流式排版</th>
-    <th width="50%">文档学习与溯源问答</th>
-  </tr>
-  <tr>
-    <td><img src=".github/assets/product-intellectual-ui.jpg" alt="LearnGraph Intellectual UI 流式排版"></td>
-    <td><img src=".github/assets/product-document-learning-clean.png" alt="LearnGraph 文档学习与溯源问答"></td>
-  </tr>
-  <tr>
-    <th>双工语音交互</th>
-    <th>Android 移动端</th>
-  </tr>
-  <tr>
-    <td><img src=".github/assets/product-voice.png" alt="LearnGraph 双工语音交互"></td>
-    <td><img src=".github/assets/product-android-home.png" alt="LearnGraph Android 客户端主界面"></td>
-  </tr>
-</table>
-
 ### 可选配置：Android 与语音
 
-- **Android 客户端**：采用 Kotlin、Jetpack Compose 和 GeckoView，连接已部署的 LearnGraph 服务（局域网使用需监听 `0.0.0.0`）。构建与安装见 [Android 客户端说明](mobile/native/README.md)。
 - **语音输入（ASR）**：全双工通话仍需配置对话模型，并通过阿里 DashScope 实时识别语音。浏览器需在 `localhost`、`127.0.0.1` 或 HTTPS 页面授予麦克风权限。
 - **语音播报（TTS）**：在 **设置 → 语音与音频 → 语音合成** 中，可选择 **系统语音**（能否离线取决于所选音色）、**本地 AI 语音（Kokoro）**（首次从 Hugging Face 下载模型，之后在浏览器内合成），或默认的 **火山引擎 TTS 2.0** 云端方案。前两种浏览器方案无需火山引擎 TTS 密钥。保存后重新连接通话即可生效。详见[浏览器语音合成说明](docs/voice/browser-tts.md)。
 
@@ -156,7 +155,6 @@ Web: React + TypeScript              Android: Kotlin + Compose + GeckoView
 | [`frontend/`](./frontend) | Web 界面 |
 | [`backend/`](./backend) | API、学习服务、Agent 和 Provider 适配 |
 | [`sandboxd/`](./sandboxd) | 沙箱控制服务 |
-| [`mobile/native/`](./mobile/native) | Android 原生客户端 |
 | [`docs/`](./docs) | 功能与开发文档 |
 
 沙箱默认隔离网络，外部资源和工具调用遵循授权范围。更多细节见 [开发者文档](https://sunnyboy-y.github.io/LearnGraph/)、[联网研究](docs/web-tool-supplements.md)、[论文检索](docs/paper-search-and-library.md)、[长程任务](docs/chat-goals.md)和[定时任务](docs/skill-mcp-schedules-verification.md#定时任务)。
@@ -173,7 +171,6 @@ Web: React + TypeScript              Android: Kotlin + Compose + GeckoView
 | `npm run build:frontend` | 构建前端 |
 | `npm run docker:up` | 生成配置并启动 Compose |
 
-Android 原生客户端测试和构建命令见 [Android 客户端说明](mobile/native/README.md)。
 
 ## 🤝 参与贡献
 

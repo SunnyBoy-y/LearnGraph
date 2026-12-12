@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 export interface ProviderRetryAttempt {
   attemptNo: number;
   maxRetries?: number;
@@ -122,13 +123,13 @@ export function mergeRetryEventIntoTrace(
 export function formatRetryCategory(category: string): string {
   switch (category) {
     case "timeout":
-      return "请求超时";
+      return translateUi("请求超时", "Request timed out");
     case "upstream_http":
-      return "上游服务限流或波动";
+      return translateUi("上游服务限流或波动", "Upstream service rate limit or instability");
     case "upstream_transport":
-      return "网络连接中断";
+      return translateUi("网络连接中断", "Network connection interrupted");
     default:
-      return "临时通信波动";
+      return translateUi("临时通信波动", "Temporary connection issue");
   }
 }
 

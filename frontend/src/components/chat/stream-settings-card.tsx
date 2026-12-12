@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useId, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Info, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -46,6 +47,7 @@ export function StreamSettingsHeader({
   infoTooltip?: string;
   action?: ReactNode;
 }) {
+  useUiLocale();
   return (
     <header className="stream-settings-card__header flex items-start justify-between gap-3">
       {iconVariant === "badge" ? (
@@ -81,7 +83,7 @@ export function StreamSettingsHeader({
             <TooltipTrigger asChild>
               <button
                 type="button"
-                aria-label="权限说明"
+                aria-label={translateUi("权限说明", "Permission details")}
                 className="inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <Info aria-hidden="true" className="size-4" />
@@ -120,7 +122,7 @@ export function StreamSettingsSection({
 }
 
 export function StreamSettingsMatrix({
-  featureHeader = "功能",
+  featureHeader = translateUi("功能", "Tool"),
   columns,
   children,
 }: {
@@ -128,8 +130,9 @@ export function StreamSettingsMatrix({
   columns: readonly [string, string];
   children: ReactNode;
 }) {
+  useUiLocale();
   return (
-    <div className="stream-settings-matrix mt-4" role="group" aria-label="设置矩阵">
+    <div className="stream-settings-matrix mt-4" role="group" aria-label={translateUi("设置矩阵", "Settings matrix")}>
       <div className="stream-settings-matrix__header" aria-hidden="true">
         <span>{featureHeader}</span>
         <span className="stream-settings-matrix__col-head">{columns[0]}</span>
@@ -290,6 +293,7 @@ export function StreamSettingsFooter({
   primaryDisabled?: boolean;
   onPrimaryClick: () => void;
 }) {
+  useUiLocale();
   return (
     <footer className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border/80 pt-3.5">
       <div className="min-w-0 flex-1 text-xs leading-5">
@@ -307,7 +311,7 @@ export function StreamSettingsFooter({
                 disabled={retryDisabled}
                 onClick={onRetry}
               >
-                重试
+                {translateUi("重试", "Retry")}
               </Button>
             )}
           </div>

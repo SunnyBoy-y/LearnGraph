@@ -41,8 +41,9 @@ class MCPServer(Base, TimestampMixin, WorkspaceScopedMixin):
     authorization_generation: Mapped[int] = mapped_column(Integer, default=0)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # Reviewed stdio launch specification (P2-B). The FastAPI process never
-    # executes ``launch_command``; the isolated Docker runner consumes it. A
+    # Reviewed stdio launch specification. Docker consumes a pinned-image spec;
+    # native desktop specs instead bind an encrypted profile-local envelope
+    # with a null image digest and cannot be executed by server deployments. A
     # spec stays inert (``launch_status="unapproved"``) until an explicit,
     # audited approval action marks it active — registration and execution are
     # deliberately separated, and stdio remains unavailable without one.

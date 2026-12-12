@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi } from '@/lib/i18n'
 import type { GraphSummary } from "@/types/graphs";
 import type { PracticeSessionSummary } from "@/types/practice";
 import type { ActionItem } from "@/types/workflow";
@@ -27,8 +29,8 @@ export function planPath(base: string, graphId: string) {
 export function shortDate(value: string, today: Date) {
   const date = new Date(value);
   if (!Number.isFinite(+date)) return "";
-  if (date.toDateString() === today.toDateString()) return "今天";
-  return new Intl.DateTimeFormat("zh-CN", {
+  if (date.toDateString() === today.toDateString()) return translateUi("今天", "Today");
+  return new Intl.DateTimeFormat(uiLocale(), {
     ...(date.getFullYear() !== today.getFullYear() && { year: "numeric" }),
     month: "numeric", day: "numeric",
   }).format(date);
@@ -75,7 +77,7 @@ export function recommend({ base, now, graphs, sessions, practice, current }: {
     return {
       tone: "study", label: "继续上次学习", title: graph.title, detail: session.title,
       context: `最近学习 · ${shortDate(session.updated_at, now)}`,
-      to: `${base}/chat/${encodeURIComponent(session.id)}`, cta: "继续学习", graphTo: `${base}/graphs/${encodeURIComponent(graph.id)}`,
+      to: `${base}/chat/${encodeURIComponent(session.id)}`, cta: translateUi("继续学习", "Continue learning"), graphTo: `${base}/graphs/${encodeURIComponent(graph.id)}`,
     };
   }
   const task = current.find((item) => item.graph_id && graphById.has(item.graph_id));
@@ -95,5 +97,5 @@ export function recommend({ base, now, graphs, sessions, practice, current }: {
   if (graphs.length) {
     return { tone: "start", label: "学习图谱", title: "准备好你的学习路线", detail: "查看已有图谱，选择接下来想推进的目标。", to: `${base}/graphs`, cta: "查看学习图谱" };
   }
-  return { tone: "start", label: "开始学习", title: "开启你的第一个学习目标", detail: "说说你想学什么，让学习助手帮你梳理知识路线。", to: `${base}/goals/new/clarify`, cta: "创建学习目标" };
+  return { tone: "start", label: "开始学习", title: "开启你的第一个学习目标", detail: "说说你想学什么，让学习助手帮你梳理知识路线。", to: `${base}/goals/new/clarify`, cta: translateUi("创建学习目标", "Create learning goal") };
 }

@@ -1,75 +1,102 @@
-import { useRef, useState } from 'react'
-import { FileText, LoaderCircle, Upload, X } from 'lucide-react'
-import { uploadFile, linkFileToProject } from '@/api/files'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
+import { useEffect, useRef, useState } from 'react'
+import { FolderOpen, FolderTree, HardDrive, LoaderCircle, Plus } from 'lucide-react'
+import { chooseProjectDirectory } from '@/api/workflow'
+import { fetchDeploymentProfile } from '@/api/deployment'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import './create-project-dialog.css'
 
 export function CreateProjectDialog({ onCreate, onCreated, onClose }: {
-  onCreate: (title: string) => Promise<string>
+  onCreate: (title: string, localPath?: string) => Promise<string>
   onCreated: (id: string) => void
   onClose: () => void
 }) {
+  useUiLocale();
   const [name, setName] = useState('')
-  const [files, setFiles] = useState<File[]>([])
+  const [customName, setCustomName] = useState(false)
+  const [desktop, setDesktop] = useState<boolean | null>(null)
+  const [localPath, setLocalPath] = useState('')
+  const [picking, setPicking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [progress, setProgress] = useState('')
   const projectId = useRef<string | null>(null)
-  const uploaded = useRef(new Map<File, string>())
   const inFlight = useRef(false)
-  const input = useRef<HTMLInputElement>(null)
+  const directory = localPath.trim()
+  const directoryName = (directory.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || directory).slice(0, 240)
+  const projectName = desktop ? (customName ? name.trim() || directoryName : directoryName) : name.trim()
+
+  useEffect(() => {
+    let active = true
+    void fetchDeploymentProfile().then(profile => {
+      if (active) setDesktop(profile.native_project_directories === true)
+    }).catch(() => { if (active) setDesktop(false) })
+    return () => { active = false }
+  }, [])
+
+  async function selectDirectory() {
+    if (inFlight.current) return
+    inFlight.current = true
+    setPicking(true)
+    setError('')
+    try {
+      const result = await chooseProjectDirectory()
+      if (result.path) {
+        setLocalPath(result.path)
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : translateUi('选择文件夹失败', 'Could not select folder'))
+    } finally {
+      inFlight.current = false
+      setPicking(false)
+    }
+  }
 
   async function submit() {
-    if (inFlight.current || !name.trim()) return
+    if (inFlight.current || desktop === null || !projectName || (desktop && !directory)) return
     inFlight.current = true
     setBusy(true)
     setError('')
     try {
-      projectId.current ??= await onCreate(name.trim())
-      for (const file of files) {
-        setProgress(`正在导入 ${file.name}`)
-        let fileId = uploaded.current.get(file)
-        if (!fileId) {
-          fileId = (await uploadFile(file, { source: 'library_upload' })).id
-          uploaded.current.set(file, fileId)
-        }
-        await linkFileToProject(fileId, projectId.current)
-        setFiles(current => current.filter(item => item !== file))
-      }
+      projectId.current ??= await (desktop ? onCreate(projectName, directory) : onCreate(projectName))
       onCreated(projectId.current)
       onClose()
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : '请稍后重试'
-      setError(`${projectId.current ? '项目已创建，部分文件未导入。重试将继续导入，不会重复创建项目。' : '新建项目失败。'} ${message}`)
+      const message = cause instanceof Error ? cause.message : translateUi("请稍后重试", "Please try again later")
+      const prefix = projectId.current ? translateUi('项目已创建，请重试打开。', 'Project created. Try opening it again.') : translateUi('新建项目失败。', 'Could not create project.')
+      setError(`${prefix} ${message}`)
     } finally {
       inFlight.current = false
       setBusy(false)
-      setProgress('')
     }
   }
 
   return <Dialog open onOpenChange={open => { if (!open && !inFlight.current) onClose() }}>
-    <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!busy} onEscapeKeyDown={event => { if (busy) event.preventDefault() }} onInteractOutside={event => { if (busy) event.preventDefault() }}>
-      <DialogHeader><DialogTitle>新建项目</DialogTitle><DialogDescription>设置项目名称，并添加项目资料（可选）。</DialogDescription></DialogHeader>
-      <form className="grid min-w-0 gap-4" onSubmit={event => { event.preventDefault(); void submit() }}>
-        <div className="grid gap-2"><label htmlFor="new-project-name">项目名称</label><Input id="new-project-name" autoFocus maxLength={240} placeholder="项目名称" value={name} disabled={busy || Boolean(projectId.current)} onChange={event => setName(event.target.value)} /></div>
-        <div className="grid min-w-0 gap-2">
-          <span>项目文件 <span className="text-muted-foreground">（可选）</span></span>
-          <input ref={input} type="file" multiple className="sr-only" aria-label="导入项目文件" disabled={busy} onChange={event => {
-            const added = Array.from(event.target.files ?? [])
-            setFiles(current => [...current, ...added.filter(file => !current.some(item => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified))])
-            event.target.value = ''
-          }} />
-          <Button type="button" variant="outline" className="w-full" disabled={busy} onClick={() => input.current?.click()}><Upload className="size-4" />选择文件</Button>
-          {files.length > 0 && <ul className="max-h-48 space-y-1 overflow-y-auto">{files.map((file, index) => <li key={index} className="flex min-w-0 items-center gap-2 py-1">
-            <FileText className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span>
-            <Button type="button" size="icon-xs" variant="ghost" aria-label={`移除文件 ${file.name}`} disabled={busy} onClick={() => setFiles(current => current.filter(item => item !== file))}><X className="size-3.5" /></Button>
-          </li>)}</ul>}
-        </div>
+    <DialogContent className="create-project-dialog max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!busy && !picking} onEscapeKeyDown={event => { if (busy || picking) event.preventDefault() }} onInteractOutside={event => { if (busy || picking) event.preventDefault() }}>
+      <DialogHeader className="create-project-dialog__header">
+        <span className="create-project-dialog__header-icon" aria-hidden="true"><FolderTree /></span>
+        <DialogTitle>{translateUi('新建项目', 'New project')}</DialogTitle>
+        <DialogDescription className="sr-only">{desktop ? translateUi('本机项目目录', 'Local project folder') : translateUi('项目名称', 'Project name')}</DialogDescription>
+      </DialogHeader>
+      <form className="create-project-dialog__form grid min-w-0 gap-4" onSubmit={event => { event.preventDefault(); void submit() }}>
+        {desktop &&
+          <div className="create-project-dialog__source">
+            <label htmlFor="new-project-directory">{translateUi('项目目录', 'Project folder')}</label>
+            <div className="create-project-dialog__directory">
+              <HardDrive aria-hidden="true" className="create-project-dialog__drive-icon" />
+              <Input id="new-project-directory" autoFocus required maxLength={1024} placeholder={'C:\\Projects\\LearnGraph'} title={localPath || undefined} value={localPath} disabled={busy || picking || Boolean(projectId.current)} onChange={event => setLocalPath(event.target.value)} />
+              <Button type="button" size="icon-sm" variant="ghost" aria-label={translateUi('选择文件夹', 'Choose folder')} title={translateUi('选择文件夹', 'Choose folder')} disabled={busy || picking || Boolean(projectId.current)} onClick={() => void selectDirectory()}>{picking ? <LoaderCircle className="size-4 animate-spin" /> : <FolderOpen aria-hidden="true" className="size-4" />}</Button>
+            </div>
+          </div>
+        }
+        {desktop !== null && <div className="create-project-dialog__name">
+          <div className="create-project-dialog__field-label"><label htmlFor="new-project-name">{translateUi('项目名称', 'Project name')}</label>{desktop && <span>{translateUi('可选', 'Optional')}</span>}</div>
+          <Input id="new-project-name" autoFocus={desktop === false} required={desktop === false} maxLength={240} placeholder={translateUi('项目名称', 'Project name')} value={desktop && !customName ? directoryName : name} disabled={busy || picking || Boolean(projectId.current)} onChange={event => { if (desktop) setCustomName(true); setName(event.target.value) }} />
+        </div>}
         {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
-        {busy && <p role="status" className="break-all text-sm text-muted-foreground">{progress || '正在创建项目'}</p>}
-        <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={onClose}>取消</Button><Button type="submit" aria-label="确认新建项目" disabled={busy || !name.trim()}>{busy && <LoaderCircle className="size-4 animate-spin" />}{projectId.current ? '继续导入' : '创建项目'}</Button></DialogFooter>
+        {busy && <p role="status" className="break-all text-sm text-muted-foreground">{projectId.current ? translateUi('正在打开项目', 'Opening project') : translateUi('正在创建项目', 'Creating project')}</p>}
+        <DialogFooter className="create-project-dialog__footer"><Button className="create-project-dialog__cancel" type="button" variant="outline" disabled={busy || picking} onClick={onClose}>{translateUi("取消", "Cancel")}</Button><Button className="create-project-dialog__submit" type="submit" aria-label={projectId.current ? translateUi('重试打开项目', 'Retry opening project') : translateUi('确认新建项目', 'Create project')} disabled={busy || picking || desktop === null || !projectName || Boolean(desktop && !directory)}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <Plus aria-hidden="true" className="size-4" />}{projectId.current ? translateUi('重试打开', 'Try again') : translateUi('创建项目', 'Create project')}</Button></DialogFooter>
       </form>
     </DialogContent>
   </Dialog>

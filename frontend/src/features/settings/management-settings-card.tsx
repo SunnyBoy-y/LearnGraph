@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -16,7 +17,8 @@ const EmailPanel = lazy(() => import("./usage-budget").then((m) => ({ default: m
 const SkillRevisionPanel = lazy(() => import("./control-pages").then((m) => ({ default: m.SkillRevisionPanel })));
 const LocalProbePanel = lazy(() => import("./skills-hub-extras").then((m) => ({ default: m.LocalProbePanel })));
 
-function Loading() { return <p className="text-sm text-muted-foreground" role="status">正在加载配置…</p>; }
+function Loading() {
+  useUiLocale(); return <p className="text-sm text-muted-foreground" role="status">{translateUi("正在加载配置…", "Loading settings…")}</p>; }
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
   const [visited, setVisited] = useState(false);
@@ -27,6 +29,7 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function PluginSettings() {
+  useUiLocale();
   const { workspaceId } = useAuth();
   const client = useQueryClient();
   const key = workspaceQueryKey(workspaceId, "plugins");
@@ -46,13 +49,13 @@ function PluginSettings() {
     {dialog}
     {available.length === 0 && <p className="p-2 text-muted-foreground">没有可配置的插件。</p>}
     {available.map((plugin) => <div className="flex flex-wrap items-center justify-between gap-2 py-2" key={plugin.id}>
-      <span className="min-w-0 break-words">{plugin.name} · {plugin.enabled ? "已启用" : "已停用"}</span>
+      <span className="min-w-0 break-words">{plugin.name} · {plugin.enabled ? translateUi("已启用", "Enabled") : translateUi("已停用", "Disabled")}</span>
       <Button type="button" size="xs" variant="outline" disabled={save.isPending} onClick={() => confirm({
-        title: `${plugin.enabled ? "停用" : "启用"}「${plugin.name}」？`,
+        title: `${plugin.enabled ? translateUi("停用", "Disable") : translateUi("启用", "Enable")}「${plugin.name}」？`,
         description: "此设置对当前工作区生效。插件权限仍由扩展中心管理。",
         label: plugin.enabled ? "确认停用" : "确认启用",
         run: () => save.mutate({ id: plugin.id, enabled: !plugin.enabled }),
-      })}>{plugin.enabled ? "停用" : "启用"}</Button>
+      })}>{plugin.enabled ? translateUi("停用", "Disable") : translateUi("启用", "Enable")}</Button>
     </div>)}
     {save.isError && <p role="alert">{save.error.message}</p>}
   </div>;

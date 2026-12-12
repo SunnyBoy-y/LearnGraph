@@ -5,6 +5,7 @@ import { getMemoryPolicy, listContextManifests } from '@/api'
 import { renderWithProviders } from '@/test/render'
 import type { MemoryProfile } from '@/types/memory'
 import { MemoryReport } from './memory-report'
+import { buildMemoryReportSections } from '../memory-display'
 
 vi.mock('@/api', () => ({
   getMemoryPolicy: vi.fn().mockResolvedValue({ workspace_enabled: true, workspace_recall_enabled: true }),
@@ -40,6 +41,46 @@ function report(profile: MemoryProfile, onRefresh = vi.fn().mockResolvedValue(un
     onRefresh={onRefresh} onRequestComposer={vi.fn()} onSelectionChange={vi.fn()}
   />
 }
+
+describe('content-derived memory summary', () => {
+  it('keeps generated titles and order, including legacy dimension keys', () => {
+    const dimensions = [
+      { key: 'learning_style', title: '产品与表达偏好', paragraphs: [{ text: '偏好简洁的界面。', atom_ids: ['one'] }] },
+      { key: 'current_state', title: '项目与工程实践', paragraphs: [{ text: '持续维护一个项目。', atom_ids: ['two'] }] },
+      { key: 'new_topic', title: '近期旅行', paragraphs: [{ text: '计划周末出行。', atom_ids: ['three'] }] },
+      { key: 'empty', title: '空栏目', paragraphs: [] },
+    ]
+    const sections = buildMemoryReportSections(dimensions)
+    expect(sections.map((section) => section.title)).toEqual(['产品与表达偏好', '项目与工程实践', '近期旅行'])
+    expect(sections[0].dimensions[0].paragraphs[0].atom_ids).toEqual(['one'])
+  })
+
+  it('renders plain headings and paragraphs without report decoration', async () => {
+    const profile = { ...failedProfile(true), status: 'ready' as const, overview: '你正在学习和实践。' }
+    profile.dimensions[0].key = 'current_state'
+    profile.dimensions[0].title = '最近的工程实践'
+    const view = renderWithProviders(report(profile))
+    expect(await screen.findByRole('heading', { name: '概览' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: '最近的工程实践' })).toBeVisible()
+    expect(screen.queryByText('本阶段复盘')).not.toBeInTheDocument()
+    expect(screen.queryByText('AI 导师学习报告')).not.toBeInTheDocument()
+    expect(view.container.querySelector('article svg')).toBeNull()
+    expect(view.container.querySelector('blockquote')).toBeNull()
+    expect(screen.getByText('喜欢先看例子再讲原理。')).toHaveAttribute('data-memory-atom-ids', 'current')
+  })
+
+  it('preserves legacy structured topics next to an overview without duplicating it', async () => {
+    const profile = { ...failedProfile(false), status: 'ready' as const, overview: '你正在学习和实践。' }
+    profile.structured_sections = [
+      { heading: '概览', paragraphs: [{ text: profile.overview, atom_ids: ['overview-source'] }] },
+      { heading: '项目实践', paragraphs: [{ text: '你正在维护一个项目。', atom_ids: ['project-source'] }] },
+    ]
+    renderWithProviders(report(profile))
+    expect(await screen.findByText('你正在维护一个项目。')).toBeVisible()
+    expect(screen.getAllByText(profile.overview)).toHaveLength(1)
+    expect(screen.getByText(profile.overview)).toHaveAttribute('data-memory-atom-ids', 'overview-source')
+  })
+})
 
 describe('memory report refresh failures', () => {
   it('keeps a valid previous report alongside the failure and offers retry', async () => {

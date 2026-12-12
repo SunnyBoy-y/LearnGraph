@@ -197,3 +197,52 @@ def test_document_worker_can_reclaim_a_running_parse(client, register_user, auth
     assert run_one_durable_job("replacement", kind="document.parse_index")
     with SessionLocal() as db:
         assert db.get(DocumentJob, job_id).status == "completed"
+
+def test_document_preview_repairs_only_missing_active_fts_in_scope(client, register_user, auth_headers):
+    """End-to-end search and replay after an old/interrupted projection loses a row."""
+    from sqlalchemy import text
+    from app.core.database import SessionLocal
+    from app.core.config import get_settings
+    from app.domain.models import DocumentJob, RetrievalTrace
+    from app.services.document_learning import DocumentLearningService
+
+    token, ws, _, _ = register_user()
+    headers = auth_headers(token, ws)
+    upload = client.post("/api/v1/files", headers=headers, files={
+        "file": ("marker.txt", b"precise marker for sparse recovery", "text/plain")
+    })
+    assert upload.status_code == 201, upload.text
+    fid = upload.json()["id"]
+    job = client.post(f"/api/v1/files/{fid}/document-jobs", headers=headers, json={})
+    assert job.status_code in {200, 201, 202}, job.text
+    with SessionLocal() as db:
+        job_row = db.get(DocumentJob, job.json()["id"])
+        DocumentLearningService(db, ws, job_row.created_by, get_settings()).execute_job(job_row.id, raise_errors=True)
+
+    def ask(expected_repairs):
+        r = client.post("/api/v1/document-query/preview", headers=headers, json={
+            "file_ids": [fid], "scope": "file", "query": "precise marker",
+        })
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert len(data["hits"]) == 1 and data["hits"][0]["file_id"] == fid
+        with SessionLocal() as db:
+            trace = db.get(RetrievalTrace, data["trace_id"])
+            assert trace.diagnostics["sparse_index_repaired_file_ids"] == expected_repairs
+        return data["hits"][0]["chunk_id"]
+
+    chunk = ask([])
+    with SessionLocal() as db:
+        rowid = db.scalar(text("SELECT fts_rowid FROM _lg_document_fts_locators WHERE chunk_id=:id"), {"id": chunk})
+        db.execute(text("DELETE FROM document_chunks_fts WHERE rowid=:r"), {"r": rowid})
+        # Reusing a stale numeric rowid must not authorize another workspace or
+        # suppress repair. The unrelated FTS row survives the targeted repair.
+        db.execute(text("INSERT INTO document_chunks_fts(rowid,chunk_id,workspace_id,file_id,content) "
+                        "VALUES (:r,:id,'other-test-ws','elsewhere','precise marker')"), {"r": rowid, "id": chunk})
+        db.commit()
+    assert ask([fid]) == ask([]) == chunk
+    with SessionLocal() as db:
+        assert db.scalar(text("SELECT COUNT(*) FROM document_chunks_fts WHERE rowid=:r "
+                              "AND workspace_id='other-test-ws'"), {"r": rowid}) == 1
+        db.execute(text("DELETE FROM document_chunks_fts WHERE rowid=:r AND workspace_id='other-test-ws'"), {"r": rowid})
+        db.commit()

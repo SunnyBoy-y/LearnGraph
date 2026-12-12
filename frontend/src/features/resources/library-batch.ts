@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { toast } from "@/lib/notifications";
 
 export type LibraryBatchItem = {
@@ -16,7 +17,7 @@ export async function runLibraryBatch<T extends { id: string; name: string }>(
   publish: (items: LibraryBatchItem[]) => void,
   success: string,
 ): Promise<LibraryBatchResult> {
-  const states: LibraryBatchItem[] = items.map(({ id, name }) => ({ id, name, phase: "queued", detail: "排队中" }));
+  const states: LibraryBatchItem[] = items.map(({ id, name }) => ({ id, name, phase: "queued", detail: translateUi("排队中", "Queued") }));
   publish([...states]);
   let cursor = 0;
   const update = (index: number, phase: LibraryBatchItem["phase"], detail: string) => {
@@ -27,12 +28,12 @@ export async function runLibraryBatch<T extends { id: string; name: string }>(
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
     while (cursor < items.length) {
       const index = cursor++;
-      update(index, "running", "处理中");
+      update(index, "running", translateUi("处理中", "Processing"));
       try {
         await perform(items[index], (detail) => update(index, "running", detail));
         update(index, "done", success);
       } catch (error) {
-        update(index, "failed", error instanceof Error ? error.message : "操作失败");
+        update(index, "failed", error instanceof Error ? error.message : translateUi("操作失败", "Operation failed"));
       }
     }
   }));

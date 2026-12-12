@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useId, useMemo, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ChevronRight, Download, Info, X } from "lucide-react";
@@ -222,6 +223,7 @@ function OverviewBody({
   onOpenAnomalies: (mode: "unpriced" | "unknown_currency") => void;
   onDrillDownFilter: (name: "provider_id" | "model_id" | "feature", value: string) => void;
 }) {
+  useUiLocale();
   const hasAnomalies = data.unpriced_events > 0 || data.unknown_currency_events > 0;
   const allCostUnknown =
     data.attempts > 0 &&
@@ -309,7 +311,7 @@ function OverviewBody({
               <TooltipContent className="space-y-0.5 text-left">
                 <p className="font-medium">{data.total_tokens.toLocaleString("en-US")} Tokens</p>
                 <p className="opacity-85">
-                  输入 {data.input_tokens.toLocaleString("en-US")} · 输出{" "}
+                  {translateUi("输入", "Input")} {data.input_tokens.toLocaleString("en-US")} · 输出{" "}
                   {data.output_tokens.toLocaleString("en-US")}
                 </p>
                 {data.cached_input_tokens > 0 ||
@@ -525,6 +527,7 @@ function ConsumptionDistributionCard({
   historicalNames: Readonly<Record<string, string>>;
   onDrillDownFilter: (name: "provider_id" | "model_id" | "feature", value: string) => void;
 }) {
+  useUiLocale();
   const [dimension, setDimension] = useState<BreakdownDimension>("model_id");
   const [sortBy, setSortBy] = useState<BreakdownSort>("cost");
   const [showAllOpen, setShowAllOpen] = useState(false);
@@ -592,7 +595,7 @@ function ConsumptionDistributionCard({
   }, [sortBy, topFive]);
 
   const dimensionTitle =
-    dimension === "model_id" ? "模型" : dimension === "provider_id" ? "供应商" : "功能";
+    dimension === "model_id" ? translateUi("模型", "Model") : dimension === "provider_id" ? translateUi("供应商", "Provider") : translateUi("功能", "Tool");
 
   return (
     <>
@@ -681,7 +684,7 @@ function ConsumptionDistributionCard({
                             </span>
                             {row.isDeleted ? (
                               <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                已删除
+                                {translateUi("已删除", "Deleted")}
                               </span>
                             ) : null}
                           </div>
@@ -767,7 +770,7 @@ function ConsumptionDistributionCard({
               type="button"
             >
               <span>
-                查看全部{dimensionTitle}
+                {translateUi("查看全部", "View all")}{dimensionTitle}
                 {enrichedRows.length > 5 ? `（共 ${enrichedRows.length} 项）` : ""}
               </span>
               <ChevronRight className="size-3.5" />
@@ -809,6 +812,7 @@ function DistributionDetailDialog({
   rows: readonly EnrichedBreakdownRow[];
   onDrillDown: (rawLabel: string) => void;
 }) {
+  useUiLocale();
   const [search, setSearch] = useState("");
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -824,7 +828,7 @@ function DistributionDetailDialog({
     <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
       <DialogContent className="flex max-h-[86dvh] flex-col overflow-hidden sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>全部{dimensionTitle}消耗明细 · {currency}</DialogTitle>
+          <DialogTitle>{translateUi("全部", "All")}{dimensionTitle}消耗明细 · {currency}</DialogTitle>
           <DialogDescription>
             展示当前筛选范围内的完整{dimensionTitle}统计，包含原始标识与待核实记录数。
           </DialogDescription>
@@ -844,7 +848,7 @@ function DistributionDetailDialog({
                 <th className="p-3 text-right font-medium">调用次数</th>
                 <th className="p-3 text-right font-medium">Token 消耗</th>
                 <th className="p-3 text-right font-medium">待核实记录</th>
-                <th className="p-3 text-right font-medium">操作</th>
+                <th className="p-3 text-right font-medium">{translateUi("操作", "Actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y">
@@ -855,7 +859,7 @@ function DistributionDetailDialog({
                       <span className="font-medium text-foreground">{row.displayName}</span>
                       {row.isDeleted ? (
                         <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                          已删除
+                          {translateUi("已删除", "Deleted")}
                         </span>
                       ) : null}
                     </div>

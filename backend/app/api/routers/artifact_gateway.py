@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Response, status
 from fastapi.responses import HTMLResponse, StreamingResponse
@@ -641,7 +642,8 @@ def download_shared_artifact(raw_token: str, db: DB, settings: AppSettings):
     headers = {
         "Accept-Ranges": "bytes",
         "Cache-Control": "private, no-store",
-        "Content-Disposition": f'attachment; filename="{version.original_name.replace(chr(34), "")}"',
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(version.original_name, safe='')}",
+        "X-Content-Type-Options": "nosniff",
         "Content-Length": str(version.size_bytes),
         "ETag": f'"sha256-{version.sha256}"',
     }

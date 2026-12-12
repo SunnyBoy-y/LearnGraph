@@ -56,6 +56,22 @@ def test_sandboxd_collection_does_not_probe_default_or_read_token(monkeypatch):
         suite._client()
 
 
+@pytest.mark.parametrize("control_process", [False, True])
+def test_native_goal_fixture_is_opt_in_before_docker_access(monkeypatch, tmp_path, control_process):
+    from goal_native_runtime import owned_goal_runner
+
+    monkeypatch.delenv("LEARNGRAPH_TEST_CHAT_GOAL_NATIVE_EXEC", raising=False)
+    monkeypatch.delenv("LEARNGRAPH_TEST_CHAT_GOAL_CONTROL_PROCESS", raising=False)
+    if control_process:
+        monkeypatch.setenv("LEARNGRAPH_TEST_CHAT_GOAL_NATIVE_EXEC", "1")
+    docker = Mock()
+    monkeypatch.setitem(sys.modules, "docker", docker)
+    with pytest.raises(pytest.skip.Exception):
+        with owned_goal_runner(tmp_path, monkeypatch, control_process=control_process):
+            pytest.fail("The native runner must not start without explicit opt-in")
+    docker.from_env.assert_not_called()
+
+
 def test_legacy_oci_smoke_rejects_without_owner_before_runtime_import(monkeypatch):
     from pathlib import Path
     import runpy

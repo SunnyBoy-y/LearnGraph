@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -97,12 +98,13 @@ export function CompactModelPicker({
   onChange,
   disabled = false,
   allowDefault = true,
-  defaultLabel = "默认模型",
-  ariaLabel = "选择模型",
+  defaultLabel = translateUi("默认模型", "Default model"),
+  ariaLabel = translateUi("选择模型", "Select model"),
   align = "end",
   side = "top",
   className,
 }: CompactModelPickerProps) {
+  useUiLocale();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -140,7 +142,7 @@ export function CompactModelPicker({
         side={side}
       >
         <DropdownMenuLabel className="px-2.5 py-1.5 text-xs font-medium">
-          选择对话模型
+          {translateUi("选择对话模型", "Select chat model")}
         </DropdownMenuLabel>
         {allowDefault ? (
           <>

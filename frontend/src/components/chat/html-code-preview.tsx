@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   Children,
   cloneElement,
@@ -86,12 +87,13 @@ export function HtmlCodePreview({
   className,
   code,
   language = "html",
-  title = "HTML 预览",
+  title = translateUi("HTML 预览", "HTML preview"),
 }: HtmlCodePreviewProps) {
+  useUiLocale();
   const [open, setOpen] = useState(false);
   const hasCode = code.trim().length > 0;
 
-  const previewLabel = open ? "关闭预览" : "预览运行";
+  const previewLabel = open ? translateUi("关闭预览", "Close preview") : translateUi("预览运行", "Preview runtime");
   const nativeSource = isStreamdownBlockElement(children);
   const previewButton = (
     <Button
@@ -152,14 +154,14 @@ export function HtmlCodePreview({
             />
           ) : (
             <p className="html-code-preview__error" role="alert">
-              HTML 预览生成失败，请检查源码。
+              {translateUi("HTML 预览生成失败，请检查源码。", "HTML preview failed. Check the source code.")}
             </p>
           )}
         </div>
       ) : (
         <ExpandableContent
           className="html-code-preview__source"
-          label="代码"
+          label={translateUi("代码", "Code")}
           lineLimit={24}
         >
           {children}
@@ -180,6 +182,7 @@ export function PreviewableMarkdownPre({
   node,
   ...props
 }: MarkdownPreProps) {
+  useUiLocale();
   const language = languageFromProps(node, className, children);
   const code =
     typeof node?.value === "string" ? node.value : textFromReactNode(children);
@@ -227,7 +230,7 @@ export function PreviewableMarkdownPre({
   if (language === "mermaid") return source;
 
   return (
-    <ExpandableContent className="markdown-code-block" label="代码" lineLimit={24}>
+    <ExpandableContent className="markdown-code-block" label={translateUi("代码", "Code")} lineLimit={24}>
       {source}
     </ExpandableContent>
   );

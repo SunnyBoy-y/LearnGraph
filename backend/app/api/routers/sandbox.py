@@ -20,6 +20,7 @@ from app.domain.schemas.sandbox import (
     SandboxAgentFileAppendRequest,
     SandboxAgentSubagentCancelRequest,
     SandboxAgentSubagentRetryRequest,
+    SandboxAgentTaskRetryRequest,
     SandboxAgentTaskEventView,
     SandboxAgentTaskListResponse,
     SandboxAgentTaskView,
@@ -132,6 +133,13 @@ def bootstrap_status(
 def agent_readiness(
     context: CurrentWorkspace, settings: AppSettings
 ) -> SandboxAgentReadinessView:
+    from app.services import desktop_shell
+    if desktop_shell.is_native_host(settings):
+        from app.services.desktop_commands import readiness
+        return SandboxAgentReadinessView.model_validate(readiness(
+            settings, context.workspace_id, context.principal.user_id,
+            context.principal.session_id, authorized="workspace.write" in context.permissions,
+        ))
     # Readiness is informational UX for every workspace member; the separate
     # bootstrap policy decides whether members may initialize the runtime.
     return SandboxAgentReadinessView.model_validate(
@@ -602,9 +610,12 @@ def cancel_agent_task(
 ) -> SandboxAgentTaskView:
     """Request cancellation of a queued/running sub-agent task."""
     require_agent_sandbox_permission(context)
+    task = db.scalar(select_sandbox_task(db, context, task_id))
+    if task is None:
+        raise AppError(404, "sandbox_agent_task_not_found", "Sub-agent task was not found")
     service = SandboxAgentWorkspaceService(db, context.workspace_id, context.principal.user_id, settings)
-    snapshot = service.toolkit_subagent_cancel(
-        SandboxAgentSubagentCancelRequest(chat_session_id="", subagent_id=task_id)
+    service.toolkit_subagent_cancel(
+        SandboxAgentSubagentCancelRequest(chat_session_id=task.chat_session_id, subagent_id=task_id)
     )
     from app.domain.models import SandboxAgentTask
 
@@ -628,17 +639,23 @@ def control_agent_session(task_id: str, operation: Literal["pause", "resume", "t
 @router.post("/agent-tasks/{task_id}/retry", response_model=SandboxAgentTaskView)
 def retry_agent_task(
     task_id: str,
-    payload: SandboxAgentSubagentRetryRequest,
+    payload: SandboxAgentTaskRetryRequest,
     db: DB = None,
     context: CurrentWorkspace = None,
     settings: AppSettings = None,
 ) -> SandboxAgentTaskView:
     """Re-queue a sub-agent task as a new attempt."""
     require_agent_sandbox_permission(context)
+    task = db.scalar(select_sandbox_task(db, context, task_id))
+    if task is None:
+        raise AppError(404, "sandbox_agent_task_not_found", "Sub-agent task was not found")
+    if ((payload.chat_session_id is not None and payload.chat_session_id != task.chat_session_id)
+            or (payload.subagent_id is not None and payload.subagent_id != task_id)):
+        raise AppError(422, "invalid_tool_arguments", "Task identity does not match the request path")
     service = SandboxAgentWorkspaceService(db, context.workspace_id, context.principal.user_id, settings)
-    snapshot = service.toolkit_subagent_retry(
+    service.toolkit_subagent_retry(
         SandboxAgentSubagentRetryRequest(
-            chat_session_id=payload.chat_session_id or "",
+            chat_session_id=task.chat_session_id,
             subagent_id=task_id,
             scope=payload.scope,
             note=payload.note,

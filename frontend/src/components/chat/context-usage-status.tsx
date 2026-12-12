@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { compactSessionContext } from '@/api/sessions'
 import { Button } from '@/components/ui/button'
@@ -29,6 +30,7 @@ export function ContextUsageStatus({ usage, messages, sessionId, providerId, mod
   sheetOpen?: boolean
   onSheetOpenChange?: (open: boolean) => void
 }) {
+  useUiLocale();
   const [open, setOpen] = useState(false)
   const [compacting, setCompacting] = useState(false)
   const [result, setResult] = useState<CompactContextResult | null>(null)
@@ -68,43 +70,43 @@ export function ContextUsageStatus({ usage, messages, sessionId, providerId, mod
       setResult(response)
       if (!response.skipped) onCompacted?.()
     } catch {
-      setError('压缩失败，请稍后重试')
+      setError(translateUi("压缩失败，请稍后重试", "Compaction failed. Please try again later"))
     } finally { setCompacting(false) }
   }
 
   const details = <>
-        <StatGroup title="会话规模" rows={[
-          ['对话轮次', String(stats.rounds)], ['推理步数', String(stats.steps)],
+        <StatGroup title={translateUi("会话规模", "Conversation size")} rows={[
+          [translateUi("对话轮次", "Turns"), String(stats.rounds)], [translateUi("推理步数", "Reasoning steps"), String(stats.steps)],
         ]} />
-        <StatGroup title="上下文窗口" rows={[
-          ['窗口占用', `${percent}%`],
-          ['上下文大小', `${shortTokens(usage.estimated_tokens)} tok`],
-          ['距自动压缩', `${shortTokens(usage.remaining_tokens)} tok`],
+        <StatGroup title={translateUi("上下文窗口", "Context window")} rows={[
+          [translateUi("窗口占用", "Window usage"), `${percent}%`],
+          [translateUi("上下文大小", "Context size"), `${shortTokens(usage.estimated_tokens)} tok`],
+          [translateUi("距自动压缩", "Until auto-compaction"), `${shortTokens(usage.remaining_tokens)} tok`],
         ]} />
-        <StatGroup title="时间开销" rows={[
-          ['生成总耗时', shortDuration(stats.duration)], ['工具调用', `${stats.tools} 次`],
+        <StatGroup title={translateUi("时间开销", "Timing")} rows={[
+          [translateUi("生成总耗时", "Total generation time"), shortDuration(stats.duration)], [translateUi("工具调用", "Tool calls"), `${stats.tools} 次`],
         ]} />
-        <StatGroup title="TOKEN 用量" rows={[
-          ['输入 token', stats.input === undefined ? '—' : `${shortTokens(stats.input)} tok`],
-          ['输出 token', stats.output === undefined ? '—' : `${shortTokens(stats.output)} tok`],
-          ['缓存命中率', hit],
+        <StatGroup title={translateUi("TOKEN 用量", "Token usage")} rows={[
+          [translateUi("输入 token", "Input tokens"), stats.input === undefined ? '—' : `${shortTokens(stats.input)} tok`],
+          [translateUi("输出 token", "Output tokens"), stats.output === undefined ? '—' : `${shortTokens(stats.output)} tok`],
+          [translateUi("缓存命中率", "Cache hit rate"), hit],
         ]} />
-        <StatGroup title="响应性能" rows={[
-          ['首 token 延迟', shortDuration(stats.firstToken)], ['生成吞吐', speed],
+        <StatGroup title={translateUi("响应性能", "Response performance")} rows={[
+          [translateUi("首 token 延迟", "Time to first token"), shortDuration(stats.firstToken)], [translateUi("生成吞吐", "Generation throughput"), speed],
         ]} />
-        <StatGroup title="历史维护" rows={[
-          ['摘要覆盖消息', `${usage.compacted_message_count ?? 0} 条`],
+        <StatGroup title={translateUi("历史维护", "History maintenance")} rows={[
+          [translateUi("摘要覆盖消息", "Messages covered by summary"), `${usage.compacted_message_count ?? 0} 条`],
         ]} />
         <p className="context-usage-detail__note">
-          {hasMoreHistory ? '轮次、步数与用量仅统计已加载的消息。' : '轮次、步数与用量统计当前消息版本。'}
-          上下文为估算值；吞吐按最近回复的输出与总耗时计算。
+          {hasMoreHistory ? translateUi("轮次、步数与用量仅统计已加载的消息。", "Turns, steps and usage include loaded messages only.") : translateUi("轮次、步数与用量统计当前消息版本。", "Turns, steps and usage reflect the current message versions.")}
+          {translateUi("上下文为估算值；吞吐按最近回复的输出与总耗时计算。", "Context size is estimated. Throughput uses the latest response output and total duration.")}
         </p>
         <div className="context-usage-detail__compact">
           <Button size="sm" variant="ghost" disabled={!canCompact} onClick={() => void compact()}>
-            {compacting && <Spinner className="size-3" />}{compacting ? '正在压缩…' : '立即压缩上下文'}
+            {compacting && <Spinner className="size-3" />}{compacting ? translateUi("正在压缩…", "Compacting…") : translateUi("立即压缩上下文", "Compact context now")}
           </Button>
-          {!canCompact && !compacting && <p>达到压缩阈值的 50% 后可手动压缩</p>}
-          {result && <p role="status">{result.skipped ? (result.reason === 'context_too_small' ? '上下文还小，暂无需压缩' : '没有可压缩的早期消息') : `已压缩：${shortTokens(result.estimated_tokens_before)} → ${shortTokens(result.estimated_tokens_after)} tok`}</p>}
+          {!canCompact && !compacting && <p>{translateUi("达到压缩阈值的 50% 后可手动压缩", "Manual compaction is available at 50% of the threshold")}</p>}
+          {result && <p role="status">{result.skipped ? (result.reason === 'context_too_small' ? translateUi("上下文还小，暂无需压缩", "Context is small; compaction is not needed") : translateUi("没有可压缩的早期消息", "No earlier messages to compact")) : `已压缩：${shortTokens(result.estimated_tokens_before)} → ${shortTokens(result.estimated_tokens_after)} tok`}</p>}
           {error && <p role="alert">{error}</p>}
         </div>
   </>
@@ -117,9 +119,9 @@ export function ContextUsageStatus({ usage, messages, sessionId, providerId, mod
           if (trigger) { event.preventDefault(); trigger.focus({ preventScroll: true }) }
         }}>
         <header className="context-usage-sheet__header">
-          <SheetTitle>运行统计</SheetTitle>
-          <SheetDescription className="sr-only">当前会话的用量及响应性能</SheetDescription>
-          <SheetClose asChild><Button variant="ghost">关闭</Button></SheetClose>
+          <SheetTitle>{translateUi("运行统计", "Run statistics")}</SheetTitle>
+          <SheetDescription className="sr-only">{translateUi("当前会话的用量及响应性能", "Usage and response performance for this conversation")}</SheetDescription>
+          <SheetClose asChild><Button variant="ghost">{translateUi("关闭", "Close")}</Button></SheetClose>
         </header>
         <div className="context-usage-sheet__body">{details}</div>
       </SheetContent>
@@ -129,7 +131,7 @@ export function ContextUsageStatus({ usage, messages, sessionId, providerId, mod
   return <div className="context-usage-status">
     <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
-        <button type="button" className="context-usage-status__trigger" aria-label="上下文用量与会话统计"
+        <button type="button" className="context-usage-status__trigger" aria-label={translateUi("上下文用量与会话统计", "Context usage & conversation statistics")}
           onFocus={event => { if (event.target.matches(':focus-visible')) changeOpen(true) }}
           onPointerEnter={event => {
             if (event.pointerType === 'touch') return
@@ -139,7 +141,7 @@ export function ContextUsageStatus({ usage, messages, sessionId, providerId, mod
         </button>
       </PopoverTrigger>
       <PopoverContent className="context-usage-detail" align="center" side="top" sideOffset={8}
-        aria-label="上下文用量详情"
+        aria-label={translateUi("上下文用量详情", "Context usage details")}
         onOpenAutoFocus={event => event.preventDefault()}
         onCloseAutoFocus={event => event.preventDefault()}
         onPointerEnter={cancelTimer} onPointerLeave={scheduleClose}>

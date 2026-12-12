@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
@@ -125,7 +126,7 @@ export function questionItemFromPart(part: MessagePart): QuestionItem | null {
     const prompt =
       typeof data.prompt === "string" && data.prompt.trim()
         ? data.prompt.trim()
-        : "即时验收题";
+        : translateUi("即时验收题", "Quick assessment");
     const rawOptions = Array.isArray(data.options) ? data.options : [];
     const options = rawOptions.flatMap((item, index) => {
       if (!item || typeof item !== "object") return [];
@@ -164,7 +165,7 @@ export function questionItemFromPart(part: MessagePart): QuestionItem | null {
       options,
       allowCustom: false,
       allowSkip: false,
-      submitLabel: "提交答案",
+      submitLabel: translateUi("提交答案", "Submit answer"),
       multiline: false,
       answerKey: extractAnswerKey(data, options),
       uiState: readUiStateObject(data.ui_state),
@@ -313,7 +314,7 @@ function gradeQuestion(
       labels: [],
       skipped: true,
       isCorrect: null,
-      feedback: "已跳过",
+      feedback: translateUi("已跳过", "Skipped"),
       explanation: question.answerKey.explanation,
     };
   }
@@ -338,11 +339,11 @@ function gradeQuestion(
   }
 
   if (isCorrect === true) {
-    feedback = key.feedbackCorrect ?? "回答正确";
+    feedback = key.feedbackCorrect ?? translateUi("回答正确", "Correct answer");
   } else if (isCorrect === false) {
-    feedback = key.feedbackIncorrect ?? "回答错误";
+    feedback = key.feedbackIncorrect ?? translateUi("回答错误", "Incorrect answer");
   } else {
-    feedback = "已提交，等待模型批改";
+    feedback = translateUi("已提交，等待模型批改", "Submitted. Waiting for grading");
   }
 
   return {
@@ -374,21 +375,21 @@ function correctAnswerDisplay(question: QuestionItem): string {
 function formatSubmissionText(results: QuestionResult[]): string {
   if (results.length === 1) {
     const only = results[0];
-    if (only.skipped) return "跳过该问题";
-    if (!only.labels.length) return "跳过该问题";
-    return `我的回答：${only.labels.join("、")}`;
+    if (only.skipped) return translateUi("跳过该问题", "Skip this question");
+    if (!only.labels.length) return translateUi("跳过该问题", "Skip this question");
+    return translateUi("我的回答：{v0}", "My answer: {v0}", { v0: String(only.labels.join("、")) });
   }
   const lines = results.map((result, index) => {
     const answer = result.skipped
-      ? "（跳过）"
-      : result.labels.join("、") || "（未作答）";
+      ? translateUi("（跳过）", "(Skipped)")
+      : result.labels.join("、") || translateUi("（未作答）", "(Not answered)");
     const grade =
       result.isCorrect === true
         ? "正确"
         : result.isCorrect === false
           ? "错误"
           : result.skipped
-            ? "跳过"
+            ? translateUi("跳过", "Skip")
             : "待批改";
     return `${index + 1}. ${result.title}\n回答：${answer}\n判定：${grade}`;
   });
@@ -519,6 +520,7 @@ export function QuestionSetPager({
   questions: QuestionItem[];
   storageKey?: string;
 }) {
+  useUiLocale();
   const persistence = usePartUIStatePersistence();
   const anchorPartId = questions[0]?.partId;
   const effectiveStorageKey = useMemo(() => {
@@ -698,8 +700,8 @@ export function QuestionSetPager({
         ));
 
   function primaryLabel() {
-    if (page < total - 1) return "下一题";
-    return current?.submitLabel ?? "提交答案";
+    if (page < total - 1) return translateUi("下一题", "Next question");
+    return current?.submitLabel ?? translateUi("提交答案", "Submit answer");
   }
 
   const resultSummary = useMemo(() => {
@@ -881,20 +883,20 @@ export function QuestionSetPager({
     const showCustomFeedback =
       currentResult &&
       currentResult.feedback &&
-      !["回答正确", "回答错误", "已跳过", "已提交，等待模型批改"].includes(
+      ![translateUi("回答正确", "Correct answer"), translateUi("回答错误", "Incorrect answer"), translateUi("已跳过", "Skipped"), translateUi("已提交，等待模型批改", "Submitted. Waiting for grading")].includes(
         currentResult.feedback,
       );
 
     return (
       <section
-        aria-label="练习批改结果"
+        aria-label={translateUi("练习批改结果", "Exercise feedback")}
         className="question-set-pager question-set-pager--result"
       >
         {total > 1 ? (
           <div className="question-set-pager__chrome">
             <div className="question-set-pager__meta">
               <strong>
-                第 {safeResultPage + 1} / {total} 题
+                {translateUi("第", "No. ")} {safeResultPage + 1} / {total} {translateUi("题", " question")}
               </strong>
               <span>
                 {resultSummary
@@ -917,14 +919,14 @@ export function QuestionSetPager({
                     <span>{currentQuestion.description}</span>
                   ) : null}
                 </div>
-                <span className="option-group__badge">简答</span>
+                <span className="option-group__badge">{translateUi("简答", "Short answer")}</span>
               </div>
               <div className="question-set-pager__submitted-text">
                 {currentResult?.skipped
-                  ? "（已跳过）"
+                  ? translateUi("（已跳过）", "(Skipped)")
                   : currentResult?.labels.join("、") ||
                     currentDraft.textValue ||
-                    "（未作答）"}
+                    translateUi("（未作答）", "(Not answered)")}
               </div>
             </section>
           ) : (
@@ -966,7 +968,7 @@ export function QuestionSetPager({
                     aria-hidden="true"
                     className="question-set-pager__verdict-icon is-correct size-5"
                   />
-                  <strong>回答正确</strong>
+                  <strong>{translateUi("回答正确", "Correct answer")}</strong>
                 </>
               ) : currentResult.isCorrect === false ? (
                 <>
@@ -975,7 +977,7 @@ export function QuestionSetPager({
                     className="question-set-pager__verdict-icon is-wrong size-5"
                   />
                   <strong>
-                    回答错误
+                    {translateUi("回答错误", "Incorrect answer")}
                     {correctDisplay ? `，正确答案是 ${correctDisplay}` : ""}
                   </strong>
                 </>
@@ -985,7 +987,7 @@ export function QuestionSetPager({
                     aria-hidden="true"
                     className="question-set-pager__verdict-icon is-pending size-5"
                   />
-                  <strong>已跳过该题</strong>
+                  <strong>{translateUi("已跳过该题", "Question skipped")}</strong>
                 </>
               ) : (
                 <>
@@ -994,7 +996,7 @@ export function QuestionSetPager({
                     className="question-set-pager__verdict-icon is-submitted size-5"
                   />
                   <strong>
-                    已提交选择：
+                    {translateUi("已提交选择：", "Submitted choice: ")}
                     {currentResult.labels.join("、") || "已选择"}
                   </strong>
                 </>
@@ -1024,7 +1026,7 @@ export function QuestionSetPager({
                 variant="ghost"
               >
                 <ChevronLeft className="size-3.5" />
-                上一题
+                {translateUi("上一题", "Previous question")}
               </Button>
               <span>
                 {safeResultPage + 1} / {total}
@@ -1038,7 +1040,7 @@ export function QuestionSetPager({
                 type="button"
                 variant="ghost"
               >
-                下一题
+                {translateUi("下一题", "Next question")}
                 <ChevronRight className="size-3.5" />
               </Button>
             </div>
@@ -1054,7 +1056,7 @@ export function QuestionSetPager({
               variant="ghost"
             >
               <RotateCcw className="size-3.5" />
-              重新作答
+              {translateUi("重新作答", "Try again")}
             </Button>
           </div>
         </div>
@@ -1063,7 +1065,7 @@ export function QuestionSetPager({
   }
 
   return (
-    <section aria-label="交互练习" className="question-set-pager">
+    <section aria-label={translateUi("交互练习", "Interactive exercise")} className="question-set-pager">
       <div className="question-set-pager__stage">
         {current.mode === "text" ? (
           <section className="option-group" aria-label={current.title}>
@@ -1072,7 +1074,7 @@ export function QuestionSetPager({
                 <p>{current.title}</p>
                 {current.description ? <span>{current.description}</span> : null}
               </div>
-              <span className="option-group__badge">简答</span>
+              <span className="option-group__badge">{translateUi("简答", "Short answer")}</span>
             </div>
             {current.multiline ? (
               <Textarea
@@ -1092,7 +1094,7 @@ export function QuestionSetPager({
                     skipped: false,
                   })
                 }
-                placeholder={current.placeholder ?? "输入你的回答"}
+                placeholder={current.placeholder ?? translateUi("输入你的回答", "Enter your answer")}
                 value={draft.textValue}
               />
             ) : (
@@ -1112,7 +1114,7 @@ export function QuestionSetPager({
                     skipped: false,
                   })
                 }
-                placeholder={current.placeholder ?? "填写答案"}
+                placeholder={current.placeholder ?? translateUi("填写答案", "Enter answer")}
                 value={draft.textValue}
               />
             )}
@@ -1153,13 +1155,13 @@ export function QuestionSetPager({
               variant="ghost"
             >
               <ChevronLeft className="size-3.5" />
-              上一题
+              {translateUi("上一题", "Previous question")}
             </Button>
             <span>
               {page + 1} / {total}
             </span>
             <Button
-              aria-label="下一题"
+              aria-label={translateUi("下一题", "Next question")}
               disabled={page >= total - 1}
               onClick={() => {
                 shouldPersistRef.current = true;
@@ -1187,7 +1189,7 @@ export function QuestionSetPager({
               type="button"
               variant="ghost"
             >
-              跳过
+              {translateUi("跳过", "Skip")}
             </Button>
           ) : null}
           <Button

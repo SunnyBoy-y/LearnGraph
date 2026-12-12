@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { webActivityLabel } from "@/lib/web-activity";
 import {
   composeAnswerOrdering,
@@ -658,10 +659,10 @@ export function currentActivityLabel(
         typeof input?.query === "string"
           ? input.query.trim()
           : "";
-      return query ? `正在搜索 ${query}` : "正在搜索";
+      return query ? `正在搜索 ${query}` : translateUi("正在搜索", "Searching");
     }
     if (toolName) return `正在调用 ${toolName}`;
-    return "正在执行工具";
+    return translateUi("正在执行工具", "Running tool");
   }
 
   // Prefer the latest mid-step plan sentence (round > 0) while waiting between tools.
@@ -696,7 +697,7 @@ export function currentActivityLabel(
       (typeof activeStep.data?.label === "string" &&
         activeStep.data.label.trim()) ||
       activeStep.content?.trim();
-    return title || "正在执行智能体步骤";
+    return title || translateUi("正在执行智能体步骤", "Running agent step");
   }
 
   const activeReasoning = [...ordered]
@@ -709,8 +710,8 @@ export function currentActivityLabel(
     );
   if (activeReasoning) {
     return activeReasoning.type === "reasoning_summary"
-      ? "正在生成推理摘要"
-      : "正在思考";
+      ? translateUi("正在生成推理摘要", "Generating reasoning summary")
+      : translateUi("正在思考", "Thinking");
   }
 
   const activeSandbox = [...ordered]
@@ -725,7 +726,7 @@ export function currentActivityLabel(
       typeof activeSandbox.data?.phase === "string"
         ? activeSandbox.data.phase
         : "";
-    return phase ? `沙箱 · ${phase}` : "正在执行沙箱";
+    return phase ? `沙箱 · ${phase}` : translateUi("正在执行沙箱", "Running sandbox");
   }
 
   return null;
@@ -751,14 +752,14 @@ export function thinkingActivity(parts: MessagePart[]): { label: string; running
     const web = part.data?.web_activity as { operation?: unknown; completion_unconfirmed?: unknown } | undefined;
     if (web?.completion_unconfirmed === true) continue;
     const name = part.data?.tool_name;
-    const label = web?.operation === "search" ? "正在搜索网页"
-      : web?.operation === "fetch" ? "正在读取网页"
+    const label = web?.operation === "search" ? translateUi("正在搜索网页", "Searching the web")
+      : web?.operation === "fetch" ? translateUi("正在读取网页", "Reading web page")
       : typeof name === "string" ? THINKING_TOOL_LABELS.get(name) : undefined;
     if (!label) continue;
     if (part.status === "streaming") return { label, runningTool: true };
     if (part.status === "completed" || part.status === "failed") settledVisibleTool = true;
   }
-  return { label: settledVisibleTool ? "继续思考" : "正在思考", runningTool: false };
+  return { label: settledVisibleTool ? translateUi("继续思考", "Continue reasoning") : translateUi("正在思考", "Thinking"), runningTool: false };
 }
 
 export function formatThinkingDuration(seconds: number): string {
@@ -768,8 +769,8 @@ export function formatThinkingDuration(seconds: number): string {
   const units = [
     { label: "天", seconds: 86_400 },
     { label: "小时", seconds: 3_600 },
-    { label: "分", seconds: 60 },
-    { label: "秒", seconds: 1 },
+    { label: translateUi("分", " points"), seconds: 60 },
+    { label: translateUi("秒", " seconds"), seconds: 1 },
   ] as const;
   let remaining = wholeSeconds;
   const segments: string[] = [];

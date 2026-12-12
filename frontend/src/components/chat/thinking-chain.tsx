@@ -1,5 +1,8 @@
 "use client";
 
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
+
+
 import {
   CheckCircle2,
   ChevronDown,
@@ -79,6 +82,7 @@ export function ThinkingChain({
   children?: ReactNode;
   className?: string;
 }) {
+  useUiLocale();
   const isStreaming = messageStatus === "streaming" || messageStatus === "submitted" || messageStatus === "pending";
   const isTerminal = !isStreaming;
   const isFailed = messageStatus === "failed" || messageStatus === "cancelled";
@@ -225,9 +229,9 @@ export function ThinkingChain({
 
   const seconds = phase === "thinking" ? durationSec : frozenSeconds ?? (isTerminal ? completedDurationSec : undefined) ?? durationSec;
   const duration = seconds === undefined ? undefined : formatThinkingDuration(seconds);
-  const statusLabel = isFailed ? (messageStatus === "cancelled" ? "已取消" : "处理失败")
-    : isTerminal ? (duration ? "思考了" : "思考完成")
-    : finalAnswerStarted ? "正在生成回答"
+  const statusLabel = isFailed ? (messageStatus === "cancelled" ? translateUi("已取消", "Canceled") : translateUi("处理失败", "Processing failed"))
+    : isTerminal ? (duration ? translateUi("思考了", "Reasoned for ") : translateUi("思考完成", "Reasoning complete"))
+    : finalAnswerStarted ? translateUi("正在生成回答", "Generating response")
     : activity.label;
   const showDuration = duration && (isTerminal || (!finalAnswerStarted && !activity.runningTool));
 
@@ -250,7 +254,7 @@ export function ThinkingChain({
       open={open}
     >
       <CollapsibleTrigger
-        aria-label={open ? "收起思维链条" : "展开思维链条"}
+        aria-label={open ? translateUi("收起思维链条", "Collapse reasoning steps") : translateUi("展开思维链条", "Expand reasoning steps")}
         className="thinking-chain__trigger"
       >
         <span className="text-[13px] font-medium text-muted-foreground">
@@ -318,14 +322,14 @@ export function ThinkingChain({
                         </span>
                         {stage.status === "running" ? (
                           <span className="process-stage__status process-stage__status--running">
-                            进行中
+                            {translateUi("进行中", "In progress")}
                           </span>
                         ) : stage.status === "failed" ? (
                           <span className="process-stage__status process-stage__status--failed">
-                            失败
+                            {translateUi("失败", "Failed")}
                           </span>
                         ) : (
-                          <span className="sr-only">已完成</span>
+                          <span className="sr-only">{translateUi("已完成", "Completed")}</span>
                         )}
                         <ChevronRight
                           aria-hidden="true"

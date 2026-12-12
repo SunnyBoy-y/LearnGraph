@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useId, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Calendar, Check, ChevronDown, Filter, RotateCcw } from "lucide-react";
@@ -96,6 +98,7 @@ export function DateRangeControl({
   endAt?: string;
   onChange: (range: { start_at?: string; end_at?: string }) => void;
 }) {
+  useUiLocale();
   const [open, setOpen] = useState(false);
   const [draftStart, setDraftStart] = useState(() => startAt?.slice(0, 10) ?? "");
   const [draftEnd, setDraftEnd] = useState(() => endAt?.slice(0, 10) ?? "");
@@ -116,7 +119,7 @@ export function DateRangeControl({
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
-          aria-label="时间范围"
+          aria-label={translateUi("时间范围", "Time range")}
           className="h-8 gap-1.5 px-2.5 text-xs font-normal"
           size="sm"
           type="button"
@@ -192,7 +195,7 @@ export function DateRangeControl({
               type="button"
               variant="ghost"
             >
-              重置
+              {translateUi("重置", "Reset")}
             </Button>
             <Button
               disabled={invalidCustom}
@@ -232,6 +235,7 @@ export function AdvancedFilterPopover({
   onChangeFilter: (name: "provider_id" | "model_id" | "feature", value: string) => void;
   onResetFilters: () => void;
 }) {
+  useUiLocale();
   const [open, setOpen] = useState(false);
   const modelListId = useId();
   const activeCount = [filters.provider_id, filters.model_id, filters.feature].filter(Boolean).length;
@@ -257,7 +261,7 @@ export function AdvancedFilterPopover({
     ...(filters.feature ? [filters.feature] : []),
   ]);
   const featureOptions = [...featureSet].sort((a, b) =>
-    formatFeatureLabel(a).localeCompare(formatFeatureLabel(b), "zh-CN"),
+    formatFeatureLabel(a).localeCompare(formatFeatureLabel(b), uiLocale()),
   );
 
   return (
@@ -291,13 +295,13 @@ export function AdvancedFilterPopover({
               variant="ghost"
             >
               <RotateCcw className="size-3" />
-              重置
+              {translateUi("重置", "Reset")}
             </Button>
           ) : null}
         </div>
         <div className="space-y-3">
           <label className="grid gap-1 text-xs text-muted-foreground">
-            服务连接
+            {translateUi("服务连接", "Connections")}
             <Select
               onValueChange={(value) => onChangeFilter("provider_id", value === "__all__" ? "" : value)}
               value={filters.provider_id || "__all__"}
@@ -316,7 +320,7 @@ export function AdvancedFilterPopover({
             </Select>
           </label>
           <label className="grid gap-1 text-xs text-muted-foreground">
-            模型
+            {translateUi("模型", "Model")}
             <Input
               aria-label="筛选模型"
               className="h-8 text-xs"
@@ -332,7 +336,7 @@ export function AdvancedFilterPopover({
             </datalist>
           </label>
           <label className="grid gap-1 text-xs text-muted-foreground">
-            功能
+            {translateUi("功能", "Tool")}
             <Select
               onValueChange={(value) => onChangeFilter("feature", value === "__all__" ? "" : value)}
               value={filters.feature || "__all__"}
@@ -353,7 +357,7 @@ export function AdvancedFilterPopover({
         </div>
         <div className="flex justify-end border-t pt-2.5">
           <Button onClick={() => setOpen(false)} size="xs" type="button">
-            完成
+            {translateUi("完成", "Done")}
           </Button>
         </div>
       </PopoverContent>
@@ -401,12 +405,13 @@ export function ScopeFields({
   requiredProvider?: boolean;
   historicalProviderNames?: Readonly<Record<string, string>>;
 }) {
+  useUiLocale();
   const featureListId = useId();
   const hasProvider = providerId === "*" || providers.some((p) => p.id === providerId);
   return (
     <>
       <label className="grid gap-1 text-sm">
-        服务连接
+        {translateUi("服务连接", "Connections")}
         <select
           className="h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
           defaultValue={providerId}
@@ -433,7 +438,7 @@ export function ScopeFields({
         </select>
       </label>
       <label className="grid gap-1 text-sm">
-        模型
+        {translateUi("模型", "Model")}
         <Input defaultValue={modelId} name="model_id" required />
       </label>
       <label className="grid gap-1 text-sm">

@@ -66,3 +66,17 @@ export interface PaperReadResponse {
 export interface PaperSaveRequest extends PaperReadRequest {
   include_full_text?: boolean;
 }
+
+export interface PaperDocument {
+  file: import("./files").FileRecord;
+  source_id: string;
+  provider: PaperProvider;
+  paper_id: string;
+  original_url: string;
+  document_sha256: string;
+}
+
+export interface PaperImportResponse extends PaperDocument {
+  source: import("./workflow").SourceRecord;
+  reused: boolean;
+}

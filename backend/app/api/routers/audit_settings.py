@@ -188,7 +188,7 @@ def search_location_cities(
 
 @router.get("/user-preferences/chat-display")
 def read_chat_display(db: DB, context: CurrentWorkspace) -> dict:
-    return _personal(db, context).read("chat-display", {})
+    return _personal(db, context).read("chat-display", {"stream_stats": True, "cache_hit": True})
 
 
 @router.patch("/user-preferences/chat-display")

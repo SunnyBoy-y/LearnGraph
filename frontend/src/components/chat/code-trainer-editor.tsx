@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type * as Monaco from "monaco-editor/editor/editor.api";
@@ -19,6 +20,7 @@ type Props = {
   toolbarTrail?: ReactNode;
 };
 export function CodeTrainerEditor({ value, language, readOnly, onChange, split, onSplitChange, problem, toolbarLead, toolbarTrail }: Props) {
+  useUiLocale();
   const shell = useRef<HTMLDivElement>(null);
   const left = useRef<HTMLDivElement>(null);
   const module = useRef<MonacoModule | null>(null);
@@ -45,7 +47,7 @@ export function CodeTrainerEditor({ value, language, readOnly, onChange, split, 
       textModel.updateOptions({ tabSize: 2, insertSpaces: true });
       api.setSmartCompletion(textModel, preferences.current.smart);
       const editor = monaco.editor.create(left.current, {
-        model: textModel, ariaLabel: "代码编辑器", readOnly: latest.current.readOnly,
+        model: textModel, ariaLabel: translateUi("代码编辑器", "Code editor"), readOnly: latest.current.readOnly,
         fontSize: 13, lineHeight: 22, fontFamily: "Consolas, 'Cascadia Code', monospace",
         minimap: { enabled: false }, scrollBeyondLastLine: false,
         automaticLayout: true, wordWrap: "off", lineNumbers: "on",
@@ -62,7 +64,7 @@ export function CodeTrainerEditor({ value, language, readOnly, onChange, split, 
         const code = textModel.getValue();
         if (code.length > 16000) {
           reverting = true; editor.trigger("limit", "undo", null); reverting = false;
-          setError("代码最多 16000 个字符，超出部分未保存。"); return;
+          setError(translateUi("代码最多 16000 个字符，超出部分未保存。", "Code is limited to 16,000 characters. Extra characters were not saved.")); return;
         }
         setError(""); latest.current.onChange(code);
       });
@@ -75,7 +77,7 @@ export function CodeTrainerEditor({ value, language, readOnly, onChange, split, 
       observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
       cleanups.push(() => observer.disconnect(), () => changes.dispose(), () => { editors.current.forEach(view => view.dispose()); editors.current = []; textModel.dispose(); model.current = null; });
       setReady(true);
-    }).catch(reason => { if (!disposed) setError(reason instanceof Error ? reason.message : "代码编辑器加载失败，请刷新重试。"); });
+    }).catch(reason => { if (!disposed) setError(reason instanceof Error ? reason.message : translateUi("代码编辑器加载失败，请刷新重试。", "The code editor failed to load. Refresh and retry.")); });
     return () => { disposed = true; cleanups.forEach(cleanup => cleanup()); };
   }, []);
 
@@ -105,20 +107,20 @@ export function CodeTrainerEditor({ value, language, readOnly, onChange, split, 
     return () => { document.body.style.overflow = previous; document.removeEventListener("keydown", keydown); if (workbench?.hasAttribute("popover")) { workbench.hidePopover(); workbench.removeAttribute("popover"); } };
   }, [fullscreen]);
 
-  return <div ref={shell} className={`code-ide${fullscreen ? " code-ide--fullscreen" : ""}`} aria-label="代码工作台">
+  return <div ref={shell} className={`code-ide${fullscreen ? " code-ide--fullscreen" : ""}`} aria-label={translateUi("代码工作台", "Code workspace")}>
     <div className="code-ide__toolbar">
-      {toolbarLead ? <div className="code-ide__toolbar-lead">{toolbarLead}</div> : <span>{language} · {split ? "左题目 · 右代码" : "代码编辑"}</span>}
-      <label className="flex cursor-pointer items-center gap-1.5" title="关闭智能补全后，语言关键词补全仍始终开启"><Checkbox checked={smart} onCheckedChange={checked => setSmart(checked === true)} /><span>智能补全</span></label>
-      <Button size="xs" variant="ghost" aria-pressed={split} onClick={() => onSplitChange(!split)}><Columns2 className="size-3.5" />{split ? "关闭分屏" : "左右分屏"}</Button>
-      <Button size="xs" variant="ghost" aria-pressed={fullscreen} onClick={() => setFullscreen(current => !current)}>{fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}{fullscreen ? "退出全屏" : "全屏"}</Button>
+      {toolbarLead ? <div className="code-ide__toolbar-lead">{toolbarLead}</div> : <span>{language} · {split ? translateUi("左题目 · 右代码", "Problem left · Code right") : translateUi("代码编辑", "Edit code")}</span>}
+      <label className="flex cursor-pointer items-center gap-1.5" title={translateUi("关闭智能补全后，语言关键词补全仍始终开启", "Language keyword completion remains available when smart completion is off")}><Checkbox checked={smart} onCheckedChange={checked => setSmart(checked === true)} /><span>{translateUi("智能补全", "Smart completion")}</span></label>
+      <Button size="xs" variant="ghost" aria-pressed={split} onClick={() => onSplitChange(!split)}><Columns2 className="size-3.5" />{split ? translateUi("关闭分屏", "Close split view") : translateUi("左右分屏", "Split view")}</Button>
+      <Button size="xs" variant="ghost" aria-pressed={fullscreen} onClick={() => setFullscreen(current => !current)}>{fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}{fullscreen ? translateUi("退出全屏", "Exit fullscreen") : "全屏"}</Button>
       {toolbarTrail}
     </div>
     <div className={`code-ide__panes${split ? " code-ide__panes--split" : ""}`}>
-      <aside className="code-ide__problem" aria-label="题目与公开样例" hidden={!split}>{problem}</aside>
+      <aside className="code-ide__problem" aria-label={translateUi("题目与公开样例", "Problem & public examples")} hidden={!split}>{problem}</aside>
       <div ref={left} className="code-ide__pane" />
     </div>
-    {!ready && !error && <p role="status" className="code-ide__loading">正在加载代码编辑器…</p>}
+    {!ready && !error && <p role="status" className="code-ide__loading">{translateUi("正在加载代码编辑器…", "Loading code editor…")}</p>}
     {error && <p role="alert" className="code-ide__error">{error}</p>}
-    <div className="code-ide__status"><span>Tab 缩进 / 接受补全 · Ctrl+Space 补全 · Ctrl+F 查找</span><span>关键词补全始终开启 · {value.length}/16000</span></div>
+    <div className="code-ide__status"><span>{translateUi("Tab 缩进 / 接受补全 · Ctrl+Space 补全 · Ctrl+F 查找", "Tab indent / accept · Ctrl+Space complete · Ctrl+F find")}</span><span>{translateUi("关键词补全始终开启 ·", "Keyword completion always on · ")} {value.length}/16000</span></div>
   </div>;
 }

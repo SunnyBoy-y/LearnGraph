@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import type { ReactNode } from "react";
 import { Globe, RefreshCcw } from "lucide-react";
 
@@ -103,15 +104,16 @@ export function RetryMenuSettings({
   allowedDomains?: string;
   onDomainsChange?: (value: string) => void;
 }) {
+  useUiLocale();
   const effectiveSearch = webSearch && canSearch;
   const summary = summarizeAnswerTrace(previousAnswerTrace, groups);
   const directRetryEnabled =
     canDirectRetry ?? (canRetry && !summary.recordedModelMissing);
-  const previousModelLabel = summary.recordedModelId || "模型未知";
+  const previousModelLabel = summary.recordedModelId || translateUi("模型未知", "Unknown model");
 
   return (
     <FloatingMenuContent
-      aria-label="重新生成"
+      aria-label={translateUi("重新生成", "Regenerate")}
       aria-labelledby={undefined}
       align="start"
       side="top"
@@ -123,13 +125,13 @@ export function RetryMenuSettings({
       >
         <RefreshCcw className="mt-0.5 size-4" />
         <span className="grid min-w-0 gap-0.5">
-          <span className="font-semibold text-foreground">重新生成</span>
+          <span className="font-semibold text-foreground">{translateUi("重新生成", "Regenerate")}</span>
           <span className="text-[11px] leading-relaxed text-muted-foreground">
-            沿用上次回答配置
+            {translateUi("沿用上次回答配置", "Use previous response settings")}
           </span>
           <span className="break-all text-[11px] leading-relaxed text-muted-foreground">
-            上次回答：{previousModelLabel}
-            {summary.recordedModelMissing ? "（当前不可用）" : ""} ·{" "}
+            {translateUi("上次回答：", "Previous response: ")}{previousModelLabel}
+            {summary.recordedModelMissing ? translateUi("（当前不可用）", "(Currently unavailable)") : ""} ·{" "}
             {summary.searchLabel}
           </span>
         </span>
@@ -138,7 +140,7 @@ export function RetryMenuSettings({
       <DropdownMenuSeparator className="mx-1 my-1.5" />
 
       <DropdownMenuLabel className="px-2.5 pb-1 pt-0.5 text-[11px] font-medium text-muted-foreground">
-        本次生成配置
+        {translateUi("本次生成配置", "Generation settings for this response")}
       </DropdownMenuLabel>
 
       <GenerationConfigRows
@@ -169,12 +171,12 @@ export function RetryMenuSettings({
         aria-describedby={!canSearch ? "retry-search-unavailable" : undefined}
       >
         <Globe className="size-4" />
-        <span>联网搜索</span>
+        <span>{translateUi("联网搜索", "Web search")}</span>
         <span
           aria-hidden="true"
           className="ml-auto flex items-center gap-2 text-xs text-muted-foreground"
         >
-          {effectiveSearch ? "开启" : "关闭"}
+          {effectiveSearch ? "开启" : translateUi("关闭", "Close")}
           <span
             className={`flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
               effectiveSearch ? "bg-foreground" : "bg-muted-foreground/25"
@@ -192,9 +194,9 @@ export function RetryMenuSettings({
       {effectiveSearch && onDomainsChange ? (
         <FloatingSubmenu>
           <FloatingSubmenuTrigger>
-            <span className="pl-[26px]">搜索来源</span>
+            <span className="pl-[26px]">{translateUi("搜索来源", "Search sources")}</span>
             <span className={CONFIG_MENU_SUMMARY}>
-              {allowedDomains.trim() ? "已限定" : "全部"}
+              {allowedDomains.trim() ? "已限定" : translateUi("全部", "All")}
             </span>
           </FloatingSubmenuTrigger>
           <FloatingSubmenuContent
@@ -206,12 +208,12 @@ export function RetryMenuSettings({
             }}
           >
             <label htmlFor="retry-allowed-domains" className="text-xs font-medium">
-              限定来源域名（可选）
+              {translateUi("限定来源域名（可选）", "Restrict source domains (optional)")}
             </label>
             <Input
               id="retry-allowed-domains"
               className="my-2 h-8 text-xs"
-              placeholder="例如：react.dev, python.org"
+              placeholder={translateUi("例如：react.dev, python.org", "For example: react.dev, python.org")}
               value={allowedDomains}
               onChange={(event) => onDomainsChange(event.target.value)}
               onKeyDown={(event) => {
@@ -221,7 +223,7 @@ export function RetryMenuSettings({
               }}
             />
             <p className="text-[11px] leading-relaxed text-muted-foreground">
-              用逗号或空格分隔，留空则不限定来源。
+              {translateUi("用逗号或空格分隔，留空则不限定来源。", "Separate domains with commas or spaces. Leave empty for unrestricted sources.")}
             </p>
           </FloatingSubmenuContent>
         </FloatingSubmenu>
@@ -232,7 +234,7 @@ export function RetryMenuSettings({
           id="retry-search-unavailable"
           className="px-2.5 pb-1 text-[11px] leading-relaxed text-muted-foreground"
         >
-          当前模型与工作区暂无可用搜索能力
+          {translateUi("当前模型与工作区暂无可用搜索能力", "No search capability is available for this model and workspace")}
         </p>
       ) : null}
 
@@ -244,7 +246,7 @@ export function RetryMenuSettings({
             onRefreshModels();
           }}
         >
-          模型载入失败，点击重新载入
+          {translateUi("模型载入失败，点击重新载入", "Models failed to load. Click to reload")}
         </DropdownMenuItem>
       ) : null}
 
@@ -255,12 +257,12 @@ export function RetryMenuSettings({
           onSelect={onRetry}
           className="retry-custom-submit min-h-9 w-full justify-center rounded-lg bg-foreground px-3 py-2 text-[13px] font-medium text-background"
         >
-          使用当前配置重新生成
+          {translateUi("使用当前配置重新生成", "Regenerate with these settings")}
         </DropdownMenuItem>
       </div>
 
       <p className="px-2.5 pb-1.5 pt-2 text-[11px] leading-relaxed text-muted-foreground">
-        仅本次生效，保留历史回答。
+        {translateUi("仅本次生效，保留历史回答。", "Applies to this response only. Previous responses are preserved.")}
       </p>
     </FloatingMenuContent>
   );

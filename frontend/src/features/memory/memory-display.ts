@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi } from '@/lib/i18n'
 import type { MemoryEntry, MemoryProfileDimension } from '@/types/memory'
 
 /**
@@ -12,7 +14,7 @@ const MEMORY_TYPE_LABELS: Record<string, string> = {
   learning_preference: '学习偏好',
   teacher_focus: '学习目标',
   goal_constraint: '学习目标',
-  misconception: '常见误区',
+  get misconception() { return translateUi("常见误区", "Common misconceptions") },
   strategy_effectiveness: '有效学习策略',
   decision: '重要决定',
   ai_observation: '当前状态',
@@ -56,9 +58,9 @@ export function memoryOccurrenceHint(item: Pick<MemoryEntry, 'temporal_semantics
   const date = new Date(/[zZ]|[+-]\d\d:\d\d$/.test(item.event_at) ? item.event_at : `${item.event_at}Z`)
   if (Number.isNaN(date.getTime())) return null
   try {
-    return date.toLocaleString('zh-CN', { hour12: false, timeZone: item.timezone_name || 'Asia/Shanghai' })
+    return date.toLocaleString(uiLocale(), { hour12: false, timeZone: item.timezone_name || 'Asia/Shanghai' })
   } catch {
-    return date.toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
+    return date.toLocaleString(uiLocale(), { hour12: false, timeZone: 'Asia/Shanghai' })
   }
 }
 
@@ -66,7 +68,7 @@ export function formatMemoryTime(value: string | null | undefined): string {
   if (!value) return '—'
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '—'
-  return date.toLocaleString('zh-CN', { hour12: false })
+  return date.toLocaleString(uiLocale(), { hour12: false })
 }
 
 /** “今天更新 / 3 天前更新 / 2026年9月12日 更新”这类低干扰时间提示。 */
@@ -82,7 +84,7 @@ export function memoryUpdatedHint(value: string | null | undefined): string | nu
   const days = Math.floor(hours / 24)
   if (days === 1) return '昨天更新'
   if (days < 14) return `${days} 天前更新`
-  return `${date.toLocaleDateString('zh-CN')} 更新`
+  return translateUi("{v0} 更新", "Updated {v0}", { v0: String(date.toLocaleDateString(uiLocale())) })
 }
 
 /** “刚刚 / 2 小时前 / 昨天 / 3 天前 / 2026年9月12日”：用于来源与时间说明。 */
@@ -91,14 +93,14 @@ export function memoryRelativeTime(value: string | null | undefined): string | n
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return null
   const minutes = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60_000))
-  if (minutes < 1) return '刚刚'
+  if (minutes < 1) return translateUi("刚刚", "Just now")
   if (minutes < 60) return `${minutes} 分钟前`
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours} 小时前`
   const days = Math.floor(hours / 24)
-  if (days === 1) return '昨天'
+  if (days === 1) return translateUi("昨天", "Yesterday")
   if (days < 14) return `${days} 天前`
-  return date.toLocaleDateString('zh-CN')
+  return date.toLocaleDateString(uiLocale())
 }
 
 /**
@@ -123,54 +125,6 @@ export function memoryRefreshFailure(
   return { message, at: at ? memoryRelativeTime(at) : null }
 }
 
-/**
- * 报告章节 ↔ 后端稳定 dimension key 的映射。
- *
- * 内容完全来自后端 profile（每个段落都由 atom_ids 支撑），前端只负责重新组织
- * 阅读顺序与标题，不生成任何新的判断。没有数据支撑的章节直接不渲染。
- */
-export const MEMORY_REPORT_SECTIONS: Array<{
-  id: string
-  title: string
-  keys: string[]
-}> = [
-  {
-    id: 'stage-review',
-    title: '本阶段复盘',
-    keys: ['current_state'],
-  },
-  {
-    id: 'direction',
-    title: '你正在走向哪里',
-    keys: ['long_term_direction'],
-  },
-  {
-    id: 'how-you-learn',
-    title: '你是怎样学习的',
-    keys: ['learning_style', 'output_collaboration'],
-  },
-  {
-    id: 'strengths',
-    title: '你的优势与特点',
-    keys: ['stable_technical_preference'],
-  },
-  {
-    id: 'growth',
-    title: '当前值得突破的地方',
-    keys: ['long_term_limit'],
-  },
-  {
-    id: 'environment',
-    title: '常用学习环境',
-    keys: ['common_environment'],
-  },
-  {
-    id: 'recent-state',
-    title: '近期学习状态',
-    keys: ['recent_state', 'learning_progress'],
-  },
-]
-
 export type MemoryReportSection = {
   id: string
   title: string
@@ -178,49 +132,16 @@ export type MemoryReportSection = {
 }
 
 /**
- * 把后端 dimensions 重新组织成报告章节。
- *
- * - 命中的稳定 key 归入对应章节；
- * - 未命中的 key（模型自行新增的维度）保留原始 title 作为补充章节；
- * - 空章节不返回（不渲染空壳卡片）。
+ * 保留摘要模型根据记忆内容归纳出的标题和顺序，不在展示层套用栏目模板。
  */
 export function buildMemoryReportSections(
   dimensions: MemoryProfileDimension[],
 ): MemoryReportSection[] {
-  const remaining = new Map<string, MemoryProfileDimension>()
-  dimensions.forEach((dimension) => {
-    const key = (dimension.key || '').trim()
-    if (!key) return
-    if (!remaining.has(key)) remaining.set(key, dimension)
-  })
-
-  const sections: MemoryReportSection[] = []
-  MEMORY_REPORT_SECTIONS.forEach((section) => {
-    const matched: MemoryProfileDimension[] = []
-    section.keys.forEach((key) => {
-      const dimension = remaining.get(key)
-      if (!dimension) return
-      remaining.delete(key)
-      if (dimension.paragraphs.length) matched.push(dimension)
-    })
-    if (matched.length) {
-      sections.push({
-        id: section.id,
-        title: section.title,
-        dimensions: matched,
-      })
-    }
-  })
-
-  // 模型输出的、不在稳定词表里的维度按原始顺序兜底展示，标题沿用后端 title。
-  remaining.forEach((dimension, key) => {
-    if (!dimension.paragraphs.length) return
-    sections.push({
-      id: `extra-${key}`,
-      title: dimension.title || key,
+  return dimensions
+    .filter((dimension) => dimension.paragraphs.some((paragraph) => paragraph.text.trim()))
+    .map((dimension, index) => ({
+      id: `${dimension.key || 'section'}-${index}`,
+      title: dimension.title || dimension.key,
       dimensions: [dimension],
-    })
-  })
-
-  return sections
+    }))
 }

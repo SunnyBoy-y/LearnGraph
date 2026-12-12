@@ -21,6 +21,7 @@ from app.voice.service import VoiceSessionService
 from app.voice.runtime import runtime_info, websocket_runtime_url
 from app.voice.availability import inspect_voice_capabilities, inspect_voice_provider_status
 from app.voice.tts_engine import VoiceTTSEngine
+from app.providers.factory import tts_provider_for_workspace
 
 router = APIRouter(prefix="/voice", tags=["voice"])
 
@@ -28,16 +29,19 @@ router = APIRouter(prefix="/voice", tags=["voice"])
 class VoiceTTSPreference(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    engine: VoiceTTSEngine = "volcengine"
+    engine: VoiceTTSEngine = "browser-native"
     systemVoice: str = Field(default="", max_length=512)
     kokoroVoice: Literal["zf_001", "zf_002", "zf_003", "zm_009", "zm_010"] = "zf_001"
     rate: float = Field(default=1, ge=0.75, le=1.4)
 
 
 @router.get("/tts-preferences")
-def get_tts_preferences(db: DB, context: CurrentWorkspace):
+def get_tts_preferences(db: DB, context: CurrentWorkspace, settings: AppSettings):
     prefs = WorkspaceUserPreferences(db, context.workspace_id, context.principal.user_id)
-    return prefs.read("voice-tts", VoiceTTSPreference().model_dump())
+    provider = tts_provider_for_workspace(db, context.workspace_id, settings)
+    has_cloud_tts = provider is not None and bool(getattr(provider, "available", False))
+    default_engine: VoiceTTSEngine = "volcengine" if has_cloud_tts else "browser-native"
+    return prefs.read("voice-tts", VoiceTTSPreference(engine=default_engine).model_dump())
 
 
 @router.put("/tts-preferences")
@@ -89,11 +93,12 @@ def create_voice_session(payload: VoiceSessionCreateRequest, db: DB, context: Cu
         pass
     if payload.client_environment is not None:
         session = service.update_client_environment(session.id, payload.client_environment)
-    if payload.low_latency_mode is not None or payload.web_search_enabled is not None:
+    if payload.low_latency_mode is not None or payload.web_search_enabled is not None or payload.response_locale is not None:
         session = service.update_preferences(
             session.id,
             low_latency_mode=payload.low_latency_mode,
             web_search_enabled=payload.web_search_enabled,
+            response_locale=payload.response_locale,
         )
     return session
 
@@ -104,6 +109,7 @@ def update_voice_preferences(voice_session_id: str, payload: VoiceSessionPrefere
         voice_session_id,
         low_latency_mode=payload.low_latency_mode,
         web_search_enabled=payload.web_search_enabled,
+        response_locale=payload.response_locale,
     )
 
 @router.patch("/sessions/{voice_session_id}/environment", response_model=VoiceSession)

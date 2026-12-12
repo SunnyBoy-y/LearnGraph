@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { memo, type ReactNode } from "react";
 import { Circle, CircleCheck, CircleAlert, LoaderCircle } from "lucide-react";
 import { AnswerIcon } from "@/components/chat/answer-icon";
@@ -5,8 +6,8 @@ import type { DocumentNode } from "@/lib/stream-ui";
 import { useBoundText } from "@/lib/data-model-store";
 import "./rail-list.css";
 const STATUSES = {
-  pending: {Icon: Circle, label: "待处理"}, active: {Icon: LoaderCircle, label: "进行中"},
-  completed: {Icon: CircleCheck, label: "已完成"}, error: {Icon: CircleAlert, label: "未完成"},
+  pending: {Icon: Circle, label: "待处理"}, active: {Icon: LoaderCircle, get label() { return translateUi("进行中", "In progress") }},
+  completed: {Icon: CircleCheck, get label() { return translateUi("已完成", "Completed") }}, error: {Icon: CircleAlert, label: "未完成"},
 };
 
 const RailItem = memo(function RailItem({item, index, variant, renderText, interrupted}: {

@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import type { ProjectSortMode } from "@/types/workflow";
 import type { WorkspaceSetting } from "@/types/settings";
 import { UI_PREFERENCES_SETTING_KEY } from "./sidebar-folders";
@@ -12,7 +13,7 @@ export const PROJECT_SORT_OPTIONS: ReadonlyArray<{
   { value: "recent_activity", label: "最近活跃" },
   { value: "created_desc", label: "最新创建" },
   { value: "created_asc", label: "最早创建" },
-  { value: "title_asc", label: "项目名称" },
+  { value: "title_asc", get label() { return translateUi("项目名称", "Project name") } },
 ];
 
 const VALID_SORT_MODES = new Set<ProjectSortMode>(

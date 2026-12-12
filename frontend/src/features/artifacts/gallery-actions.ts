@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigationType } from "react-router-dom";
@@ -9,7 +10,7 @@ export function artifactDownload(card: ArtifactCard, snapshot: Record<string, un
   const html = typeof snapshot.preview_html === "string" ? snapshot.preview_html : "";
   if (!html.trim()) return null;
   const svg = resolveArtifactGalleryKind(card, snapshot) === "svg" ? extractPureSvgDataUrl(html).svgMarkup : undefined;
-  const name = card.title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_").trim().slice(0, 100).replace(/^[.]+|[. ]+$/g, "") || "产物";
+  const name = card.title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_").trim().slice(0, 100).replace(/^[.]+|[. ]+$/g, "") || translateUi("产物", "Artifact");
   return { name, extension: svg ? "svg" : "html", content: svg || html };
 }
 

@@ -8,7 +8,7 @@ from app.core.config import Settings
 from app.core.database import Base
 from app.domain.im_models import (
     ChannelConversation, ChannelDeliveryRecord, ChannelMessage, ChannelMessagePart,
-    IMBinding, IMInbound, IMOutbound,
+    IMBinding, IMInbound, IMMessageContext, IMOutbound,
 )
 from app.domain.migration_models import MaintenanceLock
 from app.domain.models import ChatSession, DurableJob, Message, MessagePartRecord, MessageSubmission, MessageVersion, User, Workspace
@@ -21,7 +21,7 @@ class TestIMCompletedReply(TestCase):
         self.addCleanup(engine.dispose)
         models = (User, Workspace, ChatSession, Message, MessageVersion, MessagePartRecord,
                   MessageSubmission, ChannelConversation, ChannelDeliveryRecord, ChannelMessage, ChannelMessagePart,
-                  IMBinding, IMInbound, IMOutbound, DurableJob, MaintenanceLock)
+                  IMBinding, IMInbound, IMMessageContext, IMOutbound, DurableJob, MaintenanceLock)
         Base.metadata.create_all(engine, tables=[model.__table__ for model in models])
         with Session(engine) as db:
             binding = IMBinding(id="binding", workspace_id="workspace", user_id="user",

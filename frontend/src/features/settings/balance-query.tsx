@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { RefreshCcw, FlaskConical } from "lucide-react";
@@ -46,6 +48,7 @@ import {
 /* ------------------------------------------------------------------ */
 
 function BalanceResultList({ results }: { results: BalanceExtractorResult[] }) {
+  useUiLocale();
   return (
     <div className="overflow-hidden rounded-xl border">
       {results.map((entry, index) => {
@@ -59,7 +62,7 @@ function BalanceResultList({ results }: { results: BalanceExtractorResult[] }) {
           <section className="border-b p-4 last:border-b-0" key={index}>
             <div className="flex items-baseline justify-between gap-3">
               <p className="text-sm font-medium">
-                {entry.planName ?? "账户余额"}
+                {entry.planName ?? translateUi("账户余额", "Account balance")}
               </p>
               {entry.remaining !== undefined ? (
                 <p className="font-mono text-base font-semibold">
@@ -87,7 +90,7 @@ function BalanceResultList({ results }: { results: BalanceExtractorResult[] }) {
                   />
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  已用 {formatBalanceAmount(entry.used ?? 0)} / 总额{" "}
+                  {translateUi("已用", "Used ")} {formatBalanceAmount(entry.used ?? 0)} / 总额{" "}
                   {entry.total === -1
                     ? "∞"
                     : formatBalanceAmount(entry.total ?? 0)}
@@ -136,6 +139,7 @@ export function CustomBalanceDialog({
   result: CustomBalanceQueryOutcome | undefined;
   target: Provider | null;
 }) {
+  useUiLocale();
   const visibleResult =
     result?.providerId === target?.id ? result : undefined;
   const loading = isPending || (!error && !visibleResult);
@@ -163,7 +167,7 @@ export function CustomBalanceDialog({
               className="rounded-xl border border-destructive/30 bg-destructive/5 p-4"
               role="alert"
             >
-              <p className="font-medium text-destructive">余额查询未完成</p>
+              <p className="font-medium text-destructive">{translateUi("余额查询未完成", "Balance query incomplete")}</p>
               <p className="mt-1 break-all text-sm leading-6 text-muted-foreground">
                 {error.message}
               </p>
@@ -176,8 +180,8 @@ export function CustomBalanceDialog({
                   status={hasInvalidEntry ? "failed" : "healthy"}
                 />
                 <p className="text-xs text-muted-foreground">
-                  查询于{" "}
-                  {new Intl.DateTimeFormat("zh-CN", {
+                  {translateUi("查询于", "Queried at ")}{" "}
+                  {new Intl.DateTimeFormat(uiLocale(), {
                     dateStyle: "medium",
                     timeStyle: "short",
                   }).format(new Date(visibleResult.queriedAt))}
@@ -189,12 +193,12 @@ export function CustomBalanceDialog({
         </div>
         <DialogFooter>
           <Button onClick={onClose} type="button" variant="outline">
-            关闭
+            {translateUi("关闭", "Close")}
           </Button>
           {!loading ? (
             <Button onClick={onRetry} type="button">
               <RefreshCcw className="size-4" />
-              {error ? "重试查询" : "刷新余额"}
+              {error ? translateUi("重试查询", "Retry query") : translateUi("刷新余额", "Refresh balance")}
             </Button>
           ) : null}
         </DialogFooter>
@@ -220,6 +224,7 @@ export function BalanceQueryConfigDialog({
   onClose: () => void;
   target: Provider | null;
 }) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const stored = useMemo(
     () => (target ? providerBalanceQueryConfig(target) : null),
@@ -387,7 +392,7 @@ export function BalanceQueryConfigDialog({
             />
             <p className="text-xs leading-5 text-muted-foreground">
               整个配置须用 () 包裹为对象字面量；已默认填入该供应商的 Base URL（
-              {target?.base_url ?? "未配置"}），也可写{" "}
+              {target?.base_url ?? translateUi("未配置", "Not configured")}），也可写{" "}
               <code className="rounded bg-muted px-1">{"{{baseUrl}}"}</code>{" "}
               占位符自动跟随。
               <code className="rounded bg-muted px-1">{"{{apiKey}}"}</code>{" "}
@@ -453,7 +458,7 @@ export function BalanceQueryConfigDialog({
               type="button"
               variant="outline"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               disabled={save.isPending || testState.status === "running"}
@@ -468,7 +473,7 @@ export function BalanceQueryConfigDialog({
               }}
               type="button"
             >
-              {save.isPending ? "保存中…" : "保存配置"}
+              {save.isPending ? translateUi("保存中…", "Saving…") : translateUi("保存配置", "Save settings")}
             </Button>
           </div>
         </DialogFooter>

@@ -18,6 +18,14 @@ from app.domain.schemas.management import ProviderCreateRequest
 from app.services.provider_config_sources import canonical_url, configured_sources, read_source, source_path
 
 
+def sources_for(service):
+    from app.services import desktop_shell
+    if desktop_shell.is_native_host(service.settings):
+        from app.services.desktop_provider_sources import local_sources
+        return local_sources(service)
+    return configured_sources(service.workspace_id)
+
+
 def _identity(item: dict) -> str:
     return hashlib.sha256(json.dumps([item['provider_type'], canonical_url(item['base_url']),
         mask_secret(item['api_key'])[1]], ensure_ascii=False).encode()).hexdigest()
@@ -40,19 +48,21 @@ def _existing(service, item: dict):
 
 def list_sources(service) -> dict:
     sources = []
-    for source in configured_sources(service.workspace_id):
+    from app.services import desktop_shell
+    desktop = desktop_shell.is_native_host(service.settings)
+    for source in sources_for(service):
         status, message = 'available', '只读配置来源已授权；点击扫描预览，不会请求供应商'
         try:
             source_path(source)
         except (OSError, ValueError):
-            status, message = 'unavailable', '来源文件不可读或未正确挂载，请联系部署管理员'
+            status, message = 'unavailable', ('未检测到可读的本机配置；可选择配置文件导入' if desktop else '来源文件不可读或未正确挂载，请联系部署管理员')
         sources.append(dict(id=source['id'], label=str(source.get('label') or source['id'])[:100],
                             kind=source['kind'], status=status, message=message))
-    return {'sources': sources}
+    return {'sources': sources, 'scope': 'local_desktop' if desktop else 'deployment_server'}
 
 
 def preview_sources(service, source_ids: list[str] | None = None) -> dict:
-    sources = {source['id']: source for source in configured_sources(service.workspace_id)}
+    sources = {source['id']: source for source in sources_for(service)}
     selected = list(dict.fromkeys(source_ids)) if source_ids is not None else list(sources)
     if not selected:
         raise AppError(409, 'import_sources_not_configured', '尚未接入本工作区可读取的部署机器配置，请先配置授权来源和只读挂载')
@@ -100,7 +110,7 @@ def commit_preview(service, preview_id: str, candidate_ids: list[str]) -> dict:
     by_id = {item['id']: item for item in row.candidates}
     if not selected or len(selected) > 200 or any(cid not in by_id for cid in selected):
         raise AppError(422, 'import_selection_invalid', '请选择有效的导入项')
-    sources = {source['id']: source for source in configured_sources(service.workspace_id)}
+    sources = {source['id']: source for source in sources_for(service)}
     fresh = {}
     for sid in {by_id[cid]['source_id'] for cid in selected}:
         if sid not in sources:

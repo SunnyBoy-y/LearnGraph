@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from "react";
 import { CircleAlert, Download, LoaderCircle } from "lucide-react";
 
@@ -58,16 +59,17 @@ function SandboxImageLightbox({
   source: string;
   title: string;
 }) {
+  useUiLocale();
   return (
     <ImageLightbox
       actions={
         <button onClick={onDownload} type="button">
           <Download className="size-4" />
-          下载图片
+          {translateUi("下载图片", "Download image")}
         </button>
       }
       alt={title}
-      dialogTitle="查看图片产物"
+      dialogTitle={translateUi("查看图片产物", "View image artifact")}
       onOpenChange={onOpenChange}
       open={open}
       src={source}
@@ -84,10 +86,11 @@ export function SandboxImageArtifact({
   onOpenLightbox?: (state: SandboxImageLightboxState) => void;
   part: MessagePart;
 }) {
+  useUiLocale();
   const data = part.data ?? {};
   const fileId = typeof data.file_id === "string" ? data.file_id : "";
   const title =
-    typeof data.title === "string" && data.title.trim() ? data.title : "图片产物";
+    typeof data.title === "string" && data.title.trim() ? data.title : translateUi("图片产物", "Image artifact");
   const path = typeof data.path === "string" ? data.path : "";
   const size = formatSize(data.size_bytes);
   const { source, loading, failed: streamFailed } = useFileStreamUrl(fileId, part.id);
@@ -141,12 +144,12 @@ export function SandboxImageArtifact({
         {loading ? (
           <span className="sandbox-image-strip__state" role="status">
             <LoaderCircle className="size-4 animate-spin" />
-            加载中
+            {translateUi("加载中", "Loading")}
           </span>
         ) : failed || !source ? (
           <span className="sandbox-image-strip__state" role="alert">
             <CircleAlert className="size-4" />
-            预览不可用
+            {translateUi("预览不可用", "Preview unavailable")}
           </span>
         ) : (
           <img
@@ -163,7 +166,7 @@ export function SandboxImageArtifact({
           <button
             aria-label={`下载 ${label}`}
             onClick={download}
-            title="下载"
+            title={translateUi("下载", "Download")}
             type="button"
           >
             <Download className="size-3.5" />

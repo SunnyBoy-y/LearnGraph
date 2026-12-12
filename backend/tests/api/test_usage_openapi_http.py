@@ -6,6 +6,8 @@ OpenAPI 冒烟覆盖 ~438 端点的两个不变量：
 """
 from __future__ import annotations
 
+import pytest
+
 # 公开端点白名单（无需认证即可合法访问）
 PUBLIC_PREFIXES = (
     "/api/v1/health",
@@ -32,6 +34,18 @@ PUBLIC_OPERATIONS = {
 # ticket intentionally returns 404 to avoid revealing whether a ticket exists;
 # it cannot exercise the bearer-token 401 invariant below.
 SCOPED_TICKET_OPERATIONS = {("GET", "/api/v1/migrations/backup/browser/{ticket}")}
+
+# Supply valid query shapes so ticket-authenticated streams reach authentication.
+SCOPED_STREAM_QUERY_PARAMS = {
+    ("GET", "/api/v1/files/{file_id}/stream"): {
+        "ticket": "invalid-auth-scan-ticket",
+    },
+    ("GET", "/api/v1/sessions/{session_id}/files/workspace-stream"): {
+        "path": "auth-scan.txt",
+        "revision": "auth-scan-revision",
+        "ticket": "invalid-auth-scan-ticket",
+    },
+}
 
 # Endpoints authenticated by an endpoint-specific secret header rather than a
 # user bearer token; anonymous requests must still be rejected with 403.
@@ -94,11 +108,9 @@ def test_openapi_all_endpoints_reject_anonymous(client):
         ):
             continue
         # Media streams authenticate with a scoped ticket, rather than the
-        # Authorization header. Supply an invalid ticket to exercise auth;
-        # omitting the required query parameter only tests schema validation.
-        params = {"ticket": "invalid-auth-scan-ticket"} if (method, path) == (
-            "GET", "/api/v1/files/{file_id}/stream"
-        ) else None
+        # Authorization header. Supply all required query parameters and an
+        # invalid ticket; missing parameters only test schema validation.
+        params = SCOPED_STREAM_QUERY_PARAMS.get((method, path))
         r = client.request(method, path, params=params)
         expected_status = SCOPED_AUTH_OPERATIONS.get((method, path), 401)
         if r.status_code != expected_status:
@@ -106,6 +118,24 @@ def test_openapi_all_endpoints_reject_anonymous(client):
         checked += 1
     assert not failures, f"{len(failures)} 个端点未强制认证（首个：{failures[:5]}）"
     assert checked > 100, f"OpenAPI 遍历异常：仅检查到 {checked} 个端点"
+
+
+@pytest.mark.parametrize(
+    ("operation", "params"),
+    SCOPED_STREAM_QUERY_PARAMS.items(),
+    ids=["file-stream", "workspace-stream"],
+)
+def test_stream_auth_scan_distinguishes_validation_from_authentication(client, operation, params):
+    method, path = operation
+    missing = client.request(method, path)
+    assert missing.status_code == 422, missing.text
+    assert {tuple(error["loc"]) for error in missing.json()["detail"]} == {
+        ("query", name) for name in params
+    }
+
+    invalid = client.request(method, path, params=params)
+    assert invalid.status_code == 401, invalid.text
+    assert invalid.json()["error"]["code"] == "file_stream_ticket_invalid"
 
 
 def test_openapi_workspace_endpoints_require_workspace_header(client, register_user, auth_headers):

@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
+from uuid import uuid4
 
 import httpx
 
@@ -45,6 +46,8 @@ def _resolve_token(
 ) -> tuple[str, str, str]:
     """Return (bearer_token, domain, used_identity)."""
     mode = (identity or "auto").strip().lower()
+    if mode not in {"auto", "user", "tenant"}:
+        raise AppError(422, "feishu_identity_invalid", "identity 必须是 auto、user 或 tenant")
     if mode == "user":
         tok, dom = get_valid_user_access_token(db, settings, workspace_id=workspace_id, user_id=user_id)
         return tok, dom, "user"
@@ -94,10 +97,12 @@ def _feishu_request(
     except httpx.TransportError as exc:
         raise AppError(503, "feishu_unavailable", f"飞书接口请求失败：{exc}") from exc
     try:
-        payload = resp.json() if resp.content else {}
+        payload = resp.json() if resp.content else ({} if resp.status_code == 204 else None)
     except ValueError as exc:
         raise AppError(502, "feishu_invalid_response", "飞书返回了非 JSON 响应") from exc
-    code = payload.get("code") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        raise AppError(502, "feishu_invalid_response", "飞书返回了无效的 JSON 响应")
+    code = payload.get("code")
     if resp.status_code >= 400 or (code is not None and code != 0):
         msg = str((payload or {}).get("msg") or f"HTTP {resp.status_code}")
         if code in {99991672, 99991679}:
@@ -124,7 +129,112 @@ def _feishu_request(
                 f"飞书权限不足或 Token 无效（{code}: {msg}），请检查应用权限或完成飞书个人 OAuth 授权。",
             )
         raise AppError(422, "feishu_api_error", f"飞书接口错误 ({code}): {msg}")
+    if payload.get("data") is not None and not isinstance(payload["data"], dict):
+        raise AppError(502, "feishu_invalid_response", "飞书返回了无效的数据对象")
     return {"data": payload.get("data"), "identity": used_identity, "domain": domain}
+
+
+def _resource_token(value: Any, *, name: str) -> str:
+    token = str(value or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+        raise AppError(422, "feishu_invalid_resource_id", f"需要提供有效的 {name}")
+    return token
+
+
+def _document_token(value: Any, request) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        raise AppError(422, "feishu_document_id_required", "需要提供 document_id（docx token 或飞书文档链接）")
+    if "://" not in raw:
+        return _resource_token(raw, name="document_id")
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or parsed.username is not None or not any(
+        host == suffix or host.endswith(f".{suffix}") for suffix in ("feishu.cn", "larksuite.com")
+    ):
+        raise AppError(422, "feishu_document_url_invalid", "请提供 HTTPS 飞书/Lark 云文档或知识库链接")
+    parts = parsed.path.strip("/").split("/")
+    if len(parts) != 2 or parts[0] not in {"docx", "wiki"}:
+        raise AppError(422, "feishu_document_type_unsupported", "此工具支持新版 docx 云文档及其知识库链接；旧版 doc/sheets 请使用对应接口")
+    token = _resource_token(parts[1], name="document_id")
+    if parts[0] == "wiki":
+        result = request(method="GET", path="/wiki/v2/spaces/get_node", params={"token": token})
+        node = (result["data"] or {}).get("node") or {}
+        if node.get("obj_type") != "docx":
+            raise AppError(422, "feishu_document_type_unsupported", "此知识库节点不是 docx 云文档，请使用对应的表格或文件工具")
+        token = _resource_token(node.get("obj_token"), name="obj_token")
+    return token
+
+
+def _page_params(arguments: dict, *, default: int, maximum: int) -> dict:
+    size = arguments.get("page_size", default)
+    if isinstance(size, bool) or not isinstance(size, int) or not 1 <= size <= maximum:
+        raise AppError(422, "feishu_page_size_invalid", f"page_size 必须是 1 到 {maximum} 之间的整数")
+    params = {"page_size": size}
+    if arguments.get("page_token"):
+        params["page_token"] = str(arguments["page_token"])
+    return params
+
+
+def _read_document_blocks(request, doc_id: str) -> dict:
+    items: list[dict] = []
+    params: dict[str, Any] = {"page_size": 500}
+    seen_tokens: set[str] = set()
+    for _ in range(100):
+        result = request(method="GET", path=f"/docx/v1/documents/{doc_id}/blocks", params=params)
+        data = result["data"] or {}
+        items.extend(data.get("items") or [])
+        if not data.get("has_more"):
+            return {**result, "data": {**data, "items": items}}
+        token = data.get("page_token")
+        if not isinstance(token, str) or not token or token in seen_tokens:
+            raise AppError(502, "feishu_invalid_pagination", "飞书分页游标缺失或重复，文档未读取完整")
+        seen_tokens.add(token)
+        params = {"page_size": 500, "page_token": token}
+    raise AppError(422, "feishu_document_too_large", "文档超过自动读取上限，请用 list_blocks 和 page_token 分页读取")
+
+
+def _append_document_blocks(request, doc_id: str, block_id: str, children: list[dict]) -> dict:
+    created: list[dict] = []
+    written = 0
+    for offset in range(0, len(children), 50):
+        batch = children[offset:offset + 50]
+        try:
+            result = request(
+                method="POST", path=f"/docx/v1/documents/{doc_id}/blocks/{block_id}/children",
+                params={"client_token": str(uuid4())}, json_body={"children": batch},
+            )
+        except AppError as exc:
+            # Mutations are not transactional, and a timeout may have committed the current batch.
+            raise AppError(exc.status_code, exc.code, exc.message + "；请先读取文档核对已写入内容，不要直接重试整段。", {
+                **exc.details, "document_id": doc_id, "block_id": block_id,
+                "written_block_count": written, "attempted_block_count": written + len(batch),
+                "retry_safe": False,
+            }) from exc
+        created.extend((result["data"] or {}).get("children") or [])
+        written += len(batch)
+    return {**result, "data": {**(result["data"] or {}), "children": created}, "written_block_count": written}
+
+
+def _delete_document_block(request, doc_id: str, block_id: str) -> dict:
+    if block_id == doc_id:
+        raise AppError(422, "feishu_root_block_delete_forbidden", "不能通过 delete_block 删除文档根块")
+    metadata = request(method="GET", path=f"/docx/v1/documents/{doc_id}")
+    revision = ((metadata["data"] or {}).get("document") or {}).get("revision_id")
+    if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
+        raise AppError(502, "feishu_document_revision_missing", "飞书未返回有效文档版本，已停止删除以避免误删")
+    params = {"document_revision_id": revision}
+    target = request(method="GET", path=f"/docx/v1/documents/{doc_id}/blocks/{block_id}", params=params)
+    parent_id = _resource_token(((target["data"] or {}).get("block") or {}).get("parent_id"), name="parent_id")
+    parent = request(method="GET", path=f"/docx/v1/documents/{doc_id}/blocks/{parent_id}", params=params)
+    children = ((parent["data"] or {}).get("block") or {}).get("children") or []
+    if block_id not in children:
+        raise AppError(409, "feishu_block_not_in_parent", "目标块不在父块中，已停止删除；请重新读取文档")
+    index = children.index(block_id)
+    return request(
+        method="DELETE", path=f"/docx/v1/documents/{doc_id}/blocks/{parent_id}/children/batch_delete",
+        params=params, json_body={"start_index": index, "end_index": index + 1},
+    )
 
 
 def _extract_block_text(block: dict[str, Any]) -> str:
@@ -248,20 +358,23 @@ def tool_definitions() -> list[dict[str, Any]]:
                 "name": "feishu_doc_manage",
                 "description": (
                     "管理飞书云文档 (Docx)。支持创建文档、读取文档并转为结构化 Markdown、获取纯文本、"
-                    "向文档追加 Markdown/文本内容（自动转换为飞书 Block 树）、更新指定 Block 文本、删除 Block。"
+                    "向文档分批追加 Markdown/文本、获取文档元数据/单块/子块、更新指定 Block 文本、按 ID 安全删除 Block。"
+                    "支持 docx token、docx 链接、知识库 wiki 链接；read 自动读取全部分页，list_blocks/list_children 返回单页与游标。"
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["create", "read", "get_raw_content", "list_blocks", "append", "update_block", "delete_block"],
+                            "enum": ["create", "read", "get_document", "get_raw_content", "list_blocks", "get_block", "list_children", "append", "update_block", "delete_block"],
                         },
-                        "document_id": {"type": "string", "description": "飞书文档 ID (docx token)"},
+                        "document_id": {"type": "string", "description": "飞书 docx token、HTTPS docx 链接或 wiki 链接（自动解析节点）"},
                         "title": {"type": "string", "description": "创建文档时的标题"},
                         "folder_token": {"type": "string", "description": "可选，创建文档所在云空间文件夹 token"},
-                        "content": {"type": "string", "description": "append 或 update_block 时的 Markdown/文本内容"},
+                        "content": {"type": "string", "description": "create/append 时的 Markdown 内容；update_block 时为纯文本（保留 Block 类型）"},
                         "block_id": {"type": "string", "description": "目标 Block ID（append 时默认文档根 ID）"},
+                        "page_size": {"type": "integer", "minimum": 1, "maximum": 500, "description": "list_blocks/list_children 的单页数量"},
+                        "page_token": {"type": "string", "description": "list_blocks/list_children 的下一页游标"},
                         "identity": {"type": "string", "enum": ["auto", "user", "tenant"], "default": "auto"},
                     },
                     "required": ["action"],
@@ -274,7 +387,7 @@ def tool_definitions() -> list[dict[str, Any]]:
                 "name": "feishu_drive_wiki",
                 "description": (
                     "管理飞书云空间 (Drive) 与知识库 (Wiki)：列出/搜索/移动/复制文件、创建文件夹、"
-                    "查看与授予协作者权限、列出知识库空间与节点、将文档挂载到知识库节点。"
+                    "查看与授予协作者权限、列出知识库空间与节点、新建节点、将已有文档移入知识库（move_to_wiki）。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -284,7 +397,7 @@ def tool_definitions() -> list[dict[str, Any]]:
                             "enum": [
                                 "list_files", "create_folder", "search_files", "move_file", "copy_file",
                                 "list_permissions", "add_permission",
-                                "list_spaces", "list_nodes", "get_node", "create_node",
+                                "list_spaces", "list_nodes", "get_node", "create_node", "move_to_wiki",
                             ],
                         },
                         "folder_token": {"type": "string"},
@@ -297,10 +410,13 @@ def tool_definitions() -> list[dict[str, Any]]:
                         "node_token": {"type": "string"},
                         "parent_node_token": {"type": "string"},
                         "obj_type": {"type": "string", "description": "doc | docx | sheet | bitable"},
-                        "obj_token": {"type": "string"},
+                        "obj_token": {"type": "string", "description": "已有云文档 token；move_to_wiki 必填；create_node 提供此项时也执行移入而非创建空文档"},
                         "member_type": {"type": "string", "description": "openid | email | userid"},
                         "member_id": {"type": "string"},
                         "perm": {"type": "string", "description": "view | edit | full_access"},
+                        "page_size": {"type": "integer", "minimum": 1, "maximum": 200, "description": "list_files 最大 200；list_spaces/list_nodes 最大 50"},
+                        "page_token": {"type": "string", "description": "上一次列表接口返回的下一页游标"},
+                        "offset": {"type": "integer", "minimum": 0, "description": "search_files 的分页偏移"},
                         "identity": {"type": "string", "enum": ["auto", "user", "tenant"], "default": "auto"},
                     },
                     "required": ["action"],
@@ -442,9 +558,11 @@ def execute(runtime, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     uid = runtime.actor_id
     identity = str(arguments.get("identity") or "auto")
 
+    def request(**kwargs):
+        return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, identity=identity, **kwargs)
+
     if name == "feishu_doc_manage":
         action = arguments.get("action")
-        doc_id = str(arguments.get("document_id") or "").strip()
         if action == "create":
             body: dict[str, Any] = {"title": str(arguments.get("title") or "未命名文档")}
             if arguments.get("folder_token"):
@@ -454,40 +572,41 @@ def execute(runtime, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             if arguments.get("content") and doc.get("document_id"):
                 children = markdown_to_docx_blocks(str(arguments["content"]))
                 if children:
-                    _feishu_request(
-                        db, settings, workspace_id=ws_id, user_id=uid,
-                        method="POST",
-                        path=f"/docx/v1/documents/{doc['document_id']}/blocks/{doc['document_id']}/children",
-                        identity=identity,
-                        json_body={"children": children},
-                    )
+                    written = _append_document_blocks(request, doc["document_id"], doc["document_id"], children)
+                    res["written_block_count"] = written["written_block_count"]
             return res
-        if not doc_id:
-            raise AppError(422, "feishu_document_id_required", "需要提供 document_id")
+        doc_id = _document_token(arguments.get("document_id"), request)
+        if action == "get_document":
+            return request(method="GET", path=f"/docx/v1/documents/{doc_id}")
+        if action == "get_block":
+            block_id = _resource_token(arguments.get("block_id"), name="block_id")
+            return request(method="GET", path=f"/docx/v1/documents/{doc_id}/blocks/{block_id}")
+        if action == "list_children":
+            block_id = _resource_token(arguments.get("block_id") or doc_id, name="block_id")
+            return request(method="GET", path=f"/docx/v1/documents/{doc_id}/blocks/{block_id}/children", params=_page_params(arguments, default=500, maximum=500))
         if action == "get_raw_content":
             return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="GET", path=f"/docx/v1/documents/{doc_id}/raw_content", identity=identity)
         if action in {"read", "list_blocks"}:
-            res = _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="GET", path=f"/docx/v1/documents/{doc_id}/blocks", identity=identity, params={"page_size": 500})
+            res = _read_document_blocks(request, doc_id) if action == "read" else request(
+                method="GET", path=f"/docx/v1/documents/{doc_id}/blocks", params=_page_params(arguments, default=500, maximum=500),
+            )
             items = (res["data"] or {}).get("items") or []
             if action == "read":
                 return {"document_id": doc_id, "markdown": blocks_to_markdown(items), "block_count": len(items), "identity": res["identity"]}
             return res
         if action == "append":
-            block_id = str(arguments.get("block_id") or doc_id).strip()
+            block_id = _resource_token(arguments.get("block_id") or doc_id, name="block_id")
             children = markdown_to_docx_blocks(str(arguments.get("content") or ""))
             if not children:
                 raise AppError(422, "feishu_content_required", "append 需要提供有效的 content")
-            return _feishu_request(
-                db, settings, workspace_id=ws_id, user_id=uid,
-                method="POST",
-                path=f"/docx/v1/documents/{doc_id}/blocks/{block_id}/children",
-                identity=identity,
-                json_body={"children": children},
-            )
+            return _append_document_blocks(request, doc_id, block_id, children)
         if action == "update_block":
             block_id = str(arguments.get("block_id") or "").strip()
             if not block_id:
                 raise AppError(422, "feishu_block_id_required", "update_block 需要提供 block_id")
+            block_id = _resource_token(block_id, name="block_id")
+            if not isinstance(arguments.get("content"), str):
+                raise AppError(422, "feishu_content_required", "update_block 必须显式提供 content；仅在需要清空时传空字符串")
             return _feishu_request(
                 db, settings, workspace_id=ws_id, user_id=uid,
                 method="PATCH",
@@ -499,22 +618,19 @@ def execute(runtime, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             block_id = str(arguments.get("block_id") or "").strip()
             if not block_id:
                 raise AppError(422, "feishu_block_id_required", "delete_block 需要提供 block_id")
-            return _feishu_request(
-                db, settings, workspace_id=ws_id, user_id=uid,
-                method="DELETE",
-                path=f"/docx/v1/documents/{doc_id}/blocks/{doc_id}/children/batch_delete",
-                identity=identity,
-                json_body={"start_index": 0, "end_index": 1},
-            )
+            return _delete_document_block(request, doc_id, _resource_token(block_id, name="block_id"))
 
     if name == "feishu_drive_wiki":
         action = arguments.get("action")
         if action == "list_files":
-            return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="GET", path="/drive/v1/files", identity=identity, params={"folder_token": arguments.get("folder_token"), "page_size": 50})
+            return request(method="GET", path="/drive/v1/files", params={"folder_token": arguments.get("folder_token"), **_page_params(arguments, default=50, maximum=200)})
         if action == "create_folder":
             return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="POST", path="/drive/v1/files/create_folder", identity=identity, json_body={"name": arguments.get("name") or "新建文件夹", "folder_token": arguments.get("folder_token") or ""})
         if action == "search_files":
-            return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="POST", path="/suite/docs-api/search/object", identity=identity, json_body={"search_key": arguments.get("query") or "", "count": 20, "offset": 0})
+            offset = arguments.get("offset", 0)
+            if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+                raise AppError(422, "feishu_offset_invalid", "offset 必须是非负整数")
+            return request(method="POST", path="/suite/docs-api/search/object", json_body={"search_key": arguments.get("query") or "", "count": _page_params(arguments, default=20, maximum=50)["page_size"], "offset": offset})
         if action == "move_file":
             return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="POST", path=f"/drive/v1/files/{arguments.get('file_token')}/move", identity=identity, json_body={"type": arguments.get("file_type") or "docx", "folder_token": arguments.get("target_folder_token") or ""})
         if action == "copy_file":
@@ -524,13 +640,19 @@ def execute(runtime, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if action == "add_permission":
             return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="POST", path=f"/drive/v1/permissions/{arguments.get('file_token')}/members", identity=identity, params={"type": arguments.get("file_type") or "docx"}, json_body={"member_type": arguments.get("member_type") or "openid", "member_id": arguments.get("member_id"), "perm": arguments.get("perm") or "view"})
         if action == "list_spaces":
-            return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="GET", path="/wiki/v2/spaces", identity=identity, params={"page_size": 50})
+            return request(method="GET", path="/wiki/v2/spaces", params=_page_params(arguments, default=50, maximum=50))
         if action == "list_nodes":
-            return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="GET", path=f"/wiki/v2/spaces/{arguments.get('space_id')}/nodes", identity=identity, params={"parent_node_token": arguments.get("parent_node_token"), "page_size": 50})
+            return request(method="GET", path=f"/wiki/v2/spaces/{arguments.get('space_id')}/nodes", params={"parent_node_token": arguments.get("parent_node_token"), **_page_params(arguments, default=50, maximum=50)})
         if action == "get_node":
             return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="GET", path="/wiki/v2/spaces/get_node", identity=identity, params={"token": arguments.get("node_token")})
-        if action == "create_node":
-            return _feishu_request(db, settings, workspace_id=ws_id, user_id=uid, method="POST", path=f"/wiki/v2/spaces/{arguments.get('space_id')}/nodes", identity=identity, json_body={"obj_type": arguments.get("obj_type") or "docx", "parent_node_token": arguments.get("parent_node_token") or "", "node_type": "origin", "origin_node_token": arguments.get("obj_token")})
+        if action in {"create_node", "move_to_wiki"}:
+            space_id = _resource_token(arguments.get("space_id"), name="space_id")
+            if action == "move_to_wiki" or arguments.get("obj_token"):
+                body = {"obj_type": arguments.get("obj_type") or "docx", "obj_token": _resource_token(arguments.get("obj_token"), name="obj_token")}
+                if arguments.get("parent_node_token"):
+                    body["parent_wiki_token"] = _resource_token(arguments["parent_node_token"], name="parent_node_token")
+                return request(method="POST", path=f"/wiki/v2/spaces/{space_id}/nodes/move_docs_to_wiki", json_body=body)
+            return request(method="POST", path=f"/wiki/v2/spaces/{space_id}/nodes", json_body={"obj_type": arguments.get("obj_type") or "docx", "parent_node_token": arguments.get("parent_node_token") or "", "node_type": "origin", "title": arguments.get("name") or "未命名文档"})
 
     if name == "feishu_bitable_sheets":
         action = arguments.get("action")

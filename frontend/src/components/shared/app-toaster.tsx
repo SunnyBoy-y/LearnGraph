@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useSyncExternalStore, type CSSProperties } from 'react'
 import { mountNotificationSurface, setNotificationFocus } from '@/lib/notifications'
 import { Check, CircleAlert, Info, X } from 'lucide-react'
@@ -17,6 +18,7 @@ function getTheme(): 'dark' | 'light' {
 
 /** One notification surface shared by the web app and native web renderer. */
 export function AppToaster() {
+  useUiLocale();
   const theme = useSyncExternalStore(subscribeTheme, getTheme, () => 'light' as const)
   useEffect(mountNotificationSurface, [])
   const surface = useRef<HTMLElement>(null)
@@ -68,9 +70,9 @@ export function AppToaster() {
       mobileOffset={{ top: 'max(16px, env(safe-area-inset-top))', right: 16, left: 16 }}
       style={{ '--width': '380px' } as CSSProperties}
       swipeDirections={[]}
-      containerAriaLabel="通知"
+      containerAriaLabel={translateUi("通知", "Notifications")}
       icons={{ success: <Check size={18} />, info: <Info size={18} />, warning: <CircleAlert size={18} />, error: <CircleAlert size={18} />, close: <X size={14} /> }}
-      toastOptions={{ closeButtonAriaLabel: '关闭通知', duration: 3000 }}
+      toastOptions={{ closeButtonAriaLabel: translateUi("关闭通知", "Dismiss notification"), duration: 3000 }}
     />
     </>
   )

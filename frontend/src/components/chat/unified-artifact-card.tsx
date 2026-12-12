@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -30,6 +31,7 @@ import {
 import { useFileStreamUrl } from "@/hooks/use-file-stream-url";
 import { downloadViaNative, toAbsoluteApiUrl } from "@/lib/native-download";
 import { createSandboxRuntimeBridge } from "@/lib/sandbox-runtime-bridge";
+import { useMessageHistory } from "./message-history-context";
 import { sandboxedHtmlPreviewDocument } from "@/lib/sandboxed-html-preview";
 import {
   resolveArtifactFramePolicy,
@@ -76,6 +78,8 @@ export function UnifiedArtifactCard({
   displayMode?: RichContentDisplayMode;
   streaming?: boolean;
 }) {
+  useUiLocale();
+  const history = useMessageHistory();
   const meta = useMemo(
     () => providedMeta ?? resolveArtifactMeta(part, siblingParts),
     [part, providedMeta, siblingParts],
@@ -208,7 +212,7 @@ export function UnifiedArtifactCard({
       setLoadingFileSource(false);
     }
   }
-  const fileSourceAction: ContentAction = { id: "source", label: "源码", ariaLabel: `查看源码 ${meta.title}`, icon: <Code2 />, onSelect: () => void openFileSource() };
+  const fileSourceAction: ContentAction = { id: "source", label: translateUi("源码", "Source code"), ariaLabel: `查看源码 ${meta.title}`, icon: <Code2 />, onSelect: () => void openFileSource() };
   const canFullscreenSvg = Boolean(isSvg && svgSrc);
   const isHtml = meta.artifactType === "html";
   const framePolicy = useMemo(
@@ -263,15 +267,15 @@ export function UnifiedArtifactCard({
   const bundleId = typeof part.data?.bundle_id === "string" ? part.data.bundle_id : null;
 
   useEffect(() => {
-    if (!htmlSrcDoc || showSource) return;
+    if (history || !htmlSrcDoc || showSource) return;
     const bridge = createSandboxRuntimeBridge(htmlIframeRef.current, { bundleId });
     return () => bridge.destroy();
-  }, [htmlSrcDoc, showSource, bundleId]);
+  }, [history, htmlSrcDoc, showSource, bundleId]);
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [htmlSourceOpen, setHtmlSourceOpen] = useState(false);
   const downloadAction: ContentAction = {
-    id: "download", label: "下载", ariaLabel: `下载 ${meta.title}`, disabled: downloading,
+    id: "download", label: translateUi("下载", "Download"), ariaLabel: `下载 ${meta.title}`, disabled: downloading,
     icon: downloading ? <LoaderCircle className="animate-spin" /> : <Download />,
     onSelect: () => void handleDownload(),
   };
@@ -279,13 +283,13 @@ export function UnifiedArtifactCard({
     source: svgSrc, title: meta.title, filename: downloadFilename, downloadOriginal: handleDownload, downloading,
   }) : undefined;
   const actions: ContentAction[] = [
-    ...(canToggleSource ? [{ id: "source", label: showSource ? "预览" : "源码", ariaLabel: showSource ? `预览 ${meta.title}` : `查看源码 ${meta.title}`, icon: showSource ? <Eye /> : <Code2 />, onSelect: () => setShowSource((prev) => !prev) }] : canReadFileSource ? [fileSourceAction] : []),
+    ...(canToggleSource ? [{ id: "source", label: showSource ? translateUi("预览", "Preview") : translateUi("源码", "Source code"), ariaLabel: showSource ? translateUi("预览 {v0}", "Preview {v0}", { v0: String(meta.title) }) : `查看源码 ${meta.title}`, icon: showSource ? <Eye /> : <Code2 />, onSelect: () => setShowSource((prev) => !prev) }] : canReadFileSource ? [fileSourceAction] : []),
     ...(svgActions ? [{ id: "fullscreen", label: "全屏", ariaLabel: `全屏查看 ${meta.title}`, icon: <Maximize2 />, onSelect: () => setLightboxOpen(true) }, svgActions.copy] : []),
     ...(canDownload ? [svgActions?.download ?? downloadAction] : []),
   ];
-  const details = metaLine ? [{ id: "details", label: "文件详情", onSelect: () => setDetailsOpen(true) }] : [];
+  const details = metaLine ? [{ id: "details", label: translateUi("文件详情", "File details"), onSelect: () => setDetailsOpen(true) }] : [];
   const htmlActions: ContentAction[] = [
-    ...(meta.previewHtml ? [{ id: "source", label: "源码", icon: <Code2 />, onSelect: () => setHtmlSourceOpen(true) }] : canReadFileSource ? [fileSourceAction] : []),
+    ...(meta.previewHtml ? [{ id: "source", label: translateUi("源码", "Source code"), icon: <Code2 />, onSelect: () => setHtmlSourceOpen(true) }] : canReadFileSource ? [fileSourceAction] : []),
     ...(canDownload ? [downloadAction] : []),
   ];
   const framePresentation = isInline ? { actions: isHtml ? htmlActions : actions, more: details } : undefined;
@@ -327,7 +331,7 @@ export function UnifiedArtifactCard({
           needsStream && streamLoading ? (
             <div className="unified-artifact-card__state" role="status">
               <LoaderCircle className="size-4 animate-spin" />
-              <span>正在加载预览…</span>
+              <span>{translateUi("正在加载预览…", "Loading preview…")}</span>
             </div>
           ) : svgSrc && !streamFailed ? (
             <SvgResponsiveStage
@@ -368,7 +372,7 @@ export function UnifiedArtifactCard({
           ) : (
             <div className="unified-artifact-card__state" role="alert">
               <CircleAlert className="size-4" />
-              <span>SVG 预览不可用</span>
+              <span>{translateUi("SVG 预览不可用", "SVG preview unavailable")}</span>
             </div>
           )
         ) : isHtml ? (
@@ -424,7 +428,7 @@ export function UnifiedArtifactCard({
             </FullscreenPreview>
           ) : null
         ) : null}
-      {canReadFileSource && <ContentTextDialog title={`${meta.title} · 源码`} text={loadingFileSource ? "正在加载源码…" : fileSource?.id === fileId ? fileSource.text : "源码暂不可用。"} open={fileSourceOpen} onOpenChange={setFileSourceOpen} />}
+      {canReadFileSource && <ContentTextDialog title={`${meta.title} · 源码`} text={loadingFileSource ? translateUi("正在加载源码…", "Loading source…") : fileSource?.id === fileId ? fileSource.text : translateUi("源码暂不可用。", "Source is unavailable.")} open={fileSourceOpen} onOpenChange={setFileSourceOpen} />}
       {metaLine && isInline && <ContentTextDialog title={`${meta.title} · 文件详情`} text={metaLine} open={detailsOpen} onOpenChange={setDetailsOpen} />}
       {isHtml && meta.previewHtml && <ContentTextDialog title={`${meta.title} · 源码`} text={meta.previewHtml} open={htmlSourceOpen} onOpenChange={setHtmlSourceOpen} />}
       {svgActions ? (

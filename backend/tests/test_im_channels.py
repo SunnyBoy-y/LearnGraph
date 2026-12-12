@@ -506,7 +506,7 @@ class TestIMChannels(TestCase):
             ):
                 self.assertTrue(im.process(db, settings, row_id))
                 self.assertIn('这是语音识别的文本', mock_ans.call_args.kwargs['prompt_text'])
-                self.assertEqual(len(mock_ans.call_args.kwargs['file_ids']), 1)
+                self.assertEqual(len(mock_ans.call_args.kwargs['file_ids']), 2)
 
             outbound = db.get(IMOutbound, row_id)
             outbound_media = json.loads(outbound.media_json)
@@ -1113,22 +1113,23 @@ class TestIMChannels(TestCase):
         self.assertEqual(sent_items[0]['voice_item']['encode_type'], 6)
         self.assertEqual(sent_items[0]['voice_item']['sample_rate'], 24000)
 
-        # 4. Unconvertible audio payload gracefully falls back to send_file
+        # 4. A native voice request must not silently become a file attachment.
         with (
             patch('app.services.im_wechat._upload_media') as up_mock,
             patch('app.services.im_wechat.send_file', return_value='rcpt-file-fallback') as file_mock,
         ):
-            rcpt = im_wechat.send_audio(
-                'u1@im.wechat',
-                b'not-a-valid-audio-stream',
-                'broken.wav',
-                'nonce-bad-1',
-                bot_token='tok',
-                context_token='ctx-1',
-            )
-        self.assertEqual(rcpt, 'rcpt-file-fallback')
+            with self.assertRaises(AppError) as error:
+                im_wechat.send_audio(
+                    'u1@im.wechat',
+                    b'not-a-valid-audio-stream',
+                    'broken.wav',
+                    'nonce-bad-1',
+                    bot_token='tok',
+                    context_token='ctx-1',
+                )
+        self.assertEqual(error.exception.code, 'wechat_voice_encoding_failed')
         self.assertEqual(up_mock.call_count, 0)
-        self.assertEqual(file_mock.call_count, 1)
+        self.assertEqual(file_mock.call_count, 0)
 
         # 5. Inbound WeChat .silk audio is decoded to WAV before calling workspace ASR
         seen_calls: list[tuple[str, str, bytes]] = []

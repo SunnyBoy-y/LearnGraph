@@ -566,6 +566,7 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
       redirect_uri: `${location.origin}/api/v1/im/feishu/oauth/callback`,
       developer_url: 'https://open.feishu.cn/app', permissions_url: 'https://open.feishu.cn/app',
       read_scopes: { drive: 'drive:drive:readonly', document: 'docx:document:readonly', task: 'task:task:read', calendar: 'calendar:calendar:readonly' },
+      write_scopes: { document: 'docx:document', drive: 'drive:drive' },
     }
   }
   if (path === '/im/feishu') {
@@ -582,6 +583,22 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
   path: string,
   body?: Record<string, unknown>,
 ) => {
+  if (path === '/sandbox-net/proxy') {
+    document.documentElement.dataset.previewNetworkRelays = String(Number(document.documentElement.dataset.previewNetworkRelays || 0) + 1)
+    return { status: 200, content_type: 'text/plain', body_base64: '', size_bytes: 0 }
+  }
+  if (path === '/im/feishu/oauth/start') {
+    const reads = { drive: 'drive:drive:readonly', document: 'docx:document:readonly', task: 'task:task:read', calendar: 'calendar:calendar:readonly' }
+    const writes = { document: 'docx:document', drive: 'drive:drive' }
+    const scopes = [
+      ...(body?.read_features as Array<keyof typeof reads> || []).map(key => reads[key]),
+      ...(body?.write_features as Array<keyof typeof writes> || []).map(key => writes[key]),
+    ].join(' ')
+    const redirect_uri = `${location.origin}/api/v1/im/feishu/oauth/callback`
+    return { redirect_uri, developer_url: 'https://open.feishu.cn/app', permissions_url: 'https://open.feishu.cn/app',
+      read_scopes: reads, write_scopes: writes, scope: scopes, expires_in: 600,
+      authorize_url: `https://accounts.feishu.cn/open-apis/authen/v1/authorize?${new URLSearchParams({ scope: scopes, redirect_uri })}` }
+  }
   if (path === '/living-agent/identities') {
     const id = `cat-${Date.now()}`
     const created: AgentIdentitySummary = {
@@ -603,6 +620,8 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
   }
   const sendMatch = path.match(/^\/im\/hub\/conversations\/([^/?]+)\/send$/)
   if (sendMatch) {
+    const delay = Math.min(10_000, Math.max(0, Number(new URLSearchParams(window.location.search).get('send-delay')) || 0))
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
     const convId = decodeURIComponent(sendMatch[1])
     const mode = body?.mode === 'direct' ? 'direct' : 'agent'
     const rawText = String(body?.text || '').trim()
@@ -656,7 +675,9 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
   return { ok: true }
 }
 
+const fileBackedHtmlPreview = '<html><body style="font:15px system-ui;padding:18px;color:#234438;background:#eef6f1"><h3>文件中的画布</h3><button id="local-file-action">本地操作</button><script>document.getElementById("local-file-action").onclick=function(){this.textContent="本地操作已完成"}</script></body></html>'
 ;(apiClient as unknown as { getBlob: (path: string) => Promise<Blob> }).getBlob = async (path: string) => {
+  if (path.includes('/files/file-backed-html/')) return new Blob([fileBackedHtmlPreview], { type: 'text/html' })
   if (path.includes('file-missing-jpg')) {
     throw new Error('404 File expired locally')
   }
@@ -731,16 +752,60 @@ const queryClient = new QueryClient({
 }
 
 const previewFeishuPermissions = new URLSearchParams(location.search).has('feishu-permissions')
+const richPreview = new URLSearchParams(location.search).has('rich-history')
+const beforeRich = new URLSearchParams(location.search).has('before')
+if (richPreview) {
+  const base = mockMessagesByConv['conv-wechat'][0]
+  for (const conversation of mockConversations) {
+    conversation.last_message_preview = '流程图、数据图表与 HTML 画布'
+    conversation.last_message_at = base.created_at
+    mockMessagesByConv[conversation.id] = [
+      { ...base, id: `${conversation.id}-question`, conversation_id: conversation.id, text: '请用流程图、图表和 HTML 画布说明本周学习安排。' },
+      { ...base, id: `${conversation.id}-answer`, conversation_id: conversation.id, direction: 'outbound', sender_role: 'assistant',
+        source_message_id: 'preview-answer', source_session_id: conversation.default_session_id,
+        source_title: conversation.title, delivery_status: 'accepted',
+        parts: [{ id: 'reference-attachment', ordinal: 0, part_type: 'file', file_id: 'reference-file', filename: '参考资料.txt', mime_type: 'text/plain', payload: null, delivery_status: 'accepted', external_item_id: 'synthetic-receipt', error_message: null }],
+        text: '本周学习安排已整理：先阅读，再练习，最后复盘。完整图表和画布请查看来源会话。',
+        rich_parts: beforeRich ? [] : [
+          { id: 'intro', type: 'text', status: 'completed', content: '### 本周学习安排\n\n先阅读，再练习，最后复盘。\n\n[[artifact:block_id:legacy_flow]]\n\n原生画布之后继续正文。', data: { kind: 'final_answer', answer_flow: 'ordinal' } },
+          { id: 'flow', type: 'sandbox_artifact', status: 'completed', data: { title: '学习流程', path: 'flow.svg', mime_type: 'image/svg+xml', display_mode: 'block', svg_markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 112"><rect width="600" height="112" fill="#f5f7f8"/><g font-family="sans-serif" font-size="18" text-anchor="middle"><rect x="16" y="26" width="154" height="60" rx="6" fill="#dcefe9"/><text x="93" y="63" fill="#164e41">阅读材料</text><path d="M182 56h32m-8-6 8 6-8 6" fill="none" stroke="#64748b" stroke-width="2"/><rect x="226" y="26" width="154" height="60" rx="6" fill="#e4ebf7"/><text x="303" y="63" fill="#1e3a5f">完成练习</text><path d="M392 56h32m-8-6 8 6-8 6" fill="none" stroke="#64748b" stroke-width="2"/><rect x="436" y="26" width="148" height="60" rx="6" fill="#f5e8e8"/><text x="510" y="63" fill="#783b44">复盘总结</text></g></svg>' } },
+          { id: 'study-chart', type: 'chart', status: 'completed', data: { title: '每日学习时长', chart_type: 'bar', labels: ['周一', '周二', '周三', '周四', '周五'], series: [{ name: '分钟', values: [45, 60, 35, 55, 40] }], data_kind: 'example' } },
+          { id: 'study-graph', type: 'ui', status: 'completed', data: { protocol: 'suip/0.1', block_id: 'study-graph', component: 'graph', revision: 1, state: 'completed', props: { title: '学习关系图', interaction: 'explore' }, nodes: [{ id: 'reading', label: '阅读', description: '整理关键概念' }, { id: 'practice', label: '练习', description: '应用与检查' }], edges: [{ id: 'reading-practice', source: 'reading', target: 'practice', label: '应用' }], rows: [], items: [] } },
+          { id: 'html-plan', type: 'magic_card', status: 'completed', data: { title: '学习计划画布', display_mode: 'block', preview_html: '<!doctype html><html><body style="margin:0;padding:20px;font:15px system-ui;color:#172e2b;background:#f1f7f5"><h2 style="margin-top:0">今日学习计划</h2><label><input type="checkbox"/> 阅读第 3 章</label><hr style="border:0;border-top:1px solid #b8cfc7;margin:16px 0"/><label><input type="checkbox"/> 完成 2 道练习</label><p id="progress">0 / 2 已完成</p><script>document.addEventListener("change",()=>document.getElementById("progress").textContent=document.querySelectorAll("input:checked").length+" / 2 已完成")</script></body></html>' } },
+          { id: 'saved-html', type: 'sandbox_artifact', status: 'completed', data: { title: '归档 HTML 摘要', mime_type: 'text/html', path: 'summary.html', preview_html: '<html><body style="font:15px system-ui;padding:18px;background:#eef3f9;color:#20344c"><h3>本周复盘</h3><p>阅读、练习和复盘形成一个完整循环。</p></body></html>' } },
+          { id: 'file-backed-html', type: 'sandbox_artifact', status: 'completed', data: { title: '文件型 HTML 画布', mime_type: 'text/html', path: 'stored-plan.html', file_id: 'file-backed-html', size_bytes: new Blob([fileBackedHtmlPreview]).size } },
+          { id: 'outro', type: 'text', status: 'completed', content: '**下一步：** 从第 3 章开始，完成后回到对话继续讨论。\n\n```ts\nconst next = "练习与复盘";\n```' },
+          { id: 'saved-quiz', type: 'quiz', status: 'completed', data: { prompt: '以下哪个协议运行在传输层？', options: [{ id: 'a', label: 'TCP', is_correct: true }, { id: 'b', label: 'HTTP' }], explanation: 'TCP 属于传输层协议。', ui_state: { answer: 'a', submitted: true } } },
+          { id: 'sources', type: 'source_list', status: 'completed', data: { sources: [{ file_id: 'reference-file', title: '参考资料', filename: '参考资料.txt', locator: '第 1 节' }] } },
+          { id: 'legacy-flow', type: 'svg', status: 'completed', data: { block_id: 'legacy_flow', title: '原生画布', display_mode: 'block', view_box: '0 0 360 100', state: 'complete', nodes: [
+            { id: 'native-box', tag: 'rect', attrs: { x: '8', y: '8', width: '344', height: '84', rx: '6', fill: '#e8f2ef' }, text: '' },
+            { id: 'native-label', tag: 'text', attrs: { x: '180', y: '59', 'text-anchor': 'middle', 'font-size': '20', fill: '#195b4a' }, text: '阅读 → 练习 → 复盘' },
+          ] } },
+        ],
+      },
+    ]
+  }
+  document.documentElement.classList.toggle('dark', new URLSearchParams(location.search).has('dark'))
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <div className={previewFeishuPermissions ? 'h-dvh overflow-auto bg-background' : 'h-dvh w-screen overflow-hidden bg-background'}>
+    <div className={previewFeishuPermissions ? 'h-dvh overflow-auto bg-background' : 'flex h-dvh w-screen flex-col overflow-hidden bg-background'}>
+      {richPreview ? <header className="flex shrink-0 flex-wrap items-center gap-3 border-b px-3 py-2 text-xs">
+        <span>示例数据预览 · {beforeRich ? '变更前（旧记录数据重建）' : '变更后（真实渠道组件）'}</span>
+        <a href={`?rich-history&before${location.search.includes('dark') ? '&dark' : ''}`}>变更前</a>
+        <a href={`?rich-history${location.search.includes('dark') ? '&dark' : ''}`}>变更后</a>
+      </header> : null}
+      <div className="min-h-0 flex-1">
       <QueryClientProvider client={queryClient}>
         <AuthContext.Provider value={mockAuth}>
           {previewFeishuPermissions ? (
             <main className="mx-auto max-w-3xl space-y-4 p-5 sm:p-8">
-              <h1 className="text-lg font-semibold">飞书读取权限 · 演示</h1>
-              <IMChannelsSettings />
+              <header className="flex items-center justify-between gap-3 border-b border-border/60 pb-4">
+                <h1 className="text-lg font-semibold">消息渠道</h1>
+                <span className="text-xs text-muted-foreground">本地预览</span>
+              </header>
+              <IMChannelsSettings channel="feishu" />
             </main>
           ) : (
           <MemoryRouter initialEntries={['/w/ws-preview/channels']}>
@@ -760,6 +825,7 @@ createRoot(document.getElementById('root')!).render(
           )}
         </AuthContext.Provider>
       </QueryClientProvider>
+      </div>
     </div>
   </StrictMode>,
 )

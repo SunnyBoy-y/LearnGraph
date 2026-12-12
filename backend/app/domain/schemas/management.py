@@ -431,7 +431,7 @@ class MemoryProfileView(BaseModel):
 
 
 class MemoryProfileIntentRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=4_000)
+    text: str = Field(min_length=1, max_length=50_000)
     selected_text: str | None = Field(default=None, max_length=4_000)
     selected_atom_ids: list[str] = Field(default_factory=list, max_length=50)
     # Optional per-request override from the memory report composer.  When
@@ -1400,7 +1400,7 @@ class AccessAllowlistSettingValue(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    allow_all: bool = Field(default=False, strict=True)
+    allow_all: bool = Field(default=True, strict=True)
     allowed_domains: list[str] = Field(default_factory=list, max_length=200)
 
     @field_validator("allowed_domains")

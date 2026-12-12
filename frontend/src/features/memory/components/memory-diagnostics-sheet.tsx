@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Archive, Eye, FileClock, FileText, RefreshCw, Sparkles } from 'lucide-react'
@@ -84,11 +85,12 @@ export function MemoryDiagnosticsSheet({
   workspaceId: string
   onOpenChange: (open: boolean) => void
 }) {
+  useUiLocale();
   return (
     <Sheet onOpenChange={onOpenChange} open={open}>
       <SheetContent className="w-full gap-0 overflow-y-auto p-0 sm:max-w-3xl" side="right">
         <SheetHeader className="border-b px-6 py-4">
-          <SheetTitle className="text-base">高级诊断</SheetTitle>
+          <SheetTitle className="text-base">{translateUi("高级诊断", "Diagnostics")}</SheetTitle>
           <SheetDescription>
             这里保留记忆系统的全部底层视图：注入预览、真实回执、Task / Episode、Goal 记忆与保留期维护。
             需要在工作区设置中拥有管理权限。
@@ -121,6 +123,7 @@ function MemoryInjectionPanel({
   sessions: Session[]
   workspaceId: string
 }) {
+  useUiLocale();
   const queryClient = useQueryClient()
   const [sessionId, setSessionId] = useState(sessions[0]?.id ?? '')
   const policy = useQuery({
@@ -218,7 +221,7 @@ function MemoryInjectionPanel({
             variant="outline"
           >
             <RefreshCw className={preview.isFetching ? 'size-4 animate-spin' : 'size-4'} />
-            刷新
+            {translateUi("刷新", "Refresh")}
           </Button>
           <Button
             disabled={!sessionId || extractNow.isPending || policy.isPending || Boolean(extractionBlocked)}
@@ -262,7 +265,7 @@ function MemoryInjectionPanel({
           <div className="mt-3 space-y-2">
             <p className="whitespace-pre-wrap text-sm leading-6">{contextSummary.data.summary}</p>
             <p className="text-[11px] text-muted-foreground">
-              覆盖 {contextSummary.data.source_message_ids.length} 条消息 ·{' '}
+              覆盖 {contextSummary.data.source_message_ids.length} {translateUi("条消息 ·", " messages · ")}{' '}
               {contextSummary.data.estimated_tokens_before} → {contextSummary.data.estimated_tokens_after}{' '}
               tokens
             </p>
@@ -272,7 +275,7 @@ function MemoryInjectionPanel({
         )}
       </div>
       {preview.isLoading ? (
-        <p className="mt-4 text-xs text-muted-foreground">加载中…</p>
+        <p className="mt-4 text-xs text-muted-foreground">{translateUi("加载中…", "Loading…")}</p>
       ) : preview.isError ? (
         <p className="mt-4 text-xs text-destructive">{preview.error.message}</p>
       ) : preview.data ? (
@@ -314,6 +317,7 @@ function MemoryInjectionPanel({
 }
 
 function RetentionMaintenanceCard({ workspaceId }: { workspaceId: string }) {
+  useUiLocale();
   const queryClient = useQueryClient()
   const purge = useMutation({
     mutationFn: purgeExpiredMemoryContent,
@@ -352,7 +356,7 @@ function RetentionMaintenanceCard({ workspaceId }: { workspaceId: string }) {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel>
             <AlertDialogAction disabled={purge.isPending} onClick={() => purge.mutate()}>
               {purge.isPending ? '清理中…' : '确认运行清理'}
             </AlertDialogAction>
@@ -364,6 +368,7 @@ function RetentionMaintenanceCard({ workspaceId }: { workspaceId: string }) {
 }
 
 function GoalMemoryToolsCard({ goals, workspaceId }: { goals: Goal[]; workspaceId: string }) {
+  useUiLocale();
   const queryClient = useQueryClient()
   const [selectedGoalId, setSelectedGoalId] = useState('')
   const [overviewOpen, setOverviewOpen] = useState(false)
@@ -461,7 +466,7 @@ function GoalMemoryToolsCard({ goals, workspaceId }: { goals: Goal[]; workspaceI
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
-                <AlertDialogCancel>取消</AlertDialogCancel>
+                <AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel>
                 <AlertDialogAction
                   onClick={(event) => {
                     event.preventDefault()

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { getAccountDeletionImpact } from "@/api";
 import { ErrorState, LoadingState, Surface } from "@/components/shared/page-elements";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -13,6 +14,7 @@ import { useSettingsDirty } from '@/lib/settings-dirty';
 export function PasswordSecurity({ username }: {
     username: string;
 }) {
+  useUiLocale();
     const auth = useAuth();
     const [currentPassword, setCurrentPassword] = useState("");
     const [newPassword, setNewPassword] = useState("");
@@ -52,21 +54,21 @@ export function PasswordSecurity({ username }: {
         }}>
           <input aria-hidden="true" autoComplete="username" className="sr-only" readOnly tabIndex={-1} value={username}/>
           <Label className="grid gap-2">
-            当前密码
+            {translateUi("当前密码", "Current password")}
             <Input autoComplete="current-password" onChange={(event) => setCurrentPassword(event.target.value)} required type="password" value={currentPassword}/>
           </Label>
           <div className="grid gap-4 sm:grid-cols-2">
             <Label className="grid gap-2">
-              新密码
+              {translateUi("新密码", "New password")}
               <Input autoComplete="new-password" minLength={12} onChange={(event) => setNewPassword(event.target.value)} required type="password" value={newPassword}/>
             </Label>
             <Label className="grid gap-2">
-              再次输入新密码
+              {translateUi("再次输入新密码", "Confirm new password")}
               <Input autoComplete="new-password" minLength={12} onChange={(event) => setNewPasswordConfirmation(event.target.value)} required type="password" value={newPasswordConfirmation}/>
             </Label>
           </div>
           {newPasswordConfirmation &&
-            newPassword !== newPasswordConfirmation ? (<p className="text-xs text-destructive">两次输入的新密码不一致。</p>) : null}
+            newPassword !== newPasswordConfirmation ? (<p className="text-xs text-destructive">{translateUi("两次输入的新密码不一致。", "New passwords do not match.")}</p>) : null}
           <Button className="w-fit" disabled={!passwordReady || passwordChange.isPending} type="submit">
             {passwordChange.isPending ? "正在修改…" : "修改密码"}
           </Button>
@@ -77,6 +79,7 @@ export function PasswordSecurity({ username }: {
 export function AccountDeletion({ username }: {
     username: string;
 }) {
+  useUiLocale();
     const auth = useAuth();
     const [deleteOpen, setDeleteOpen] = useState(false);
     const [deletePassword, setDeletePassword] = useState("");
@@ -145,7 +148,7 @@ export function AccountDeletion({ username }: {
                   <p className="text-lg font-semibold">
                     {deletionImpact.data.personal_workspace_count}
                   </p>
-                  <p className="text-[11px] text-muted-foreground">个人工作区</p>
+                  <p className="text-[11px] text-muted-foreground">{translateUi("个人工作区", "Personal workspace")}</p>
                 </div>
               </div>
               {deletionImpact.data.blockers.length > 0 ? (<div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100">
@@ -155,7 +158,7 @@ export function AccountDeletion({ username }: {
                   </ul>
                 </div>) : (<div className="grid gap-3">
                   <Label className="grid gap-2">
-                    当前密码
+                    {translateUi("当前密码", "Current password")}
                     <Input autoComplete="current-password" onChange={(event) => setDeletePassword(event.target.value)} type="password" value={deletePassword}/>
                   </Label>
                   <Label className="grid gap-2">
@@ -167,10 +170,10 @@ export function AccountDeletion({ username }: {
 
           <AlertDialogFooter>
             <AlertDialogCancel disabled={accountDeletion.isPending}>
-              取消
+              {translateUi("取消", "Cancel")}
             </AlertDialogCancel>
             <Button disabled={!deletionReady || accountDeletion.isPending} onClick={() => accountDeletion.mutate()} variant="destructive">
-              {accountDeletion.isPending ? "正在删除…" : "永久删除账户"}
+              {accountDeletion.isPending ? translateUi("正在删除…", "Deleting…") : "永久删除账户"}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

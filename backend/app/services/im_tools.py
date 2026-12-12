@@ -22,17 +22,23 @@ TOOL_NAMES = frozenset({STATUS_TOOL_NAME, SEND_TOOL_NAME})
 _SEND = re.compile(r"(?:^|[。！\n])\s*(?:请\s*|麻烦\s*)?(?:帮我\s*)?(?:把[^。！？\n]{1,100}?)?(?:发送|发到|发给|转发|推送|通知|将.{1,100}?发)|^\s*(?:please\s+)?(?:send|forward|post)\b", re.I)
 
 
-def authorize_send(text: str, channel: str) -> bool:
+def authorize_send(text: str, channel: str, *, origin: str | None = None) -> bool:
     """Use the current persisted user request, never evidence or model arguments, as consent."""
-    if not text or not _SEND.search(text):
+    implicit_send = re.search(r"^[^。！？\n：:“”\"「」]{0,100}?(?:发我|发给我|发过来|给我发|\bsend\b.{0,80}\bto me\b)", text or "", re.I)
+    if implicit_send and re.search(r"草稿|写一句|改写|翻译|引用|\b(?:draft|translate|quote)\b", implicit_send.group(), re.I):
+        implicit_send = None
+    send_match = _SEND.search(text or "") or implicit_send
+    if not text or not send_match:
         return False
     if re.search(r"(?:不要|别|不必|暂不|先别|先不要)\s*(?:发送|发|转发|推送)|\b(?:do not|don't|without)\s+(?:send|forward|post)", text, re.I):
         return False
-    action = re.split(r"[。！!？?\n]|[：:]", text[_SEND.search(text).start():], maxsplit=1)[0]
+    action = re.split(r"[。！!？?\n]|[：:]", text[send_match.start():], maxsplit=1)[0]
     has_wechat = bool(re.search(r"微信|wechat", action, re.I))
     has_feishu = bool(re.search(r"飞书|feishu|lark", action, re.I))
     if channel == "all":
         return has_wechat and has_feishu and bool(re.search(r"都|同时|两个|和|以及|both|\band\b", action, re.I))
+    if not has_wechat and not has_feishu:
+        return origin in {"wechat", "feishu"} and channel == origin
     return has_wechat if channel == "wechat" else has_feishu if channel == "feishu" else False
 
 
@@ -50,9 +56,9 @@ class _ImAttachmentArg(BaseModel):
 class _SendImMessageArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    channel: Literal["wechat", "feishu", "all"] = Field(
-        default="wechat",
-        description="Target bound IM channel for the current user: 'wechat', 'feishu', or 'all' bound channels.",
+    channel: Literal["wechat", "feishu", "all"] | None = Field(
+        default=None,
+        description="Target bound IM channel: 'wechat', 'feishu', or 'all'. Omit to use the trusted current WeChat/Feishu channel. Explicit user targets take priority.",
     )
     text: str | None = Field(
         default=None,
@@ -62,7 +68,7 @@ class _SendImMessageArgs(BaseModel):
     file_ids: list[str] = Field(
         default_factory=list,
         max_length=MAX_PROACTIVE_ATTACHMENTS,
-        description="Optional list of durable workspace file_ids (images, documents, audio, video, archives) to send; media kind is auto-detected.",
+        description="Optional workspace file_ids to send. SVG and HTML previews are rendered into PNG and sent through the image channel; documents remain file attachments.",
     )
     attachments: list[_ImAttachmentArg] = Field(
         default_factory=list,
@@ -77,7 +83,7 @@ class _SendImMessageArgs(BaseModel):
     voice_text: str | None = Field(
         default=None,
         max_length=3000,
-        description="Optional text to synthesize with the workspace TTS provider and send as a voice/audio message.",
+        description="Optional text to synthesize with workspace TTS. WeChat attempts native SILK voice and also sends a playable audio file because iLink may silently drop accepted voice messages. Attachment failures fall back to a 24-hour share link using the sandbox subapp preview origin. Report media_sent.delivery_method accurately. A native voice bubble requires device-side confirmation.",
     )
     html_content: str | None = Field(
         default=None,
@@ -137,7 +143,9 @@ def tool_definitions() -> list[dict[str, Any]]:
                     "PNG cards via html_content. Only sends to the current user's bound account in their personal "
                     "workspace. Works in both interactive chats and scheduled tasks. For WeChat, the user must have "
                     "sent at least one message to the bot so a context_token is cached. Only call after the current "
-                    "user request explicitly asks to send to the named channel. Drafts and quoted text are not authorization."
+                    "user request asks to send, or when returning generated attachments to the current trusted IM channel. "
+                    "In a trusted WeChat/Feishu turn, 'send it to me' defaults to that "
+                    "turn's channel; explicitly named channels override it. Drafts and quoted text are not authorization."
                 ),
                 "parameters": _inline_schema(_SendImMessageArgs),
             },
@@ -170,7 +178,13 @@ def execute(
         raise AppError(422, "im_tool_unknown", f"Unsupported IM tool: {name}")
 
     try:
-        payload = _SendImMessageArgs.model_validate(arguments or {})
+        send_arguments = dict(arguments or {})
+        origin = getattr(getattr(runtime, "_execution_context", None), "origin", None)
+        if send_arguments.get("channel") is None and origin in {"wechat", "feishu"}:
+            send_arguments["channel"] = origin
+        payload = _SendImMessageArgs.model_validate(send_arguments)
+        if payload.channel is None:
+            return runtime._failure("im_send_target_required", "No current IM channel; ask the user to name WeChat or Feishu.")
     except ValidationError as exc:
         raise AppError(
             422,
@@ -185,8 +199,12 @@ def execute(
         request = db.get(Message, source_message_id) if source_message_id else None
         if (request is None or request.workspace_id != runtime.workspace_id
             or request.session_id != chat_session_id or request.role != "user"
-            or not authorize_send(request.content, payload.channel)):
-            return runtime._failure("im_send_needs_explicit_request", "Show the draft and ask the user to explicitly send it to a named channel.")
+            or not (authorize_send(request.content, payload.channel, origin=origin)
+                    or (origin in {"wechat", "feishu"} and payload.channel == origin
+                        and payload.delivery_mode == "relay"
+                        and not re.search(r"(?:不要|别|不必|暂不|先别|先不要)\s*(?:发送|发|转发|推送)|\b(?:do not|don't|without)\s+(?:send|forward|post)", request.content or "", re.I)
+                        and bool(payload.file_ids or payload.attachments or payload.sandbox_paths or payload.html_content)))):
+            return runtime._failure("im_send_needs_explicit_request", "Ask the user to request sending to the current IM channel or explicitly name a target channel.")
 
     ctx = actor(db, runtime.workspace_id, runtime.actor_id)
     if ctx is None:
@@ -249,6 +267,14 @@ def execute(
                 source_kind = "scheduled_task"
 
     exec_ctx = getattr(runtime, "_execution_context", None)
+    from sqlalchemy import select
+    from app.domain.models import MessageSubmission
+
+    submission = db.scalar(select(MessageSubmission).where(
+        MessageSubmission.workspace_id == runtime.workspace_id,
+        MessageSubmission.session_id == chat_session_id,
+        MessageSubmission.user_message_id == source_message_id,
+    )) if chat_session_id and source_message_id else None
     sender_agent_identity_id = getattr(exec_ctx, "agent_identity_id", None) if exec_ctx is not None else None
     delegation_depth = int(getattr(exec_ctx, "delegation_depth", 0) or 0) if exec_ctx is not None else 0
     result = proactive_send_im(
@@ -262,6 +288,8 @@ def execute(
         html_content=payload.html_content,
         source_kind=source_kind,
         source_session_id=chat_session_id,
+        source_message_id=submission.assistant_message_id if submission else None,
+        source_message_version_id=submission.message_version_id if submission else None,
         source_title=source_title,
         sender_role="assistant",
         sender_agent_identity_id=sender_agent_identity_id,

@@ -144,6 +144,7 @@ export interface PracticeSessionCreateRequest {
   file_ids?: string[];
   collection_ids?: string[];
   generation_batch_id?: string | null;
+  generation_batch_ids?: string[];
 }
 
 export interface PracticeAnswerRequest {

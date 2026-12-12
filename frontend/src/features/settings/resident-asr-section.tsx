@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Mic } from "lucide-react";
@@ -53,7 +54,7 @@ function purposeCapabilityKey(model: SpeechModelPreset): string {
 }
 
 function addressLabel(model: SpeechModelPreset): string {
-  return model.purpose === "realtime" ? "实时连接地址" : "服务地址";
+  return model.purpose === "realtime" ? "实时连接地址" : translateUi("服务地址", "Service URL");
 }
 
 function addressProtocols(model: SpeechModelPreset): string[] {
@@ -237,6 +238,7 @@ export function ResidentAsrSection({
   providersPending: boolean;
   secretStoreAvailable: boolean;
 }) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const settingsQueryKey = currentWorkspaceQueryKey("settings");
   const workspaceId = String(settingsQueryKey[1]);
@@ -408,7 +410,7 @@ export function ResidentAsrSection({
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-muted-foreground">
-                    {active ? "已启用" : row ? "已配置未启用" : "未配置"}
+                    {active ? translateUi("已启用", "Enabled") : row ? "已配置未启用" : translateUi("未配置", "Not configured")}
                   </span>
                   <Switch
                     aria-label={`启用 ${model.label}`}
@@ -453,7 +455,7 @@ export function ResidentAsrSection({
                     autoComplete="off"
                     className="h-8 font-mono text-xs"
                     onChange={(event) => patchDraft({ key: event.target.value })}
-                    placeholder={row ? "留空表示不修改" : "必填"}
+                    placeholder={row ? "留空表示不修改" : translateUi("必填", "Required")}
                     type="password"
                     value={draft.key}
                   />
@@ -474,7 +476,7 @@ export function ResidentAsrSection({
                   type="button"
                   variant="outline"
                 >
-                  {save.isPending ? "保存中…" : "保存"}
+                  {save.isPending ? translateUi("保存中…", "Saving…") : translateUi("保存", "Save")}
                 </Button>
               </div>
             </div>

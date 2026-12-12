@@ -1,4 +1,5 @@
 import { apiClient, type ApiRequestOptions } from './client'
+import type { MessagePart } from '@/types/sessions'
 
 export type ChannelPlatform = 'wechat' | 'feishu' | string
 
@@ -80,6 +81,8 @@ export interface ChannelMessageItem {
   source_message_id: string | null
   source_title: string | null
   text: string
+  /** Web-only answer snapshot; native delivery still uses text and attachments. */
+  rich_parts?: MessagePart[]
   reply_to_message_id: string | null
   reply_to_preview: Record<string, unknown> | null
   delivery_status: ChannelDeliveryStatus | string

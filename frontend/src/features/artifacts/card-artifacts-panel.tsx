@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n'
 import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -121,14 +122,15 @@ function cardQueryKey(workspaceId: string, params: Record<string, unknown>) {
 }
 
 function StatusBadge({ card }: { card: ArtifactCard }) {
+  useUiLocale();
   if (card.status === "published") {
     return (
       <Badge variant="outline">
-        已发布{card.latest_version > 0 ? ` v${card.latest_version}` : ""}
+        {translateUi("已发布", "Published")}{card.latest_version > 0 ? ` v${card.latest_version}` : ""}
       </Badge>
     );
   }
-  return <Badge variant="secondary">草稿</Badge>;
+  return <Badge variant="secondary">{translateUi("草稿", "Draft")}</Badge>;
 }
 
 function PrimaryActionIcon({ kind }: { kind: ArtifactGalleryKind }) {
@@ -151,6 +153,7 @@ export function CardArtifactsPanel(props: { workspaceId: string }) {
 }
 
 function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
+  useUiLocale();
   const contextMenu = useContextMenu();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -215,7 +218,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
     mutationFn: deleteArtifactCard,
     onSuccess: async () => {
       await invalidateCards();
-      toast.success("产物已删除");
+      toast.success(translateUi("产物已删除", "Artifact deleted"));
       setDeleteTarget(null);
     },
     onError: (error: Error) => toast.error(error.message),
@@ -226,7 +229,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
       updateArtifactCard(cardId, { title }),
     onSuccess: async () => {
       await invalidateCards();
-      toast.success("名称已更新");
+      toast.success(translateUi("名称已更新", "Name updated"));
       setRenameTarget(null);
     },
     onError: (error: Error) => toast.error(error.message),
@@ -239,10 +242,10 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
           state: card.message_id ? { targetMessageId: card.message_id } : undefined,
         });
       } else {
-        toast.error("该产物未关联会话");
+        toast.error(translateUi("该产物未关联会话", "This artifact is not linked to a conversation"));
       }
     },
-    [navigate, workspaceId],
+    [navigate, workspaceId, uiLocale()],
   );
 
   const effectiveKindFor = useCallback(
@@ -339,7 +342,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
         else toast.success(`已删除 ${deleted.length} 项`);
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "批量操作失败");
+      toast.error(error instanceof Error ? error.message : translateUi("批量操作失败", "Bulk operation failed"));
     } finally {
       setBatchBusy(false);
     }
@@ -359,17 +362,17 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
   const hasActiveFilter = Boolean(searchQuery.trim()) || typeFilter !== "all" || statusFilter !== "all";
 
   const artifactTarget = (card: ArtifactCard): ContextTarget => ({ kind: "artifact", id: card.id, title: card.title, actions: () => [
-    { id: "preview", label: "预览", run: () => openRuntimeOrViewer(card) },
-    { id: "workbench-preview", label: "在工作台预览", run: () => navigate(`/w/${encodeURIComponent(workspaceId)}/chat/${encodeURIComponent(card.chat_session_id || 'new')}?${new URLSearchParams({ previewArtifact: card.card_id })}`) },
+    { id: "preview", label: translateUi("预览", "Preview"), run: () => openRuntimeOrViewer(card) },
+    { id: "workbench-preview", label: translateUi("在工作台预览", "Preview in workspace"), run: () => navigate(`/w/${encodeURIComponent(workspaceId)}/chat/${encodeURIComponent(card.chat_session_id || 'new')}?${new URLSearchParams({ previewArtifact: card.card_id })}`) },
     { id: "details", label: "详情与版本", icon: <History className="size-4" />, run: () => setDetailTarget(card) },
-    { id: "rename", label: "重命名", icon: <Pencil className="size-4" />, run: () => setRenameTarget(card) },
+    { id: "rename", label: translateUi("重命名", "Rename"), icon: <Pencil className="size-4" />, run: () => setRenameTarget(card) },
     { id: "session", label: "跳转到来源会话", icon: <MessageSquare className="size-4" />, disabled: !card.chat_session_id, run: () => openSession(card) },
-    { id: "delete", label: "删除", icon: <Trash2 className="size-4" />, destructive: true, run: () => setDeleteTarget(card) },
+    { id: "delete", label: translateUi("删除", "Delete"), icon: <Trash2 className="size-4" />, destructive: true, run: () => setDeleteTarget(card) },
   ] });
   const renderMoreMenu = (card: ArtifactCard) => (
     <Button {...contextMenu.trigger(artifactTarget(card))}
       aria-label={`更多操作 ${card.title}`} className="size-7 text-muted-foreground hover:text-foreground"
-      size="icon-xs" title="更多操作" type="button" variant="ghost">
+      size="icon-xs" title={translateUi("更多操作", "More actions")} type="button" variant="ghost">
       <MoreHorizontal className="size-4" />
     </Button>
   );
@@ -388,7 +391,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
           />
           {searchQuery ? (
             <button
-              aria-label="清空搜索"
+              aria-label={translateUi("清空搜索", "Clear search")}
               className="absolute top-1/2 right-2.5 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               onClick={() => setSearchQuery("")}
               type="button"
@@ -405,7 +408,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
           <SelectContent>
             <SelectItem value="all">全部类型</SelectItem>
             <SelectItem value="interactive">交互应用</SelectItem>
-            <SelectItem value="svg">SVG 图形</SelectItem>
+            <SelectItem value="svg">{translateUi("SVG 图形", "SVG graphic")}</SelectItem>
             <SelectItem value="html">HTML 网页</SelectItem>
             <SelectItem value="animation">动画</SelectItem>
           </SelectContent>
@@ -417,13 +420,13 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">全部状态</SelectItem>
-            <SelectItem value="draft">草稿</SelectItem>
-            <SelectItem value="published">已发布</SelectItem>
+            <SelectItem value="draft">{translateUi("草稿", "Draft")}</SelectItem>
+            <SelectItem value="published">{translateUi("已发布", "Published")}</SelectItem>
           </SelectContent>
         </Select>
 
         <Select onValueChange={setSortOrder} value={sortOrder}>
-          <SelectTrigger aria-label="排序方式" className="h-9 w-[116px]">
+          <SelectTrigger aria-label={translateUi("排序方式", "Sort by")} className="h-9 w-[116px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -437,10 +440,10 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
             setSelecting(!selecting);
             if (selecting) setSelectedIds(new Set());
           }} size="sm" type="button" variant={selecting ? "secondary" : "outline"}>
-            {selecting ? "退出多选" : "多选"}
+            {selecting ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
           </Button>
           <div
-            aria-label="视图切换"
+            aria-label={translateUi("视图切换", "Switch view")}
             className="inline-flex h-9 items-center rounded-md border bg-background p-0.5"
             role="group"
           >
@@ -470,7 +473,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
             </Button>
           </div>
           <Button
-            aria-label="刷新"
+            aria-label={translateUi("刷新", "Refresh")}
             disabled={cards.isFetching}
             onClick={() => void cards.refetch()}
             size="icon-sm"
@@ -503,16 +506,16 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
       ) : null}
 
       {selecting && (
-        <div aria-label="批量管理" className="sticky top-2 z-10 flex min-w-0 flex-wrap items-center gap-2 rounded-xl border bg-background p-2 shadow-xs" role="group">
+        <div aria-label={translateUi("批量管理", "Bulk manage")} className="sticky top-2 z-10 flex min-w-0 flex-wrap items-center gap-2 rounded-xl border bg-background p-2 shadow-xs" role="group">
           <label className="flex items-center gap-2 px-2 text-sm">
             <Checkbox checked={onPageCount > 0 && (onPageCount === pageCards.length || "indeterminate")} disabled={batchBusy || !pageCards.length} onCheckedChange={(checked) => toggleCards(pageCards, checked === true)} />
             全选本页
           </label>
-          <span aria-live="polite" className="text-xs text-muted-foreground">已选择 {selected.length} 项 · 本页 {onPageCount} 项</span>
+          <span aria-live="polite" className="text-xs text-muted-foreground">已选择 {selected.length} 项 · 本页 {onPageCount} {translateUi("项", " items")}</span>
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
             <Button disabled={batchBusy || !selectedPublishable.length} onClick={() => void runBatch("publish", selectedPublishable)} size="sm" variant="outline"><Rocket />批量发布{selectedPublishable.length ? ` (${selectedPublishable.length})` : ""}</Button>
             <Button disabled={batchBusy || !selected.length} onClick={() => void runBatch("download", selected)} size="sm" variant="outline"><Download />批量下载</Button>
-            <Button disabled={batchBusy || !selected.length} onClick={() => setBatchDelete(selected)} size="sm" variant="outline"><Trash2 />批量删除</Button>
+            <Button disabled={batchBusy || !selected.length} onClick={() => setBatchDelete(selected)} size="sm" variant="outline"><Trash2 />{translateUi("批量删除", "Delete selected")}</Button>
             <Button disabled={batchBusy || !selected.length} onClick={() => setSelectedIds(new Set())} size="sm" variant="ghost">清空选择</Button>
           </div>
         </div>
@@ -655,7 +658,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
                       variant="ghost"
                     >
                       <Share2 className="size-3.5" />
-                      <span className="artifact-gallery-share-label">分享</span>
+                      <span className="artifact-gallery-share-label">{translateUi("分享", "Share")}</span>
                     </Button>
                     {renderMoreMenu(card)}
                   </div>}
@@ -681,11 +684,11 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={batchBusy}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={batchBusy}>{translateUi("取消", "Cancel")}</AlertDialogCancel>
             <AlertDialogAction disabled={batchBusy} onClick={(event) => {
               event.preventDefault();
               if (batchDelete) void runBatch("delete", batchDelete);
-            }} variant="destructive">{batchBusy ? "正在删除…" : "确认批量删除"}</AlertDialogAction>
+            }} variant="destructive">{batchBusy ? translateUi("正在删除…", "Deleting…") : "确认批量删除"}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -759,14 +762,14 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleteMutation.isPending}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={deleteMutation.isPending}>{translateUi("取消", "Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               disabled={deleteMutation.isPending}
               onClick={() => deleteMutation.mutate(deleteTarget!.card_id)}
               variant="destructive"
             >
               {deleteMutation.isPending ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              确认删除
+              {translateUi("确认删除", "Confirm deletion")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -795,6 +798,7 @@ function ArtifactRuntimeDialog({
   onOpenDetails: (card: ArtifactCard) => void;
   onOpenSession: (card: ArtifactCard) => void;
 }) {
+  useUiLocale();
   const [zoom, setZoom] = useState(1);
   const [showSource, setShowSource] = useState(false);
   const [maximized, setMaximized] = useState(false);
@@ -907,7 +911,7 @@ function ArtifactRuntimeDialog({
                   disabled={zoom <= 0.5}
                   onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
                   size="xs"
-                  title="缩小"
+                  title={translateUi("缩小", "Zoom out")}
                   type="button"
                   variant="outline"
                 >
@@ -920,7 +924,7 @@ function ArtifactRuntimeDialog({
                   disabled={zoom >= 3}
                   onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
                   size="xs"
-                  title="放大"
+                  title={translateUi("放大", "Zoom in")}
                   type="button"
                   variant="outline"
                 >
@@ -929,12 +933,12 @@ function ArtifactRuntimeDialog({
                 <Button
                   onClick={() => setZoom(1)}
                   size="xs"
-                  title="重置缩放"
+                  title={translateUi("重置缩放", "Reset zoom")}
                   type="button"
                   variant="ghost"
                 >
                   <RotateCcw className="size-3.5" />
-                  重置
+                  {translateUi("重置", "Reset")}
                 </Button>
                 {svgMarkup ? (
                   <Button
@@ -944,14 +948,14 @@ function ArtifactRuntimeDialog({
                     variant={showSource ? "secondary" : "ghost"}
                   >
                     <Code2 className="size-3.5" />
-                    {showSource ? "预览" : "源码"}
+                    {showSource ? translateUi("预览", "Preview") : translateUi("源码", "Source code")}
                   </Button>
                 ) : null}
               </>
             ) : null}
             {download ? (
               <Button onClick={() => downloadBlobInBrowser(new Blob([download.content], { type: download.extension === "svg" ? "image/svg+xml;charset=utf-8" : "text/html;charset=utf-8" }), `${download.name}.${download.extension}`)} size="xs" type="button" variant="ghost">
-                <Download className="size-3.5" />下载 {download.extension.toUpperCase()}
+                <Download className="size-3.5" />{translateUi("下载", "Download")} {download.extension.toUpperCase()}
               </Button>
             ) : null}
             {target ? (
@@ -974,7 +978,7 @@ function ArtifactRuntimeDialog({
                 variant="ghost"
               >
                 <MessageSquare className="size-3.5" />
-                来源会话
+                {translateUi("来源会话", "Source conversation")}
               </Button>
             ) : null}
     </div>
@@ -1009,9 +1013,9 @@ function ArtifactRuntimeDialog({
           </div>
           <DialogDescription className="sr-only">产物运行与完整预览窗口</DialogDescription>
           <div className="flex shrink-0 items-center gap-1">
-            <Button aria-label={fullscreen ? "退出全屏" : "全屏运行"} title={fullscreen ? "退出全屏" : "全屏运行"} disabled={!fullscreen && !document.fullscreenEnabled} onClick={() => void toggleFullscreen()} size="icon-sm" variant="ghost"><Scan /></Button>
+            <Button aria-label={fullscreen ? translateUi("退出全屏", "Exit fullscreen") : "全屏运行"} title={fullscreen ? translateUi("退出全屏", "Exit fullscreen") : "全屏运行"} disabled={!fullscreen && !document.fullscreenEnabled} onClick={() => void toggleFullscreen()} size="icon-sm" variant="ghost"><Scan /></Button>
             <Button aria-label={maximized ? "还原窗口" : "最大化"} title={maximized ? "还原窗口" : "最大化"} aria-pressed={maximized} disabled={fullscreen} onClick={() => setMaximized((value) => !value)} size="icon-sm" variant="ghost">{maximized ? <Minimize2 /> : <Maximize2 />}</Button>
-            <Button aria-label="关闭" onClick={onClose} size="icon-sm" variant="ghost"><X /></Button>
+            <Button aria-label={translateUi("关闭", "Close")} onClick={onClose} size="icon-sm" variant="ghost"><X /></Button>
           </div>
         </DialogHeader>
 
@@ -1024,7 +1028,7 @@ function ArtifactRuntimeDialog({
                 {preview.error instanceof Error ? preview.error.message : "加载产物失败"}
               </p>
               <Button onClick={() => void preview.refetch()} size="sm" type="button" variant="outline">
-                重试
+                {translateUi("重试", "Retry")}
               </Button>
             </div>
           ) : target?.card_type === DECLARATIVE_COMPONENT_CARD_TYPE ? (
@@ -1088,6 +1092,7 @@ function CardPreviewDialog({
   workspaceId: string;
   onChanged: () => Promise<void> | void;
 }) {
+  useUiLocale();
   const navigate = useNavigate();
   const [selectedVersion, setSelectedVersion] = useState<number | "draft">(
     card?.latest_version && card.latest_version > 0 ? card.latest_version : "draft",
@@ -1156,7 +1161,7 @@ function CardPreviewDialog({
   const deleteVersionMutation = useMutation({
     mutationFn: deleteArtifactCardVersion,
     onSuccess: async () => {
-      toast.success("版本已删除");
+      toast.success(translateUi("版本已删除", "Version deleted"));
       if (selectedVersion !== "draft") setSelectedVersion("draft");
       await versions.refetch();
       await onChanged();
@@ -1271,7 +1276,7 @@ function CardPreviewDialog({
           <div className="flex items-center gap-2">
             <Button onClick={() => setShareOpen(true)} size="sm" type="button" variant="outline">
               <Link2 className="size-4" />
-              分享
+              {translateUi("分享", "Share")}
             </Button>
             {card?.chat_session_id ? (
               <Button
@@ -1290,7 +1295,7 @@ function CardPreviewDialog({
               </Button>
             ) : null}
             <Button onClick={onClose} size="sm" type="button" variant="ghost">
-              关闭
+              {translateUi("关闭", "Close")}
             </Button>
           </div>
         </div>
@@ -1413,6 +1418,7 @@ function RenameCardDialog({
   onClose: () => void;
   onSubmit: (title: string) => void;
 }) {
+  useUiLocale();
   const [title, setTitle] = useState(card?.title ?? "");
 
   return (
@@ -1450,11 +1456,11 @@ function RenameCardDialog({
           </div>
           <DialogFooter>
             <Button disabled={busy} onClick={onClose} type="button" variant="ghost">
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button disabled={busy || !title.trim()} type="submit">
               {busy ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              保存
+              {translateUi("保存", "Save")}
             </Button>
           </DialogFooter>
         </form>
@@ -1476,6 +1482,7 @@ function PublishVersionDialog({
   onSubmit: (releaseNotes: string) => void;
   busy: boolean;
 }) {
+  useUiLocale();
   const [releaseNotes, setReleaseNotes] = useState("");
   return (
     <Dialog
@@ -1513,7 +1520,7 @@ function PublishVersionDialog({
           </div>
           <DialogFooter>
             <Button disabled={busy} onClick={onClose} type="button" variant="ghost">
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button disabled={busy} type="submit">
               {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Rocket className="size-4" />}
@@ -1541,6 +1548,7 @@ function CardShareDialog({
   workspaceId: string;
   extraHeader?: React.ReactNode;
 }) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const [label, setLabel] = useState("");
   const [maxViews, setMaxViews] = useState("");
@@ -1586,7 +1594,7 @@ function CardShareDialog({
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
-      toast.success("分享链接已复制");
+      toast.success(translateUi("分享链接已复制", "Share link copied"));
       window.setTimeout(() => setCopied(false), 1_600);
     } catch {
       toast.error("无法复制，请手动复制链接");
@@ -1614,7 +1622,7 @@ function CardShareDialog({
             </p>
           ) : createdToken ? (
             <div className="grid gap-3 rounded-xl border bg-muted/30 p-4">
-              <p className="text-sm font-medium">分享链接已生成</p>
+              <p className="text-sm font-medium">{translateUi("分享链接已生成", "Share link ready")}</p>
               <div className="flex min-w-0 items-center gap-2">
                 <code className="min-w-0 flex-1 truncate rounded-lg border bg-background px-3 py-2 text-xs">
                   {shareUrl}
@@ -1630,11 +1638,11 @@ function CardShareDialog({
                 <Button asChild size="sm" variant="outline">
                   <a href={shareUrl} rel="noreferrer noopener" target="_blank">
                     <ExternalLink className="size-4" />
-                    打开链接
+                    {translateUi("打开链接", "Open link")}
                   </a>
                 </Button>
                 <Button onClick={() => setCreatedToken(null)} size="sm" type="button">
-                  完成
+                  {translateUi("完成", "Done")}
                 </Button>
               </div>
             </div>
@@ -1651,7 +1659,7 @@ function CardShareDialog({
                 />
               </div>
               <div className="grid gap-2">
-                <Label htmlFor="card-share-max-views">查看次数上限（可选）</Label>
+                <Label htmlFor="card-share-max-views">{translateUi("查看次数上限（可选）", "View limit (optional)")}</Label>
                 <Input
                   id="card-share-max-views"
                   min={1}
@@ -1701,7 +1709,7 @@ function CardShareDialog({
                           {token.revoked_at ? (
                             <Badge variant="destructive">已撤销</Badge>
                           ) : token.expires_at && new Date(token.expires_at) < new Date() ? (
-                            <Badge variant="secondary">已过期</Badge>
+                            <Badge variant="secondary">{translateUi("已过期", "Expired")}</Badge>
                           ) : (
                             <Badge>有效</Badge>
                           )}
@@ -1720,7 +1728,7 @@ function CardShareDialog({
                         variant="outline"
                       >
                         <Trash2 className="size-4" />
-                        撤销
+                        {translateUi("撤销", "Undo")}
                       </Button>
                     </div>
                   ))}

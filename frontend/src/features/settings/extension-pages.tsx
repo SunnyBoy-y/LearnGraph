@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { ClearableSearchInput } from "@/components/shared/clearable-search-input";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -75,6 +76,8 @@ import {
 import { SkillPackageEditor } from "@/features/settings/skill-package-editor";
 import { AddSkillDialog } from "@/features/settings/skills-hub-extras";
 import { McpMarketPanel } from "@/features/settings/mcp-market-panel";
+import { RuntimeAdministration, useDesktopDeployment } from "@/features/settings/runtime-administration";
+import { isWindowsDesktop } from '@/lib/deployment-profile';
 import type {
   BuiltinNativeTool,
   MCPServer,
@@ -98,11 +101,11 @@ const HUB_TABS: Array<{
   value: ExtensionsHubTab;
   label: string;
 }> = [
-  { value: "overview", label: "总览" },
+  { value: "overview", get label() { return translateUi("总览", "Overview") } },
   { value: "skills", label: "Skills Hub" },
   { value: "mcp", label: "MCP" },
-  { value: "components", label: "可信组件" },
-  { value: "sandbox", label: "沙箱" },
+  { value: "components", get label() { return translateUi("可信组件", "Trusted components") } },
+  { value: "sandbox", get label() { return translateUi("沙箱", "Sandbox") } },
 ];
 
 /** Legacy tab params from removed tabs redirect to their merged destination. */
@@ -120,6 +123,9 @@ function normalizeHubTab(raw: string | null): ExtensionsHubTab {
 
 /** Unified Extensions Center (D-076): single entry for overview (incl. plugins), Skills, MCP, components, sandbox. */
 export function ExtensionsPage() {
+  useUiLocale();
+  const deployment = useDesktopDeployment();
+  const isDesktop = isWindowsDesktop(deployment.data);
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = normalizeHubTab(searchParams.get("extensionTab"));
 
@@ -134,18 +140,18 @@ export function ExtensionsPage() {
   return (
     <PageFrame>
       <PageIntro
-        description="MCP、Skills、插件、可信组件与沙箱的统一入口。安装、秘密、权限、扫描与沙箱执行均由后端完成。"
+        description={translateUi("MCP、Skills、插件、可信组件与沙箱的统一入口。安装、秘密、权限、扫描与沙箱执行均由后端完成。", "Manage MCP, skills, plugins, trusted components and the sandbox. Installation, secrets, permissions, scans and sandbox execution are handled by the server.")}
         eyebrow="Extensions hub"
-        title="扩展中心"
+        title={translateUi("扩展中心", "Extensions")}
       />
       <Tabs onValueChange={setTab} value={tab}>
         <TabsList
-          aria-label="扩展中心分区"
+          aria-label={translateUi("扩展中心分区", "Extension categories")}
           className="h-auto w-full flex-wrap justify-start gap-1"
         >
           {HUB_TABS.map((item) => (
             <TabsTrigger key={item.value} value={item.value}>
-              {item.label}
+              {item.value === "sandbox" && isDesktop ? translateUi("运行环境", "Runtime") : item.label}
             </TabsTrigger>
           ))}
         </TabsList>
@@ -178,7 +184,7 @@ export function ExtensionsPage() {
           <ComponentAdministration />
         </TabsContent>
         <TabsContent className="mt-5 space-y-5" value="sandbox">
-          <SandboxAdministration />
+          <RuntimeAdministration><SandboxAdministration /></RuntimeAdministration>
         </TabsContent>
       </Tabs>
     </PageFrame>
@@ -190,6 +196,7 @@ export function ExtensionsOverviewPanel({
 }: {
   embedded?: boolean;
 }) {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const queryClient = useQueryClient();
   const plugins = useQuery({ queryKey: workspaceQueryKey(workspaceId, "plugins"), queryFn: listPlugins });
@@ -224,8 +231,8 @@ export function ExtensionsOverviewPanel({
     onSuccess: ({ updated, failed, enabled }) => {
       pluginSelection.removeIds(updated);
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "plugins") });
-      if (failed === 0) toast.success(`已${enabled ? "启用" : "停用"} ${updated.length} 个插件`);
-      else if (updated.length > 0) toast.warning(`已${enabled ? "启用" : "停用"} ${updated.length} 个插件，${failed} 个失败`);
+      if (failed === 0) toast.success(`已${enabled ? translateUi("启用", "Enable") : translateUi("停用", "Disable")} ${updated.length} 个插件`);
+      else if (updated.length > 0) toast.warning(`已${enabled ? translateUi("启用", "Enable") : translateUi("停用", "Disable")} ${updated.length} 个插件，${failed} 个失败`);
       else toast.error("批量更新插件状态失败");
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : "批量更新插件状态失败"),
@@ -285,7 +292,7 @@ export function ExtensionsOverviewPanel({
       capabilities: server.discovered_tools,
     })),
     ...installedPlugins.map((plugin) => ({
-      category: plugin.plugin_type === "trusted_component" ? "可信组件" : "插件",
+      category: plugin.plugin_type === "trusted_component" ? translateUi("可信组件", "Trusted components") : "插件",
       description: plugin.plugin_type === "document_processor"
         ? "处理上传的文档，为学习与对话提供可读取的内容。"
         : plugin.plugin_type === "trusted_component"
@@ -366,7 +373,7 @@ export function ExtensionsOverviewPanel({
               variant={pluginSelection.multiSelect ? "secondary" : "outline"}
             >
               <SquareCheck className="size-4" />
-              {pluginSelection.multiSelect ? "退出多选" : "多选"}
+              {pluginSelection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
             </Button>
           ) : null}
         </div>
@@ -383,10 +390,10 @@ export function ExtensionsOverviewPanel({
                 disabled={pluginBusy}
                 onCheckedChange={(checked) => pluginSelection.toggleVisible(checked === true)}
               />
-              全选当前列表
+              {translateUi("全选当前列表", "Select all listed")}
             </label>
             <span className="tabular-nums text-muted-foreground">
-              已选 {pluginSelection.selectedCount} 个
+              {translateUi("已选", "Selected ")} {pluginSelection.selectedCount} {translateUi("个", " items")}
             </span>
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
               <Button
@@ -411,7 +418,7 @@ export function ExtensionsOverviewPanel({
                 size="xs"
                 variant="ghost"
               >
-                取消选择
+                {translateUi("取消选择", "Deselect")}
               </Button>
             </div>
           </div>
@@ -456,7 +463,7 @@ export function ExtensionsOverviewPanel({
                 </div>
                 <div className="flex items-center gap-3">
                   <Label className="text-xs" htmlFor={`plugin-${plugin.id}`}>
-                    {plugin.enabled ? "启用" : "停用"}
+                    {plugin.enabled ? translateUi("启用", "Enable") : translateUi("停用", "Disable")}
                   </Label>
                   <Switch
                     checked={plugin.enabled}
@@ -516,6 +523,7 @@ export function InstallMcpDialog({
   busy: boolean;
   onInstall: (payload: MCPServerCreate) => void;
 }) {
+  useUiLocale();
   const [open, setOpen] = useState(false);
   const [serverKey, setServerKey] = useState("");
   const [serverKeyError, setServerKeyError] = useState("");
@@ -528,6 +536,8 @@ export function InstallMcpDialog({
   const [resourceUris, setResourceUris] = useState("");
   const [promptNames, setPromptNames] = useState("");
   const [transport, setTransport] = useState<"streamable_http" | "stdio">("streamable_http");
+  const deployment = useDesktopDeployment();
+  const isDesktop = isWindowsDesktop(deployment.data);
   const [permissions, setPermissions] = useState("network");
   const [installTab, setInstallTab] = useState("market");
   const applyRegistryItem = (detail: McpRegistryDetail) => {
@@ -649,7 +659,7 @@ export function InstallMcpDialog({
               )}
             </Label>
             <Label>
-              显示名称
+              {translateUi("显示名称", "Display name")}
               <Input
                 onChange={(event) => setDisplayName(event.currentTarget.value)}
                 required
@@ -657,7 +667,7 @@ export function InstallMcpDialog({
               />
             </Label>
             <Label>
-              来源
+              {translateUi("来源", "Source")}
               <Input
                 onChange={(event) => setSource(event.currentTarget.value)}
                 placeholder="https://provider.example"
@@ -666,7 +676,7 @@ export function InstallMcpDialog({
               />
             </Label>
             <Label>
-              版本
+              {translateUi("版本", "Version")}
               <Input
                 onChange={(event) => setVersion(event.currentTarget.value)}
                 required
@@ -674,7 +684,7 @@ export function InstallMcpDialog({
               />
             </Label>
           </div>
-          <Label>传输方式<select className="mt-2 h-9 w-full rounded-lg border border-input bg-background px-3 text-sm" value={transport} onChange={event => setTransport(event.target.value as "streamable_http" | "stdio")}><option value="streamable_http">Streamable HTTP</option><option value="stdio">stdio（隔离沙箱）</option></select></Label>
+          <Label>传输方式<select className="mt-2 h-9 w-full rounded-lg border border-input bg-background px-3 text-sm" value={transport} onChange={event => setTransport(event.target.value as "streamable_http" | "stdio")}><option value="streamable_http">Streamable HTTP</option><option value="stdio">{isDesktop ? 'stdio（本机 Windows）' : 'stdio（隔离沙箱）'}</option></select></Label>
           <Label>
             Endpoint URL
             <Input
@@ -714,7 +724,7 @@ export function InstallMcpDialog({
           </Label>
           <DialogFooter>
             <Button disabled={busy} type="submit">
-              {busy ? "注册中…" : "注册"}
+              {busy ? "注册中…" : translateUi("注册", "Sign up")}
             </Button>
           </DialogFooter>
         </form>
@@ -732,6 +742,7 @@ function InstallSkillDialog({
   busy: boolean;
   onInstall: (payload: SkillCreate) => void;
 }) {
+  useUiLocale();
   const [skillKey, setSkillKey] = useState("");
   const [name, setName] = useState("");
   const [source, setSource] = useState("");
@@ -782,7 +793,7 @@ function InstallSkillDialog({
               />
             </Label>
             <Label>
-              名称
+              {translateUi("名称", "Name")}
               <Input
                 onChange={(event) => setName(event.currentTarget.value)}
                 required
@@ -791,7 +802,7 @@ function InstallSkillDialog({
             </Label>
           </div>
           <Label>
-            来源
+            {translateUi("来源", "Source")}
             <Input
               onChange={(event) => setSource(event.currentTarget.value)}
               required
@@ -829,6 +840,7 @@ function InvokeMcpDialog({
   tools: string[];
   onInvoke: (tool: string, argumentsJson: Record<string, unknown>) => void;
 }) {
+  useUiLocale();
   const [tool, setTool] = useState(tools[0] ?? "");
   const [argumentsText, setArgumentsText] = useState("{}");
   return (
@@ -846,7 +858,7 @@ function InvokeMcpDialog({
           </DialogDescription>
         </DialogHeader>
         <Label>
-          工具
+          {translateUi("工具", "Tools")}
           <select
             className="mt-2 h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
             onChange={(event) => setTool(event.currentTarget.value)}
@@ -903,6 +915,7 @@ function EditMcpDialog({
   server: MCPServer;
   onSave: (payload: Parameters<typeof updateMcpServer>[1]) => void;
 }) {
+  useUiLocale();
   const manifest = server.manifest_json as Partial<{
     schema_version: "1.0";
     identity: string;
@@ -931,12 +944,12 @@ function EditMcpDialog({
       <DialogTrigger asChild>
         <Button size="xs" variant="outline">
           <Pencil className="size-3" />
-          编辑
+          {translateUi("编辑", "Edit")}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>编辑 {server.display_name}</DialogTitle>
+          <DialogTitle>{translateUi("编辑", "Edit")} {server.display_name}</DialogTitle>
           <DialogDescription>
             修改连接或能力声明后请重新探测。Server Key 与传输类型不可修改。
           </DialogDescription>
@@ -966,16 +979,16 @@ function EditMcpDialog({
         >
           <div className="grid gap-3 sm:grid-cols-2">
             <Label>
-              显示名称
+              {translateUi("显示名称", "Display name")}
               <Input required value={displayName} onChange={(event) => setDisplayName(event.currentTarget.value)} />
             </Label>
             <Label>
-              版本
+              {translateUi("版本", "Version")}
               <Input required value={version} onChange={(event) => setVersion(event.currentTarget.value)} />
             </Label>
           </div>
           <Label>
-            来源
+            {translateUi("来源", "Source")}
             <Input required value={source} onChange={(event) => setSource(event.currentTarget.value)} />
           </Label>
           <Label>
@@ -1004,7 +1017,7 @@ function EditMcpDialog({
           ) : null}
           <DialogFooter>
             <Button disabled={busy} type="submit">
-              {busy ? "保存中…" : "保存配置"}
+              {busy ? translateUi("保存中…", "Saving…") : translateUi("保存配置", "Save settings")}
             </Button>
           </DialogFooter>
         </form>
@@ -1020,6 +1033,7 @@ function BuiltinToolDetailDialog({
   tool: BuiltinNativeTool | null;
   onOpenChange: (open: boolean) => void;
 }) {
+  useUiLocale();
   const [locale, setLocale] = useState<"zh" | "en">("zh");
   const [copied, setCopied] = useState(false);
   const parametersText = tool
@@ -1033,7 +1047,7 @@ function BuiltinToolDetailDialog({
   const descriptionLabel =
     locale === "zh"
       ? zhAvailable
-        ? "中文"
+        ? translateUi("中文", "Chinese")
         : "中文（暂无译文，显示英文原文）"
       : "English";
 
@@ -1095,12 +1109,12 @@ function BuiltinToolDetailDialog({
                         toast.success("已复制 parameters JSON");
                         window.setTimeout(() => setCopied(false), 1500);
                       })
-                      .catch(() => toast.error("复制失败"));
+                      .catch(() => toast.error(translateUi("复制失败", "Copy failed")));
                   }}
                   size="xs"
                   variant="ghost"
                 >
-                  {copied ? "已复制" : "复制"}
+                  {copied ? translateUi("已复制", "Copied") : translateUi("复制", "Copy")}
                 </Button>
               </div>
               <pre className="mt-2 max-h-72 overflow-auto rounded-md bg-muted/60 p-3 font-mono text-xs leading-relaxed">
@@ -1109,7 +1123,7 @@ function BuiltinToolDetailDialog({
             </div>
 
             <div>
-              <p className="text-xs font-medium text-muted-foreground">权限</p>
+              <p className="text-xs font-medium text-muted-foreground">{translateUi("权限", "Permissions")}</p>
               {tool.permissions.length ? (
                 <div className="mt-2 flex flex-wrap gap-1">
                   {tool.permissions.map((permission) => (
@@ -1140,9 +1154,12 @@ function ToolsWorkspace({
   /** When embedded in the hub, show only skills, only mcp, or both. */
   focus?: "all" | "skills" | "mcp";
 }) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const { workspaceId = "" } = useParams();
   const showMcp = focus === "all" || focus === "mcp";
+  const deployment = useDesktopDeployment();
+  const isDesktop = isWindowsDesktop(deployment.data);
   const showSkills = focus === "all" || focus === "skills";
   const servers = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "mcp-servers"),
@@ -1268,7 +1285,7 @@ function ToolsWorkspace({
     onError: (error) => toast.error(error.message),
   });
   const capabilityRefresh = useMutation({
-    mutationFn: refreshMcpServer,
+    mutationFn: (serverId: string) => refreshMcpServer(serverId, isDesktop),
     onSuccess: (result) => {
       toast.success(
         result.snapshot.changed
@@ -1321,8 +1338,8 @@ function ToolsWorkspace({
         grant.decision === "always"
           ? "已启用（总是允许）"
           : grant.decision === "allow_once"
-            ? "允许一次"
-            : "已禁用";
+            ? translateUi("允许一次", "Allow once")
+            : translateUi("已禁用", "Disabled");
       toast.success(`权限决定已保存：${decisionLabel}`);
       refresh();
     },
@@ -1337,7 +1354,7 @@ function ToolsWorkspace({
       serverId: string;
       tool: string;
       argumentsJson: Record<string, unknown>;
-    }) => invokeMcpTool(serverId, tool, argumentsJson),
+    }) => invokeMcpTool(serverId, tool, argumentsJson, isDesktop),
     onSuccess: (invocation) => {
       toast.success(`调用已记录：${invocation.status}`);
       refresh();
@@ -1427,7 +1444,7 @@ function ToolsWorkspace({
         targets.map((server) => {
           if (mode === "enable") return authorizeMcpServer(server.id, "always", server.required_permissions);
           if (mode === "disable") return revokeMcpServer(server.id);
-          if (mode === "refresh") return refreshMcpServer(server.id);
+          if (mode === "refresh") return refreshMcpServer(server.id, isDesktop);
           return deleteMcpServer(server.id);
         }),
       );
@@ -1437,7 +1454,7 @@ function ToolsWorkspace({
       });
       if (mode === "delete") mcpSelection.removeIds(okIds);
       refresh();
-      const label = mode === "enable" ? "启用" : mode === "disable" ? "停用" : mode === "refresh" ? "探测" : "删除";
+      const label = mode === "enable" ? translateUi("启用", "Enable") : mode === "disable" ? translateUi("停用", "Disable") : mode === "refresh" ? "探测" : translateUi("删除", "Delete");
       const failed = targets.length - okIds.length;
       if (failed === 0) toast.success(`已${label} ${okIds.length} 个 MCP 服务`);
       else if (okIds.length > 0) toast.warning(`已${label} ${okIds.length} 个 MCP 服务，${failed} 个失败`);
@@ -1472,7 +1489,7 @@ function ToolsWorkspace({
       );
       const okCount = results.filter((result) => result.status === "fulfilled").length;
       refresh();
-      const label = mode === "enable" ? "启用" : "禁用";
+      const label = mode === "enable" ? translateUi("启用", "Enable") : translateUi("禁用", "Disable");
       if (okCount === targets.length) toast.success(`已${label} ${okCount} 个 Skill`);
       else if (okCount > 0) toast.warning(`已${label} ${okCount} 个 Skill，${targets.length - okCount} 个失败`);
       else toast.error(`批量${label}失败`);
@@ -1559,7 +1576,7 @@ function ToolsWorkspace({
               />
             </Label>
             <Label>
-              输入当前账户密码
+              {translateUi("输入当前账户密码", "Enter your account password")}
               <Input
                 autoComplete="current-password"
                 onChange={(event) => setDeletePassword(event.currentTarget.value)}
@@ -1582,8 +1599,8 @@ function ToolsWorkspace({
               variant="destructive"
             >
               {confirmSkillDeleteMutation.isPending
-                ? "正在删除…"
-                : "由我本人确认永久删除"}
+                ? translateUi("正在删除…", "Deleting…")
+                : translateUi("由我本人确认永久删除", "I confirm permanent deletion")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1664,7 +1681,7 @@ function ToolsWorkspace({
                 variant={mcpSelection.multiSelect ? "secondary" : "outline"}
               >
                 <SquareCheck className="size-4" />
-                {mcpSelection.multiSelect ? "退出多选" : "多选"}
+                {mcpSelection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
               </Button>
             ) : null}
           </div>
@@ -1690,10 +1707,10 @@ function ToolsWorkspace({
                   disabled={batchExtBusy}
                   onCheckedChange={(checked) => mcpSelection.toggleVisible(checked === true)}
                 />
-                全选当前列表
+                {translateUi("全选当前列表", "Select all listed")}
               </label>
               <span className="tabular-nums text-muted-foreground">
-                已选 {mcpSelection.selectedCount} 个
+                {translateUi("已选", "Selected ")} {mcpSelection.selectedCount} {translateUi("个", " items")}
               </span>
               <div className="ml-auto flex flex-wrap items-center gap-1.5">
                 <Button
@@ -1740,11 +1757,11 @@ function ToolsWorkspace({
                   variant="destructive"
                 >
                   <Trash2 className="size-3" />
-                  批量删除
+                  {translateUi("批量删除", "Delete selected")}
                 </Button>
                 {mcpSelection.selectedCount > 0 ? (
                   <Button disabled={batchExtBusy} onClick={mcpSelection.clear} size="xs" type="button" variant="ghost">
-                    取消选择
+                    {translateUi("取消选择", "Deselect")}
                   </Button>
                 ) : null}
               </div>
@@ -1772,7 +1789,7 @@ function ToolsWorkspace({
                       <StatePill status={server.status} />
                     </div>
                     <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
-                      {server.endpoint_url ?? "stdio runner 未配置"}
+                      {server.endpoint_url ?? (isDesktop ? (server.native_launch?.configuration_error ? '本机规范暂时不可读' : server.native_launch?.cwd || '本机启动规范未配置') : 'stdio runner 未配置')}
                     </p>
                     <div className="mt-2 space-y-1.5">
                       <p className="text-[11px] text-muted-foreground">
@@ -1789,10 +1806,10 @@ function ToolsWorkspace({
                         ) : null}
                       </div>
                       <p className="text-[11px] text-muted-foreground">
-                        已审核调用范围：{server.requested_tools.join("、") || "无"}
+                        已审核调用范围：{server.requested_tools.join("、") || translateUi("无", "None")}
                       </p>
                       <p className="text-[11px] text-muted-foreground">
-                        Agent 自动调用：{server.agent_auto_invoke ? "允许" : "禁止"}
+                        Agent 自动调用：{server.agent_auto_invoke ? translateUi("允许", "Allow") : "禁止"}
                       </p>
                     </div>
                     {server.last_error ? (
@@ -1852,19 +1869,19 @@ function ToolsWorkspace({
                           }
                         }}
                       />
-                      {server.enabled ? "已启用" : "已停用"}
+                      {server.enabled ? translateUi("已启用", "Enabled") : translateUi("已停用", "Disabled")}
                     </label>
                     <Button
                       className="text-destructive hover:text-destructive"
                       disabled={deleteMcpMutation.isPending}
                       onClick={() => {
-                        confirm({ title: `删除「${server.display_name}」？`, description: "将同时移除其凭据、能力快照与授权记录。", label: "删除", destructive: true, run: () => deleteMcpMutation.mutate(server.id) });
+                        confirm({ title: `删除「${server.display_name}」？`, description: "将同时移除其凭据、能力快照与授权记录。", label: translateUi("删除", "Delete"), destructive: true, run: () => deleteMcpMutation.mutate(server.id) });
                       }}
                       size="xs"
                       variant="ghost"
                     >
                       <Trash2 className="size-3" />
-                      删除
+                      {translateUi("删除", "Delete")}
                     </Button>
                   </div>
                 </div>
@@ -1873,7 +1890,7 @@ function ToolsWorkspace({
           </div>
           ) : (
             <p className="py-12 text-center text-sm text-muted-foreground">
-              没有匹配「{mcpSearch.trim()}」的 MCP 服务。
+              {translateUi("没有匹配「", "No files matching “")}{mcpSearch.trim()}」的 MCP 服务。
             </p>
           )
         ) : (
@@ -1902,7 +1919,7 @@ function ToolsWorkspace({
                 variant={skillSelection.multiSelect ? "secondary" : "outline"}
               >
                 <SquareCheck className="size-4" />
-                {skillSelection.multiSelect ? "退出多选" : "多选"}
+                {skillSelection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
               </Button>
             ) : null}
           </div>
@@ -1931,7 +1948,7 @@ function ToolsWorkspace({
                 全选用户 Skills ({filteredUserSkills.length})
               </label>
               <span className="tabular-nums text-muted-foreground">
-                已选 {skillSelection.selectedCount} 个
+                {translateUi("已选", "Selected ")} {skillSelection.selectedCount} {translateUi("个", " items")}
               </span>
               <div className="ml-auto flex flex-wrap items-center gap-1.5">
                 <Button
@@ -1965,11 +1982,11 @@ function ToolsWorkspace({
                   variant="outline"
                 >
                   <RefreshCcw className="size-3" />
-                  检查更新
+                  {translateUi("检查更新", "Check for updates")}
                 </Button>
                 {skillSelection.selectedCount > 0 ? (
                   <Button disabled={batchExtBusy} onClick={skillSelection.clear} size="xs" type="button" variant="ghost">
-                    取消选择
+                    {translateUi("取消选择", "Deselect")}
                   </Button>
                 ) : null}
               </div>
@@ -2055,7 +2072,7 @@ function ToolsWorkspace({
                           })
                         }
                       />
-                      {skill.status === "enabled" ? "启用" : "禁用"}
+                      {skill.status === "enabled" ? translateUi("启用", "Enable") : translateUi("禁用", "Disable")}
                     </label>
                   )}
                   {skill.kind === "agent_skill_package" ||
@@ -2065,7 +2082,7 @@ function ToolsWorkspace({
                       size="xs"
                       variant="outline"
                     >
-                      {skill.is_official ? "查看" : "编辑"}
+                      {skill.is_official ? "查看" : translateUi("编辑", "Edit")}
                     </Button>
                   ) : (
                     <Button
@@ -2074,7 +2091,7 @@ function ToolsWorkspace({
                       size="xs"
                       variant="outline"
                     >
-                      运行
+                      {translateUi("运行", "Run")}
                     </Button>
                   )}
                   <SkillScriptControls key={`${skill.id}-${skill.content_hash}`} skill={skill} workspaceId={workspaceId} />
@@ -2100,7 +2117,7 @@ function ToolsWorkspace({
                       variant="ghost"
                     >
                       <Trash2 className="size-3" />
-                      删除
+                      {translateUi("删除", "Delete")}
                     </Button>
                   ) : null}
                 </div>
@@ -2109,7 +2126,7 @@ function ToolsWorkspace({
             if (!officialSkills.length && !userSkills.length) {
               return (
                 <p className="py-12 text-center text-sm text-muted-foreground">
-                  没有匹配「{skillSearch.trim()}」的 Skill。
+                  {translateUi("没有匹配「", "No files matching “")}{skillSearch.trim()}」的 Skill。
                 </p>
               );
             }

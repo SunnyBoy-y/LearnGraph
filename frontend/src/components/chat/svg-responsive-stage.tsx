@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   useCallback,
   useEffect,
@@ -45,6 +46,7 @@ export function SvgResponsiveStage({
   viewportStyle?: CSSProperties;
   children: ReactNode;
 }) {
+  useUiLocale();
   const hostRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(0);
@@ -257,33 +259,33 @@ export function SvgResponsiveStage({
           role="group"
         >
           <button
-            aria-label="缩小图形"
+            aria-label={translateUi("缩小图形", "Zoom out graphic")}
             className="svg-responsive__btn"
             disabled={!canZoomOut}
             onClick={() => stepZoom(-INLINE_ZOOM_STEP)}
-            title="缩小"
+            title={translateUi("缩小", "Zoom out")}
             type="button"
           >
             <ZoomOut className="size-3.5" aria-hidden="true" />
           </button>
           <span className="svg-responsive__status" aria-live="polite">
-            {effectiveZoom > 1 ? `${scalePercent}%` : effectiveMode === "readable" ? "可读" : "适应"}
+            {effectiveZoom > 1 ? `${scalePercent}%` : effectiveMode === "readable" ? "可读" : translateUi("适应", "Fit")}
           </span>
           <button
-            aria-label="放大图形"
+            aria-label={translateUi("放大图形", "Zoom in graphic")}
             className="svg-responsive__btn"
             disabled={!canZoomIn}
             onClick={() => stepZoom(INLINE_ZOOM_STEP)}
-            title="放大"
+            title={translateUi("放大", "Zoom in")}
             type="button"
           >
             <ZoomIn className="size-3.5" aria-hidden="true" />
           </button>
           <button
-            aria-label={effectiveMode === "readable" ? "适应容器宽度" : "恢复可读宽度"}
+            aria-label={effectiveMode === "readable" ? translateUi("适应容器宽度", "Fit container width") : translateUi("恢复可读宽度", "Restore readable width")}
             className="svg-responsive__btn"
             onClick={toggleMode}
-            title={effectiveMode === "readable" ? "适应容器宽度" : "恢复可读宽度"}
+            title={effectiveMode === "readable" ? translateUi("适应容器宽度", "Fit container width") : translateUi("恢复可读宽度", "Restore readable width")}
             type="button"
           >
             {effectiveMode === "readable" ? (
@@ -294,10 +296,10 @@ export function SvgResponsiveStage({
           </button>
           {hasInlineOverride && (
             <button
-              aria-label="恢复默认比例"
+              aria-label={translateUi("恢复默认比例", "Reset scale")}
               className="svg-responsive__btn"
               onClick={resetInline}
-              title="恢复默认比例"
+              title={translateUi("恢复默认比例", "Reset scale")}
               type="button"
             >
               <RotateCcw className="size-3.5" aria-hidden="true" />
@@ -308,7 +310,7 @@ export function SvgResponsiveStage({
               aria-label={`放大查看 ${label}`}
               className="svg-responsive__btn"
               onClick={onOpenViewer}
-              title="放大查看"
+              title={translateUi("放大查看", "Enlarge")}
               type="button"
             >
               <Maximize2 className="size-3.5" aria-hidden="true" />

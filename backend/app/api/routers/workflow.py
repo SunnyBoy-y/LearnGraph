@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, status
 from sqlalchemy import select
 
-from app.api.deps import CurrentWorkspace, DB
+from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.core.errors import AppError
 from app.domain.models import ChatSession, GraphNode, Project, Roadmap
 from app.domain.schemas.chat import SessionUpdateRequest, SessionView
@@ -150,7 +150,14 @@ def reorder_pinned_projects(payload: ProjectReorderRequest, db: DB, context: Cur
     ]
 
 @router.post("/projects", response_model=ProjectView, status_code=status.HTTP_201_CREATED)
-def create_project(payload: ProjectCreate, db: DB, context: CurrentWorkspace): return service(db, context).create_project(payload)
+def create_project(payload: ProjectCreate, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    return WorkflowService(db, context.workspace, context.principal, settings).create_project(payload)
+
+
+@router.post("/desktop/project-directory")
+def choose_project_directory(context: CurrentWorkspace, settings: AppSettings):
+    from app.services.desktop_projects import choose_directory
+    return choose_directory(settings, context.workspace_id, context.principal)
 
 @router.post("/graphs/{graph_id}/learning-folder", response_model=ProjectView)
 def open_graph_folder(graph_id: str, db: DB, context: CurrentWorkspace):

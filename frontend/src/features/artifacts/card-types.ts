@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { extractSvgMarkup } from "@/features/chat/response-composer";
 import type { ArtifactCard, ArtifactCardKind } from "@/types/artifacts";
 
@@ -103,7 +104,7 @@ const ARTIFACT_KIND_META: Record<ArtifactGalleryKind, ArtifactKindMeta> = {
   svg: {
     kind: "svg",
     badgeLabel: "SVG",
-    filterLabel: "SVG 图形",
+    get filterLabel() { return translateUi("SVG 图形", "SVG graphic") },
     actionLabel: "查看预览",
     modeLabel: "静态图形 · 放大查看",
   },
@@ -209,5 +210,5 @@ export function formatRelativeUpdateTime(value: string): string {
   if (dayDiff === 0) return "今天更新";
   if (dayDiff === 1) return "昨天更新";
   if (dayDiff > 1 && dayDiff <= 7) return `${dayDiff} 天前更新`;
-  return `${date.toLocaleDateString()} 更新`;
+  return translateUi("{v0} 更新", "Updated {v0}", { v0: String(date.toLocaleDateString()) });
 }

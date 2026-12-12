@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from app.providers.ports.transcription import TranscriptionResult
+from app.providers.ports.transcription import TranscriptionResult, normalize_transcription_segments
 
 # DashScope 录音文件识别（异步提交 + 轮询）只对这批模型开放。qwen3-asr-flash
 # 系列是同步通道（compatible-mode input_audio），不进异步任务。
@@ -155,6 +155,7 @@ class OpenAICompatibleTranscriptionProvider:
             text=text,
             language=payload.get("language") if isinstance(payload.get("language"), str) else language,
             duration_seconds=float(duration) if isinstance(duration, (int, float)) else None,
+            segments=normalize_transcription_segments(payload.get("segments"), duration),
             request_id=response.headers.get("x-request-id"),
             usage=(
                 {key: int(value) for key, value in payload["usage"].items() if isinstance(value, int)}

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ChevronLeft,
@@ -5,9 +6,12 @@ import {
   FileQuestion,
   Minus,
   Plus,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 
 import { AudioLearningPlayer } from "@/components/resources/audio-learning-player";
+import { AudioStudyProvider } from "@/components/resources/audio-study-provider";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { filePreviewBlobKey, resolveFilePreviewKind } from "@/lib/file-preview";
@@ -15,6 +19,10 @@ import type { HeightMode } from "@/lib/artifact-frame-size";
 import { blobFileSource, type SeekableFile } from "@/lib/seekable-file";
 import { EpubViewer } from "./epub-viewer";
 import { RangeTextViewer } from "./range-text-viewer";
+import { PdfAnnotationToolbar, PdfToolButton } from "./pdf-annotation-toolbar";
+import { usePdfInk, type PdfReaderTool } from "./pdf-ink";
+import { PdfOriginalActions } from "./pdf-original-actions";
+import { toast } from "@/lib/notifications";
 import {
   BlobImage,
   ExcelWorkbookViewer,
@@ -89,6 +97,7 @@ export interface FilePreviewCanvasProps {
   pdfThumbnailHost?: HTMLElement | null;
   onPdfPageChange?: (page: number) => void;
   onPdfPageCountChange?: (count: number) => void;
+  pdfInkKey?: string;
 }
 
 export const FilePreviewCanvas = memo(function FilePreviewCanvas(props: FilePreviewCanvasProps) {
@@ -125,7 +134,9 @@ function FilePreviewDocument({
   pdfThumbnailHost,
   onPdfPageChange,
   onPdfPageCountChange,
+  pdfInkKey,
 }: FilePreviewCanvasProps) {
+  useUiLocale();
   const kind = resolveFilePreviewKind(filename, mimeType);
   const seekable = useMemo(() => source ?? (blob ? blobFileSource(blob) : undefined), [source, blob]);
   const [internalPageNumber, setInternalPageNumber] = useState(1);
@@ -134,6 +145,21 @@ function FilePreviewDocument({
   const [autoFit, setAutoFit] = useState(true);
   const [effectiveScale, setEffectiveScale] = useState(1);
   const [pdfTheme, setPdfTheme] = useState<PdfBackgroundTheme>("paper");
+  const [pdfReady, setPdfReady] = useState(false);
+  const [pdfTool, setPdfTool] = useState<PdfReaderTool>("select");
+  const [penColor, setPenColor] = useState("#dc2626");
+  const [markerColor, setMarkerColor] = useState("#eab308");
+  const [penSize, setPenSize] = useState(2);
+  const [markerSize, setMarkerSize] = useState(16);
+  const [fullscreen, setFullscreen] = useState(false);
+  const inkStore = usePdfInk(pdfInkKey);
+  const ink = useMemo(() => ({
+    tool: !inkStore.writable && (pdfTool === "pen" || pdfTool === "marker" || pdfTool === "eraser") ? "select" as const : pdfTool,
+    color: pdfTool === "marker" ? markerColor : penColor,
+    size: pdfTool === "marker" ? markerSize : penSize,
+    strokesByPage: inkStore.strokesByPage,
+    onChange: inkStore.onChange,
+  }), [inkStore.writable, inkStore.strokesByPage, inkStore.onChange, pdfTool, penColor, markerColor, penSize, markerSize]);
   const canvasRef = useRef<HTMLDivElement>(null);
   const pageNumber = pdfPage ?? internalPageNumber;
   const setPageNumber = (next: number | ((current: number) => number)) => {
@@ -142,6 +168,7 @@ function FilePreviewDocument({
     onPdfPageChange?.(resolved);
   };
   const handlePdfDocument = useCallback((pages: number) => {
+    setPdfReady(true);
     setPageCount(pages);
     onPdfPageCountChange?.(pages);
     if (pdfPage === undefined) {
@@ -194,20 +221,41 @@ function FilePreviewDocument({
     return () => canvas.removeEventListener("wheel", wheel);
   }, [kind, zoomPdf]);
   const isSvg = mimeType.toLowerCase().includes("svg") || /\.svgz?$/i.test(filename);
+  useEffect(() => {
+    const update = () => setFullscreen(document.fullscreenElement === canvasRef.current);
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
   return (
     <div
       ref={canvasRef}
       className={cn("file-preview-canvas min-h-0 min-w-0", className)}
       data-image-interactive={kind === "image" && imageInteractive ? "true" : undefined}
       data-preview-kind={kind}
+      onKeyDown={event => {
+        if (kind !== "pdf" || event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable=true], [data-slot=popover-content], [data-slot=alert-dialog-content], [role=menu]")) return;
+        const key = event.key.toLowerCase();
+        if (key === "escape" && pdfTool !== "select") {
+          event.preventDefault();
+          event.stopPropagation();
+          setPdfTool("select");
+        } else if ((event.ctrlKey || event.metaKey) && !event.altKey && (key === "z" || key === "y")) {
+          if (!inkStore.writable) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (key === "y" || event.shiftKey) inkStore.redo();
+          else inkStore.undo();
+        }
+      }}
     >
       {kind === "pdf" ? (
         <>
-          <div className="file-preview-toolbar">
-            <Button aria-label="上一页" disabled={pageNumber <= 1} onClick={() => setPageNumber((value) => value - 1)} size="icon-sm" variant="ghost"><ChevronLeft /></Button>
+          <div className="file-preview-toolbar file-preview-toolbar--pdf">
+          <div className="pdf-navigation-toolbar" role="group" aria-label={translateUi("PDF 页面与视图", "PDF pages and view")}>
+            <Button aria-label={translateUi("上一页", "Previous page")} disabled={pageNumber <= 1} onClick={() => setPageNumber((value) => value - 1)} size="icon-sm" variant="ghost"><ChevronLeft /></Button>
             <div className="flex items-center gap-1 text-xs tabular-nums">
               <input
-                aria-label="跳转到指定页码"
+                aria-label={translateUi("跳转到指定页码", "Go to page")}
                 className="h-6 w-11 rounded border border-input bg-background px-1 text-center text-xs tabular-nums focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 inputMode="numeric"
                 onBlur={commitPageDraft}
@@ -223,25 +271,25 @@ function FilePreviewDocument({
               />
               <span className="text-muted-foreground">/ {pageCount}</span>
             </div>
-            <Button aria-label="下一页" disabled={pageNumber >= pageCount} onClick={() => setPageNumber((value) => value + 1)} size="icon-sm" variant="ghost"><ChevronRight /></Button>
+            <Button aria-label={translateUi("下一页", "Next page")} disabled={pageNumber >= pageCount} onClick={() => setPageNumber((value) => value + 1)} size="icon-sm" variant="ghost"><ChevronRight /></Button>
             <span className="mx-1 h-4 w-px bg-border" />
-            <Button aria-label="缩小 PDF" onClick={() => zoomPdf(-0.15)} size="icon-sm" variant="ghost"><Minus /></Button>
+            <Button aria-label={translateUi("缩小 PDF", "Zoom out PDF")} onClick={() => zoomPdf(-0.15)} size="icon-sm" variant="ghost"><Minus /></Button>
             <button
-              aria-label="PDF 适应宽度"
+              aria-label={translateUi("PDF 适应宽度", "Fit PDF width")}
               aria-pressed={autoFit}
               className="w-12 rounded py-0.5 text-center text-[11px] hover:bg-muted"
               onClick={() => {
                 setAutoFit(true);
                 setScale(1);
               }}
-              title="自适应宽度（重置缩放）"
+              title={translateUi("自适应宽度（重置缩放）", "Fit width (reset zoom)")}
               type="button"
             >
               {Math.round(displayScale * 100)}%
             </button>
-            <Button aria-label="放大 PDF" onClick={() => zoomPdf(0.15)} size="icon-sm" variant="ghost"><Plus /></Button>
+            <Button aria-label={translateUi("放大 PDF", "Zoom in PDF")} onClick={() => zoomPdf(0.15)} size="icon-sm" variant="ghost"><Plus /></Button>
             <span className="mx-1 h-4 w-px bg-border" />
-            <div aria-label="PDF 阅读背景" className="flex items-center gap-1" role="group">
+            <div aria-label={translateUi("PDF 阅读背景", "PDF background")} className="flex items-center gap-1" role="group">
               {([
                 ["paper", "纸白", "bg-white"],
                 ["warm", "柔和", "bg-[#e9dfc8]"],
@@ -258,6 +306,17 @@ function FilePreviewDocument({
                 />
               ))}
             </div>
+            <PdfToolButton label={fullscreen ? translateUi("退出 PDF 全屏", "Exit PDF fullscreen") : translateUi("PDF 全屏", "PDF fullscreen")} onClick={() => {
+              const request = document.fullscreenElement === canvasRef.current ? document.exitFullscreen?.() : canvasRef.current?.requestFullscreen?.();
+              if (!request) toast.error(translateUi("当前环境不支持全屏", "Fullscreen is not supported here."));
+              else void request.catch(() => toast.error(translateUi("无法进入全屏", "Could not enter fullscreen.")));
+            }}>{fullscreen ? <Minimize2 /> : <Maximize2 />}</PdfToolButton>
+            <PdfOriginalActions source={seekable} filename={filename} page={pageNumber} />
+          </div>
+          <PdfAnnotationToolbar ink={ink} store={inkStore} ready={pdfReady} page={pageNumber}
+            onToolChange={tool => { window.getSelection()?.removeAllRanges(); setPdfTool(tool); }}
+            onColorChange={pdfTool === "marker" ? setMarkerColor : setPenColor}
+            onSizeChange={pdfTool === "marker" ? setMarkerSize : setPenSize} />
           </div>
           <PdfDocumentViewer
             blob={blob}
@@ -277,6 +336,7 @@ function FilePreviewDocument({
             onEffectiveScaleChange={setEffectiveScale}
             scale={scale}
             theme={pdfTheme}
+            ink={ink}
           />
         </>
       ) : kind === "epub" && seekable ? (
@@ -290,10 +350,10 @@ function FilePreviewDocument({
       ) : kind === "spreadsheet" && blob ? (
         <ExcelWorkbookViewer blob={blob} filename={filename} mimeType={mimeType} onTextSelection={onTextSelection} />
       ) : kind === "audio" ? (
-        <div className="audio-document-workspace">
+        <AudioStudyProvider><div className="audio-document-workspace">
           <AudioLearningPlayer blob={blob} url={mediaUrl} filename={filename} />
           {audioDetails}
-        </div>
+        </div></AudioStudyProvider>
       ) : kind === "video" ? (
         <VideoPreview blob={blob} url={mediaUrl} filename={filename} />
       ) : kind === "image" ? (

@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 /**
  * Learning-plan model layer (pure): vocabulary, learning-day ⇄ date adapters,
  * the Roadmap → plan projection, drift detection and the add/reschedule
@@ -53,10 +54,10 @@ export function planActionRouting(actionType: string): PlanActionRouting {
 /** Task status vocabulary — never a mastery claim. */
 const PLAN_STATUS_LABELS: Record<string, string> = {
   pending: "待开始",
-  in_progress: "进行中",
-  completed: "已完成",
+  get in_progress() { return translateUi("进行中", "In progress") },
+  get completed() { return translateUi("已完成", "Completed") },
   blocked: "待解锁",
-  archived: "已归档",
+  get archived() { return translateUi("已归档", "Archived") },
 };
 
 export function planStatusLabel(status: string): string {
@@ -148,8 +149,8 @@ export function planDayIndexForDate(
 /** "今天" / "明天" / "周二" / "9月20日" — never D1/D2. */
 export function planDayHeadline(date: Date, today: Date): string {
   const diff = calendarDayDiff(date, today);
-  if (diff === 0) return "今天";
-  if (diff === 1) return "明天";
+  if (diff === 0) return translateUi("今天", "Today");
+  if (diff === 1) return translateUi("明天", "Tomorrow");
   if (diff === 2) return "后天";
   if (diff > 2 && diff < 7) return WEEKDAY_LABELS[date.getDay()];
   return planMonthDayLabel(date);
@@ -550,9 +551,9 @@ export function planNodeMarkers(
       diff < 0
         ? "补做"
         : diff === 0
-          ? "今天"
+          ? translateUi("今天", "Today")
           : diff === 1
-            ? "明天"
+            ? translateUi("明天", "Tomorrow")
             : diff <= 6
               ? WEEKDAY_LABELS[item.date.getDay()]
               : "计划中";

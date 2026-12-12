@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { selectionExplanationParentMap } from '@/features/chat/selection-explanation'
 import { getSessionActivitySnapshot, sortSidebarSessions } from '@/lib/session-activity'
 
@@ -17,6 +18,7 @@ export type SidebarSession = {
 export type SidebarProject = {
   id: string;
   title: string;
+  localPath?: string;
   status: string;
   sessions: SidebarSession[];
   /** Old stored projects omit graph bindings and remain valid. */
@@ -42,7 +44,7 @@ export function toSidebarSession(session: {
 }): SidebarSession {
   return {
     id: session.id,
-    title: session.title || "新会话",
+    title: session.title || translateUi("新会话", "New chat"),
     pinned: session.pinned,
     status: session.status,
     updated_at: session.updated_at ?? null,
@@ -133,6 +135,6 @@ export function branchRowDisplayTitle(
 ): string {
   const match = /^(?:分支\.)+(.*)$/.exec(title.trim());
   if (!match) return title;
-  const base = match[1].trim() || "未命名会话";
+  const base = match[1].trim() || translateUi("未命名会话", "Untitled chat");
   return legacyBranchIndex ? `${base}（${legacyBranchIndex}）` : base;
 }

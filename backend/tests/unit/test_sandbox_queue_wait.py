@@ -264,7 +264,7 @@ def test_subagents_have_no_queue_deadline_including_historical_jobs(context, mon
     db.commit()
     dispatched = []
     monkeypatch.setattr(scheduler, '_get_executor', lambda *_: SimpleNamespace(
-        submit=lambda function, job_id: dispatched.append(job_id)))
+        submit=lambda function, job_id, token: dispatched.append(job_id)))
     service.schedule_once()
     db.refresh(child); db.refresh(command)
     assert child.status == 'STARTING' and child.id in dispatched

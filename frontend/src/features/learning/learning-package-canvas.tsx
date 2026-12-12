@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -317,6 +318,7 @@ function LearningPackageCanvasView({
   replayOnOpen = false,
   replayKey = "learning-package",
 }: LearningPackageCanvasViewProps) {
+  useUiLocale();
   const blueprint = manifest?.blueprint;
   const lesson = manifest?.lesson;
   const activity = manifest?.activity;
@@ -377,7 +379,7 @@ function LearningPackageCanvasView({
           <header className="learning-canvas-header">
             <div className="learning-canvas-header__topline">
               <span className="learning-canvas-eyebrow">
-                <BookOpen className="size-4" aria-hidden="true" /> 学习包
+                <BookOpen className="size-4" aria-hidden="true" /> {translateUi("学习包", "Learning package")}
               </span>
               <Button
                 aria-controls={`learning-package-body-${replayKey}`}
@@ -417,7 +419,7 @@ function LearningPackageCanvasView({
                       <li key={objective}>{objective}</li>
                     ))}
                   </ul>
-                  <span>预计 {blueprint.estimated_minutes} 分钟</span>
+                  <span>预计 {blueprint.estimated_minutes} {translateUi("分钟", " minutes")}</span>
                 </div>
                 {["failed", "cancelled", "skipped"].includes(buildStatus ?? "") && onBuild ? (
                   <Button size="sm" onClick={onBuild} disabled={buildPending}>
@@ -576,6 +578,7 @@ function LearningPackageCanvasContent({
   sessionId,
   learningNode,
 }: LearningPackageCanvasHostProps) {
+  useUiLocale();
   const navigate = useNavigate();
   const client = useQueryClient();
   const nodeId = learningNode.nodeId;
@@ -633,7 +636,7 @@ function LearningPackageCanvasContent({
     },
   });
   if (!nodeId) return null;
-  if (query.isPending) return <LoadingBlock label="学习包" />;
+  if (query.isPending) return <LoadingBlock label={translateUi("学习包", "Learning package")} />;
   if (!query.data) {
     return <div className="learning-canvas-error" role="alert"><p>{query.error?.message ?? "学习包暂时无法读取。"}</p><Button variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>重新读取学习包</Button></div>;
   }

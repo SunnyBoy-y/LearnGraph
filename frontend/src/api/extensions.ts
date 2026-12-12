@@ -36,6 +36,8 @@ import type {
 
 import { apiClient } from "./client";
 
+export const NATIVE_MCP_OPERATION_TIMEOUT_MS = 420_000;
+
 export function listMcpServers(): Promise<MCPServer[]> {
   return apiClient.get<MCPServer[]>("/mcp/servers");
 }
@@ -50,9 +52,11 @@ export function listBuiltinNativeTools(): Promise<BuiltinNativeTool[]> {
   return apiClient.get<BuiltinNativeTool[]>("/skills/builtin-tools");
 }
 
-export function refreshMcpServer(serverId: string): Promise<MCPRefreshResult> {
+export function refreshMcpServer(serverId: string, native = false): Promise<MCPRefreshResult> {
   return apiClient.post<MCPRefreshResult>(
     `/mcp/servers/${encodeURIComponent(serverId)}/refresh`,
+    undefined,
+    native ? {timeoutMs:NATIVE_MCP_OPERATION_TIMEOUT_MS} : {},
   );
 }
 
@@ -75,6 +79,7 @@ export function invokeMcpTool(
   serverId: string,
   toolName: string,
   argumentsJson: Record<string, unknown>,
+  native = false,
 ): Promise<ExtensionInvocation> {
   return apiClient.post<
     ExtensionInvocation,
@@ -82,7 +87,7 @@ export function invokeMcpTool(
   >(`/mcp/servers/${encodeURIComponent(serverId)}/invoke`, {
     tool_name: toolName,
     arguments: argumentsJson,
-  });
+  }, native ? {timeoutMs:NATIVE_MCP_OPERATION_TIMEOUT_MS} : {});
 }
 
 export function revokeMcpServer(serverId: string): Promise<MCPServer> {

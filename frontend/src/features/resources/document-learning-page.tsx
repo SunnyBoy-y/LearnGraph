@@ -1,3 +1,5 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
+import { pdfInkStorageKey } from "@/components/resources/pdf-ink";
 import {
   useEffect,
   useLayoutEffect,
@@ -23,6 +25,8 @@ import {
   Paperclip,
   RefreshCw,
   Sparkles,
+  Languages,
+  GitBranch,
 } from "lucide-react";
 import { toast } from '@/lib/notifications';
 
@@ -40,6 +44,10 @@ import {
 } from "@/api/files";
 import { listProviders } from "@/api/providers";
 import { createSelectionMark, useReaderMarks, type ReaderMark } from "./reader-marks";
+import { createReaderVocabularyMark, readerVocabularyContext } from "./reader-vocabulary";
+import { resolveReaderMarkLink } from "./reader-mark-link";
+import { ReaderMarksPanel } from "./reader-marks-panel";
+import { ReaderNoteDialog, type ReaderNoteDraft } from "./reader-note-dialog";
 import type { PdfOutlineEntry, PdfPageRect } from "@/components/resources/document-previewers";
 import { getMaterialReadingSummary, linkNodeResource, updateMaterialReadingState } from "@/api/node-resources";
 import { getGraph, listGraphs } from "@/api/graphs";
@@ -51,6 +59,7 @@ import { cacheCreatedSession } from "@/lib/session-queries";
 import type { Session } from "@/types/sessions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   DocumentChatPanel,
@@ -60,6 +69,7 @@ import {
   FilePreviewContent,
 } from "@/components/resources/file-preview-content";
 import { DocumentImageViewer } from "@/components/resources/document-image-viewer";
+import { AudioTranscriptPanel } from "@/components/resources/audio-transcript-panel";
 import { requiresLearningIndex, resolveFilePreviewKind } from "@/lib/file-preview";
 import {
   fileQuestionSuggestions,
@@ -75,6 +85,7 @@ import { workspaceContextBridge } from "@/features/chat/workspace-context-bridge
 import { FileSessionPicker } from "./file-session-picker";
 import { cn } from "@/lib/utils";
 import { useEscapeKey } from "@/lib/list-selection";
+import { englishReadingQuestion, isEnglishReadingSelection, type EnglishReadingAction } from "./english-reading";
 import type {
   DocumentJobEvent,
   DocumentJobStatus,
@@ -193,17 +204,17 @@ function isDocumentJobTerminal(status?: DocumentJobStatus) {
 function documentJobStatusLabel(status: DocumentJobStatus) {
   switch (status) {
     case "queued":
-      return "等待执行";
+      return translateUi("等待执行", "Waiting to run");
     case "running":
-      return "处理中";
+      return translateUi("处理中", "Processing");
     case "completed":
-      return "已完成";
+      return translateUi("已完成", "Completed");
     case "failed":
-      return "失败";
+      return translateUi("失败", "Failed");
     case "cancelled":
-      return "已取消";
+      return translateUi("已取消", "Canceled");
     case "interrupted":
-      return "已中断";
+      return translateUi("已中断", "Interrupted");
   }
 }
 
@@ -215,7 +226,7 @@ function documentJobEventSummary(event: DocumentJobEvent) {
   const fields = [stage, progress === undefined ? undefined : `${progress}%`, errorCode].filter(
     (value): value is string => Boolean(value),
   );
-  return fields.length ? fields.join(" · ") : "已持久化";
+  return fields.length ? fields.join(" · ") : translateUi("已持久化", "Saved");
 }
 
 
@@ -288,6 +299,8 @@ function ReaderGraphDialog({ fileId, workspaceId, mark, onClose }: {
   mark: ReaderMark;
   onClose: () => void;
 }) {
+  useUiLocale();
+  const navigate = useNavigate();
   const client = useQueryClient();
   const [graphId, setGraphId] = useState("");
   const [nodeId, setNodeId] = useState("");
@@ -298,22 +311,26 @@ function ReaderGraphDialog({ fileId, workspaceId, mark, onClose }: {
     enabled: Boolean(graphId),
   });
   const link = useMutation({
-    mutationFn: () => linkNodeResource(graphId, nodeId, {
+    mutationFn: (practice: boolean) => linkNodeResource(graphId, nodeId, {
       resource_kind: "file",
       file_id: fileId,
       locator: "page:" + mark.page,
       page_start: mark.page,
       page_end: mark.page,
-      fragment_label: Array.from(mark.text || mark.note || "论文批注").slice(0, 240).join(""),
+      fragment_label: Array.from(mark.text || mark.note || translateUi("论文批注", "Paper annotations")).slice(0, 240).join(""),
       reason: Array.from(mark.note ?? "").slice(0, 500).join(""),
       source: "user",
       status: "confirmed",
-    }),
-    onSuccess: async () => {
+    }).then(() => ({ practice, nodeId })),
+    onSuccess: async ({ practice, nodeId: linkedNodeId }) => {
       await client.invalidateQueries({ queryKey: ["graph-node-resources", graphId, nodeId] });
       await client.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "material-reading-summary", fileId) });
       toast.success("已关联学习图谱");
       onClose();
+      if (practice) {
+        const query = new URLSearchParams({ tab: "free", node: linkedNodeId, material: "1", file: fileId });
+        navigate(`/w/${workspaceId}/practice?${query}`);
+      }
     },
   });
   const error = graphs.error ?? graph.error ?? link.error;
@@ -322,11 +339,11 @@ function ReaderGraphDialog({ fileId, workspaceId, mark, onClose }: {
       <DialogContent>
         <DialogHeader>
           <DialogTitle>关联到学习图谱</DialogTitle>
-          <DialogDescription>第 {mark.page} 页 · {mark.note}</DialogDescription>
+          <DialogDescription>{translateUi("第", "No. ")} {mark.page} 页 · {mark.note}</DialogDescription>
         </DialogHeader>
         <form className="grid gap-3" onSubmit={(event) => {
           event.preventDefault();
-          if (graphId && nodeId && !link.isPending) link.mutate();
+          if (graphId && nodeId && !link.isPending) link.mutate(false);
         }}>
           <label className="grid gap-1 text-sm">学习图谱
             <select className="rounded border bg-background p-2" value={graphId} disabled={link.isPending} onChange={(event) => {
@@ -346,6 +363,12 @@ function ReaderGraphDialog({ fileId, workspaceId, mark, onClose }: {
           </label>
           {error ? <p role="alert" className="text-sm text-destructive">{error.message}</p> : null}
           <DialogFooter>
+            {readerVocabularyContext(mark) ? (
+              <Button data-reader-practice-handoff type="button" variant="outline" disabled={!graphId || !nodeId || link.isPending}
+                onClick={() => link.mutate(true)}>
+                {translateUi("关联并去原文练习", "Link and practice with source")}
+              </Button>
+            ) : null}
             <Button type="submit" disabled={!nodeId || link.isPending}>{link.isPending ? "正在关联…" : "确认关联"}</Button>
           </DialogFooter>
         </form>
@@ -355,25 +378,33 @@ function ReaderGraphDialog({ fileId, workspaceId, mark, onClose }: {
 }
 
 function DocumentLearningWorkspace() {
+  useUiLocale();
   const { fileId = "", workspaceId = "" } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const activeChunkId = searchParams.get("chunk") ?? undefined;
   const citationLocator = searchParams.get("locator") ?? "";
+  const requestedMark = searchParams.get("mark") ?? "";
+  const handledMark = useRef("");
+  const interruptedMark = useRef("");
+  const [markNotice, setMarkNotice] = useState<string>();
+  function interruptMarkNavigation() {
+    if (requestedMark && handledMark.current !== requestedMark) interruptedMark.current = requestedMark;
+  }
   const [sessionPickerOpen, setSessionPickerOpen] = useState(false);
   const jobId = searchParams.get("job") ?? "";
   const chatSessionId = searchParams.get("chat") ?? "";
   // 阅读选区只是临时状态；只有用户明确点击“询问 AI”后才会成为对话引用。
   const [selected, setSelected] = useState<ReaderSelection | null>(null);
   const [attachedSelections, setAttached] = useState<PendingDocumentSelection[]>([]);
-  const [translationDraft, setTranslationDraft] = useState<{ id: string; text: string }>();
+  const [readerQuestionSeed, setReaderQuestionSeed] = useState<{ id: string; text: string; insertMode?: "append" }>();
   const [branchSelection, setBranchSelection] = useState<PendingDocumentSelection | null>(null);
   const [selectionCopied, setSelectionCopied] = useState(false);
   const [pageNumber, setPageNumber] = useState(1);
-  const { marks, saveMarks, highlightsByPage } = useReaderMarks(workspaceId, fileId);
+  const { marks, saveMarks, highlightsByPage, toggleBookmark, saveNote } = useReaderMarks(workspaceId, fileId);
   const [jumpTo, setJumpTo] = useState<{ rect?: PdfPageRect }>();
-  const [noteDraft, setNoteDraft] = useState<{ mark: ReaderMark; text: string }>();
+  const [noteDraft, setNoteDraft] = useState<ReaderNoteDraft>();
   const [graphMark, setGraphMark] = useState<ReaderMark>();
   const [pdfPageCount, setPdfPageCount] = useState(0);
   const [readingReady, setReadingReady] = useState(false);
@@ -421,7 +452,8 @@ function DocumentLearningWorkspace() {
     const close = () => setSelectionMenu(null);
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
     const onPointerDown = (event: PointerEvent) => {
-      if (!menu.contains(event.target as Node)) close();
+      const inReadingMenu = event.target instanceof Element && event.target.closest("[data-reader-english-menu]");
+      if (!menu.contains(event.target as Node) && !inReadingMenu) close();
     };
     window.addEventListener("resize", close);
     window.addEventListener("scroll", close, true);
@@ -541,6 +573,39 @@ function DocumentLearningWorkspace() {
     queryFn: () => listDocumentRevisions(fileId),
     enabled: Boolean(fileId),
   });
+  useEffect(() => {
+    if (!requestedMark || handledMark.current === requestedMark || !file) return;
+    if (!isPdf) {
+      handledMark.current = requestedMark;
+      setMarkNotice(translateUi("当前资料不支持 PDF 词句定位。", "This source does not support PDF vocabulary navigation."));
+      return;
+    }
+    const metadataFailed = files.isError || revisions.isError;
+    if (!metadataFailed && (!pdfPageCount || files.isFetching || revisions.isFetching)) {
+      setMarkNotice(translateUi("正在核对词句原文…", "Checking the vocabulary source..."));
+      return;
+    }
+    handledMark.current = requestedMark;
+    if (interruptedMark.current === requestedMark || activeChunkId || citationLocator) {
+      setMarkNotice(translateUi("已保留当前阅读位置，可在阅读标记中手动定位词句。", "Your current reading position was kept. Locate the note manually in reading marks."));
+      return;
+    }
+    const result = metadataFailed ? { status: "unverified" as const } : resolveReaderMarkLink(file, marks, requestedMark, pdfPageCount, revisions.data ?? []);
+    if (result.status !== "ready") {
+      const notice = result.status === "unverified"
+        ? translateUi("词句来源版本暂不可核对，请在原文中手动定位。", "The note's source revision cannot be verified. Locate it manually in the source.")
+        : result.status === "out-of-range"
+          ? translateUi("词句页码超出当前原文范围，未自动跳转。", "The saved page is outside the current source. No automatic jump was made.")
+          : translateUi("词句标记不存在或无法唯一定位，未自动跳转。", "The note is missing or ambiguous. No automatic jump was made.");
+      setMarkNotice(notice);
+      return;
+    }
+    changeReaderPage(result.mark.page);
+    setJumpTo(result.rect ? { rect: result.rect } : undefined);
+    setMobilePane("reader");
+    setDesktopToolsOpen(false);
+    setMarkNotice(result.rect ? undefined : translateUi("已回到原文页；保存的坐标不可用。", "The source page is open; saved coordinates are unavailable."));
+  }, [requestedMark, file, isPdf, pdfPageCount, files.isFetching, files.isError, revisions.isFetching, revisions.isError, revisions.data, marks, activeChunkId, citationLocator, changeReaderPage]);
   const providers = useQuery({ queryKey: ["providers"], queryFn: listProviders });
   const [previewError, setPreviewError] = useState<Error | null>(null);
   const [previewAttempt, setPreviewAttempt] = useState(0);
@@ -567,7 +632,7 @@ function DocumentLearningWorkspace() {
     queryFn: () => listAudioTranscriptions(fileId),
     enabled: Boolean(fileId && (file?.mime_type.startsWith("audio/") || /\.(mp3|m4a|wav|webm|ogg|flac|aac)$/iu.test(file?.original_name ?? ""))),
     refetchInterval: (query) =>
-      adaptivePollInterval(query.state.data?.[0]?.status === "running" ? 1_000 : false),
+      adaptivePollInterval(["queued", "running"].includes(query.state.data?.[0]?.status ?? "") ? 1_000 : false),
   });
   const transcriptionProviders = (providers.data ?? []).filter((provider) =>
     provider.enabled &&
@@ -658,15 +723,23 @@ function DocumentLearningWorkspace() {
       setEmbeddedImages((current) => [...current, { id: createUuid(), ...image }]),
   );
 
-  function attachSelectionToChat(translate = false) {
+  function attachSelectionToChat(translate = false, englishAction?: EnglishReadingAction) {
     const resolved = resolveSelection();
     if (!resolved) return;
+    if (document.fullscreenElement?.matches('.file-preview-canvas[data-preview-kind="pdf"]')) void document.exitFullscreen?.().catch(() => toast.error(translateUi("无法退出全屏，请手动退出后查看对话", "Exit fullscreen manually to view the conversation.")));
     const evidence = resolved.evidence;
     if (translate) {
-      setTranslationDraft({ id: createUuid(), text: "请将所引用的论文原文翻译为中文，保留专业术语和原意。" });
+      setReaderQuestionSeed({ id: createUuid(), text: "请将所引用的论文原文翻译为中文，保留专业术语和原意。" });
     }
-    setAttached((current) => current.some((item) => item.locator.page === evidence.locator.page && item.chunk_id === evidence.chunk_id && item.selected_text === evidence.selected_text)
-      ? current : [...current, evidence]);
+    if (englishAction) {
+      const text = englishReadingQuestion(englishAction, evidence.selected_text, resolved.chunk?.content);
+      if (!text) return;
+      setReaderQuestionSeed({ id: createUuid(), text, insertMode: "append" });
+    }
+    const sameSelection = (item: PendingDocumentSelection) => item.locator.page === evidence.locator.page && item.chunk_id === evidence.chunk_id && item.selected_text === evidence.selected_text;
+    setAttached((current) => englishAction
+      ? [evidence, ...current.filter((item) => !sameSelection(item))]
+      : current.some(sameSelection) ? current : [...current, evidence]);
     setSelectionMenu(null);
     setMobilePane("chat");
     setDesktopToolsOpen(true);
@@ -687,9 +760,9 @@ function DocumentLearningWorkspace() {
     const mark = createSelectionMark(kind, selected.text, selected.locator);
     if (!mark) return;
     if (kind === "note") {
-      setNoteDraft({ mark, text: "" });
+      setNoteDraft({ mark, isNew: true });
       setSelectionMenu(null);
-    } else if (saveMarks([...marks, mark])) {
+    } else if (kind === "bookmark" ? toggleBookmark(mark.page, mark.text) : saveMarks(current => [...current, mark])) {
       setSelectionMenu(null);
     }
   }
@@ -700,9 +773,25 @@ function DocumentLearningWorkspace() {
     setJumpTo({ rect: mark.rects[0] });
   }
 
+  function noteEnglishVocabulary() {
+    if (!selected || !file) return;
+    const resolved = resolveSelection();
+    if (!resolved) return;
+    const mark = createReaderVocabularyMark(selected.text, selected.locator, {
+      content: resolved.chunk?.content,
+      title: file.original_name,
+      documentRevisionId: resolved.evidence.document_revision_id,
+      chunkId: resolved.evidence.chunk_id,
+    });
+    if (!mark) return;
+    setNoteDraft({ mark, isNew: true });
+    setSelectionMenu(null);
+  }
+
   async function openConceptBranch() {
     const resolved = resolveSelection();
     if (!resolved || !file) return;
+    if (document.fullscreenElement?.matches('.file-preview-canvas[data-preview-kind="pdf"]')) await document.exitFullscreen?.();
     const { evidence: pendingSelection, chunk } = resolved;
     let parentSessionId = chatSessionId;
     if (!parentSessionId) {
@@ -840,14 +929,14 @@ function DocumentLearningWorkspace() {
   const fileSizeLabel = formatFileSize(file.size_bytes);
   const surfaceLabel =
     capabilities.surface === "image"
-      ? "图片"
+      ? translateUi("图片", "Images")
       : capabilities.surface === "data"
-        ? "表格"
+        ? translateUi("表格", "Spreadsheet")
         : capabilities.surface === "media"
           ? "音视频"
           : capabilities.surface === "other"
-            ? "文件"
-            : "文档";
+            ? translateUi("文件", "File")
+            : translateUi("文档", "Document");
   // 只有真正具备版本历史的文件才谈"版本"；图片等文件显示类型与体积。
   const headerMeta =
     capabilities.versionHistory && revisions.data?.[0]
@@ -870,10 +959,13 @@ function DocumentLearningWorkspace() {
 
   return (
     <div
-      className="document-learning-page min-h-[calc(100svh-3.5rem)] bg-background lg:min-h-svh"
+      className="document-learning-page bg-background"
       data-surface={capabilities.surface}
+      onPointerDownCapture={interruptMarkNavigation}
+      onWheelCapture={interruptMarkNavigation}
+      onKeyDownCapture={interruptMarkNavigation}
     >
-      <header className="sticky top-14 z-20 flex flex-wrap items-center gap-3 border-b bg-background/95 px-4 py-3 backdrop-blur lg:top-0">
+      <header className="z-20 flex flex-wrap items-center gap-3 border-b bg-background/95 px-4 py-3 backdrop-blur">
         <Button aria-label={returnToPreview ? "返回来源" : "返回资料库"} onClick={returnToLibrary} size="icon-sm" variant="ghost">
           <ArrowLeft />
         </Button>
@@ -899,7 +991,7 @@ function DocumentLearningWorkspace() {
           setDesktopToolsOpen(open);
           setMobilePane(open ? "chat" : "reader");
         }} size="sm" variant={desktopToolsOpen ? "secondary" : "default"}>
-          <Sparkles className="size-3.5" />{desktopToolsOpen ? "收起对话" : "提问"}
+          <Sparkles className="size-3.5" />{desktopToolsOpen ? "收起对话" : translateUi("提问", "Ask")}
         </Button>
         {(savedBranches.data?.length ?? 0) > conceptBranches.length ? (
           <Button onClick={() => setDismissedBranches((current) => current.filter((id) => !savedBranches.data?.some((branch) => branch.id === id)))} size="sm" variant="ghost">
@@ -917,6 +1009,7 @@ function DocumentLearningWorkspace() {
             建立索引
           </Button>
         ) : null}
+        {markNotice ? <p role="status" className="w-full break-words text-xs text-muted-foreground [overflow-wrap:anywhere]" data-reader-mark-notice>{markNotice}</p> : null}
       </header>
 
       {jobId && (!documentJob || jobIsActive) ? (
@@ -944,7 +1037,7 @@ function DocumentLearningWorkspace() {
                 variant="outline"
               >
                 {cancelJob.isPending ? <LoaderCircle className="size-3 animate-spin" /> : null}
-                取消任务
+                {translateUi("取消任务", "Cancel task")}
               </Button>
             ) : null}
           </div>
@@ -1002,7 +1095,7 @@ function DocumentLearningWorkspace() {
               variant="outline"
             >
               {retryJob.isPending ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              重试
+              {translateUi("重试", "Retry")}
             </Button>
           </div>
         </div>
@@ -1081,7 +1174,7 @@ function DocumentLearningWorkspace() {
             size="sm"
             variant={mobilePane === "chat" ? "secondary" : "ghost"}
           >
-            <PanelRight className="size-3.5" />对话
+            <PanelRight className="size-3.5" />{translateUi("对话", "Chat")}
           </Button>
         </div>
 
@@ -1096,29 +1189,18 @@ function DocumentLearningWorkspace() {
                 <div className="mb-3 flex items-center gap-2 text-xs font-semibold"><BookOpenText className="size-4" />文档定位</div>
                 {isPdf && pdfPageCount > 0 ? (
                   <div className="mb-3 space-y-1 text-xs text-muted-foreground">
-                    <div>第 {pageNumber} / {pdfPageCount} 页</div>
+                    <div>{translateUi("第", "No. ")} {pageNumber} / {pdfPageCount} {translateUi("页", " page")}</div>
                     <progress aria-label="论文阅读进度" className="h-1.5 w-full accent-primary" max={pdfPageCount} value={Math.min(visitedPages.length, pdfPageCount)} />
                   </div>
                 ) : null}
                 {isPdf ? (
-                  <section aria-label="阅读标记" className="mb-3 border-b pb-2">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-semibold">阅读标记</span>
-                      <Button size="xs" variant="ghost" onClick={() => saveMarks([...marks, { id: createUuid(), page: pageNumber, kind: "bookmark", text: "", rects: [] }])}>添加本页书签</Button>
-                    </div>
-                    {marks.map((mark) => (
-                      <div key={mark.id} className="flex items-center gap-1">
-                        <button type="button" className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left text-xs hover:bg-muted" title={mark.note ?? mark.text} onClick={() => goToMark(mark)}>
-                          第 {mark.page} 页 · {mark.note || mark.text || "书签"}
-                        </button>
-                        {mark.kind === "note" ? <>
-                          <Button size="xs" variant="ghost" onClick={() => setNoteDraft({ mark, text: mark.note ?? "" })}>编辑</Button>
-                          <Button size="xs" variant="ghost" aria-label="关联批注到学习图谱" onClick={() => setGraphMark(mark)}>关联</Button>
-                        </> : null}
-                        <Button size="xs" variant="ghost" aria-label={"删除第 " + mark.page + " 页标记"} onClick={() => saveMarks(marks.filter((item) => item.id !== mark.id))}>删除</Button>
-                      </div>
-                    ))}
-                  </section>
+                  <div className="mb-3 border-b pb-2"><ReaderMarksPanel
+                    key={fileId} sourceFile={file} marks={marks} currentPage={pageNumber} onNavigate={goToMark}
+                    onToggleBookmark={() => toggleBookmark(pageNumber)}
+                    onEditNote={mark => setNoteDraft({ mark, isNew: false })}
+                    onLinkNote={setGraphMark}
+                    onRemove={mark => saveMarks(current => current.filter(item => item.id !== mark.id))}
+                  /></div>
                 ) : null}
                 {isPdf ? <>
                   <Button size="xs" variant="ghost" aria-expanded={thumbnailsOpen} onClick={() => setThumbnailsOpen((open) => !open)}>页面缩略图</Button>
@@ -1206,80 +1288,22 @@ function DocumentLearningWorkspace() {
             <FilePreviewContent
               key={`${file.id}:${previewAttempt}`}
               fileId={file.id}
+              pdfInkKey={isPdf ? pdfInkStorageKey(workspaceId, file.id) : undefined}
               fileSize={file.size_bytes}
               onPreviewError={setPreviewError}
               hideError
               audioDetails={isAudio ? (
-              <section className="audio-transcript">
-                <div className="audio-transcript__header">
-                  <div><p>ASR 文稿</p><span>远程 Provider 结果会持久保存</span></div>
-                  <Button
-                    disabled={
-                      transcription.isPending ||
-                      transcriptions.data?.[0]?.status === "running" ||
-                      !storedTranscriptionProvider
-                    }
-                    onClick={() => transcription.mutate()}
-                    size="sm"
-                    title={
-                      realtimeOnlyTranscription
-                        ? "当前模型仅支持实时听写；文件转写需选择非 realtime 模型"
-                        : storedTranscriptionProvider
-                          ? undefined
-                          : "请先配置文件转写 ASR Provider"
-                    }
-                  >
-                    {transcription.isPending || transcriptions.data?.[0]?.status === "running" ? (
-                      <LoaderCircle className="size-4 animate-spin" />
-                    ) : (
-                      <Sparkles className="size-4" />
-                    )}
-                    {transcription.isPending || transcriptions.data?.[0]?.status === "running"
-                      ? "正在转写"
-                      : transcriptions.data?.[0]?.status === "completed"
-                        ? "重新转写"
-                        : transcriptions.data?.[0]?.status === "failed"
-                          ? "重试转写"
-                          : "开始转写"}
-                  </Button>
-                </div>
-                {transcriptions.isPending ? (
-                  <p className="audio-transcript__empty">正在读取转写记录…</p>
-                ) : transcriptions.isError ? (
-                  <div className="audio-transcript__error" role="alert">
-                    <p>无法读取转写记录：{transcriptions.error.message}</p>
-                    <Button
-                      disabled={transcriptions.isFetching}
-                      onClick={() => void transcriptions.refetch()}
-                      size="xs"
-                      variant="outline"
-                    >
-                      重新读取
-                    </Button>
-                  </div>
-                ) : realtimeOnlyTranscription ? (
-                  <p className="audio-transcript__error">
-                    当前 ASR 模型仅支持实时听写。请在 Provider 管理中选择支持文件转写的非 realtime 模型。
-                  </p>
-                ) : !storedTranscriptionProvider ? (
-                  <p className="audio-transcript__error">
-                    尚未配置可用的文件转写 ASR Provider。
-                  </p>
-                ) : transcriptions.data?.[0]?.status === "completed" ? (
-                  <div className="audio-transcript__text">{transcriptions.data[0].transcript}</div>
-                ) : transcriptions.data?.[0]?.status === "failed" ? (
-                  <p className="audio-transcript__error">
-                    {transcriptions.data[0].error_code
-                      ? `${transcriptions.data[0].error_code} · `
-                      : ""}
-                    {transcriptions.data[0].error_message ?? "音频转写失败"}
-                  </p>
-                ) : transcriptions.data?.[0]?.status === "running" ? (
-                  <p className="audio-transcript__empty">服务端正在转写，结果完成后会自动刷新。</p>
-                ) : (
-                  <p className="audio-transcript__empty">尚无转写文稿。</p>
-                )}
-              </section>
+                <AudioTranscriptPanel
+                  key={file.id}
+                  error={transcriptions.error}
+                  loading={transcriptions.isPending}
+                  onReload={() => void transcriptions.refetch()}
+                  onTranscribe={() => transcription.mutate()}
+                  providerState={providers.isPending ? "loading" : realtimeOnlyTranscription ? "realtime-only" : storedTranscriptionProvider ? "available" : "missing"}
+                  record={transcriptions.data?.[0]}
+                  retrying={transcriptions.isFetching}
+                  transcribing={transcription.isPending}
+                />
               ) : undefined}
               filename={file.original_name}
               mimeType={file.mime_type}
@@ -1352,7 +1376,7 @@ function DocumentLearningWorkspace() {
                   onSessionChange={setChatSessionId}
                   selection={attachedSelections[0] ?? null}
                   additionalSelections={attachedSelections.slice(1)}
-                  questionSeed={translationDraft}
+                  questionSeed={readerQuestionSeed}
                   sessionId={chatSessionId}
                   suggestions={fileQuestionSuggestions(capabilities)}
                   workspaceId={workspaceId}
@@ -1364,7 +1388,7 @@ function DocumentLearningWorkspace() {
       </div>
       {selectionMenu && selected ? createPortal(
         <div
-          aria-label="划词操作"
+          aria-label={translateUi("划词操作", "Selected text actions")}
           role="toolbar"
           className="document-reader-selection-toolbar"
           onMouseDown={(event) => event.preventDefault()}
@@ -1382,36 +1406,46 @@ function DocumentLearningWorkspace() {
           </Button>
           <Button onClick={() => void copySelection()} size="sm" variant="ghost">
             {selectionCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-            {selectionCopied ? "已复制" : "复制"}
+            {selectionCopied ? translateUi("已复制", "Copied") : translateUi("复制", "Copy")}
           </Button>
+          {isEnglishReadingSelection(selected.text) ? (
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  aria-label={translateUi("英语精读", "English close reading")}
+                  data-reader-english-trigger
+                  disabled={!revisions.data?.length && !selected.knownChunk?.document_revision_id && !chunks.data?.some((chunk) => chunk.document_revision_id)}
+                  size="icon-sm"
+                  title={translateUi("英语精读（需要原文索引）", "English close reading (source index required)")}
+                  variant="ghost"
+                ><Languages /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                container={document.fullscreenElement as HTMLElement | null}
+                className="z-[100] w-44"
+                data-reader-english-menu
+                onEscapeKeyDown={(event) => event.stopPropagation()}
+              >
+                <DropdownMenuItem onSelect={() => attachSelectionToChat(false, "meaning")}><BookOpenText />{translateUi("语境释义", "Meaning in context")}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => attachSelectionToChat(false, "sentence")}><GitBranch />{translateUi("句子结构", "Sentence structure")}</DropdownMenuItem>
+                {isPdf && Array.isArray(selected.locator.bounding_rects) && selected.locator.bounding_rects.length ? <DropdownMenuItem data-reader-vocabulary-create onSelect={noteEnglishVocabulary}><BookOpenText />{translateUi("记词句笔记", "Save vocabulary note")}</DropdownMenuItem> : null}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
           {isPdf && typeof selected.locator.page === "number" ? <>
-            <Button size="sm" variant="ghost" onClick={() => attachSelectionToChat(true)}>翻译</Button>
+            <Button size="sm" variant="ghost" onClick={() => attachSelectionToChat(true)}>{translateUi("翻译", "Translate")}</Button>
             <Button size="sm" variant="ghost" onClick={() => markSelection("highlight")}>高亮</Button>
             <Button size="sm" variant="ghost" onClick={() => markSelection("note")}>批注</Button>
             <Button size="sm" variant="ghost" onClick={() => markSelection("bookmark")}>书签</Button>
           </> : null}
         </div>
-      , document.body) : null}
-      {noteDraft ? (
-        <form className="fixed bottom-4 right-4 z-[91] grid w-[min(24rem,calc(100vw-2rem))] gap-2 rounded-lg border bg-popover p-3 shadow-lg" onSubmit={(event) => {
-          event.preventDefault();
-          const note = noteDraft.text.trim();
-          if (!note) return;
-          const updated = { ...noteDraft.mark, note };
-          const next = marks.some((mark) => mark.id === updated.id)
-            ? marks.map((mark) => mark.id === updated.id ? updated : mark)
-            : [...marks, updated];
-          if (saveMarks(next)) setNoteDraft(undefined);
-        }}>
-          <label className="grid gap-1 text-sm">阅读批注
-            <textarea className="min-h-24 rounded border bg-background p-2" value={noteDraft.text} onChange={(event) => setNoteDraft({ ...noteDraft, text: event.target.value })} maxLength={4000} required />
-          </label>
-          <div className="flex justify-end gap-2">
-            <Button type="button" size="sm" variant="ghost" onClick={() => setNoteDraft(undefined)}>取消</Button>
-            <Button type="submit" size="sm" disabled={!noteDraft.text.trim()}>保存批注</Button>
-          </div>
-        </form>
-      ) : null}
+      , document.fullscreenElement ?? document.body) : null}
+      <ReaderNoteDialog draft={noteDraft} onClose={() => setNoteDraft(undefined)}
+        onSave={note => {
+          if (!noteDraft || !saveNote(noteDraft.mark, note, noteDraft.isNew)) return false;
+          if (readerVocabularyContext(noteDraft.mark)) { setOutlineOpen(true); setMobilePane("outline"); }
+          return true;
+        }} />
       {graphMark ? <ReaderGraphDialog fileId={fileId} workspaceId={workspaceId} mark={graphMark} onClose={() => setGraphMark(undefined)} /> : null}
       {sessionPickerOpen ? <FileSessionPicker workspaceId={workspaceId} onClose={() => setSessionPickerOpen(false)} onPick={(id) => {
         setChatSessionId(id);

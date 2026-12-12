@@ -19,9 +19,13 @@ export interface WebFetchRuntimeSettings {
   allow_all: boolean;
   image_available: boolean;
   sandbox_effective: boolean;
+  /** Desktop host capabilities. Older servers may omit these read-only fields. */
+  native_effective?: boolean;
+  native_browser_available?: boolean;
+  native_browser_name?: string | null;
   remote_configured: boolean;
   hosted_configured: boolean;
-  effective_channel: WebFetchChannel | null;
+  effective_channel: WebFetchChannel | "native" | null;
 }
 
 export interface FetchAuthorizationData {

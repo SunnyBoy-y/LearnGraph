@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   useCallback,
   useEffect,
@@ -120,6 +121,7 @@ export function ImageLightbox({
   /** 舞台底色：普通位图用深色底，透明 SVG 用跟随主题的画布底色。 */
   surfaceTone?: "dark" | "canvas";
 }) {
+  useUiLocale();
   const imageRef = useRef<HTMLImageElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const percentRef = useRef<HTMLSpanElement | null>(null);
@@ -465,10 +467,10 @@ export function ImageLightbox({
           </div>
           <div className="chat-image-lightbox__toolbar">
             <button
-              aria-label="缩小图片"
+              aria-label={translateUi("缩小图片", "Zoom out image")}
               disabled={!zoomsOut}
               onClick={() => zoomAround(1 / ZOOM_FACTOR)}
-              title="缩小（滚轮下滚 / 双指捏合）"
+              title={translateUi("缩小（滚轮下滚 / 双指捏合）", "Zoom out (scroll down / pinch)")}
               type="button"
             >
               <ZoomOut className="size-4" />
@@ -481,30 +483,30 @@ export function ImageLightbox({
               {Math.round(scale * 100)}%
             </span>
             <button
-              aria-label="放大图片"
+              aria-label={translateUi("放大图片", "Zoom in image")}
               disabled={!zoomsIn}
               onClick={() => zoomAround(ZOOM_FACTOR)}
-              title="放大（滚轮上滚 / 双指张开）"
+              title={translateUi("放大（滚轮上滚 / 双指张开）", "Zoom in (scroll up / spread fingers)")}
               type="button"
             >
               <ZoomIn className="size-4" />
             </button>
             <button
-              aria-label="重置缩放"
+              aria-label={translateUi("重置缩放", "Reset zoom")}
               disabled={!hasTransform}
               onClick={reset}
-              title="重置（双击图片也可还原）"
+              title={translateUi("重置（双击图片也可还原）", "Reset (or double-click the image)")}
               type="button"
             >
               <RotateCcw className="size-4" />
-              {surfaceTone === "canvas" ? "适应容器" : "重置"}
+              {surfaceTone === "canvas" ? translateUi("适应容器", "Fit container") : translateUi("重置", "Reset")}
             </button>
             {showNativeScaleAction && nativeScale != null && (
               <button
-                aria-label="原始比例"
+                aria-label={translateUi("原始比例", "Original scale")}
                 disabled={Math.abs(scale - nativeScale) < 0.02}
                 onClick={() => apply(nativeScale, { x: 0, y: 0 })}
-                title="按 SVG 原始尺寸查看（1:1）"
+                title={translateUi("按 SVG 原始尺寸查看（1:1）", "View SVG at its original size (1:1)")}
                 type="button"
               >
                 1:1
@@ -514,7 +516,7 @@ export function ImageLightbox({
             <DialogClose asChild>
               <button type="button">
                 <X className="size-4" />
-                关闭
+                {translateUi("关闭", "Close")}
               </button>
             </DialogClose>
           </div>

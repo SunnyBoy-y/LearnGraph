@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from sqlalchemy import select
 
 from app.core.database import SessionLocal
@@ -109,7 +111,7 @@ class CompactionTestProvider:
         yield ProviderStreamEvent("completed", finish_reason="stop")
 
 
-def _install_provider(monkeypatch, provider: CompactionTestProvider, *, tool_output_chars: int = 1200):
+def _install_provider(monkeypatch, provider: CompactionTestProvider, *, tool_output_chars: int = 1200, durable_goal: bool = False):
     from app.api.routers import chat as router
 
     executed: list[str] = []
@@ -125,6 +127,11 @@ def _install_provider(monkeypatch, provider: CompactionTestProvider, *, tool_out
             retry_jitter_ratio=0,
         )
         svc._build_fast_preface_provider = lambda: None
+        if durable_goal:
+            goal = db.scalar(select(ChatGoalRun).where(ChatGoalRun.workspace_id == context.workspace_id))
+            if goal is not None:
+                svc._durable_goal_round = True
+                svc.turn_origin = {"kind": "goal_start", "goal_id": goal.id, "round": 1}
         svc._agent_skill_package_instructions = lambda **kwargs: "test-route"
         svc._agent_tool_definitions = lambda *args, **kwargs: [
             {
@@ -155,6 +162,61 @@ def _install_provider(monkeypatch, provider: CompactionTestProvider, *, tool_out
 
     monkeypatch.setattr(router, "service", factory)
     return executed
+
+
+def _attach_scope_goal(sid: str, objective: str) -> None:
+    with SessionLocal() as db:
+        session = db.get(ChatSession, sid)
+        db.add(ChatGoalRun(session_id=sid, workspace_id=session.workspace_id, actor_id="scope-actor",
+                           objective=objective, job_id="scope-fixture", status="running", summary="Prior progress"))
+        db.commit()
+
+
+@pytest.mark.parametrize("window,output_chars,recoverable", [(20_000, 4000, True), (8000, 1800, False)],
+                         ids=["recoverable-overflow", "no-safe-reduction"])
+def test_complete_goal_scope_reaches_every_execution_request_after_overflow(
+    client, register_user, auth_headers, monkeypatch, window, output_chars, recoverable
+):
+    objective = "Inspect the five notes. " + "a" * 1000 + " NEVER_PUBLISH_PRIVATE_FILES " + "b" * 1000 + " REQUIRE_OWNER_APPROVAL"
+    provider = CompactionTestProvider(context_window_tokens=window, tool_rounds=5, overflow_on_round=6)
+    executed = _install_provider(monkeypatch, provider, tool_output_chars=output_chars, durable_goal=True)
+    headers, sid = _start_session(client, register_user, auth_headers)
+    _attach_scope_goal(sid, objective)
+    response = client.post(f"/api/v1/sessions/{sid}/messages/stream", headers=headers,
+                           json={"content": objective, "agent_mode": True})
+    assert response.status_code == 200, response.text
+    events = _events(response.text)
+    terminal = "message.completed" if recoverable else "message.failed"
+    assert any(event["type"] == terminal for event in events), response.text[-2000:]
+    assert provider.calls == (7 if recoverable else 6)
+    assert any(event["type"] == "context.compaction.completed" for event in events)
+    assert executed == ["call_1", "call_2", "call_3", "call_4", "call_5"]
+    assert provider.summary_prompts
+    for request in provider.histories:
+        assert any(objective in (message.get("content") or "") for message in request)
+        declared = {call["id"] for message in request if message.get("role") == "assistant"
+                    for call in message.get("tool_calls", [])}
+        assert all(message["tool_call_id"] in declared for message in request if message.get("role") == "tool")
+    states = [message for request in provider.histories for message in request
+              if isinstance(message.get("content"), str) and message["content"].startswith(f"[{REHYDRATION_PREFIX}]")]
+    assert states and all(message["role"] == "user" and objective in message["content"] for message in states)
+
+
+def test_irreducible_goal_scope_blocks_execution_instead_of_losing_constraints(
+    client, register_user, auth_headers, monkeypatch
+):
+    objective = "核验资料，未经我确认不得发布。" + "资料" * 1700 + "必须保留全部来源，不得删除原始文件。"
+    provider = CompactionTestProvider(context_window_tokens=4500, tool_rounds=1)
+    executed = _install_provider(monkeypatch, provider, durable_goal=True)
+    headers, sid = _start_session(client, register_user, auth_headers)
+    _attach_scope_goal(sid, objective)
+    response = client.post(f"/api/v1/sessions/{sid}/messages/stream", headers=headers,
+                           json={"content": objective, "agent_mode": True})
+    assert response.status_code == 200, response.text
+    events = _events(response.text)
+    assert any(event["type"] == "message.failed" for event in events), response.text
+    assert "context_budget_exceeded" in response.text
+    assert provider.calls == 0 and executed == []
 
 
 def test_context_usage_includes_tool_definitions_and_078_default_ratio(

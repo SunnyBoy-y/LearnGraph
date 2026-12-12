@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { downloadBlobInBrowser } from "@/lib/browser-download"
 import { useEffect, useState } from 'react'
 import {
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react'
 import type { ChannelConversationSummary, ChannelMessagePartItem } from '@/api/channels'
 import { downloadFile } from '@/api/files'
+import { downloadViaNative, toAbsoluteApiUrl } from '@/lib/native-download'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
@@ -47,6 +49,7 @@ export function ChannelAttachmentPart({
   hideAcceptedBadge = false,
   onRetry,
 }: ChannelAttachmentPartProps) {
+  useUiLocale();
   const isRaster = isRasterImagePart(part)
   const isSvg = isSvgPart(part)
   const label =
@@ -54,12 +57,12 @@ export function ChannelAttachmentPart({
     (isSvg
       ? 'vector.svg'
       : isRaster
-        ? '图片'
+        ? translateUi("图片", "Images")
         : part.part_type === 'audio'
           ? '语音消息'
           : part.part_type === 'video'
             ? '视频文件'
-            : '附件')
+            : translateUi("附件", "Attachments"))
 
   const [objectUrl, setObjectUrl] = useState<string | null>(null)
   const [previewState, setPreviewState] = useState<PreviewState>(() => {
@@ -120,6 +123,7 @@ export function ChannelAttachmentPart({
     if (!part.file_id || downloading) return
     setDownloading(true)
     try {
+      if (downloadViaNative(toAbsoluteApiUrl(`/api/v1/files/${encodeURIComponent(part.file_id)}/content`), label)) return
       const blob = await downloadFile(part.file_id)
       downloadBlobInBrowser(blob, label, 10_000)
     } catch {
@@ -174,7 +178,7 @@ export function ChannelAttachmentPart({
                     type="button"
                   >
                     <RefreshCw className={cn('size-2.5', retrying && 'animate-spin')} />
-                    重试
+                    {translateUi("重试", "Retry")}
                   </button>
                 ) : null}
               </span>
@@ -303,7 +307,7 @@ export function ChannelAttachmentPart({
             type="button"
           >
             <RefreshCw className={cn('size-3', retrying && 'animate-spin')} />
-            重试
+            {translateUi("重试", "Retry")}
           </button>
         ) : part.file_id && previewState !== 'failed' ? (
           <button

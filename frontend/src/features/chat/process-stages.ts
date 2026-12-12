@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import {
   isFailedArtifactPart,
   isPlanNarrationPart,
@@ -35,68 +36,72 @@ export interface ProcessStage {
 }
 
 const TOOL_INTENT_LABELS: Record<string, string> = {
-  get_current_time: "获取当前时间",
-  search_web: "联网搜索",
-  native_web_search: "联网搜索",
-  sandbox_search_web: "联网搜索",
-  search_papers: "搜索论文",
-  read_paper: "读取论文",
-  fetch_web_page: "读取网页",
-  native_web_read: "读取网页",
-  browser_read_page: "读取网页",
-  sandbox_fetch: "读取网页",
-  parallel_web_research: "并行调研",
-  search_images: "搜索图片",
-  generate_image: "生成图片",
-  sandbox_publish_image: "生成图片",
-  download_external_image: "下载图片",
-  download_github_source: "下载代码仓库",
-  lg_skill_read: "加载技能",
-  sandbox_skill_read: "加载技能",
-  sandbox_skill_list: "查看技能列表",
-  lg_skill_run_script: "运行技能脚本",
-  resolve_learning_context: "读取学习上下文",
-  canvas_get_render_contract: "获取渲染规范",
-  canvas_emit_trusted_component: "生成交互组件",
-  canvas_emit_magic_card: "生成交互卡片",
-  canvas_render: "生成交互练习",
-  ui_stream: "生成界面内容",
-  artifact_publish_card: "发布交互卡片",
-  sandbox_publish_web_app: "发布网页产物",
-  sandbox_publish_file: "发布文件产物",
-  list_session_files: "查看文件列表",
-  sandbox_list_files: "查看文件列表",
-  read_session_file: "读取文件",
-  sandbox_read_file: "读取文件",
-  sandbox_read_result: "读取执行结果",
-  sandbox_write_file: "写入文件",
-  sandbox_edit_file: "编辑文件",
-  sandbox_append_file: "追加文件",
-  sandbox_apply_patch: "应用代码变更",
-  sandbox_grep: "检索文件内容",
-  sandbox_exec: "执行命令",
-  sandbox_run: "执行命令",
-  sandbox_bash: "执行命令",
-  sandbox_subagent: "委派子任务",
-  sandbox_subagent_status: "查看子任务状态",
-  sandbox_subagent_wait: "等待子任务",
-  read_memories: "读取记忆",
-  update_memories: "更新记忆",
-  propose_memory_draft: "整理记忆",
-  search_conversation_history: "检索历史对话",
-  query_memory_timeline: "检索记忆时间线",
-  read_conversation_segment: "读取对话片段",
-  search_session_fragments: "检索会话片段",
-  lg_graph_create: "创建知识图谱",
-  lg_graph_propose_change: "生成图谱提案",
-  lg_goal_read: "读取学习目标",
-  lg_goal_create: "创建学习目标",
-  lg_goal_confirm: "确认学习目标",
-  lg_goal_ask: "确认目标细节",
-  lg_goal_ask_batch: "确认目标细节",
-  lg_goal_edit_draft: "修改目标草稿",
-  search_stickers: "搜索表情",
-  send_sticker: "发送表情",
+  get get_current_time() { return translateUi("获取当前时间", "Get current time") },
+  get search_web() { return translateUi("联网搜索", "Web search") },
+  get native_web_search() { return translateUi("联网搜索", "Web search") },
+  get sandbox_search_web() { return translateUi("联网搜索", "Web search") },
+  get search_papers() { return translateUi("搜索论文", "Search papers") },
+  get read_paper() { return translateUi("读取论文", "Read paper") },
+  get fetch_web_page() { return translateUi("读取网页", "Read web page") },
+  get native_web_read() { return translateUi("读取网页", "Read web page") },
+  get browser_read_page() { return translateUi("读取网页", "Read web page") },
+  get sandbox_fetch() { return translateUi("读取网页", "Read web page") },
+  get parallel_web_research() { return translateUi("并行调研", "Parallel research") },
+  get search_images() { return translateUi("搜索图片", "Search images") },
+  get generate_image() { return translateUi("生成图片", "Generate image") },
+  get sandbox_publish_image() { return translateUi("生成图片", "Generate image") },
+  get download_external_image() { return translateUi("下载图片", "Download image") },
+  get download_github_source() { return translateUi("下载代码仓库", "Download repository") },
+  get lg_skill_read() { return translateUi("加载技能", "Load skill") },
+  get sandbox_skill_read() { return translateUi("加载技能", "Load skill") },
+  get sandbox_skill_list() { return translateUi("查看技能列表", "List skills") },
+  get lg_skill_run_script() { return translateUi("运行技能脚本", "Run skill script") },
+  get resolve_learning_context() { return translateUi("读取学习上下文", "Read learning context") },
+  get canvas_get_render_contract() { return translateUi("获取渲染规范", "Get rendering specification") },
+  get canvas_emit_trusted_component() { return translateUi("生成交互组件", "Generate interactive component") },
+  get canvas_emit_magic_card() { return translateUi("生成交互卡片", "Generate interactive card") },
+  get canvas_render() { return translateUi("生成交互练习", "Generate interactive exercise") },
+  get ui_stream() { return translateUi("生成界面内容", "Generate interface content") },
+  get artifact_publish_card() { return translateUi("发布交互卡片", "Publish interactive card") },
+  get sandbox_publish_web_app() { return translateUi("发布网页产物", "Publish web artifact") },
+  get sandbox_publish_file() { return translateUi("发布文件产物", "Publish file artifact") },
+  get list_session_files() { return translateUi("查看文件列表", "List files") },
+  get desktop_list_files() { return translateUi('查看本机目录','List local directory') },
+  get desktop_read_file() { return translateUi('读取本机文件','Read local file') },
+  get desktop_shell_exec() { return translateUi('本机命令','Native command') },
+  get desktop_shell_action() { return translateUi('本机检查','Native diagnostic') },
+  get sandbox_list_files() { return translateUi("查看文件列表", "List files") },
+  get read_session_file() { return translateUi("读取文件", "Read file") },
+  get sandbox_read_file() { return translateUi("读取文件", "Read file") },
+  get sandbox_read_result() { return translateUi("读取执行结果", "Read execution result") },
+  get sandbox_write_file() { return translateUi("写入文件", "Write file") },
+  get sandbox_edit_file() { return translateUi("编辑文件", "Edit file") },
+  get sandbox_append_file() { return translateUi("追加文件", "Append file") },
+  get sandbox_apply_patch() { return translateUi("应用代码变更", "Apply code changes") },
+  get sandbox_grep() { return translateUi("检索文件内容", "Search file contents") },
+  get sandbox_exec() { return translateUi("执行命令", "Run command") },
+  get sandbox_run() { return translateUi("执行命令", "Run command") },
+  get sandbox_bash() { return translateUi("执行命令", "Run command") },
+  get sandbox_subagent() { return translateUi("委派子任务", "Delegate subtask") },
+  get sandbox_subagent_status() { return translateUi("查看子任务状态", "Check subtask status") },
+  get sandbox_subagent_wait() { return translateUi("等待子任务", "Wait for subtask") },
+  get read_memories() { return translateUi("读取记忆", "Read memory") },
+  get update_memories() { return translateUi("更新记忆", "Update memory") },
+  get propose_memory_draft() { return translateUi("整理记忆", "Organize memory") },
+  get search_conversation_history() { return translateUi("检索历史对话", "Search conversation history") },
+  get query_memory_timeline() { return translateUi("检索记忆时间线", "Search memory timeline") },
+  get read_conversation_segment() { return translateUi("读取对话片段", "Read conversation segment") },
+  get search_session_fragments() { return translateUi("检索会话片段", "Search conversation passages") },
+  get lg_graph_create() { return translateUi("创建知识图谱", "Create knowledge graph") },
+  get lg_graph_propose_change() { return translateUi("生成图谱提案", "Generate graph proposal") },
+  get lg_goal_read() { return translateUi("读取学习目标", "Read learning goal") },
+  get lg_goal_create() { return translateUi("创建学习目标", "Create learning goal") },
+  get lg_goal_confirm() { return translateUi("确认学习目标", "Confirm learning goal") },
+  get lg_goal_ask() { return translateUi("确认目标细节", "Confirm goal details") },
+  get lg_goal_ask_batch() { return translateUi("确认目标细节", "Confirm goal details") },
+  get lg_goal_edit_draft() { return translateUi("修改目标草稿", "Edit goal draft") },
+  get search_stickers() { return translateUi("搜索表情", "Search stickers") },
+  get send_sticker() { return translateUi("发送表情", "Send sticker") },
 };
 
 function isContentlessChainTextPart(part: MessagePart): boolean {
@@ -190,7 +195,7 @@ function extractReasoningTitle(
 
 export function describeToolIntent(part: MessagePart): string {
   if (isFailedArtifactPart(part)) {
-    return part.type === "image" ? "图片生成异常" : "产物生成异常";
+    return part.type === "image" ? translateUi("图片生成异常", "Image generation error") : translateUi("产物生成异常", "Artifact generation error");
   }
 
   switch (part.type) {
@@ -198,8 +203,8 @@ export function describeToolIntent(part: MessagePart): string {
       const rawWeb = part.data?.web_activity;
       if (rawWeb && typeof rawWeb === "object" && !Array.isArray(rawWeb)) {
         const op = (rawWeb as Record<string, unknown>).operation;
-        if (op === "search") return "联网搜索";
-        if (op === "fetch" || op === "browser") return "读取网页";
+        if (op === "search") return translateUi("联网搜索", "Web search");
+        if (op === "fetch" || op === "browser") return translateUi("读取网页", "Read web page");
         const label = webActivityLabel(part);
         if (label) return label;
       }
@@ -216,12 +221,12 @@ export function describeToolIntent(part: MessagePart): string {
         return TOOL_INTENT_LABELS[toolName];
       }
       if (toolName) {
-        if (/search|检索|搜索/i.test(toolName)) return "搜索资料";
-        if (/read|fetch|paper|browser/i.test(toolName)) return "读取资料";
-        if (/write|edit|patch|create/i.test(toolName)) return "写入变更";
+        if (/search|检索|搜索/i.test(toolName)) return translateUi("搜索资料", "Search sources");
+        if (/read|fetch|paper|browser/i.test(toolName)) return translateUi("读取资料", "Read source");
+        if (/write|edit|patch|create/i.test(toolName)) return translateUi("写入变更", "Write changes");
         return toolName;
       }
-      return customTitle || "工具调用";
+      return customTitle || translateUi("工具调用", "Tool calls");
     }
     case "skill_trigger": {
       const skillName =
@@ -230,32 +235,32 @@ export function describeToolIntent(part: MessagePart): string {
           : typeof part.data?.skill_key === "string" && part.data.skill_key.trim()
             ? part.data.skill_key.trim()
             : "";
-      return skillName ? `技能 ${skillName}` : "加载技能";
+      return skillName ? `技能 ${skillName}` : translateUi("加载技能", "Load skill");
     }
     case "subagent_task": {
       const title =
         typeof part.data?.title === "string" && part.data.title.trim()
           ? part.data.title.trim()
           : "";
-      return title || "子代理任务";
+      return title || translateUi("子代理任务", "Subagent task");
     }
     case "sandbox_status":
-      return part.data?.auth_required === true ? "沙箱授权" : "沙箱执行";
+      return part.data?.auth_required === true ? translateUi("沙箱授权", "Sandbox permission") : translateUi("沙箱执行", "Sandbox execution");
     case "graph_context":
-      return "读取图谱上下文";
+      return translateUi("读取图谱上下文", "Read graph context");
     case "graph_progress": {
       const content = (part.content ?? "").trim();
-      return content ? cleanSnippet(content, 24) : "生成图谱提案";
+      return content ? cleanSnippet(content, 24) : translateUi("生成图谱提案", "Generate graph proposal");
     }
     case "agent_step": {
       const title =
         (typeof part.data?.title === "string" && part.data.title.trim()) ||
         (typeof part.data?.label === "string" && part.data.label.trim()) ||
         (part.content ?? "").trim();
-      return title ? cleanSnippet(title, 24) : "智能体步骤";
+      return title ? cleanSnippet(title, 24) : translateUi("智能体步骤", "Agent steps");
     }
     default:
-      return "执行操作";
+      return translateUi("执行操作", "Execute action");
   }
 }
 
@@ -341,13 +346,13 @@ function resolveStageTitleAndSummary(
     titleSource = "tool";
   } else if (mergedActivities.length > 1) {
     if (activityParts.every(isFailedArtifactPart)) {
-      title = totalStages === 1 ? "生成异常" : `执行阶段 ${index + 1}`;
+      title = totalStages === 1 ? translateUi("生成异常", "Generation error") : `执行阶段 ${index + 1}`;
     } else {
-      title = totalStages === 1 ? "执行过程" : `执行阶段 ${index + 1}`;
+      title = totalStages === 1 ? translateUi("执行过程", "Execution activity") : `执行阶段 ${index + 1}`;
     }
     titleSource = "fallback";
   } else {
-    title = totalStages === 1 ? "思考过程" : `执行阶段 ${index + 1}`;
+    title = totalStages === 1 ? translateUi("思考过程", "Reasoning") : `执行阶段 ${index + 1}`;
     titleSource = "fallback";
   }
 
@@ -380,9 +385,9 @@ function resolveStageTitleAndSummary(
     if (snippet && snippet !== title) summary = snippet;
   } else if (reasoningParts.length > 0 && titleSource === "commentary") {
     const snippet = plainReasoningHeading;
-    summary = snippet && snippet !== title ? snippet : "包含思考过程";
+    summary = snippet && snippet !== title ? snippet : translateUi("包含思考过程", "Includes reasoning");
   } else if (reasoningParts.length > 0 && title !== "思考过程") {
-    summary = "包含思考过程";
+    summary = translateUi("包含思考过程", "Includes reasoning");
   }
 
   return { title, summary };

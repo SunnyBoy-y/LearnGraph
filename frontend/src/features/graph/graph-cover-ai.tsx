@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
@@ -230,6 +231,7 @@ export function GraphCoverAIEditor({
   graphId: string;
   busy?: boolean;
 }) {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const queryClient = useQueryClient();
   const settingsKey = workspaceQueryKey(workspaceId, "settings");
@@ -356,7 +358,7 @@ export function GraphCoverAIEditor({
           : "位图引擎调用图片模型，观感更细腻，但可能出现糊图或错字，仅作装饰封面。"}
       </p>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-muted-foreground">模型</span>
+        <span className="text-xs text-muted-foreground">{translateUi("模型", "Model")}</span>
         {engine === "svg" ? (
           <CoverTextModelSelect disabled={engineLocked} workspaceId={workspaceId} />
         ) : (
@@ -421,7 +423,7 @@ export function GraphCoverAIEditor({
             size="sm"
           >
             <Sparkles className="size-4" />
-            {startMutation.isPending ? "正在提交…" : "确认并生成"}
+            {startMutation.isPending ? translateUi("正在提交…", "Submitting…") : "确认并生成"}
           </Button>
         </div>
       ) : null}
@@ -443,6 +445,7 @@ export function GraphCoverAIEditor({
 
 /** 书架上的「生成中」角标：兼作关闭弹窗后的后台任务轮询与结果提示。 */
 export function GraphCoverAIBadge({ graphId }: { graphId: string }) {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const queryClient = useQueryClient();
   const job = useQuery({
@@ -468,7 +471,7 @@ export function GraphCoverAIBadge({ graphId }: { graphId: string }) {
   if (!job.data?.active) return null;
   return (
     <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-secondary-foreground">
-      生成中
+      {translateUi("生成中", "Generating")}
     </span>
   );
 }

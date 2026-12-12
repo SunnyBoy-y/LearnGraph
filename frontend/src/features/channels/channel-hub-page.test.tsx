@@ -36,6 +36,31 @@ function renderHub(initialPath = '/w/ws-1/channels') {
 }
 
 describe('ChannelHubPage', () => {
+  it.each(['wechat', 'feishu'])('shows %s direct messages before the request completes and keeps the accepted response visible', async (platform) => {
+    const user = userEvent.setup()
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path: string) => {
+      if (path === '/im/hub/conversations') return { conversations: [{ id: 'conv', platform, title: '测试渠道', can_send: true, bound: true }] }
+      if (path.startsWith('/im/hub/conversations/')) return { conversation_id: 'conv', messages: [] }
+      return []
+    })
+    let finish!: (value: unknown) => void
+    vi.spyOn(apiClient, 'post').mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    renderHub()
+    await screen.findByTestId('channel-composer')
+    await user.click(screen.getByRole('button', { name: /AI 处理后发送/ }))
+    await user.click(screen.getByText('直接发送', { exact: true }))
+    await user.type(screen.getByPlaceholderText(`直接发送消息到${platform === 'wechat' ? '微信' : '飞书'}…`), '即时显示测试')
+    await user.click(screen.getByRole('button', { name: '发送', exact: true }))
+    expect(await screen.findByText('即时显示测试', { exact: true, selector: 'span' })).toBeInTheDocument()
+    expect(screen.getByText('排队中')).toBeInTheDocument()
+    finish({ ok: true, partial: false, mode: 'direct', message: {
+      id: 'accepted', conversation_id: 'conv', direction: 'outbound', sender_role: 'operator',
+      text: '即时显示测试', source_kind: 'direct_send', delivery_status: 'accepted', parts: [], created_at: new Date().toISOString(),
+    } })
+    expect(await screen.findByText('平台已接受')).toBeInTheDocument()
+    expect(screen.queryByText('排队中')).not.toBeInTheDocument()
+  })
+
   beforeEach(() => {
     vi.restoreAllMocks()
     Element.prototype.scrollIntoView = vi.fn()

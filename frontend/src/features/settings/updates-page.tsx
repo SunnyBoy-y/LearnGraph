@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDownToLine, History, RefreshCw } from 'lucide-react'
@@ -12,10 +13,13 @@ import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from '@/components/ui/alert-dialog'
 import { SettingRow, SettingsSection } from './settings-primitives'
+import { useDesktopDeployment } from './runtime-administration'
+import { DesktopUpdatesPage } from './desktop-updates-page'
+import { isWindowsDesktop } from '@/lib/deployment-profile'
 
 const labels: Record<string, string> = {
   queued: '已排队', preparing: '准备中', pulling: '下载镜像', backing_up: '备份数据',
-  applying: '切换版本', rolling_back: '恢复原版本', succeeded: '已完成', failed: '未安装',
+  applying: '切换版本', rolling_back: '恢复原版本', get succeeded() { return translateUi("已完成", "Completed") }, failed: '未安装',
   rolled_back: '已自动回滚', rollback_failed: '需要人工处理',
 }
 
@@ -24,6 +28,14 @@ function formatTime(value?: string | null) {
 }
 
 export function UpdatesPage() {
+  const deployment = useDesktopDeployment()
+  if (deployment.isPending) return <LoadingState />
+  if (deployment.isError) return <p role="alert">{translateUi('无法检查部署类型','Unable to check deployment type')}</p>
+  return isWindowsDesktop(deployment.data) ? <DesktopUpdatesPage /> : <ServerUpdatesPage />
+}
+
+function ServerUpdatesPage() {
+  useUiLocale();
   const client = useQueryClient()
   const user = useQuery({ queryKey: ['auth-me'], queryFn: getCurrentUser })
   const admin = Boolean(user.data?.is_system_admin)
@@ -62,13 +74,13 @@ export function UpdatesPage() {
 
   if (user.isPending) return <LoadingState />
   return <PageFrame>
-    <PageIntro title="版本与更新" description="检测 GitHub 正式版本，管理应用升级与历史版本回退。" />
+    <PageIntro title={translateUi("版本与更新", "Updates")} description="检测 GitHub 正式版本，管理应用升级与历史版本回退。" />
     {!admin ? <p className="text-sm text-muted-foreground">仅系统管理员可管理应用版本。</p> : <>
       <SettingsSection title="当前部署" description="更新由宿主机上的独立更新器执行。单实例切换时会短暂断开，页面自动重连。">
-        <SettingRow title="当前版本" description={data?.repository}>
+        <SettingRow title={translateUi("当前版本", "Current version")} description={data?.repository}>
           <Badge variant="outline">{displayedVersion}</Badge>
           <Button variant="outline" size="sm" disabled={!data?.enabled || check.isPending || busy} onClick={() => check.mutate()}>
-            <RefreshCw className="size-3.5" />{check.isPending ? '检查中' : '检查更新'}
+            <RefreshCw className="size-3.5" />{check.isPending ? '检查中' : translateUi("检查更新", "Check for updates")}
           </Button>
         </SettingRow>
         <p className="p-3 text-xs text-muted-foreground">最近检查：{formatTime(data?.checked_at)}</p>
@@ -81,7 +93,7 @@ export function UpdatesPage() {
         <SettingsSection title="新版本" description="安装前会验证镜像、数据库兼容能力，并备份当前 SQLite 或 PostgreSQL 主库；迁移后更新与版本回退均保持 PostgreSQL。镜像尚未发布时任务安全终止。">
           <SettingRow title={data.latest?.version ?? '尚无正式版本'} description={data.has_update ? '发现可升级版本' : '未发现更高版本'}>
             <Button disabled={!data.has_update || busy || Boolean(data.deployment_error) || Boolean(data.check_error)} size="sm" onClick={() => data.latest && setConfirmation({ version: data.latest.version })}>
-              <ArrowDownToLine className="size-3.5" />立即更新
+              <ArrowDownToLine className="size-3.5" />{translateUi("立即更新", "Update now")}
             </Button>
           </SettingRow>
           {data.latest ? <details className="p-3 text-sm"><summary className="cursor-pointer">更新日志</summary>
@@ -114,7 +126,7 @@ export function UpdatesPage() {
     <AlertDialog open={Boolean(confirmation)} onOpenChange={open => { if (!open) setConfirmation(null) }}>
       <AlertDialogContent><AlertDialogTitle>切换到 {confirmation?.version}？</AlertDialogTitle>
         <AlertDialogDescription>服务会短暂中断，正在进行的对话和语音可能断开。切换前会备份数据库；健康检查失败时恢复原镜像，保留当前数据。</AlertDialogDescription>
-        <AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction disabled={busy} onClick={() => {
+        <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction disabled={busy} onClick={() => {
           if (confirmation) install.mutate('rollback_id' in confirmation ? { rollback_id: confirmation.rollback_id } : { version: confirmation.version })
           setConfirmation(null)
         }}>确认切换</AlertDialogAction></AlertDialogFooter>
@@ -123,7 +135,7 @@ export function UpdatesPage() {
     <AlertDialog open={enableAuto} onOpenChange={setEnableAuto}>
       <AlertDialogContent><AlertDialogTitle>启用自动安装？</AlertDialogTitle>
         <AlertDialogDescription>发现正式新版本后将自动执行备份和更新，可能中断正在进行的对话。失败版本需管理员检查后手动重试。</AlertDialogDescription>
-        <AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={() => { policy.mutate(true); setEnableAuto(false) }}>启用自动安装</AlertDialogAction></AlertDialogFooter>
+        <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction onClick={() => { policy.mutate(true); setEnableAuto(false) }}>启用自动安装</AlertDialogAction></AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   </PageFrame>

@@ -1,5 +1,5 @@
-import { apiClient } from "./client";
-import type { PaperReadRequest, PaperReadResponse, PaperSaveRequest, PaperSearchRequest, PaperSearchResponse } from "@/types/papers";
+import { apiClient, type ApiRequestOptions } from "./client";
+import type { PaperDocument, PaperImportResponse, PaperReadRequest, PaperReadResponse, PaperSaveRequest, PaperSearchRequest, PaperSearchResponse } from "@/types/papers";
 import type { SourceRecord } from "@/types/workflow";
 
 export function searchPapers(request: PaperSearchRequest): Promise<PaperSearchResponse> {
@@ -20,4 +20,12 @@ export function listPaperLibrary(): Promise<SourceRecord[]> {
 
 export function getPaperBibtex(sourceId: string): Promise<string> {
   return apiClient.get(`/papers/library/${encodeURIComponent(sourceId)}/bibtex`);
+}
+
+export function importPaperDocument(request: PaperReadRequest, options: ApiRequestOptions = {}): Promise<PaperImportResponse> {
+  return apiClient.post("/papers/import", request, { timeoutMs: 90_000, ...options, noRetry: true });
+}
+
+export function listPaperDocuments(sourceId: string, options: ApiRequestOptions = {}): Promise<PaperDocument[]> {
+  return apiClient.get(`/papers/library/${encodeURIComponent(sourceId)}/documents`, options);
 }

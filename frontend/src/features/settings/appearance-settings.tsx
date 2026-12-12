@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { listSettings } from '@/api'
 import { patchUiPreferences } from '@/api/settings'
 import { ErrorState, LoadingState } from '@/components/shared/page-elements'
@@ -15,9 +16,9 @@ import { SettingsSection } from './settings-primitives'
 import './appearance-settings.css'
 
 const MODES = [
-  { id: 'light', label: '明亮', labelEn: 'Light', icon: Sun },
-  { id: 'dark', label: '深色', labelEn: 'Dark', icon: Moon },
-  { id: 'system', label: '跟随系统', labelEn: 'System', icon: Monitor },
+  { id: 'light', get label() { return translateUi("明亮", "Light") }, labelEn: 'Light', icon: Sun },
+  { id: 'dark', get label() { return translateUi("深色", "Dark") }, labelEn: 'Dark', icon: Moon },
+  { id: 'system', get label() { return translateUi("跟随系统", "System") }, labelEn: 'System', icon: Monitor },
 ] as const
 
 export function AppearanceSettings() {

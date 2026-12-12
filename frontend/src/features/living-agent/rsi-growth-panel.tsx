@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from 'react-router-dom'
@@ -56,6 +57,7 @@ export interface RsiGrowthPanelProps {
 }
 
 export function RsiGrowthPanel({ initialOverview, previewMode = false }: RsiGrowthPanelProps) {
+  useUiLocale();
   const queryClient = useQueryClient()
   const { workspaceId = '' } = useParams()
   const overviewKey = workspaceQueryKey(workspaceId, 'rsi-growth-overview')
@@ -356,7 +358,7 @@ export function RsiGrowthPanel({ initialOverview, previewMode = false }: RsiGrow
                       onClick={() => handleLifecycleChange(policy, 'active')}
                     >
                       <Play className="size-3.5" />
-                      启用
+                      {translateUi("启用", "Enable")}
                     </button>
                   ) : (
                     <button
@@ -365,7 +367,7 @@ export function RsiGrowthPanel({ initialOverview, previewMode = false }: RsiGrow
                       onClick={() => handleLifecycleChange(policy, 'retired')}
                     >
                       <Pause className="size-3.5" />
-                      停用
+                      {translateUi("停用", "Disable")}
                     </button>
                   )}
                   <button

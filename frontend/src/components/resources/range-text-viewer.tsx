@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
@@ -5,6 +6,7 @@ import { PREVIEW_RANGE_BYTES, type SeekableFile } from "@/lib/seekable-file";
 import { Button } from "@/components/ui/button";
 
 export function RangeTextViewer({ source }: { source: SeekableFile }) {
+  useUiLocale();
   const [page, setPage] = useState(0);
   const [pageDraft, setPageDraft] = useState("1");
   const [content, setContent] = useState<{ page: number; text?: string; error?: string }>();
@@ -65,11 +67,11 @@ export function RangeTextViewer({ source }: { source: SeekableFile }) {
   return (
     <div>
       <div className="file-preview-toolbar">
-        <Button aria-label="上一段文本" disabled={!page} onClick={() => setPage((value) => value - 1)} size="icon-sm" variant="ghost"><ChevronLeft /></Button>
+        <Button aria-label={translateUi("上一段文本", "Previous text section")} disabled={!page} onClick={() => setPage((value) => value - 1)} size="icon-sm" variant="ghost"><ChevronLeft /></Button>
         <div className="flex items-center gap-1 text-xs tabular-nums">
-          <span>分段阅读 ·</span>
+          <span>{translateUi("分段阅读 ·", "Section reader · ")}</span>
           <input
-            aria-label="跳转到指定文本分段"
+            aria-label={translateUi("跳转到指定文本分段", "Go to text section")}
             className="h-6 w-12 rounded border border-input bg-background px-1 text-center text-xs tabular-nums focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             inputMode="numeric"
             onBlur={commitPageDraft}
@@ -85,11 +87,11 @@ export function RangeTextViewer({ source }: { source: SeekableFile }) {
           />
           <span className="text-muted-foreground">/ {pages}</span>
         </div>
-        <Button aria-label="下一段文本" disabled={page + 1 >= pages} onClick={() => setPage((value) => value + 1)} size="icon-sm" variant="ghost"><ChevronRight /></Button>
+        <Button aria-label={translateUi("下一段文本", "Next text section")} disabled={page + 1 >= pages} onClick={() => setPage((value) => value + 1)} size="icon-sm" variant="ghost"><ChevronRight /></Button>
       </div>
       {current?.error ? <p className="p-6 text-sm text-destructive" role="alert">{current.error}</p> : current ? (
         <pre className="max-h-[70svh] overflow-auto p-4 text-xs leading-5"><code>{current.text}</code></pre>
-      ) : <p className="p-6 text-sm text-muted-foreground" role="status">正在读取文本片段…</p>}
+      ) : <p className="p-6 text-sm text-muted-foreground" role="status">{translateUi("正在读取文本片段…", "Loading text section…")}</p>}
     </div>
   );
 }

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.api.deps import AppSettings, SystemAdminContext
 from app.core.errors import AppError
+from app.services.desktop_shell import is_native_host
 
 router = APIRouter(prefix="/updates", tags=["updates"])
 
@@ -50,6 +51,8 @@ class UpdatePolicy(BaseModel):
 
 
 async def call_agent(settings, method: Literal["GET", "POST"], path: str, body=None):
+    if is_native_host(settings):
+        raise AppError(409, 'desktop_update_manual', '桌面更新使用Windows安装包，不调用服务器更新器')
     if not settings.update_agent_url or not settings.update_agent_token_file:
         raise AppError(503, "updater_disabled", "尚未安装独立更新器，请按部署文档完成一次性配置")
     try:
@@ -70,6 +73,10 @@ async def call_agent(settings, method: Literal["GET", "POST"], path: str, body=N
 
 @router.get("/status")
 async def status(context: SystemAdminContext, settings: AppSettings):
+    if is_native_host(settings):
+        from starlette.concurrency import run_in_threadpool
+        from app.services import desktop_updates
+        return await run_in_threadpool(desktop_updates.status, context, settings)
     if not settings.update_agent_url:
         return {"enabled": False, "current": {"version": settings.app_version},
                 "message": "尚未安装独立更新器，请参阅 README 的应用内版本更新说明"}
@@ -78,11 +85,29 @@ async def status(context: SystemAdminContext, settings: AppSettings):
 
 @router.post("/check")
 async def check(context: SystemAdminContext, settings: AppSettings):
+    if is_native_host(settings):
+        from starlette.concurrency import run_in_threadpool
+        from app.services import desktop_updates
+        return await run_in_threadpool(desktop_updates.status, context, settings, check=True)
     return await call_agent(settings, "POST", "/v1/check", {})
+
+
+class DesktopUpdatePolicy(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    channel: Literal['stable', 'prerelease']
+    auto_check: bool = Field(strict=True)
+
+
+@router.post('/desktop-policy')
+def desktop_policy(payload: DesktopUpdatePolicy, context: SystemAdminContext, settings: AppSettings):
+    from app.services import desktop_updates
+    return desktop_updates.set_policy(context, settings, payload.channel, payload.auto_check)
 
 
 @router.post("/jobs", status_code=202)
 async def create_job(payload: UpdateJobRequest, context: SystemAdminContext, settings: AppSettings):
+    if is_native_host(settings):
+        raise AppError(409, 'desktop_update_manual', '请下载Windows安装包，桌面端不会执行容器更新任务')
     lease = _update_lease(settings)
     try:
         return await call_agent(settings, "POST", "/v1/jobs", payload.model_dump(exclude_none=True))
@@ -92,6 +117,8 @@ async def create_job(payload: UpdateJobRequest, context: SystemAdminContext, set
 
 @router.post("/policy")
 async def policy(payload: UpdatePolicy, context: SystemAdminContext, settings: AppSettings):
+    if is_native_host(settings):
+        raise AppError(409, 'desktop_update_manual', '请使用桌面更新通道设置')
     lease = _update_lease(settings) if payload.auto_install else None
     try:
         return await call_agent(settings, "POST", "/v1/policy", payload.model_dump())

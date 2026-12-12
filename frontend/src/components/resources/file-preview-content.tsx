@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 
@@ -65,6 +66,7 @@ function useFilePreview({ fileId, blob, url, fileSize, filename, mimeType = "", 
       if (!fileId) {
         if (!url) throw new Error("没有可读取的文件内容。");
         if (MEDIA_KINDS.has(kind)) return { ...base, mediaUrl: url };
+        if (plain && fileSize === 0) return {...base,blob:new Blob([],{type:base.mimeType})};
         const source = await urlFileSource(url, controller.signal);
         if (kind === "pdf" || kind === "epub") return { ...base, source };
         if (source.size > PREVIEW_BUFFER_LIMIT) {
@@ -92,7 +94,7 @@ function useFilePreview({ fileId, blob, url, fileSize, filename, mimeType = "", 
     };
     void load().then(
       (data) => { if (!controller.signal.aborted) setResult({ owner, data }); },
-      (reason: unknown) => { if (!controller.signal.aborted) setResult({ owner, error: reason instanceof Error ? reason : new Error("无法读取文件") }); },
+      (reason: unknown) => { if (!controller.signal.aborted) setResult({ owner, error: reason instanceof Error ? reason : new Error(translateUi("无法读取文件", "Unable to read file")) }); },
     );
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [blob, enabled, fileId, fileSize, filename, mimeType, owner, url]);
@@ -106,6 +108,7 @@ export function FilePreviewContent(props: FilePreviewContentProps) {
 }
 
 function SourcePreview({ onPreviewError, hideError, enabled = true, ...props }: FilePreviewContentProps) {
+  useUiLocale();
   const [uploaded, setUploaded] = useState<string>();
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
@@ -114,7 +117,7 @@ function SourcePreview({ onPreviewError, hideError, enabled = true, ...props }: 
   const preview = useFilePreview({ ...props, fileId: uploaded ?? props.fileId, blob: uploaded ? undefined : props.blob, enabled });
   useEffect(() => { if (preview.error) onPreviewError?.(preview.error); }, [onPreviewError, preview.error]);
   if (!enabled) return null;
-  if (preview.loading) return <div className="flex min-h-[24rem] items-center justify-center gap-2 text-sm text-muted-foreground" role="status"><LoaderCircle className="size-4 animate-spin" />正在加载预览…</div>;
+  if (preview.loading) return <div className="flex min-h-[24rem] items-center justify-center gap-2 text-sm text-muted-foreground" role="status"><LoaderCircle className="size-4 animate-spin" />{translateUi("正在加载预览…", "Loading preview…")}</div>;
   if (preview.error) return hideError ? null : <div className="grid min-h-[24rem] place-items-center p-8 text-center text-sm text-destructive" role="alert">预览加载失败：{preview.error.message}</div>;
   if (preview.data?.needsUpload) return (
     <div className="grid min-h-[24rem] place-items-center p-8 text-center text-sm">
@@ -126,9 +129,9 @@ function SourcePreview({ onPreviewError, hideError, enabled = true, ...props }: 
           uploadController.current = controller;
           void uploadFile(new File([props.blob ?? preview.data!.blob!], props.filename, { type: props.mimeType || props.blob?.type }), { signal: controller.signal })
             .then((file) => { if (!controller.signal.aborted) setUploaded(file.id); })
-            .catch((reason: unknown) => { if (!controller.signal.aborted) setUploadError(reason instanceof Error ? reason.message : "上传失败"); })
+            .catch((reason: unknown) => { if (!controller.signal.aborted) setUploadError(reason instanceof Error ? reason.message : translateUi("上传失败", "Upload failed")); })
             .finally(() => { if (!controller.signal.aborted) setUploading(false); });
-        }}>{uploading ? "正在上传…" : "上传并阅读"}</Button>
+        }}>{uploading ? translateUi("正在上传…", "Uploading…") : "上传并阅读"}</Button>
         {uploadError ? <p className="text-destructive" role="alert">{uploadError}</p> : null}
       </div>
     </div>

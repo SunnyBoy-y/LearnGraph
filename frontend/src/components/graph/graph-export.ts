@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { downloadBlobInBrowser } from "@/lib/browser-download";
 /**
  * Knowledge-graph export helpers: render the current React Flow graph as a
@@ -154,7 +155,7 @@ function renderEdge(edge: GraphExportEdge, arrow: boolean): string {
 }
 
 const TYPE_LABELS: Record<string, string> = {
-  root: "目标",
+  get root() { return translateUi("目标", "Goal") },
   concept: "概念",
   practice: "交互实验",
   assessment: "测评关卡",

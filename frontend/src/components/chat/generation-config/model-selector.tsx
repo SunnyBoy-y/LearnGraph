@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useRef, useState } from "react";
 import { Image as ImageIcon, Search, Settings } from "lucide-react";
 
@@ -49,15 +50,16 @@ export function ModelSelector({
   onRefreshModels,
   modelError = false,
   keepOpenOnSelect = false,
-  searchLabel = "搜索模型",
-  searchPlaceholder = "搜索模型",
-  emptyText = "暂无可用模型",
-  manageLabel = "管理模型",
+  searchLabel = translateUi("搜索模型", "Search models"),
+  searchPlaceholder = translateUi("搜索模型", "Search models"),
+  emptyText = translateUi("暂无可用模型", "No models available"),
+  manageLabel = translateUi("管理模型", "Manage models"),
   search: controlledSearch,
   onSearchChange,
   listClassName,
   className,
 }: ModelSelectorProps) {
+  useUiLocale();
   const [internalSearch, setInternalSearch] = useState("");
   const query = controlledSearch ?? internalSearch;
   const setQuery = onSearchChange ?? setInternalSearch;
@@ -162,9 +164,9 @@ export function ModelSelector({
                       {model.capabilities?.supports_image_input ? (
                         <span
                           className="model-capability-badge shrink-0"
-                          data-tooltip="支持图片理解"
-                          title="支持图片理解"
-                          aria-label="支持图片理解"
+                          data-tooltip={translateUi("支持图片理解", "Supports image understanding")}
+                          title={translateUi("支持图片理解", "Supports image understanding")}
+                          aria-label={translateUi("支持图片理解", "Supports image understanding")}
                         >
                           <ImageIcon aria-hidden="true" className="size-3.5" />
                         </span>
@@ -174,10 +176,10 @@ export function ModelSelector({
                 ) : (
                   <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
                     {group.loading
-                      ? "正在载入模型…"
+                      ? translateUi("正在载入模型…", "Loading models…")
                       : group.failed
-                        ? "模型载入失败"
-                        : "暂无可用模型"}
+                        ? translateUi("模型载入失败", "Failed to load models")
+                        : translateUi("暂无可用模型", "No models available")}
                   </p>
                 )}
               </div>
@@ -186,11 +188,11 @@ export function ModelSelector({
         ) : (
           <p className="px-2.5 py-3 text-center text-xs text-muted-foreground">
             {trimmedQuery
-              ? "未找到匹配的模型"
+              ? translateUi("未找到匹配的模型", "No matching models")
               : anyLoading
-                ? "正在载入模型…"
+                ? translateUi("正在载入模型…", "Loading models…")
                 : groups.length === 0
-                  ? "尚未配置可用模型"
+                  ? translateUi("尚未配置可用模型", "No models configured")
                   : emptyText}
           </p>
         )}
@@ -211,7 +213,7 @@ export function ModelSelector({
                 onRefreshModels();
               }}
             >
-              模型载入失败，点击重新载入
+              {translateUi("模型载入失败，点击重新载入", "Models failed to load. Click to reload")}
             </DropdownMenuItem>
           ) : null}
           {onManageModels ? (

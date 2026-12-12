@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n'
 import { ContextMenuProvider } from '@/components/shared/context-menu';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
@@ -95,6 +96,7 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { defaultUserAvatar } from "@/lib/user-avatar";
+import { NativeConnectionMenuItem } from "@/features/mobile/native-connection-menu-item";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import {
   useSessionGraphBinding,
@@ -217,7 +219,7 @@ type NavItem = {
 
 const primaryNav: NavItem[] = [
   {
-    label: "新对话",
+    get label() { return translateUi("新对话", "New chat") },
     labelEn: "New chat",
     icon: MessageSquareText,
     // Action button only — never stay highlighted when a history session is open.
@@ -225,7 +227,7 @@ const primaryNav: NavItem[] = [
     path: "chat/new",
   },
   {
-    label: "图谱",
+    get label() { return translateUi("图谱", "Graph") },
     labelEn: "Graphs",
     icon: Network,
     path: "graphs",
@@ -234,11 +236,11 @@ const primaryNav: NavItem[] = [
   // 「路线」不再是一级入口：Roadmap 收敛为图谱内的「学习计划」时间行动层
   // （见 GraphWorkspacePage 的 plan 面板）。旧 /goals/:goalId/roadmap 仍可打开，
   // 会重定向到对应图谱的 ?panel=plan。
-  { label: "资料", labelEn: "Sources", icon: Files, path: "sources" },
-  { label: "产物", labelEn: "Artifacts", icon: Package, path: "artifacts", aliases: ["/artifacts"] },
+  { get label() { return translateUi("资料", "Sources") }, labelEn: "Sources", icon: Files, path: "sources" },
+  { get label() { return translateUi("产物", "Artifact") }, labelEn: "Artifacts", icon: Package, path: "artifacts", aliases: ["/artifacts"] },
   { label: "渠道", labelEn: "Channels", icon: MessagesSquare, path: "channels", aliases: ["/channels/"] },
-  { label: "TA 的一生", labelEn: "Companion", icon: Cat, path: "companion", aliases: ["/companion"] },
-  { label: "定时任务", labelEn: "Schedules", icon: CalendarDays, path: "schedules" },
+  { get label() { return translateUi("TA 的一生", "Companion") }, labelEn: "Companion", icon: Cat, path: "companion", aliases: ["/companion"] },
+  { get label() { return translateUi("定时任务", "Scheduled tasks") }, labelEn: "Schedules", icon: CalendarDays, path: "schedules" },
 ];
 
 const primaryMoreNav: NavItem[] = [
@@ -246,7 +248,7 @@ const primaryMoreNav: NavItem[] = [
   // 直接访问该地址会被重定向到工作台首页（见 App.tsx 的 research/search 路由）。
   // 聊天内的联网搜索 / 网页抓取能力不受影响。
   {
-    label: "练习",
+    get label() { return translateUi("练习", "Practice") },
     labelEn: "Practice",
     icon: GraduationCap,
     path: "practice",
@@ -259,7 +261,7 @@ const primaryMoreNav: NavItem[] = [
     path: "reflections",
     aliases: ["/reflections"],
   },
-  { label: "记忆", labelEn: "Memory", icon: Brain, path: "memory" },
+  { get label() { return translateUi("记忆", "Memory") }, labelEn: "Memory", icon: Brain, path: "memory" },
 ];
 
 
@@ -695,6 +697,7 @@ function SidebarNav({
     }
     setProjects(projectsQuery.data.map(project => ({
       id: project.id, title: project.title, status: project.status,
+      localPath: project.local_path ?? undefined,
       graphId: project.primary_graph_id ?? undefined,
       graphTitle: project.primary_graph_id ? project.title : undefined,
       goalId: project.primary_goal_id ?? undefined,
@@ -894,7 +897,7 @@ function SidebarNav({
       try {
         const payload = {
           memory_enabled: true,
-          title: "新会话",
+          title: translateUi("新会话", "New chat"),
           goal_id: project?.goalId ?? null,
           graph_id: project?.graphId ?? null,
           current_node_id: options.learningNode?.nodeId ?? null,
@@ -1005,7 +1008,7 @@ function SidebarNav({
         navigate(`${base}/chat/${session.id}`, navigationState);
         onNavigate?.();
       } catch (error) {
-        const message = error instanceof Error ? error.message : "无法创建新会话";
+        const message = error instanceof Error ? error.message : translateUi("无法创建新会话", "Unable to create conversation");
         options.onError?.(message);
         toast.error(message);
       } finally {
@@ -1026,8 +1029,7 @@ function SidebarNav({
       sessionActivity,
       search,
       workspaceId,
-      workspaceDefaultResponseMode,
-    ],
+      workspaceDefaultResponseMode, uiLocale()],
   );
 
   const graphRoute = useRef(`${pathname}${search}`);
@@ -1126,7 +1128,7 @@ function SidebarNav({
       const detail = (event as CustomEvent<LearningProjectRequest>).detail ?? {};
       if (!detail.graphId?.trim() || !claimLearningNodeNavigation(event)) return;
       void openLearningProject(detail).catch((error) => {
-        const message = error instanceof Error ? error.message : "无法打开学习对话";
+        const message = error instanceof Error ? error.message : translateUi("无法打开学习对话", "Unable to open learning conversation");
         detail.onError?.(message);
         toast.error(message);
       });
@@ -1206,7 +1208,7 @@ function SidebarNav({
       await assignSessionProject(sessionId, projectId ?? null);
       await scheduleSessionRefresh(queryClient, workspaceId);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "移动会话失败");
+      toast.error(error instanceof Error ? error.message : translateUi("移动会话失败", "Failed to move conversation"));
       await sessionsQuery.refetch();
     }
   }
@@ -1247,10 +1249,10 @@ function SidebarNav({
         const impact = mergeDeleteImpacts(
           [
             target.projects.length
-              ? `${target.projects.length} 个项目`
+              ? translateUi("{v0} 个项目", "{v0} projects", { v0: String(target.projects.length) })
               : null,
             target.sessions.length
-              ? `${target.sessions.length} 个会话`
+              ? translateUi("{v0} 个会话", "{v0} conversations", { v0: String(target.sessions.length) })
               : null,
           ]
             .filter(Boolean)
@@ -1287,7 +1289,7 @@ function SidebarNav({
     } catch (error) {
       if (deleteRequestId.current === requestId && !abortController.signal.aborted)
         setDeleteImpactError(
-          error instanceof Error ? error.message : "无法检查删除影响",
+          error instanceof Error ? error.message : translateUi("无法检查删除影响", "Unable to check deletion impact"),
         );
     } finally {
       if (deleteRequestId.current === requestId) {
@@ -1392,7 +1394,7 @@ function SidebarNav({
         for (let index = 0; index < deleteTarget.projects.length; index += 1) {
           const project = deleteTarget.projects[index];
           const impact = deleteTarget.projectImpacts[index];
-          if (!impact) throw new Error(`缺少项目「${project.title}」的删除确认。`);
+          if (!impact) throw new Error(translateUi("缺少项目「{v0}」的删除确认。", "Deletion confirmation is missing for project “{v0}”.", { v0: String(project.title) }));
           await deleteProjectRecord(project.id, impact.confirmation_text);
         }
         if (deleteTarget.sessions.length && deleteTarget.sessionImpact) {
@@ -1470,12 +1472,12 @@ function SidebarNav({
       }));
       toast.success(
         deleteTarget.kind === "session"
-          ? `已删除会话「${deleteTarget.session.title}」`
+          ? translateUi("已删除会话「{v0}」", "Deleted conversation “{v0}”", { v0: String(deleteTarget.session.title) })
           : deleteTarget.kind === "session_batch"
-            ? `已批量删除 ${deleteTarget.sessions.length} 个会话`
+            ? translateUi("已批量删除 {v0} 个会话", "Deleted {v0} conversations", { v0: String(deleteTarget.sessions.length) })
             : deleteTarget.kind === "mixed_batch"
-              ? `已删除 ${deleteTarget.projects.length} 个项目与 ${deleteTarget.sessions.length} 个会话`
-              : `已删除项目「${deleteTarget.project.title}」及相关影响`,
+              ? translateUi("已删除 {v0} 个项目与 {v1} 个会话", "Deleted {v0} projects and {v1} conversations", { v0: String(deleteTarget.projects.length), v1: String(deleteTarget.sessions.length) })
+              : translateUi("已删除项目「{v0}」及相关影响", "Deleted project “{v0}” and related items", { v0: String(deleteTarget.project.title) }),
       );
       closeDeleteDialog();
       // Reconcile server caches asynchronously after closing the modal so a
@@ -1492,7 +1494,7 @@ function SidebarNav({
       ]);
     } catch (error) {
       setDeleteImpactError(
-        error instanceof Error ? error.message : "删除失败，请稍后重试",
+        error instanceof Error ? error.message : translateUi("删除失败，请稍后重试", "Deletion failed. Please try again later"),
       );
     } finally {
       setDeleteConfirming(false);
@@ -1511,10 +1513,10 @@ function SidebarNav({
     try {
       await updateProjectRecord(project.id, { title });
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "projects") });
-      toast.success("项目名称已更新");
+      toast.success(translateUi("项目名称已更新", "Project renamed"));
       setProjectRename(null);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "项目改名失败");
+      toast.error(error instanceof Error ? error.message : translateUi("项目改名失败", "Failed to rename project"));
     } finally {
       setRenamingProject(false);
     }
@@ -1560,10 +1562,10 @@ function SidebarNav({
       const updated = await updateSession(session.id, { title: nextTitle });
       patchSidebarSession(session.id, { title: updated.title });
       updateSessionCaches(queryClient, workspaceId, updated);
-      toast.success("会话名称已更新");
+      toast.success(translateUi("会话名称已更新", "Conversation renamed"));
       return true;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "会话改名失败");
+      toast.error(error instanceof Error ? error.message : translateUi("会话改名失败", "Failed to rename conversation"));
       return false;
     }
   }
@@ -1576,10 +1578,10 @@ function SidebarNav({
       const updated = await updateSession(session.id, { pinned: !session.pinned });
       patchSidebarSession(session.id, { pinned: updated.pinned });
       updateSessionCaches(queryClient, workspaceId, updated);
-      toast.success(updated.pinned ? "会话已置顶" : "已取消置顶");
+      toast.success(updated.pinned ? translateUi("会话已置顶", "Conversation pinned") : translateUi("已取消置顶", "Unpinned"));
     } catch (error) {
       patchSidebarSession(session.id, { pinned: session.pinned });
-      toast.error(error instanceof Error ? error.message : "置顶状态更新失败");
+      toast.error(error instanceof Error ? error.message : translateUi("置顶状态更新失败", "Failed to update pin status"));
     } finally {
       pendingSessionMutations.current.delete(session.id);
     }
@@ -1595,9 +1597,9 @@ function SidebarNav({
       });
       updateSessionCaches(queryClient, workspaceId, updated);
       void sessionNavigator.refetch();
-      toast.success(session.status === "archived" ? "会话已恢复" : "会话已归档");
+      toast.success(session.status === "archived" ? translateUi("会话已恢复", "Conversation restored") : translateUi("会话已归档", "Conversation archived"));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "会话状态更新失败");
+      toast.error(error instanceof Error ? error.message : translateUi("会话状态更新失败", "Failed to update conversation status"));
     }
   }
 
@@ -1611,10 +1613,10 @@ function SidebarNav({
       else await archiveProject(project.id);
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "projects") });
       toast.success(
-        project.status === "archived" ? "项目已恢复" : "项目已归档",
+        project.status === "archived" ? translateUi("项目已恢复", "Project restored") : translateUi("项目已归档", "Project archived"),
       );
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "项目状态更新失败");
+      toast.error(error instanceof Error ? error.message : translateUi("项目状态更新失败", "Failed to update project status"));
     }
   }
 
@@ -1633,7 +1635,7 @@ function SidebarNav({
       });
       void queryClient.invalidateQueries({ queryKey: settingsQueryKey });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "排序偏好保存失败");
+      toast.error(error instanceof Error ? error.message : translateUi("排序偏好保存失败", "Failed to save sort preference"));
     } finally {
       savingProjectSort.current = false;
     }
@@ -1666,7 +1668,7 @@ function SidebarNav({
         ),
       );
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "projects") });
-      toast.success(nextPinned ? "项目已置顶" : "已取消置顶");
+      toast.success(nextPinned ? translateUi("项目已置顶", "Project pinned") : translateUi("已取消置顶", "Unpinned"));
     } catch (error) {
       setProjects((current) =>
         current.map((item) =>
@@ -1675,7 +1677,7 @@ function SidebarNav({
             : item,
         ),
       );
-      toast.error(error instanceof Error ? error.message : "置顶状态更新失败");
+      toast.error(error instanceof Error ? error.message : translateUi("置顶状态更新失败", "Failed to update pin status"));
     }
   }
 
@@ -1695,7 +1697,7 @@ function SidebarNav({
       );
     } catch (error) {
       setProjects(previous);
-      toast.error(error instanceof Error ? error.message : "置顶排序更新失败");
+      toast.error(error instanceof Error ? error.message : translateUi("置顶排序更新失败", "Failed to update pin order"));
     }
   }
 
@@ -1722,9 +1724,9 @@ function SidebarNav({
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "projects") });
     }
     await scheduleSessionRefresh(queryClient, workspaceId);
-    if (failed === 0) toast.success(`已归档 ${total} 项`);
-    else if (failed < total) toast.warning(`已处理 ${total - failed} 项，${failed} 项失败`);
-    else toast.error("批量归档失败");
+    if (failed === 0) toast.success(translateUi("已归档 {v0} 项", "Archived {v0} items", { v0: String(total) }));
+    else if (failed < total) toast.warning(translateUi("已处理 {v0} 项，{v1} 项失败", "Processed {v0} items; {v1} failed", { v0: String(total - failed), v1: String(failed) }));
+    else toast.error(translateUi("批量归档失败", "Failed to archive selection"));
   }
 
   async function batchMoveSessions(targetSessions: SidebarSession[], projectId?: string) {
@@ -1734,11 +1736,11 @@ function SidebarNav({
     const failed = results.filter((r) => r.status === "rejected").length;
     await scheduleSessionRefresh(queryClient, workspaceId);
     if (failed === 0) {
-      toast.success(projectId ? `已移动 ${targetSessions.length} 个会话` : `已移出 ${targetSessions.length} 个会话`);
+      toast.success(projectId ? translateUi("已移动 {v0} 个会话", "Moved {v0} conversations", { v0: String(targetSessions.length) }) : translateUi("已移出 {v0} 个会话", "Removed {v0} conversations", { v0: String(targetSessions.length) }));
     } else if (failed < targetSessions.length) {
-      toast.warning(`已移动 ${targetSessions.length - failed} 个会话，${failed} 个失败`);
+      toast.warning(translateUi("已移动 {v0} 个会话，{v1} 个失败", "Moved {v0} conversations; {v1} failed", { v0: String(targetSessions.length - failed), v1: String(failed) }));
     } else {
-      toast.error("批量移动会话失败");
+      toast.error(translateUi("批量移动会话失败", "Failed to move selected conversations"));
     }
   }
 
@@ -1755,11 +1757,11 @@ function SidebarNav({
     );
     const failed = results.filter((r) => r.status === "rejected").length;
     if (failed === 0) {
-      toast.success(pinned ? `已置顶 ${targets.length} 个会话` : `已取消置顶 ${targets.length} 个会话`);
+      toast.success(pinned ? translateUi("已置顶 {v0} 个会话", "Pinned {v0} conversations", { v0: String(targets.length) }) : translateUi("已取消置顶 {v0} 个会话", "Unpinned {v0} conversations", { v0: String(targets.length) }));
     } else if (failed < targets.length) {
-      toast.warning(`已更新 ${targets.length - failed} 个会话，${failed} 个失败`);
+      toast.warning(translateUi("已更新 {v0} 个会话，{v1} 个失败", "Updated {v0} conversations; {v1} failed", { v0: String(targets.length - failed), v1: String(failed) }));
     } else {
-      toast.error("批量更新置顶状态失败");
+      toast.error(translateUi("批量更新置顶状态失败", "Failed to update pin status for selection"));
     }
   }
 
@@ -1839,7 +1841,7 @@ function SidebarNav({
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
-                aria-label="展开侧边栏"
+                aria-label={translateUi("展开侧边栏", "Expand sidebar")}
                 aria-expanded={false}
                 className="sidebar-brand flex items-center gap-2 px-2 py-2"
                 data-sidebar-toggle="expand"
@@ -1854,7 +1856,7 @@ function SidebarNav({
                 </span>
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="right">展开侧边栏</TooltipContent>
+            <TooltipContent side="right">{translateUi("展开侧边栏", "Expand sidebar")}</TooltipContent>
           </Tooltip>
         ) : (
           <div className="sidebar-brand-group">
@@ -1968,8 +1970,8 @@ function SidebarNav({
               projectId: targetProjectId,
             });
           }}
-          onCreateProject={async (title) => {
-            const created = await createProjectRecord({ title });
+          onCreateProject={async (title, localPath) => {
+            const created = await createProjectRecord({ title, ...(localPath ? { local_path: localPath } : {}) });
             await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "projects") });
             return created.id;
           }}
@@ -2031,13 +2033,13 @@ function SidebarNav({
 
       <Dialog open={projectRename !== null} onOpenChange={(open) => { if (!open && !renamingProject) setProjectRename(null); }}>
         <DialogContent>
-          <DialogHeader><DialogTitle>重命名项目</DialogTitle><DialogDescription>输入新的项目名称。</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{translateUi("重命名项目", "Rename project")}</DialogTitle><DialogDescription>{translateUi("输入新的项目名称。", "Enter a new project name.")}</DialogDescription></DialogHeader>
           <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); void renameProject(); }}>
-            <Label htmlFor="sidebar-project-new-name">项目名称</Label>
+            <Label htmlFor="sidebar-project-new-name">{translateUi("项目名称", "Project name")}</Label>
             <Input id="sidebar-project-new-name" value={projectRename?.title ?? ""} onChange={(event) => { const title = event.currentTarget.value; setProjectRename((current) => current ? { ...current, title } : null); }} disabled={renamingProject} required />
             <DialogFooter>
-              <Button type="button" variant="outline" disabled={renamingProject} onClick={() => setProjectRename(null)}>取消</Button>
-              <Button type="submit" disabled={renamingProject || !projectRename?.title.trim() || projectRename.title.trim() === projectRename.project.title}>{renamingProject ? "保存中…" : "保存"}</Button>
+              <Button type="button" variant="outline" disabled={renamingProject} onClick={() => setProjectRename(null)}>{translateUi("取消", "Cancel")}</Button>
+              <Button type="submit" disabled={renamingProject || !projectRename?.title.trim() || projectRename.title.trim() === projectRename.project.title}>{renamingProject ? translateUi("保存中…", "Saving…") : translateUi("保存", "Save")}</Button>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -2045,12 +2047,12 @@ function SidebarNav({
       <DeleteImpactDialog
         confirmLabel={
           deleteTarget?.kind === "project"
-            ? "删除项目"
+            ? translateUi("删除项目", "Delete project")
             : deleteTarget?.kind === "session_batch"
-              ? `删除 ${deleteTarget.sessions.length} 个会话`
+              ? translateUi("删除 {v0} 个会话", "Delete {v0} conversations", { v0: String(deleteTarget.sessions.length) })
               : deleteTarget?.kind === "mixed_batch"
-                ? `删除选中项`
-                : "删除会话"
+                ? translateUi("删除选中项", "Delete selection")
+                : translateUi("删除会话", "Delete conversation")
         }
         error={deleteImpactError}
         impact={deleteImpact}
@@ -2060,19 +2062,19 @@ function SidebarNav({
           deleteTarget?.kind === "project"
             ? deleteTarget.project.title
             : deleteTarget?.kind === "session_batch"
-              ? `${deleteTarget.sessions.length} 个会话`
+              ? translateUi("{v0} 个会话", "{v0} conversations", { v0: String(deleteTarget.sessions.length) })
               : deleteTarget?.kind === "mixed_batch"
                 ? [
                     deleteTarget.projects.length
-                      ? `${deleteTarget.projects.length} 个项目`
+                      ? translateUi("{v0} 个项目", "{v0} projects", { v0: String(deleteTarget.projects.length) })
                       : null,
                     deleteTarget.sessions.length
-                      ? `${deleteTarget.sessions.length} 个会话`
+                      ? translateUi("{v0} 个会话", "{v0} conversations", { v0: String(deleteTarget.sessions.length) })
                       : null,
                   ]
                     .filter(Boolean)
                     .join("、")
-                : (deleteTarget?.session.title ?? "会话")
+                : (deleteTarget?.session.title ?? translateUi("会话", "Conversation"))
         }
         onConfirm={confirmDeletion}
         onOpenChange={(open) => {
@@ -2081,13 +2083,13 @@ function SidebarNav({
         open={Boolean(deleteTarget)}
         title={
           deleteTarget?.kind === "project"
-            ? `永久删除项目「${deleteTarget.project.title}」？`
+            ? translateUi("永久删除项目「{v0}」？", "Permanently delete project “{v0}”?", { v0: String(deleteTarget.project.title) })
             : deleteTarget?.kind === "session_batch"
-              ? `永久删除选中的 ${deleteTarget.sessions.length} 个会话？`
+              ? translateUi("永久删除选中的 {v0} 个会话？", "Permanently delete {v0} selected conversations?", { v0: String(deleteTarget.sessions.length) })
               : deleteTarget?.kind === "mixed_batch"
-                ? `永久删除选中的 ${deleteTarget.projects.length} 个项目与 ${deleteTarget.sessions.length} 个会话？`
+                ? translateUi("永久删除选中的 {v0} 个项目与 {v1} 个会话？", "Permanently delete {v0} selected projects and {v1} conversations?", { v0: String(deleteTarget.projects.length), v1: String(deleteTarget.sessions.length) })
                 : deleteTarget
-                  ? `永久删除会话「${deleteTarget.session.title}」？`
+                  ? translateUi("永久删除会话「{v0}」？", "Permanently delete conversation “{v0}”?", { v0: String(deleteTarget.session.title) })
                   : undefined
         }
       />
@@ -2146,7 +2148,7 @@ function UserMenu({
               collapsed && !mobile ? "size-6" : "size-8",
             )}
           >
-            {avatarUrl ? <AvatarImage alt={`${username}的头像`} src={avatarUrl} /> : null}
+            {avatarUrl ? <AvatarImage alt={translateUi("{v0}的头像", "{v0}'s avatar", { v0: String(username) })} src={avatarUrl} /> : null}
             <AvatarFallback className="sidebar-user-avatar text-xs font-semibold" data-avatar-tone={defaultAvatar.tone}>
               {defaultAvatar.initial}
             </AvatarFallback>
@@ -2182,6 +2184,7 @@ function UserMenu({
           <Settings />
           {tx("设置", "Settings")}
         </DropdownMenuItem>
+        <NativeConnectionMenuItem onNavigate={onNavigate} />
         <DropdownMenuItem
           onSelect={() => {
             onNavigate?.();
@@ -2236,6 +2239,7 @@ function MobileNavDrawer({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  useUiLocale();
   const dragging = useDraggingDrawer("left");
   const [contentMounted, setContentMounted] = useState(false);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -2279,7 +2283,7 @@ function MobileNavDrawer({
         onClick={() => onOpenChange(false)}
       />
       <div
-        aria-label="LearnGraph 导航"
+        aria-label={translateUi("LearnGraph 导航", "LearnGraph navigation")}
         aria-hidden={!open && !dragging}
         aria-modal={open ? true : undefined}
         className={cn("mobile-nav-drawer", open && "is-open")}
@@ -2311,6 +2315,7 @@ function TopBar({
   railCollapsed?: boolean;
   onToggleRail?: () => void;
 }) {
+  useUiLocale();
   const { pathname } = useLocation();
   const isChat = pathname.includes("/chat/");
   const isMemory = pathname.includes("/memory");
@@ -2337,18 +2342,18 @@ function TopBar({
             <TooltipTrigger asChild>
               <Button
                 aria-pressed={previewsPaused}
-                aria-label={previewsPaused ? "恢复全部页面预览" : "暂停全部页面预览"}
+                aria-label={previewsPaused ? translateUi("恢复全部页面预览", "Resume all page previews") : translateUi("暂停全部页面预览", "Pause all page previews")}
                 className="shrink-0"
                 onClick={() => (previewsPaused ? resumeAllPreviews() : pauseAllPreviews())}
                 size="icon-sm"
-                title={previewsPaused ? "恢复全部页面预览" : "暂停全部页面预览"}
+                title={previewsPaused ? translateUi("恢复全部页面预览", "Resume all page previews") : translateUi("暂停全部页面预览", "Pause all page previews")}
                 variant={previewsPaused ? "default" : "ghost"}
               >
                 {previewsPaused ? <Play className="size-4" /> : <Pause className="size-4" />}
               </Button>
             </TooltipTrigger>
             <TooltipContent side="bottom">
-              {previewsPaused ? "恢复全部页面预览" : "暂停全部页面预览"}
+              {previewsPaused ? translateUi("恢复全部页面预览", "Resume all page previews") : translateUi("暂停全部页面预览", "Pause all page previews")}
             </TooltipContent>
           </Tooltip>
         ) : null}
@@ -2358,11 +2363,11 @@ function TopBar({
             aria-label={
               graphOpen
                 ? isMemory
-                  ? "收起 AI 导师过程面板"
-                  : "收起右侧工作台"
+                  ? translateUi("收起 AI 导师过程面板", "Collapse AI tutor activity")
+                  : translateUi("收起右侧工作台", "Collapse right workspace")
                 : isMemory
-                  ? "展开 AI 导师过程面板"
-                  : "展开右侧工作台（图谱、文件与副会话）"
+                  ? translateUi("展开 AI 导师过程面板", "Expand AI tutor activity")
+                  : translateUi("展开右侧工作台（图谱、文件与副会话）", "Expand right workspace (graphs, files and side conversations)")
             }
             className="topbar-graph-toggle shrink-0"
             onClick={onToggleGraph}
@@ -2381,11 +2386,11 @@ function TopBar({
                   aria-label={
                     railCollapsed
                       ? isMemory
-                        ? "展开 AI 导师过程"
-                        : "展开右侧工作台（图谱、文件与副会话）"
+                        ? translateUi("展开 AI 导师过程", "Expand AI tutor activity")
+                        : translateUi("展开右侧工作台（图谱、文件与副会话）", "Expand right workspace (graphs, files and side conversations)")
                       : isMemory
-                        ? "折叠 AI 导师过程"
-                        : "收起右侧工作台"
+                        ? translateUi("折叠 AI 导师过程", "Collapse AI tutor activity")
+                        : translateUi("收起右侧工作台", "Collapse right workspace")
                   }
                   className="topbar-rail-toggle shrink-0"
                   data-rail-toggle={railCollapsed ? "expand" : "collapse"}
@@ -2394,11 +2399,11 @@ function TopBar({
                   title={
                     railCollapsed
                       ? isMemory
-                        ? "展开 AI 导师过程"
-                        : "展开右侧工作台（图谱、文件与副会话）"
+                        ? translateUi("展开 AI 导师过程", "Expand AI tutor activity")
+                        : translateUi("展开右侧工作台（图谱、文件与副会话）", "Expand right workspace (graphs, files and side conversations)")
                       : isMemory
-                        ? "折叠 AI 导师过程"
-                        : "收起右侧工作台"
+                        ? translateUi("折叠 AI 导师过程", "Collapse AI tutor activity")
+                        : translateUi("收起右侧工作台", "Collapse right workspace")
                   }
                   variant="ghost"
                 >
@@ -2408,11 +2413,11 @@ function TopBar({
               <TooltipContent side="bottom">
                 {railCollapsed
                   ? isMemory
-                    ? "展开 AI 导师过程"
-                    : "展开右侧工作台（图谱、文件与副会话）"
+                    ? translateUi("展开 AI 导师过程", "Expand AI tutor activity")
+                    : translateUi("展开右侧工作台（图谱、文件与副会话）", "Expand right workspace (graphs, files and side conversations)")
                   : isMemory
-                    ? "折叠 AI 导师过程"
-                    : "收起右侧工作台"}
+                    ? translateUi("折叠 AI 导师过程", "Collapse AI tutor activity")
+                    : translateUi("收起右侧工作台", "Collapse right workspace")}
               </TooltipContent>
             </Tooltip>
           ) : null}
@@ -2431,6 +2436,7 @@ export function ContextRail({
   onBack?: () => void;
   drawerSwipe?: "ignore" | "allow";
 } = {}) {
+  useUiLocale();
   const { pathname, search } = useLocation();
   const { workspaceId = "" } = useParams();
   const [projectContext, setProjectContext] = useState<{
@@ -2497,27 +2503,27 @@ export function ContextRail({
     () =>
       isSettings
         ? [
-            ["作用域", "仅当前工作区"],
-            ["密钥", "浏览器不保存明文"],
-            ["审计", "敏感操作留痕"],
-            ["远程能力", "默认关闭"],
+            ["作用域", translateUi("仅当前工作区", "This workspace only")],
+            ["密钥", translateUi("浏览器不保存明文", "No plaintext stored in the browser")],
+            ["审计", translateUi("敏感操作留痕", "Sensitive actions are audited")],
+            [translateUi("远程能力", "Remote capabilities"), translateUi("默认关闭", "Off by default")],
           ]
         : [
             [
-              "学习项目",
-              `${railProjectCounts.data?.active ?? "—"} 个活跃项目`,
+              translateUi("学习项目", "Learning projects"),
+              translateUi("{v0} 个活跃项目", "{v0} active projects", { v0: String(railProjectCounts.data?.active ?? "—") }),
             ],
             [
-              "会话",
-              `${railCounts.data?.active ?? "—"} 个活跃会话`,
+              translateUi("会话", "Conversation"),
+              translateUi("{v0} 个活跃会话", "{v0} active conversations", { v0: String(railCounts.data?.active ?? "—") }),
             ],
             [
-              "学习记忆",
-              `${railCounts.data?.memory_enabled ?? "—"} 个会话已启用`,
+              translateUi("学习记忆", "Learning memory"),
+              translateUi("{v0} 个会话已启用", "Enabled in {v0} conversations", { v0: String(railCounts.data?.memory_enabled ?? "—") }),
             ],
-            ["当前范围", sessionId ? "当前会话" : "当前工作区"],
+            [translateUi("当前范围", "Current scope"), sessionId ? translateUi("当前会话", "Current conversation") : translateUi("当前工作区", "Current workspace")],
           ],
-    [isSettings, railProjectCounts.data, railCounts.data, sessionId],
+    [isSettings, railProjectCounts.data, railCounts.data, sessionId, uiLocale()],
   );
 
   useEffect(() => {
@@ -2628,19 +2634,19 @@ export function ContextRail({
           workspaceId={workspaceId}
         />
       ) : isMemory ? (
-        <Suspense fallback={<div role="status">正在打开导师过程…</div>}><MemoryProcessRail workspaceId={workspaceId} /></Suspense>
+        <Suspense fallback={<div role="status">{translateUi("正在打开导师过程…", "Opening tutor activity…")}</div>}><MemoryProcessRail workspaceId={workspaceId} /></Suspense>
       ) : showActivity ? (
         <ActivityRail />
       ) : (
         <div className="sticky top-5 space-y-5">
           <div>
             <p className="text-sm font-semibold">
-              {isSettings ? "安全边界" : "当前上下文"}
+              {isSettings ? translateUi("安全边界", "Security boundaries") : translateUi("当前上下文", "Current context")}
             </p>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">
               {isSettings
-                ? "当前设置适用于此工作区。"
-                : "回答仅注入明确选择的资源。"}
+                ? translateUi("当前设置适用于此工作区。", "These settings apply to this workspace.")
+                : translateUi("回答仅注入明确选择的资源。", "Only explicitly selected resources are included in responses.")}
             </p>
           </div>
           <dl className="space-y-3">
@@ -2656,10 +2662,10 @@ export function ContextRail({
           <div className="rounded-xl border bg-muted/35 p-3">
             <p className="flex items-center gap-2 text-xs font-medium">
               <ShieldCheck className="size-4 text-primary" />
-              能力边界
+              {translateUi("能力边界", "Capability boundaries")}
             </p>
             <p className="mt-2 text-xs leading-5 text-muted-foreground">
-              可以在回答中查看模型与搜索结果的来源。
+              {translateUi("可以在回答中查看模型与搜索结果的来源。", "Model and search sources are available in responses.")}
             </p>
           </div>
         </div>
@@ -2672,8 +2678,9 @@ export function ContextRail({
 const MemoContextRail = memo(ContextRail);
 
 function ActivityRail() {
+  useUiLocale();
   return (
-    <section className="activity-rail" aria-label="学习活动日历">
+    <section className="activity-rail" aria-label={translateUi("学习活动日历", "Learning activity calendar")}>
       <ActivityHeatmap variant="rail" />
     </section>
   );
@@ -2700,6 +2707,7 @@ function ChatGraphRail({
   sessionId?: string;
   workspaceId: string;
 }) {
+  useUiLocale();
   const { binding: sessionBinding, boundNodeId } = useSessionGraphBinding(workspaceId, sessionId);
   const [bookshelfOpen, setBookshelfOpen] = useState(false);
   useEffect(() => {
@@ -2736,7 +2744,7 @@ function ChatGraphRail({
     voiceEnabled={voiceDebugEnabled} settingsReady={settings.isSuccess} railVisible={railVisible} onBack={onBack}
     selection={selectionExplanation} selectionParentId={creationParentSessionId} onCloseSelection={onCloseExplanation}
     renderTool={(kind, openFile) => {
-      if (kind === "files") return <Suspense fallback={<div role="status">正在打开会话文件…</div>}><SessionFilePreviewRail sessionId={sessionId} workspaceId={workspaceId} onOpenFile={openFile} /></Suspense>;
+      if (kind === "files") return <Suspense fallback={<div role="status">{translateUi("正在打开会话文件…", "Opening conversation files…")}</div>}><SessionFilePreviewRail sessionId={sessionId} workspaceId={workspaceId} onOpenFile={openFile} /></Suspense>;
       if (kind === "voice") return <Suspense fallback={null}><VoiceLatencyRail sessionId={sessionId} workspaceId={workspaceId} /></Suspense>;
       if (kind === "capability") return <CapabilityGraphRail workspaceId={workspaceId} />;
       return binding && !bookshelfOpen ? <BoundGraphRail graphId={binding.graphId} boundNodeId={boundNodeId ?? undefined} railVisible={railVisible} sessionId={sessionId} title={binding.graphTitle} folderTitle={project?.title} onSwitchGraph={() => setBookshelfOpen(true)} workspaceId={workspaceId} /> : <ProjectBookshelf onOpen={openGraph} onBack={binding ? () => setBookshelfOpen(false) : undefined} workspaceId={workspaceId} />;
@@ -2748,6 +2756,7 @@ function ProjectBookshelf({ onOpen, onBack, workspaceId }: {
   onBack?: () => void;
   workspaceId: string;
 }) {
+  useUiLocale();
   const [search, setSearch] = useState("");
   const [showAll, setShowAll] = useState(false);
   const graphs = useQuery({ queryKey: workspaceQueryKey(workspaceId, "graphs"), queryFn: listGraphs, staleTime: 30_000 });
@@ -2757,27 +2766,27 @@ function ProjectBookshelf({ onOpen, onBack, workspaceId }: {
   const query = search.trim().toLocaleLowerCase();
   const matching = books.filter(graph => graph.title.toLocaleLowerCase().includes(query));
   const visible = query || showAll ? matching : matching.slice(0, 6);
-  return <section aria-label="图谱书架" className="project-bookshelf chat-graph-rail__canvas">
+  return <section aria-label={translateUi("图谱书架", "Graph library")} className="project-bookshelf chat-graph-rail__canvas">
     <div className="graph-rail-heading project-bookshelf__heading">
-      <div className="project-bookshelf__identity"><strong>图谱书架</strong>{graphs.isSuccess ? <span>{books.length} 个图谱</span> : null}</div>
-      {onBack ? <Button size="xs" variant="ghost" onClick={onBack}>返回当前学习</Button> : null}
+      <div className="project-bookshelf__identity"><strong>{translateUi("图谱书架", "Graph library")}</strong>{graphs.isSuccess ? <span>{books.length} {translateUi("个图谱", " graphs")}</span> : null}</div>
+      {onBack ? <Button size="xs" variant="ghost" onClick={onBack}>{translateUi("返回当前学习", "Return to current learning")}</Button> : null}
     </div>
     <div className="project-bookshelf__search">
       <Search aria-hidden="true" />
-      <Input aria-label="搜索图谱" placeholder="搜索图谱" value={search} onChange={event => setSearch(event.target.value)} />
-      {search ? <Button aria-label="清除图谱搜索" size="icon-xs" variant="ghost" onClick={() => setSearch("")}><X aria-hidden="true" className="size-3.5" /></Button> : null}
+      <Input aria-label={translateUi("搜索图谱", "Search graphs")} placeholder={translateUi("搜索图谱", "Search graphs")} value={search} onChange={event => setSearch(event.target.value)} />
+      {search ? <Button aria-label={translateUi("清除图谱搜索", "Clear graph search")} size="icon-xs" variant="ghost" onClick={() => setSearch("")}><X aria-hidden="true" className="size-3.5" /></Button> : null}
     </div>
-    {graphs.isPending ? <p className="project-bookshelf__message" role="status"><LoaderCircle aria-hidden="true" className="size-4 animate-spin" />正在读取图谱…</p> : null}
-    {graphs.isError ? <div className="project-bookshelf__message" role="alert"><span>图谱读取失败</span><Button size="xs" variant="outline" onClick={() => void graphs.refetch()}>重试</Button></div> : null}
+    {graphs.isPending ? <p className="project-bookshelf__message" role="status"><LoaderCircle aria-hidden="true" className="size-4 animate-spin" />{translateUi("正在读取图谱…", "Loading graph…")}</p> : null}
+    {graphs.isError ? <div className="project-bookshelf__message" role="alert"><span>{translateUi("图谱读取失败", "Failed to load graph")}</span><Button size="xs" variant="outline" onClick={() => void graphs.refetch()}>{translateUi("重试", "Retry")}</Button></div> : null}
     <div className="project-bookshelf__list">
-      {visible.map(graph => <button key={graph.id} onClick={() => onOpen(graph)} type="button" aria-label={`打开图谱文件夹 ${graph.title}`}>
+      {visible.map(graph => <button key={graph.id} onClick={() => onOpen(graph)} type="button" aria-label={translateUi("打开图谱文件夹 {v0}", "Open graph folder {v0}", { v0: String(graph.title) })}>
         <span aria-hidden="true" className="project-bookshelf__icon"><Network /></span>
-        <span className="project-bookshelf__content"><strong title={graph.title}>{graph.title}</strong><small>{graph.status === "published" ? "已发布" : "候选图谱"}</small></span>
+        <span className="project-bookshelf__content"><strong title={graph.title}>{graph.title}</strong><small>{graph.status === "published" ? translateUi("已发布", "Published") : translateUi("候选图谱", "Candidate graph")}</small></span>
         <ChevronRight aria-hidden="true" className="project-bookshelf__chevron size-3.5" />
       </button>)}
     </div>
-    {!graphs.isPending && !graphs.isError && !visible.length ? <p className="project-bookshelf__message" role="status">{query ? "没有匹配的图谱，试试其他关键词" : "暂无图谱"}</p> : null}
-    {!query && matching.length > 6 ? <Button className="project-bookshelf__more" aria-expanded={showAll} size="xs" variant="ghost" onClick={() => setShowAll(value => !value)}>{showAll ? "收起列表" : `查看全部 ${matching.length} 个图谱`}</Button> : null}
+    {!graphs.isPending && !graphs.isError && !visible.length ? <p className="project-bookshelf__message" role="status">{query ? translateUi("没有匹配的图谱，试试其他关键词", "No matching graphs. Try other keywords") : translateUi("暂无图谱", "No graphs yet")}</p> : null}
+    {!query && matching.length > 6 ? <Button className="project-bookshelf__more" aria-expanded={showAll} size="xs" variant="ghost" onClick={() => setShowAll(value => !value)}>{showAll ? translateUi("收起列表", "Collapse list") : translateUi("查看全部 {v0} 个图谱", "View all {v0} graphs", { v0: String(matching.length) })}</Button> : null}
   </section>;
 }
 
@@ -2862,6 +2871,7 @@ function BoundGraphRail({
   title: string;
   workspaceId: string;
 }) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const graphQuery = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "graph", graphId),
@@ -2967,7 +2977,7 @@ function BoundGraphRail({
       );
       setEditing(false);
       setValidation(undefined);
-      toast.success("图谱节点已更新");
+      toast.success(translateUi("图谱节点已更新", "Graph node updated"));
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "graph", graphId) });
     },
     onError: (error) => {
@@ -2980,7 +2990,7 @@ function BoundGraphRail({
       updateGraphNode(graphId, nodeId, { attention_state: "focused" }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "graph", graphId) });
-      toast.success("已设为重点节点");
+      toast.success(translateUi("已设为重点节点", "Marked as focus node"));
     },
     onError: (error) => toast.error(error.message),
   });
@@ -3010,8 +3020,8 @@ function BoundGraphRail({
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "mastery") });
       toast.success(
         updated.attention_state === "mastered"
-          ? "已标记为已掌握，将出现在能力成长图谱"
-          : "已取消已掌握标记",
+          ? translateUi("已标记为已掌握，将出现在能力成长图谱", "Marked as mastered and added to the growth graph")
+          : translateUi("已取消已掌握标记", "Mastery mark removed"),
       );
     },
     onError: (error) => toast.error(error.message),
@@ -3031,22 +3041,22 @@ function BoundGraphRail({
 
   function assessDraft() {
     if (!selectedNode || !graph)
-      return { errors: ["请选择一个节点。"], suggestions: [] };
+      return { errors: [translateUi("请选择一个节点。", "Select a node.")], suggestions: [] };
     const label = draftRef.current.label.trim();
     const description = draftRef.current.description.trim();
     const errors: string[] = [];
     const suggestions: string[] = [];
-    if (label.length < 2) errors.push("节点名称至少需要 2 个字符。");
+    if (label.length < 2) errors.push(translateUi("节点名称至少需要 2 个字符。", "Node names need at least 2 characters."));
     if (label.length > 32)
-      suggestions.push("建议将节点名称控制在 32 个字符以内，便于在树中扫描。");
+      suggestions.push(translateUi("建议将节点名称控制在 32 个字符以内，便于在树中扫描。", "Keep node names within 32 characters for easy scanning."));
     if (!description)
-      suggestions.push("建议补充一句定义或学习边界，AI 会据此组织追问。");
+      suggestions.push(translateUi("建议补充一句定义或学习边界，AI 会据此组织追问。", "Add a definition or learning scope to help AI organize follow-up questions."));
     if (
       graph.nodes.some(
         (node) => node.id !== selectedNode.id && node.label.trim() === label,
       )
     )
-      errors.push("同一图谱中不能存在同名节点。");
+      errors.push(translateUi("同一图谱中不能存在同名节点。", "Node names must be unique within a graph."));
     return { errors, suggestions };
   }
 
@@ -3065,20 +3075,20 @@ function BoundGraphRail({
   if (graphQuery.isPending)
     return (
       <div className="chat-graph-rail__canvas grid place-items-center text-xs text-muted-foreground">
-        正在读取会话图谱…
+        {translateUi("正在读取会话图谱…", "Loading conversation graph…")}
       </div>
     );
   if (graphQuery.isError || !graph || !railGraph)
     return (
       <div className="chat-graph-rail__canvas grid place-items-center px-4 text-center text-xs text-muted-foreground">
-        图谱暂时无法读取。
+        {translateUi("图谱暂时无法读取。", "The graph is unavailable.")}
         <Button
           className="mt-2"
           onClick={() => void graphQuery.refetch()}
           size="xs"
           variant="outline"
         >
-          重试
+          {translateUi("重试", "Retry")}
         </Button>
       </div>
     );
@@ -3122,7 +3132,7 @@ function BoundGraphRail({
           title: graph?.title ?? selectedNode.label,
           nodeId: selectedNode.id,
           nodeLabel: selectedNode.label,
-          prompt: `什么是 ${selectedNode.label}？`,
+          prompt: translateUi("什么是 {v0}？", "What is {v0}?", { v0: String(selectedNode.label) }),
           intent: "study",
         },
       }),
@@ -3140,7 +3150,7 @@ function BoundGraphRail({
           (node.mastery_stars ?? 0) < 3,
       );
     if (!next) {
-      toast.message("当前没有更合适的下一个节点。");
+      toast.message(translateUi("当前没有更合适的下一个节点。", "No suitable next node is available."));
       return;
     }
     rememberLastLearnedNode(graphId, next.id);
@@ -3151,7 +3161,7 @@ function BoundGraphRail({
           title: graph?.title ?? next.label,
           nodeId: next.id,
           nodeLabel: next.label,
-          prompt: `什么是 ${next.label}？`,
+          prompt: translateUi("什么是 {v0}？", "What is {v0}?", { v0: String(next.label) }),
           intent: "study",
         },
       }),
@@ -3160,26 +3170,26 @@ function BoundGraphRail({
 
   function compareWithParent() {
     if (!selectedNode || !parentNode) {
-      toast.message("当前节点没有父节点可对比。");
+      toast.message(translateUi("当前节点没有父节点可对比。", "This node has no parent to compare with."));
       return;
     }
     askNode(
-      `请对比「${parentNode.label}」与「${selectedNode.label}」的定义、边界、前置关系与适用场景，用表格或要点列出异同。`,
+      translateUi("请对比「{v0}」与「{v1}」的定义、边界、前置关系与适用场景，用表格或要点列出异同。", "Compare the definitions, scope, prerequisites and use cases of “{v0}” and “{v1}”, listing similarities and differences.", { v0: String(parentNode.label), v1: String(selectedNode.label) }),
     );
   }
 
   async function splitNode() {
     if (!selectedNode) return;
     const childHint = childNodes.length
-      ? `已有下级：${childNodes
+      ? translateUi("已有下级：{v0}。不要重复创建近义子节点。", "Existing child nodes: {v0}. Do not create duplicate or synonymous child nodes.", { v0: String(childNodes
           .slice(0, 8)
           .map((child) => child.label)
-          .join("、")}。不要重复创建近义子节点。`
-      : "该节点目前还没有下级。";
+          .join("、")) })
+      : translateUi("该节点目前还没有下级。", "This node has no children yet.");
     const prompt =
-      `请对当前学习节点「${selectedNode.label}」做图谱拆分细化：` +
+      translateUi("请对当前学习节点「{v0}」做图谱拆分细化：", "Refine the current learning node “{v0}” in the graph: ", { v0: String(selectedNode.label) }) +
       `在保持教学树 contains 结构的前提下，增加 2～5 个更具体的子概念/练习节点，` +
-      `或修正本节点定义；与现有概念去重。${childHint}` +
+      translateUi("或修正本节点定义；与现有概念去重。{v0}", "Or revise this node's definition, without duplicating existing concepts. {v0}", { v0: String(childHint) }) +
       `输出需进入图谱变更审核，不要声称已写入正式图谱。`;
     askNode(prompt, "propose_update");
   }
@@ -3192,33 +3202,33 @@ function BoundGraphRail({
 
   return (
     <section
-      aria-label={`${title} 右侧图谱`}
+      aria-label={translateUi("{v0} 右侧图谱", "{v0} right graph", { v0: String(title) })}
       className="bound-graph-rail chat-graph-rail__canvas"
     >
       <div className="graph-rail-navigation">
         <div className="graph-rail-heading">
           <div className="graph-rail-heading__identity"><strong title={graph.title || title}>{graph.title || title}</strong>
-            {folderTitle ? <span title={folderTitle}>文件夹：{folderTitle}</span> : null}</div>
-          {onSwitchGraph ? <Button size="xs" variant="ghost" onClick={onSwitchGraph}>切换图谱</Button> : null}
+            {folderTitle ? <span title={folderTitle}>{translateUi("文件夹：", "Folder: ")}{folderTitle}</span> : null}</div>
+          {onSwitchGraph ? <Button size="xs" variant="ghost" onClick={onSwitchGraph}>{translateUi("切换图谱", "Switch graph")}</Button> : null}
         </div>
         <div className="graph-rail-navigation__tools">
-          <Input aria-label="搜索图谱节点" placeholder="搜索节点" value={nodeSearch} onChange={event => setNodeSearch(event.target.value)} />
-          <Button size="icon-xs" variant="ghost" aria-label="回到当前学习节点" title="回到当前学习节点" onClick={() => {
+          <Input aria-label={translateUi("搜索图谱节点", "Search graph nodes")} placeholder={translateUi("搜索节点", "Search nodes")} value={nodeSearch} onChange={event => setNodeSearch(event.target.value)} />
+          <Button size="icon-xs" variant="ghost" aria-label={translateUi("回到当前学习节点", "Return to current learning node")} title={translateUi("回到当前学习节点", "Return to current learning node")} onClick={() => {
             const target = currentNode?.id ?? requestedNode?.id ?? pickDefaultLearningNode(graph)?.id;
             if (target) { setSelectedNodeId(target); setNodeSearch(""); setEditing(false); setExplorePanelOpen(false); canvasApi.current?.focusNode(target); }
           }}><Focus className="size-3.5" /></Button>
-          <Button size="xs" variant="ghost" asChild><Link to={`/w/${workspaceId}/graphs/${graphId}${currentNode ? `?node=${encodeURIComponent(currentNode.id)}` : ""}`}>完整图谱</Link></Button>
+          <Button size="xs" variant="ghost" asChild><Link to={`/w/${workspaceId}/graphs/${graphId}${currentNode ? `?node=${encodeURIComponent(currentNode.id)}` : ""}`}>{translateUi("完整图谱", "Full graph")}</Link></Button>
         </div>
-        {nodeSearch.trim() ? <div className="graph-rail-search" aria-label="节点搜索结果">
-          <span role="status">{searchMatches.length ? `${searchMatches.length} 个匹配节点` : "没有匹配的节点"}</span>
+        {nodeSearch.trim() ? <div className="graph-rail-search" aria-label={translateUi("节点搜索结果", "Node search results")}>
+          <span role="status">{searchMatches.length ? translateUi("{v0} 个匹配节点", "{v0} matching nodes", { v0: String(searchMatches.length) }) : translateUi("没有匹配的节点", "No matching nodes")}</span>
           {searchMatches.slice(0, 30).map(node => <button type="button" key={node.id} onClick={() => {
             setSelectedNodeId(node.id); setNodeSearch(""); setEditing(false); setExplorePanelOpen(false); setValidation(undefined);
             canvasApi.current?.focusNode(node.id);
           }}>{node.label}</button>)}
-          {searchMatches.length > 30 ? <span>继续输入可缩小范围</span> : null}
+          {searchMatches.length > 30 ? <span>{translateUi("继续输入可缩小范围", "Keep typing to narrow results")}</span> : null}
         </div> : null}
       </div>
-      <Suspense fallback={<div className="grid min-h-56 place-items-center text-xs text-muted-foreground" role="status">正在打开图谱…</div>}><KnowledgeGraph
+      <Suspense fallback={<div className="grid min-h-56 place-items-center text-xs text-muted-foreground" role="status">{translateUi("正在打开图谱…", "Opening graph…")}</div>}><KnowledgeGraph
         key={`${graphId}:${sessionId ?? ""}`}
         cameraActive={railVisible}
         className="bound-graph-rail__canvas"
@@ -3251,10 +3261,10 @@ function BoundGraphRail({
       /></Suspense>
       {selectedNode ? (
         <div className="bound-graph-rail__inspector">
-          <div aria-label="会话节点绑定" className="graph-rail-selection" role="status">
+          <div aria-label={translateUi("会话节点绑定", "Conversation node link")} className="graph-rail-selection" role="status">
             <strong>{selectedNode.label}</strong>
-            <span className="graph-rail-context-badge">{selectedNode.id === currentNode?.id ? "当前学习" : "预览"}</span>
-            {currentNode && selectedNode.id !== currentNode.id ? <span className="graph-rail-selection__current">正在学：{currentNode.label}</span> : null}
+            <span className="graph-rail-context-badge">{selectedNode.id === currentNode?.id ? translateUi("当前学习", "Current learning") : translateUi("预览", "Preview")}</span>
+            {currentNode && selectedNode.id !== currentNode.id ? <span className="graph-rail-selection__current">{translateUi("正在学：", "Learning: ")}{currentNode.label}</span> : null}
           </div>
           {selectedNode.description ? <p className="graph-rail-definition">{selectedNode.description}</p> : null}
           {explorePanelOpen && questions.length ? (
@@ -3265,7 +3275,7 @@ function BoundGraphRail({
                   `conversation-jump-${round.id}`,
                 );
                 if (!message) {
-                  toast.message("这条历史问话不在当前会话中。");
+                  toast.message(translateUi("这条历史问话不在当前会话中。", "This question is not in the current conversation."));
                   return;
                 }
                 window.dispatchEvent(
@@ -3276,15 +3286,15 @@ function BoundGraphRail({
                 setExplorePanelOpen(false);
               }}
               rounds={questions}
-              title={`${selectedNode.label} 的历史问话`}
+              title={translateUi("{v0} 的历史问话", "Previous questions about {v0}", { v0: String(selectedNode.label) })}
             />
           ) : null}
           {editing ? (
             <div className="graph-rail-editor">
               <label>
-                节点名称
+                {translateUi("节点名称", "Node name")}
                 <Input
-                  aria-label="节点名称"
+                  aria-label={translateUi("节点名称", "Node name")}
                   onChange={(event) =>
                     (draftRef.current = {
                       ...draftRef.current,
@@ -3295,9 +3305,9 @@ function BoundGraphRail({
                 />
               </label>
               <label>
-                学习说明
+                {translateUi("学习说明", "Learning notes")}
                 <Textarea
-                  aria-label="节点学习说明"
+                  aria-label={translateUi("节点学习说明", "Node learning notes")}
                   onChange={(event) =>
                     (draftRef.current = {
                       ...draftRef.current,
@@ -3320,7 +3330,7 @@ function BoundGraphRail({
                     <p key={item}>• {item}</p>
                   ))}
                   {validation.suggestions.map((item) => (
-                    <p key={item}>建议：{item}</p>
+                    <p key={item}>{translateUi("建议：", "Suggestion: ")}{item}</p>
                   ))}
                 </div>
               ) : null}
@@ -3333,11 +3343,11 @@ function BoundGraphRail({
                   size="xs"
                   variant="ghost"
                 >
-                  取消
+                  {translateUi("取消", "Cancel")}
                 </Button>
                 <Button onClick={() => save(false)} size="xs">
                   <Save className="size-3.5" />
-                  保存并校验
+                  {translateUi("保存并校验", "Save and validate")}
                 </Button>
                 {validation?.suggestions.length && !validation.errors.length ? (
                   <Button
@@ -3345,7 +3355,7 @@ function BoundGraphRail({
                     size="xs"
                     variant="outline"
                   >
-                    拒绝建议，强制更新
+                    {translateUi("拒绝建议，强制更新", "Dismiss suggestion and force update")}
                   </Button>
                 ) : null}
               </div>
@@ -3353,21 +3363,21 @@ function BoundGraphRail({
           ) : (
             <>
               <div className="bound-graph-rail__actions">
-                <Button onClick={(event) => { if (event.detail < 2) void studyNode(); }} size="xs"><Play className="size-3.5" />{selectedNode.id === currentNode?.id ? "继续学习" : "学习此节点"}</Button>
+                <Button onClick={(event) => { if (event.detail < 2) void studyNode(); }} size="xs"><Play className="size-3.5" />{selectedNode.id === currentNode?.id ? translateUi("继续学习", "Continue learning") : translateUi("学习此节点", "Learn this node")}</Button>
                 <DropdownMenu>
-                  <DropdownMenuTrigger asChild><Button size="xs" variant="ghost" aria-label="更多节点操作"><MoreHorizontal className="size-3.5" />更多</Button></DropdownMenuTrigger>
+                  <DropdownMenuTrigger asChild><Button size="xs" variant="ghost" aria-label={translateUi("更多节点操作", "More node actions")}><MoreHorizontal className="size-3.5" />{translateUi("更多", "More")}</Button></DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-44">
-                    <DropdownMenuItem onSelect={() => void studyNextNode()}><GraduationCap className="size-3.5" />学习下一节点</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => askNode(`请解释「${selectedNode.label}」的定义、边界与典型例子。`)}>百科讲解</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={compareWithParent} disabled={!parentNode}>对比上级</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => askNode(`围绕「${selectedNode.label}」出 3 道由浅入深的自测题，并给出参考答案要点。`)}>自测题</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => askNode(`「${selectedNode.label}」常见误区有哪些？各给一个纠正方式。`)}>常见误区</DropdownMenuItem>
-                    <DropdownMenuItem disabled={!questions.length} onSelect={() => setExplorePanelOpen(open => !open)}><MessageSquareText className="size-3.5" />历史提问{questions.length ? `（${questions.length}）` : ""}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => void studyNextNode()}><GraduationCap className="size-3.5" />{translateUi("学习下一节点", "Learn next node")}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => askNode(translateUi("请解释「{v0}」的定义、边界与典型例子。", "Explain the definition, scope and typical examples of “{v0}”.", { v0: String(selectedNode.label) }))}>{translateUi("百科讲解", "Concept explanation")}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={compareWithParent} disabled={!parentNode}>{translateUi("对比上级", "Compare with parent")}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => askNode(translateUi("围绕「{v0}」出 3 道由浅入深的自测题，并给出参考答案要点。", "Create 3 progressively harder self-test questions about “{v0}” with key answer points.", { v0: String(selectedNode.label) }))}>{translateUi("自测题", "Self-test")}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => askNode(translateUi("「{v0}」常见误区有哪些？各给一个纠正方式。", "What are common misconceptions about “{v0}”? Explain how to correct each one.", { v0: String(selectedNode.label) }))}>{translateUi("常见误区", "Common misconceptions")}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={!questions.length} onSelect={() => setExplorePanelOpen(open => !open)}><MessageSquareText className="size-3.5" />{translateUi("历史提问", "Previous questions")}{questions.length ? `（${questions.length}）` : ""}</DropdownMenuItem>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem disabled={masteryMark.isPending} onSelect={toggleMastered}><BadgeCheck className="size-3.5" />{selectedNode.attention_state === "mastered" ? "取消已掌握" : "标为已掌握"}</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => focus.mutate(selectedNode.id)} disabled={focus.isPending || selectedNode.attention_state === "focused"}><Focus className="size-3.5" />设为重点</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => void splitNode()}><Split className="size-3.5" />拆分节点</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={startEditing}><Pencil className="size-3.5" />编辑节点</DropdownMenuItem>
+                    <DropdownMenuItem disabled={masteryMark.isPending} onSelect={toggleMastered}><BadgeCheck className="size-3.5" />{selectedNode.attention_state === "mastered" ? translateUi("取消已掌握", "Remove mastery mark") : translateUi("标为已掌握", "Mark as mastered")}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => focus.mutate(selectedNode.id)} disabled={focus.isPending || selectedNode.attention_state === "focused"}><Focus className="size-3.5" />{translateUi("设为重点", "Set as focus")}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => void splitNode()}><Split className="size-3.5" />{translateUi("拆分节点", "Split node")}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={startEditing}><Pencil className="size-3.5" />{translateUi("编辑节点", "Edit node")}</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
@@ -3380,6 +3390,7 @@ function BoundGraphRail({
 }
 
 function CapabilityGraphRail({ workspaceId }: { workspaceId: string }) {
+  useUiLocale();
   const [maxDepth, setMaxDepth] = useState(1);
   const mastery = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "mastery"),
@@ -3400,10 +3411,10 @@ function CapabilityGraphRail({ workspaceId }: { workspaceId: string }) {
       type: "knowledge",
       position: { x: 0, y: 0 },
       data: {
-        label: "能力成长",
+        label: translateUi("能力成长", "Learning growth"),
         root: true,
         stars: 0,
-        state: `${masteredNodes.length} 个已掌握概念`,
+        state: translateUi("{v0} 个已掌握概念", "{v0} mastered concepts", { v0: String(masteredNodes.length) }),
       },
     };
     const children: KnowledgeNode[] = masteredNodes.map((item) => ({
@@ -3415,7 +3426,7 @@ function CapabilityGraphRail({ workspaceId }: { workspaceId: string }) {
         stars: item.mastery_stars,
         state: "mastered",
         mastered: true,
-        evidence: `${item.accepted_evidence_count} 条已接受证据`,
+        evidence: translateUi("{v0} 条已接受证据", "{v0} accepted evidence items", { v0: String(item.accepted_evidence_count) }),
       },
     }));
     const nodes = maxDepth === 0 ? [root] : [root, ...children];
@@ -3432,27 +3443,27 @@ function CapabilityGraphRail({ workspaceId }: { workspaceId: string }) {
               style: { stroke: "#c7cbc7" },
             })),
     };
-  }, [masteredNodes, maxDepth]);
+  }, [masteredNodes, maxDepth, uiLocale()]);
   return (
     <section
-      aria-label="能力成长图谱"
+      aria-label={translateUi("能力成长图谱", "Learning growth graph")}
       className="capability-graph-rail chat-graph-rail__canvas"
     >
       <div className="capability-graph-rail__toolbar">
         <div>
-          <p>能力成长图谱</p>
+          <p>{translateUi("能力成长图谱", "Learning growth graph")}</p>
           <span>
-            仅展示已标记「已掌握」的节点 · 共 {masteredNodes.length} 个
+            {translateUi("仅展示已标记「已掌握」的节点 · 共", "Mastered nodes only · Total ")} {masteredNodes.length} {translateUi("个", " items")}
           </span>
         </div>
-        <div role="group" aria-label="能力层级">
+        <div role="group" aria-label={translateUi("能力层级", "Skill levels")}>
           <Button
             aria-pressed={maxDepth === 0}
             onClick={() => setMaxDepth(0)}
             size="xs"
             variant={maxDepth === 0 ? "secondary" : "ghost"}
           >
-            根能力
+            {translateUi("根能力", "Root skill")}
           </Button>
           <Button
             aria-pressed={maxDepth > 0}
@@ -3460,7 +3471,7 @@ function CapabilityGraphRail({ workspaceId }: { workspaceId: string }) {
             size="xs"
             variant={maxDepth > 0 ? "secondary" : "ghost"}
           >
-            已掌握概念
+            {translateUi("已掌握概念", "Mastered concepts")}
           </Button>
         </div>
       </div>
@@ -3475,10 +3486,10 @@ function CapabilityGraphRail({ workspaceId }: { workspaceId: string }) {
         showZoomControls
         title={
           maxDepth === 0
-            ? "能力成长"
+            ? translateUi("能力成长", "Learning growth")
             : masteredNodes.length
-              ? "能力成长图谱"
-              : "暂无已掌握节点"
+              ? translateUi("能力成长图谱", "Learning growth graph")
+              : translateUi("暂无已掌握节点", "No mastered nodes yet")
         }
       /></Suspense>
     </section>
@@ -3507,6 +3518,7 @@ const initialGoalGraphPreview: GoalGraphPreview = {
 };
 
 function GoalGraphPreviewRail({ preview }: { preview: GoalGraphPreview }) {
+  useUiLocale();
 
   const graph = useMemo(() => {
     return {
@@ -3518,8 +3530,8 @@ function GoalGraphPreviewRail({ preview }: { preview: GoalGraphPreview }) {
           label: node.label,
           description: node.description,
           root: node.node_type === "root",
-          state: preview.phase === "approved" ? "已发布" : "待审核",
-          evidence: "候选图谱",
+          state: preview.phase === "approved" ? translateUi("已发布", "Published") : "待审核",
+          evidence: translateUi("候选图谱", "Candidate graph"),
         },
       })),
       edges: preview.graphEdges.map((edge) => ({
@@ -3529,30 +3541,30 @@ function GoalGraphPreviewRail({ preview }: { preview: GoalGraphPreview }) {
         type: "smoothstep",
       })),
     };
-  }, [preview.graphEdges, preview.graphNodes, preview.phase]);
+  }, [preview.graphEdges, preview.graphNodes, preview.phase, uiLocale()]);
 
   const phaseLabel =
     preview.phase === "building"
-      ? "正在生成结构"
+      ? translateUi("正在生成结构", "Generating structure")
       : preview.phase === "reviewing"
-        ? `${preview.graphNodes.length} 个候选节点待审核`
+        ? translateUi("{v0} 个候选节点待审核", "{v0} candidate nodes awaiting review", { v0: String(preview.graphNodes.length) })
         : preview.phase === "approved"
-          ? "目标图谱已发布"
+          ? translateUi("目标图谱已发布", "Goal graph published")
       : preview.phase === "clarifying"
         ? preview.questionCount
-          ? `${preview.answers.length}/${preview.questionCount} 项已确认`
-          : "正在澄清学习目标"
+          ? translateUi("{v0}/{v1} 项已确认", "{v0}/{v1} items confirmed", { v0: String(preview.answers.length), v1: String(preview.questionCount) })
+          : translateUi("正在澄清学习目标", "Clarifying learning goal")
         : undefined;
   return (
     <div className="chat-graph-rail goal-graph-rail">
       <div className="goal-graph-rail__header">
         <div>
-          <p>目标图谱预览</p>
+          <p>{translateUi("目标图谱预览", "Goal graph preview")}</p>
           {phaseLabel ? <span role="status">{phaseLabel}</span> : null}
         </div>
       </div>
       {graph.nodes.length ? (
-        <Suspense fallback={<div className="grid min-h-48 place-items-center text-xs text-muted-foreground" role="status">正在加载目标图谱…</div>}><KnowledgeGraph
+        <Suspense fallback={<div className="grid min-h-48 place-items-center text-xs text-muted-foreground" role="status">{translateUi("正在加载目标图谱…", "Loading goal graph…")}</div>}><KnowledgeGraph
           className="chat-graph-rail__canvas"
           compact
           edges={graph.edges}
@@ -3562,7 +3574,7 @@ function GoalGraphPreviewRail({ preview }: { preview: GoalGraphPreview }) {
           minimumZoom={0.15}
           nodes={graph.nodes}
           showZoomControls
-          title="当前目标图谱"
+          title={translateUi("当前目标图谱", "Current goal graph")}
         /></Suspense>
       ) : null}
     </div>
@@ -3580,6 +3592,7 @@ function graphIdFromPathname(pathname: string) {
 }
 
 function GraphWorkspaceRail({ railVisible }: { railVisible: boolean }) {
+  useUiLocale();
   const { graphId: paramGraphId = "", workspaceId = "" } = useParams();
   const { pathname, search } = useLocation();
   // ContextRail is rendered by the parent workspace route. Derive the child
@@ -3604,14 +3617,14 @@ function GraphWorkspaceRail({ railVisible }: { railVisible: boolean }) {
       return null;
     return toRailKnowledgeGraph(graph.data);
   }, [graph.data]);
-  const title = graph.data?.title ?? "当前学习图谱";
+  const title = graph.data?.title ?? translateUi("当前学习图谱", "Current learning graph");
 
   return (
     <div className="chat-graph-rail graph-workspace-rail">
       <div
         className="chat-graph-rail__switch"
         role="tablist"
-        aria-label="图谱视图"
+        aria-label={translateUi("图谱视图", "Graph view")}
       >
         <Button
           aria-selected={isLearning}
@@ -3620,7 +3633,7 @@ function GraphWorkspaceRail({ railVisible }: { railVisible: boolean }) {
           size="xs"
           variant={isLearning ? "secondary" : "ghost"}
         >
-          当前学习图谱
+          {translateUi("当前学习图谱", "Current learning graph")}
         </Button>
         <Button
           aria-selected={!isLearning}
@@ -3629,7 +3642,7 @@ function GraphWorkspaceRail({ railVisible }: { railVisible: boolean }) {
           size="xs"
           variant={!isLearning ? "secondary" : "ghost"}
         >
-          能力成长图谱
+          {translateUi("能力成长图谱", "Learning growth graph")}
         </Button>
       </div>
       {isLearning ? (
@@ -3637,9 +3650,9 @@ function GraphWorkspaceRail({ railVisible }: { railVisible: boolean }) {
           <div className="chat-graph-rail__canvas grid place-items-center px-5 text-center">
             <div>
               <CircleDot className="mx-auto size-5 text-muted-foreground" />
-              <p className="mt-3 text-sm font-semibold">学习意向尚未生成图谱</p>
+              <p className="mt-3 text-sm font-semibold">{translateUi("学习意向尚未生成图谱", "No graph generated for this learning intent yet")}</p>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                完成目标澄清和候选图谱审核后，Inspector 才会显示真实节点与关系。
+                {translateUi("完成目标澄清和候选图谱审核后，Inspector 才会显示真实节点与关系。", "Nodes and relationships appear in the inspector after goal clarification and candidate graph review.")}
               </p>
             </div>
           </div>
@@ -3660,8 +3673,8 @@ function GraphWorkspaceRail({ railVisible }: { railVisible: boolean }) {
               <div>
                 <p>
                   {!graphId
-                    ? "当前路由没有绑定图谱。"
-                    : "当前图谱读取失败，没有使用演示内容替代。"}
+                    ? translateUi("当前路由没有绑定图谱。", "No graph is linked to this route.")
+                    : translateUi("当前图谱读取失败，没有使用演示内容替代。", "The graph failed to load. No demo content was substituted.")}
                 </p>
                 <Button
                   disabled={!graphId}
@@ -3670,11 +3683,11 @@ function GraphWorkspaceRail({ railVisible }: { railVisible: boolean }) {
                   size="xs"
                   variant="outline"
                 >
-                  重试
+                  {translateUi("重试", "Retry")}
                 </Button>
               </div>
             ) : (
-              "正在读取当前图谱…"
+              translateUi("正在读取当前图谱…", "Loading current graph…")
             )}
           </div>
         )
@@ -3691,10 +3704,11 @@ function GraphWorkspaceRail({ railVisible }: { railVisible: boolean }) {
  * 路由变化仍会经 RouteContext 让这里重新渲染。
  */
 function ShellOutletFallback() {
+  useUiLocale();
   return (
     <div
       aria-busy="true"
-      aria-label="正在加载页面"
+      aria-label={translateUi("正在加载页面", "Loading page")}
       className="mx-auto flex w-full max-w-[1180px] flex-col gap-5 px-5 pb-16 pt-14 sm:px-7 lg:pt-6"
     >
       <div className="h-7 w-48 animate-pulse rounded-md bg-muted" />
@@ -3723,10 +3737,11 @@ const ShellOutlet = memo(function ShellOutlet() {
  * whole workspace is loading and causes a visible flash between categories.
  */
 function SettingsOutletFallback() {
+  useUiLocale();
   return (
     <div
       aria-busy="true"
-      aria-label="正在打开设置"
+      aria-label={translateUi("正在打开设置", "Opening settings")}
       className="flex min-h-full flex-col gap-4 p-5"
       data-settings-route-loading="true"
     >
@@ -3753,6 +3768,7 @@ export function WorkspaceShell() {
 }
 
 function WorkspaceShellContent() {
+  useUiLocale();
   const { pathname, search, key: locationKey } = useLocation();
   const navigate = useNavigate();
   const { workspaceId = "" } = useParams();
@@ -3886,9 +3902,9 @@ function WorkspaceShellContent() {
     if (separator) {
       const rounded = Math.round(nextWidth);
       separator.setAttribute("aria-valuenow", String(rounded));
-      separator.setAttribute("aria-valuetext", `${rounded} 像素`);
+      separator.setAttribute("aria-valuetext", translateUi("{v0} 像素", "{v0} pixels", { v0: String(rounded) }));
     }
-  }, []);
+  }, [uiLocale()]);
   const railCollapsedEffective = showRailToggle && railCollapsed;
   const railResize = useWorkspaceRailResize({
     width: railWidth, sidebarWidth: collapsed ? 50 : 268,
@@ -3961,7 +3977,7 @@ function WorkspaceShellContent() {
       style={shellStyle}
     >
       <aside
-        aria-label="主导航"
+        aria-label={translateUi("主导航", "Primary navigation")}
         className="workspace-sidebar min-h-svh overflow-hidden bg-sidebar"
         data-sidebar-state={collapsed ? "collapsed" : "expanded"}
       >
@@ -4019,7 +4035,7 @@ function WorkspaceShellContent() {
         <>
           <div
             aria-hidden={railCollapsedEffective || undefined}
-            aria-label={isMemory ? "调整 AI 导师过程栏宽度" : "调整图谱栏宽度"}
+            aria-label={isMemory ? translateUi("调整 AI 导师过程栏宽度", "Resize AI tutor activity panel") : translateUi("调整图谱栏宽度", "Resize graph panel")}
             aria-orientation="vertical"
             className="workspace-resizer"
             onPointerDown={railResize.begin}
@@ -4029,7 +4045,7 @@ function WorkspaceShellContent() {
             aria-valuemin={railResize.minimum}
             aria-valuemax={railResize.maximum}
             aria-valuenow={railResize.value}
-            aria-valuetext={`${railResize.value} 像素`}
+            aria-valuetext={translateUi("{v0} 像素", "{v0} pixels", { v0: String(railResize.value) })}
             role="separator"
           />
           {/* Backdrop / close stay mounted so narrow layouts can fade them out. */}
@@ -4045,7 +4061,7 @@ function WorkspaceShellContent() {
             onBack={closeGraphDrawer}
           />
           <Button
-            aria-label={isMemory ? "收起 AI 导师过程面板" : "收起图谱面板"}
+            aria-label={isMemory ? translateUi("收起 AI 导师过程面板", "Collapse AI tutor activity") : translateUi("收起图谱面板", "Collapse graph panel")}
             className="graph-drawer-close"
             onClick={closeGraphDrawer}
             size="icon-sm"

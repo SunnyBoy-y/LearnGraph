@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { saveBlobViaNative } from "@/lib/native-download";
 import { sumMoney, validMoney } from "@/lib/money";
@@ -24,12 +25,12 @@ export function optionalMoney(form: FormData, key: string): string | null {
 
 export const FEATURE_LABELS: Record<string, string> = {
   "*": "全部功能",
-  audio_transcription: "语音转写",
-  chat: "对话",
+  get audio_transcription() { return translateUi("语音转写", "Transcription") },
+  get chat() { return translateUi("对话", "Chat") },
   chat_retry: "对话重试",
   chat_fast_preface: "快速响应",
   chat_goal_verification: "目标验证",
-  chat_session_activity_summary: "会话摘要",
+  get chat_session_activity_summary() { return translateUi("会话摘要", "Conversation summary") },
   chat_session_auto_title: "自动生成标题",
   chat_dictation_cleanup: "语音转写整理",
   chat_vision_describe: "图片理解",
@@ -38,8 +39,8 @@ export const FEATURE_LABELS: Record<string, string> = {
   chat_opening_prompts: "开场引导提示",
   chat_demo: "对话演示",
   vision: "识图与视觉",
-  image_generation: "图片生成",
-  web_search: "网络搜索",
+  get image_generation() { return translateUi("图片生成", "Image generation") },
+  get web_search() { return translateUi("网络搜索", "Web search") },
   schedule_suggestions: "定时任务建议",
   exercise_generate: "练习出题",
   exercise_grade: "练习判分",
@@ -147,10 +148,10 @@ export function formatDisplayMoney(
 ): string {
   if (options.allUnknown) return "待核实";
   if (amount === null || amount === undefined || !currency) {
-    return currency ? `金额待核实 (${currency})` : "金额待核实";
+    return currency ? `金额待核实 (${currency})` : translateUi("金额待核实", "Amount unverified");
   }
   const value = String(amount).trim();
-  if (!/^\d+(?:\.\d+)?$/.test(value)) return "金额待核实";
+  if (!/^\d+(?:\.\d+)?$/.test(value)) return translateUi("金额待核实", "Amount unverified");
   const sym = currencySymbol(currency);
   const suffix = options.showCode ? ` ${currency}` : "";
   const [whole, fraction = ""] = value.split(".");
@@ -189,7 +190,7 @@ export function formatExactMoney(
     return currency ? `金额待核实 ${currency}` : "缺失币种";
   }
   const value = String(amount).trim();
-  if (!/^\d+(?:\.\d+)?$/.test(value)) return "金额待核实";
+  if (!/^\d+(?:\.\d+)?$/.test(value)) return translateUi("金额待核实", "Amount unverified");
   const sym = currencySymbol(currency);
   const [whole, fraction = ""] = value.split(".");
   const grouped = (whole || "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -309,7 +310,7 @@ export function formatDateRangeLabel(
 ): string {
   const preset = detectDatePreset(startAt, endAt, now);
   if (preset === "all") return "全部时间";
-  if (preset === "today") return "今天";
+  if (preset === "today") return translateUi("今天", "Today");
   if (preset === "last7d") return "近 7 天";
   if (preset === "last30d") return "近 30 天";
   if (preset === "month") return "本月";

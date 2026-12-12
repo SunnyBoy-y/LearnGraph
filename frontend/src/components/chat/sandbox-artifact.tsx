@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { BarChart3, Box, FileCode2, LoaderCircle, ShieldAlert, ShieldCheck } from "lucide-react";
@@ -32,6 +33,7 @@ import {
   trustedRendererReason,
 } from "@/lib/trusted-renderer";
 import { createSandboxRuntimeBridge } from "@/lib/sandbox-runtime-bridge";
+import { useMessageHistory } from "./message-history-context";
 import type { SandboxRuntimeBridge } from "@/lib/sandbox-runtime-bridge";
 
 const supportedLanguages = new Set<BundledLanguage>([
@@ -57,7 +59,9 @@ export function SandboxArtifact({
   data: Record<string, unknown>;
   streaming?: boolean;
 }) {
-  const title = typeof data.title === "string" ? data.title : "生成式组件产物";
+  useUiLocale();
+  const history = useMessageHistory();
+  const title = typeof data.title === "string" ? data.title : translateUi("生成式组件产物", "Generated component artifact");
   const status = typeof data.status === "string" ? data.status : "preview";
   const sourceCode = typeof data.source_code === "string" ? data.source_code : "";
   const previewHtml = typeof data.preview_html === "string" ? data.preview_html : "";
@@ -71,15 +75,15 @@ export function SandboxArtifact({
   // P2-A trusted renderer decision is server-side only. The host surfaces it
   // and posts the sealed unlock handshake to the inert opaque iframe; it never
   // relaxes the iframe boundary or executes component code in the main DOM.
-  const trustedEligible = trustedRendererEligible(data);
+  const trustedEligible = !history && trustedRendererEligible(data);
   const trustedReason = trustedRendererReason(data);
-  const unlockMessage = rendererUnlockMessage(data);
+  const unlockMessage = history ? null : rendererUnlockMessage(data);
 
   // T2.6 interactive sub-application mode: an artifact carrying a sub-app
   // session marker (or an interactive contract/version) runs the bidirectional
   // user → component.event → AI → renderer.state → render loop instead of the
   // static preview below. Absent the marker, the static path is untouched.
-  const subappTrigger = useMemo(() => subappSessionTrigger(data), [data]);
+  const subappTrigger = useMemo(() => history ? null : subappSessionTrigger(data), [data, history]);
   const chatSessionId = useMemo(
     () => (typeof data.chat_session_id === "string" ? data.chat_session_id : null),
     [data],
@@ -165,7 +169,7 @@ export function SandboxArtifact({
     try {
       const content =
         `分析双向交互子应用「${title}」的数据（bundle_id: ${bundleId}）\n` +
-        `目的：汇总我的作答与交互行为，找出反复出错、卡顿或停留最久的环节，并给出定制化指导。`
+        translateUi("目的：汇总我的作答与交互行为，找出反复出错、卡顿或停留最久的环节，并给出定制化指导。", "Summarize my answers and interactions, identify recurring mistakes and difficult steps, and provide tailored guidance.")
       for await (const _event of streamSessionMessage(chatSessionId, {
         content,
         agent_mode: true,
@@ -264,7 +268,7 @@ export function SandboxArtifact({
   // Browser-sandbox runtime bridge: relays vfs.read (multi-file) and
   // net.fetch (approval-free networking) between the sandbox shim and the
   // backend for every non-subapp preview (srcDoc or bundle URL).
-  const runtimePreviewActive = !subappTrigger && Boolean(previewHtml || bundlePreviewUrl);
+  const runtimePreviewActive = !history && !subappTrigger && Boolean(previewHtml || bundlePreviewUrl);
   useEffect(() => {
     if (!runtimePreviewActive) return;
     const bridge = createSandboxRuntimeBridge(runtimeIframeRef.current, {
@@ -286,11 +290,11 @@ export function SandboxArtifact({
         <FileCode2 className="size-4" />
         <div>
           <strong>{title}</strong>
-          <span>{subappTrigger ? "双向交互子应用" : "生成代码不会进入主应用 DOM"}</span>
+          <span>{subappTrigger ? translateUi("双向交互子应用", "Interactive sub-application") : translateUi("生成代码不会进入主应用 DOM", "Generated code does not enter the main application DOM")}</span>
         </div>
         {trustedEligible ? (
           <Badge variant="default">
-            <ShieldCheck className="size-3" /> 可信发行者
+            <ShieldCheck className="size-3" /> {translateUi("可信发行者", "Trusted publisher")}
           </Badge>
         ) : null}
         <Badge variant="secondary">{status}</Badge>
@@ -320,15 +324,15 @@ export function SandboxArtifact({
           <div className="sandbox-artifact__empty" role="status">
             <LoaderCircle className="size-5 animate-spin" />
             <div>
-              <strong>正在加载子应用预览…</strong>
+              <strong>{translateUi("正在加载子应用预览…", "Loading sub-application preview…")}</strong>
             </div>
           </div>
         ) : (
           <div className="sandbox-artifact__empty">
             <Box className="size-6" />
             <div>
-              <strong>子应用尚未准备好</strong>
-              <span>没有可加载的交互式页面内容。</span>
+              <strong>{translateUi("子应用尚未准备好", "Sub-application not ready")}</strong>
+              <span>{translateUi("没有可加载的交互式页面内容。", "No interactive page content is available.")}</span>
             </div>
           </div>
         )
@@ -387,15 +391,15 @@ export function SandboxArtifact({
         <div className="sandbox-artifact__empty" role="status">
           <LoaderCircle className="size-5 animate-spin" />
           <div>
-            <strong>正在加载沙箱预览…</strong>
+            <strong>{translateUi("正在加载沙箱预览…", "Loading sandbox preview…")}</strong>
           </div>
         </div>
       ) : (
         <div className="sandbox-artifact__empty">
           <Box className="size-6" />
           <div>
-            <strong>尚无可验证的沙箱预览</strong>
-            <span>需要后端返回动态预览，或来自独立来源且已校验的 Artifact URL。</span>
+            <strong>{translateUi("尚无可验证的沙箱预览", "No verifiable sandbox preview")}</strong>
+            <span>{translateUi("需要后端返回动态预览，或来自独立来源且已校验的 Artifact URL。", "Requires a server-provided preview or a verified artifact URL from an independent origin.")}</span>
           </div>
         </div>
       )}
@@ -408,8 +412,8 @@ export function SandboxArtifact({
       ) : null}
 
       {subappTrigger && consentRequest ? (
-        <div className="sandbox-artifact__consent" role="region" aria-label="Agent 协同模式授权">
-          <p>AI建议采用Agent协同模式，是否开启？</p>
+        <div className="sandbox-artifact__consent" role="region" aria-label={translateUi("Agent 协同模式授权", "Agent collaboration permission")}>
+          <p>{translateUi("AI建议采用Agent协同模式，是否开启？", "AI suggests enabling agent collaboration. Allow it?")}</p>
           <div className="sandbox-artifact__consent-actions">
             <Button
               disabled={consentPending}
@@ -418,7 +422,7 @@ export function SandboxArtifact({
               variant="default"
               onClick={() => void handleConsentDecision('allow_session')}
             >
-              允许本次
+              {translateUi("允许本次", "Allow this time")}
             </Button>
             <Button
               disabled={consentPending}
@@ -427,7 +431,7 @@ export function SandboxArtifact({
               variant="secondary"
               onClick={() => void handleConsentDecision('allow_app')}
             >
-              加入白名单
+              {translateUi("加入白名单", "Add to allowlist")}
             </Button>
             <Button
               disabled={consentPending}
@@ -436,7 +440,7 @@ export function SandboxArtifact({
               variant="secondary"
               onClick={() => void handleConsentDecision('allow_global')}
             >
-              全局允许
+              {translateUi("全局允许", "Always allow")}
             </Button>
             <Button
               disabled={consentPending}
@@ -445,7 +449,7 @@ export function SandboxArtifact({
               variant="ghost"
               onClick={() => void handleConsentDecision('deny')}
             >
-              暂不开启
+              {translateUi("暂不开启", "Not now")}
             </Button>
           </div>
         </div>
@@ -454,7 +458,7 @@ export function SandboxArtifact({
       {subappTrigger && (agentStatus === 'processing' || agentStatus === 'queued') ? (
         <p className="sandbox-artifact__agent-status" role="status">
           <ShieldCheck className="size-3.5" />
-          AI 正在处理子应用事件…
+          {translateUi("AI 正在处理子应用事件…", "AI is processing the sub-application event…")}
         </p>
       ) : null}
 
@@ -468,7 +472,7 @@ export function SandboxArtifact({
             onClick={() => void sendAnalysisRequest()}
           >
             <BarChart3 className="size-3.5" />
-            {analysisSending ? '分析请求发送中…' : '数据分析'}
+            {analysisSending ? translateUi("分析请求发送中…", "Sending analysis request…") : translateUi("数据分析", "Data analysis")}
           </Button>
         </div>
       ) : null}
@@ -476,14 +480,14 @@ export function SandboxArtifact({
       {subappTrigger && agentStatus === 'failed' ? (
         <div className="sandbox-artifact__agent-error" role="alert">
           <ShieldAlert className="size-3.5" />
-          <span>{agentError || '子应用 Agent 处理失败。'}</span>
+          <span>{agentError || translateUi("子应用 Agent 处理失败。", "The sub-application agent failed.")}</span>
           <Button
             size="sm"
             type="button"
             variant="outline"
             onClick={() => void subappChannelRef.current?.retryAgentTask()}
           >
-            重试
+            {translateUi("重试", "Retry")}
           </Button>
         </div>
       ) : null}
@@ -491,7 +495,7 @@ export function SandboxArtifact({
       {artifactUrl && !canRenderRemote ? (
         <p className="sandbox-artifact__warning" role="status">
           <ShieldAlert className="size-3.5" />
-          产物来源未通过隔离校验，因此没有加载远程页面。
+          {translateUi("产物来源未通过隔离校验，因此没有加载远程页面。", "The artifact origin failed isolation checks. The remote page was not loaded.")}
         </p>
       ) : null}
 
@@ -505,7 +509,7 @@ export function SandboxArtifact({
       {sourceCode ? (
         <ExpandableContent
           className="sandbox-artifact__source"
-          label="源码"
+          label={translateUi("源码", "Source code")}
           lineLimit={24}
         >
           <CodeBlock
@@ -515,7 +519,7 @@ export function SandboxArtifact({
           >
             <CodeBlockHeader>
               <span>{codeLanguage(data.language)}</span>
-              <CodeBlockCopyButton aria-label="复制组件源码" size="icon-xs" />
+              <CodeBlockCopyButton aria-label={translateUi("复制组件源码", "Copy component source")} size="icon-xs" />
             </CodeBlockHeader>
           </CodeBlock>
         </ExpandableContent>

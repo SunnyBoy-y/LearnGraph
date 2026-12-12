@@ -15,6 +15,7 @@ from app.core.errors import AppError
 from app.domain.im_models import IMBinding, IMBindingCode, IMChannelConfig, IMChannelState, IMInbound
 from app.domain.models import Workspace, utc_now
 from app.services.im_channels import (
+    decrypt_feishu_credentials_with_actions,
     encode_feishu_secret_payload,
     encode_wechat_secret_payload,
     feishu_config_for_user,
@@ -45,6 +46,7 @@ router = APIRouter(prefix="/im", tags=["IM"])
 class FeishuConfigRequest(BaseModel):
     app_id: str = Field(..., min_length=1, max_length=64)
     app_secret: str | None = Field(default=None, max_length=256)
+    card_actions_enabled: bool | None = None
 
 
 class FeishuQrStartRequest(BaseModel):
@@ -72,6 +74,7 @@ def _upsert_feishu_config(
     app_secret: str,
     domain: str = "feishu",
     auto_bind_open_id: str | None = None,
+    card_actions_enabled: bool | None = None,
 ) -> None:
     conflict = db.scalar(
         select(IMChannelConfig).where(
@@ -92,7 +95,8 @@ def _upsert_feishu_config(
     if existing is None:
         if not app_secret:
             raise AppError(422, "feishu_secret_required", "Feishu App Secret is required")
-        encrypted = encrypt_provider_secret(settings, encode_feishu_secret_payload(app_secret, domain))
+        encrypted = encrypt_provider_secret(settings, encode_feishu_secret_payload(app_secret, domain,
+            card_actions_enabled=card_actions_enabled is True))
         db.add(
             IMChannelConfig(
                 provider="feishu",
@@ -107,6 +111,16 @@ def _upsert_feishu_config(
             )
         )
     else:
+        scope_changed = existing.app_id != app_id or existing.workspace_id != context.workspace_id
+        if scope_changed and card_actions_enabled is not None and not app_secret:
+            raise AppError(409, "feishu_connection_changed", "飞书连接已变化，请刷新后再设置卡片操作。")
+        previous_secret, previous_domain, previous_actions = "", domain, False
+        if app_secret or card_actions_enabled is not None:
+            try:
+                previous_secret, previous_domain, previous_actions = decrypt_feishu_credentials_with_actions(settings, existing)
+            except Exception:
+                if not app_secret:
+                    raise
         if existing.app_id != app_id or existing.workspace_id != context.workspace_id:
             for model in (IMBinding, IMBindingCode):
                 db.execute(
@@ -119,8 +133,10 @@ def _upsert_feishu_config(
         existing.workspace_id = context.workspace_id
         existing.app_id = app_id
         existing.enabled = True
-        if app_secret:
-            encrypted = encrypt_provider_secret(settings, encode_feishu_secret_payload(app_secret, domain))
+        if app_secret or card_actions_enabled is not None:
+            enabled = card_actions_enabled if card_actions_enabled is not None else (previous_actions and not scope_changed)
+            encrypted = encrypt_provider_secret(settings, encode_feishu_secret_payload(app_secret or previous_secret,
+                domain if app_secret else previous_domain, card_actions_enabled=enabled))
             existing.secret_ciphertext = encrypted.ciphertext
             existing.secret_algorithm = encrypted.algorithm
             existing.secret_key_provider = encrypted.key_provider
@@ -325,6 +341,12 @@ def _feishu_status(db, settings, workspace_id: str, user_id: str, private: bool)
         oauth_status = get_feishu_oauth_status(db, workspace_id=workspace_id, user_id=user_id)
     except Exception:
         oauth_status = {"authorized": False, "name": None, "open_id": None, "scope": "", "expires_at": None}
+    card_actions_enabled = False
+    if user_cfg is not None:
+        try:
+            card_actions_enabled = decrypt_feishu_credentials_with_actions(settings, user_cfg)[2]
+        except Exception:
+            pass
     return {
         "configured": bool(connection),
         "personal_workspace": private,
@@ -336,6 +358,7 @@ def _feishu_status(db, settings, workspace_id: str, user_id: str, private: bool)
         "config_source": "user" if user_cfg is not None else ("env" if connection else None),
         "app_id": user_cfg.app_id if user_cfg is not None else (connection.removeprefix("feishu:") if connection else None),
         "oauth_status": oauth_status,
+        "card_actions_enabled": card_actions_enabled,
         **runtime,
     }
 
@@ -436,7 +459,8 @@ def save_config(body: FeishuConfigRequest, db: DB, context: CurrentWorkspace, se
     if not app_id or len(app_id) > 56 or any(ch.isspace() for ch in app_id):
         raise AppError(422, "invalid_feishu_app_id", "Feishu App ID must be 1-56 non-whitespace characters")
     app_secret = body.app_secret.strip() if body.app_secret is not None else ""
-    _upsert_feishu_config(db, context, settings, app_id=app_id, app_secret=app_secret)
+    _upsert_feishu_config(db, context, settings, app_id=app_id, app_secret=app_secret,
+        card_actions_enabled=body.card_actions_enabled)
     return _status_payload(db, context, settings)
 
 
@@ -915,7 +939,8 @@ def hub_retry_message(
 class FeishuOAuthStartRequest(BaseModel):
     redirect_uri: str | None = Field(default=None, max_length=512)
     scope: str | None = Field(default=None, max_length=2000)
-    read_features: list[Literal["drive", "document", "task", "calendar"]] | None = Field(default=None, min_length=1, max_length=4)
+    read_features: list[Literal["drive", "document", "task", "calendar"]] | None = Field(default=None, max_length=4)
+    write_features: list[Literal["document", "drive"]] | None = Field(default=None, max_length=2)
 
 
 def _feishu_callback_url(request: Request, settings: AppSettings) -> str:
@@ -988,6 +1013,7 @@ def start_feishu_oauth(
         redirect_uri=redirect_uri,
         scope=body.scope if body else None,
         read_features=body.read_features if body else None,
+        write_features=body.write_features if body else None,
     )
 
 

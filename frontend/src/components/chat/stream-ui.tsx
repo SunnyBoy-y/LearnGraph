@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ComponentType,
@@ -66,6 +67,7 @@ const format = (value: unknown) =>
       : String(value);
 
 function ChartView({ snapshot: s, toolsOpen }: ViewProps) {
+  useUiLocale();
   const store = useDataModelStore();
   const bindingPaths = useMemo(() => {
     const paths = new Set<string>();
@@ -154,7 +156,7 @@ function ChartView({ snapshot: s, toolsOpen }: ViewProps) {
       </div>}
       {!staticChart && toolsOpen && <>
       <div className="stream-ui__toolbar">
-        <div className="stream-ui__segmented" aria-label="图表类型">
+        <div className="stream-ui__segmented" aria-label={translateUi("图表类型", "Chart type")}>
           {(["line", "bar"] as const).map((type) => (
             <Button
               size="xs"
@@ -169,19 +171,19 @@ function ChartView({ snapshot: s, toolsOpen }: ViewProps) {
           ))}
         </div>
         <div className="stream-ui__control">
-          <span>显示范围</span>
+          <span>{translateUi("显示范围", "Display range")}</span>
           <Select
             value={String(limit)}
             onValueChange={(value) => setLimit(Number(value))}
           >
-            <SelectTrigger aria-label="显示范围" size="sm">
+            <SelectTrigger aria-label={translateUi("显示范围", "Display range")} size="sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent position="popper">
-              <SelectItem value="500">全部</SelectItem>
-              <SelectItem value="10">最近 10 项</SelectItem>
-              <SelectItem value="5">最近 5 项</SelectItem>
-              <SelectItem value="3">最近 3 项</SelectItem>
+              <SelectItem value="500">{translateUi("全部", "All")}</SelectItem>
+              <SelectItem value="10">{translateUi("最近 10 项", "Latest 10 items")}</SelectItem>
+              <SelectItem value="5">{translateUi("最近 5 项", "Latest 5 items")}</SelectItem>
+              <SelectItem value="3">{translateUi("最近 3 项", "Latest 3 items")}</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -356,6 +358,7 @@ function ChartView({ snapshot: s, toolsOpen }: ViewProps) {
 }
 
 function GraphView({ snapshot: rawSnapshot, onExplain, expanded }: ViewProps) {
+  useUiLocale();
   const store = useDataModelStore();
   const bindingPaths = useMemo(() => {
     const paths = new Set<string>();
@@ -414,7 +417,7 @@ function GraphView({ snapshot: rawSnapshot, onExplain, expanded }: ViewProps) {
             disabled={!onExplain}
             onClick={() => onExplain?.(selectedNode.id)}
           >
-            <Sparkles aria-hidden="true" />让 AI 解释此节点
+            <Sparkles aria-hidden="true" />{translateUi("让 AI 解释此节点", "Ask AI to explain this node")}
           </Button>
         </aside>
       )}
@@ -446,6 +449,7 @@ const TableRowView = memo(function TableRowView({
 });
 
 function TableView({ snapshot: s, toolsOpen }: ViewProps) {
+  useUiLocale();
   const store = useDataModelStore();
   const [query, setQuery] = useStreamUIState("query", "");
   const [sort, setSort] = useStreamUIState<{
@@ -488,19 +492,19 @@ function TableView({ snapshot: s, toolsOpen }: ViewProps) {
       {explore && <div className="stream-ui__toolbar">
         <Input
           className="stream-ui__search"
-          aria-label="筛选表格"
+          aria-label={translateUi("筛选表格", "Filter table")}
           maxLength={500}
-          placeholder="筛选数据…"
+          placeholder={translateUi("筛选数据…", "Filter data…")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <span>{rows.length} 项</span>
+        <span>{rows.length} {translateUi("项", " items")}</span>
       </div>}
       <div className="stream-ui__table-scroll" tabIndex={0} role="region" aria-label={s.props.title}>
         <table className="visualization-table">
           <thead>
             <tr>
-              <th scope="col">项目</th>
+              <th scope="col">{translateUi("项目", "Project")}</th>
               {s.props.columns.map((column) => (
                 <th
                   scope="col"
@@ -546,7 +550,7 @@ function TableView({ snapshot: s, toolsOpen }: ViewProps) {
       {!rows.length && (
         explore && query.trim() && s.rows.length > 0 ? (
           <div className="stream-ui__empty" role="status">
-            未找到匹配「{query.trim()}」的数据
+            {translateUi("未找到匹配「", "No results matching “")}{query.trim()}{translateUi("」的数据", "”")}
           </div>
         ) : (
           <Empty settled={s.state === "completed"} />
@@ -581,7 +585,8 @@ const TimelineItemView = memo(function TimelineItemView({
 });
 
 function TimelineView({ snapshot: s }: ViewProps) {
-  return s.items.length ? <ol className="stream-ui__events" aria-label="阶段安排">
+  useUiLocale();
+  return s.items.length ? <ol className="stream-ui__events" aria-label={translateUi("阶段安排", "Stage plan")}>
     {s.items.map(item => <TimelineItemView key={item.id} item={item} />)}
   </ol> : <Empty settled={s.state === "completed"} />;
 }
@@ -639,9 +644,10 @@ function MetricView({ snapshot: s }: ViewProps) {
   );
 }
 function Empty({settled = false}: {settled?: boolean}) {
+  useUiLocale();
   return (
     <div className="stream-ui__empty" role="status">
-      {settled ? "暂无可显示的数据" : "等待数据填充…"}
+      {settled ? translateUi("暂无可显示的数据", "No data to display") : translateUi("等待数据填充…", "Waiting for data…")}
     </div>
   );
 }
@@ -674,7 +680,7 @@ class UIErrorBoundary extends Component<
   }
   render() {
     return this.state.failed ? (
-      <p role="alert">图表暂时无法显示，请刷新消息重试。</p>
+      <p role="alert">{translateUi("图表暂时无法显示，请刷新消息重试。", "The chart is unavailable. Refresh the message to retry.")}</p>
     ) : (
       this.props.children
     );
@@ -700,6 +706,7 @@ function ValidatedUI({
   embedded?: boolean;
   settled?: boolean;
 }) {
+  useUiLocale();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const store = useDataModelStore();
@@ -724,8 +731,8 @@ function ValidatedUI({
   const isInlineMedia = snapshot.component === "image_block";
   const isGraph = snapshot.component === "graph";
   const [toolsOpen, setToolsOpen] = useStreamUIState("tools_open", false);
-  const toolLabel = snapshot.component === "chart" && snapshot.props.interaction !== "static" ? "探索图表" : snapshot.component === "table" && presentation(snapshot).tableExplore ? "筛选和排序" : "";
-  const caption = isGraph ? "" : [snapshot.props.data_kind === "example" ? "示例数据" : "", snapshot.props.source_note, snapshot.component !== "chart" ? snapshot.props.time_range : ""].filter(Boolean).join(" · ");
+  const toolLabel = snapshot.component === "chart" && snapshot.props.interaction !== "static" ? translateUi("探索图表", "Explore chart") : snapshot.component === "table" && presentation(snapshot).tableExplore ? translateUi("筛选和排序", "Filter & sort") : "";
+  const caption = isGraph ? "" : [snapshot.props.data_kind === "example" ? translateUi("示例数据", "Example data") : "", snapshot.props.source_note, snapshot.component !== "chart" ? snapshot.props.time_range : ""].filter(Boolean).join(" · ");
 
   const canExplain =
     interactive &&
@@ -766,14 +773,14 @@ function ValidatedUI({
         },
       });
     } catch (error) {
-      setError(error instanceof Error ? error.message : "交互提交失败，请重试");
+      setError(error instanceof Error ? error.message : translateUi("交互提交失败，请重试", "Submission failed. Please retry"));
     } finally {
       setBusy(false);
     }
   }
-  const explainAction: ContentAction[] = onAction && (canExplain || busy) ? [{ id: "explain", label: busy ? "正在提交…" : "让 AI 解释", icon: <Sparkles aria-hidden="true" />, disabled: busy, onSelect: () => void explain() }] : [];
-  const tools: ContentAction[] = toolLabel ? [{ id: "explore", label: toolsOpen ? "收起探索工具" : toolLabel, onSelect: () => setToolsOpen(!toolsOpen) }] : [];
-  const renderView = (expanded = false) => <Suspense fallback={<div className="answer-preview-placeholder answer-preview-placeholder--document" role="status">正在加载内容…</div>}><View
+  const explainAction: ContentAction[] = onAction && (canExplain || busy) ? [{ id: "explain", label: busy ? translateUi("正在提交…", "Submitting…") : translateUi("让 AI 解释", "Ask AI to explain"), icon: <Sparkles aria-hidden="true" />, disabled: busy, onSelect: () => void explain() }] : [];
+  const tools: ContentAction[] = toolLabel ? [{ id: "explore", label: toolsOpen ? translateUi("收起探索工具", "Collapse exploration tools") : toolLabel, onSelect: () => setToolsOpen(!toolsOpen) }] : [];
+  const renderView = (expanded = false) => <Suspense fallback={<div className="answer-preview-placeholder answer-preview-placeholder--document" role="status">{translateUi("正在加载内容…", "Loading content…")}</div>}><View
         toolsOpen={toolsOpen}
         expanded={expanded}
         snapshot={snapshot}
@@ -808,20 +815,20 @@ function ValidatedUI({
       aria-label={boundTitle || snapshot.props.title}
       aria-busy={snapshot.state === "streaming" && !failed}
     >
-      {snapshot.preview && (failed || settled) && <p className="stream-ui__status" role="status">内容生成中断，显示已接收部分</p>}
+      {snapshot.preview && (failed || settled) && <p className="stream-ui__status" role="status">{translateUi("内容生成中断，显示已接收部分", "Generation interrupted. Showing received content")}</p>}
       {isDocument || isInlineMedia ? renderView() : <VisualizationFrame
         title={boundTitle || snapshot.props.title}
         description={isGraph ? undefined : boundDescription}
         icon={snapshot.props.icon && <AnswerIcon name={snapshot.props.icon} />}
-        status={failed && !snapshot.preview ? <Badge variant="secondary" className="stream-ui__status" role="status">生成中断</Badge> : undefined}
+        status={failed && !snapshot.preview ? <Badge variant="secondary" className="stream-ui__status" role="status">{translateUi("生成中断", "Generation interrupted")}</Badge> : undefined}
         caption={caption}
         expandable={isGraph}
         actions={isGraph ? undefined : explainAction}
         more={isGraph ? explainAction : tools}
       >{renderView}</VisualizationFrame>}
-      {failed && isDocument && <p className="rich-doc__caption" role="status">生成已中断，已生成内容仍可操作。</p>}
+      {failed && isDocument && <p className="rich-doc__caption" role="status">{translateUi("生成已中断，已生成内容仍可操作。", "Generation was interrupted. Existing content remains interactive.")}</p>}
       {failedChecks.length > 0 && (
-        <ul className="stream-ui__checks" aria-label="数据校验提示">
+        <ul className="stream-ui__checks" aria-label={translateUi("数据校验提示", "Data validation notice")}>
           {failedChecks.map((check) => (
             <li
               key={check.id}
@@ -857,6 +864,7 @@ export function StreamUI({
   embedded?: boolean;
   settled?: boolean;
 }) {
+  useUiLocale();
   const parentStore = useDataModelStore();
   const snapshot = useMemo(() => {
     const parsed = parseUISnapshot(data);
@@ -875,7 +883,7 @@ export function StreamUI({
   if (!snapshot)
     return (
       <p className="stream-ui__invalid" role="alert">
-        交互图表数据无效，无法渲染。
+        {translateUi("交互图表数据无效，无法渲染。", "Invalid interactive chart data. Unable to render.")}
       </p>
     );
   if (snapshot.state === "removed") return null;

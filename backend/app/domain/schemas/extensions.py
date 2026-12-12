@@ -224,6 +224,21 @@ class MCPStdioLaunchSpecView(BaseModel):
     launch_approved_at: datetime | None
 
 
+class MCPNativeLaunchSpecRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    command: list[str] = Field(min_length=1, max_length=64)
+    cwd: str = Field(min_length=1, max_length=2000)
+    environment: dict[str, SecretStr] | None = Field(default=None, max_length=32)
+
+
+class MCPNativeLaunchMetadata(BaseModel):
+    runtime_mode: Literal['windows_native'] = 'windows_native'
+    cwd: str
+    environment_names: list[str]
+    configuration_error: str | None = None
+
+
 class MCPServerUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -275,6 +290,7 @@ class MCPServerView(ORMModel):
     last_error: str | None
     last_checked_at: datetime | None
     runner_image_digest: str | None = None
+    native_launch: MCPNativeLaunchMetadata | None = None
     launch_command: list[str] = Field(default_factory=list)
     launch_spec_hash: str | None = None
     launch_status: str = "unapproved"
@@ -614,6 +630,7 @@ class SkillSandboxRunRequest(BaseModel):
 class SkillSandboxRunResponse(BaseModel):
     status: str
     available: bool
+    runtime_mode: Literal['sandbox', 'windows_native'] = 'sandbox'
     skill_id: str
     script_path: str
     content_hash: str
@@ -623,6 +640,7 @@ class SkillSandboxRunResponse(BaseModel):
     argv_redacted: list[str] = Field(default_factory=list)
     exit_code: int | None = None
     timed_out: bool = False
+    truncated: bool = False
     latency_ms: int = 0
     stdout_summary: str = ""
     stderr_summary: str = ""

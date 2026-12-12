@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 
 import { generateOpeningPrompts, type OpeningPromptsResponse } from '@/api/opening-prompts'
 import { workspaceQueryKey } from '@/lib/query-keys'
+import { useI18n } from '@/lib/i18n'
 import { NewChatSuggestions } from './new-chat-welcome'
 
 export interface MemoryOpeningSuggestionsProps {
@@ -17,12 +18,6 @@ export interface MemoryOpeningSuggestionsProps {
   onSelect: (content: string) => void
 }
 
-const exampleGoals = [
-  '两周内掌握 Python 数据分析，能独立清洗数据并做出一张图表。',
-  '学会用 JavaScript 写小工具，独立完成一个待办清单。',
-  '掌握英语口语中的常见表达，能完成三分钟的自我介绍。',
-].map((content, index) => ({ id: `example-goal-${index}`, content }))
-
 export function MemoryOpeningSuggestions({
   workspaceId,
   projectId,
@@ -34,10 +29,16 @@ export function MemoryOpeningSuggestions({
   mode = 'question',
   onSelect,
 }: MemoryOpeningSuggestionsProps) {
+  const { tx, locale } = useI18n()
+  const exampleGoals = [
+    tx('两周内掌握 Python 数据分析，能独立清洗数据并做出一张图表。', 'Learn Python data analysis in two weeks, clean a dataset and create a chart independently.'),
+    tx('学会用 JavaScript 写小工具，独立完成一个待办清单。', 'Learn JavaScript and build a to-do list independently.'),
+    tx('掌握英语口语中的常见表达，能完成三分钟的自我介绍。', 'Learn common spoken English expressions and give a three-minute self-introduction.'),
+  ].map((content, index) => ({ id: `example-goal-${index}`, content }))
   const goal = mode === 'goal'
   const exhaustedPool = useRef<string | undefined>(undefined)
   const suggestions = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, 'memories', 'opening-prompts', projectId ?? null, ...(goal ? ['goal'] : [])),
+    queryKey: workspaceQueryKey(workspaceId, 'memories', 'opening-prompts', projectId ?? null, ...(goal ? ['goal'] : []), locale),
     queryFn: ({ signal }) => {
       const exhausted = exhaustedPool.current
       exhaustedPool.current = undefined
@@ -91,7 +92,7 @@ export function MemoryOpeningSuggestions({
     disabled={disabled}
     hidden={hidden}
     onRefresh={enabled ? refresh : undefined}
-    refreshHint={coolingDown ? `请在 ${remaining} 秒后再换` : undefined}
+    refreshHint={coolingDown ? tx('请在 {seconds} 秒后再换', 'Try again in {seconds}s', { seconds: remaining }) : undefined}
     onSelect={onSelect}
   />
 }

@@ -74,6 +74,18 @@ def test_arxiv_preserves_version_and_preprint_status():
     assert result.pdf_url == "https://arxiv.org/pdf/2401.12345v2"
 
 
+def test_arxiv_resolve_rejects_a_different_explicit_version():
+    provider = PaperSearchProvider(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=ATOM)))
+    with pytest.raises(AppError) as exc:
+        provider.resolve(PaperReference(provider="arxiv", paper_id="2401.12345v1"))
+    assert exc.value.code == "paper_provider_response_invalid"
+
+
+def test_arxiv_resolve_allows_the_current_version_for_an_unversioned_reference():
+    provider = PaperSearchProvider(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=ATOM)))
+    assert provider.resolve(PaperReference(provider="arxiv", paper_id="2401.12345")).paper_id == "2401.12345v2"
+
+
 def test_arxiv_query_escapes_user_filters_and_passes_dates():
     calls = []
     def handle(request):

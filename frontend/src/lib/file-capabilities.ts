@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import {
   requiresLearningIndex,
   resolveFilePreviewKind,
@@ -120,15 +121,15 @@ export function resolveFileCapabilities(
 export function fileViewerLabel(capabilities: FileCapabilities) {
   switch (capabilities.surface) {
     case "image":
-      return "图片";
+      return translateUi("图片", "Images");
     case "data":
-      return "表格";
+      return translateUi("表格", "Spreadsheet");
     case "media":
       return "播放";
     case "other":
-      return "文件";
+      return translateUi("文件", "File");
     default:
-      return "原文";
+      return translateUi("原文", "Original text");
   }
 }
 

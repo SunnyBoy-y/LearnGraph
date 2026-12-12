@@ -1,9 +1,10 @@
+import { tx as translateUi } from '@/lib/i18n'
 import type { SessionFile } from '@/types/files'
 import type { ArtifactCard } from '@/types/artifacts'
 import { tx } from '@/lib/i18n'
 
 export const workspaceToolLabels = {
-  learning: '图谱', files: '会话文件', capability: '能力成长', voice: '语音延迟',
+  get learning() { return translateUi("图谱", "Graph") }, get files() { return translateUi("会话文件", "Chat files") }, get capability() { return translateUi("能力成长", "Learning growth") }, get voice() { return translateUi("语音延迟", "Voice latency") },
 } as const
 export type WorkspaceTool = keyof typeof workspaceToolLabels
 

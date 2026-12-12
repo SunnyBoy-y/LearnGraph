@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type MouseEvent, type TouchEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -39,6 +41,7 @@ import {
   sendChannelHubMessage,
   type ChannelConversationSummary,
   type ChannelMessageItem,
+  type ChannelHubMessagesResponse,
 } from '@/api/channels'
 import { listAgentIdentities } from '@/api/living-agent'
 import { uploadFile } from '@/api/files'
@@ -73,7 +76,9 @@ import { useListSelection } from '@/lib/list-selection'
 import { toast } from '@/lib/notifications'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import { cn } from '@/lib/utils'
+import { ChannelTasksDialog } from './channel-tasks-dialog'
 import { ChannelAttachmentPart } from './channel-attachment-part'
+import { channelAnswerParts, channelAttachmentParts, ChannelMessageContent } from './channel-message-content'
 import {
   ChannelAgentSelector,
   CreateAgentIdentityDialog,
@@ -140,11 +145,11 @@ function connectionStatusText(conv: ChannelConversationSummary): string {
   if (conv.connected) return '已连接 · 实时同步'
   if (conv.connection_status === 'retrying') return '重连中…'
   if (!conv.bound) return '未绑定 · 仅查看历史记录'
-  return '未连接'
+  return translateUi("未连接", "Disconnected")
 }
 
 function deliveryStatusLabel(status: string): string {
-  if (status === 'pending') return '排队中'
+  if (status === 'pending') return translateUi("排队中", "Queued")
   if (status === 'sending') return '发送中'
   if (status === 'delivered') return '已送达'
   if (status === 'partial_failed') return '部分失败'
@@ -165,6 +170,7 @@ function DeliveryStatusBadge({
   showRetryButton?: boolean
   suffix?: string
 }) {
+  useUiLocale();
   if (message.direction !== 'outbound') return null
   const status = message.delivery_status
   let icon = <Check className="size-3" />
@@ -201,7 +207,7 @@ function DeliveryStatusBadge({
           type="button"
         >
           <RefreshCw className={cn('size-2.5', retrying && 'animate-spin')} />
-          重试
+          {translateUi("重试", "Retry")}
         </button>
       ) : null}
     </span>
@@ -267,6 +273,7 @@ function MessageSourceHeader({
 }
 
 export function ChannelHubPage() {
+  useUiLocale();
   const { workspaceId = '' } = useAuth()
   const { conversationId: routeConversationId } = useParams<{ conversationId?: string }>()
   const navigate = useNavigate()
@@ -288,6 +295,7 @@ export function ChannelHubPage() {
   const [draftText, setDraftText] = useState('')
   const [quotedDraft, setQuotedDraft] = useState<QuotedDraft | null>(null)
   const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([])
+  const [localMessages, setLocalMessages] = useState<ChannelMessageItem[]>([])
   const [uploadingFile, setUploadingFile] = useState(false)
   const [retryingId, setRetryingId] = useState<string | null>(null)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
@@ -384,18 +392,28 @@ export function ChannelHubPage() {
       activeConversation?.id ?? 'none',
       debouncedQuery,
     ),
-    queryFn: () =>
-      listChannelHubMessages(activeConversation!.id, {
+    queryFn: async () => {
+      const result = await listChannelHubMessages(activeConversation!.id, {
         q: debouncedQuery || undefined,
         limit: 100,
-      }),
+      })
+      const storedIds = new Set(result.messages.map((message) => message.id))
+      if (storedIds.size) setLocalMessages((previous) => previous.filter((message) => !storedIds.has(message.id)))
+      return result
+    },
     enabled: Boolean(workspaceId && activeConversation?.id),
-    refetchInterval: activeConversation?.active_reply_in_progress ? 3_000 : 12_000,
+    refetchInterval: (query) => activeConversation?.active_reply_in_progress ||
+      query.state.data?.messages.some((message) => ['pending', 'sending'].includes(message.delivery_status))
+      ? 1_000 : 3_000,
     placeholderData: (previous) =>
       previous?.conversation_id === activeConversation?.id ? previous : undefined,
   })
 
-  const messages = messagesQuery.data?.messages ?? []
+  const messages = useMemo(() => [
+    ...(messagesQuery.data?.messages ?? []),
+    ...localMessages.filter((message) => message.conversation_id === activeConversation?.id &&
+      !messagesQuery.data?.messages.some((stored) => stored.id === message.id)),
+  ], [messagesQuery.data?.messages, localMessages, activeConversation?.id])
   const groupedMessages = useMemo(
     () => groupChannelMessages(messages, workspaceId, activeConversation?.default_session_id ?? null),
     [messages, workspaceId, activeConversation?.default_session_id],
@@ -505,7 +523,36 @@ export function ChannelHubPage() {
     },
   })
 
+  const cacheDeliveryResult = async (message: ChannelMessageItem) => {
+    const key = workspaceQueryKey(workspaceId, 'channel-hub', 'messages', message.conversation_id)
+    await queryClient.cancelQueries({ queryKey: key })
+    queryClient.setQueriesData<ChannelHubMessagesResponse>({ queryKey: key }, (previous) => previous && {
+      ...previous, messages: previous.messages.some((item) => item.id === message.id)
+        ? previous.messages.map((item) => item.id === message.id ? message : item)
+        : [...previous.messages, message],
+    })
+  }
+
   const sendMutation = useMutation({
+    onMutate: (textOverride?: string) => {
+      if (!activeConversation || sendMode !== 'direct') return
+      const id = `local-${crypto.randomUUID()}`
+      const text = (textOverride ?? draftText).trim()
+      setLocalMessages((previous) => [...previous, {
+        id, conversation_id: activeConversation.id, direction: 'outbound', sender_role: 'operator',
+        source_kind: 'direct_send', text: quotedDraft ? `> ${quotedDraft.text.replace(/\s+/g, ' ').slice(0, 120)}\n\n${text}`.trim() : text,
+        external_message_id: null, source_session_id: null, source_session_exists: false,
+        source_message_id: null, source_title: null, reply_to_message_id: null, reply_to_preview: null,
+        delivery_status: 'pending', error_code: null, error_message: null, retry_count: 0,
+        platform_receipt: null, can_retry: false, created_at: new Date().toISOString(), updated_at: null,
+        parts: pendingFiles.map((file, ordinal) => ({
+          id: `${id}-${ordinal}`, ordinal, part_type: 'file', file_id: file.file_id,
+          filename: file.filename, mime_type: file.mime_type ?? null, payload: null,
+          delivery_status: 'pending', external_item_id: null, error_message: null,
+        })),
+      }])
+      return { id }
+    },
     mutationFn: async (textOverride?: string) => {
       if (!activeConversation) throw new Error('请先选择一个渠道')
       const trimmedDraft = (textOverride ?? draftText).trim()
@@ -525,7 +572,14 @@ export function ChannelHubPage() {
         idempotency_key: `hub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       })
     },
-    onSuccess: (res) => {
+    onSuccess: async (res, _variables, context) => {
+      if (res.message) {
+        await cacheDeliveryResult(res.message)
+      }
+      setLocalMessages((previous) => [
+        ...previous.filter((message) => message.id !== context?.id && message.id !== res.message?.id),
+        ...(res.message ? [res.message] : []),
+      ])
       setDraftText('')
       setQuotedDraft(null)
       setPendingFiles([])
@@ -537,10 +591,14 @@ export function ChannelHubPage() {
         toast.warning('部分内容发送失败，可在消息下方点击重试')
       } else if (res.ok) {
         toast.success(sendMode === 'agent' ? 'Agent 已生成并投递到渠道' : '消息已发送到渠道')
+      } else {
+        toast.error('消息发送失败，请检查渠道状态后重试')
       }
     },
-    onError: (err: unknown) => {
+    onError: (err: unknown, _variables, context) => {
       const msg = err instanceof Error ? err.message : '发送失败，请检查渠道连接状态'
+      if (context) setLocalMessages((previous) => previous.map((message) => message.id === context.id
+        ? { ...message, delivery_status: 'failed', error_message: msg } : message))
       toast.error(msg)
     },
   })
@@ -550,7 +608,8 @@ export function ChannelHubPage() {
       setRetryingId(messageId)
       return retryChannelHubMessage(messageId)
     },
-    onSuccess: (res) => {
+    onSuccess: async (res) => {
+      if (res.message) await cacheDeliveryResult(res.message)
       void queryClient.invalidateQueries({
         queryKey: workspaceQueryKey(workspaceId, 'channel-hub'),
       })
@@ -561,7 +620,7 @@ export function ChannelHubPage() {
       }
     },
     onError: (err: unknown) => {
-      const msg = err instanceof Error ? err.message : '重试失败'
+      const msg = err instanceof Error ? err.message : translateUi("重试失败", "Retry failed")
       toast.error(msg)
     },
     onSettled: () => {
@@ -690,7 +749,7 @@ export function ChannelHubPage() {
       await navigator.clipboard.writeText(content)
       toast.success('已复制消息内容')
     } catch {
-      toast.error('复制失败')
+      toast.error(translateUi("复制失败", "Copy failed"))
     }
   }
 
@@ -714,7 +773,7 @@ export function ChannelHubPage() {
       !sendMutation.isPending &&
       (draftText.trim().length > 0 || pendingFiles.length > 0),
   )
-  const platformLabel = activeConversation?.platform === 'wechat' ? '微信' : '飞书'
+  const platformLabel = activeConversation?.platform === 'wechat' ? translateUi("微信", "WeChat") : translateUi("飞书", "Feishu")
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background" data-testid="channel-hub-page">
@@ -774,7 +833,7 @@ export function ChannelHubPage() {
                 />
                 {searchQuery ? (
                   <button
-                    aria-label="清空搜索"
+                    aria-label={translateUi("清空搜索", "Clear search")}
                     className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                     onClick={() => setSearchQuery('')}
                     type="button"
@@ -797,7 +856,7 @@ export function ChannelHubPage() {
                   variant={conversationSelection.multiSelect ? 'secondary' : 'ghost'}
                 >
                   <SquareCheck className="size-3" />
-                  {conversationSelection.multiSelect ? '退出多选' : '多选'}
+                  {conversationSelection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
                 </Button>
               ) : null}
             </div>
@@ -815,10 +874,10 @@ export function ChannelHubPage() {
                     disabled={batchDeleteMutation.isPending}
                     onCheckedChange={(checked) => conversationSelection.toggleVisible(checked === true)}
                   />
-                  全选
+                  {translateUi("全选", "Select all")}
                 </label>
                 <span className="tabular-nums text-muted-foreground">
-                  已选 {conversationSelection.selectedCount}
+                  {translateUi("已选", "Selected ")} {conversationSelection.selectedCount}
                 </span>
                 <div className="ml-auto flex items-center gap-1">
                   <Button
@@ -832,7 +891,7 @@ export function ChannelHubPage() {
                     variant="destructive"
                   >
                     <Trash2 className="size-3" />
-                    删除
+                    {translateUi("删除", "Delete")}
                   </Button>
                   <Button
                     disabled={batchDeleteMutation.isPending || !conversationSelection.selectedCount}
@@ -841,7 +900,7 @@ export function ChannelHubPage() {
                     type="button"
                     variant="ghost"
                   >
-                    清空
+                    {translateUi("清空", "Clear")}
                   </Button>
                 </div>
               </div>
@@ -932,7 +991,7 @@ export function ChannelHubPage() {
                             setConversationToDelete(conv)
                           }}
                           size="icon-sm"
-                          title="删除会话"
+                          title={translateUi("删除会话", "Delete conversation")}
                           type="button"
                           variant="ghost"
                         >
@@ -1003,6 +1062,7 @@ export function ChannelHubPage() {
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    <ChannelTasksDialog key={activeConversation.id} workspaceId={workspaceId} conversationId={activeConversation.id} title={activeConversation.title} />
                     {livingAgentEnabled && <ChannelAgentSelector
                       conversation={activeConversation}
                       identities={identities}
@@ -1018,10 +1078,10 @@ export function ChannelHubPage() {
                       </Button>
                     ) : null}
                     <Button
-                      aria-label="渠道设置"
+                      aria-label={translateUi("渠道设置", "Channel settings")}
                       onClick={() => setSettingsOpen(true)}
                       size="icon-sm"
-                      title="渠道设置"
+                      title={translateUi("渠道设置", "Channel settings")}
                       type="button"
                       variant="ghost"
                     >
@@ -1053,6 +1113,8 @@ export function ChannelHubPage() {
                       groupedMessages.map((item, idx) => {
                         const msg = item.message
                         const isInbound = msg.direction === 'inbound'
+                        const richAnswer = channelAnswerParts(msg)
+                        const attachmentParts = channelAttachmentParts(msg, richAnswer)
                         const replyPreview = extractReplyPreview(msg)
                         const abnormal = !isInbound && isAbnormalDeliveryStatus(msg.delivery_status)
                         const hasFailedPart = msg.parts.some((p) => p.delivery_status === 'failed')
@@ -1089,7 +1151,8 @@ export function ChannelHubPage() {
                             >
                               <div
                                 className={cn(
-                                  'flex max-w-[min(85%,760px)] flex-col gap-1.5 sm:max-w-[min(75%,760px)]',
+                                  'flex min-w-0 max-w-[min(85%,760px)] flex-col gap-1.5 sm:max-w-[min(75%,760px)]',
+                                  richAnswer.length > 0 && 'w-full max-w-full sm:max-w-full',
                                   isInbound ? 'items-end' : 'items-start',
                                 )}
                               >
@@ -1097,20 +1160,23 @@ export function ChannelHubPage() {
 
                                 <div
                                   className={cn(
-                                    'flex items-center gap-1.5',
+                                    'flex min-w-0 max-w-full items-center gap-1.5',
+                                    richAnswer.length > 0 && 'w-full',
                                     isInbound ? 'flex-row-reverse' : 'flex-row',
                                   )}
                                 >
                                   <div
                                     className={cn(
-                                      'flex flex-col gap-1.5',
+                                      'flex min-w-0 max-w-full flex-col gap-1.5',
+                                      richAnswer.length > 0 && 'flex-1',
                                       isInbound ? 'items-end' : 'items-start',
                                     )}
                                   >
-                                    {msg.text || replyPreview ? (
+                                    {msg.text || replyPreview || richAnswer.length > 0 ? (
                                       <div
                                         className={cn(
                                           'whitespace-pre-wrap break-words rounded-[11px] px-3.5 py-2 text-[13.5px] leading-relaxed',
+                                          richAnswer.length > 0 && 'w-full min-w-0 whitespace-normal',
                                           isInbound
                                             ? 'border border-emerald-500/20 bg-emerald-500/12 text-foreground'
                                             : 'border border-border/55 bg-muted/55 text-foreground',
@@ -1126,13 +1192,15 @@ export function ChannelHubPage() {
                                             <span className="line-clamp-2">{replyPreview.text}</span>
                                           </div>
                                         ) : null}
-                                        {msg.text ? <RichMessageText text={msg.text} /> : null}
+                                        {!isInbound && msg.sender_role === 'assistant'
+                                          ? <ChannelMessageContent answerParts={richAnswer} message={msg} />
+                                          : msg.text ? <RichMessageText text={msg.text} /> : null}
                                       </div>
                                     ) : null}
 
-                                    {msg.parts.length > 0 ? (
+                                    {attachmentParts.length > 0 ? (
                                       <div className="flex flex-col gap-1.5">
-                                        {msg.parts.map((part) => (
+                                        {attachmentParts.map((part) => (
                                           <ChannelAttachmentPart
                                             canRetry={msg.can_retry}
                                             conversation={activeConversation}
@@ -1266,7 +1334,7 @@ export function ChannelHubPage() {
                       {quotedDraft ? (
                         <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-muted/60 px-2.5 py-1 text-xs text-muted-foreground">
                           <span className="min-w-0 flex-1 truncate">
-                            引用 {quotedDraft.senderLabel}：{quotedDraft.text}
+                            {translateUi("引用", "Quote")} {quotedDraft.senderLabel}：{quotedDraft.text}
                           </span>
                           <button
                             aria-label="取消引用"
@@ -1406,13 +1474,13 @@ export function ChannelHubPage() {
                         </div>
                         <div className="flex items-center gap-1">
                           <Button
-                            aria-label={dictation.isListening ? '停止语音输入' : '开始语音输入'}
+                            aria-label={dictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("开始语音输入", "Start dictation")}
                             aria-pressed={dictation.isListening}
                             className="chat-composer__microphone"
                             disabled={!activeConversation.can_send || sendMutation.isPending}
                             onClick={dictation.toggleDictation}
                             size="icon-sm"
-                            title={dictation.isListening ? '停止语音输入' : '语音输入'}
+                            title={dictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("语音输入", "Voice input")}
                             type="button"
                             variant="ghost"
                           >
@@ -1499,7 +1567,7 @@ export function ChannelHubPage() {
               type="button"
             >
               <RefreshCw className="size-3.5 text-muted-foreground" />
-              重试发送
+              {translateUi("重试发送", "Retry sending")}
             </button>
           ) : null}
           <div className="my-1 h-px bg-border" />
@@ -1530,8 +1598,8 @@ export function ChannelHubPage() {
             <dl className="grid grid-cols-[88px_1fr] gap-x-3 gap-y-2 text-xs">
               <dt className="text-muted-foreground">方向</dt>
               <dd>{detailMessage.direction === 'inbound' ? '渠道入站' : '平台出站'}</dd>
-              <dt className="text-muted-foreground">时间</dt>
-              <dd>{detailMessage.created_at ? new Date(detailMessage.created_at).toLocaleString('zh-CN') : '-'}</dd>
+              <dt className="text-muted-foreground">{translateUi("时间", "Time")}</dt>
+              <dd>{detailMessage.created_at ? new Date(detailMessage.created_at).toLocaleString(uiLocale()) : '-'}</dd>
               <dt className="text-muted-foreground">投递状态</dt>
               <dd>{deliveryStatusLabel(detailMessage.delivery_status)}</dd>
               <dt className="text-muted-foreground">来源类型</dt>
@@ -1583,7 +1651,7 @@ export function ChannelHubPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleteMutation.isPending || batchDeleteMutation.isPending}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={deleteMutation.isPending || batchDeleteMutation.isPending}>{translateUi("取消", "Cancel")}</AlertDialogCancel>
             <Button
               disabled={deleteMutation.isPending || batchDeleteMutation.isPending}
               onClick={() => {
@@ -1593,7 +1661,7 @@ export function ChannelHubPage() {
               type="button"
               variant="destructive"
             >
-              {deleteMutation.isPending || batchDeleteMutation.isPending ? '正在删除…' : '确认删除'}
+              {deleteMutation.isPending || batchDeleteMutation.isPending ? translateUi("正在删除…", "Deleting…") : translateUi("确认删除", "Confirm deletion")}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1613,7 +1681,7 @@ export function ChannelHubPage() {
       >
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>渠道设置</DialogTitle>
+            <DialogTitle>{translateUi("渠道设置", "Channel settings")}</DialogTitle>
             <DialogDescription>
               连接或管理微信与飞书账号，支持扫码接入、绑定码与连接状态诊断。
             </DialogDescription>

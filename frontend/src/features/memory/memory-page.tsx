@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { downloadBlobInBrowser } from "@/lib/browser-download"
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { apiClient } from '@/api/client'
@@ -41,7 +42,6 @@ import {
   ErrorState,
   LoadingState,
   PageFrame,
-  PageIntro,
 } from '@/components/shared/page-elements'
 import {
   Dialog,
@@ -83,7 +83,7 @@ import type {
 import type { Goal } from '@/types/goals'
 import type { GraphNode, GraphSummary } from '@/types/graphs'
 import type { Session } from '@/types/sessions'
-import { memoryCategoryLabel } from './memory-display'
+import { memoryCategoryLabel, memoryUpdatedHint } from './memory-display'
 import { MemoryAllList } from './components/memory-all-list'
 import { MemoryDiagnosticsSheet } from './components/memory-diagnostics-sheet'
 import { MemoryPendingConfirmationPanel } from './components/memory-pending-confirmation-panel'
@@ -146,6 +146,7 @@ function downloadMemoryArchive(blob: Blob): void {
 }
 
 export function MemoryPage() {
+  useUiLocale();
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const { workspaceId = '' } = useParams()
@@ -512,36 +513,30 @@ export function MemoryPage() {
   return (
     <PageFrame className={tab === 'report' ? 'lg:pt-14 pb-2' : 'lg:pt-14'}>
       {/* 统一容器：页面标题、Tabs、报告、底部输入框共用同一个宽度基准。 */}
-      <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-5">
-        <PageIntro
-          actions={
+      <div className="mx-auto flex w-full max-w-[880px] flex-col gap-5">
+        <header className="flex items-center justify-between gap-3 border-b pb-4">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h1 className="text-xl font-medium" data-page-title>记忆摘要</h1>
+            <span className="text-sm text-muted-foreground">
+              {memoryUpdatedHint(profile.data?.generated_at ?? profile.data?.updated_at)}
+            </span>
+          </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                disabled={regenerateProfile.isPending}
-                onClick={() => regenerateProfile.mutate()}
-                size="sm"
-                variant="outline"
-              >
-                <RefreshCw
-                  className={regenerateProfile.isPending ? 'size-4 animate-spin' : 'size-4'}
-                />
-                刷新报告
-              </Button>
-              <Button
-                disabled={exportArchive.isPending || !memoryCounts?.total}
-                onClick={() => exportArchive.mutate()}
-                size="sm"
-                variant="outline"
-              >
-                <Download className="size-4" />导出
-              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button aria-label="更多记忆操作" size="icon-sm" variant="outline">
+                  <Button aria-label="更多记忆操作" title="更多记忆操作" size="icon-sm" variant="ghost">
                     <MoreHorizontal className="size-4" />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-48">
+                  <DropdownMenuItem disabled={regenerateProfile.isPending} onSelect={() => regenerateProfile.mutate()}>
+                    <RefreshCw className={regenerateProfile.isPending ? 'size-3.5 animate-spin' : 'size-3.5'} />
+                    {regenerateProfile.isPending ? translateUi("更新中…", "Updating…") : '刷新摘要'}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem disabled={exportArchive.isPending || !memoryCounts?.total} onSelect={() => exportArchive.mutate()}>
+                    <Download className="size-3.5" />{translateUi("导出", "Export")}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem onSelect={() => navigate('../settings/memory')}>
                     <Settings2 className="size-3.5" />记忆设置
                   </DropdownMenuItem>
@@ -555,16 +550,12 @@ export function MemoryPage() {
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onSelect={() => setDiagnosticsOpen(true)}>
-                    <Activity className="size-3.5" />高级诊断
+                    <Activity className="size-3.5" />{translateUi("高级诊断", "Diagnostics")}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
-          }
-          description="这是 AI 导师根据与你的对话、学习记录与长期记忆持续整理的理解。你可以随时纠正它，它也会随着你的学习持续更新。"
-          eyebrow="Workspace memory"
-          title="我的学习记忆报告"
-        />
+        </header>
 
         <Tabs
           onValueChange={(value) => {
@@ -579,7 +570,7 @@ export function MemoryPage() {
         >
           <TabsList className="h-9 max-w-full justify-start overflow-x-auto">
             <TabsTrigger className="px-3" value="report">
-              导师画像
+              记忆摘要
             </TabsTrigger>
             <TabsTrigger className="px-3" value="all">
               全部记忆
@@ -588,7 +579,7 @@ export function MemoryPage() {
               </span>
             </TabsTrigger>
             <TabsTrigger className="px-3" value="pending">
-              待确认
+              {translateUi("待确认", "Awaiting confirmation")}
               {pendingCount ? (
                 <span className="ml-1.5 font-mono text-[10px] text-muted-foreground tabular-nums">
                   {pendingCount}
@@ -597,7 +588,7 @@ export function MemoryPage() {
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent className="mt-0 outline-none" value="report">
+          <TabsContent className="mt-4 outline-none" value="report">
             <MemoryReport
               busy={composerBusy}
               legacyCount={
@@ -656,7 +647,7 @@ export function MemoryPage() {
         </Tabs>
 
         {tab === 'report' ? (
-          <div className="memory-report-dock sticky bottom-0 z-10 -mx-2 px-5 pb-4 pt-6 sm:px-8">
+          <div className="memory-report-dock sticky bottom-0 z-10 mt-auto pb-4 pt-5">
             <MemoryReportComposer
               busy={composerBusy}
               draft={draft}
@@ -697,7 +688,7 @@ export function MemoryPage() {
           </ul>
           <DialogFooter>
             <Button onClick={() => setForgetTarget(null)} variant="ghost">
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               disabled={forgetSelectionMutation.isPending}
@@ -753,6 +744,7 @@ function ScopeFields({
   graphs: GraphSummary[]
   workspaceId: string
 }) {
+  useUiLocale();
   const selectedGraphId = graphs.find((graph) => graph.goal_id === goalId)?.id ?? graphs[0]?.id ?? ''
   const graphDetail = useQuery({
     queryKey: workspaceQueryKey(workspaceId, 'graph', selectedGraphId),
@@ -777,7 +769,7 @@ function ScopeFields({
       </div>
       {scopeType === 'goal' || scopeType === 'node' ? (
         <div className="space-y-2">
-          <Label>目标</Label>
+          <Label>{translateUi("目标", "Goal")}</Label>
           <Select onValueChange={(value) => onGoalIdChange(value ?? '')} value={goalId}>
             <SelectTrigger><SelectValue placeholder="选择目标" /></SelectTrigger>
             <SelectContent>
@@ -829,6 +821,7 @@ function CreateMemoryDialog({
   workspaceId: string
   onCreate: (payload: MemoryCreateRequest) => Promise<void>
 }) {
+  useUiLocale();
   const [open, setOpen] = useState(false)
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
@@ -896,7 +889,7 @@ function CreateMemoryDialog({
               <Input id="memory-title" maxLength={240} onChange={(event) => setTitle(event.target.value)} value={title} />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="memory-content">内容</Label>
+              <Label htmlFor="memory-content">{translateUi("内容", "Content")}</Label>
               <Textarea className="min-h-32" id="memory-content" maxLength={50_000} onChange={(event) => setContent(event.target.value)} value={content} />
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -968,7 +961,7 @@ function CreateMemoryDialog({
               }
               type="submit"
             >
-              {busy ? '保存中…' : '保存'}
+              {busy ? translateUi("保存中…", "Saving…") : translateUi("保存", "Save")}
             </Button>
           </DialogFooter>
         </form>

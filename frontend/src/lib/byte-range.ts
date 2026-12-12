@@ -1,5 +1,12 @@
 /** Reject ignored or malformed ranges before buffering response content. */
 export async function readByteRange(response: Response, start: number, end: number) {
+  if ([401,403,409,412,429,503,504].includes(response.status)) {
+    await response.body?.cancel();
+    if (response.status === 409 || response.status === 412) throw new Error("文件内容已变化，请刷新预览。");
+    if (response.status === 401 || response.status === 403) throw new Error("文件访问已过期或被撤销，请重新打开预览。");
+    if (response.status === 504) throw new Error("文件读取超时，请检查本机磁盘或网络盘后重试。");
+    throw new Error("文件读取暂不可用，请稍后刷新预览。");
+  }
   const match = response.headers.get("Content-Range")?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
   const total = Number(match?.[3]);
   const expected = Number(match?.[2]) - start + 1;

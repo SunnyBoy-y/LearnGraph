@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Eye, ImagePlus, Layers, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
@@ -23,6 +24,7 @@ import { saveStickerArchive } from '@/lib/sticker-download';
 import { StickerAnalysisDialog } from '@/components/chat/sticker-analysis-dialog';
 
 export function StickerSettingsPanel() {
+  useUiLocale();
   const auth = useAuth();
   const client = useQueryClient();
   const location = useLocation();
@@ -91,15 +93,15 @@ export function StickerSettingsPanel() {
           <StickerImage alt={sticker.name} className="size-12 sm:size-[52px]" id={sticker.id} poster version={sticker.content_hash} />
           <span className="mt-2 max-w-full truncate text-[13px] font-medium leading-tight text-foreground">{sticker.name}</span>
           <span className={cn("mt-0.5 max-w-full truncate text-[11px] leading-tight", sticker.needs_description ? "text-primary" : "text-muted-foreground")}>
-            {sticker.needs_description ? '待分析 · 点击识别' : sticker.semantics.intent[0] ?? '日常回应'}
+            {sticker.needs_description ? translateUi("待分析 · 点击识别", "Not analyzed · Click to analyze") : sticker.semantics.intent[0] ?? '日常回应'}
           </span>
         </button>
         <div className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-md border bg-background/95 p-0.5 opacity-0 shadow-xs backdrop-blur-xs transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
           <button
-            aria-label="预览"
+            aria-label={translateUi("预览", "Preview")}
             className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
             onClick={event => { event.stopPropagation(); setEditing(sticker); }}
-            title="预览"
+            title={translateUi("预览", "Preview")}
             type="button"
           >
             <Eye className="size-3.5" />
@@ -107,20 +109,20 @@ export function StickerSettingsPanel() {
           {!isBuiltin ? (
             <>
               <button
-                aria-label="编辑"
+                aria-label={translateUi("编辑", "Edit")}
                 className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
                 onClick={event => { event.stopPropagation(); if (sticker.needs_description) setAnalyzing(sticker); else setEditing(sticker); }}
-                title="编辑"
+                title={translateUi("编辑", "Edit")}
                 type="button"
               >
                 <Pencil className="size-3.5" />
               </button>
               <button
-                aria-label="删除"
+                aria-label={translateUi("删除", "Delete")}
                 className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-40"
                 disabled={removeSticker.isPending}
                 onClick={event => { event.stopPropagation(); removeSticker.mutate(sticker.id); }}
-                title="删除"
+                title={translateUi("删除", "Delete")}
                 type="button"
               >
                 <Trash2 className="size-3.5" />
@@ -159,7 +161,7 @@ export function StickerSettingsPanel() {
       <Tabs onValueChange={setTab} value={tab}>
         <TabsList className="mb-4 w-full justify-start gap-6 border-b border-border px-0" variant="line">
           <TabsTrigger className="flex-none px-0 pb-2.5 pt-1 text-sm" value="library">我的表情</TabsTrigger>
-          <TabsTrigger className="flex-none px-0 pb-2.5 pt-1 text-sm" value="market">表情市场</TabsTrigger>
+          <TabsTrigger className="flex-none px-0 pb-2.5 pt-1 text-sm" value="market">{translateUi("表情市场", "Sticker market")}</TabsTrigger>
         </TabsList>
         <TabsContent value="market">
           <StickerMarketPanel onOpenLibrary={id => { setPackFilter(id); setPage(0); setTab('library'); }} />
@@ -207,7 +209,7 @@ export function StickerSettingsPanel() {
             )}
 
             {result.isPending ? (
-              <p className="py-8 text-center text-sm text-muted-foreground">正在加载表情…</p>
+              <p className="py-8 text-center text-sm text-muted-foreground">{translateUi("正在加载表情…", "Loading stickers…")}</p>
             ) : result.error ? (
               <p className="py-6 text-sm text-destructive" role="alert">{result.error.message}</p>
             ) : !filtered.length ? (
@@ -219,17 +221,17 @@ export function StickerSettingsPanel() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
               <div aria-live="polite" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                <span>共 {totalCount} 张表情</span>
-                <span>已启用 {data?.active_count ?? data?.index.total ?? 0} / {data?.active_limit ?? 100} 张</span>
+                <span>{translateUi("共", "Total ")} {totalCount} {translateUi("张表情", " stickers")}</span>
+                <span>{translateUi("已启用", "Enabled")} {data?.active_count ?? data?.index.total ?? 0} / {data?.active_limit ?? 100} 张</span>
                 <span>库中共 {data?.stored_count ?? data?.index.total ?? 0} 张，超出部分保留</span>
               </div>
               {totalCount > 24 ? (
                 <div className="flex items-center gap-1.5">
-                  <Button aria-label="上一页" disabled={page === 0} onClick={() => setPage(value => value - 1)} size="icon-sm" type="button" variant="outline">
+                  <Button aria-label={translateUi("上一页", "Previous page")} disabled={page === 0} onClick={() => setPage(value => value - 1)} size="icon-sm" type="button" variant="outline">
                     <ChevronLeft className="size-4" />
                   </Button>
                   <span className="min-w-10 text-center text-xs tabular-nums text-muted-foreground">{page + 1} / {totalPages}</span>
-                  <Button aria-label="下一页" disabled={(page + 1) * 24 >= totalCount} onClick={() => setPage(value => value + 1)} size="icon-sm" type="button" variant="outline">
+                  <Button aria-label={translateUi("下一页", "Next page")} disabled={(page + 1) * 24 >= totalCount} onClick={() => setPage(value => value + 1)} size="icon-sm" type="button" variant="outline">
                     <ChevronRight className="size-4" />
                   </Button>
                 </div>
@@ -267,8 +269,9 @@ export function StickerSettingsPanel() {
 }
 
 function StickerEditor({ sticker, readOnly, pending, onSave }: { sticker: Sticker; readOnly: boolean; pending: boolean; onSave: (value: Sticker) => void }) {
+  useUiLocale();
   const [draft, setDraft] = useState(sticker);
   const [tagsText, setTagsText] = useState(sticker.semantics.tags.join('，'));
   const [avoidText, setAvoidText] = useState(sticker.semantics.avoid_when.join('，'));
-  return <form className="space-y-4" onSubmit={event => { event.preventDefault(); onSave({ ...draft, semantics: { ...draft.semantics, tags: tagsText.split(/[,，]/).map(value => value.trim()).filter(Boolean), avoid_when: avoidText.split(/[,，]/).map(value => value.trim()).filter(Boolean) } }); }}><StickerImage alt={draft.name} className="mx-auto size-32" id={draft.id} version={draft.content_hash} /><label className="block space-y-1 text-xs">名称<Input disabled={readOnly} maxLength={120} onChange={event => setDraft({ ...draft, name: event.target.value })} required value={draft.name} /></label><label className="block space-y-1 text-xs">含义与适用场景<Textarea disabled={readOnly} maxLength={1200} onChange={event => setDraft({ ...draft, semantics: { ...draft.semantics, description: event.target.value } })} placeholder="例如：表达小得意，适合熟人间友好调侃" value={draft.semantics.description} /></label><label className="block space-y-1 text-xs">图片配字（OCR）<Textarea disabled={readOnly} maxLength={1200} onChange={event => setDraft({ ...draft, semantics: { ...draft.semantics, ocr: event.target.value } })} value={draft.semantics.ocr} /></label><div className="space-y-1 rounded-lg bg-muted/40 p-3 text-xs leading-5"><p>情绪：{draft.semantics.emotion.join("、") || "未标注"}</p><p>表达意图：{draft.semantics.intent.join("、") || "未标注"}</p><p>适用场景：{draft.semantics.use_when.join("、") || "请结合描述与上下文判断"}</p></div><label className="block space-y-1 text-xs">关键词（用逗号分隔）<Input disabled={readOnly} onChange={event => setTagsText(event.target.value)} value={tagsText} /></label><label className="block space-y-1 text-xs">不适用场景（用逗号分隔）<Input disabled={readOnly} onChange={event => setAvoidText(event.target.value)} value={avoidText} /></label>{readOnly ? <p className="text-xs text-muted-foreground">内置表情及语义随应用维护。</p> : <Button className="w-full" disabled={pending} type="submit"><Pencil className="mr-2 size-4" />{pending ? '保存中…' : '保存描述'}</Button>}</form>;
+  return <form className="space-y-4" onSubmit={event => { event.preventDefault(); onSave({ ...draft, semantics: { ...draft.semantics, tags: tagsText.split(/[,，]/).map(value => value.trim()).filter(Boolean), avoid_when: avoidText.split(/[,，]/).map(value => value.trim()).filter(Boolean) } }); }}><StickerImage alt={draft.name} className="mx-auto size-32" id={draft.id} version={draft.content_hash} /><label className="block space-y-1 text-xs">{translateUi("名称", "Name")}<Input disabled={readOnly} maxLength={120} onChange={event => setDraft({ ...draft, name: event.target.value })} required value={draft.name} /></label><label className="block space-y-1 text-xs">含义与适用场景<Textarea disabled={readOnly} maxLength={1200} onChange={event => setDraft({ ...draft, semantics: { ...draft.semantics, description: event.target.value } })} placeholder="例如：表达小得意，适合熟人间友好调侃" value={draft.semantics.description} /></label><label className="block space-y-1 text-xs">图片配字（OCR）<Textarea disabled={readOnly} maxLength={1200} onChange={event => setDraft({ ...draft, semantics: { ...draft.semantics, ocr: event.target.value } })} value={draft.semantics.ocr} /></label><div className="space-y-1 rounded-lg bg-muted/40 p-3 text-xs leading-5"><p>情绪：{draft.semantics.emotion.join("、") || "未标注"}</p><p>表达意图：{draft.semantics.intent.join("、") || "未标注"}</p><p>适用场景：{draft.semantics.use_when.join("、") || "请结合描述与上下文判断"}</p></div><label className="block space-y-1 text-xs">关键词（用逗号分隔）<Input disabled={readOnly} onChange={event => setTagsText(event.target.value)} value={tagsText} /></label><label className="block space-y-1 text-xs">不适用场景（用逗号分隔）<Input disabled={readOnly} onChange={event => setAvoidText(event.target.value)} value={avoidText} /></label>{readOnly ? <p className="text-xs text-muted-foreground">内置表情及语义随应用维护。</p> : <Button className="w-full" disabled={pending} type="submit"><Pencil className="mr-2 size-4" />{pending ? translateUi("保存中…", "Saving…") : '保存描述'}</Button>}</form>;
 }

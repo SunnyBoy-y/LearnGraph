@@ -1,3 +1,5 @@
+import { useI18n as useUiLocale } from '@/lib/i18n'
+import { tx as translateUi } from '@/lib/i18n'
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -5,7 +7,7 @@ import type { UISnapshot } from "@/lib/stream-ui";
 import { useStreamUIState } from "@/lib/stream-ui-local-state";
 import { GRAPH_NODE_WIDTH, graphEdgeRoute, graphLabelLines, graphNodeHeight, layoutGraph, layoutMindMap, type Point } from "@/lib/graph-layout";
 
-const backgrounds = { auto: "跟随主题", paper: "纸白", warm: "暖米", cool: "浅蓝", dark: "深色" };
+const backgrounds = { get auto() { return translateUi("跟随主题", "Match theme") }, paper: "纸白", warm: "暖米", cool: "浅蓝", get dark() { return translateUi("深色", "Dark") } };
 type Background = keyof typeof backgrounds;
 type Bounds = { x: number; y: number; width: number; height: number };
 const clampZoom = (value: number) => Math.max(.2, Math.min(4, value));
@@ -13,6 +15,7 @@ const clampZoom = (value: number) => Math.max(.2, Math.min(4, value));
 export function GraphCanvas({ snapshot: s, selected, onSelect, expanded = false }: {
   snapshot: UISnapshot; selected: string | null; onSelect: (id: string | null) => void; expanded?: boolean;
 }) {
+  useUiLocale();
   const [query, setQuery] = useStreamUIState("query", "");
   const [zoom, setZoom] = useStreamUIState("zoom", 1);
   const [pan, setPan] = useStreamUIState<Point>("pan", {x: 0, y: 0});
@@ -187,11 +190,11 @@ export function GraphCanvas({ snapshot: s, selected, onSelect, expanded = false 
   const graphHeight = Math.max(72, Math.min(360, bounds.height * Math.min(1, (width || bounds.width) / bounds.width)));
   return <div ref={container} className="stream-ui__graph" data-expanded={expanded || undefined} data-background={tone} data-direction={direction} data-layout={mode} style={{"--graph-height": `${graphHeight}px`} as CSSProperties}>
     {expanded && <div className="stream-ui__toolbar">
-      <Input className="stream-ui__search" aria-label="查找节点" placeholder="查找节点…" maxLength={500} value={query} onChange={e => setQuery(e.target.value)} />
-      <label>底色<select aria-label="画布底色" value={tone} onChange={e => { setCustomized(true); setBackground(e.target.value as Background); }}>{Object.entries(backgrounds).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
-      <label>布局<select aria-label="画布布局" value={mode} onChange={e => { setCustomized(true); setLayoutChoice(e.target.value as "flow" | "mindmap"); }}><option value="flow">关系图</option><option value="mindmap">思维导图</option></select></label>
-      <label>缩放<input aria-label="图谱缩放" type="range" min="0.2" max="4" step="0.05" value={zoom} onChange={e => fit(Number(e.target.value))} /><output>{Math.round(zoom * 100)}%</output></label>
-      <Button size="sm" variant="outline" type="button" onClick={() => {setPositions({}); updateCamera(1, {x: 0, y: 0}); setQuery(""); setFrozenBounds(null);}}>自动布局 / 适应画布</Button>
+      <Input className="stream-ui__search" aria-label={translateUi("查找节点", "Find node")} placeholder={translateUi("查找节点…", "Find node…")} maxLength={500} value={query} onChange={e => setQuery(e.target.value)} />
+      <label>{translateUi("底色", "Background")}<select aria-label={translateUi("画布底色", "Canvas background")} value={tone} onChange={e => { setCustomized(true); setBackground(e.target.value as Background); }}>{Object.entries(backgrounds).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
+      <label>{translateUi("布局", "Layout")}<select aria-label={translateUi("画布布局", "Canvas layout")} value={mode} onChange={e => { setCustomized(true); setLayoutChoice(e.target.value as "flow" | "mindmap"); }}><option value="flow">{translateUi("关系图", "Relationship graph")}</option><option value="mindmap">{translateUi("思维导图", "Mind map")}</option></select></label>
+      <label>{translateUi("缩放", "Zoom")}<input aria-label={translateUi("图谱缩放", "Graph zoom")} type="range" min="0.2" max="4" step="0.05" value={zoom} onChange={e => fit(Number(e.target.value))} /><output>{Math.round(zoom * 100)}%</output></label>
+      <Button size="sm" variant="outline" type="button" onClick={() => {setPositions({}); updateCamera(1, {x: 0, y: 0}); setQuery(""); setFrozenBounds(null);}}>{translateUi("自动布局 / 适应画布", "Auto-layout / fit canvas")}</Button>
     </div>}
     <div className="stream-ui__graph-scroll">
       <svg ref={svg} viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`} role="group" aria-label={s.props.title} tabIndex={0}
@@ -220,7 +223,7 @@ export function GraphCanvas({ snapshot: s, selected, onSelect, expanded = false 
             </g>;
           })}
         </g>
-        {!s.nodes.length && <text x={bounds.x + bounds.width / 2} y={bounds.y + bounds.height / 2} dominantBaseline="central" textAnchor="middle" fill="var(--graph-foreground)">{s.state === "streaming" ? "正在生成节点…" : "暂无节点"}</text>}
+        {!s.nodes.length && <text x={bounds.x + bounds.width / 2} y={bounds.y + bounds.height / 2} dominantBaseline="central" textAnchor="middle" fill="var(--graph-foreground)">{s.state === "streaming" ? translateUi("正在生成节点…", "Generating nodes…") : translateUi("暂无节点", "No nodes yet")}</text>}
       </svg>
     </div>
   </div>;

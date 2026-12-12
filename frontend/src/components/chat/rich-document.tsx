@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { Component, createContext, createElement, memo, useContext, useEffect, useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { TextWithCitations } from "./message-part-renderer";
 import { mathMarkdown } from "@/lib/markdown";
@@ -27,7 +28,7 @@ const BlockActionContext = createContext<((blockId: string, payload: Record<stri
 class NodeBoundary extends Component<{children: ReactNode}, {failed: boolean}> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
-  render() { return this.state.failed ? <p role="alert">此内容暂时无法显示。</p> : this.props.children; }
+  render() { return this.state.failed ? <p role="alert">{translateUi("此内容暂时无法显示。", "This content is unavailable.")}</p> : this.props.children; }
 }
 const Markdown = memo(function Markdown({ text }: { text: string }) {
   const siblingParts = useContext(SiblingPartsContext);
@@ -35,10 +36,11 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
 });
 
 function AccordionItem({ node, children }: {node: DocumentNode; children: ReactNode}) {
+  useUiLocale();
   const [open, setOpen] = useStreamUIState(`${node.id}:open`, false);
   const label = useBoundText(node.label);
   return <details open={open} onToggle={event => { if (event.currentTarget.open !== open) setOpen(event.currentTarget.open); }}>
-    <summary>{node.icon && <AnswerIcon name={node.icon} />}{label || "展开内容"}</summary>{children}
+    <summary>{node.icon && <AnswerIcon name={node.icon} />}{label || translateUi("展开内容", "Expand content")}</summary>{children}
   </details>;
 }
 
@@ -49,6 +51,7 @@ function ResourceImage({ media, fallbackAlt, fallbackSvg, imageVariant = "defaul
   imageVariant?: DocumentNode["image_variant"];
   fit?: DocumentNode["fit"];
 }) {
+  useUiLocale();
   const { source, failed: fileFailed } = useFileStreamUrl(media.file_id ?? undefined);
   const src = media.file_id ? source : media.url;
   const [failed, setFailed] = useState(false);
@@ -57,21 +60,21 @@ function ResourceImage({ media, fallbackAlt, fallbackSvg, imageVariant = "defaul
   // Also protects historical snapshots whose pre-search alt/caption described
   // an intended scene. Every actual photo, including a gallery item, owns its
   // accessible label and caption through the metadata returned with that file.
-  const alt = media.title || "检索图片";
-  if ((failed || fileFailed) && fallbackSvg) return <SvgIllustration svg={fallbackSvg} alt={fallbackAlt || "内容示意"} />;
+  const alt = media.title || translateUi("检索图片", "Search images");
+  if ((failed || fileFailed) && fallbackSvg) return <SvgIllustration svg={fallbackSvg} alt={fallbackAlt || translateUi("内容示意", "Illustration")} />;
   return <figure className="rich-doc__image" data-image-variant={imageVariant !== "default" ? imageVariant : undefined} data-fit={fit !== "contain" ? fit : undefined}>
-    {failed || fileFailed ? <p className="rich-doc__fallback">{alt || media.title} · 图片暂时无法加载</p> :
+    {failed || fileFailed ? <p className="rich-doc__fallback">{alt || media.title} {translateUi("· 图片暂时无法加载", "· Image unavailable")}</p> :
       <button type="button" disabled={!src} className="rich-doc__image-button" onClick={() => setOpen(true)} aria-label={`放大图片：${alt || media.title}`}>
-        {!loaded && <span className="rich-doc__image-loading" role="status">正在加载图片…</span>}
+        {!loaded && <span className="rich-doc__image-loading" role="status">{translateUi("正在加载图片…", "Loading image…")}</span>}
         {src && <img src={src} alt={alt || media.title} loading="lazy" decoding="async" referrerPolicy="no-referrer"
           onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />}
       </button>}
     {(media.title || media.attribution || media.source_url) && <figcaption>
-      <span>来源标题：</span>
-      {media.source_url ? <a href={media.source_url} target="_blank" rel="noopener noreferrer">{media.title || "图片来源"}</a> : media.title}
+      <span>{translateUi("来源标题：", "Source title: ")}</span>
+      {media.source_url ? <a href={media.source_url} target="_blank" rel="noopener noreferrer">{media.title || translateUi("图片来源", "Image source")}</a> : media.title}
       {media.attribution && <span> · {media.attribution}</span>}
     </figcaption>}
-    {open && src && <ImageLightbox src={src} alt={alt || media.title} dialogTitle="图片预览" open={open} onOpenChange={setOpen} />}
+    {open && src && <ImageLightbox src={src} alt={alt || media.title} dialogTitle={translateUi("图片预览", "Image preview")} open={open} onOpenChange={setOpen} />}
   </figure>;
 }
 
@@ -85,18 +88,19 @@ function DocumentImageBlock({ node }: { node: DocumentNode }) {
 }
 
 function Images({ node }: { node: DocumentNode }) {
+  useUiLocale();
   const interrupted = useContext(InterruptedContext);
   const pending = node.resource_state === "pending" && !interrupted;
   const reason = {
-    no_results: "未找到相关图片", search_failed: "图片检索暂时失败", download_failed: "候选图片暂时无法获取",
-    timeout: "图片检索或获取超时", disabled: "本轮未开启联网检索", provider_unavailable: "尚未配置图片搜索",
-    capacity: "图片任务繁忙", storage_failed: "图片暂时无法保存", ready: "", "": "暂无可用图片",
+    no_results: translateUi("未找到相关图片", "No related images found"), search_failed: translateUi("图片检索暂时失败", "Image search is temporarily unavailable"), download_failed: translateUi("候选图片暂时无法获取", "Candidate images are unavailable"),
+    timeout: translateUi("图片检索或获取超时", "Image search or download timed out"), disabled: translateUi("本轮未开启联网检索", "Web search is disabled for this turn"), provider_unavailable: translateUi("尚未配置图片搜索", "Image search is not configured"),
+    capacity: translateUi("图片任务繁忙", "Image service is busy"), storage_failed: translateUi("图片暂时无法保存", "Unable to save image right now"), ready: "", "": translateUi("暂无可用图片", "No images available"),
   }[node.resource_reason];
   if (!node.media.length && !pending && node.fallback_svg) return <div>
-    <SvgIllustration svg={node.fallback_svg} alt={node.alt || node.label || "内容示意"} />
+    <SvgIllustration svg={node.fallback_svg} alt={node.alt || node.label || translateUi("内容示意", "Illustration")} />
   </div>;
   if (!node.media.length) return <figure className="rich-doc__resource" aria-busy={pending}>
-    <p role="status">{pending ? "正在查找相关图片…" : node.alt || node.label || "暂无可用图片"}</p>
+    <p role="status">{pending ? translateUi("正在查找相关图片…", "Finding related images…") : node.alt || node.label || translateUi("暂无可用图片", "No images available")}</p>
     {!pending && <p className="rich-doc__fallback">{reason}</p>}
     {!pending && node.caption && <figcaption>{node.caption}</figcaption>}
   </figure>;
@@ -112,6 +116,7 @@ function Images({ node }: { node: DocumentNode }) {
 
 /** Predefined calculations only: no eval, parser-supplied code or network calls. */
 function Simulation({ node }: { node: DocumentNode }) {
+  useUiLocale();
   const [parameter, setParameter] = useStreamUIState(`${node.id}:parameter`, node.engine === "chase" ? 2 : 1);
   const [step, setStep] = useStreamUIState(`${node.id}:step`, 0);
   const [playing, setPlaying] = useState(false);
@@ -143,34 +148,34 @@ function Simulation({ node }: { node: DocumentNode }) {
   return <figure className="rich-doc__simulation">
     {node.label && <figcaption>{node.label}</figcaption>}
     {sorting ? <>
-      <p className="rich-doc__caption">插入排序 · 第 {currentStep} / {maxStep} 步{!node.values.length && " · 示例数组"}</p>
-      <ol className="rich-doc__array" aria-label="当前数组">{frames[currentStep].map((value, index) => <li key={index}>{value}</li>)}</ol>
+      <p className="rich-doc__caption">{translateUi("插入排序 · 第", "Insertion sort · Step ")} {currentStep} / {maxStep} {translateUi("步", " steps")}{!node.values.length && " · 示例数组"}</p>
+      <ol className="rich-doc__array" aria-label={translateUi("当前数组", "Current array")}>{frames[currentStep].map((value, index) => <li key={index}>{value}</li>)}</ol>
     </> : node.engine === "quadratic" ? <>
       <p aria-live="polite">y = {parameter.toFixed(1)}x²</p>
-      <svg viewBox="0 0 640 240" role="img" aria-label="二次函数图像"><path d="M40 190H610 M320 12V228" stroke="currentColor" opacity=".25" /><path d={path} fill="none" stroke="var(--chart-1)" strokeWidth="3" /></svg>
+      <svg viewBox="0 0 640 240" role="img" aria-label={translateUi("二次函数图像", "Quadratic function graph")}><path d="M40 190H610 M320 12V228" stroke="currentColor" opacity=".25" /><path d={path} fill="none" stroke="var(--chart-1)" strokeWidth="3" /></svg>
     </> : <>
-      <p className="rich-doc__caption">示意模型：领先距离 10，慢者速度 1，追赶者速度可调。</p>
-      <svg viewBox="0 0 640 160" role="img" aria-label="追赶演示">
+      <p className="rich-doc__caption">{translateUi("示意模型：领先距离 10，慢者速度 1，追赶者速度可调。", "Example model: lead distance 10, slower speed 1, adjustable chasing speed.")}</p>
+      <svg viewBox="0 0 640 160" role="img" aria-label={translateUi("追赶演示", "Chase simulation")}>
         <path d="M32 54H600 M32 112H600" stroke="currentColor" opacity=".2" />
         <circle cx={32 + Math.min(560, time * parameter * 12)} cy="54" r="10" fill="var(--chart-1)" />
         <circle cx={32 + Math.min(560, (10 + time) * 12)} cy="112" r="10" fill="var(--chart-2)" />
-        <text x="32" y="28" fill="currentColor">追赶者</text><text x="32" y="91" fill="currentColor">领先者</text>
+        <text x="32" y="28" fill="currentColor">{translateUi("追赶者", "Chaser")}</text><text x="32" y="91" fill="currentColor">{translateUi("领先者", "Leader")}</text>
       </svg>
-      <p aria-live="polite">时间 {time.toFixed(1)} · {parameter > 1 ? `相遇时间 ${(10 / (parameter - 1)).toFixed(2)}` : "当前速度无法追上"}</p>
+      <p aria-live="polite">{translateUi("时间", "Time")} {time.toFixed(1)} · {parameter > 1 ? `相遇时间 ${(10 / (parameter - 1)).toFixed(2)}` : translateUi("当前速度无法追上", "Cannot catch up at this speed")}</p>
     </>}
     <div className="rich-doc__controls">
       {!sorting && <>
-        <label className="flex items-center gap-2">{node.engine === "quadratic" ? "系数 a" : "追赶速度"}
+        <label className="flex items-center gap-2">{node.engine === "quadratic" ? translateUi("系数 a", "Coefficient a") : translateUi("追赶速度", "Chasing speed")}
           <input type="range" min={node.engine === "quadratic" ? -3 : 1} max={node.engine === "quadratic" ? 3 : 5} step="0.1" value={parameter}
             onChange={event => setParameter(Number(event.target.value))} />
         </label>
         <output className="rich-doc__caption">{parameter.toFixed(1)}</output>
       </>}
       {node.engine !== "quadratic" && <>
-        <Button type="button" variant="outline" size="sm" onClick={() => setPlaying(value => !value)}>{playing ? "暂停" : "播放"}</Button>
-        <Button type="button" variant="ghost" size="sm" disabled={currentStep >= maxStep} onClick={() => setStep(value => Math.min(maxStep, value + 1))}>下一步</Button>
-        <Button type="button" variant="ghost" size="sm" onClick={() => { setPlaying(false); setStep(0); }}>重置</Button>
-        <label className="flex items-center gap-2">进度<input type="range" min="0" max={maxStep} value={currentStep} onChange={event => setStep(Number(event.target.value))} /></label>
+        <Button type="button" variant="outline" size="sm" onClick={() => setPlaying(value => !value)}>{playing ? translateUi("暂停", "Pause") : "播放"}</Button>
+        <Button type="button" variant="ghost" size="sm" disabled={currentStep >= maxStep} onClick={() => setStep(value => Math.min(maxStep, value + 1))}>{translateUi("下一步", "Next")}</Button>
+        <Button type="button" variant="ghost" size="sm" onClick={() => { setPlaying(false); setStep(0); }}>{translateUi("重置", "Reset")}</Button>
+        <label className="flex items-center gap-2">{translateUi("进度", "Progress")}<input type="range" min="0" max={maxStep} value={currentStep} onChange={event => setStep(Number(event.target.value))} /></label>
       </>}
     </div>
     {node.caption && <p className="rich-doc__caption">{node.caption}</p>}
@@ -178,16 +183,18 @@ function Simulation({ node }: { node: DocumentNode }) {
 }
 
 function TabLabel({ child }: { child: DocumentNode }) {
+  useUiLocale();
   const label = useBoundText(child.label);
-  return <>{child.icon && <AnswerIcon name={child.icon} />}{label || "内容"}</>;
+  return <>{child.icon && <AnswerIcon name={child.icon} />}{label || translateUi("内容", "Content")}</>;
 }
 
 function Tabs({ node, nodes, render }: { node: DocumentNode; nodes: DocumentNode[]; render: (node: DocumentNode) => React.ReactNode }) {
+  useUiLocale();
   const domId = useId();
   const [selected, setSelected] = useStreamUIState(`${node.id}:tab`, "");
   const tabListLabel = useBoundText(node.label);
   const active = nodes.some(child => child.id === selected) ? selected : nodes[0]?.id;
-  return <div><div className="rich-doc__tablist" role="tablist" aria-label={tabListLabel || "内容分组"}>
+  return <div><div className="rich-doc__tablist" role="tablist" aria-label={tabListLabel || translateUi("内容分组", "Content group")}>
     {nodes.map(child => <button type="button" role="tab" id={`${domId}-${child.id}-tab`} aria-selected={active === child.id}
       aria-controls={`${domId}-${child.id}-panel`} tabIndex={active === child.id ? 0 : -1} key={child.id}
       onClick={() => setSelected(child.id)} onKeyDown={event => {
@@ -205,6 +212,7 @@ const EmbeddedVisualNode = memo(function EmbeddedVisualNode({
   node: DocumentNode;
   scope: string;
 }) {
+  useUiLocale();
   const onBlockExplain = useContext(BlockActionContext);
   const embeddedData = useMemo(
     () =>
@@ -220,7 +228,7 @@ const EmbeddedVisualNode = memo(function EmbeddedVisualNode({
         : null,
     [node.visual, node.type, node.id],
   );
-  if (!embeddedData) return <p role="status">{node.label || "等待数据填充…"}</p>;
+  if (!embeddedData) return <p role="status">{node.label || translateUi("等待数据填充…", "Waiting for data…")}</p>;
   return (
     <StreamUI
       embedded
@@ -249,6 +257,7 @@ function sameChildrenList(a: DocumentNode[] | undefined, b: DocumentNode[] | und
 const NodeContent = memo(function NodeContent({ node, childrenByParent, scope }: {
   node: DocumentNode; childrenByParent: Map<string | null, DocumentNode[]>; scope: string;
 }) {
+  useUiLocale();
   const interrupted = useContext(InterruptedContext);
   const boundText = useBoundText(node.type === "code" ? "" : node.text);
   const nodeText = node.type === "code" ? node.text : boundText;
@@ -262,8 +271,8 @@ const NodeContent = memo(function NodeContent({ node, childrenByParent, scope }:
     <NodeBoundary><NodeView node={child} childrenByParent={childrenByParent} scope={scope} /></NodeBoundary>
   </div>;
   const body = children.map(render);
-  if (node.state === "error") return <p role="alert">{nodeLabel || nodeAlt || "此内容生成失败，请重试。"}</p>;
-  if (node.state === "pending" && !nodeText && !body.length && !["feature_list", "step_list", "status_list", "icon", "image_block"].includes(node.type)) return <p className={`rich-doc__resource rich-doc__resource--${node.type}`} role="status">{nodeLabel || "正在准备内容…"}</p>;
+  if (node.state === "error") return <p role="alert">{nodeLabel || nodeAlt || translateUi("此内容生成失败，请重试。", "Content generation failed. Please retry.")}</p>;
+  if (node.state === "pending" && !nodeText && !body.length && !["feature_list", "step_list", "status_list", "icon", "image_block"].includes(node.type)) return <p className={`rich-doc__resource rich-doc__resource--${node.type}`} role="status">{nodeLabel || translateUi("正在准备内容…", "Preparing content…")}</p>;
   switch (node.type) {
     case "feature_list": case "step_list": case "status_list":
       return <RailList node={node} items={children} interrupted={interrupted} renderText={text => <Markdown text={text} />} />;
@@ -279,8 +288,8 @@ const NodeContent = memo(function NodeContent({ node, childrenByParent, scope }:
     case "math": return <Markdown text={mathMarkdown(nodeText, node.inline)} />;
     case "divider": return <hr />;
     case "svg":
-      return node.svg ? <SvgIllustration alt={nodeAlt || nodeLabel || "SVG 图形"} caption={nodeCaption} displayMode={node.display_mode} label={nodeLabel} svg={node.svg} variant="node" />
-        : <p className="rich-doc__resource rich-doc__resource--svg" role="status">{nodeLabel || nodeAlt || "正在准备图形…"}</p>;
+      return node.svg ? <SvgIllustration alt={nodeAlt || nodeLabel || translateUi("SVG 图形", "SVG graphic")} caption={nodeCaption} displayMode={node.display_mode} label={nodeLabel} svg={node.svg} variant="node" />
+        : <p className="rich-doc__resource rich-doc__resource--svg" role="status">{nodeLabel || nodeAlt || translateUi("正在准备图形…", "Preparing graphic…")}</p>;
     case "image_block": return <DocumentImageBlock node={node} />;
     case "image": case "image_group": case "gallery": return <Images node={node} />;
     case "simulation": case "interactive": return <Simulation node={node} />;
@@ -315,6 +324,7 @@ const NodeView = memo(function NodeView(props: {node: DocumentNode; childrenByPa
 });
 
 export default function RichDocument({ snapshot, siblingParts, failed = false, settled = false, onBlockExplain, onImageFollowUp, canSaveImages }: { snapshot: UISnapshot; siblingParts?: MessagePart[]; failed?: boolean; settled?: boolean; onBlockExplain?: (blockId: string, payload: Record<string, unknown>) => void; onImageFollowUp?: ImageFollowUp; canSaveImages?: boolean }) {
+  useUiLocale();
   const scope = useContext(StreamUIStateScope);
   const messageOwnsOutline = useContext(MessageReadingContext);
   const sourceSiblingParts = useMemo(() => {
@@ -344,8 +354,8 @@ export default function RichDocument({ snapshot, siblingParts, failed = false, s
       style={node.weight > 1 ? ({ "--rich-weight": node.weight } as CSSProperties) : undefined}>
       <NodeBoundary><NodeView node={node} scope={scope} childrenByParent={childrenByParent} /></NodeBoundary>
     </div>) :
-    <p className="rich-doc__resource" role="status">{snapshot.state === "streaming" && !failed && !settled ? "正在组织内容…" : "暂无可显示的内容"}</p>}
+    <p className="rich-doc__resource" role="status">{snapshot.state === "streaming" && !failed && !settled ? translateUi("正在组织内容…", "Organizing content…") : translateUi("暂无可显示的内容", "No content to display")}</p>}
     {snapshot.props.source_note && <p className="rich-doc__caption">{snapshot.props.source_note}</p>}
-    {snapshot.props.data_kind === "example" && <p className="rich-doc__caption">示例数据，仅用于说明</p>}
+    {snapshot.props.data_kind === "example" && <p className="rich-doc__caption">{translateUi("示例数据，仅用于说明", "Example data for illustration only")}</p>}
   </div></InterruptedContext.Provider></SiblingPartsContext.Provider></BlockActionContext.Provider></ImageActionsContext.Provider>;
 }

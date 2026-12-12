@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { useState } from "react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 
@@ -12,7 +13,7 @@ export function useActionConfirmation() {
         <AlertDialogDescription>{pending?.description}</AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
-        <AlertDialogCancel>取消</AlertDialogCancel>
+        <AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel>
         <AlertDialogAction variant={pending?.destructive ? "destructive" : "default"} onClick={() => pending?.run()}>{pending?.label}</AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>

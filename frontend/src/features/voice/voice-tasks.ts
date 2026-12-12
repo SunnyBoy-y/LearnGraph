@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 /**
  * Pure task-state reduction for the voice surface.
  *
@@ -1001,19 +1002,19 @@ export function voiceTaskTitle(task: VoiceTask): string {
 export function voiceTaskStatusLabel(task: VoiceTask): string {
   switch (task.status) {
     case "queued":
-      return "排队中";
+      return translateUi("排队中", "Queued");
     case "running":
       return task.kind === "research"
         ? "正在查资料"
         : task.kind === "reasoning"
           ? "正在分析"
           : task.kind === "tool"
-            ? "正在处理"
-            : "进行中";
+            ? translateUi("正在处理", "Processing")
+            : translateUi("进行中", "In progress");
     case "pausing":
       return "正在暂停";
     case "paused":
-      return "已暂停";
+      return translateUi("已暂停", "Paused");
     case "waiting_approval":
       return "等待确认";
     case "finalizing":
@@ -1021,15 +1022,15 @@ export function voiceTaskStatusLabel(task: VoiceTask): string {
     case "ready":
       return "结果已准备好";
     case "partial":
-      return "部分完成";
+      return translateUi("部分完成", "Partially completed");
     case "failed":
       return "未完成";
     case "cancel_requested":
       return "正在取消";
     case "cancelled":
-      return "已取消";
+      return translateUi("已取消", "Canceled");
     case "interrupted":
-      return "已中断";
+      return translateUi("已中断", "Interrupted");
     case "stale":
       return "旧结果已过期";
   }

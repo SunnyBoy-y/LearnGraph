@@ -1,4 +1,4 @@
-"""Bounded MCP stdio sessions. This module executes ONLY inside the sandbox."""
+"""Bounded MCP stdio protocol, shared by isolated and confirmed native runners."""
 from __future__ import annotations
 
 import json
@@ -19,7 +19,8 @@ class RpcError(ValueError):
         self.code, self.data = code, data
 
 
-def execute_session(command, request, *, timeout=60, max_bytes=1048576, credential=None):
+def execute_session(command, request, *, timeout=60, max_bytes=1048576, credential=None,
+                    process_factory=None, stop_process=None):
     if not isinstance(request, dict) or request.get("jsonrpc") != "2.0" or "id" not in request:
         raise ValueError("Invalid MCP JSON-RPC request")
     env = {key: value for key, value in os.environ.items()
@@ -28,13 +29,34 @@ def execute_session(command, request, *, timeout=60, max_bytes=1048576, credenti
         if credential.get("audience") != "mcp-stdio-runner" or not isinstance(credential.get("access_token"), str):
             raise ValueError("Invalid runner credential envelope")
         env["MCP_ACCESS_TOKEN"] = credential["access_token"]
-    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, env=env, bufsize=0)
+    process = (process_factory or subprocess.Popen)(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                  stderr=subprocess.PIPE, env=env, bufsize=0)
     messages = queue.Queue(maxsize=128)
     deadline = time.monotonic() + min(max(float(timeout), 0.1), 600)
     exceeded = threading.Event()
     byte_count = [0]
     lock = threading.Lock()
+    stop_lock = threading.Lock()
+    stopped = [False]
+    expired = threading.Event()
+
+    def stop():
+        with stop_lock:
+            if stopped[0]:
+                return
+            stopped[0] = True
+            if stop_process is not None:
+                stop_process(process)  # Kill descendants before closing or joining pipe readers.
+            if process.poll() is None:
+                process.kill()
+
+    def expire():
+        expired.set()
+        stop()
+
+    watchdog = threading.Timer(max(0.1, deadline-time.monotonic()), expire)
+    watchdog.daemon = True
+    watchdog.start()
 
     def consume(stream, is_stdout):
         try:
@@ -46,14 +68,14 @@ def execute_session(command, request, *, timeout=60, max_bytes=1048576, credenti
                     byte_count[0] += len(line)
                     if byte_count[0] > max_bytes:
                         exceeded.set()
-                        process.kill()
+                        stop()
                         break
                 if is_stdout:
                     try:
                         messages.put_nowait(line)
                     except queue.Full:
                         exceeded.set()
-                        process.kill()
+                        stop()
                         break
         finally:
             if is_stdout:
@@ -68,7 +90,12 @@ def execute_session(command, request, *, timeout=60, max_bytes=1048576, credenti
         thread.start()
 
     def send(message):
-        process.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
+        remaining = memoryview((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
+        while remaining:
+            written = process.stdin.write(remaining)
+            if not written:
+                raise OSError('MCP server closed its input')
+            remaining = remaining[written:]
         process.stdin.flush()
 
     active_version = [None]
@@ -85,6 +112,8 @@ def execute_session(command, request, *, timeout=60, max_bytes=1048576, credenti
         while True:
             if exceeded.is_set():
                 raise ValueError("MCP output exceeded its size limit")
+            if expired.is_set():
+                raise TimeoutError("MCP session exceeded its total deadline")
             remaining = call_deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("MCP session exceeded its total deadline")
@@ -94,6 +123,8 @@ def execute_session(command, request, *, timeout=60, max_bytes=1048576, credenti
                 ignored.add(identifier)
                 raise TimeoutError("MCP session exceeded its request deadline") from exc
             if line is None:
+                if expired.is_set():
+                    raise TimeoutError("MCP session exceeded its total deadline")
                 raise ValueError("MCP server closed before responding")
             message = json.loads(line.decode("utf-8", errors="strict"))
             if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
@@ -186,10 +217,17 @@ def execute_session(command, request, *, timeout=60, max_bytes=1048576, credenti
             if result.get("resultType") not in {None,"complete"}:
                 raise ValueError("MCP requested an unadvertised client interaction; execution was not replayed")
         return {"jsonrpc": "2.0", "id": request["id"], "result": result}
+    except (OSError, ValueError):
+        if expired.is_set():
+            raise TimeoutError("MCP session exceeded its total deadline") from None
+        raise
     finally:
+        watchdog.cancel()
         if process.stdin:
             process.stdin.close()
-        if process.poll() is None:
+        if stop_process is not None:
+            stop()
+        elif process.poll() is None:
             process.terminate()
             try:
                 process.wait(timeout=2)

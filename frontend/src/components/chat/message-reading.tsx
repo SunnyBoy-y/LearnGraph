@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { ChevronDown } from "lucide-react";
 import { Children, createContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import "./message-reading.css";
@@ -8,6 +9,24 @@ export const MessageReadingContext = createContext(false);
 const headingSelector = ".message-text-block :is(h1,h2,h3,h4,h5,h6), [data-outline-heading]";
 const longReplyLength = 450;
 type Heading = { target: HTMLElement; title: string; level: number };
+
+// A text token streamed into a paragraph cannot change heading labels. Track
+// replacements, text inside headings and visibility changes separately.
+export function affectsReplyHeadings(records: MutationRecord[]) {
+  const hasHeading = (node: Node) => node instanceof Element
+    && (node.matches("h1,h2,h3,h4,h5,h6,[data-outline-heading]") || node.querySelector("h1,h2,h3,h4,h5,h6,[data-outline-heading]") !== null);
+  return records.some(record => {
+    const target = record.target instanceof Element ? record.target : record.target.parentElement;
+    if (target?.closest(headingSelector)) return true;
+    if (record.type === "attributes") {
+      // Adding/removing the marker can turn even a non-heading tag into a
+      // chapter. Class changes matter only near a potential heading.
+      return record.attributeName === "data-outline-heading" || (!!target && hasHeading(target));
+    }
+    return record.type === "childList"
+      && [...record.addedNodes, ...record.removedNodes].some(hasHeading);
+  });
+}
 
 export function readReplyOutline(body: HTMLElement) {
   const found = readHeadings(body);
@@ -72,8 +91,10 @@ export function MessageReading({ process, children, answerRef, managedOutline = 
     // One update per frame across streamed patches and lazy/hydrated renderers.
     let frame = 0;
     const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; collect(); }); };
-    const observer = new MutationObserver(schedule);
-    observer.observe(node, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["hidden", "aria-hidden", "open"] });
+    const observer = new MutationObserver(records => {
+      if (lastHeadingCount === 2 || affectsReplyHeadings(records)) schedule();
+    });
+    observer.observe(node, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["hidden", "aria-hidden", "open", "data-outline-heading", "class"] });
     // Resize only affects the 2-heading height-threshold fallback; skip DOM
     // scans on resize for all other replies.
     const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
@@ -150,6 +171,7 @@ export function ReplyOutline({ headings, active, expanded, onExpandedChange, onJ
   outline: { current: HTMLElement | null };
   button: { current: HTMLButtonElement | null };
 }) {
+  useUiLocale();
   const panelId = useId();
   useEffect(() => {
     if (!expanded) return;
@@ -172,10 +194,10 @@ export function ReplyOutline({ headings, active, expanded, onExpandedChange, onJ
   }, [expanded, onExpandedChange, outline, button]);
 
   const baseLevel = Math.min(...headings.map(item => item.level));
-  return <nav className="rich-doc__toc message-outline" aria-label="回复目录" ref={outline} hidden={headings.length === 0}>
+  return <nav className="rich-doc__toc message-outline" aria-label={translateUi("回复目录", "Response contents")} ref={outline} hidden={headings.length === 0}>
     <button className="message-outline__trigger" type="button" aria-expanded={expanded} aria-controls={panelId}
       ref={button} onClick={() => onExpandedChange(!expanded)}>
-      目录 <ChevronDown size={13} aria-hidden="true" />
+      {translateUi("目录", "Contents")} <ChevronDown size={13} aria-hidden="true" />
     </button>
     <ol id={panelId} className="message-outline__panel" hidden={!expanded}>
       {headings.map(({ target, title, level }, index) => <li key={index} style={{ "--outline-depth": Math.min(level - baseLevel, 3) } as CSSProperties}>

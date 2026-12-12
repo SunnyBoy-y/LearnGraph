@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Download, FileCode2, X } from "lucide-react";
@@ -80,6 +81,7 @@ function EvidenceRow({
   onDecision: (decision: "accepted" | "rejected") => void;
   busy: boolean;
 }) {
+  useUiLocale();
   const status =
     item.status === "accepted"
       ? "approved"
@@ -105,7 +107,7 @@ function EvidenceRow({
               item.status === "accepted"
                 ? "自动接受"
                 : item.status === "rejected"
-                  ? "已拒绝"
+                  ? translateUi("已拒绝", "Denied")
                   : item.metadata_json.conflicted
                     ? "冲突"
                     : "待审核"
@@ -122,7 +124,7 @@ function EvidenceRow({
       <div className="flex shrink-0 gap-2">
         <Button onClick={onInspect} size="sm" type="button" variant="outline">
           <FileCode2 className="size-4" />
-          详情
+          {translateUi("详情", "Details")}
         </Button>
         <Button
           disabled={busy || item.status === "accepted"}
@@ -139,7 +141,7 @@ function EvidenceRow({
           variant="outline"
         >
           <X className="size-4" />
-          拒绝
+          {translateUi("拒绝", "Deny")}
         </Button>
       </div>
     </div>
@@ -147,6 +149,7 @@ function EvidenceRow({
 }
 
 export function EvidenceReviewPage() {
+  useUiLocale();
   const { workspaceId } = useAuth();
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState("all");
@@ -233,7 +236,7 @@ export function EvidenceReviewPage() {
     },
     onSuccess: ({ choice, succeededIds, failed }) => {
       selection.removeIds(succeededIds);
-      const actionLabel = choice === "accepted" ? "接受" : "拒绝";
+      const actionLabel = choice === "accepted" ? "接受" : translateUi("拒绝", "Deny");
       if (failed === 0) toast.success(`已${actionLabel} ${succeededIds.length} 条证据`);
       else if (succeededIds.length > 0) toast.warning(`已${actionLabel} ${succeededIds.length} 条证据，${failed} 条失败`);
       else toast.error(`批量${actionLabel}失败`);
@@ -300,7 +303,7 @@ export function EvidenceReviewPage() {
               <SelectItem value="pending">待审核</SelectItem>
               <SelectItem value="conflicted">冲突</SelectItem>
               <SelectItem value="accepted">已接受</SelectItem>
-              <SelectItem value="rejected">已拒绝</SelectItem>
+              <SelectItem value="rejected">{translateUi("已拒绝", "Denied")}</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -313,15 +316,15 @@ export function EvidenceReviewPage() {
           >
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
-                aria-label="全选当前列表"
+                aria-label={translateUi("全选当前列表", "Select all listed")}
                 checked={selection.visibleCheckboxState}
                 disabled={busy}
                 onCheckedChange={(checked) => selection.toggleVisible(checked === true)}
               />
-              全选当前列表
+              {translateUi("全选当前列表", "Select all listed")}
             </label>
             <span className="tabular-nums text-muted-foreground">
-              已选 {selection.selectedCount} 条
+              {translateUi("已选", "Selected ")} {selection.selectedCount} {translateUi("条", " items")}
               {selection.otherSelectedCount > 0 ? `（另有 ${selection.otherSelectedCount} 条不在当前筛选）` : ""}
             </span>
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -362,7 +365,7 @@ export function EvidenceReviewPage() {
               </Button>
               {selection.selectedCount > 0 ? (
                 <Button disabled={busy} onClick={selection.clear} size="xs" type="button" variant="ghost">
-                  取消选择
+                  {translateUi("取消选择", "Deselect")}
                 </Button>
               ) : null}
             </div>
@@ -396,7 +399,7 @@ export function EvidenceReviewPage() {
               size="sm"
               variant="outline"
             >
-              {review.isPending ? "更新中…" : "立即更新掌握度"}
+              {review.isPending ? translateUi("更新中…", "Updating…") : "立即更新掌握度"}
             </Button>
             <Button
               disabled={busy || !pendingRows.length}
@@ -440,6 +443,7 @@ export function ExerciseAnswerPage() {
 }
 
 function ExerciseAnswerContent() {
+  useUiLocale();
   const { questionId = "", workspaceId = "", setId = "default" } = useParams();
   const queryClient = useQueryClient();
   const exercises = useQuery({
@@ -538,14 +542,14 @@ function ExerciseAnswerContent() {
           {prev ? (
             <Button asChild variant="outline">
               <Link to={`/w/${workspaceId}/practice/${setId}/${prev.id}`}>
-                上一题
+                {translateUi("上一题", "Previous question")}
               </Link>
             </Button>
           ) : null}
           {next ? (
             <Button asChild variant="outline">
               <Link to={`/w/${workspaceId}/practice/${setId}/${next.id}`}>
-                下一题
+                {translateUi("下一题", "Next question")}
               </Link>
             </Button>
           ) : null}

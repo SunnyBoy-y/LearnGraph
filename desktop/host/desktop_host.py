@@ -1,0 +1,267 @@
+"""Entry point for the standalone Windows distribution, never the Web server."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import contextmanager
+from datetime import timedelta
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import sys
+import threading
+
+from starlette.responses import HTMLResponse, PlainTextResponse
+from starlette.requests import HTTPConnection
+from starlette.concurrency import run_in_threadpool
+
+PORT = 18762
+COOKIE = "learngraph_desktop_launch"
+
+
+def bind_local_socket(sock, root: Path, port: int) -> None:
+    """Keep the WebView origin stable per profile, yielding on real conflicts."""
+    if port:
+        sock.bind(('127.0.0.1', port))
+        return
+    path = root / 'desktop-port.txt'
+    preferred = 0
+    redirected = path.resolve() != path
+    if not redirected:
+        try:
+            with path.open('rb') as handle:
+                value = handle.read(16).decode('ascii').strip()
+            preferred = int(value) if value.isdecimal() and 1024 <= int(value) <= 65535 else 0
+        except (OSError, ValueError, UnicodeError):
+            pass
+    try:
+        sock.bind(('127.0.0.1', preferred))
+    except OSError:
+        if not preferred:
+            raise
+        sock.bind(('127.0.0.1', 0))
+    if not redirected:
+        temporary = root / f'.desktop-port-{secrets.token_hex(8)}.tmp'
+        try:
+            temporary.write_text(str(sock.getsockname()[1]), encoding='ascii')
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+class DesktopBoundary:
+    def __init__(self, app, *, authority: str, ticket: str, make_session):
+        self.app = app
+        self.authority = authority
+        self.ticket = ticket
+        self.make_session = make_session
+        self.cookie = secrets.token_urlsafe(32)
+        self.used = False
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in {"http", "websocket"}:
+            return await self.app(scope, receive, send)
+        req = HTTPConnection(scope)
+        path = req.url.path.rstrip("/")
+        origin = req.headers.get("origin")
+        if (scope["type"] == "http" and scope["method"] in {"GET", "HEAD", "OPTIONS"}
+                and req.headers.get("host") == self.authority
+                and path.startswith("/api/v1/runtime-libs/")):
+            # Opaque-origin HTML canvases load the shipped public ES modules with Origin:null.
+            return await self.app(scope, receive, send)
+        denied = (
+            req.headers.get("host") != self.authority
+            or (origin is not None and origin != f"http://{self.authority}")
+            or req.headers.get("sec-fetch-site") in {"cross-site", "same-site"}
+        )
+
+        async def reject(status=403):
+            if scope["type"] == "websocket":
+                return await send({"type": "websocket.close", "code": 1008})
+            return await PlainTextResponse("LearnGraph Desktop", status)(scope, receive, send)
+
+        if denied:
+            return await reject()
+        if scope["type"] == "http" and scope["method"] == "GET" and path.startswith("/__desktop/start/"):
+            received = path.removeprefix("/__desktop/start/").encode()
+            if self.used or not secrets.compare_digest(received, self.ticket.encode()):
+                return await reject(404)
+            self.used = True
+            values = await run_in_threadpool(self.make_session)
+            # Only server-generated JSON; escape < to prevent ending the script element.
+            payload = json.dumps(values, ensure_ascii=True).replace("<", "\\u003c")
+            nonce = secrets.token_urlsafe(24)
+            response = HTMLResponse(
+                "<!doctype html><meta charset=utf-8><title>LearnGraph</title>"
+                f'<script nonce="{nonce}">for (const [k,v] of Object.entries({payload})) '
+                "sessionStorage.setItem(k,v); location.replace('/');</script>",
+                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                         "Content-Security-Policy": f"default-src 'none'; script-src 'nonce-{nonce}'"},
+            )
+            response.set_cookie(COOKIE, self.cookie, httponly=True, samesite="strict")
+            return await response(scope, receive, send)
+        if not secrets.compare_digest(req.cookies.get(COOKIE, "").encode(), self.cookie.encode()):
+            return await reject()
+        if path == "/api/v1/sandbox/bootstrap" or path.startswith("/api/v1/sandbox/bootstrap/"):
+            return await reject(404)
+        if scope["type"] == "http" and (
+            path in {"/api/v1/auth/register", "/api/v1/auth/demo-login", "/api/v1/auth/delete-account"}
+            or scope["method"] not in {"GET", "HEAD", "OPTIONS"}
+            and (path == "/api/v1/users" or path.startswith("/api/v1/users/")
+                 or path == "/api/v1/organizations" or path.startswith("/api/v1/organizations/"))
+        ):
+            return await reject(404)
+        if path == "/api/v1/deployment/profile" and scope["type"] == "http" and scope["method"] == "GET":
+            from starlette.responses import JSONResponse
+            return await JSONResponse({
+                "deployment_profile": "personal_desktop", "single_user": True,
+                "native_runtime": "windows",
+                "native_project_directories": True,
+                "registration_enabled": False, "demo_login_enabled": False, "sandbox_enabled": False,
+            }, headers={"Cache-Control": "no-store"})(scope, receive, send)
+        return await self.app(scope, receive, send)
+
+
+@contextmanager
+def lock_profile(root: Path):
+    import msvcrt
+
+    with (root / "desktop.lock").open("a+b") as handle:
+        handle.seek(0, 2)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            raise RuntimeError("Another LearnGraph Desktop instance owns this profile.") from exc
+        yield
+
+
+def session_values() -> dict[str, str]:
+    from app.core.database import SessionLocal
+    from app.core.config import get_settings
+    from app.core.security import hash_session_token, new_session_token
+    from app.domain.models import AuthSession, new_id, utc_now
+    from sqlalchemy import delete
+    from app.services.desktop_identity import ensure_desktop_owner
+
+    with SessionLocal() as db:
+        user = ensure_desktop_owner(db, get_settings())
+        user.must_change_password = False
+        now = utc_now()
+        token = new_session_token()
+        session_id = new_id()
+        db.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
+        db.add(AuthSession(id=session_id, user_id=user.id, tenant_id=user.tenant_id,
+                           token_hash=hash_session_token(token), expires_at=now + timedelta(days=7),
+                           last_seen_at=now, user_agent="LearnGraph Windows Desktop",
+                           ip_address="127.0.0.1"))
+        db.commit()
+        from app.services.desktop_shell import register_login
+        register_login(session_id, Path.cwd())
+        return {
+            "learngraph.access_token": token, "learngraph.workspace_id": "admin-workspace",
+            "learngraph.user_id": user.id, "learngraph.username": user.username,
+            "learngraph.display_name": user.display_name or user.username,
+            "learngraph.session_id": session_id, "learngraph.must_change_password": "false",
+        }
+
+
+def run(root: Path, dist: Path, *, port: int = PORT) -> None:
+    import uvicorn
+
+    if not (dist / "index.html").is_file():
+        raise RuntimeError("The Desktop bundle is missing its UI.")
+    root.mkdir(parents=True, exist_ok=True)
+    os.chdir(root)
+    # Never inherit a Web deployment's database, queues, proxy, or sandbox settings.
+    for name in list(os.environ):
+        if name.upper().startswith("LEARNGRAPH_"):
+            del os.environ[name]
+    os.environ.update({
+        "LEARNGRAPH_DEPLOYMENT_PROFILE": "personal_desktop",
+        "LEARNGRAPH_DATABASE_URL": "sqlite:///./learngraph.db",
+        "LEARNGRAPH_STORAGE_ROOT": str(root / "storage"),
+        "LEARNGRAPH_MEMORY_ROOT": str(root / "memory"),
+        "LEARNGRAPH_FRONTEND_DIST": str(dist),
+        "LEARNGRAPH_RUNTIME_LIBS_ROOT": str(Path(__file__).resolve().parent / "runtime-libs"),
+        "LEARNGRAPH_SANDBOX_NET_ENABLED": "true",
+        "LEARNGRAPH_ENABLE_DEMO_SEED": "false",
+        "LEARNGRAPH_ENABLE_DEMO_LOGIN": "false",
+        "LEARNGRAPH_SANDBOX_ENABLED": "false",
+        "LEARNGRAPH_SANDBOX_AGENT_ENABLED": "false",
+        "LEARNGRAPH_SANDBOX_CLEANUP_SCHEDULER_ENABLED": "false",
+        "LEARNGRAPH_SANDBOX_EXECUTION_SCHEDULER_ENABLED": "false",
+    })
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    ticket = secrets.token_urlsafe(32)
+
+    async def serve(sock: socket.socket) -> None:
+        config = uvicorn.Config(DesktopBoundary(app, authority=authority, ticket=ticket,
+                                                make_session=session_values),
+                                lifespan="on", access_log=False, proxy_headers=False, ws="auto",
+                                timeout_graceful_shutdown=5)
+        server = uvicorn.Server(config)
+        from app.preview import preview_app
+        preview_server = uvicorn.Server(uvicorn.Config(
+            preview_app, lifespan="off", access_log=False, proxy_headers=False,
+            timeout_graceful_shutdown=5,
+        ))
+        stopped = threading.Event()
+
+        def parent_guard():
+            try:
+                sys.stdin.buffer.read()
+            finally:
+                stopped.set()
+
+        threading.Thread(target=parent_guard, daemon=True).start()
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        preview_task = asyncio.create_task(preview_server.serve(sockets=[preview_sock]))
+        while not task.done() and not server.started and not stopped.is_set():
+            await asyncio.sleep(0.05)
+        while not preview_task.done() and not preview_server.started and not stopped.is_set():
+            await asyncio.sleep(0.05)
+        if preview_task.done() and not preview_server.started:
+            server.should_exit = True
+            await task
+            await preview_task
+            raise RuntimeError("LearnGraph Desktop preview server did not become ready.")
+        if server.started and not stopped.is_set():
+            print(json.dumps({"url": f"http://{authority}/__desktop/start/{ticket}"}), flush=True)
+        while not task.done() and not preview_task.done() and not stopped.is_set():
+            await asyncio.sleep(0.2)
+        server.should_exit = True
+        preview_server.should_exit = True
+        await task
+        await preview_task
+        from app.services.desktop_shell import shutdown
+        await asyncio.to_thread(shutdown)
+        if not server.started:
+            raise RuntimeError("LearnGraph Desktop backend did not become ready.")
+
+    with lock_profile(root), socket.socket() as sock, socket.socket() as preview_sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        bind_local_socket(sock, root, port)
+        authority = f"127.0.0.1:{sock.getsockname()[1]}"
+        sock.listen()
+        preview_sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        preview_sock.bind(("127.0.0.1", 0))
+        preview_sock.listen()
+        os.environ["LEARNGRAPH_SUBAPP_PREVIEW_ORIGIN"] = f"http://127.0.0.1:{preview_sock.getsockname()[1]}"
+        from app.main import app
+        asyncio.run(serve(sock))
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("profile", type=Path)
+    parser.add_argument("ui", type=Path)
+    parser.add_argument("--port", type=int, default=PORT)
+    args = parser.parse_args()
+    run(args.profile.resolve(), args.ui.resolve(), port=args.port)

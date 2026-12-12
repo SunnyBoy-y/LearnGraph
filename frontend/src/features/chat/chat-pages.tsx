@@ -1,3 +1,5 @@
+import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n'
+import { runtimeUnavailableNotice } from "@/lib/execution-runtime";
 import { scheduleSessionRefresh } from "@/lib/session-refresh";
 import {
   memo,
@@ -199,9 +201,11 @@ import { VoiceConversationNotice } from "@/features/voice/voice-conversation-not
 import { voiceSessionController } from "@/features/voice/voice-session-controller";
 import type { VoiceRenderUpdate } from "@/features/voice/voice-session-controller";
 import { hashFileSha256 } from "@/lib/file-hash";
-import { PREFILL_COMPOSER_EVENT } from "@/features/mobile/PendingShareConsumer";
+import { PREFILL_COMPOSER_EVENT, PREFILL_COMPOSER_READY_EVENT, PREFILL_COMPOSER_APPLIED_EVENT } from "@/features/mobile/PendingShareConsumer";
 import { migrateThinkingPreference } from "@/lib/thinking-effort-migration";
 import { DictationBar } from "@/components/chat/dictation-bar";
+import { DictationFinishing, DictationOptions } from "@/components/chat/dictation-options";
+import { VoiceSessionDetails } from "@/features/voice/voice-session-details";
 import {
   startDictationOrchestrator,
   dictationOrchestratorSupported,
@@ -535,7 +539,7 @@ const IMAGE_SIZE_OPTIONS: ReadonlyArray<{
   label: string;
   detail: string;
 }> = [
-  { value: "auto", label: "自动", detail: "由模型决定" },
+  { value: "auto", get label() { return translateUi("自动", "Auto") }, get detail() { return translateUi("由模型决定", "Let the model decide") } },
   { value: "2048x2048", label: "1:1", detail: "2048 × 2048" },
   { value: "2048x1152", label: "16:9", detail: "2048 × 1152" },
   { value: "1152x2048", label: "9:16", detail: "1152 × 2048" },
@@ -708,6 +712,7 @@ function useHorizontalDragScroll<T extends HTMLElement>() {
 }
 
 function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
+  useUiLocale();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -723,9 +728,9 @@ function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
     queryFn: getSandboxBootstrapStatus,
     // Banner also needs bootstrap state when the daemon is reachable but the
     // runner image is not initialized (readiness probe only pings Docker).
-    enabled:
+    enabled: readiness.data?.backend_id !== "desktop" && (
       readiness.data?.code === "sandbox_backend_unavailable" ||
-      readiness.data?.available === true,
+      readiness.data?.available === true),
     refetchInterval: (query) =>
       adaptivePollInterval(query.state.data?.active_job ? 1_500 : false),
   });
@@ -734,15 +739,15 @@ function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
     onSuccess: (result) => {
       setConfirmOpen(false);
       if (!result.accepted && result.error_message) {
-        toast.error("沙箱初始化未启动", {
+        toast.error(translateUi("沙箱初始化未启动", "Sandbox initialization did not start"), {
           description: result.error_message,
         });
         return;
       }
       toast.success(
         result.joined_existing
-          ? "已加入正在进行的沙箱初始化"
-          : "沙箱初始化已开始",
+          ? translateUi("已加入正在进行的沙箱初始化", "Joined the sandbox initialization in progress")
+          : translateUi("沙箱初始化已开始", "Sandbox initialization started"),
       );
       queryClient.setQueryData(
         workspaceQueryKey(workspaceId, "sandbox-bootstrap-status"),
@@ -753,8 +758,8 @@ function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
       });
     },
     onError: (error) =>
-      toast.error("沙箱初始化失败", {
-        description: error instanceof Error ? error.message : "请稍后重试",
+      toast.error(translateUi("沙箱初始化失败", "Sandbox initialization failed"), {
+        description: error instanceof Error ? error.message : translateUi("请稍后重试", "Please try again later"),
       }),
   });
   const currentUser = useQuery({
@@ -773,6 +778,7 @@ function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
 
   if (
     dismissed ||
+    readiness.data?.backend_id === "desktop" ||
     !readiness.data ||
     (readiness.data.code !== "sandbox_backend_unavailable" &&
       !(readiness.data.available && bootstrap.data && !bootstrap.data.image_ready))
@@ -789,24 +795,24 @@ function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
   const memberGateRestricted = status?.member_bootstrap_allowed === false;
   const canTriggerInit = !memberGateRestricted || isAdmin;
   const title = dockerMissing
-    ? "智能体需要 Docker 环境"
+    ? translateUi("服务器执行环境尚未就绪", "Server execution environment is not ready")
     : dockerStopped
-      ? "请先启动 Docker"
+      ? translateUi("服务器执行服务未启动", "Server execution service is not running")
       : activeJob
-        ? "正在初始化智能体沙箱"
+        ? translateUi("正在初始化智能体沙箱", "Initializing agent sandbox")
         : needsInitialization
-          ? "智能体沙箱尚未初始化"
-          : "智能体沙箱暂不可用";
+          ? translateUi("智能体沙箱尚未初始化", "Agent sandbox is not initialized")
+          : translateUi("智能体沙箱暂不可用", "Agent sandbox is unavailable");
   const description = dockerMissing
-    ? "当前设备未检测到 Docker。安装并启动 Docker Desktop（Windows/macOS）或 Docker Engine（Linux）后，才能使用文件执行与代码沙箱工具；普通智能体对话仍可继续。"
+    ? translateUi("部署服务器未检测到 Docker 执行环境，请联系工作区管理员配置。无需在浏览器所在的设备上安装 Docker；对话仍可继续。", "The deployment server has no Docker execution environment. Ask a workspace administrator to configure it. Docker is not required on your browser device; chat is still available.")
     : dockerStopped
-      ? "已检测到 Docker，但引擎当前不可达。请启动 Docker 后刷新沙箱状态。文件/代码沙箱工具会暂时不可用，对话本身不受阻。"
+      ? translateUi("部署服务器的 Docker 引擎当前不可达，请联系工作区管理员检查服务状态。文件与代码执行暂不可用，对话仍可继续。", "The deployment server's Docker engine is unreachable. Ask a workspace administrator to check it. File and code execution are unavailable; chat is still available.")
       : activeJob
         ? ""
         : needsInitialization
           ? canTriggerInit
-            ? "已检测到可用的 Docker。是否现在构建并初始化智能体沙箱？首次初始化可能需要几分钟。未初始化前，沙箱工具不可用，但智能体对话仍可发送。"
-            : "已检测到可用的 Docker，但当前账号暂未被允许初始化沙箱。请联系工作区管理员在沙箱设置中开启「允许普通成员初始化沙箱」。"
+            ? translateUi("已检测到可用的 Docker。是否现在构建并初始化智能体沙箱？首次初始化可能需要几分钟。未初始化前，沙箱工具不可用，但智能体对话仍可发送。", "Docker is ready. Build and initialize the agent sandbox now? The first initialization may take a few minutes. Agent chat is available even without sandbox tools.")
+            : translateUi("已检测到可用的 Docker，但当前账号暂未被允许初始化沙箱。请联系工作区管理员在沙箱设置中开启「允许普通成员初始化沙箱」。", "Docker is ready, but this account cannot initialize the sandbox. Ask a workspace administrator to allow members to initialize it in sandbox settings.")
           : readiness.data.message;
 
   return (
@@ -839,7 +845,7 @@ function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
               size="xs"
             >
               <TerminalSquare className="size-3.5" />
-              立即初始化
+              {translateUi("立即初始化", "Initialize now")}
             </Button>
           ) : null}
           <Button
@@ -850,10 +856,10 @@ function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
             variant="outline"
           >
             <Settings2 className="size-3.5" />
-            前往沙箱设置
+            {translateUi("前往沙箱设置", "Open sandbox settings")}
           </Button>
           <Button
-            aria-label="关闭沙箱提醒"
+            aria-label={translateUi("关闭沙箱提醒", "Dismiss sandbox notice")}
             onClick={() => setDismissed(true)}
             size="icon-xs"
             variant="ghost"
@@ -865,19 +871,18 @@ function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
       <AlertDialog onOpenChange={setConfirmOpen} open={confirmOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>初始化智能体沙箱？</AlertDialogTitle>
+            <AlertDialogTitle>{translateUi("初始化智能体沙箱？", "Initialize agent sandbox?")}</AlertDialogTitle>
             <AlertDialogDescription>
-              LearnGraph 将使用本机 Docker
-              构建并登记隔离运行镜像。首次构建需要下载基础镜像，可能需要几分钟。
+              {translateUi("LearnGraph 将使用本机 Docker 构建并登记隔离运行镜像。首次构建需要下载基础镜像，可能需要几分钟。", "LearnGraph will use local Docker to build and register an isolated runtime image. The first build downloads base images and may take a few minutes.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>暂不初始化</AlertDialogCancel>
+            <AlertDialogCancel>{translateUi("暂不初始化", "Not now")}</AlertDialogCancel>
             <AlertDialogAction
               disabled={initialize.isPending}
               onClick={() => initialize.mutate()}
             >
-              {initialize.isPending ? "正在启动…" : "同意并初始化"}
+              {initialize.isPending ? translateUi("正在启动…", "Starting…") : translateUi("同意并初始化", "Agree and initialize")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -907,6 +912,7 @@ function ImChannelSessionBanner({
   workspaceId: string;
   externalGenerating?: boolean;
 }) {
+  useUiLocale();
   const navigate = useNavigate();
   const statusQuery = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "im-channel-status", channel),
@@ -922,34 +928,34 @@ function ImChannelSessionBanner({
     retry: false,
   });
 
-  const channelName = channel === "wechat" ? "微信" : "飞书";
-  const label = `${channelName} · 学习助手`;
+  const channelName = channel === "wechat" ? translateUi("微信", "WeChat") : translateUi("飞书", "Feishu");
+  const label = translateUi("{v0} · 学习助手", "{v0} · Learning assistant", { v0: String(channelName) });
   const data = statusQuery.data;
-  let statusBadge = "检查连接中";
+  let statusBadge = translateUi("检查连接中", "Checking connection");
   let statusTone =
     "bg-muted text-muted-foreground border-border/70";
   if (statusQuery.isError) {
-    statusBadge = "状态获取失败";
+    statusBadge = translateUi("状态获取失败", "Failed to load status");
     statusTone =
       "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20";
   } else if (statusQuery.isSuccess && data) {
     if (data.session_expired) {
-      statusBadge = "登录已失效";
+      statusBadge = translateUi("登录已失效", "Login expired");
       statusTone =
         "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20";
     } else if (!data.connected || !data.bound) {
-      statusBadge = "未连接";
+      statusBadge = translateUi("未连接", "Disconnected");
       statusTone =
         "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20";
     } else if (
       data.connection_status === "retrying" ||
       data.connection_status === "error"
     ) {
-      statusBadge = "重连中";
+      statusBadge = translateUi("重连中", "Reconnecting");
       statusTone =
         "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20";
     } else {
-      statusBadge = "已连接";
+      statusBadge = translateUi("已连接", "Connected");
       statusTone =
         "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20";
     }
@@ -994,19 +1000,19 @@ function ImChannelSessionBanner({
               {showGenerating ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
                   <LoaderCircle className="size-3 animate-spin" />
-                  {channelName}端正在生成回复…
+                  {channelName}{translateUi("端正在生成回复…", " is generating a response…")}
                 </span>
               ) : null}
               {data?.preferred_model_id ? (
                 <span
                   className="max-w-[14rem] truncate rounded-md bg-background/70 px-1.5 py-0.5 text-[11px] text-muted-foreground"
-                  title={`IM 端当前模型：${data.preferred_model_id}`}
+                  title={translateUi("IM 端当前模型：{v0}", "Current IM model: {v0}", { v0: String(data.preferred_model_id) })}
                 >
-                  IM 模型：{data.preferred_model_id}
+                  {translateUi("IM 模型：", "IM model: ")}{data.preferred_model_id}
                 </span>
               ) : null}
               <span className="min-w-0">
-                此会话同步自{channelName}，网页端发送的新消息不会推送到{channelName}客户端。
+                {translateUi("此会话同步自", "This conversation is synced from ")}{channelName}{translateUi("，网页端发送的新消息不会推送到", ". Messages sent here are not pushed to the ")}{channelName}{translateUi("客户端。", " client.")}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1">
@@ -1017,7 +1023,7 @@ function ImChannelSessionBanner({
                   type="button"
                   variant="ghost"
                 >
-                  重试
+                  {translateUi("重试", "Retry")}
                 </Button>
               ) : null}
               <Button
@@ -1028,7 +1034,7 @@ function ImChannelSessionBanner({
                 type="button"
                 variant="ghost"
               >
-                打开渠道中心
+                {translateUi("打开渠道中心", "Open channels")}
               </Button>
               <Button
                 onClick={() =>
@@ -1039,7 +1045,7 @@ function ImChannelSessionBanner({
                 variant="ghost"
               >
                 <Settings2 className="size-3" />
-                渠道设置
+                {translateUi("渠道设置", "Channel settings")}
               </Button>
             </div>
           </div>
@@ -1065,10 +1071,11 @@ function ConversationJumpNav({
   onJump: (id: string) => void;
   onBranchJump: (id: string) => void;
 }) {
+  useUiLocale();
   if (!items.length && !branches.length) return null;
   return (
     <nav
-      aria-label="对话快速跳转"
+      aria-label={translateUi("对话快速跳转", "Jump to a conversation")}
       className="conversation-jump-nav"
     >
       <div className="conversation-jump-nav__handle" aria-hidden="true">
@@ -1077,7 +1084,7 @@ function ConversationJumpNav({
         ))}
       </div>
       <div className="conversation-jump-nav__panel">
-        <p>本次问答</p>
+        <p>{translateUi("本次问答", "This exchange")}</p>
         <div className="conversation-jump-nav__list">
           {items.map((item, index) => (
             <button
@@ -1088,7 +1095,7 @@ function ConversationJumpNav({
             >
               <span>{index + 1}</span>
               <strong>{item.label}</strong>
-              {item.branch ? <GitBranch aria-label="分支问答" role="img" /> : null}
+              {item.branch ? <GitBranch aria-label={translateUi("分支问答", "Branch exchange")} role="img" /> : null}
             </button>
           ))}
         </div>
@@ -1102,7 +1109,7 @@ function ConversationJumpNav({
                 type="button"
               >
                 <strong>{branch.label}</strong>
-                <GitBranch aria-label="分支会话" role="img" />
+                <GitBranch aria-label={translateUi("分支会话", "Branch conversation")} role="img" />
               </button>
             ))}
           </div>
@@ -1141,7 +1148,7 @@ const IN_FLIGHT_MESSAGE_STATUSES = ["pending", "submitted", "streaming"] as cons
 
 /** Default composer draft when a learning node becomes the active context. */
 function learningNodeComposerDraft(nodeLabel: string): string {
-  return `什么是 ${nodeLabel}？`;
+  return translateUi("什么是 {v0}？", "What is {v0}?", { v0: String(nodeLabel) });
 }
 
 /**
@@ -1175,7 +1182,7 @@ async function confirmedSessionMessages(
     !statuses.includes(snapshot.status) ||
     snapshot.version < minimumVersion
   )
-    throw new Error("持久消息尚未同步到预期终态。");
+    throw new Error(translateUi("持久消息尚未同步到预期终态。", "The saved message has not reached its expected final state."));
   return snapshot;
 }
 
@@ -1239,8 +1246,8 @@ type BrowserSpeechRecognition = {
 type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
 
 // 语音转写 LLM 整理:为避免打断讲话与中途资费,仅在本次听写结束
-// (用户停止,或识别无法恢复)后一次性整理;进行中在输入框上方显示
-// 「正在润色」标签,点击标签即跳过整理并保留原始转写。
+// (用户停止,或识别无法恢复)后一次性整理;收尾只显示简短处理状态,
+// 可跳过整理并保留原始转写。
 type DictationCleanupSession = {
   prefix: string;
   cleaned: string; // 已整理文本(不可变,只追加)
@@ -1467,7 +1474,7 @@ function streamErrorDetail(error: unknown): string {
     return `HTTP ${error.status} · ${error.code} · ${error.message}`;
   }
   if (error instanceof Error) return error.message;
-  return "连接意外中断";
+  return translateUi("连接意外中断", "Connection interrupted");
 }
 
 function streamEventFailure(data: Record<string, unknown>): string {
@@ -1483,7 +1490,7 @@ function streamEventFailure(data: Record<string, unknown>): string {
         : {};
   const code = typeof error.code === "string" ? error.code : "provider_error";
   const message =
-    typeof error.message === "string" ? error.message : "模型提供商返回失败";
+    typeof error.message === "string" ? error.message : translateUi("模型提供商返回失败", "The model provider returned an error");
   const status =
     typeof error.status === "number"
       ? `HTTP ${error.status} · `
@@ -1517,7 +1524,7 @@ async function attachmentUrlToBlob(url: string): Promise<Blob> {
   const local = dataUrlToBlob(url);
   if (local) return local;
   const response = await fetch(url);
-  if (!response.ok) throw new Error(`附件读取失败（HTTP ${response.status}）`);
+  if (!response.ok) throw new Error(translateUi("附件读取失败（HTTP {v0}）", "Failed to read attachment (HTTP {v0})", { v0: String(response.status) }));
   return response.blob();
 }
 
@@ -1562,6 +1569,7 @@ function StreamConnectionFeedback({
   notice: StreamConnectionNotice;
   onOpenProviderSettings?: () => void;
 }) {
+  useUiLocale();
   const reconnecting = notice.phase === "reconnecting";
   if (!reconnecting) {
     return (
@@ -1581,8 +1589,8 @@ function StreamConnectionFeedback({
       <div>
         <strong>
           {notice.attempt > 0
-            ? `连接中断，正在重连（${notice.attempt}/${notice.maxAttempts}）`
-            : "正在续接生成任务"}
+            ? translateUi("连接中断，正在重连（{v0}/{v1}）", "Connection interrupted. Reconnecting ({v0}/{v1})", { v0: String(notice.attempt), v1: String(notice.maxAttempts) })
+            : translateUi("正在续接生成任务", "Reconnecting to generation")}
         </strong>
         <span>{notice.detail}</span>
       </div>
@@ -1915,14 +1923,15 @@ function MessageVersionNavigator({
 }: {
   navigation?: MessageVersionNavigation;
 }) {
+  useUiLocale();
   if (!navigation || navigation.total <= 1) return null;
   return (
     <MessageActions className="min-h-7 justify-end text-xs text-muted-foreground">
       <MessageAction
         disabled={navigation.currentIndex === 0}
-        label="上一版本"
+        label={translateUi("上一版本", "Previous version")}
         onClick={navigation.onPrevious}
-        tooltip="上一版本"
+        tooltip={translateUi("上一版本", "Previous version")}
       >
         <ChevronLeft className="size-3.5" />
       </MessageAction>
@@ -1931,9 +1940,9 @@ function MessageVersionNavigator({
       </span>
       <MessageAction
         disabled={navigation.currentIndex === navigation.total - 1}
-        label="下一版本"
+        label={translateUi("下一版本", "Next version")}
         onClick={navigation.onNext}
-        tooltip="下一版本"
+        tooltip={translateUi("下一版本", "Next version")}
       >
         <ChevronRight className="size-3.5" />
       </MessageAction>
@@ -1972,8 +1981,9 @@ function UserMessage({
   onStartEdit: () => void;
   onRetryVoice?: () => void;
 }) {
+  useUiLocale();
   const userTextRef = useRef<HTMLParagraphElement | null>(null);
-  const stickerText = message.parts.filter(part => part.type === "sticker").map(part => `[表情：${String(part.data?.alt ?? "表情包")}]`).join("\n");
+  const stickerText = message.parts.filter(part => part.type === "sticker").map(part => translateUi("[表情：{v0}]", "[Sticker: {v0}]", { v0: String(String(part.data?.alt ?? translateUi("表情包", "Stickers"))) })).join("\n");
   const copyText = [message.content === "[表情]" ? "" : message.content, stickerText].filter(Boolean).join("\n");
   const hasStickerOnly =
     message.parts.some((part) => part.type === "sticker") &&
@@ -2032,7 +2042,7 @@ function UserMessage({
           {editing ? (
             <div className="space-y-2">
               <Textarea
-                aria-label="编辑消息"
+                aria-label={translateUi("编辑消息", "Edit message")}
                 autoFocus
                 className="min-h-24 bg-background/80 text-sm"
                 disabled={disabled}
@@ -2053,7 +2063,7 @@ function UserMessage({
                   type="button"
                   variant="ghost"
                 >
-                  取消
+                  {translateUi("取消", "Cancel")}
                 </Button>
                 <Button
                   disabled={disabled || !editValue.trim()}
@@ -2062,7 +2072,7 @@ function UserMessage({
                   type="button"
                 >
                   <Check className="size-3.5" />
-                  保存并重新回答
+                  {translateUi("保存并重新回答", "Save and regenerate")}
                 </Button>
               </div>
             </div>
@@ -2070,7 +2080,7 @@ function UserMessage({
             <ExpandableContent
               className="user-message-text-expandable"
               contentClassName="user-message-text-expandable__body"
-              label="消息正文"
+              label={translateUi("消息正文", "Message text")}
               lineLimit={USER_MESSAGE_LINE_LIMIT}
               storageKey={`learngraph:expanded:user-message:${message.id}`}
             >
@@ -2082,7 +2092,7 @@ function UserMessage({
                 {markedSegments.map((segment, index) =>
                   segment.type === "mark" ? (
                     <button
-                      aria-label={`打开划词解释：${segment.value.slice(0, 40)}`}
+                      aria-label={translateUi("打开划词解释：{v0}", "Open text explanation: {v0}", { v0: String(segment.value.slice(0, 40)) })}
                       className="selection-explain-mark"
                       data-selection-explain-id={segment.id}
                       key={`${segment.id}-${index}`}
@@ -2091,7 +2101,7 @@ function UserMessage({
                         event.stopPropagation();
                         onOpenSelectionExplanation?.(segment.id);
                       }}
-                      title="打开历史划词解释"
+                      title={translateUi("打开历史划词解释", "Open previous text explanations")}
                       type="button"
                     >
                       {segment.value}
@@ -2108,16 +2118,16 @@ function UserMessage({
       {!editing && message.provider_trace?.voice_segment !== true ? (
         <MessageActions className="chat-message-actions--user min-h-8 justify-end opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           {message.provider_trace?.retryable === true && onRetryVoice ? (
-            <MessageAction label="重试发送" onClick={onRetryVoice} tooltip="重试发送">
+            <MessageAction label={translateUi("重试发送", "Retry sending")} onClick={onRetryVoice} tooltip={translateUi("重试发送", "Retry sending")}>
               <RefreshCcw className="size-3.5" />
             </MessageAction>
           ) : null}
-          <CopyMessageAction label="复制消息" text={copyText} scope={message.id} />
+          <CopyMessageAction label={translateUi("复制消息", "Copy message")} text={copyText} scope={message.id} />
           <MessageAction
             disabled={disabled}
-            label="编辑消息"
+            label={translateUi("编辑消息", "Edit message")}
             onClick={onStartEdit}
-            tooltip="编辑消息"
+            tooltip={translateUi("编辑消息", "Edit message")}
           >
             <Pencil className="size-3.5" />
           </MessageAction>
@@ -2267,6 +2277,7 @@ function AssistantMessageInner({
   /** Processing-phase default open state of the thinking chain (user setting). */
   thinkingChainDefaultOpen?: boolean;
 }) {
+  useUiLocale();
   const messageContentRef = useRef<HTMLDivElement | null>(null);
   const persisted =
     !message.id.startsWith("temp") && message.id !== "welcome-local";
@@ -2451,11 +2462,11 @@ function AssistantMessageInner({
   const copyMessageId = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(message.id);
-      toast.success("消息 ID 已复制");
+      toast.success(translateUi("消息 ID 已复制", "Message ID copied"));
     } catch {
-      toast.error("复制失败");
+      toast.error(translateUi("复制失败", "Copy failed"));
     }
-  }, [message.id]);
+  }, [message.id, uiLocale()]);
 
   const shortMessageId =
     message.id.length > 14
@@ -2481,7 +2492,7 @@ function AssistantMessageInner({
     >
       {versions.data && versions.data.length > 1 ? (
         <div className="chat-message-version-row mb-2 flex items-center gap-1 text-xs text-muted-foreground">
-          版本：
+          {translateUi("版本：", "Version: ")}
           {versions.data.map((version) => (
             <Button
               key={version.id}
@@ -2502,7 +2513,7 @@ function AssistantMessageInner({
       <MessageContent className="message-reading-surface w-full gap-1 overflow-visible" data-message-content>
         {visionModelId ? (
           <p className="text-xs text-muted-foreground">
-            图像由 {visionModelId} 模型提供
+            {translateUi("图像由", "Image generated by ")} {visionModelId} {translateUi("模型提供", " model")}
           </p>
         ) : null}
         <MessageReading
@@ -2556,7 +2567,7 @@ function AssistantMessageInner({
         const lastError =
           shown.status === "failed"
             ? extractLastErrorFromTrace(shown.provider_trace) ?? {
-                message: "本次回答生成失败，请重试或查看服务端日志。",
+                message: translateUi("本次回答生成失败，请重试或查看服务端日志。", "This response failed to generate. Retry or check the server logs."),
               }
             : null;
         return (
@@ -2593,14 +2604,14 @@ function AssistantMessageInner({
       }
       {!voiceActionsVisible(shown) ? null : (
         <MessageActions className="opacity-60 transition-opacity focus-within:opacity-100 hover:opacity-100 has-[[data-state=open]]:opacity-100">
-          <CopyMessageAction label="复制全文" text={fullText} scope={shown.id + ':' + shown.version} />
+          <CopyMessageAction label={translateUi("复制全文", "Copy full text")} text={fullText} scope={shown.id + ':' + shown.version} />
         {retryMenuContent === undefined ? (
-          <MessageAction disabled={retryDisabled} label="重试并保留版本" onClick={() => onRetry(shown)} tooltip={retryDisabledReason ?? "重试并保留版本"}>
+          <MessageAction disabled={retryDisabled} label={translateUi("重试并保留版本", "Retry and keep this version")} onClick={() => onRetry(shown)} tooltip={retryDisabledReason ?? translateUi("重试并保留版本", "Retry and keep this version")}>
             <RefreshCcw className="size-3.5" />
           </MessageAction>
         ) : (
           <RetryAnswerMenu open={retryMenuOpen} onOpenChange={(open) => open ? onRetry(shown) : onRetryClose()} content={retryMenuContent?.(shown)}>
-            <MessageAction disabled={retryDisabled} label={retryPending ? "正在生成新版本" : "重试并保留版本"} title={retryDisabledReason ?? "重新生成"} className="data-[state=open]:bg-muted data-[state=open]:text-foreground">
+            <MessageAction disabled={retryDisabled} label={retryPending ? translateUi("正在生成新版本", "Generating a new version") : translateUi("重试并保留版本", "Retry and keep this version")} title={retryDisabledReason ?? translateUi("重新生成", "Regenerate")} className="data-[state=open]:bg-muted data-[state=open]:text-foreground">
               {retryPending ? <LoaderCircle className="size-3.5 animate-spin" /> : <RefreshCcw className="size-3.5" />}
             </MessageAction>
           </RetryAnswerMenu>
@@ -2615,7 +2626,7 @@ function AssistantMessageInner({
         {/* 低频动作（创建分支 / 复制消息 ID）收进「更多」二级菜单，操作行只留高频按钮。 */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <MessageAction label="更多操作" title="更多操作">
+            <MessageAction label={translateUi("更多操作", "More actions")} title={translateUi("更多操作", "More actions")}>
               <MoreHorizontal className="size-3.5" />
             </MessageAction>
           </DropdownMenuTrigger>
@@ -2628,11 +2639,11 @@ function AssistantMessageInner({
               }
               disabled={branchDisabled}
               onSelect={onBranch}
-              title={branchDisabledReason ?? "从此创建分支"}
+              title={branchDisabledReason ?? translateUi("从此创建分支", "Branch from here")}
             >
               <span className="flex items-center gap-1.5">
                 <GitBranch className="size-3.5" />
-                从此创建分支
+                {translateUi("从此创建分支", "Branch from here")}
               </span>
               {branchDisabled && branchDisabledReason ? (
                 <span className="pl-5 text-xs text-muted-foreground">
@@ -2647,26 +2658,26 @@ function AssistantMessageInner({
                 selectedText: fullText.trim().slice(0, 3000),
                 action: "explain",
               })}>
-                <GitBranch className="size-3.5" />在工作台继续讨论
+                <GitBranch className="size-3.5" />{translateUi("在工作台继续讨论", "Continue in workspace")}
               </DropdownMenuItem>
             ) : null}
             {onRewindCheckpoint && checkpointFileCount > 0 ? (
               <DropdownMenuItem
                 disabled={branchDisabled}
                 onSelect={onRewindCheckpoint}
-                title="预览并安全回退本轮修改的沙箱工作区文件"
+                title={translateUi("预览并安全回退本轮修改的沙箱工作区文件", "Preview and rewind sandbox files changed in this turn")}
               >
                 <History className="size-3.5" />
-                回退沙箱文件（{checkpointFileCount}）
+                {translateUi("回退沙箱文件（", "Rewind sandbox files (")}{checkpointFileCount}）
               </DropdownMenuItem>
             ) : null}
             {sessionId ? (
               <DropdownMenuItem
                 onSelect={() => void copyMessageId()}
-                title={`复制消息 ID：${message.id}`}
+                title={translateUi("复制消息 ID：{v0}", "Copy message ID: {v0}", { v0: String(message.id) })}
               >
                 <Copy className="size-3.5" />
-                复制消息 ID
+                {translateUi("复制消息 ID", "Copy message ID")}
                 <span className="ml-auto font-mono text-xs text-muted-foreground">
                   {shortMessageId}
                   {" · "}v{shown.version}
@@ -2781,15 +2792,16 @@ function ConversationQuickActions({
   /** 仅 APK：现场拍照并作为附件（与「资料」同层按钮） */
   onPhoto?: () => void;
 }) {
+  useUiLocale();
   const dragScroll = useHorizontalDragScroll<HTMLElement>();
   // Keep the reading surface quiet on every screen. Active modes stay visible
   // so their state is never hidden in the overflow menu.
   const capabilities: WorkbenchCapability[] = [
     {
       key: "attach",
-      label: "资料",
+      label: translateUi("资料", "Sources"),
       icon: <FilePlus2 aria-hidden="true" />,
-      title: "添加文件或图片，发送时按文件权限和解析状态处理",
+      title: translateUi("添加文件或图片，发送时按文件权限和解析状态处理", "Add files or images, subject to file permissions and parsing status"),
       onClick: onAttach,
       disabled: attachDisabled,
     },
@@ -2797,10 +2809,10 @@ function ConversationQuickActions({
       ? [
           {
             key: "photo",
-            label: "拍照",
-            ariaLabel: "现场拍照并作为附件",
+            label: translateUi("拍照", "Take photo"),
+            ariaLabel: translateUi("现场拍照并作为附件", "Take a photo and attach it"),
             icon: <Camera aria-hidden="true" />,
-            title: "打开系统相机拍照，照片将作为附件加入本轮对话",
+            title: translateUi("打开系统相机拍照，照片将作为附件加入本轮对话", "Open the camera and attach a photo to this turn"),
             onClick: onPhoto,
             disabled: attachDisabled,
             primary: true,
@@ -2809,9 +2821,9 @@ function ConversationQuickActions({
       : []),
     {
       key: "goal",
-      label: "目标",
+      label: translateUi("目标", "Goal"),
       icon: <Target aria-hidden="true" />,
-      title: goalActive ? "退出目标设定" : "在当前对话中设定学习目标",
+      title: goalActive ? translateUi("退出目标设定", "Exit goal setup") : translateUi("在当前对话中设定学习目标", "Set a learning goal in this conversation"),
       onClick: onGoal,
       disabled: goalDisabled,
       pressed: goalActive,
@@ -2819,13 +2831,13 @@ function ConversationQuickActions({
     },
     {
       key: "search",
-      label: searchActive ? "联网中" : "联网",
+      label: searchActive ? translateUi("联网中", "Searching") : translateUi("联网", "Web search"),
       icon: <Search aria-hidden="true" />,
       title: searchActive
-        ? "关闭本轮联网搜索"
+        ? translateUi("关闭本轮联网搜索", "Disable web search for this turn")
         : searchDisabled
-          ? "请先在「设置 → 工具与扩展 → 搜索与网页抓取」启用搜索服务，或切换支持联网的模型"
-          : "下一条消息使用已授权的联网搜索",
+          ? translateUi("请先在「设置 → 工具与扩展 → 搜索与网页抓取」启用搜索服务，或切换支持联网的模型", "Enable a search service in Settings > Tools & extensions > Search & web fetching, or select a model with web search")
+          : translateUi("下一条消息使用已授权的联网搜索", "Use authorized web search for the next message"),
       onClick: onSearch,
       disabled: searchDisabled,
       pressed: searchActive,
@@ -2833,29 +2845,29 @@ function ConversationQuickActions({
     },
     {
       key: "graph",
-      label: graphActive ? "图谱变更" : "图谱",
+      label: graphActive ? translateUi("图谱变更", "Graph changes") : translateUi("图谱", "Graph"),
       icon: <Network aria-hidden="true" />,
       title: graphActive
-        ? "取消图谱变更：下一条消息将不再生成增量提案"
-        : "图谱变更：围绕当前节点细化/增补子节点（去重后生成需审核的变更提案）",
+        ? translateUi("取消图谱变更：下一条消息将不再生成增量提案", "Cancel graph changes for the next message")
+        : translateUi("图谱变更：围绕当前节点细化/增补子节点（去重后生成需审核的变更提案）", "Refine or add child nodes and prepare a deduplicated proposal for review"),
       onClick: onGraph,
       disabled: graphDisabled,
       pressed: graphActive,
     },
     {
       key: "image",
-      label: imageActive ? "绘图中" : "绘图",
+      label: imageActive ? translateUi("绘图中", "Generating image") : translateUi("绘图", "Image"),
       icon: <ImageIcon aria-hidden="true" />,
-      title: imageActive ? "退出绘图模式" : "使用已配置的图片生成模型",
+      title: imageActive ? translateUi("退出绘图模式", "Exit image mode") : translateUi("使用已配置的图片生成模型", "Use the configured image generation model"),
       onClick: onImage,
       disabled: imageDisabled,
       pressed: imageActive,
     },
     {
       key: "practice",
-      label: "生成练习",
+      label: translateUi("生成练习", "Generate exercise"),
       icon: <Sparkles aria-hidden="true" />,
-      title: "基于当前目标、节点和资料，在对话框中预填练习请求",
+      title: translateUi("基于当前目标、节点和资料，在对话框中预填练习请求", "Prepare an exercise request based on the current goal, node and sources"),
       onClick: onPractice,
       disabled: practiceDisabled,
     },
@@ -2865,7 +2877,7 @@ function ConversationQuickActions({
   );
   return (
     <section
-      aria-label="对话工作台功能"
+      aria-label={translateUi("对话工作台功能", "Conversation tools")}
       className="chat-workbench-toolbar"
       {...dragScroll}
     >
@@ -3054,10 +3066,10 @@ export function ChatCanvasPage() {
     (record: SelectionTranslationRecord) =>
       runSelectionTranslationRequest(record, async () => {
         if (providers.isPending || discoveredModels?.isPending) {
-          throw new Error("对话模型正在加载，请稍后重试");
+          throw new Error(translateUi("对话模型正在加载，请稍后重试", "Chat models are loading. Please try again shortly"));
         }
         if (!activeModelProvider || !selectedModel?.remote) {
-          throw new Error("请先选择可用的对话模型，再重试翻译");
+          throw new Error(translateUi("请先选择可用的对话模型，再重试翻译", "Select an available chat model before retrying translation"));
         }
         const result = await translateSelectionText({
           text: record.selectedText,
@@ -3989,7 +4001,7 @@ export function ChatCanvasPage() {
       }
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "加载更早消息失败",
+        error instanceof Error ? error.message : translateUi("加载更早消息失败", "Failed to load earlier messages"),
       );
       return false;
     } finally {
@@ -4004,7 +4016,7 @@ export function ChatCanvasPage() {
     restoreScrollSnapshot,
     sessionId,
     workspaceId,
-  ]);
+   uiLocale()]);
 
   // Near the top of the conversation scroller, pull older turns automatically.
   useEffect(() => {
@@ -4377,8 +4389,8 @@ export function ChatCanvasPage() {
       if (retained.length !== current.length) {
         toast.message(
           imageEditEnabled
-            ? "已移除绘图模式不支持的附件。"
-            : "已移除参考图：当前绘图模型不支持参考图。",
+            ? translateUi("已移除绘图模式不支持的附件。", "Attachments unsupported in image mode were removed.")
+            : translateUi("已移除参考图：当前绘图模型不支持参考图。", "Reference images were removed because this model does not support them."),
         );
       }
       return retained;
@@ -4519,8 +4531,8 @@ export function ChatCanvasPage() {
           providerDowngradeNotifiedRef.current = notifyKey;
           toast.message(
             next
-              ? `上次使用的服务商已不可用，已切换到 ${next}`
-              : "当前没有可用的模型服务商，请在设置中配置",
+              ? translateUi("上次使用的服务商已不可用，已切换到 {v0}", "The previous provider is unavailable. Switched to {v0}", { v0: String(next) })
+              : translateUi("当前没有可用的模型服务商，请在设置中配置", "No model providers are available. Configure one in settings"),
           );
         }
       }
@@ -4565,8 +4577,8 @@ export function ChatCanvasPage() {
           modelDowngradeNotifiedRef.current = notifyKey;
           toast.message(
             next
-              ? `上次使用的模型 ${current} 已不可用，已切换到 ${next}`
-              : "当前服务商没有可用模型，请在设置中检查模型配置",
+              ? translateUi("上次使用的模型 {v0} 已不可用，已切换到 {v1}", "The previous model {v0} is unavailable. Switched to {v1}", { v0: String(current), v1: String(next) })
+              : translateUi("当前服务商没有可用模型，请在设置中检查模型配置", "This provider has no available models. Check its configuration in settings"),
           );
         }
       }
@@ -4870,14 +4882,14 @@ export function ChatCanvasPage() {
       )
       .map((message) => ({
         id: message.id,
-        label: message.content.replace(/\s+/gu, " ").trim() || "未命名问题",
+        label: message.content.replace(/\s+/gu, " ").trim() || translateUi("未命名问题", "Untitled question"),
         branch:
           branchSourceIds.has(message.id) ||
           (Boolean(activeSession?.parent_session_id) &&
             message.id === firstLocalUserId),
         active: message.id === activeConversationQuestionId,
       }));
-  }, [activeConversationQuestionId, messages, sessionId, sessions.data]);
+  }, [activeConversationQuestionId, messages, sessionId, sessions.data, uiLocale()]);
   useEffect(() => {
     if (!conversationJumpItems.length) {
       setActiveConversationQuestionId(null);
@@ -5164,7 +5176,7 @@ export function ChatCanvasPage() {
         if (type === "message.completed") completed = true;
         if (type === "message.failed")
           terminalFailure = streamEventFailure(data);
-        if (type === "message.cancelled") terminalFailure = "生成已取消。";
+        if (type === "message.cancelled") terminalFailure = translateUi("生成已取消。", "Generation canceled.");
         // A resumable interruption parks the message as `interrupted`. Treat it
         // as a finished generation (stop polling, refresh persisted state) so
         // the durable message reflected from the server can render its
@@ -5636,9 +5648,9 @@ export function ChatCanvasPage() {
       (session) => session.id === currentSession.parent_session_id,
     );
     return parent
-      ? [{ id: parent.id, label: "原会话", active: false }]
+      ? [{ id: parent.id, label: translateUi("原会话", "Original conversation"), active: false }]
       : [];
-  }, [currentSession, sessions.data]);
+  }, [currentSession, sessions.data, uiLocale()]);
   useEffect(() => {
     if (stopState.phase === "idle" || !history.isSuccess) return;
     const target = stopState.messageId ? history.data?.find(message => message.id === stopState.messageId) : history.data?.findLast(message => message.role === "assistant");
@@ -5723,7 +5735,7 @@ export function ChatCanvasPage() {
       targetSessionId: string,
     ) => {
       if (type === "context.compaction.started") {
-        toast.info("正在压缩上下文以释放空间…");
+        toast.info(translateUi("正在压缩上下文以释放空间…", "Compacting context to free up space…"));
         return;
       }
       if (type === "context.compaction.completed") {
@@ -5733,13 +5745,13 @@ export function ChatCanvasPage() {
         const before = typeof payload?.estimated_tokens_before === "number" ? payload.estimated_tokens_before : null;
         const after = typeof payload?.estimated_tokens_after === "number" ? payload.estimated_tokens_after : null;
         if (before !== null && after !== null && after < before) {
-          toast.success(`上下文已自动压缩（${Math.round(before / 1000)}k → ${Math.round(after / 1000)}k tok）`);
+          toast.success(translateUi("上下文已自动压缩（{v0}k → {v1}k tok）", "Context compacted automatically ({v0}k → {v1}k tokens)", { v0: String(Math.round(before / 1000)), v1: String(Math.round(after / 1000)) }));
         } else {
-          toast.success("上下文已自动压缩");
+          toast.success(translateUi("上下文已自动压缩", "Context compacted automatically"));
         }
       }
     },
-    [queryClient, workspaceId],
+    [queryClient, workspaceId, uiLocale()],
   );
   const autoTitleModel = useMemo(
     () =>
@@ -5893,12 +5905,12 @@ export function ChatCanvasPage() {
   const asrVadAdaptive = isAsrVadAdaptive(settings.data);
   const asrLanguageLabel =
     asrLanguage === "auto"
-      ? "语音 · 自动"
+      ? translateUi("语音 · 自动", "Voice · Auto")
       : asrLanguage === "zh-CN"
-        ? "语音 · 中文"
+        ? translateUi("语音 · 中文", "Voice · Chinese")
         : asrLanguage === "en-US"
-          ? "语音 · 英文"
-          : `语音 · ${asrLanguage}`;
+          ? translateUi("语音 · 英文", "Voice · English")
+          : translateUi("语音 · {v0}", "Voice · {v0}", { v0: String(asrLanguage) });
   const saveAsrHotwords = useMutation({
     mutationFn: (hotwords: AsrHotword[]) =>
       updateSetting(CHAT_ASR_HOTWORDS_SETTING_KEY, hotwords),
@@ -5911,7 +5923,7 @@ export function ChatCanvasPage() {
           setting,
         ],
       );
-      toast.success("ASR 热词表已更新");
+      toast.success(translateUi("ASR 热词表已更新", "ASR vocabulary updated"));
     },
   });
   const saveDictatedHotwords = useCallback(() => {
@@ -5919,8 +5931,8 @@ export function ChatCanvasPage() {
     const text = [session?.pending, session?.cleaned].filter(Boolean).join(" ");
     const candidates = extractHotwordCandidates(text, asrHotwords);
     if (!candidates.length) {
-      toast.message("本次听写没有新的可存热词", {
-        description: "热词用于提升术语/人名/代码标识符的识别率",
+      toast.message(translateUi("本次听写没有新的可存热词", "No new vocabulary to save from this dictation"), {
+        description: translateUi("热词用于提升术语/人名/代码标识符的识别率", "Vocabulary improves recognition of terms, names and code identifiers"),
       });
       return;
     }
@@ -5928,7 +5940,12 @@ export function ChatCanvasPage() {
       ...asrHotwords,
       ...candidates.map((text) => ({ text })),
     ]);
-  }, [asrHotwords, saveAsrHotwords]);
+  }, [asrHotwords, saveAsrHotwords, uiLocale()]);
+  const dictationOptions = <DictationOptions
+    languageLabel={asrLanguageLabel}
+    onSaveVocabulary={dictationCleanupSessionRef.current?.pending || dictationCleanupSessionRef.current?.cleaned ? saveDictatedHotwords : undefined}
+    saving={saveAsrHotwords.isPending}
+  />;
   // 全双工语音模式是一通「通话」：画布里不该再出现「接下来可以问」这种需要点选
   // 才能继续的提示卡，也不该为它去读/生成提示（失败提示由右上角 toast 承担）。
   // `!voiceBlocksComposer` 只覆盖通话进行中，挂断后会立刻复原——所以真正的口径放在
@@ -6150,10 +6167,10 @@ export function ChatCanvasPage() {
       return;
     }
     suggestedPromptFailureNoticeRef.current = suggestedPromptFailureKey;
-    toast.error("问题提示生成失败", {
-      description: "推荐问题暂时不可用，请稍后重试。",
+    toast.error(translateUi("问题提示生成失败", "Failed to generate suggested questions"), {
+      description: translateUi("推荐问题暂时不可用，请稍后重试。", "Suggested questions are unavailable. Please try again later."),
       action: {
-        label: "重试",
+        label: translateUi("重试", "Retry"),
         onClick: retrySuggestedPrompts,
       },
     });
@@ -6235,13 +6252,13 @@ export function ChatCanvasPage() {
         : [];
       const project = projects.find((item) => item.id === draftProjectId);
       if (draftProjectId && (!project || project.status === "archived")) {
-        throw new Error("文件夹不存在或已归档，请重新选择文件夹。");
+        throw new Error(translateUi("文件夹不存在或已归档，请重新选择文件夹。", "This folder does not exist or is archived. Choose another folder."));
       }
       const initialNode = learningNodeRef.current;
       const session = await createSession(
         {
           memory_enabled: true,
-          title: goalMode ? "目标调研" : "新会话",
+          title: goalMode ? translateUi("目标调研", "Goal research") : translateUi("新会话", "New chat"),
           project_id: project?.id ?? null,
           goal_id: project?.primary_goal_id ?? null,
           graph_id: initialNode?.graphId ?? project?.primary_graph_id ?? null,
@@ -6260,7 +6277,7 @@ export function ChatCanvasPage() {
       }
     });
     return promise;
-  }, [draftProjectId, goalMode, queryClient, workspaceId]);
+  }, [draftProjectId, goalMode, queryClient, workspaceId, uiLocale()]);
 
   useEffect(() => {
     if (sessionId !== "new" || !voiceModeOpen) return;
@@ -6274,7 +6291,7 @@ export function ChatCanvasPage() {
     }).catch((error: unknown) => {
       if (cancelled) return;
       setVoiceModeOpen(false);
-      toast.error(error instanceof Error ? error.message : "无法开始语音会话");
+      toast.error(error instanceof Error ? error.message : translateUi("无法开始语音会话", "Unable to start voice conversation"));
     });
     return () => { cancelled = true; };
   }, [ensureDraftSession, navigate, rememberCreatedSession, sessionId, voiceModeOpen, workspaceId, conversationResetKey]);
@@ -6321,12 +6338,10 @@ export function ChatCanvasPage() {
         navigate(`/w/${workspaceId}/chat/${learningSession.id}`, {
           replace: true,
         });
-        toast.success("目标图谱已发布，已进入学习会话。");
+        toast.success(translateUi("目标图谱已发布，已进入学习会话。", "Goal graph published. Learning conversation started."));
       } catch (error) {
         toast.error(
-          `图谱已发布，但学习会话创建失败：${
-            error instanceof Error ? error.message : "未知错误"
-          }`,
+          translateUi("图谱已发布，但学习会话创建失败：{v0}", "Graph published, but learning conversation creation failed: {v0}", { v0: String(error instanceof Error ? error.message : translateUi("未知错误", "Unknown error")) }),
         );
         navigate(`/w/${workspaceId}/graphs/${graph.id}`, { replace: true });
       }
@@ -6339,7 +6354,7 @@ export function ChatCanvasPage() {
       rememberCreatedSession,
       sessionId,
       workspaceId,
-     setPendingFiles, setComposerText],
+     setPendingFiles, setComposerText, uiLocale()],
   );
   const goalFlow = useGoalSetupFlow({
     enabled: goalMode,
@@ -6395,11 +6410,11 @@ export function ChatCanvasPage() {
   // Subscribe to right-rail reader selection actions (解释 / 提问 / 引用到对话).
   useEffect(() => {
     return workspaceContextBridge.subscribeQuickAsk((req) => {
-      const page = typeof req.location?.page === "number" ? `（第 ${req.location.page} 页）` : "";
+      const page = typeof req.location?.page === "number" ? translateUi("（第 {v0} 页）", " (page {v0})", { v0: String(req.location.page) }) : "";
       if (req.action === "explain") {
-        setComposerText(`请结合上下文解释「${req.title}」${page}中的这段内容：\n> ${req.selectedText}`);
+        setComposerText(translateUi("请结合上下文解释「{v0}」{v1}中的这段内容：\n> {v2}", "Explain this passage from “{v0}”{v1} in context:\n> {v2}", { v0: String(req.title), v1: String(page), v2: String(req.selectedText) }));
       } else if (req.action === "ask") {
-        setComposerText(`关于「${req.title}」${page}选中的内容，我想问：`);
+        setComposerText(translateUi("关于「{v0}」{v1}选中的内容，我想问：", "About the selected passage from “{v0}”{v1}, I would like to ask: ", { v0: String(req.title), v1: String(page) }));
       }
       const textarea = document.querySelector<HTMLTextAreaElement>(".chat-composer__textarea");
       textarea?.focus();
@@ -6491,7 +6506,7 @@ export function ChatCanvasPage() {
   const closeSessionMutation = useMutation({
     mutationFn: () => {
       if (!currentSession || sessionId === "new") {
-        throw new Error("请先创建学习会话后再结束并复盘。");
+        throw new Error(translateUi("请先创建学习会话后再结束并复盘。", "Create a learning conversation before ending it for review."));
       }
       return closeSession(currentSession.id);
     },
@@ -6542,11 +6557,11 @@ export function ChatCanvasPage() {
             })
           : Promise.resolve(),
       ]);
-      toast.success("学习会话已结束，复盘已触发", { scope: `${workspaceId}:${closedSession.id}`, context: closedSession.title });
+      toast.success(translateUi("学习会话已结束，复盘已触发", "Learning conversation ended and review started"), { scope: `${workspaceId}:${closedSession.id}`, context: closedSession.title });
     },
     onError: (error) =>
       toast.error(
-        error instanceof Error ? error.message : "结束学习失败，请稍后重试。",
+        error instanceof Error ? error.message : translateUi("结束学习失败，请稍后重试。", "Failed to end learning. Please try again later."),
       ),
   });
   // Shared gate for the composer's mode/model trigger: the phone button, the
@@ -6588,7 +6603,7 @@ export function ChatCanvasPage() {
           learningNodeLabel: learningNode?.nodeLabel,
           modelConnected: Boolean(activeGenerationProvider),
           sessionClosed: sessionIsClosed,
-          sessionTitle: currentSession?.title ?? "新会话",
+          sessionTitle: currentSession?.title ?? translateUi("新会话", "New chat"),
           runtimeStats: isPhoneLayout && statsAvailable ? {
             sessionId,
             workspaceId,
@@ -6699,26 +6714,19 @@ export function ChatCanvasPage() {
     try {
       const readiness = await getAgentSandboxReadiness();
       if (readiness.available) return true;
-      toast.message("沙箱工具暂不可用", {
-        description: [
-          readiness.message || "本机 Docker/沙箱未就绪。",
-          "智能体对话仍可继续；文件执行与代码沙箱工具会暂时不可用。",
-          readiness.remediation_steps[0],
-        ]
-          .filter(Boolean)
-          .join(" "),
-      });
+      const notice = runtimeUnavailableNotice(readiness);
+      toast.message(notice.title, { description: notice.description });
       return true;
     } catch (error) {
-      toast.message("无法检查智能体沙箱状态", {
+      toast.message(translateUi("无法检查智能体沙箱状态", "Unable to check agent sandbox status"), {
         description:
           error instanceof Error
-            ? `${error.message} 将继续发送；沙箱工具可能不可用。`
-            : "将继续发送；沙箱工具可能不可用。",
+            ? translateUi("{v0} 将继续发送；沙箱工具可能不可用。", "{v0} Sending will continue; sandbox tools may be unavailable.", { v0: String(error.message) })
+            : translateUi("将继续发送；沙箱工具可能不可用。", "Sending will continue; sandbox tools may be unavailable."),
       });
       return true;
     }
-  }, []);
+  }, [ uiLocale()]);
 
   const send = useCallback(
     async (
@@ -6755,11 +6763,11 @@ export function ChatCanvasPage() {
       // carry a question at all, so refusing text would leave the user with no
       // way to be understood. Transcript and tasks stay persisted either way.
       if (voiceModeOpen && !voiceTextFallback) {
-        toast.message("语音模式下无法发起普通对话请求，请先退出语音模式。");
+        toast.message(translateUi("语音模式下无法发起普通对话请求，请先退出语音模式。", "Exit voice mode before sending a regular chat request."));
         return;
       }
       if (longGoalActive) {
-        showComposerNotice("请先暂停长程任务，再发送新的消息。");
+        showComposerNotice(translateUi("请先暂停长程任务，再发送新的消息。", "Pause the long-running task before sending a new message."));
         return;
       }
       // Concurrent sessions: only block while THIS session is generating.
@@ -6774,7 +6782,7 @@ export function ChatCanvasPage() {
         return;
       }
       if (sessionIsClosed) {
-        showComposerNotice("会话已结束，可创建分支或新会话继续学习。");
+        showComposerNotice(translateUi("会话已结束，可创建分支或新会话继续学习。", "This conversation has ended. Create a branch or new chat to continue learning."));
         return;
       }
       const requestedGenerationMode = options.generationMode ?? generationMode;
@@ -6804,11 +6812,11 @@ export function ChatCanvasPage() {
           ? options.imageModelId ?? selectedImageModel?.id ?? ""
           : selectedModel?.id ?? "";
       if (!requestProvider || !requestModelId) {
-        showComposerNotice(requestedGenerationMode === "image" ? "尚未配置绘图模型" : "尚未配置对话模型", { label: "配置模型", onClick: configureModels });
+        showComposerNotice(requestedGenerationMode === "image" ? translateUi("尚未配置绘图模型", "No image model configured") : translateUi("尚未配置对话模型", "No chat model configured"), { label: translateUi("配置模型", "Configure models"), onClick: configureModels });
         return;
       }
       if (requestedGenerationMode === "text" && !selectedModel?.remote) {
-        showComposerNotice("当前模型暂不可用，请选择其他模型。", { label: "选择模型", onClick: () => setModelMenuOpen(true) });
+        showComposerNotice(translateUi("当前模型暂不可用，请选择其他模型。", "This model is unavailable. Select another model."), { label: translateUi("选择模型", "Select model"), onClick: () => setModelMenuOpen(true) });
         return;
       }
       const requestedGraphAction =
@@ -6819,14 +6827,14 @@ export function ChatCanvasPage() {
         requestedGraphAction === "propose_create" &&
         !currentSession?.goal_id
       ) {
-        showComposerNotice("请先确认学习目标，再生成图谱提案。");
+        showComposerNotice(translateUi("请先确认学习目标，再生成图谱提案。", "Confirm the learning goal before generating a graph proposal."));
         return;
       }
       if (
         requestedGraphAction === "propose_update" &&
         !currentSession?.graph_id
       ) {
-        showComposerNotice("请先绑定图谱，再生成增量提案。");
+        showComposerNotice(translateUi("请先绑定图谱，再生成增量提案。", "Link a graph before generating a change proposal."));
         return;
       }
       const stamp = Date.now();
@@ -6878,8 +6886,8 @@ export function ChatCanvasPage() {
                   data: {
                     optimistic: true,
                     title: options.sourceFileIds?.length
-                      ? "正在编辑图片"
-                      : "正在生成图片",
+                      ? translateUi("正在编辑图片", "Editing image")
+                      : translateUi("正在生成图片", "Generating image"),
                     aspect_ratio:
                       (options.imageSize ?? imageSize) === "auto"
                         ? "4 / 3"
@@ -6942,14 +6950,14 @@ export function ChatCanvasPage() {
                         content:
                           error instanceof Error
                             ? error.message
-                            : "创建会话失败",
+                            : translateUi("创建会话失败", "Failed to create conversation"),
                       },
                     ],
                   }
                 : message,
             ),
           );
-          toast.error(error instanceof Error ? error.message : "创建会话失败");
+          toast.error(error instanceof Error ? error.message : translateUi("创建会话失败", "Failed to create conversation"));
           return;
         }
       }
@@ -6973,7 +6981,7 @@ export function ChatCanvasPage() {
         ? applyFallbackSessionTitle(targetSession!.id, content)
         : "";
       const autoTitleExpectedTitle =
-        pendingQuestionTitle || targetSession?.title || "新会话";
+        pendingQuestionTitle || targetSession?.title || translateUi("新会话", "New chat");
       const activeLearningNode =
         requestedGenerationMode === "text" ? learningNodeRef.current : undefined;
       // First user message graduates the empty draft into a normal sidebar session.
@@ -7084,7 +7092,7 @@ export function ChatCanvasPage() {
       };
       const reconcilePersisted = async (statuses: readonly string[]) => {
         if (!persistedUserId || !persistedAssistantId)
-          throw new Error("服务端未返回完整的持久消息标识。");
+          throw new Error(translateUi("服务端未返回完整的持久消息标识。", "The server did not return complete persistent message IDs."));
         const [persistedUser, persistedAssistant] = await Promise.all([
           confirmedSessionMessages(targetSessionId, persistedUserId, ["completed"]),
           confirmedSessionMessages(
@@ -7248,7 +7256,7 @@ export function ChatCanvasPage() {
                 const sourceMessageId = eventPayload.user_message_id;
                 if (typeof sourceMessageId !== "string" || !sourceMessageId) {
                   toast.error(
-                    "会话自动命名失败，服务端未返回首条消息标识。",
+                    translateUi("会话自动命名失败，服务端未返回首条消息标识。", "Auto-title failed: the server did not return the first message ID."),
                   );
                 } else {
                   autoTitlePromise = autoTitleSession(targetSessionId, {
@@ -7270,12 +7278,12 @@ export function ChatCanvasPage() {
                         return;
                       }
                       toast.error(
-                        "会话自动命名失败，已保留当前标题。",
+                        translateUi("会话自动命名失败，已保留当前标题。", "Auto-title failed. The current title was kept."),
                         {
                           description:
                             error instanceof Error
                               ? error.message
-                              : "自动命名服务暂时不可用。",
+                              : translateUi("自动命名服务暂时不可用。", "Auto-title is temporarily unavailable."),
                         },
                       );
                     });
@@ -7302,24 +7310,24 @@ export function ChatCanvasPage() {
                 if (errorCode === "document_context_too_large") {
                   terminalFailure =
                     errorMessage ??
-                    "该文件全文超过极速/思考模式可安全读取的上下文。请切换到智能体模式，以通过沙箱分段读取完整文件。";
+                    translateUi("该文件全文超过极速/思考模式可安全读取的上下文。请切换到智能体模式，以通过沙箱分段读取完整文件。", "This file exceeds the safe context size for Fast/Think mode. Switch to Agent mode to read the complete file in sections through the sandbox.");
                   setResponseMode("agentic");
-                  toast.message("已切换到智能体模式", {
-                    description: "附件已保留，请再次发送问题以让智能体完整读取文件。",
+                  toast.message(translateUi("已切换到智能体模式", "Switched to Agent mode"), {
+                    description: translateUi("附件已保留，请再次发送问题以让智能体完整读取文件。", "Attachments were kept. Send the question again so the agent can read the full file."),
                   });
                 } else if (errorCode === "agent_invocation_limit_reached") {
                   terminalFailure =
                     errorMessage ??
-                    "智能体工具调用轮次已达上限，请缩小问题范围或重试。";
+                    translateUi("智能体工具调用轮次已达上限，请缩小问题范围或重试。", "The agent reached its tool-call limit. Narrow the question or try again.");
                 } else if (errorMessage) {
-                  terminalFailure = `模型流在服务端失败：${errorMessage}`;
+                  terminalFailure = translateUi("模型流在服务端失败：{v0}", "The model stream failed on the server: {v0}", { v0: String(errorMessage) });
                 } else {
                   terminalFailure =
-                    "模型流在服务端失败，已保留失败状态与事件记录。";
+                    translateUi("模型流在服务端失败，已保留失败状态与事件记录。", "The model stream failed on the server. The failure status and event log were kept.");
                 }
               }
               if (type === "message.cancelled")
-                terminalFailure = "生成已取消。";
+                terminalFailure = translateUi("生成已取消。", "Generation canceled.");
               expandStreamUpdate(data, {
                 animate: isViewingStream(),
               }).forEach((update) => frameQueue.push(update));
@@ -7367,7 +7375,7 @@ export function ChatCanvasPage() {
           if (consecutiveFailures > DEFAULT_STREAM_RECONNECTS)
             throw transientError instanceof Error
               ? transientError
-              : new Error("消息流意外中断，五次恢复均未完成。");
+              : new Error(translateUi("消息流意外中断，五次恢复均未完成。", "The message stream was interrupted and all five recovery attempts failed."));
           if (isViewingStream()) {
             setStreamConnectionNotice({
               phase: "reconnecting",
@@ -7379,7 +7387,7 @@ export function ChatCanvasPage() {
           await waitForStreamReconnect(consecutiveFailures - 1, controller.signal);
         }
         await frameQueue.drain();
-        if (!completed) throw new Error("消息流结束但没有收到完成事件。");
+        if (!completed) throw new Error(translateUi("消息流结束但没有收到完成事件。", "The message stream ended without a completion event."));
         if (autoTitlePromise) void autoTitlePromise;
         if (isViewingStream()) setGraphAction("none");
         try {
@@ -7387,7 +7395,7 @@ export function ChatCanvasPage() {
         } catch {
           if (isViewingStream()) {
             setStatus("ready");
-            toast.message("回答已完成，消息记录正在后台同步。");
+            toast.message(translateUi("回答已完成，消息记录正在后台同步。", "Response complete. Message history is syncing in the background."));
           }
           markSessionGenerationFinished(targetSessionId, {
             viewing: isViewingStream(),
@@ -7555,7 +7563,7 @@ export function ChatCanvasPage() {
       workspaceId,
       showComposerNotice,
       configureModels,
-    ],
+     uiLocale()],
   );
 
   const prepareStoredFile = useCallback(
@@ -7573,7 +7581,7 @@ export function ChatCanvasPage() {
             item.status === "completed" && item.transcript.trim().length > 0,
         );
         if (completed) return file;
-        toast.message(`正在为「${file.original_name}」自动转写…`);
+        toast.message(translateUi("正在为「{v0}」自动转写…", "Transcribing “{v0}”…", { v0: String(file.original_name) }));
         const transcription = await transcribeAudioFile(file.id, {
           provider_id: storedAudioTranscriptionProvider?.id,
           model_id: providerAsrModelId(storedAudioTranscriptionProvider, "stored"),
@@ -7583,10 +7591,10 @@ export function ChatCanvasPage() {
           !transcription.transcript.trim()
         ) {
           throw new Error(
-            `音频「${file.original_name}」自动转写失败：${transcription.error_message ?? transcription.status}`,
+            translateUi("音频「{v0}」自动转写失败：{v1}", "Audio transcription failed for “{v0}”: {v1}", { v0: String(file.original_name), v1: String(transcription.error_message ?? transcription.status) }),
           );
         }
-        toast.success(`「${file.original_name}」转写完成，将引用转写文本`);
+        toast.success(translateUi("「{v0}」转写完成，将引用转写文本", "Transcription complete for “{v0}”. The transcript will be referenced", { v0: String(file.original_name) }));
         return file;
       }
       if (file.parse_status === "indexed") return file;
@@ -7601,7 +7609,7 @@ export function ChatCanvasPage() {
           !LOCAL_TEXT_EXTENSIONS.has(fileExtension(file.original_name))
         ) {
           throw new Error(
-            `「${file.original_name}」当前无法建立文本索引。请切换到智能体模式，或者删除不受支持的文件后再发送。`,
+            translateUi("「{v0}」当前无法建立文本索引。请切换到智能体模式，或者删除不受支持的文件后再发送。", "Cannot index “{v0}”. Switch to Agent mode or remove unsupported files before sending.", { v0: String(file.original_name) }),
           );
         }
         return file;
@@ -7614,18 +7622,18 @@ export function ChatCanvasPage() {
       } catch (error) {
         if (agentMode && error instanceof ApiError) {
           toast.message(
-            `“${file.original_name}”已安全存储，但解析失败：${error.message}。将作为原始文件附到本轮。`,
+            translateUi("“{v0}”已安全存储，但解析失败：{v1}。将作为原始文件附到本轮。", "“{v0}” was saved, but parsing failed: {v1}. It will be attached as an original file.", { v0: String(file.original_name), v1: String(error.message) }),
           );
           return file;
         }
         throw new Error(
-          `“${file.original_name}”解析失败或为旧格式：${error instanceof Error ? error.message : "未知错误"}。请切换到智能体模式，或者删除该文件后再发送。`,
+          translateUi("“{v0}”解析失败或为旧格式：{v1}。请切换到智能体模式，或者删除该文件后再发送。", "“{v0}” could not be parsed or uses a legacy format: {v1}. Switch to Agent mode or remove it before sending.", { v0: String(file.original_name), v1: String(error instanceof Error ? error.message : translateUi("未知错误", "Unknown error")) }),
         );
       } finally {
         await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
       }
     },
-    [queryClient, storedAudioTranscriptionProvider, workspaceId],
+    [queryClient, storedAudioTranscriptionProvider, workspaceId, uiLocale()],
   );
 
   const uploadAndIndex = useCallback(
@@ -7636,7 +7644,7 @@ export function ChatCanvasPage() {
         const digest = await hashFileSha256(file);
         if (digest) {
           stored = await lookupFile({ name: file.name, sha256: digest });
-          toast.message(`已复用资料库文件「${stored.original_name}」`);
+          toast.message(translateUi("已复用资料库文件「{v0}」", "Reused library file “{v0}”", { v0: String(stored.original_name) }));
         }
       } catch (error) {
         if (!(error instanceof ApiError && error.status === 404)) {
@@ -7647,7 +7655,7 @@ export function ChatCanvasPage() {
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
       return prepareStoredFile(stored, agentMode);
     },
-    [prepareStoredFile, queryClient, effectiveAgentMode, workspaceId],
+    [prepareStoredFile, queryClient, effectiveAgentMode, workspaceId, uiLocale()],
   );
 
   // 大文本粘贴被拦截后：点击「在文本框中显示」时把内容写回输入框（优先光标处，
@@ -7687,14 +7695,14 @@ export function ChatCanvasPage() {
     setPendingStickers(current => {
       if (current.some(item => item.id === sticker.id)) return current;
       if (current.length >= 4) {
-        toast.message("每条消息最多添加 4 张表情。");
+        toast.message(translateUi("每条消息最多添加 4 张表情。", "You can attach up to 4 stickers per message."));
         return current;
       }
       return [...current, sticker];
     });
     // Popover owns close-time focus restoration; a delayed rAF would steal focus
     // from a picker the user has already reopened and silently drop the next selection.
-  }, [setPendingStickers]);
+  }, [setPendingStickers, uiLocale()]);
 
   const submitPrompt = useCallback(
     async (
@@ -7705,7 +7713,7 @@ export function ChatCanvasPage() {
       if (viewingComposerScopeRef.current !== conversationResetKey) return false;
       if (closeSessionMutation.isPending || sessionIsClosed) return false;
       clearComposerNotice();
-      if (stopState.phase !== "idle") { showComposerNotice("请先确认当前任务已停止，草稿已保留。"); return false; }
+      if (stopState.phase !== "idle") { showComposerNotice(translateUi("请先确认当前任务已停止，草稿已保留。", "Confirm that the current task has stopped first. Your draft was kept.")); return false; }
       const effectiveFiles = draft?.files ?? message.files;
       const effectivePendingFiles = draft?.pendingFiles ?? pendingFiles;
       const effectiveStickers = draft?.stickers ?? pendingStickers;
@@ -7733,7 +7741,7 @@ export function ChatCanvasPage() {
       const goalCommand = parseGoalCommand(trimmedText);
       if (goalCommand) {
         if (voiceModeOpen && !voiceTextFallback) {
-          showComposerNotice("请先退出语音通话，再使用长程任务命令。");
+          showComposerNotice(translateUi("请先退出语音通话，再使用长程任务命令。", "Exit the voice call before using long-running task commands."));
           return false;
         }
         if (goalCommand.type === "invalid") {
@@ -7741,7 +7749,7 @@ export function ChatCanvasPage() {
           return false;
         }
         if (effectiveFiles.length || effectivePendingFiles.length || effectiveStickers.length || effectiveLongPaste !== null) {
-          showComposerNotice("长程任务命令只接收文本，附件草稿已保留。");
+          showComposerNotice(translateUi("长程任务命令只接收文本，附件草稿已保留。", "Long-running task commands accept text only. Attachment drafts were kept."));
           return false;
         }
         if (sendingLongGoal.current) return false;
@@ -7753,27 +7761,27 @@ export function ChatCanvasPage() {
               const result = await controlChatGoal(sessionId, current.id, goalCommand.action);
               queryClient.setQueryData(chatGoalKey(workspaceId, sessionId), result);
             } else if (!current) {
-              toast.message("此会话没有长程任务");
+              toast.message(translateUi("此会话没有长程任务", "No long-running task in this conversation"));
             }
             clearSubmittedDraft();
             return true;
           }
           if (goalMode || effectiveGenerationMode !== "text") {
-            showComposerNotice("请先退出目标设定或绘图模式，再启动长程任务。");
+            showComposerNotice(translateUi("请先退出目标设定或绘图模式，再启动长程任务。", "Exit goal setup or image mode before starting a long-running task."));
             return false;
           }
           if (!supportsAgentMode || !activeModelProvider || !selectedModel) {
-            showComposerNotice("长程任务需要支持工具调用的远程模型。");
+            showComposerNotice(translateUi("长程任务需要支持工具调用的远程模型。", "Long-running tasks require a remote model with tool support."));
             return false;
           }
           if (generatingNow || longGoalActive) {
-            showComposerNotice("请先等待当前回复结束，或清除已有长程任务。");
+            showComposerNotice(translateUi("请先等待当前回复结束，或清除已有长程任务。", "Wait for the current response to finish or clear the existing task."));
             return false;
           }
           const created = sessionId === "new" ? await ensureDraftSession() : null;
           const targetId = created?.id ?? sessionId;
           const result = await startChatGoal(targetId, {
-            objective: goalCommand.objective, max_rounds: goalCommand.maxRounds,
+            objective: goalCommand.objective,
             model_id: selectedModel.id, provider_id: activeModelProvider.id,
             thinking_mode: effectiveThinkingMode,
             search_route: resolveNetworkSearchRoute(searchRoute, Boolean(selectedModel.capabilities?.hosted_web_search ??
@@ -7789,14 +7797,14 @@ export function ChatCanvasPage() {
           }
           return true;
         } catch (error) {
-          showComposerNotice(error instanceof Error ? error.message : "长程任务命令未能执行。");
+          showComposerNotice(error instanceof Error ? error.message : translateUi("长程任务命令未能执行。", "Unable to execute the task command."));
           return false;
         } finally {
           sendingLongGoal.current = false;
         }
       }
       if (longGoalActive) {
-        showComposerNotice("请先暂停长程任务，再发送新的消息。草稿已保留。");
+        showComposerNotice(translateUi("请先暂停长程任务，再发送新的消息。草稿已保留。", "Pause the long-running task before sending another message. Your draft was kept."));
         return false;
       }
       // Voice mode is a live call: typed text must become the same turn the ASR
@@ -7825,16 +7833,16 @@ export function ChatCanvasPage() {
             clearSubmittedDraft();
             return true;
           }
-          showComposerNotice("语音通道尚未就绪，请稍后重试，或退出语音模式后再发送。");
+          showComposerNotice(translateUi("语音通道尚未就绪，请稍后重试，或退出语音模式后再发送。", "The voice channel is not ready. Try again shortly or exit voice mode to send."));
           return false;
         }
         // Voice mode owns the composer; never let a disconnected call or an
         // attachment fall through to the ordinary SSE chat sender.
-        showComposerNotice("语音模式下请等待语音通道连接，或先退出语音模式。附件与快捷操作暂不可用。");
+        showComposerNotice(translateUi("语音模式下请等待语音通道连接，或先退出语音模式。附件与快捷操作暂不可用。", "Wait for the voice channel to connect or exit voice mode. Attachments and quick actions are temporarily unavailable."));
         return false;
       }
       if (voiceModeOpen && !voiceTextFallback) {
-        showComposerNotice("语音模式下附件与快捷操作暂不可用，请退出语音模式后再使用。");
+        showComposerNotice(translateUi("语音模式下附件与快捷操作暂不可用，请退出语音模式后再使用。", "Exit voice mode to use attachments and quick actions."));
         return false;
       }
       const offlineQueueable = !networkOnline && sessionId !== "new";
@@ -7856,7 +7864,7 @@ export function ChatCanvasPage() {
         autoDispatchBlockedRef.current = false;
         setPendingSendQueue((current) => [...current, queued]);
         if (offlineQueueable) {
-          toast.info("当前离线，消息已加入待发队列，恢复网络后将自动发送。");
+          toast.info(translateUi("当前离线，消息已加入待发队列，恢复网络后将自动发送。", "You are offline. This message is queued and will send when your connection returns."));
         }
         if (networkOnline && sessionId && sessionId !== "new" && effectiveFiles.length === 0 && effectiveLongPaste === null) {
           void enqueueQueuedTurn(sessionId, {
@@ -7936,19 +7944,19 @@ export function ChatCanvasPage() {
           ? activeImageProvider && selectedImageModel
           : activeModelProvider && selectedModel?.remote;
         if (!requestModelReady) {
-          showComposerNotice(requestedGenerationMode === "image" ? "尚未配置可用的绘图模型" : "尚未配置可用的对话模型", { label: "配置模型", onClick: configureModels });
+          showComposerNotice(requestedGenerationMode === "image" ? translateUi("尚未配置可用的绘图模型", "No image model available") : translateUi("尚未配置可用的对话模型", "No chat model available"), { label: translateUi("配置模型", "Configure models"), onClick: configureModels });
           return false;
         }
         if (effectiveStickers.length && requestedGenerationMode !== "text") {
-          showComposerNotice("请切回文字模式，或移除表情后再生成图片。");
+          showComposerNotice(translateUi("请切回文字模式，或移除表情后再生成图片。", "Switch to text mode or remove stickers before generating an image."));
           return false;
         }
         if (effectiveStickers.length && goalMode && !effectiveAgentMode) {
-          showComposerNotice("请切回普通对话，或移除表情后再进行目标澄清。");
+          showComposerNotice(translateUi("请切回普通对话，或移除表情后再进行目标澄清。", "Switch to regular chat or remove stickers before clarifying a goal."));
           return false;
         }
         if (effectiveStickers.length && (!activeModelProvider || !selectedModel?.remote)) {
-          showComposerNotice("请先选择可用的对话模型，表情已保留在草稿中。", { label: "配置模型", onClick: configureModels });
+          showComposerNotice(translateUi("请先选择可用的对话模型，表情已保留在草稿中。", "Select an available chat model first. Stickers were kept in your draft."), { label: translateUi("配置模型", "Configure models"), onClick: configureModels });
           return false;
         }
         if (
@@ -7960,12 +7968,12 @@ export function ChatCanvasPage() {
               .filter(
                 (part) =>
                   !classifyNonAgentAttachment({
-                    name: part.filename ?? "未命名附件",
+                    name: part.filename ?? translateUi("未命名附件", "Untitled attachment"),
                     mime: part.mediaType,
                     asrAvailable: storedAudioAsrAvailable,
                   }).ok,
               )
-              .map((part) => part.filename ?? "未命名附件"),
+              .map((part) => part.filename ?? translateUi("未命名附件", "Untitled attachment")),
             ...effectivePendingFiles
               .filter(
                 (file) =>
@@ -7997,7 +8005,7 @@ export function ChatCanvasPage() {
         if (goalMode && requestedGenerationMode === "text") {
           const capturingGoal = !effectiveAgentMode || isEmptySession;
           if (!contentText || (capturingGoal && contentText.length < 3)) {
-            showComposerNotice(capturingGoal ? "请至少输入 3 个字符描述学习目标。" : "请输入澄清回复。");
+            showComposerNotice(capturingGoal ? translateUi("请至少输入 3 个字符描述学习目标。", "Describe your learning goal in at least 3 characters.") : translateUi("请输入澄清回复。", "Enter a clarification response."));
             return false;
           }
         }
@@ -8005,7 +8013,7 @@ export function ChatCanvasPage() {
           requestedGenerationMode === "image" &&
           (!activeImageProvider || !selectedImageModel)
         ) {
-          showComposerNotice("尚未配置绘图模型", { label: "配置模型", onClick: configureModels });
+          showComposerNotice(translateUi("尚未配置绘图模型", "No image model configured"), { label: translateUi("配置模型", "Configure models"), onClick: configureModels });
           return false;
         }
         if (
@@ -8014,7 +8022,7 @@ export function ChatCanvasPage() {
             (file) => !IMAGE_EDIT_MIME_TYPES.has(file.mime_type.toLowerCase()),
           )
         ) {
-          showComposerNotice("绘图模式的参考附件只能是图片。");
+          showComposerNotice(translateUi("绘图模式的参考附件只能是图片。", "Image mode accepts image references only."));
           return false;
         }
         if (
@@ -8022,7 +8030,7 @@ export function ChatCanvasPage() {
           (files.length > 0 || effectivePendingFiles.length > 0) &&
           !isImageEditModel(selectedImageModel)
         ) {
-          showComposerNotice("当前模型不支持参考图，请切换绘图模型。", { label: "选择模型", onClick: () => setModelMenuOpen(true) });
+          showComposerNotice(translateUi("当前模型不支持参考图，请切换绘图模型。", "This model does not support reference images. Select another image model."), { label: translateUi("选择模型", "Select model"), onClick: () => setModelMenuOpen(true) });
           return false;
         }
         if (
@@ -8034,7 +8042,7 @@ export function ChatCanvasPage() {
               ),
           )
         ) {
-          showComposerNotice("绘图模式的参考附件只能是图片。");
+          showComposerNotice(translateUi("绘图模式的参考附件只能是图片。", "Image mode accepts image references only."));
           return false;
         }
         const preparedPendingFiles =
@@ -8049,13 +8057,13 @@ export function ChatCanvasPage() {
           files.map(async (part, index) => {
             if (!part.url && !part.localFile)
               throw new Error(
-                `附件 ${part.filename ?? index + 1} 缺少可读取内容`,
+                translateUi("附件 {v0} 缺少可读取内容", "Attachment {v0} has no readable content", { v0: String(part.filename ?? index + 1) }),
               );
             const blob = part.localFile
               ? part.localFile
               : await attachmentUrlToBlob(part.url!).catch((error) => {
               throw new Error(
-                `无法读取附件 ${part.filename ?? index + 1}：${error instanceof Error ? error.message : "未知错误"}`,
+                translateUi("无法读取附件 {v0}：{v1}", "Unable to read attachment {v0}: {v1}", { v0: String(part.filename ?? index + 1), v1: String(error instanceof Error ? error.message : translateUi("未知错误", "Unknown error")) }),
               );
             });
             return uploadAndIndex(
@@ -8073,7 +8081,7 @@ export function ChatCanvasPage() {
         );
         const attachmentFileIds = attachmentFiles.map((file) => file.id);
         if (requestedGenerationMode === "image" && attachmentFileIds.length > 4) {
-          showComposerNotice("当前绘图模型最多支持 4 张参考图片。");
+          showComposerNotice(translateUi("当前绘图模型最多支持 4 张参考图片。", "This image model supports up to 4 reference images."));
           return false;
         }
         const fileIds =
@@ -8082,15 +8090,15 @@ export function ChatCanvasPage() {
           requestedGenerationMode === "image" ? attachmentFileIds : [];
         const content =
           contentText ||
-          (fileIds.length ? "请阅读并结合附件内容回答。" : effectiveStickers.length ? "[表情]" : "");
+          (fileIds.length ? translateUi("请阅读并结合附件内容回答。", "Please read the attachments and use their content in your response.") : effectiveStickers.length ? "[表情]" : "");
         if (!content) {
           if (requestedGenerationMode === "image")
-            showComposerNotice("请补充要生成的画面描述。");
+            showComposerNotice(translateUi("请补充要生成的画面描述。", "Describe the image you want to generate."));
           return false;
         }
         if (goalMode && requestedGenerationMode === "text") {
           if (!effectiveAgentMode && (goalFlow.stage !== "capture" || goalFlow.busy)) {
-            showComposerNotice("请先完成上方的目标审核。");
+            showComposerNotice(translateUi("请先完成上方的目标审核。", "Complete the goal review above first."));
             return false;
           }
           // A real session only persists goal mode after an explicit submission.
@@ -8118,7 +8126,7 @@ export function ChatCanvasPage() {
           }
           if (fileIds.length) {
             toast.message(
-              "附件将作为 Goal 关联资料保存；本轮澄清只依据你的文字描述。",
+              translateUi("附件将作为 Goal 关联资料保存；本轮澄清只依据你的文字描述。", "Attachments will be saved as goal sources. This clarification uses your text description only."),
             );
           }
           await goalFlow.submit(content, fileIds);
@@ -8142,7 +8150,7 @@ export function ChatCanvasPage() {
           return true;
         }
       } catch (error) {
-        showComposerNotice(error instanceof Error ? error.message : "附件处理失败，请检查附件后重新发送。", undefined, "error");
+        showComposerNotice(error instanceof Error ? error.message : translateUi("附件处理失败，请检查附件后重新发送。", "Failed to process attachments. Check them and send again."), undefined, "error");
         throw error;
       }
     },
@@ -8191,7 +8199,7 @@ export function ChatCanvasPage() {
       voiceModeOpen,
       voiceTextFallback,
       voiceBlocksComposer,
-     autoDispatchBlockedRef],
+     autoDispatchBlockedRef, uiLocale()],
   );
 
   // --- 待发送队列：打断 / 编辑 / 取消 / 自动发送 ---------------------------
@@ -8204,7 +8212,7 @@ export function ChatCanvasPage() {
     const handle = getSessionStream(streamSessionId);
     const messageId = handle?.messageId ?? (activeStreamSessionId.current === streamSessionId ? activeMessageId.current : null) ?? stopState.messageId;
     if (!messageId || streamSessionId === "new") {
-      setStopState({ phase: "unconfirmed", detail: "任务尚未返回持久标识，请稍后重试停止。" });
+      setStopState({ phase: "unconfirmed", detail: translateUi("任务尚未返回持久标识，请稍后重试停止。", "The task has not returned a persistent ID. Try stopping it again shortly.") });
       return Promise.resolve(false);
     }
     setStopState({ phase: "requesting", messageId });
@@ -8224,10 +8232,10 @@ export function ChatCanvasPage() {
         markSessionRunning(streamSessionId, false);
         return true;
       } catch (error) {
-        const detail = error instanceof Error ? error.message : "无法确认任务已停止";
+        const detail = error instanceof Error ? error.message : translateUi("无法确认任务已停止", "Unable to confirm that the task stopped");
         setStopState({ phase: "unconfirmed", messageId, detail });
         // Keep the stream and partial output: a failed cancel must not masquerade as success.
-        if (viewingComposerScopeRef.current === scope) toast.error("停止未确认", { description: detail });
+        if (viewingComposerScopeRef.current === scope) toast.error(translateUi("停止未确认", "Stop not confirmed"), { description: detail });
         return false;
       } finally {
         cancellationRequestsRef.current.delete(scope);
@@ -8235,7 +8243,7 @@ export function ChatCanvasPage() {
     })();
     cancellationRequestsRef.current.set(scope, operation);
     return operation;
-  }, [conversationResetKey, sessionId, stopState.messageId, workspaceId, queryClient, setStopState]);
+  }, [conversationResetKey, sessionId, stopState.messageId, workspaceId, queryClient, setStopState, uiLocale()]);
 
   /** Wait until an aborted stream's finally block clears abortRef. */
   const waitForAbortSettle = useCallback(async (timeoutMs = 5_000) => {
@@ -8550,11 +8558,11 @@ export function ChatCanvasPage() {
       toast.success(
         changeSet.status === "confirmed"
           ? changeSet.mode === "create"
-            ? `图谱已通过审核并发布（修订 v${changeSet.confirmed_revision}）`
-            : `图谱提案已写入修订 v${changeSet.confirmed_revision}`
+            ? translateUi("图谱已通过审核并发布（修订 v{v0}）", "Graph approved and published (revision v{v0})", { v0: String(changeSet.confirmed_revision) })
+            : translateUi("图谱提案已写入修订 v{v0}", "Graph proposal applied as revision v{v0}", { v0: String(changeSet.confirmed_revision) })
           : changeSet.status === "undone"
-            ? "图谱提案写入已撤销"
-            : "图谱提案已拒绝，正式图谱未被修改",
+            ? translateUi("图谱提案写入已撤销", "Graph proposal changes reverted")
+            : translateUi("图谱提案已拒绝，正式图谱未被修改", "Proposal rejected. The published graph is unchanged"),
       );
     },
     onError: (error) => toast.error(error.message),
@@ -8564,12 +8572,12 @@ export function ChatCanvasPage() {
   const submitGraphReview = useCallback((payload: Parameters<typeof reviewGraphChange.mutate>[0]) => {
     if (graphReviewPendingRef.current) return;
     graphReviewPendingRef.current = true;
-    const notification = toast.loading("正在处理图谱变更…");
+    const notification = toast.loading(translateUi("正在处理图谱变更…", "Processing graph changes…"));
     void reviewGraphChange.mutateAsync(payload).catch(() => { /* mutation reports the error */ }).finally(() => {
       graphReviewPendingRef.current = false;
       toast.dismiss(notification);
     });
-  }, [reviewGraphChange]);
+  }, [reviewGraphChange, uiLocale()]);
 
   const handleComponentAction = useCallback(
     (action: TrustedComponentAction) => {
@@ -8581,7 +8589,7 @@ export function ChatCanvasPage() {
         if (action.event === "image.follow_up") {
           const { fileId, title } = action.payload;
           if (typeof fileId !== "string" || !fileId) return;
-          return send(`请结合这张图片${typeof title === "string" ? `（${title.slice(0, 200)}）` : ""}，解释图中的主要内容和值得注意的细节。`, { fileIds: [fileId], graphAction: "none", generationMode: "text" });
+          return send(translateUi("请结合这张图片{v0}，解释图中的主要内容和值得注意的细节。", "Explain the main content and important details in this image{v0}.", { v0: String(typeof title === "string" ? `（${title.slice(0, 200)}）` : "") }), { fileIds: [fileId], graphAction: "none", generationMode: "text" });
         }
         if (action.event !== "explain" && action.event !== "graph.node.explain" && action.event !== "document.block.explain") return;
         const uiAction = {
@@ -8596,14 +8604,14 @@ export function ChatCanvasPage() {
           typeof action.payload.userMessage === "string" && action.payload.userMessage.trim()
             ? action.payload.userMessage.trim()
             : uiAction.node_id
-              ? `请解释图谱节点「${uiAction.node_id}」及其关联。`
-              : "请解释当前图表，分析其中的主要信息。";
+              ? translateUi("请解释图谱节点「{v0}」及其关联。", "Explain the graph node “{v0}” and its relationships.", { v0: String(uiAction.node_id) })
+              : translateUi("请解释当前图表，分析其中的主要信息。", "Explain this chart and analyze its key information.");
         return send(userMessage, { graphAction: "none", generationMode: "text", uiAction });
       }
       if (action.componentType === "graph_update_proposal") {
         const proposalId = action.payload.proposal_id;
         if (typeof proposalId !== "string" || !proposalId) {
-          toast.error("提案缺少有效标识，未执行任何图谱修改。");
+          toast.error(translateUi("提案缺少有效标识，未执行任何图谱修改。", "This proposal has no valid ID. No graph changes were made."));
           return;
         }
         if (action.event === "confirm") {
@@ -8639,11 +8647,11 @@ export function ChatCanvasPage() {
             const prompt =
               typeof record.prompt === "string"
                 ? record.prompt
-                : `问题 ${index + 1}`;
-            return `${index + 1}. ${prompt} → ${label || value || "（跳过）"}`;
+                : translateUi("问题 {v0}", "Question {v0}", { v0: String(index + 1) });
+            return `${index + 1}. ${prompt} → ${label || value || translateUi("（跳过）", "(Skipped)")}`;
           })
           .filter(Boolean);
-        void send(`【聚合问答】${lines.join("；")}`, { graphAction: "none" });
+        void send(translateUi("【聚合问答】{v0}", "[Combined answers] {v0}", { v0: String(lines.join("；")) }), { graphAction: "none" });
         return;
       }
 
@@ -8659,7 +8667,7 @@ export function ChatCanvasPage() {
           action.payload;
         const draftText = JSON.stringify(draftPayload, null, 0);
         void send(
-          `【目标草稿更新】请按我修改后的字段确认目标草稿：${draftText}`,
+          translateUi("【目标草稿更新】请按我修改后的字段确认目标草稿：{v0}", "[Goal draft update] Confirm the goal draft using these edited fields: {v0}", { v0: String(draftText) }),
           { graphAction: "none" },
         );
         return;
@@ -8696,7 +8704,7 @@ export function ChatCanvasPage() {
           const location =
             typeof action.payload.location === "string"
               ? action.payload.location
-              : "当前城市";
+              : translateUi("当前城市", "Current city");
           const condition =
             typeof action.payload.condition === "string"
               ? action.payload.condition
@@ -8705,18 +8713,18 @@ export function ChatCanvasPage() {
             typeof action.payload.temperature_c === "number"
               ? `${action.payload.temperature_c}°C`
               : "";
-          answer = `请根据${location}的天气（${condition} ${temperature}）生成明日学习计划`;
+          answer = translateUi("请根据{v0}的天气（{v1} {v2}）生成明日学习计划", "Create tomorrow's learning plan based on the weather in {v0} ({v1} {v2})", { v0: String(location), v1: String(condition), v2: String(temperature) });
         } else if (action.event === "open_plan") {
-          answer = "请根据卡片中的指标继续分析并给出下一步学习建议";
+          answer = translateUi("请根据卡片中的指标继续分析并给出下一步学习建议", "Continue the analysis using the metrics in this card and suggest the next learning steps");
         } else {
-          answer = "跳过该问题";
+          answer = translateUi("跳过该问题", "Skip this question");
         }
       } else if (action.event === "submit") {
-        answer = `我的回答：${answer}`;
+        answer = translateUi("我的回答：{v0}", "My answer: {v0}", { v0: String(answer) });
       }
       void send(answer, { graphAction: "none" });
     },
-    [submitGraphReview, send],
+    [submitGraphReview, send, uiLocale()],
   );
 
   // Message rows intentionally skip changing inline callbacks in their memo
@@ -8832,19 +8840,19 @@ export function ChatCanvasPage() {
           void loadOlderMessages().then((loaded) => {
             if (!cancelled && loaded === false) {
               window.clearInterval(timer);
-              toast.error("未能定位到该消息，请重新搜索");
+              toast.error(translateUi("未能定位到该消息，请重新搜索", "Message not found. Search again"));
               finishMessageNavigation();
             }
           }).catch(() => {
             if (!cancelled) {
               window.clearInterval(timer);
-              toast.error("加载历史消息失败，请重试");
+              toast.error(translateUi("加载历史消息失败，请重试", "Failed to load message history. Please retry"));
               finishMessageNavigation();
             }
           }).finally(() => { loadingOlder = false; });
         } else if (++attempts >= 12) {
           window.clearInterval(timer);
-          toast.error("未能定位到该消息，请重新搜索");
+          toast.error(translateUi("未能定位到该消息，请重新搜索", "Message not found. Search again"));
           finishMessageNavigation();
         }
       }, 120);
@@ -8960,11 +8968,16 @@ export function ChatCanvasPage() {
 
   // 分享直连：文件→挂附件、文本→填对话框（PendingShareConsumer 触发）
   useEffect(() => {
+    const applied = new Set<string>();
     const listener = (event: Event) => {
       const detail = (
-        event as CustomEvent<{ text?: string; files?: FileRecord[] }>
+        event as CustomEvent<{ text?: string; files?: FileRecord[]; deliveryId?: string }>
       ).detail;
       if (!detail) return;
+      if (detail.deliveryId && applied.has(detail.deliveryId)) {
+        window.dispatchEvent(new CustomEvent(PREFILL_COMPOSER_APPLIED_EVENT, { detail: detail.deliveryId }));
+        return;
+      }
       if (detail.text?.trim()) {
         setComposerText((current) =>
           current ? `${current}
@@ -8980,8 +8993,13 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           ];
         });
       }
+      if (detail.deliveryId) {
+        applied.add(detail.deliveryId);
+        window.dispatchEvent(new CustomEvent(PREFILL_COMPOSER_APPLIED_EVENT, { detail: detail.deliveryId }));
+      }
     };
     window.addEventListener(PREFILL_COMPOSER_EVENT, listener);
+    window.dispatchEvent(new Event(PREFILL_COMPOSER_READY_EVENT));
     return () => window.removeEventListener(PREFILL_COMPOSER_EVENT, listener);
   }, [ setComposerText, setPendingFiles]);
 
@@ -9133,8 +9151,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           !session.degraded
         ) {
           session.degraded = true;
-          toast.message("语音智能整理暂不可用", {
-            description: "本次听写将保留原始转写。",
+          toast.message(translateUi("语音智能整理暂不可用", "Dictation cleanup is unavailable"), {
+            description: translateUi("本次听写将保留原始转写。", "The original transcription will be kept."),
           });
         }
       } finally {
@@ -9151,7 +9169,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       // 仅在听写结束后调用:一次性整理全部原始转写(超长时按序分段)。
       polish: (session: DictationCleanupSession) => void flush(session),
     };
-  }, [setComposerText]);
+  }, [setComposerText, uiLocale()]);
 
   // 听写结束后的共享收尾:有待整理文本且未跳过则进入润色阶段,否则直接
   // 采用原始转写并收起标签。
@@ -9252,14 +9270,14 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       // 双通道自动降级：realtime WS 失败/超时自动切换分段上传（编排层处理），
       // 已定稿文本按 onFinal 语义保留；两个通道都未配置时提前提示。
       if (!asrRealtimeConfigured && !storedAudioTranscriptionProvider) {
-        handleFatal("尚未配置文件/分段转写模型");
+        handleFatal(translateUi("尚未配置文件/分段转写模型", "No file or segment transcription model configured"));
         return;
       }
       const asrLanguageValue =
         asrLanguage && asrLanguage !== "auto" ? asrLanguage : undefined;
       const transcribeSegment = async (segment: Blob) => {
         if (!storedAudioTranscriptionProvider)
-          throw new Error("尚未配置文件/分段转写模型");
+          throw new Error(translateUi("尚未配置文件/分段转写模型", "No file or segment transcription model configured"));
         return (
           await transcribeDictationSegment(segment, {
             provider_id: storedAudioTranscriptionProvider.id,
@@ -9299,7 +9317,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         onDegrade: (message) => {
           if (dictationCleanupSessionRef.current !== session) return;
           toast.message(message, {
-            description: "已定稿文本会保留，可直接继续说话。",
+            description: translateUi("已定稿文本会保留，可直接继续说话。", "Finalized text will be kept. You can continue speaking."),
           });
           session.interim = "";
           dictationEngine.apply(session);
@@ -9325,7 +9343,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           toast.error(
             error instanceof Error && error.message
               ? error.message
-              : "无法启动语音转写",
+              : translateUi("无法启动语音转写", "Unable to start transcription"),
           );
         });
       return;
@@ -9338,12 +9356,12 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     const SpeechRecognition =
       speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      toast.message("当前浏览器不支持语音转写", {
+      toast.message(translateUi("当前浏览器不支持语音转写", "This browser does not support transcription"), {
         description:
-          "语音输入需要 Chrome 或 Edge。也可以在工作区设置中配置转写模型，改由云端 ASR 提供语音输入。",
+          translateUi("语音输入需要 Chrome 或 Edge。也可以在工作区设置中配置转写模型，改由云端 ASR 提供语音输入。", "Voice input requires Chrome or Edge. You can also configure a transcription model in workspace settings to use cloud ASR."),
         duration: 8000,
         action: {
-          label: "前往设置",
+          label: translateUi("前往设置", "Open settings"),
           onClick: () => void navigate(`/w/${workspaceId}/settings/providers`),
         },
       });
@@ -9397,7 +9415,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         event.error === "service-not-allowed"
       ) {
         dictationStopRequestedRef.current = true;
-        toast.error("未获得麦克风权限");
+        toast.error(translateUi("未获得麦克风权限", "Microphone access denied"));
       } else if (event.error === "aborted") {
         dictationStopRequestedRef.current = true;
       }
@@ -9426,7 +9444,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         recognition.start();
       } catch {
         finishDictation();
-        toast.message("语音转写已停止", { description: "请稍后再试。" });
+        toast.message(translateUi("语音转写已停止", "Transcription stopped"), { description: translateUi("请稍后再试。", "Please try again later.") });
       }
     };
 
@@ -9441,7 +9459,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     } catch {
       speechRecognitionRef.current = null;
       dictationCleanupSessionRef.current = null;
-      toast.error("无法启动语音转写");
+      toast.error(translateUi("无法启动语音转写", "Unable to start transcription"));
     }
   }, [
     activeModelProvider?.id,
@@ -9463,7 +9481,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     settings.data,
     storedAudioTranscriptionProvider,
     workspaceId,
-  ]);
+   uiLocale()]);
 
   // ------------------------------------------------------------------ //
   // 长按语音条（push-to-talk）
@@ -9498,7 +9516,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         } : undefined,
         adaptiveVad: asrVadAdaptive,
         transcribeSegment: async (segment) => {
-          if (!storedAudioTranscriptionProvider) throw new Error("尚未配置文件/分段转写模型");
+          if (!storedAudioTranscriptionProvider) throw new Error(translateUi("尚未配置文件/分段转写模型", "No file or segment transcription model configured"));
           return (await transcribeDictationSegment(segment, {
             provider_id: storedAudioTranscriptionProvider.id,
             model_id: providerAsrModelId(storedAudioTranscriptionProvider, "stored"),
@@ -9519,7 +9537,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       void hold.starting.then((handle) => {
         if (!acceptsResults()) handle.abort();
         else hold.handle = handle;
-      }).catch((error: unknown) => fail(error instanceof Error ? error.message : "无法启动语音转写"));
+      }).catch((error: unknown) => fail(error instanceof Error ? error.message : translateUi("无法启动语音转写", "Unable to start transcription")));
       return;
     }
     const speechWindow = window as Window & {
@@ -9527,7 +9545,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       webkitSpeechRecognition?: BrowserSpeechRecognitionConstructor;
     };
     const SpeechRecognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
-    if (!SpeechRecognition) { fail("当前浏览器不支持语音转写，请先配置 ASR 模型"); return; }
+    if (!SpeechRecognition) { fail(translateUi("当前浏览器不支持语音转写，请先配置 ASR 模型", "This browser does not support transcription. Configure an ASR model first")); return; }
     const recognition = new SpeechRecognition();
     hold.speech = recognition;
     recognition.lang = asrLanguage !== "auto" ? asrLanguage : navigator.language || "zh-CN";
@@ -9544,14 +9562,14 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       hold.interim = interim;
     };
     recognition.onerror = (event) => {
-      if (event.error === "not-allowed" || event.error === "service-not-allowed") fail("未获得麦克风权限");
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") fail(translateUi("未获得麦克风权限", "Microphone access denied"));
     };
     recognition.onend = () => {
       if (!hold.active) { hold.finishSpeech?.(); return; }
       if (!acceptsResults()) return;
-      try { recognition.start(); } catch { fail("语音转写已停止，请稍后再试"); }
+      try { recognition.start(); } catch { fail(translateUi("语音转写已停止，请稍后再试", "Transcription stopped. Please try again later")); }
     };
-    try { recognition.start(); } catch { fail("无法启动语音转写"); }
+    try { recognition.start(); } catch { fail(translateUi("无法启动语音转写", "Unable to start transcription")); }
   };
 
   const endHoldDictation = async (send: boolean) => {
@@ -9585,9 +9603,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       const text = `${hold.final}${hold.interim}`.trim();
       hold.canceled = true;
       if (text) void submitPrompt({ text, files: [] });
-      else toast.message("未识别到语音，请重试");
+      else toast.message(translateUi("未识别到语音，请重试", "No speech detected. Please retry"));
     } catch (error) {
-      if (!hold.canceled) toast.error(error instanceof Error ? error.message : "语音转写失败");
+      if (!hold.canceled) toast.error(error instanceof Error ? error.message : translateUi("语音转写失败", "Transcription failed"));
       hold.handle?.abort();
     } finally {
       hold.canceled = true;
@@ -9819,8 +9837,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           sourceSessionId,
         );
         if (type === "message.failed")
-          terminalFailure = "重试版本生成失败，失败记录已保留。";
-        if (type === "message.cancelled") terminalFailure = "生成已取消。";
+          terminalFailure = translateUi("重试版本生成失败，失败记录已保留。", "Failed to generate a new version. The failure record was kept.");
+        if (type === "message.cancelled") terminalFailure = translateUi("生成已取消。", "Generation canceled.");
         if ((type || isMessagePart(data.part)) && isViewingRetry())
           setStatus("streaming");
         expandStreamUpdate(data, { animate: isViewingRetry() }).forEach(
@@ -9843,7 +9861,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           streamError = error;
         }
         if (!completed && !terminalFailure && streamError && messageVersionId) {
-          toast.message("重试连接中断，正在续接持久事件…");
+          toast.message(translateUi("重试连接中断，正在续接持久事件…", "Retry connection interrupted. Reconnecting to saved events…"));
           for (let attempt = 0; attempt < 20; attempt += 1) {
             if (controller.signal.aborted) throw streamError;
             try {
@@ -9872,14 +9890,14 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           throw (
             streamError instanceof Error
               ? streamError
-              : new Error("重试消息流结束，但没有收到完成事件。")
+              : new Error(translateUi("重试消息流结束，但没有收到完成事件。", "The retry stream ended without a completion event."))
           );
       } catch (error) {
         if (controller.signal.aborted) {
           await frameQueue.drain();
           const confirmed = await reconcileRetryHistory(sourceSessionId, messageId, expectedVersion, TERMINAL_MESSAGE_STATUSES);
           completed = confirmed.status === "completed";
-          if (!completed && confirmed.status !== "cancelled") throw new Error("生成已停止，但服务端记录为失败或中断；阶段输出已保留。");
+          if (!completed && confirmed.status !== "cancelled") throw new Error(translateUi("生成已停止，但服务端记录为失败或中断；阶段输出已保留。", "Generation stopped, but the server recorded a failure or interruption. Partial output was kept."));
         }
         else {
           await frameQueue.drain();
@@ -9897,7 +9915,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                           type: "error",
                           status: "failed",
                           content:
-                            error instanceof Error ? error.message : "重试失败",
+                            error instanceof Error ? error.message : translateUi("重试失败", "Retry failed"),
                         },
                       ],
                     }
@@ -9936,7 +9954,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         retryExpectedVersionRef.current = 0;
         if (viewingSessionIdRef.current === variables.sourceSessionId) {
           setStatus("ready");
-          toast.message("新版本已生成，消息记录正在后台同步。");
+          toast.message(translateUi("新版本已生成，消息记录正在后台同步。", "New version generated. Message history is syncing in the background."));
         }
         void Promise.all([
           queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "messages", sessionId) }),
@@ -10093,8 +10111,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     currentSession?.goal_id || currentSession?.graph_id,
   );
   const graphCommandLabel = currentSession?.graph_id
-    ? "图谱创建和更新"
-    : "图谱创建和更新";
+    ? translateUi("图谱创建和更新", "Create and update graphs")
+    : translateUi("图谱创建和更新", "Create and update graphs");
   const focusComposer = useCallback(() => {
     window.requestAnimationFrame(() => composerTextareaRef.current?.focus());
   }, []);
@@ -10144,11 +10162,11 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     if (!graphCommandAvailable) return;
     prepareTaskPrompt(
       currentSession?.graph_id
-        ? "请使用图谱提案工具读取并更新当前目标图谱，生成需要我审核的变更提案，不要直接发布。"
-        : "请使用图谱提案工具为当前已确认目标创建候选图谱，生成需要我审核的提案，不要直接发布。",
+        ? translateUi("请使用图谱提案工具读取并更新当前目标图谱，生成需要我审核的变更提案，不要直接发布。", "Use the graph proposal tools to read and update the current goal graph. Prepare a change proposal for my review; do not publish it directly.")
+        : translateUi("请使用图谱提案工具为当前已确认目标创建候选图谱，生成需要我审核的提案，不要直接发布。", "Use the graph proposal tools to create a candidate graph for the confirmed goal. Prepare a proposal for my review; do not publish it directly."),
       { agent: true },
     );
-  }, [currentSession?.graph_id, graphCommandAvailable, prepareTaskPrompt, voiceModeOpen, voiceBlocksComposer]);
+  }, [currentSession?.graph_id, graphCommandAvailable, prepareTaskPrompt, voiceModeOpen, voiceBlocksComposer, uiLocale()]);
   useEffect(() => {
     if (!voiceModeOpen) return;
     void voiceSessionController.setWebSearchEnabled(searchRoute !== "disabled");
@@ -10167,9 +10185,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       );
     });
     if (!canUseNetworkSearch) {
-      toast.message("无法开启联网搜索", {
+      toast.message(translateUi("无法开启联网搜索", "Unable to enable web search"), {
         description:
-          "当前未启用搜索服务，且所选模型不自带联网能力。请前往「设置 → 工具与扩展 → 搜索与网页抓取」开启搜索服务后重试。",
+          translateUi("当前未启用搜索服务，且所选模型不自带联网能力。请前往「设置 → 工具与扩展 → 搜索与网页抓取」开启搜索服务后重试。", "No search service is enabled and the selected model has no built-in web search. Enable a service in Settings > Tools & extensions > Search & web fetching and retry."),
       });
     }
     focusComposer();
@@ -10181,7 +10199,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     selectedModel?.capabilities?.hosted_web_search,
     voiceModeOpen,
     voiceBlocksComposer,
-   setGenerationMode]);
+   setGenerationMode, uiLocale()]);
   const toggleAgentMode = useCallback(() => {
     if (effectiveAgentMode) {
       setResponseMode("fast");
@@ -10201,26 +10219,26 @@ ${detail.text!.trim()}` : detail.text!.trim(),
   const composerCommands = [
     {
       id: "long-goal" as const,
-      label: "长程任务",
-      description: "在当前对话中自动多步推进，直到达成验收条件",
+      label: translateUi("长程任务", "Long-running task"),
+      description: translateUi("在当前对话中自动多步推进，直到达成验收条件", "Work through multiple steps in this conversation until the acceptance criteria are met"),
       keywords: "goal 长程 自动任务",
       disabled: sessionIsClosed || !supportsAgentMode || goalMode || voiceBlocksComposer,
       Icon: ListChecks,
     },
     {
       id: "goal" as const,
-      label: "设定学习目标",
-      description: "通过对话明确想学的内容，并生成学习图谱",
+      label: translateUi("设定学习目标", "Set learning goal"),
+      description: translateUi("通过对话明确想学的内容，并生成学习图谱", "Clarify what to learn through conversation and generate a learning graph"),
       keywords: "目标 goal",
       disabled: sessionIsClosed && !goalMode,
       Icon: Target,
     },
     {
       id: "image" as const,
-      label: "绘图",
+      label: translateUi("绘图", "Image"),
       description: activeImageProvider
-        ? `使用 ${selectedImageModel?.id ?? defaultImageModelId}`
-        : "请先在「设置 → 模型与服务」启用绘图模型",
+        ? translateUi("使用 {v0}", "Use {v0}", { v0: String(selectedImageModel?.id ?? defaultImageModelId) })
+        : translateUi("请先在「设置 → 模型与服务」启用绘图模型", "Enable an image model in Settings > Models & services first"),
       keywords: "绘图 图片 image",
       disabled:
         sessionIsClosed || !activeImageProvider || !selectedImageModel,
@@ -10228,24 +10246,24 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     },
     {
       id: "search" as const,
-      label: "网络搜索",
+      label: translateUi("网络搜索", "Web search"),
       description: canUseNetworkSearch
         ? hasAuthorizedAgentSearchProvider
-          ? "通过已启用的搜索服务检索公开网页"
-          : "使用模型托管网页搜索"
-        : "请先在「设置 → 工具与扩展 → 搜索与网页抓取」启用搜索服务，或切换支持联网的模型",
+          ? translateUi("通过已启用的搜索服务检索公开网页", "Search public pages using an enabled search service")
+          : translateUi("使用模型托管网页搜索", "Use model-hosted web search")
+        : translateUi("请先在「设置 → 工具与扩展 → 搜索与网页抓取」启用搜索服务，或切换支持联网的模型", "Enable a search service in Settings > Tools & extensions > Search & web fetching, or select a model with web search"),
       keywords: "网络 搜索 search",
       disabled: sessionIsClosed || !canUseNetworkSearch,
       Icon: Search,
     },
     {
       id: "agentic" as const,
-      label: "智能体",
+      label: translateUi("智能体", "Agent"),
       description: supportsAgentMode
         ? hasAuthorizedAgentSearchProvider
-          ? "启用工具循环；联网需打开「联网」开关"
-          : "启用工具循环；如需联网，请先在「工具与扩展 → 搜索与网页抓取」启用搜索服务"
-        : "需支持结构化工具调用的远程模型",
+          ? translateUi("启用工具循环；联网需打开「联网」开关", "Enable the tool loop; turn on Web search for internet access")
+          : translateUi("启用工具循环；如需联网，请先在「工具与扩展 → 搜索与网页抓取」启用搜索服务", "Enable the tool loop; enable a search service in Tools & extensions > Search & web fetching for internet access")
+        : translateUi("需支持结构化工具调用的远程模型", "Requires a remote model with structured tool calls"),
       keywords: "智能体 agent",
       disabled: sessionIsClosed || !supportsAgentMode,
       Icon: Bot,
@@ -10254,48 +10272,48 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       id: "graph" as const,
       label: graphCommandLabel,
       description: currentSession?.graph_id
-        ? "围绕当前绑定节点增补/修改子节点，自动去重后生成需审核提案"
-        : "下一条消息生成需人工审核的新图谱提案",
+        ? translateUi("围绕当前绑定节点增补/修改子节点，自动去重后生成需审核提案", "Add or refine child nodes and prepare a deduplicated proposal for review")
+        : translateUi("下一条消息生成需人工审核的新图谱提案", "Generate a new graph proposal for review with the next message"),
       keywords: "图谱 节点 变更 graph",
       disabled: sessionIsClosed || !graphCommandAvailable,
       Icon: Network,
     },
     {
       id: "roadmap" as const,
-      label: "学习计划",
-      description: "查看当前图谱的学习计划与下一步安排",
+      label: translateUi("学习计划", "Learning plan"),
+      description: translateUi("查看当前图谱的学习计划与下一步安排", "View the learning plan and next steps for this graph"),
       keywords: "路线 计划 roadmap action",
       disabled: sessionIsClosed || !supportsAgentMode,
       Icon: GitBranch,
     },
     {
       id: "schedule" as const,
-      label: "日程安排",
-      description: "按日期和可用时间安排或调整学习任务",
+      label: translateUi("日程安排", "Schedule"),
+      description: translateUi("按日期和可用时间安排或调整学习任务", "Schedule or adjust learning tasks by date and availability"),
       keywords: "日程 计划 安排 calendar schedule action",
       disabled: sessionIsClosed || !supportsAgentMode,
       Icon: CalendarDays,
     },
     {
       id: "progress" as const,
-      label: "学习进度",
-      description: "读取掌握度、证据与复习状态",
+      label: translateUi("学习进度", "Learning progress"),
+      description: translateUi("读取掌握度、证据与复习状态", "View mastery, evidence and review status"),
       keywords: "进度 掌握 复习 mastery evidence",
       disabled: sessionIsClosed || !supportsAgentMode,
       Icon: Check,
     },
     {
       id: "practice" as const,
-      label: "生成练习",
-      description: "预填基于当前上下文的练习请求",
+      label: translateUi("生成练习", "Generate exercise"),
+      description: translateUi("预填基于当前上下文的练习请求", "Prepare an exercise request using the current context"),
       keywords: "练习 测验 quiz exercise",
       disabled: sessionIsClosed || !activeModelProvider,
       Icon: Sparkles,
     },
     {
       id: "usage" as const,
-      label: "用量与预算",
-      description: "读取用量、成本和预算状态",
+      label: translateUi("用量与预算", "Usage & budget"),
+      description: translateUi("读取用量、成本和预算状态", "View usage, costs and budget status"),
       keywords: "用量 预算 成本 token usage budget",
       disabled: sessionIsClosed || !supportsAgentMode,
       Icon: LayoutDashboard,
@@ -10386,24 +10404,24 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         if (current.some((item) => item.id === file.id)) return current;
         if (generationMode === "image") {
           if (!imageEditEnabled) {
-            showComposerNotice("当前绘图模型不支持图生图。");
+            showComposerNotice(translateUi("当前绘图模型不支持图生图。", "This model does not support image-to-image generation."));
             return current;
           }
           if (!IMAGE_EDIT_MIME_TYPES.has(file.mime_type.toLowerCase())) {
-            showComposerNotice("绘图模式的参考附件只能是图片。");
+            showComposerNotice(translateUi("绘图模式的参考附件只能是图片。", "Image mode accepts image references only."));
             return current;
           }
           if (current.length >= 4) {
-            showComposerNotice("当前绘图模型最多支持 4 张参考图片。");
+            showComposerNotice(translateUi("当前绘图模型最多支持 4 张参考图片。", "This image model supports up to 4 reference images."));
             return current;
           }
         }
         return [...current, file];
       });
-      toast.message(`已引用资料「${file.original_name}」`);
+      toast.message(translateUi("已引用资料「{v0}」", "Referenced source “{v0}”", { v0: String(file.original_name) }));
       focusComposer();
     },
-    [focusComposer, generationMode, imageEditEnabled, setComposerText, setPendingFiles],
+    [focusComposer, generationMode, imageEditEnabled, setComposerText, setPendingFiles, uiLocale()],
   );
   const activateComposerCommand = useCallback(
     (action: ComposerCommandId) => {
@@ -10450,34 +10468,34 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       }
       if (action === "roadmap") {
         prepareTaskPrompt(
-          "帮我查看当前学习计划的下一步安排、前置依赖和学习建议。",
+          translateUi("帮我查看当前学习计划的下一步安排、前置依赖和学习建议。", "Show the next steps, prerequisites and recommendations for my current learning plan."),
           { agent: true },
         );
         return;
       }
       if (action === "schedule") {
         prepareTaskPrompt(
-          "帮我结合目标期限和近期可用时间，查看并整理接下来的学习日程。",
+          translateUi("帮我结合目标期限和近期可用时间，查看并整理接下来的学习日程。", "Review and organize my upcoming learning schedule based on my goal deadline and availability."),
           { agent: true },
         );
         return;
       }
       if (action === "progress") {
         prepareTaskPrompt(
-          "帮我看看当前学习节点的掌握进度和接下来的复习建议。",
+          translateUi("帮我看看当前学习节点的掌握进度和接下来的复习建议。", "Review my mastery of the current learning node and suggest what to review next."),
           { agent: true },
         );
         return;
       }
       if (action === "usage") {
         prepareTaskPrompt(
-          "帮我查看当前工作区的模型用量、费用和预算剩余情况。",
+          translateUi("帮我查看当前工作区的模型用量、费用和预算剩余情况。", "Show model usage, costs and remaining budget for this workspace."),
           { agent: true },
         );
         return;
       }
       prepareTaskPrompt(
-        "帮我基于当前学习内容出一道练习题，并说明考查的知识点。",
+        translateUi("帮我基于当前学习内容出一道练习题，并说明考查的知识点。", "Create an exercise based on my current learning content and explain which knowledge it tests."),
       );
     },
     [
@@ -10489,7 +10507,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       setGraphProposal,
       voiceModeOpen,
       voiceBlocksComposer,
-     setComposerText, setGenerationMode],
+     setComposerText, setGenerationMode, uiLocale()],
   );
   const clearSelectedLearningNode = useCallback((persisted = false) => {
     const previousLabel = learningNodeRef.current?.nodeLabel;
@@ -10508,7 +10526,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           );
         })
         .catch((error: unknown) => {
-          toast.error(error instanceof Error ? error.message : "取消节点绑定失败");
+          toast.error(error instanceof Error ? error.message : translateUi("取消节点绑定失败", "Failed to unlink node"));
         });
     }
     // Drop the auto-filled “什么是 X？” draft when the user unbinds the node.
@@ -10516,7 +10534,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       isLearningNodeComposerDraft(current, previousLabel) ? "" : current,
     );
     focusComposer();
-  }, [currentSession, focusComposer, queryClient, workspaceId, setComposerText]);
+  }, [currentSession, focusComposer, queryClient, workspaceId, setComposerText, uiLocale()]);
   // The binding menu persists first, then clears the local learning context.
   // Other callers can still request both persistence and local cleanup.
   useEffect(() => {
@@ -10537,11 +10555,11 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     if (voiceBlocksComposer) {
       // Goal mode submits a normal chat request; allowing it mid-call would
       // produce a second answer next to the spoken one.
-      toast.message("语音模式下无法切换到目标模式，请先退出语音模式。");
+      toast.message(translateUi("语音模式下无法切换到目标模式，请先退出语音模式。", "Exit voice mode before switching to goal mode."));
       return;
     }
     enterGoalMode();
-  }, [enterGoalMode, goalMode, leaveGoalMode, voiceModeOpen, voiceBlocksComposer]);
+  }, [enterGoalMode, goalMode, leaveGoalMode, voiceModeOpen, voiceBlocksComposer, uiLocale()]);
   const openAttachmentPicker = useCallback(() => {
     openFileDialogRef.current();
   }, []);
@@ -10560,13 +10578,13 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             ? current
             : [...current, record],
         );
-        toast.success("照片已添加为附件");
+        toast.success(translateUi("照片已添加为附件", "Photo attached"));
         focusComposer();
       } catch {
-        toast.error("照片处理失败");
+        toast.error(translateUi("照片处理失败", "Failed to process photo"));
       }
     });
-  }, [focusComposer, setPendingFiles]);
+  }, [focusComposer, setPendingFiles, uiLocale()]);
 
 
   // Text, files and queued snapshots are now saved synchronously by composer-session-state.
@@ -10638,7 +10656,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     } = retryDefaultsRef.current;
     const recordedProvider = activeShown.provider_trace?.provider_id;
     if (groups.some((group) => group.loading && (!recordedProvider || group.id === recordedProvider))) {
-      toast.message("正在载入模型，请稍后重试。");
+      toast.message(translateUi("正在载入模型，请稍后重试。", "Models are loading. Please try again shortly."));
       return;
     }
     const resolved = resolveHistoricalGenerationConfig({
@@ -10777,10 +10795,10 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     if (!tasks.length) return null;
     const interactive = tasks.some(task => liveTaskIds.current.has(task.taskId));
     return (
-    <section aria-label="本轮产物" className="mt-4 space-y-2" data-task-round={tasks[0].triggerTurnId ?? tasks[0].parentMessageId ?? tasks[0].taskId}>
-      {sourceText ? <p className="text-sm text-muted-foreground">关联问题：{sourceText}</p> : null}
+    <section aria-label={translateUi("本轮产物", "Artifacts from this turn")} className="mt-4 space-y-2" data-task-round={tasks[0].triggerTurnId ?? tasks[0].parentMessageId ?? tasks[0].taskId}>
+      {sourceText ? <p className="text-sm text-muted-foreground">{translateUi("关联问题：", "Related question: ")}{sourceText}</p> : null}
       <VoiceTaskCanvas
-        label="本轮后台任务"
+        label={translateUi("本轮后台任务", "Background tasks from this turn")}
         tasks={tasks}
         onCancel={interactive ? (taskId) => void voiceSessionController.cancelTask(taskId) : undefined}
         onApprove={interactive ? (taskId) => void voiceSessionController.approveTask(taskId, true) : undefined}
@@ -10911,13 +10929,13 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     {loadingOlderMessages ? (
                       <>
                         <LoaderCircle className="size-3.5 animate-spin" />
-                        正在加载更早消息…
+                        {translateUi("正在加载更早消息…", "Loading earlier messages…")}
                       </>
                     ) : (
                       <>
-                        加载更早消息
+                        {translateUi("加载更早消息", "Load earlier messages")}
                         {historyTotalCount > 0
-                          ? `（已显示 ${messages.length}/${historyTotalCount}）`
+                          ? translateUi("（已显示 {v0}/{v1}）", " (showing {v0}/{v1})", { v0: String(messages.length), v1: String(historyTotalCount) })
                           : null}
                       </>
                     )}
@@ -10956,7 +10974,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                           type="button"
                           variant="ghost"
                         >
-                          展开更早 {collapseCut} 条消息
+                          {translateUi("展开更早", "Show earlier ")} {collapseCut} {translateUi("条消息", " messages")}
                         </Button>
                       </div>
                     ) : null}
@@ -11058,11 +11076,11 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                       }
                       branchDisabledReason={
                         !persisted
-                          ? "回答持久化后才能创建分支"
+                          ? translateUi("回答持久化后才能创建分支", "Wait until this response is saved before branching")
                           : message.session_id !== sessionId
-                            ? "请先切换到该回答所属的会话版本"
+                            ? translateUi("请先切换到该回答所属的会话版本", "Switch to the conversation version containing this response first")
                             : status !== "ready" || branch.isPending
-                              ? "当前操作完成后才能创建分支"
+                              ? translateUi("当前操作完成后才能创建分支", "Wait for the current operation before branching")
                               : undefined
                       }
                       componentsInteractive={
@@ -11126,7 +11144,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                               )
                               ?.content?.trim() ?? "";
                           if (!prompt) {
-                            toast.error("未找到原始绘图提示词，无法重试。");
+                            toast.error(translateUi("未找到原始绘图提示词，无法重试。", "The original image prompt was not found. Unable to retry."));
                             return;
                           }
                           setImageRetryChoice(
@@ -11156,17 +11174,17 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                       }
                       retryDisabledReason={
                         !persisted
-                          ? "回答持久化后才能重试"
+                          ? translateUi("回答持久化后才能重试", "Wait until this response is saved before retrying")
                           : sessionIsClosed
-                            ? "会话已结束；请创建分支或新会话继续学习"
+                            ? translateUi("会话已结束；请创建分支或新会话继续学习", "This conversation has ended. Create a branch or new chat to continue")
                             : status !== "ready" || retry.isPending
-                              ? "当前操作完成后才能重试"
+                              ? translateUi("当前操作完成后才能重试", "Wait for the current operation before retrying")
                               : imageAnswer && message.session_id !== sessionId
-                                ? "请先切换到该回答所属的会话版本"
+                                ? translateUi("请先切换到该回答所属的会话版本", "Switch to the conversation version containing this response first")
                                 : imageAnswer && !imageProviders.length
-                                  ? "当前工作区没有已启用的绘图 Provider"
+                                  ? translateUi("当前工作区没有已启用的绘图 Provider", "No image provider is enabled for this workspace")
                                   : imageAnswer
-                                    ? "重试绘图（可切换绘图模型）"
+                                    ? translateUi("重试绘图（可切换绘图模型）", "Retry image generation (you can change the model)")
                                     : undefined
                       }
                       onOpenProviderSettings={() =>
@@ -11188,17 +11206,17 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                                   });
                                   if (res.skipped) {
                                     toast.warning(
-                                      "当前上下文没有可压缩的早期消息，请尝试精简当前输入或开启新会话",
+                                      translateUi("当前上下文没有可压缩的早期消息，请尝试精简当前输入或开启新会话", "There are no earlier messages to compact. Shorten your input or start a new chat"),
                                     );
                                     return;
                                   }
-                                  toast.success("已压缩上下文，请确认重试配置或直接重试");
+                                  toast.success(translateUi("已压缩上下文，请确认重试配置或直接重试", "Context compacted. Check retry settings or retry now"));
                                   openRetryMenu(message);
                                 } catch (compactError) {
                                   toast.error(
                                     compactError instanceof Error
                                       ? compactError.message
-                                      : "上下文压缩失败",
+                                      : translateUi("上下文压缩失败", "Context compaction failed"),
                                   );
                                 }
                               })();
@@ -11250,19 +11268,19 @@ ${detail.text!.trim()}` : detail.text!.trim(),
 
       {selectionMenu ? (
         <div
-          aria-label="划词操作"
+          aria-label={translateUi("划词操作", "Selected text actions")}
           className="chat-selection-menu"
           role="toolbar"
           style={{ left: selectionMenu.left, top: selectionMenu.top }}
         >
           <Button
-            aria-label={selectionCopy.copied ? "划词文本已复制" : "复制划词文本"}
+            aria-label={selectionCopy.copied ? translateUi("划词文本已复制", "Selected text copied") : translateUi("复制划词文本", "Copy selected text")}
             onClick={() => void selectionCopy.copy(selectionMenu.selected_text)}
             size="xs"
             variant="ghost"
           >
             {selectionCopy.copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-            {selectionCopy.copied ? "已复制" : "复制"}
+            {selectionCopy.copied ? translateUi("已复制", "Copied") : translateUi("复制", "Copy")}
           </Button>
           <Button
             onClick={() => {
@@ -11275,7 +11293,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             variant="ghost"
           >
             <MessageSquareQuote className="size-3.5" />
-            引用
+            {translateUi("引用", "Quote")}
           </Button>
           <Button
             disabled={
@@ -11289,7 +11307,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               setSelectionMenu(null);
               // Unmatched multi-line selections still fire the prompt; they
               // just omit selection_context so the backend never 409s.
-              void send(`请解释这段内容：${quote}`, {
+              void send(translateUi("请解释这段内容：{v0}", "Explain this passage: {v0}", { v0: String(quote) }), {
                 generationMode: "text",
                 selectionContext: context,
               });
@@ -11297,7 +11315,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             size="xs"
             variant="ghost"
           >
-            解释
+            {translateUi("解释", "Explain")}
           </Button>
           <Button
             onClick={() => handleTranslateSelection(selectionMenu)}
@@ -11305,10 +11323,10 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             variant="ghost"
           >
             <Languages className="size-3.5" />
-            翻译
+            {translateUi("翻译", "Translate")}
           </Button>
           <Button
-            aria-label="关闭划词操作"
+            aria-label={translateUi("关闭划词操作", "Close selected text actions")}
             onClick={() => setSelectionMenu(null)}
             size="icon-xs"
             variant="ghost"
@@ -11320,7 +11338,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
 
       {activeTranslationPopover && activeTranslationRecord ? (
         <div
-          aria-label="划词翻译结果"
+          aria-label={translateUi("划词翻译结果", "Selected text translation")}
           className="chat-translation-popover"
           data-placement={translationPopoverPos?.placement ?? "bottom"}
           ref={translationPopoverRef}
@@ -11338,14 +11356,14 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           <div className="chat-translation-popover__header">
             <span className="chat-translation-popover__title">
               <Languages className="size-3.5" />
-              译文
+              {translateUi("译文", "Translation")}
             </span>
             <div className="chat-translation-popover__actions">
               {activeTranslationRecord.status === "ready" &&
               activeTranslationRecord.translatedText ? (
                 <Button
                   aria-label={
-                    translationCopy.copied ? "译文已复制" : "复制译文"
+                    translationCopy.copied ? translateUi("译文已复制", "Translation copied") : translateUi("复制译文", "Copy translation")
                   }
                   onClick={() =>
                     void translationCopy.copy(
@@ -11353,7 +11371,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     )
                   }
                   size="icon-xs"
-                  title="复制译文"
+                  title={translateUi("复制译文", "Copy translation")}
                   variant="ghost"
                 >
                   {translationCopy.copied ? (
@@ -11364,7 +11382,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 </Button>
               ) : null}
               <Button
-                aria-label="移除翻译下划线"
+                aria-label={translateUi("移除翻译下划线", "Remove translation underline")}
                 onClick={() => {
                   removeSelectionTranslation(
                     sessionId,
@@ -11376,13 +11394,13 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   setActiveTranslationPopover(null);
                 }}
                 size="xs"
-                title="移除下划线"
+                title={translateUi("移除下划线", "Remove underline")}
                 variant="ghost"
               >
-                清除
+                {translateUi("清除", "Clear")}
               </Button>
               <Button
-                aria-label="关闭翻译浮窗"
+                aria-label={translateUi("关闭翻译浮窗", "Close translation popup")}
                 onClick={() => setActiveTranslationPopover(null)}
                 size="icon-xs"
                 variant="ghost"
@@ -11395,12 +11413,12 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             {activeTranslationRecord.status === "loading" ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <LoaderCircle className="size-3.5 animate-spin" />
-                <span>正在翻译…</span>
+                <span>{translateUi("正在翻译…", "Translating…")}</span>
               </div>
             ) : activeTranslationRecord.status === "error" ? (
               <div className="flex flex-col gap-2">
                 <p className="text-xs text-destructive">
-                  {activeTranslationRecord.error || "翻译失败"}
+                  {activeTranslationRecord.error || translateUi("翻译失败", "Translation failed")}
                 </p>
                 <Button
                   className="self-start"
@@ -11411,7 +11429,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   variant="outline"
                 >
                   <RefreshCcw className="size-3" />
-                  重试
+                  {translateUi("重试", "Retry")}
                 </Button>
               </div>
             ) : (
@@ -11432,7 +11450,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           <SandboxReadinessNotice workspaceId={workspaceId} />
         ) : null}
         {pendingFiles.length ? (
-          <div className="mb-2 flex flex-wrap gap-2" aria-label="待发送附件">
+          <div className="mb-2 flex flex-wrap gap-2" aria-label={translateUi("待发送附件", "Pending attachments")}>
             {pendingFiles.map((file) => (
               <Badge className="gap-1" key={file.id} variant="secondary">
                 {file.mime_type.toLowerCase().startsWith("image/") ? (
@@ -11442,7 +11460,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 )}
                 <span className="max-w-52 truncate">{file.original_name}</span>
                 <button
-                  aria-label={`移除附件 ${file.original_name}`}
+                  aria-label={translateUi("移除附件 {v0}", "Remove attachment {v0}", { v0: String(file.original_name) })}
                   className="ml-1 rounded-sm hover:text-destructive"
                   onClick={() =>
                     setPendingFiles((current) =>
@@ -11457,21 +11475,21 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             ))}
           </div>
         ) : null}
-        {providers.isError ? <ComposerFeedback id={`${mentionMenuId}-provider`} notice={{ message: "未能载入模型配置", tone: "error", action: { label: "重新加载", onClick: () => void providers.refetch() } }} />
-          : !providers.isPending && !activeGenerationProvider ? <ComposerFeedback id={`${mentionMenuId}-provider`} notice={{ message: generationMode === "image" ? "尚未配置绘图模型" : "尚未配置对话模型", action: { label: "配置模型", onClick: configureModels } }} />
-          : !providers.isPending && !discoveredModels?.isPending && !discoveredImageModels?.isPending && !activeGenerationModelId ? <ComposerFeedback id={`${mentionMenuId}-provider`} notice={{ message: "请选择可用的模型", action: { label: "选择模型", onClick: () => setModelMenuOpen(true) } }} /> : null}
-        {closeSessionMutation.isPending ? <ComposerFeedback id={`${mentionMenuId}-closing`} notice={{ message: "正在结束学习会话…" }} />
-          : sessionIsClosed ? <ComposerFeedback id={`${mentionMenuId}-closed`} notice={{ message: "会话已结束，既有消息仍可查看。", action: { label: "新会话", onClick: () => navigate(`/w/${workspaceId}/chat/new`) } }} /> : null}
+        {providers.isError ? <ComposerFeedback id={`${mentionMenuId}-provider`} notice={{ message: translateUi("未能载入模型配置", "Failed to load model configuration"), tone: "error", action: { label: translateUi("重新加载", "Reload"), onClick: () => void providers.refetch() } }} />
+          : !providers.isPending && !activeGenerationProvider ? <ComposerFeedback id={`${mentionMenuId}-provider`} notice={{ message: generationMode === "image" ? translateUi("尚未配置绘图模型", "No image model configured") : translateUi("尚未配置对话模型", "No chat model configured"), action: { label: translateUi("配置模型", "Configure models"), onClick: configureModels } }} />
+          : !providers.isPending && !discoveredModels?.isPending && !discoveredImageModels?.isPending && !activeGenerationModelId ? <ComposerFeedback id={`${mentionMenuId}-provider`} notice={{ message: translateUi("请选择可用的模型", "Select an available model"), action: { label: translateUi("选择模型", "Select model"), onClick: () => setModelMenuOpen(true) } }} /> : null}
+        {closeSessionMutation.isPending ? <ComposerFeedback id={`${mentionMenuId}-closing`} notice={{ message: translateUi("正在结束学习会话…", "Ending learning conversation…") }} />
+          : sessionIsClosed ? <ComposerFeedback id={`${mentionMenuId}-closed`} notice={{ message: translateUi("会话已结束，既有消息仍可查看。", "This conversation has ended. Existing messages are still available."), action: { label: translateUi("新会话", "New chat"), onClick: () => navigate(`/w/${workspaceId}/chat/new`) } }} /> : null}
         {graphAction !== "none" ? (
           <div className="chat-graph-action" role="status">
             <Network className="size-3.5" />
             <span>
               {graphAction === "propose_create"
-                ? "下一条消息将生成新图谱提案，确认后再应用"
-                : "图谱变更已开启：将围绕当前节点细化/增补子节点，并与现有概念去重"}
+                ? translateUi("下一条消息将生成新图谱提案，确认后再应用", "The next message will generate a graph proposal for your approval")
+                : translateUi("图谱变更已开启：将围绕当前节点细化/增补子节点，并与现有概念去重", "Graph changes enabled: refine or add child nodes without duplicating existing concepts")}
             </span>
             <Button
-              aria-label="取消图谱变更操作"
+              aria-label={translateUi("取消图谱变更操作", "Cancel graph changes")}
               onClick={() => setGraphAction("none")}
               size="icon-xs"
               variant="ghost"
@@ -11480,27 +11498,24 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             </Button>
           </div>
         ) : null}
-        {longGoal.data ? (
-          <ChatGoalPanel key={longGoal.data.id} workspaceId={workspaceId} sessionId={sessionId} goal={longGoal.data} readOnly={sessionIsClosed} />
-        ) : null}
         {requireStreamSvg && !goalMode && generationMode === "text" ? (
-          <div className="chat-image-action" role="group" aria-label="精致解答已开启">
+          <div className="chat-image-action" role="group" aria-label={translateUi("精致解答已开启", "Detailed answers enabled")}>
             <Sparkles aria-hidden="true" className="size-3.5" />
-            <span>精致解答</span>
-            <Button aria-label="关闭精致解答" onClick={() => setRequireStreamSvg(false)} size="icon-xs" type="button" variant="ghost">
+            <span>{translateUi("精致解答", "Detailed answers")}</span>
+            <Button aria-label={translateUi("关闭精致解答", "Disable detailed answers")} onClick={() => setRequireStreamSvg(false)} size="icon-xs" type="button" variant="ghost">
               <X aria-hidden="true" className="size-3" />
             </Button>
           </div>
         ) : null}
         {!goalMode && generationMode === "image" ? (
-          <div className="chat-image-controls" role="group" aria-label="绘图设置">
+          <div className="chat-image-controls" role="group" aria-label={translateUi("绘图设置", "Image settings")}>
             <div className="chat-image-action" role="status">
               <ImageIcon className="size-3.5" />
               <span>
-                绘图 · {activeGenerationProvider?.display_name} / {activeGenerationModelId}
+                {translateUi("绘图 ·", "Image · ")} {activeGenerationProvider?.display_name} / {activeGenerationModelId}
               </span>
               <Button
-                aria-label="退出绘图模式"
+                aria-label={translateUi("退出绘图模式", "Exit image mode")}
                 onClick={() => setGenerationMode("text")}
                 size="icon-xs"
                 variant="ghost"
@@ -11513,7 +11528,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               value={imageSize}
             >
               <SelectTrigger
-                aria-label="选择图片比例"
+                aria-label={translateUi("选择图片比例", "Select aspect ratio")}
                 className="chat-image-size-select"
               >
                 <SelectValue>{imageSizeOption.label}</SelectValue>
@@ -11535,72 +11550,28 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               size="xs"
               title={
                 imageEditEnabled
-                  ? "添加参考图片，使用当前绘图模型编辑"
-                  : "当前绘图模型不支持图生图"
+                  ? translateUi("添加参考图片，使用当前绘图模型编辑", "Add reference images to edit with this model")
+                  : translateUi("当前绘图模型不支持图生图", "This model does not support image-to-image generation")
               }
               variant="outline"
             >
               <FilePlus2 className="size-3.5" />
-              {pendingFiles.length ? `参考图 ${pendingFiles.length}` : "添加参考图"}
+              {pendingFiles.length ? translateUi("参考图 {v0}", "Reference image {v0}", { v0: String(pendingFiles.length) }) : translateUi("添加参考图", "Add reference image")}
             </Button>
           </div>
         ) : null}
-        {isListening ? (
-          <span
-            className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground"
-            title="当前语音识别语言（设置页可修改）"
-          >
-            {asrLanguageLabel}
-          </span>
-        ) : null}
-        {(isListening || dictationFinalizing) &&
-        (dictationCleanupSessionRef.current?.pending ||
-          dictationCleanupSessionRef.current?.cleaned) ? (
-          <button
-            className="chat-dictation-polish"
-            onClick={saveDictatedHotwords}
-            title="把本次听写文本中的关键词加入热词表，提升后续语音识别准确度"
-            type="button"
-          >
-            <span>存入热词表</span>
-            <em>
-              新增{" "}
-              {extractHotwordCandidates(
-                [
-                  dictationCleanupSessionRef.current?.pending,
-                  dictationCleanupSessionRef.current?.cleaned,
-                ]
-                  .filter(Boolean)
-                  .join(" "),
-                asrHotwords,
-              ).length}
-            </em>
-          </button>
-        ) : null}
-        {dictationFinalizing === "polishing" ? (
-          <button
-            aria-label="正在润色语音转写，点击跳过并保留原始转写"
-            className="chat-dictation-polish"
-            onClick={skipDictationFinalizing}
-            title="点击跳过收尾，立即保留已有文本"
-            type="button"
-          >
-            <LoaderCircle className="size-3.5 animate-spin" />
-            <span>正在润色语音转写…</span>
-            <em>点击跳过</em>
-          </button>
-        ) : null}
-        {stopState.phase !== "idle" ? <div role="status" aria-live="polite" className="flex items-center gap-2 text-xs text-muted-foreground"><span>{stopState.phase === "requesting" ? "正在请求停止，等待服务端确认…" : "停止未确认，任务可能仍在运行。"}{stopState.detail ? ` ${stopState.detail}` : ""}</span><Button size="xs" variant="outline" disabled={stopState.phase === "requesting"} onClick={() => void stopCurrentGeneration()}>重试停止</Button></div> : null}
+        {dictationFinalizing === "polishing" ? <DictationFinishing onSkip={skipDictationFinalizing} options={dictationOptions} /> : null}
+        {stopState.phase !== "idle" ? <div role="status" aria-live="polite" className="flex items-center gap-2 text-xs text-muted-foreground"><span>{stopState.phase === "requesting" ? translateUi("正在请求停止，等待服务端确认…", "Requesting stop. Waiting for server confirmation…") : translateUi("停止未确认，任务可能仍在运行。", "Stop not confirmed. The task may still be running.")}{stopState.detail ? ` ${stopState.detail}` : ""}</span><Button size="xs" variant="outline" disabled={stopState.phase === "requesting"} onClick={() => void stopCurrentGeneration()}>{translateUi("重试停止", "Retry stop")}</Button></div> : null}
         {draftStorageWarning ? <p role="status" className="text-xs text-muted-foreground">{draftStorageWarning}</p> : null}
-        {missingAttachments.length ? <div role="alert" className="flex items-center gap-2 text-xs text-destructive"><span>以下本地附件未能恢复，请重新选择：{missingAttachments.join("、")}</span><Button size="xs" variant="ghost" onClick={() => setMissingAttachments([])}>知道了</Button></div> : null}
+        {missingAttachments.length ? <div role="alert" className="flex items-center gap-2 text-xs text-destructive"><span>{translateUi("以下本地附件未能恢复，请重新选择：", "These local attachments could not be restored. Select them again: ")}{missingAttachments.join("、")}</span><Button size="xs" variant="ghost" onClick={() => setMissingAttachments([])}>{translateUi("知道了", "Got it")}</Button></div> : null}
         {pendingSendQueue.length ? (
-          <div aria-label="待发送队列" className="chat-send-queue" role="region">
+          <div aria-label={translateUi("待发送队列", "Send queue")} className="chat-send-queue" role="region">
             {pendingSendQueue.map((item) => {
               const attachmentCount =
                 item.files.length + item.pendingFiles.length;
               return (
                 <div className="chat-send-queue__item" key={item.id}>
-                  <span className="chat-send-queue__badge">待发送</span>
+                  <span className="chat-send-queue__badge">{translateUi("待发送", "Queued")}</span>
                   <span className="chat-send-queue__text" title={item.text}>
                     {attachmentCount ? (
                       <span className="chat-send-queue__files">
@@ -11608,33 +11579,33 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                         {attachmentCount}
                       </span>
                     ) : null}
-                    {item.stickers.length ? <span aria-label={`${item.stickers.length} 张表情`} className="chat-send-queue__files"><Smile className="size-3" />{item.stickers.length}</span> : null}
-                    {item.text || (attachmentCount || item.longPaste !== null ? "附件消息" : "表情消息")}
+                    {item.stickers.length ? <span aria-label={translateUi("{v0} 张表情", "{v0} stickers", { v0: String(item.stickers.length) })} className="chat-send-queue__files"><Smile className="size-3" />{item.stickers.length}</span> : null}
+                    {item.text || (attachmentCount || item.longPaste !== null ? translateUi("附件消息", "Attachment message") : translateUi("表情消息", "Sticker message"))}
                   </span>
                   <span className="chat-send-queue__actions">
                     <button
-                      aria-label="重新编辑"
+                      aria-label={translateUi("重新编辑", "Edit again")}
                       className="chat-send-queue__action"
                       onClick={() => handleEditQueued(item)}
-                      title="重新编辑"
+                      title={translateUi("重新编辑", "Edit again")}
                       type="button"
                     >
                       <Pencil className="size-3.5" />
                     </button>
                     <button
-                      aria-label="打断当前回复并发送"
+                      aria-label={translateUi("打断当前回复并发送", "Interrupt and send")}
                       className="chat-send-queue__action chat-send-queue__action--send"
                       onClick={() => void handleInterruptSend(item)}
-                      title="打断当前回复并立即发送"
+                      title={translateUi("打断当前回复并立即发送", "Interrupt and send now")}
                       type="button"
                     >
                       <Send className="size-3.5" />
                     </button>
                     <button
-                      aria-label="取消发送"
+                      aria-label={translateUi("取消发送", "Cancel sending")}
                       className="chat-send-queue__action"
                       onClick={() => handleCancelQueued(item.id)}
-                      title="取消发送"
+                      title={translateUi("取消发送", "Cancel sending")}
                       type="button"
                     >
                       <X className="size-3.5" />
@@ -11684,12 +11655,17 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 voiceSnapshotForGating.transport,
                 voiceSnapshotForGating.state,
                 voiceSnapshotForGating.error,
+                true,
               )}
               {/* 模型 pin 的文案统一由 voiceModelPinText 给：它只在**真的换过模型**
                   时才有内容，缺失的模型名也绝不用占位符冒充——一个叫「新模型」的
                   模型并不存在，那是把上下文快照事件误当模型声明时的产物。 */}
-              {voiceModelPinText(voiceSnapshotForGating.modelPin)}
-              {voiceSnapshotForGating.transport === "connected" ? <VoiceActivityIndicator activity={voiceSnapshotForGating.foregroundActivity} /> : null}
+              <VoiceSessionDetails lines={[
+                voiceModelPinText(voiceSnapshotForGating.modelPin),
+                voiceSnapshotForGating.pipelineNotice,
+                showUnavailableCapabilityNotice ? `${translateUi("部分语音 Agent 能力暂不可用：", "Some voice agent capabilities are unavailable: ")}${voiceSnapshotForGating.agentCapabilities.filter(item => !item.available).map(item => `${item.description || item.id}（${item.reason || translateUi("配置或权限不足", "Configuration or permissions required")}）`).join("；")}` : null,
+              ]} />
+              {voiceSnapshotForGating.transport === "connected" ? <VoiceActivityIndicator activity={voiceSnapshotForGating.foregroundActivity} compact /> : null}
             </p>
             {voiceSnapshotForGating.playbackBlocked || voiceSnapshotForGating.transport === "error" ? (
               // 通话需要用户做一件事：浏览器按自动播放策略拦了导师的声音，或者连接失败
@@ -11698,26 +11674,21 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               <div className="chat-voice-recovery" role="status">
                 {voiceSnapshotForGating.playbackBlocked ? (
                   <>
-                    <span>浏览器拦住了导师的声音。</span>
+                    <span>{translateUi("浏览器拦住了导师的声音。", "Your browser blocked audio playback.")}</span>
                     <button onClick={() => void voiceSessionController.resumeRemoteAudio()} type="button">
-                      恢复声音
+                      {translateUi("恢复声音", "Resume audio")}
                     </button>
                   </>
                 ) : null}
                 {voiceSnapshotForGating.transport === "error" ? (
                   <>
-                    <span>可以重试连接。</span>
+                    <span>{translateUi("可以重试连接。", "You can retry the connection.")}</span>
                     <button onClick={() => void voiceSessionController.connect()} type="button">
-                      重试连接
+                      {translateUi("重试连接", "Retry connection")}
                     </button>
                   </>
                 ) : null}
               </div>
-            ) : null}
-            {showUnavailableCapabilityNotice ? (
-              <p className="chat-voice-degraded-note" role="status">
-                部分语音 Agent 能力暂不可用：{voiceSnapshotForGating.agentCapabilities.filter((item) => !item.available).map((item) => `${item.description || item.id}（${item.reason || "配置或权限不足"}）`).join("；")}
-              </p>
             ) : null}
             {voiceSnapshotForGating.degradedNotice ? (
               // 任何阶段降级都必须说出来，而不是只在「麦克风听不见你」时：
@@ -11730,18 +11701,6 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 role="status"
               >
                 {voiceSnapshotForGating.degradedNotice}
-              </p>
-            ) : null}
-            {voiceSnapshotForGating.pipelineNotice ? (
-              // 「前台要求关闭思考，但这个模型表达不出来」这类提醒必须说出来：通话本身
-              // 是好的，只是每轮首字明显变慢，用户不知道就会以为服务坏了。它不是降级
-              // （不放开文字输入、不静音麦克风），所以不进 degradedNotice。
-              <p
-                aria-live="polite"
-                className="chat-voice-degraded-note is-pipeline-notice"
-                role="status"
-              >
-                {voiceSnapshotForGating.pipelineNotice}
               </p>
             ) : null}
           </>
@@ -11805,6 +11764,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           level={voiceLevel}
           canceling={holdCanceling}
           finalizing={holdFinalizing || dictationFinalizing === "transcribing"}
+          extraActions={dictationOptions}
           onCancel={() => {
             dictationSendRequestedRef.current = false;
             if (voiceBarActive) { void endHoldDictation(false); return; }
@@ -11827,7 +11787,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         /> : null}
         {showMentionMenu ? (
           <div
-            aria-label="@ 命令与资料文件"
+            aria-label={translateUi("@ 命令与资料文件", "@ Commands and source files")}
             className="chat-mention-menu"
             id={mentionMenuId}
             role="listbox"
@@ -11852,7 +11812,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     <span>
                       <strong>@{file.original_name}</strong>
                       <small>
-                        资料库复用 · {file.parse_status}
+                        {translateUi("资料库复用 ·", "From library · ")} {file.parse_status}
                         {file.mime_type ? ` · ${file.mime_type}` : ""}
                       </small>
                     </span>
@@ -11890,6 +11850,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             })}
           </div>
         ) : null}
+        {longGoal.data ? (
+          <ChatGoalPanel key={longGoal.data.id} workspaceId={workspaceId} sessionId={sessionId} goal={longGoal.data} readOnly={sessionIsClosed} />
+        ) : null}
         <PromptInput
           key={composerInstanceKey}
           aria-hidden={voiceBarActive || isListening || dictationFinalizing === "transcribing" || undefined}
@@ -11909,8 +11872,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               showComposerNotice(
                 generationMode === "image"
                   ? imageEditEnabled
-                    ? "参考图仅支持 PNG、JPEG、WEBP 等图片格式。"
-                    : "当前绘图模型不支持参考图，请先切换绘图模型。"
+                    ? translateUi("参考图仅支持 PNG、JPEG、WEBP 等图片格式。", "Reference images must use formats such as PNG, JPEG or WEBP.")
+                    : translateUi("当前绘图模型不支持参考图，请先切换绘图模型。", "This model does not support reference images. Select another image model first.")
                   : error.message,
               );
               return;
@@ -11935,14 +11898,14 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             <button
               aria-controls={`${mentionMenuId}-input`}
               aria-expanded={composerEnlarged}
-              aria-label={composerEnlarged ? "收起输入框" : "展开输入框"}
+              aria-label={composerEnlarged ? translateUi("收起输入框", "Collapse composer") : translateUi("展开输入框", "Expand composer")}
               className="chat-composer__resize"
               onClick={() => {
                 setComposerEnlarged((current) => !current);
                 composerTextareaRef.current?.focus({ preventScroll: true });
               }}
               onMouseDown={(event) => event.preventDefault()}
-              title={composerEnlarged ? "收起输入框 (Esc)" : "展开输入框"}
+              title={composerEnlarged ? translateUi("收起输入框 (Esc)", "Collapse composer (Esc)") : translateUi("展开输入框", "Expand composer")}
               type="button"
             >
               {composerEnlarged ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
@@ -11950,7 +11913,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           ) : null}
           <ChatComposerStart>
             <ComposerActionMenu>
-                <DropdownMenuLabel>上下文</DropdownMenuLabel>
+                <DropdownMenuLabel>{translateUi("上下文", "Context")}</DropdownMenuLabel>
                 <PromptInputActionAddAttachments
                   disabled={
                     sessionIsClosed ||
@@ -11958,7 +11921,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     goalFlow.busy ||
                     (generationMode === "image" && !imageEditEnabled)
                   }
-                  label={generationMode === "image" ? "添加参考图片" : "添加资料"}
+                  label={generationMode === "image" ? translateUi("添加参考图片", "Add reference images") : translateUi("添加资料", "Add sources")}
                 />
                 {(["goal", "graph"] as const).map((id) => {
                   const command = composerCommands.find(
@@ -11974,13 +11937,13 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     >
                       <Icon className="size-4" />
                       {command.id === "goal" && goalMode
-                        ? "退出目标设定"
+                        ? translateUi("退出目标设定", "Exit goal setup")
                         : command.label}
                     </PromptInputActionMenuItem>
                   );
                 })}
                 <DropdownMenuSeparator />
-                <DropdownMenuLabel>模式与工具</DropdownMenuLabel>
+                <DropdownMenuLabel>{translateUi("模式与工具", "Modes & tools")}</DropdownMenuLabel>
                 <DropdownMenuCheckboxItem
                   checked={requireStreamSvg && generationMode === "text"}
                   className="gap-[9px]"
@@ -11991,7 +11954,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   }}
                 >
                   <Sparkles aria-hidden="true" className="size-4" />
-                  精致解答
+                  {translateUi("精致解答", "Detailed answers")}
                 </DropdownMenuCheckboxItem>
                 {(["long-goal", "search", "image"] as const).map((id) => {
                   const command = composerCommands.find(
@@ -12007,13 +11970,13 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     >
                       <Icon className="size-4" />
                       {command.id === "search" && searchRoute !== "disabled"
-                        ? "关闭网络搜索"
+                        ? translateUi("关闭网络搜索", "Disable web search")
                         : command.label}
                     </PromptInputActionMenuItem>
                   );
                 })}
                 <DropdownMenuSeparator />
-                <DropdownMenuLabel>学习工作流</DropdownMenuLabel>
+                <DropdownMenuLabel>{translateUi("学习工作流", "Learning workflows")}</DropdownMenuLabel>
                 {(["roadmap", "schedule", "progress", "practice", "usage"] as const).map(
                   (id) => {
                     const command = composerCommands.find(
@@ -12053,7 +12016,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               aria-autocomplete="list"
               aria-controls={showMentionMenu ? mentionMenuId : undefined}
               aria-expanded={showMentionMenu}
-              aria-label="输入消息"
+              aria-label={translateUi("输入消息", "Message")}
               aria-describedby={composerNotice ? `${mentionMenuId}-feedback` : undefined}
               className="chat-composer__textarea"
               id={`${mentionMenuId}-input`}
@@ -12232,7 +12195,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                      side={isPhoneLayout ? "bottom" : "top"}
                    >
                      <DropdownMenuLabel className="px-2.5 pb-1.5 pt-2 text-[13px] font-semibold text-foreground">
-                       绘图模型
+                       {translateUi("绘图模型", "Image model")}
                      </DropdownMenuLabel>
                      <ModelSelector
                        groups={imageModelGroups}
@@ -12246,9 +12209,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                          setModelMenuOpen(false);
                          navigate(`/w/${workspaceId}/settings/providers`);
                        }}
-                       searchLabel="搜索绘图模型"
-                       searchPlaceholder="搜索绘图模型"
-                       emptyText="暂无已配置的绘图模型"
+                       searchLabel={translateUi("搜索绘图模型", "Search image models")}
+                       searchPlaceholder={translateUi("搜索绘图模型", "Search image models")}
+                       emptyText={translateUi("暂无已配置的绘图模型", "No image models configured")}
                        search={modelSearch}
                        onSearchChange={setModelSearch}
                      />
@@ -12329,9 +12292,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                      <DropdownMenu>
                        <DropdownMenuTrigger asChild>
                          <PromptInputButton
-                           aria-label="更多输入工具"
+                           aria-label={translateUi("更多输入工具", "More input tools")}
                            className="chat-composer__more"
-                           tooltip="更多工具"
+                           tooltip={translateUi("更多工具", "More tools")}
                          >
                            <MoreHorizontal aria-hidden="true" className="size-[18px]" />
                          </PromptInputButton>
@@ -12351,8 +12314,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                              )}
                              <span>
                                {generationMode === "image"
-                                 ? "绘图模型"
-                                 : `生成配置（${modelTriggerChipLabel}）`}
+                                 ? translateUi("绘图模型", "Image model")
+                                 : translateUi("生成配置（{v0}）", "Generation settings ({v0})", { v0: String(modelTriggerChipLabel) })}
                              </span>
                            </DropdownMenuItem>
                          ) : null}
@@ -12369,7 +12332,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                             }}
                            >
                              <Smile className="size-4" />
-                             <span>表情与颜文字</span>
+                             <span>{translateUi("表情与颜文字", "Stickers & emoticons")}</span>
                            </DropdownMenuItem>
                          ) : null}
                        </DropdownMenuContent>
@@ -12379,7 +12342,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                );
              })()}
               {!voiceModeOpen ? <PromptInputButton
-                aria-label={isListening ? "停止语音输入" : "开始语音输入"}
+                aria-label={isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("开始语音输入", "Start dictation")}
                 aria-pressed={isListening}
                 className="chat-composer__microphone"
                 disabled={
@@ -12389,7 +12352,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   goalFlow.busy
                 }
                 onClick={toggleDictation}
-                tooltip={isListening ? "停止语音输入" : "语音输入"}
+                tooltip={isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("语音输入", "Voice input")}
               >
                 <Mic className="size-[18px]" />
               </PromptInputButton> : <VoiceComposerActions
@@ -12402,12 +12365,12 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               <PromptInputSubmit
               aria-label={
                 queueOnClick
-                  ? "发送消息（加入队列）"
+                  ? translateUi("发送消息（加入队列）", "Send message (queue)")
                   : composerShowsInterrupt ||
                       streamOrSubmitted ||
                       goalFlow.busy
-                    ? "中断回答"
-                    : "发送消息"
+                    ? translateUi("中断回答", "Stop response")
+                    : translateUi("发送消息", "Send message")
               }
               className={cn(
                 "chat-composer__submit",
@@ -12450,8 +12413,6 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 <ArrowUp className="size-4" />
               )}
               </PromptInputSubmit>
-            ) : voiceModeOpen ? (
-              <span aria-hidden="true" className="chat-composer__submit chat-composer__submit-placeholder" />
             ) : null}
             {voiceModeOpen || !showComposerSubmit ? (
               <VoiceCallControl
@@ -12506,12 +12467,12 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       </div>
       <Dialog open={Boolean(queueEditItem && queueEditItem.sessionId === sessionId)} onOpenChange={open => { if (!open) { setQueueEditItem(null); autoDispatchBlockedRef.current = false; } }}>
         <DialogContent>
-          <DialogHeader><DialogTitle>编辑待发送消息</DialogTitle><DialogDescription>附件和当前输入框草稿保持不变。</DialogDescription></DialogHeader>
-          <Textarea aria-label="编辑待发送消息正文" value={queueEditText} onChange={event => setQueueEditText(event.currentTarget.value)} />
-          {queueEditItem ? <p className="text-xs text-muted-foreground">{queueEditItem.files.length + queueEditItem.pendingFiles.length} 个附件，{queueEditItem.stickers.length} 张表情</p> : null}
+          <DialogHeader><DialogTitle>{translateUi("编辑待发送消息", "Edit queued message")}</DialogTitle><DialogDescription>{translateUi("附件和当前输入框草稿保持不变。", "Attachments and your current composer draft will remain unchanged.")}</DialogDescription></DialogHeader>
+          <Textarea aria-label={translateUi("编辑待发送消息正文", "Edit queued message text")} value={queueEditText} onChange={event => setQueueEditText(event.currentTarget.value)} />
+          {queueEditItem ? <p className="text-xs text-muted-foreground">{queueEditItem.files.length + queueEditItem.pendingFiles.length} {translateUi("个附件，", " attachments, ")}{queueEditItem.stickers.length} {translateUi("张表情", " stickers")}</p> : null}
           <DialogFooter>
-            <Button variant="outline" onClick={() => { setQueueEditItem(null); autoDispatchBlockedRef.current = false; }}>取消</Button>
-            <Button onClick={() => { const item = queueEditItem; if (!item || item.sessionId !== sessionId) return; setPendingSendQueue(current => current.map(entry => entry.id === item.id ? { ...entry, text: queueEditText } : entry)); if (item.serverTurnId && sessionId !== "new") { void updateQueuedTurn(sessionId, item.serverTurnId, { content: queueEditText }).catch(() => undefined); } setQueueEditItem(null); autoDispatchBlockedRef.current = false; }}>保存</Button>
+            <Button variant="outline" onClick={() => { setQueueEditItem(null); autoDispatchBlockedRef.current = false; }}>{translateUi("取消", "Cancel")}</Button>
+            <Button onClick={() => { const item = queueEditItem; if (!item || item.sessionId !== sessionId) return; setPendingSendQueue(current => current.map(entry => entry.id === item.id ? { ...entry, text: queueEditText } : entry)); if (item.serverTurnId && sessionId !== "new") { void updateQueuedTurn(sessionId, item.serverTurnId, { content: queueEditText }).catch(() => undefined); } setQueueEditItem(null); autoDispatchBlockedRef.current = false; }}>{translateUi("保存", "Save")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -12539,14 +12500,14 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>重试绘图</DialogTitle>
+            <DialogTitle>{translateUi("重试绘图", "Retry image generation")}</DialogTitle>
             <DialogDescription>
-              选择绘图模型后，将使用原始提示词重新生成一张图片，结果会作为一条新回答发送。
+              {translateUi("选择绘图模型后，将使用原始提示词重新生成一张图片，结果会作为一条新回答发送。", "Select an image model to regenerate from the original prompt. The result will be sent as a new response.")}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4">
             <div className="grid gap-2">
-              <Label htmlFor="image-retry-model">绘图模型</Label>
+              <Label htmlFor="image-retry-model">{translateUi("绘图模型", "Image model")}</Label>
               <Select
                 disabled={!availableImageModelChoices.length}
                 onValueChange={setImageRetryChoice}
@@ -12556,8 +12517,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   <SelectValue
                     placeholder={
                       availableImageModelChoices.length
-                        ? "选择绘图模型"
-                        : "正在载入绘图模型…"
+                        ? translateUi("选择绘图模型", "Select image model")
+                        : translateUi("正在载入绘图模型…", "Loading image models…")
                     }
                   />
                 </SelectTrigger>
@@ -12575,13 +12536,13 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             </div>
             {imageRetryTarget ? (
               <p className="line-clamp-3 text-xs text-muted-foreground">
-                提示词：{imageRetryTarget.prompt}
+                {translateUi("提示词：", "Prompt: ")}{imageRetryTarget.prompt}
               </p>
             ) : null}
           </div>
           <DialogFooter>
             <Button onClick={() => setImageRetryTarget(null)} variant="outline">
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               disabled={
@@ -12592,7 +12553,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               onClick={submitImageRetry}
             >
               <ImageIcon className="size-4" />
-              重新生成
+              {translateUi("重新生成", "Regenerate")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -12605,9 +12566,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>结束本次学习并复盘？</DialogTitle>
+            <DialogTitle>{translateUi("结束本次学习并复盘？", "End this learning conversation and review?")}</DialogTitle>
             <DialogDescription>
-              结束后将停止向这个会话提交新消息，并立即按同一掌握度规则复盘已关联的学习证据。既有消息、版本、附件和证据会保留；如需继续探索，可从现有回答创建分支或新会话。
+              {translateUi("结束后将停止向这个会话提交新消息，并立即按同一掌握度规则复盘已关联的学习证据。既有消息、版本、附件和证据会保留；如需继续探索，可从现有回答创建分支或新会话。", "New messages will be disabled and linked learning evidence will be reviewed using the same mastery rules. Existing messages, versions, attachments and evidence will be kept. Create a branch or new chat to continue exploring.")}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -12616,7 +12577,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               onClick={() => setCloseDialogOpen(false)}
               variant="outline"
             >
-              继续学习
+              {translateUi("继续学习", "Continue learning")}
             </Button>
             <Button
               disabled={closeSessionMutation.isPending}
@@ -12627,7 +12588,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               ) : (
                 <Check className="size-4" />
               )}
-              {closeSessionMutation.isPending ? "正在结束…" : "确认结束并复盘"}
+              {closeSessionMutation.isPending ? translateUi("正在结束…", "Ending…") : translateUi("确认结束并复盘", "End and review")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -12643,16 +12604,16 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>拒绝这份图谱提案？</DialogTitle>
+            <DialogTitle>{translateUi("拒绝这份图谱提案？", "Reject this graph proposal?")}</DialogTitle>
             <DialogDescription>
-              拒绝只会结束本次待审提案，不会修改正式图谱。理由可选，便于后续对话继续调整。
+              {translateUi("拒绝只会结束本次待审提案，不会修改正式图谱。理由可选，便于后续对话继续调整。", "Rejecting closes this proposal without changing the published graph. You may add a reason to guide future revisions.")}
             </DialogDescription>
           </DialogHeader>
           <Textarea
-            aria-label="拒绝图谱提案的理由"
+            aria-label={translateUi("拒绝图谱提案的理由", "Reason for rejecting this proposal")}
             disabled={reviewGraphChange.isPending}
             onChange={(event) => setRejectReason(event.currentTarget.value)}
-            placeholder="例如：节点粒度太粗，请拆分后重新生成（可不填）"
+            placeholder={translateUi("例如：节点粒度太粗，请拆分后重新生成（可不填）", "For example: split the broad nodes into smaller ones (optional)")}
             value={rejectReason}
           />
           <DialogFooter>
@@ -12664,7 +12625,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               }}
               variant="outline"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               disabled={!rejectProposalId || reviewGraphChange.isPending}
@@ -12678,7 +12639,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               }}
               variant="destructive"
             >
-              {reviewGraphChange.isPending ? "正在拒绝…" : "确认拒绝"}
+              {reviewGraphChange.isPending ? translateUi("正在拒绝…", "Rejecting…") : translateUi("确认拒绝", "Confirm rejection")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -12688,6 +12649,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
 }
 
 export function VersionsPage() {
+  useUiLocale();
   const { sessionId = "", workspaceId = "" } = useParams();
   const queryClient = useQueryClient();
   const [messageId, setMessageId] = useState("");
@@ -12720,7 +12682,7 @@ export function VersionsPage() {
   const confirm = useMutation({
     mutationFn: () => confirmCompositeDraft(draftId),
     onSuccess: () => {
-      toast.success("合并版本已保存并设为当前版本");
+      toast.success(translateUi("合并版本已保存并设为当前版本", "Merged version saved and set as current"));
       setDraftId("");
       setSelected([]);
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "messages", sessionId) });
@@ -12731,12 +12693,12 @@ export function VersionsPage() {
   return (
     <PageFrame>
       <PageIntro
-        description="重试、换模型和创建分支都产生新版本或新 Session，原回答与 Provider Trace 不会被覆盖。"
+        description={translateUi("重试、换模型和创建分支都产生新版本或新 Session，原回答与 Provider Trace 不会被覆盖。", "Retries, model changes and branches create new versions or conversations. Original responses and provider traces are preserved.")}
         eyebrow="Session history"
-        title="会话分支与版本对比"
+        title={translateUi("会话分支与版本对比", "Branches & version comparison")}
       />
       <Surface className="p-5">
-        <SectionHeading title="选择助手消息" />
+        <SectionHeading title={translateUi("选择助手消息", "Select assistant message")} />
         <Select
           onValueChange={(value) => {
             setMessageId(value);
@@ -12745,7 +12707,7 @@ export function VersionsPage() {
           value={targetId}
         >
           <SelectTrigger className="mt-4">
-            <SelectValue placeholder="选择消息" />
+            <SelectValue placeholder={translateUi("选择消息", "Select message")} />
           </SelectTrigger>
           <SelectContent>
             {assistants.map((item) => (
@@ -12765,10 +12727,10 @@ export function VersionsPage() {
               size="sm"
             >
               <GitCompareArrows className="size-4" />
-              合并所选版本
+              {translateUi("合并所选版本", "Merge selected versions")}
             </Button>
           }
-          title="真实版本"
+          title={translateUi("真实版本", "Saved versions")}
         />
         {versions.data?.length ? (
           <label className="mt-4 flex w-fit cursor-pointer items-center gap-2 text-sm">
@@ -12780,7 +12742,7 @@ export function VersionsPage() {
                 setSelected(checked === true ? (versions.data ?? []).map((version) => version.id) : [])
               }
             />
-            全选版本
+            {translateUi("全选版本", "Select all versions")}
           </label>
         ) : null}
         <div className="mt-4 grid gap-4 lg:grid-cols-2">
@@ -12809,7 +12771,7 @@ export function VersionsPage() {
         </div>
         {!versions.data?.length ? (
           <p className="py-8 text-center text-sm text-muted-foreground">
-            该消息还没有可比较版本。
+            {translateUi("该消息还没有可比较版本。", "This message has no versions to compare yet.")}
           </p>
         ) : null}
       </Surface>
@@ -12821,21 +12783,21 @@ export function VersionsPage() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>确认合并后的新版本</DialogTitle>
+            <DialogTitle>{translateUi("确认合并后的新版本", "Confirm merged version")}</DialogTitle>
             <DialogDescription>
-              来源版本会永久保留；确认后新版本自动成为当前展示版本。
+              {translateUi("来源版本会永久保留；确认后新版本自动成为当前展示版本。", "Source versions will be preserved. The new version becomes current after confirmation.")}
             </DialogDescription>
           </DialogHeader>
           <Textarea className="min-h-64" readOnly value={draftContent} />
           <div className="flex justify-end gap-2">
             <Button onClick={() => setDraftId("")} variant="outline">
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               disabled={confirm.isPending}
               onClick={() => confirm.mutate()}
             >
-              {confirm.isPending ? "保存中…" : "确认并设为当前版本"}
+              {confirm.isPending ? translateUi("保存中…", "Saving…") : translateUi("确认并设为当前版本", "Confirm and set as current")}
             </Button>
           </div>
         </DialogContent>

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { AdvancedSettings } from './settings-primitives';
@@ -50,7 +51,7 @@ function useTaskModelSettings() {
             queryClient.setQueryData(workspaceQueryKey(workspaceId!, "memory-enhancement"), view);
             toast.success(view.cache_invalidated
                 ? "已切换 Embedding 模型：语义召回已降级，需重建索引"
-                : "记忆设置已更新");
+                : translateUi("记忆设置已更新", "Memory settings updated"));
         },
     });
     const embeddingSwitchInvalidates = (patch: MemoryEnhancementUpdateRequest): boolean => {
@@ -221,6 +222,7 @@ export function TaskModelSettings() {
     return <TaskModelSettingsForm key={workspaceId}/>;
 }
 function TaskModelSettingsForm() {
+  useUiLocale();
     const { embeddingModelDraft, setEmbeddingModelDraft, embeddingDimensionsDraft, setEmbeddingDimensionsDraft, embeddingQueryInstDraft, setEmbeddingQueryInstDraft, embeddingDocInstDraft, setEmbeddingDocInstDraft, saveEmbeddingProviderParams, manualDirty, saveManualEmbeddingConfig, settings, memoryEnhancement, providers, saveFeatureModel, featureModelChoices, autoTitleModel, suggestedPromptsModel, dictationCleanupModel, exerciseModel, saveMemoryEnhancement, memoryModelChoices, memoryModelValue, auth, embeddingProviders, applyEmbeddingPatch, selectedEmbeddingProvider, embeddingDiscovery, visibleEmbeddingModels, configuredEmbeddingModelNotice, pendingEmbeddingSwitch, setPendingEmbeddingSwitch } = useTaskModelSettings();
     const ollamaConnectionFailed = ["ollama", "ollama_embedding"].includes(selectedEmbeddingProvider?.provider_type ?? "") &&
         /connection refused|econnrefused|errno 111|10061|all connection attempts failed/i.test(embeddingDiscovery.error?.message ?? "");
@@ -247,7 +249,7 @@ function TaskModelSettingsForm() {
             const parsed = parseFeatureModelValue(value);
             const patch = { provider_id: follow_conversation ? "" : (parsed.provider_id ?? ""), model_id: follow_conversation ? "" : (parsed.model_id ?? ""), follow_conversation };
             saveMemoryEnhancement.mutate({ extraction: patch, summarization: patch });
-        }} options={[{ value: FEATURE_MODEL_DEFAULT, label: "未配置" }, { value: FEATURE_MODEL_FOLLOW_CONVERSATION, label: "跟随对话模型" }, ...memoryModelChoices.map((choice) => ({ value: choice.value, label: choice.label + (featureModelChoices.some(item => item.value === choice.value) ? '' : '（当前配置，未发现或已停用）') }))]} placeholder="未配置" value={memoryModelValue}/></SettingRow><div className="rounded-xl border p-4">
+        }} options={[{ value: FEATURE_MODEL_DEFAULT, label: translateUi("未配置", "Not configured") }, { value: FEATURE_MODEL_FOLLOW_CONVERSATION, label: "跟随对话模型" }, ...memoryModelChoices.map((choice) => ({ value: choice.value, label: choice.label + (featureModelChoices.some(item => item.value === choice.value) ? '' : '（当前配置，未发现或已停用）') }))]} placeholder={translateUi("未配置", "Not configured")} value={memoryModelValue}/></SettingRow><div className="rounded-xl border p-4">
             <p className="text-sm font-medium">Embedding 模型</p>
             <p className="mt-1 text-xs text-muted-foreground">
               语义检索召回使用；在
@@ -272,7 +274,7 @@ function TaskModelSettingsForm() {
                 <SelectValue placeholder="选择 Embedding Provider"/>
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="none">未配置</SelectItem>
+                <SelectItem value="none">{translateUi("未配置", "Not configured")}</SelectItem>
                 {memoryEnhancement.data?.embedding.provider_id && !selectedEmbeddingProvider ? <SelectItem value={memoryEnhancement.data.embedding.provider_id} disabled>当前连接已删除或不可访问</SelectItem> : null}
                 {embeddingProviders.map((item) => (<SelectItem key={item.id} value={item.id} disabled={!item.enabled}>
                     {item.display_name}{!item.enabled ? "（已停用）" : ""}
@@ -332,7 +334,7 @@ function TaskModelSettingsForm() {
               ) : null}
               <div className="flex justify-end pt-1">
                 <Button size="sm" variant="outline" disabled={!selectedEmbeddingProvider?.enabled || !manualDirty || saveEmbeddingProviderParams.isPending || saveMemoryEnhancement.isPending} onClick={() => void saveManualEmbeddingConfig()}>
-                  {saveEmbeddingProviderParams.isPending || saveMemoryEnhancement.isPending ? "保存中…" : "保存配置"}
+                  {saveEmbeddingProviderParams.isPending || saveMemoryEnhancement.isPending ? translateUi("保存中…", "Saving…") : translateUi("保存配置", "Save settings")}
                 </Button>
               </div>
             </AdvancedSettings>
@@ -352,7 +354,7 @@ function TaskModelSettingsForm() {
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
-                  <AlertDialogCancel>取消</AlertDialogCancel>
+                  <AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel>
                   <AlertDialogAction onClick={() => {
             const patch = pendingEmbeddingSwitch;
             setPendingEmbeddingSwitch(null);

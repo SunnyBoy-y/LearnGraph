@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
@@ -74,6 +75,7 @@ function SharedMessageText({ text }: { text: string }) {
 }
 
 function PartRenderer({ part, role }: { part: Part; role: string }) {
+  useUiLocale();
   const type = String(part.type ?? "");
   const content = String(part.content ?? "");
   const data = (part.data ?? {}) as Record<string, unknown>;
@@ -101,7 +103,7 @@ function PartRenderer({ part, role }: { part: Part; role: string }) {
 
   if (type === "svg") {
     if (data.state === "removed") return null;
-    const title = typeof data.title === "string" && data.title ? data.title : "SVG 图形";
+    const title = typeof data.title === "string" && data.title ? data.title : translateUi("SVG 图形", "SVG graphic");
     return (
       <div className="share-part share-part--svg">
         <UnifiedArtifactCard part={{
@@ -116,8 +118,8 @@ function PartRenderer({ part, role }: { part: Part; role: string }) {
   if (REASONING_KINDS.has(type)) {
     return (
       <details className="share-reasoning">
-        <summary>思考过程</summary>
-        <ExpandableContent label="思考过程" lineLimit={18}>
+        <summary>{translateUi("思考过程", "Reasoning")}</summary>
+        <ExpandableContent label={translateUi("思考过程", "Reasoning")} lineLimit={18}>
           <div className="share-reasoning__body">{content}</div>
         </ExpandableContent>
       </details>
@@ -136,7 +138,7 @@ function PartRenderer({ part, role }: { part: Part; role: string }) {
               </a>
             ) : (
               <span>
-                [{index + 1}] {item.title || item.locator || "来源"}
+                [{index + 1}] {item.title || item.locator || translateUi("来源", "Source")}
               </span>
             )}
             {item.quote ? <blockquote>{item.quote}</blockquote> : null}
@@ -159,7 +161,7 @@ function PartRenderer({ part, role }: { part: Part; role: string }) {
             srcDoc={sandboxedHtmlPreviewDocument(snapshot.preview_html, {
               runtimeShim: false,
             })}
-            title="共享组件"
+            title={translateUi("共享组件", "Shared component")}
           />
         </div>
       );
@@ -168,7 +170,7 @@ function PartRenderer({ part, role }: { part: Part; role: string }) {
 
   // Degraded placeholder for reference-bearing / interactive parts.
   const name = String(data.name ?? "");
-  const reason = String(data.reason ?? "该附件或交互内容未随分享公开");
+  const reason = String(data.reason ?? translateUi("该附件或交互内容未随分享公开", "This attachment or interactive content is not public in this share"));
   return (
     <div className="share-degraded">
       {name ? `${name} · ${reason}` : reason}
@@ -177,6 +179,7 @@ function PartRenderer({ part, role }: { part: Part; role: string }) {
 }
 
 export function SessionShareViewPage() {
+  useUiLocale();
   const { token = "" } = useParams();
   const [data, setData] = useState<SessionSharePublicView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -197,7 +200,7 @@ export function SessionShareViewPage() {
       .catch((err: unknown) => {
         if (!cancelled) {
           setError(
-            err instanceof Error ? err.message : "分享不存在、已撤销或已过期",
+            err instanceof Error ? err.message : translateUi("分享不存在、已撤销或已过期", "Share not found, revoked or expired"),
           );
         }
       })
@@ -253,10 +256,10 @@ export function SessionShareViewPage() {
   }, [copyText]);
 
   return (
-    <div aria-label="会话分享" className="share-view" key={token} role="region" tabIndex={0}>
+    <div aria-label={translateUi("会话分享", "Conversation share")} className="share-view" key={token} role="region" tabIndex={0}>
       <header className="share-view__header">
         <div className="share-view__title">
-          <h1>{data?.title || "对话分享"}</h1>
+          <h1>{data?.title || translateUi("对话分享", "Shared conversation")}</h1>
           <span>
             {data
               ? `${data.message_count} 条消息 · 只读分享 · 不含记忆与文件`
@@ -264,37 +267,37 @@ export function SessionShareViewPage() {
           </span>
         </div>
         <div className="share-view__toolbar">
-          <button aria-label="缩小正文" disabled={fontScale <= 0.75} onClick={() => setFontScale((value) => Math.max(0.75, value - 0.1))} type="button">
+          <button aria-label={translateUi("缩小正文", "Decrease text size")} disabled={fontScale <= 0.75} onClick={() => setFontScale((value) => Math.max(0.75, value - 0.1))} type="button">
             <ZoomOut className="size-4" />
           </button>
           <span className="share-view__scale">{Math.round(fontScale * 100)}%</span>
-          <button aria-label="放大正文" disabled={fontScale >= 1.5} onClick={() => setFontScale((value) => Math.min(1.5, value + 0.1))} type="button">
+          <button aria-label={translateUi("放大正文", "Increase text size")} disabled={fontScale >= 1.5} onClick={() => setFontScale((value) => Math.min(1.5, value + 0.1))} type="button">
             <ZoomIn className="size-4" />
           </button>
-          <button aria-label={dark ? "切换浅色模式" : "切换深色模式"} onClick={toggleDark} type="button">
+          <button aria-label={dark ? translateUi("切换浅色模式", "Switch to light mode") : translateUi("切换深色模式", "Switch to dark mode")} onClick={toggleDark} type="button">
             {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
           </button>
-          <button aria-label={isFullscreen ? "退出全屏" : "进入全屏"} onClick={toggleFullscreen} type="button">
+          <button aria-label={isFullscreen ? translateUi("退出全屏", "Exit fullscreen") : translateUi("进入全屏", "Enter fullscreen")} onClick={toggleFullscreen} type="button">
             {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
           </button>
           <button disabled={loading || !!error || !copyText} onClick={() => void copyAll()} type="button">
             {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-            {copied ? "已复制" : "复制全文"}
+            {copied ? translateUi("已复制", "Copied") : translateUi("复制全文", "Copy full text")}
           </button>
         </div>
       </header>
 
       {loading ? (
-        <div className="share-view__state">正在加载分享…</div>
+        <div className="share-view__state">{translateUi("正在加载分享…", "Loading share…")}</div>
       ) : error ? (
         <div className="share-view__state share-view__state--error">
           <p>{error}</p>
           <p className="share-view__hint">
-            这个链接可能不存在、已被撤销，或已达到查看次数上限。
+            {translateUi("这个链接可能不存在、已被撤销，或已达到查看次数上限。", "This link may not exist, may have been revoked or may have reached its view limit.")}
           </p>
         </div>
       ) : !data?.messages.length ? (
-        <div className="share-view__state">该分享没有可显示的消息。</div>
+        <div className="share-view__state">{translateUi("该分享没有可显示的消息。", "This share has no messages to display.")}</div>
       ) : (
         <main
           className="share-view__thread"
@@ -326,7 +329,7 @@ export function SessionShareViewPage() {
       )}
 
       <footer className="share-view__footer">
-        由 LearnGraph 生成 · 只读分享
+        {translateUi("由 LearnGraph 生成 · 只读分享", "Created with LearnGraph · Read-only share")}
       </footer>
     </div>
   );

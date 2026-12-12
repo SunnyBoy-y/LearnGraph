@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -284,15 +285,15 @@ export function useRailConversationModel(
         onModelSearchChange={setModelSearch}
         trigger={
           <PromptInputButton
-            aria-label="选择响应模式、思考力度和模型"
+            aria-label={translateUi("选择响应模式、思考力度和模型", "Select response mode, reasoning effort and model")}
             className="chat-composer__mode"
             disabled={!modelProviders.length}
-            tooltip="生成配置"
+            tooltip={translateUi("生成配置", "Generation settings")}
             type="button"
           >
             <span>
               {responseMode === "fast"
-                ? "极速"
+                ? translateUi("极速", "Fast")
                 : thinkingLabels[effectiveThinkingMode]}
             </span>
             <ChevronDown aria-hidden="true" className="size-3.5" />

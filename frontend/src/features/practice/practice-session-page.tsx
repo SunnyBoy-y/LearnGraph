@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Lightbulb, LogOut, XCircle } from "lucide-react";
@@ -41,6 +42,7 @@ import { GraphNodeLink, PracticeModelSettingLink } from "./practice-shared";
 import { formatDay } from "./practice-format";
 
 export function PracticeSessionPage() {
+  useUiLocale();
   const { workspaceId: routeWorkspaceId = "", practiceSessionId = "" } = useParams();
   const auth = useAuth();
   const workspaceId = auth.workspaceId ?? routeWorkspaceId;
@@ -250,15 +252,15 @@ export function PracticeSessionPage() {
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">
-            {session.data.session.title || "练习"}
+            {session.data.session.title || translateUi("练习", "Practice")}
           </p>
           <h1 className="mt-1 text-xl font-semibold tracking-tight">
-            {answeredCount} / {total} 题
+            {answeredCount} / {total} {translateUi("题", " question")}
           </h1>
         </div>
         <div className="flex items-center gap-2">
           <StatePill
-            label={allAnswered ? "已完成" : "进行中"}
+            label={allAnswered ? translateUi("已完成", "Completed") : translateUi("进行中", "In progress")}
             status={allAnswered ? "approved" : "claimed"}
           />
           <Button
@@ -301,7 +303,7 @@ export function PracticeSessionPage() {
           <CheckCircle2 className="mx-auto size-8 text-primary" />
           <p className="mt-3 text-lg font-semibold">本次练习已答完</p>
           <p className="mt-1 text-sm text-muted-foreground">
-            共 {total} 题，其中 {items.filter((item) => item.state === "unanswered").length}{" "}
+            {translateUi("共", "Total ")} {total} 题，其中 {items.filter((item) => item.state === "unanswered").length}{" "}
             题尚未作答；首次正确率会按每题第一次作答统计。
           </p>
           <Button
@@ -366,7 +368,7 @@ export function PracticeSessionPage() {
                     <p className="flex items-center gap-2 text-sm font-semibold text-primary">
                       <CheckCircle2 className="size-4" />
                       {feedback.score_ratio >= 0.999
-                        ? "回答正确"
+                        ? translateUi("回答正确", "Correct answer")
                         : "回答正确（部分要点已覆盖）"}
                     </p>
                     {feedback.covered_points.length ? (
@@ -517,7 +519,7 @@ export function PracticeSessionPage() {
                     onClick={() => answerMutation.mutate()}
                     size="lg"
                   >
-                    {answerMutation.isPending ? "评分中…" : "提交答案"}
+                    {answerMutation.isPending ? "评分中…" : translateUi("提交答案", "Submit answer")}
                   </Button>
                 ) : (
                   <Button

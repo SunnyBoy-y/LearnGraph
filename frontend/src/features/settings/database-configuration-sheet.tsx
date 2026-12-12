@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Database, ShieldCheck, TriangleAlert } from "lucide-react";
@@ -55,6 +56,7 @@ export function DatabaseConfigurationSheet({
   onOpenChange,
   onSaved,
 }: DatabaseConfigurationSheetProps) {
+  useUiLocale();
   const { isSystemAdmin } = useAuth();
   const queryClient = useQueryClient();
   const configurations = useQuery({
@@ -202,7 +204,7 @@ export function DatabaseConfigurationSheet({
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="migration-db-username">用户名</Label>
+              <Label htmlFor="migration-db-username">{translateUi("用户名", "Username")}</Label>
               <Input
                 autoComplete="username"
                 id="migration-db-username"
@@ -213,7 +215,7 @@ export function DatabaseConfigurationSheet({
             </div>
             <div className="space-y-2">
               <Label htmlFor="migration-db-password">
-                密码{current?.password_configured ? "（留空则保持不变）" : ""}
+                {translateUi("密码", "Password")}{current?.password_configured ? "（留空则保持不变）" : ""}
               </Label>
               <Input
                 autoComplete="new-password"
@@ -268,7 +270,7 @@ export function DatabaseConfigurationSheet({
               type="button"
               variant="ghost"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
           </SheetFooter>
         </form>

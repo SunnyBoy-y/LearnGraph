@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
@@ -234,10 +234,13 @@ class ArtifactGatewayService:
             select(ArtifactShareToken).where(ArtifactShareToken.token_hash == digest)
         )
         now = utc_now()
+        expires_at = token.expires_at if token is not None else None
+        if expires_at is not None and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
         if (
             token is None
             or token.revoked_at is not None
-            or (token.expires_at is not None and token.expires_at <= now)
+            or (expires_at is not None and expires_at <= now)
             or (token.max_downloads is not None and token.download_count >= token.max_downloads)
         ):
             raise AppError(404, "artifact_share_not_found", "Artifact share was not found")
@@ -265,6 +268,7 @@ class ArtifactGatewayService:
                 ),
             )
             .values(download_count=ArtifactShareToken.download_count + 1)
+            .execution_options(synchronize_session=False)
         )
         if claimed.rowcount != 1:
             self.db.rollback()

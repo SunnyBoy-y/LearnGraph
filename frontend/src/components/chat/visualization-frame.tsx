@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState, type ReactNode } from "react";
 import { FullscreenPreview } from "./fullscreen-preview";
 import { InlineContent, type ContentAction } from "./inline-content";
@@ -11,7 +12,8 @@ export const ChartTheme = {
 
 type LegendItem = { id: string; label: string; color: string; value?: ReactNode; hidden?: boolean };
 export function ChartLegend({ items }: { items: LegendItem[] }) {
-  return <ul className="chart-legend" aria-label="图例">{items.map(({ id, label, color, value, hidden }) => (
+  useUiLocale();
+  return <ul className="chart-legend" aria-label={translateUi("图例", "Legend")}>{items.map(({ id, label, color, value, hidden }) => (
     <li key={id} data-hidden={hidden || undefined}><i aria-hidden="true" style={{ background: color }} /><span>{label}</span>{value != null && <strong>{value}</strong>}</li>
   ))}</ul>;
 }
