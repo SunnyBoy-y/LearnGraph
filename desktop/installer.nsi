@@ -1,4 +1,10 @@
 Unicode true
+!if /FileExists "${PAYLOAD_DIR}\learngraph.portable"
+  !error "Portable payloads must not be used for an installer. Build an unmarked package."
+!endif
+!if /FileExists "${PAYLOAD_DIR}\LearnGraphData\*.*"
+  !error "The payload contains portable user data. Build a clean package."
+!endif
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "x64.nsh"

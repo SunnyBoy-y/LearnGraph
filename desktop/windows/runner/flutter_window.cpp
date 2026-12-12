@@ -10,6 +10,7 @@
 
 #include "flutter/generated_plugin_registrant.h"
 #include "resource.h"
+#include "desktop_storage.h"
 #include "utils.h"
 
 namespace {
@@ -44,7 +45,10 @@ void OpenLocalTerminal(HWND owner) {
   if (!copied || copied >= MAX_PATH) return;
   PWSTR data = nullptr;
   std::filesystem::path work;
-  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &data))) {
+  const auto portable = PortableDataRoot();
+  if (!portable.empty()) {
+    work = portable / L"terminal-workspace";
+  } else if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &data))) {
     work = std::filesystem::path(data) / L"LearnGraphDesktop" / L"terminal-workspace";
     CoTaskMemFree(data);
   }

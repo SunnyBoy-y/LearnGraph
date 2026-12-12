@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 #include "flutter_window.h"
+#include "desktop_storage.h"
 #include "utils.h"
 
 namespace {
@@ -25,6 +26,12 @@ int Run() {
 
 int APIENTRY wWinMain(HINSTANCE, HINSTANCE, wchar_t*, int) {
   if (!AttachConsole(ATTACH_PARENT_PROCESS) && IsDebuggerPresent()) CreateAndAttachConsole();
+  if (!ConfigurePortableStorage()) {
+    const auto root = PortableDataRoot();
+    const auto message = std::wstring(L"便携数据目录准备失败，请将完整程序移到可写目录后重试。\n\n") + root.wstring();
+    MessageBoxW(nullptr, message.c_str(), L"LearnGraph", MB_OK | MB_ICONERROR);
+    return EXIT_FAILURE;
+  }
   if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return EXIT_FAILURE;
   int result = Run();
   CoUninitialize();

@@ -7,3 +7,5 @@ coverage/
 *.iml
 windows/flutter/ephemeral/
 __pycache__/
+LearnGraphData/
+learngraph.portable

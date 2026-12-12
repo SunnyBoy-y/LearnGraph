@@ -230,7 +230,8 @@ def agent_turn(manager, turn_id):
 
 def execute_native(command, request, *, cwd, environment, timeout, max_bytes, launch_proof=None, cancel_check=None):
     inherited = {'appdata', 'homedrive', 'homepath', 'localappdata', 'path', 'pathext',
-                 'systemdrive', 'systemroot', 'windir', 'temp', 'tmp', 'username', 'userprofile'}
+                 'systemdrive', 'systemroot', 'windir', 'temp', 'tmp', 'username', 'userprofile',
+                 'xdg_cache_home', 'pip_cache_dir', 'uv_cache_dir', 'npm_config_cache', 'pythonpycacheprefix'}
     env = {key:value for key,value in os.environ.items() if key.lower() in inherited and not value.startswith('()')}
     env.update(environment)
     try:

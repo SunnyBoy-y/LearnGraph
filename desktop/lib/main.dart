@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'workspace.dart';
+import 'desktop_storage.dart';
 
 const desktopChannel = MethodChannel('learngraph/desktop');
 const _startupBudget = Duration(minutes: 4);
@@ -81,9 +82,11 @@ class _DesktopHomeState extends State<DesktopHome> {
     IOSink? pendingLog;
     try {
       await _stop();
-      final base = Platform.environment['LOCALAPPDATA'];
-      if (base == null || base.isEmpty) throw StateError('找不到 Windows 本地应用数据目录。');
-      final root = Directory('$base\\LearnGraphDesktop');
+      final storage = DesktopStorage.resolve(
+        executable: Platform.resolvedExecutable,
+        localAppData: Platform.environment['LOCALAPPDATA'],
+      );
+      final root = storage.root;
       final folder = File(Platform.resolvedExecutable).parent.path;
       final bundle = '$folder\\desktop-host';
       final python = '$bundle\\python\\python.exe';
@@ -92,7 +95,7 @@ class _DesktopHomeState extends State<DesktopHome> {
           !File('$bundle\\ui\\index.html').existsSync()) {
         throw StateError('缺少桌面运行文件，请完整解压发行包后启动。');
       }
-      await root.create(recursive: true);
+      await storage.prepare();
       final rootPath = root.path;
       final logfile = File('$rootPath\\startup.log');
       if (await logfile.exists() && await logfile.length() > 1024 * 1024) {
@@ -102,8 +105,8 @@ class _DesktopHomeState extends State<DesktopHome> {
       pendingLog = log;
       log.writeln(DateTime.now().toIso8601String());
       final host = await Process.start(python,
-          ['-I', '-u', entry, rootPath, '$bundle\\ui', '--port', '0'],
-          workingDirectory: bundle);
+          ['-I', '-u', ...storage.pythonOptions, entry, rootPath, '$bundle\\ui', '--port', '0'],
+          workingDirectory: bundle, environment: storage.environment);
       if (!mounted) {
         unawaited(host.stdin.close());
         return;

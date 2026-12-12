@@ -142,6 +142,22 @@ Run `pwsh -File desktop/preview-windows.ps1` after packaging. The preview uses a
 
 `host/preview_ui.py <package>/desktop-host --fixture` renders the same packaged frontend/backend in a separate browser with a disposable database and sample project. Codex/CC Switch inputs are synthetic, and home/config paths are redirected. Press Enter in the controller to stop it, or use `--duration 1200` for a bounded noninteractive preview. Close its browser tab before stopping the service. Browser rendering is not a replacement for native EXE acceptance tests.
 
+## Optional Portable Profile — 2026-12-12
+
+This change follows upstream `0dec4841c12b31fe2786c59430b60315a087bd2e`: the Flutter launcher, WebView2 UI, local Python/FastAPI host, SQLite schema, desktop tools and installer remain in place. Unmarked packages retain the existing installed profile; `package-windows.ps1 -Portable` adds `learngraph.portable` and selects executable-relative `LearnGraphData`.
+
+Background validation for this patch:
+
+- Flutter analysis passed without diagnostics; seven tests passed (five storage-mode tests and two existing startup-ticket tests).
+- The WebView2 Windows Release build passed with the existing pinned SDK.
+- Twelve backend tests passed across portable cache propagation, isolated-worker imports, command-worker behavior and profile-port reuse.
+- A broader MCP/file-I/O/preview regression run passed 54 tests and failed `test_mcp_python_inherits_the_selected_long_directory` because this Windows volume has no usable short-path alias for the selected long cwd. The same test failed identically on untouched upstream `0dec4841` in the same environment (54 passed/1 failed is not reported as a fully passing suite).
+- A console-only C++ probe compiled with `/W4 /WX` and directly exercised the production `desktop_storage.h` helpers from `C:\Windows`: unmarked environment unchanged, Chinese/space-containing portable paths, all eight temp/cache/WebView environment paths, and blocked data-root failure without fallback passed. This did not launch or operate a GUI.
+- All three modified PowerShell scripts parsed with zero errors. Script checks confirmed the installer rejects a portable marker or existing portable data, and preview rejects misleading LOCALAPPDATA isolation for marked packages.
+- The patch was independently reviewed for shared data-root selection, terminal cwd, filtered cache inheritance, explicit isolated-Python cache options, and installer/preview guards.
+
+No GUI input, installation or user-data migration was performed for this patch. The NSIS compile-time guards have not been executed with makensis in this run. Fresh-machine startup, complete portable payload packaging, two-launch WebView persistence, installer upgrade/uninstall and real model/MCP interoperability still require acceptance. Existing results elsewhere in this document remain historical upstream evidence, not a claim that those scenarios were rerun here. System keyring credentials and absolute project/MCP paths retain their upstream portability limitations; see README.md.
+
 ## Remaining Acceptance
 
 - Clean Windows account/device without Docker installed, including WebView2 prerequisites.

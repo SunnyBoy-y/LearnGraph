@@ -32,7 +32,8 @@ def _worker_command(helper=None):
     base=getattr(sys,'_base_executable',sys.executable)
     # Avoid both venv-launcher children and site hooks before job assignment.
     executable=base if os.name=='nt' and sys.prefix!=sys.base_prefix else sys.executable
-    return [executable,'-I','-S','-c',
+    cache_options=['-X',f'pycache_prefix={sys.pycache_prefix}'] if sys.pycache_prefix else []
+    return [executable,'-I','-S',*cache_options,'-c',
         "import runpy,sys;sys.path.append(sys.argv[1]);runpy.run_path(sys.argv[2],run_name='__main__')",
         sysconfig.get_paths()['purelib'],str(_helper_path() if helper is None else helper)]
 

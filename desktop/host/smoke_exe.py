@@ -269,6 +269,8 @@ def verify_canvas_library(port: int, *, screenshot_path: Path | None = None) -> 
 
 
 def test_exe(release: Path, *, recover=False) -> None:
+    if (release / 'learngraph.portable').is_file():
+        raise RuntimeError('This smoke isolates installed profiles via LOCALAPPDATA. Use a disposable portable copy and portable data-root assertions instead.')
     with tempfile.TemporaryDirectory(prefix="LearnGraphRelease-") as root:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))

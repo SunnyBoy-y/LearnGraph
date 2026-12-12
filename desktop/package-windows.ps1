@@ -2,6 +2,7 @@ param(
   [string]$Flutter = 'flutter',
   [switch]$PayloadOnly,
   [switch]$ReuseFrontend,
+  [switch]$Portable,
   [string]$FrontendDirectory = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -85,4 +86,7 @@ if (!$ReuseFrontend) {
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'host\desktop_host.py'), (Join-Path $root 'VERSION') -Destination $hostRoot
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $stage
+if ($Portable) {
+    Set-Content -LiteralPath (Join-Path $stage 'learngraph.portable') -Value 'LearnGraph portable profile' -Encoding ascii
+}
 Write-Output $stage

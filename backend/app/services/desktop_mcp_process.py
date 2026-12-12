@@ -17,7 +17,8 @@ def execute_native_session(command, request, *, environment, timeout, max_bytes)
     with ExitStack() as jobs:
         attach = jobs.enter_context(command_job())
         def launch(_command, **_kwargs):
-            process = subprocess.Popen([sys.executable, '-I', '-S', str(Path(__file__).with_name('desktop_mcp_child.py').resolve())],
+            cache_options = ['-X', f'pycache_prefix={sys.pycache_prefix}'] if sys.pycache_prefix else []
+            process = subprocess.Popen([sys.executable, '-I', '-S', *cache_options, str(Path(__file__).with_name('desktop_mcp_child.py').resolve())],
                 env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 shell=False, bufsize=0, creationflags=subprocess.CREATE_NO_WINDOW)
             try:

@@ -48,6 +48,10 @@ if (!$Package) {
     $Package = (& (Join-Path $PSScriptRoot 'package-windows.ps1') -Flutter $Flutter | Select-Object -Last 1)
 }
 $Package = (Resolve-Path -LiteralPath $Package).Path
+if ((Test-Path -LiteralPath (Join-Path $Package 'learngraph.portable')) -or
+    (Test-Path -LiteralPath (Join-Path $Package 'LearnGraphData'))) {
+    throw 'Portable payloads or user data must not enter an installer. Build a clean unmarked package.'
+}
 foreach ($file in @('learngraph.exe','flutter_windows.dll','data\flutter_assets\AssetManifest.bin','desktop-host\desktop_host.py',
         'desktop-host\python\python.exe','desktop-host\ui\index.html')) {
     if (!(Test-Path -LiteralPath (Join-Path $Package $file) -PathType Leaf)) { throw "Missing release file: $file" }

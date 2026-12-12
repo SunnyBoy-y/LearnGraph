@@ -8,6 +8,9 @@ if (!$Package) {
     $Package = $candidate.FullName
 }
 $Package = (Resolve-Path -LiteralPath $Package).Path
+if (Test-Path -LiteralPath (Join-Path $Package 'learngraph.portable')) {
+    throw 'Portable data is tied to its executable directory. Copy the complete package to a disposable directory and launch that copy for preview.'
+}
 $exe = Join-Path $Package 'learngraph.exe'
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Packaged executable not found.' }
 $profile = if ($ProfileDirectory) { [IO.Path]::GetFullPath($ProfileDirectory) } else {

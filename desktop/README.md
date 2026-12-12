@@ -24,6 +24,23 @@
 
 服务仅监听 `127.0.0.1`，首次由系统分配空闲端口，随后优先复用该工作区端口以保留界面状态；端口冲突时重新分配，不会连接其他实例的服务。单个数据目录仍由独占锁保护。没有窗口进程就没有后台常驻服务。启动故障查看该数据目录内的 `startup.log`。
 
+## 可选便携模式
+
+默认安装包和未标记的发行目录继续使用上面的用户数据目录，已有升级和卸载行为保持原样。需要数据随程序保存时，在构建机运行：
+
+```powershell
+pwsh -NoProfile -File desktop/package-windows.ps1 -Portable
+```
+
+脚本在完整发行目录生成 `learngraph.portable` 标记。该模式仍使用上游 WebView2、React 和内置 Python/FastAPI，本地服务只监听回环地址，不连接外部工作区。程序按 exe 位置将数据保存到同级 `LearnGraphData/`，与启动工作目录无关；数据目录准备失败会报错，不转存到用户目录。
+
+- 数据库、存储、记忆、启动日志及默认终端工作区在 `LearnGraphData/` 下；WebView 浏览器数据在 `LearnGraphData/WebView2/`。
+- 启动器在 Flutter、WebView 和本地服务初始化前设置 `TEMP`、`TMP` 为 `LearnGraphData/cache/tmp/`，并将 Python 字节码及 pip、uv、npm 的缓存指向同一数据树；本机命令、Skill 和 MCP 继续过滤应用密钥，只继承指定缓存变量。
+- 便携包升级时先退出程序，保留 `LearnGraphData/` 和标记，再替换程序文件。不要把便携载荷编入安装器；PowerShell 和 NSIS 构建入口都会检查，避免程序目录替换或卸载时删除数据。
+- 测试便携程序需复制完整载荷到独立可写目录；旧 `preview-windows.ps1` 和 EXE 冒烟脚本会提示先复制，不会把环境变量隔离误认为便携数据隔离。无标记的预览和安装器测试保持原路径。
+
+便携模式不会自动导入 `%LOCALAPPDATA%/LearnGraphDesktop` 的旧数据。迁移前先退出程序并备份，空的便携数据目录可由旧数据目录的完整副本替换。项目目录和 MCP 程序/工作目录仍保存绝对路径，换盘符后需重新绑定；密钥继续使用上游系统凭据库机制，跨 Windows 用户或电脑需重新配置模型及 MCP 凭据。Windows/显卡自身缓存、用户选择的外部项目目录，以及用户脚本或第三方 MCP 明确选择的其他写入路径不由此模式接管。
+
 ## Skills 的本机执行
 
 Windows 桌面的「运行包内脚本」及模型的 `lg_skill_run_script` 使用本机运行时，不创建或探测 Docker 容器。Python 使用发行包内置解释器；JavaScript 需要本机已有的 Node.js，缺少时明确提示，不自动安装。完整原始包（包括辅助模块及二进制资源）按版本校验后复制到当前项目或终端工作区的 `skills/<标识>/<运行标识>/`，不会重写包代码来伪造执行结果。新建桌面 Skill 的模板也使用本机执行说明，已有用户包保持原样。
