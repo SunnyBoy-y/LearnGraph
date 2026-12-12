@@ -4,7 +4,7 @@ param(
     [string]$Package,
     [string]$Output,
     [string]$BuildVersion,
-    [switch]$SmokeIdentity, [switch]$Interactive
+    [switch]$SmokeIdentity, [switch]$Interactive, [switch]$Portable
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -40,7 +40,7 @@ if ($Makensis -eq 'makensis' -and !(Get-Command $Makensis -ErrorAction SilentlyC
     $candidate = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     if ($candidate) { $Makensis = $candidate }
 }
-Get-Command $Makensis -ErrorAction Stop | Out-Null
+if (!$Portable) { Get-Command $Makensis -ErrorAction Stop | Out-Null }
 if ($BuildVersion -notmatch '^\d+\.\d+(\.\d+){0,2}([+-][a-zA-Z0-9.-]+)?$') { throw 'Invalid product version' }
 
 if (!$Package) {
@@ -57,15 +57,16 @@ foreach ($file in @('learngraph.exe','flutter_windows.dll','data\flutter_assets\
     if (!(Test-Path -LiteralPath (Join-Path $Package $file) -PathType Leaf)) { throw "Missing release file: $file" }
 }
 if (!$Output) {
-    $Output = Join-Path $PSScriptRoot "build\LearnGraph-Setup-$BuildVersion-x64.exe"
+    $name = if ($Portable) { "LearnGraph-Portable-$BuildVersion-x64.zip" } else { "LearnGraph-Setup-$BuildVersion-x64.exe" }
+    $Output = Join-Path $PSScriptRoot "build\$name"
     if (Test-Path -LiteralPath $Output) {
         try {
             $existing = [IO.File]::Open($Output, 'Open', 'ReadWrite', 'None')
             $existing.Dispose()
         } catch [IO.IOException] {
             $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-            $Output = Join-Path $PSScriptRoot "build\LearnGraph-Setup-$BuildVersion-x64-$stamp.exe"
-            Write-Host "The earlier installer is in use. Building $Output"
+            $Output = Join-Path $PSScriptRoot "build\$stamp-$name"
+            Write-Host "The earlier release is in use. Building $Output"
         }
     }
 }
@@ -74,6 +75,14 @@ $inside = $Package.TrimEnd('\') + '\'
 if ($Output.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase)) { throw 'Put the installer outside the payload directory.' }
 New-Item -ItemType Directory -Path (Split-Path -Parent $Output) -Force | Out-Null
 Set-Content -LiteralPath (Join-Path $Package 'desktop-host\VERSION') -Value "v$BuildVersion" -Encoding ascii
+if ($Portable) {
+    if ([IO.Path]::GetExtension($Output) -ne '.zip') { throw 'Portable output must be a ZIP file.' }
+    $launcher = Join-Path $PSScriptRoot 'Start-LearnGraph.bat'
+    & (Join-Path $Package 'desktop-host\python\python.exe') -I (Join-Path $PSScriptRoot 'package_portable.py') $Package $launcher $Output
+    if ($LASTEXITCODE -ne 0) { throw 'Portable ZIP build failed.' }
+    Write-Output $Output
+    return
+}
 $defines = @("/DPAYLOAD_DIR=$Package", "/DOUTPUT_EXE=$Output", "/DPRODUCT_VERSION=$BuildVersion")
 if ($SmokeIdentity) {
     $defines += '/DINSTALL_KEY=LearnGraphDesktop-InstallerQA', '/DPRODUCT_NAME=LearnGraph Installer QA'

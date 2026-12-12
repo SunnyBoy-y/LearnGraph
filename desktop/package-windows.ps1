@@ -59,11 +59,14 @@ if ($LASTEXITCODE -ne 0 -or !$python) { throw 'Managed CPython not found' }
 Copy-Tree (Split-Path -Parent $python) $pythonRoot @('/XD', 'site-packages', '__pycache__')
 Push-Location $backend
 try {
-    $req = Join-Path $stage 'desktop-requirements.txt'
+    $req = Join-Path $PSScriptRoot ('build\requirements-' + [guid]::NewGuid().ToString('N') + '.txt')
     Run 'uv' @('export', '--frozen', '--no-dev', '--no-emit-project', '--no-editable', '--output-file', $req)
     Run 'uv' @('pip', 'install', '--python', (Join-Path $pythonRoot 'python.exe'),
                '--target', (Join-Path $pythonRoot 'Lib\site-packages'), '--require-hashes', '-r', $req)
-} finally { Pop-Location }
+} finally {
+    Pop-Location
+    if (Test-Path -LiteralPath $req) { Remove-Item -LiteralPath $req }
+}
 Copy-Tree (Join-Path $backend 'app') (Join-Path $hostRoot 'app') @('/XD', '__pycache__')
 # Reuse the bounded MCP protocol without copying container scripts or images.
 $protocolRoot = Join-Path $hostRoot 'sandbox'

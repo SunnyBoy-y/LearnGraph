@@ -26,6 +26,10 @@
 
 ## 可选便携模式
 
+在仓库根目录双击 `build-windows-portable.bat`，按 `VERSION` 构建 `desktop/build/LearnGraph-Portable-<版本>-x64.zip`。完整解压到可写目录，双击 `Start-LearnGraph.bat` 或 `learngraph.exe` 启动。安装版使用 `build-windows.bat`。两种发行包可从同一份干净的未标记目录用 `build-installer.ps1 -Package <目录>` 封装，便携版追加 `-Portable`。
+
+每份新建的便携工作区使用 `LearnGraphData/profile-id.txt` 区分 Windows 凭据。移动或升级时请保留整个数据目录。安装版沿用原有凭据，其他 Windows 用户或电脑需要重新配置密钥。
+
 默认安装包和未标记的发行目录继续使用上面的用户数据目录，已有升级和卸载行为保持原样。需要数据随程序保存时，在构建机运行：
 
 ```powershell
