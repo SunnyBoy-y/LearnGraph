@@ -31,6 +31,9 @@ class NativeProcess:
         self.cwd = prepared['absolute_path']
         self.shell = binary.name
         self.started = time.monotonic()
+        self.finished = None
+        self.total_bytes = 0
+        self.close_lock = threading.Lock()
         self.output = bytearray()
         self.truncated = False
         self.stopped = False
@@ -72,6 +75,7 @@ class NativeProcess:
             self.ready.put(json.loads(header))
             while chunk := os.read(self.process.stdout.fileno(), 8192):
                 with self.lock:
+                    self.total_bytes += len(chunk)
                     self.output.extend(chunk)
                     if len(self.output) > MAX_LOG_BYTES:
                         del self.output[:-MAX_LOG_BYTES]
@@ -89,29 +93,69 @@ class NativeProcess:
         self.close(stopped=False)
 
     def close(self, *, stopped=True):
-        with self.lock:
-            if stopped:
-                self.stopped = True
+        # The watcher, a poll and cancellation may race. Never join while holding the capture lock.
+        with self.close_lock:
+            if self.finished is not None:
+                return
             if self.group_open:
+                self.stopped = stopped and self.process is not None and self.process.poll() is None
                 self.group_open = False
                 self.group.__exit__(None, None, None)
-        if self.process is not None:
-            self.process.wait(timeout=5)
-            reader = getattr(self, 'reader', None)
-            if reader is not None and reader is not threading.current_thread():
-                reader.join(timeout=2)
-            for stream in (self.process.stdin, self.process.stdout):
-                if stream is not None and not stream.closed:
-                    stream.close()
+            if self.process is not None:
+                self.process.wait(timeout=5)
+                reader = getattr(self, 'reader', None)
+                if reader is not None:
+                    reader.join(timeout=2)
+                for stream in (self.process.stdin, self.process.stdout):
+                    if stream is not None and not stream.closed:
+                        stream.close()
+            self.finished = time.monotonic()
 
-    def view(self):
+    def view(self, offset=0):
+        code = self.process.poll()
+        if code is not None:
+            self.close(stopped=False)
         with self.lock:
-            code = self.process.poll()
+            duration = int(((self.finished or time.monotonic()) - self.started) * 1000)
+            first = self.total_bytes - len(self.output)
+            start = min(self.total_bytes, max(offset, first))
+            import codecs
+            decoder = codecs.getincrementaldecoder('utf-8')('replace')
+            text = decoder.decode(bytes(self.output[start - first:]), final=code is not None)
+            cursor = self.total_bytes - len(decoder.getstate()[0])
+            state = 'running' if code is None else 'stopped' if self.stopped else 'exited'
             return {'process_id': self.id, 'pid': self.pid, 'running': code is None,
-                'status': 'running' if code is None else 'stopped' if self.stopped else 'exited',
-                'exit_code': code, 'cwd': self.cwd, 'root': self.root, 'scope': self.scope, 'shell': self.shell,
-                'output': bytes(self.output).decode('utf-8', errors='replace').replace('\r\n', '\n'),
-                'truncated': self.truncated, 'latency_ms': int((time.monotonic() - self.started) * 1000)}
+                'status': state, 'canceled': self.stopped, 'termination_reason': None if code is None else state,
+                'exit_code': None if self.stopped else code, 'cwd': self.cwd, 'root': self.root,
+                'scope': self.scope, 'shell': self.shell, 'output': text.replace('\r\n', '\n'),
+                'next_offset': cursor, 'total_output_bytes': self.total_bytes, 'truncated': offset < first,
+                'duration_ms': duration, 'latency_ms': duration}
+
+
+MAX_HISTORY = 100
+HISTORY_TTL = 1800
+
+
+def _prune():
+    # Called under _lock. Closed jobs retain only bounded logs and metadata, not running slots.
+    cutoff = time.monotonic() - HISTORY_TTL
+    done = sorted((p.finished, key) for key, p in _processes.items() if p.finished is not None)
+    for index, (when, key) in enumerate(done):
+        if when < cutoff or index < len(done) - MAX_HISTORY:
+            del _processes[key]
+
+
+def list_processes(runtime, session_id):
+    if not desktop_shell.enabled(runtime):
+        raise AppError(403, 'desktop_shell_unavailable', 'The native desktop owner is unavailable')
+    root, scope = desktop_preparation._root(runtime, session_id)
+    with _lock:
+        _prune()
+        items = [p for p in _processes.values() if p.login == desktop_shell._login
+                 and p.actor_id == runtime.actor_id and p.workspace_id == runtime.workspace_id
+                 and p.session_id == session_id and (p.root, p.scope) == (str(root), scope)]
+    keys = ('process_id', 'pid', 'status', 'exit_code', 'duration_ms', 'total_output_bytes')
+    return {'processes': [{k: view[k] for k in keys} for view in (p.view() for p in reversed(items))]}
 
 
 def start(runtime, command, *, session_id=None, shell='auto', cwd='.', turn_id=None, port=None):
@@ -133,22 +177,25 @@ def start(runtime, command, *, session_id=None, shell='auto', cwd='.', turn_id=N
             [str(binary), prepared['absolute_path'], arguments, 'persistent']).encode()).hexdigest())
         if key in desktop_shell._prompted:
             raise AppError(409, 'desktop_shell_already_requested', 'This command was already requested for this turn')
-        desktop_shell._prompted.append(key)
         confirmation = arguments[-1] + '\n\n[Persistent Windows process. Stops when canceled or the desktop host stops.]'
         if not desktop_shell._approve(binary, Path(prepared['absolute_path']), confirmation) or not desktop_shell.enabled(runtime):
+            desktop_shell._prompted.append(key)
             raise AppError(403, 'desktop_shell_declined', 'Command declined or timed out')
         prepared = desktop_preparation.directory(runtime, session_id, cwd, initial=prepared, create=True)
         environment = desktop_commands.command_environment()
         if port is not None:
             environment.update(HOST='127.0.0.1', PORT=str(port), BROWSER='none')
+        identity = (key, runtime.workspace_id, runtime.actor_id, session_id, prepared['scope'], prepared['identity'], port)
         with _lock:
-            for key, item in list(_processes.items()):
-                if item.process.poll() is not None:
-                    item.close(stopped=False)
-                    del _processes[key]
-            if len(_processes) >= MAX_PROCESSES:
+            active = [item for item in _processes.values() if item.process.poll() is None]
+            _prune()
+            for item in active:
+                if item.identity == identity and item.login == desktop_shell._login:
+                    return {**item.view(), 'reused': True}
+            if len(active) >= MAX_PROCESSES:
                 raise AppError(429, 'desktop_process_limit', 'Stop an existing native command before starting another')
             process = NativeProcess(runtime, session_id, prepared, binary, arguments, environment)
+            process.identity = identity
             _processes[process.id] = process
         if not desktop_shell.enabled(runtime):
             process.close()
@@ -164,6 +211,7 @@ def _owned(runtime, process_id, session_id):
     if not desktop_shell.enabled(runtime):
         raise AppError(403, 'desktop_shell_unavailable', 'The native desktop owner is unavailable')
     with _lock:
+        _prune()
         process = _processes.get(process_id)
     if (process is None or process.login != desktop_shell._login or process.workspace_id != runtime.workspace_id
             or process.actor_id != runtime.actor_id or process.session_id != (session_id or getattr(runtime, '_result_session_id', None))):
@@ -175,8 +223,8 @@ def _owned(runtime, process_id, session_id):
     return process
 
 
-def status(runtime, process_id, *, session_id=None):
-    return _owned(runtime, process_id, session_id).view()
+def status(runtime, process_id, *, session_id=None, offset=0):
+    return _owned(runtime, process_id, session_id).view(offset)
 
 
 def stop(runtime, process_id, *, session_id=None):

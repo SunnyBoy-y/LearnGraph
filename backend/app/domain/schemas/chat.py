@@ -426,19 +426,19 @@ class MessageSelectionContext(BaseModel):
 
 class WorkspaceOpenResource(BaseModel):
     kind: str = Field(min_length=1, max_length=32)
-    id: str = Field(min_length=1, max_length=120)
+    id: str = Field(min_length=1, max_length=2048)
     title: str = Field(default="", max_length=240)
 
 
 class WorkspaceActiveResource(BaseModel):
     kind: str = Field(min_length=1, max_length=32)
-    id: str = Field(min_length=1, max_length=120)
+    id: str = Field(min_length=1, max_length=2048)
     title: str = Field(default="", max_length=240)
     location: dict[str, Any] = Field(default_factory=dict)
 
 
 class WorkspaceSelectionSnapshot(BaseModel):
-    resource_id: str | None = Field(default=None, max_length=120)
+    resource_id: str | None = Field(default=None, max_length=2048)
     title: str = Field(default="", max_length=240)
     text: str = Field(min_length=1, max_length=4_000)
     location: dict[str, Any] = Field(default_factory=dict)
@@ -447,7 +447,7 @@ class WorkspaceSelectionSnapshot(BaseModel):
 
 class WorkspacePinnedReference(BaseModel):
     kind: str = Field(default="file", max_length=32)
-    resource_id: str = Field(min_length=1, max_length=120)
+    resource_id: str = Field(min_length=1, max_length=2048)
     title: str = Field(default="", max_length=240)
     location: dict[str, Any] = Field(default_factory=dict)
     selected_text: str | None = Field(default=None, max_length=4_000)

@@ -5,14 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { listDocumentRevisions, listFiles, parseFile, pollParseJob, uploadFile } from "@/api";
 import { downloadFile } from "@/api/files";
-import { listLibraryFolders, moveLibraryFiles } from "@/api/file-library";
 import { RouteMotion } from "@/components/shared/route-motion";
 import { renderWithProviders } from "@/test/render";
 import type { FileRecord } from "@/types/files";
 import { SourcesPage } from "./resource-pages";
-import { searchPapers } from "@/api/papers";
-
-vi.mock("@/api/papers", async importOriginal => ({ ...(await importOriginal<typeof import("@/api/papers")>()), searchPapers: vi.fn() }));
 
 vi.mock("@/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/api")>()),
@@ -30,11 +26,6 @@ vi.mock("@/api", async (importOriginal) => ({
 vi.mock("@/api/files", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/api/files")>()),
   downloadFile: vi.fn(),
-}));
-vi.mock("@/api/file-library", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/api/file-library")>()),
-  listLibraryFolders: vi.fn(async () => []),
-  moveLibraryFiles: vi.fn(async () => []),
 }));
 vi.mock("./document-chat-panel", () => ({
   DocumentChatPanel: ({ file, additionalFiles = [], sessionId }: { file: FileRecord; additionalFiles?: FileRecord[]; sessionId: string }) => (
@@ -88,102 +79,14 @@ async function applyStatusFilter(
 }
 
 describe("file library", () => {
-  it("opens paper search from the active library route without changing library filters", async () => {
-    function Location() { return <output data-testid="library-paper-location">{useLocation().search}</output>; }
-    renderWithProviders(<Routes><Route path="/w/:workspaceId/sources" element={<><SourcesPage /><Location /></>} /></Routes>,
-      { initialEntries: ["/w/ws/sources?folder=unfiled&view=list&q=notes&page=2"] });
-    fireEvent.click(await screen.findByRole("button", { name: "论文检索与渠道", exact: true }));
-    const dialog = await screen.findByRole("dialog", { name: "论文检索与渠道", exact: true });
-    expect(within(dialog).getByRole("textbox", { name: "论文关键词" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("region", { name: "论文渠道" })).toBeInTheDocument();
-    expect(searchPapers).not.toHaveBeenCalled();
-    expect(screen.getByTestId("library-paper-location")).toHaveTextContent("papers=search");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "论文检索与渠道" })).not.toBeInTheDocument());
-    const params = new URLSearchParams(screen.getByTestId("library-paper-location").textContent!);
-    expect(Object.fromEntries(params)).toEqual({ folder: "unfiled", view: "list", q: "notes", page: "2" });
-    expect(searchPapers).not.toHaveBeenCalled();
-  });
-  it("renders folder rows before files inside the same list table", async () => {
-    vi.mocked(listLibraryFolders).mockResolvedValueOnce([{ id: "study", path: "学习" }, { id: "ai", path: "学习/AI" }, { id: "work", path: "工作" }]);
-    vi.mocked(listFiles).mockResolvedValueOnce([file(1), file(2, { folder_id: "ai" })]);
-    renderWithProviders(<SourcesPage />, { initialEntries: ["/w/ws/sources?view=list"] });
-    const folder = await screen.findByRole("button", { name: "进入目录 学习", exact: true });
-    const table = folder.closest("table")!;
-    expect(within(table).getByText("notes-1.md", { exact: true })).toBeInTheDocument();
-    expect(table.querySelectorAll(".file-library-folder-row")).toHaveLength(2);
-    expect(table.querySelector("tbody > tr")).toHaveClass("file-library-folder-row");
-    expect(screen.getByLabelText("虚拟目录").querySelector("[data-folder-id]")).toBeNull();
-    await userEvent.click(folder);
-    expect(await screen.findByRole("button", { name: "进入目录 学习/AI", exact: true })).toBeInTheDocument();
-    expect(screen.queryByText("此目录暂无文件")).not.toBeInTheDocument();
-  });
-
-  it("places folder cards and file cards in the same grid", async () => {
-    vi.mocked(listLibraryFolders).mockResolvedValueOnce([{ id: "study", path: "学习" }]);
+  it("omits AI organize, virtual folder bar, paper search, and vocabulary buttons from the library page", async () => {
     vi.mocked(listFiles).mockResolvedValueOnce([file(1)]);
     renderWithProviders(<SourcesPage />, { initialEntries: ["/w/ws/sources?view=grid"] });
-    const folderCard = (await screen.findByRole("button", { name: "进入目录 学习", exact: true })).closest("article")!;
-    const fileCard = screen.getByRole("button", { name: "查看 notes-1.md" }).closest("article")!;
-    expect(folderCard).toHaveClass("file-library-card");
-    expect(folderCard.parentElement).toBe(fileCard.parentElement);
-    expect(folderCard.parentElement?.firstElementChild).toBe(folderCard);
-    const dataTransfer = { effectAllowed: "none", setData: vi.fn() };
-    fireEvent.dragStart(fileCard, { dataTransfer });
-    expect(dataTransfer.effectAllowed).toBe("copyMove");
-    expect(dataTransfer.setData).toHaveBeenCalledWith("application/x-learngraph-library-files", '["1"]');
-  });
-
-  it("paginates folders together with files without selecting folders as files", async () => {
-    vi.mocked(listLibraryFolders).mockResolvedValueOnce(Array.from({ length: 23 }, (_, i) => ({ id: `folder-${i}`, path: `目录-${String(i).padStart(2, "0")}` })));
-    vi.mocked(listFiles).mockResolvedValueOnce([file(1), file(2), file(3), file(4)]);
-    renderWithProviders(<SourcesPage />, { initialEntries: ["/w/ws/sources?view=list&page=2"] });
-    expect(await screen.findByText("第 21–27 项 · 共 27 项")).toBeInTheDocument();
-    expect(document.querySelectorAll(".file-library-folder-row")).toHaveLength(3);
-    expect(screen.getByText("notes-4.md", { exact: true })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "多选", exact: true }));
-    for (const row of document.querySelectorAll(".file-library-folder-row")) expect(within(row as HTMLElement).queryByRole("checkbox")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("checkbox", { name: /^选择 notes-/ })).toHaveLength(4);
-  });
-
-  it("shows folders in an otherwise empty library and searches folder names", async () => {
-    vi.mocked(listLibraryFolders).mockResolvedValueOnce([{ id: "study", path: "学习" }, { id: "work", path: "工作" }]);
-    vi.mocked(listFiles).mockResolvedValueOnce([]);
-    renderWithProviders(<SourcesPage />, { initialEntries: ["/w/ws/sources?view=list"] });
-    expect(await screen.findByRole("button", { name: "进入目录 学习", exact: true })).toBeInTheDocument();
-    expect(screen.queryByText("还没有资料")).not.toBeInTheDocument();
-    fireEvent.change(screen.getByRole("textbox", { name: "搜索资料" }), { target: { value: "工作" } });
-    expect(screen.getByRole("button", { name: "进入目录 工作", exact: true })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "进入目录 学习", exact: true })).not.toBeInTheDocument();
-    expect(screen.queryByText("没有符合条件的资料")).not.toBeInTheDocument();
-  });
-
-  it("shows only unfiled files in the unfiled directory", async () => {
-    vi.mocked(listFiles).mockResolvedValueOnce([file(1, { folder_id: "ai" }), file(2)]);
-    renderWithProviders(<SourcesPage />, { initialEntries: ["/w/ws/sources?folder=unfiled&view=list"] });
-    expect(await screen.findByText("notes-2.md", { exact: true })).toBeInTheDocument();
-    expect(screen.queryByText("notes-1.md", { exact: true })).not.toBeInTheDocument();
-  });
-
-  it("places uploaded files in the active virtual directory", async () => {
-    vi.mocked(listLibraryFolders).mockResolvedValueOnce([{ id: "ai", path: "学习/AI" }]);
-    vi.mocked(uploadFile).mockResolvedValueOnce(file(30));
-    const { container } = renderWithProviders(<SourcesPage />, { initialEntries: ["/w/ws/sources?folder=ai&view=list"] });
-    await waitFor(() => expect(screen.getByRole("button", { name: "选择虚拟目录" })).toHaveTextContent("学习/AI"));
-    expect(screen.getByRole("button", { name: "AI 整理", exact: true })).toBeDisabled();
-    await userEvent.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, new File(["notes"], "notes.md"));
-    await waitFor(() => expect(moveLibraryFiles).toHaveBeenCalledWith(["30"], "ai"));
-    await waitFor(() => expect(screen.getByRole("button", { name: "上传资料" })).toBeEnabled());
-  });
-
-  it("filters files by virtual directory without losing the current preview", async () => {
-    vi.mocked(listLibraryFolders).mockResolvedValueOnce([{ id: "ai", path: "学习/AI" }]);
-    vi.mocked(listFiles).mockResolvedValueOnce([file(1, { folder_id: "ai" }), file(2)]);
-    renderWithProviders(<SourcesPage />, { initialEntries: ["/w/ws/sources?folder=ai&view=list&preview=2"] });
     expect(await screen.findByText("notes-1.md", { exact: true })).toBeInTheDocument();
-    expect(within(document.querySelector(".file-library-results") as HTMLElement).queryByText("notes-2.md", { exact: true })).not.toBeInTheDocument();
-    expect(screen.getByText("内容：notes-2.md")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "选择虚拟目录" })).toHaveTextContent("学习/AI");
+    expect(screen.queryByRole("button", { name: "AI 整理" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("虚拟目录")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "论文检索与渠道" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "生词本" })).not.toBeInTheDocument();
   });
 
   it("restores the URL page and size, validates jumps, and resets on search", async () => {

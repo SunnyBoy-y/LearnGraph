@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn(), baseUrl: '/api/v1' }));
 const voice = vi.hoisted(() => ({ getVoiceCapabilities: vi.fn(), getVoiceIceServers: vi.fn(), getVoiceSession: vi.fn(), getVoiceTask: vi.fn(), startVoiceTask: vi.fn(), cancelVoiceTask: vi.fn(), approveVoiceTask: vi.fn(), reviseVoiceTask: vi.fn(), deliverVoiceResult: vi.fn() }));
 const noise = vi.hoisted(() => ({ createVoiceNoiseInput: vi.fn() }));
+const tts = vi.hoisted(() => ({ loadVoiceTTS: vi.fn() }));
 const wss = vi.hoisted(() => ({ instances: [] as Array<{
   options: { onMessage: (message: unknown) => void; onClose: () => void; reconnecting: boolean; ttsEngine?: string };
   isOpen: boolean;
@@ -13,6 +14,10 @@ const wss = vi.hoisted(() => ({ instances: [] as Array<{
 }> }));
 vi.mock('@/api/client', () => ({ apiClient: api, ApiError: class ApiError extends Error {} }));
 vi.mock('@/api/voice', () => voice);
+vi.mock('./voice-tts-settings', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./voice-tts-settings')>(),
+  ...tts,
+}));
 vi.mock('./rnnoise/input', () => ({ ...noise, idleNoiseStatus: { mode: 'idle' } }));
 vi.mock('./voice-wss', async (importOriginal) => ({
   ...await importOriginal<typeof import('./voice-wss')>(),
@@ -79,6 +84,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   for (const fn of Object.values(voice)) fn.mockReset();
   api.get.mockReset(); api.post.mockReset(); api.patch.mockReset(); api.delete.mockReset();
+  tts.loadVoiceTTS.mockResolvedValue({ engine: 'volcengine', systemVoice: '', kokoroVoice: 'zf_001', rate: 1 });
   localStorage.clear();
   Peer.instances = [];
   wss.instances = [];
@@ -102,6 +108,16 @@ beforeEach(async () => {
 afterEach(() => { controller?.disconnect(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('voice connection ownership', () => {
+  it('reports an unavailable system voice before allocating a transport', async () => {
+    tts.loadVoiceTTS.mockResolvedValue({ engine: 'browser-native', systemVoice: '', kokoroVoice: 'zf_001', rate: 1 });
+    vi.stubGlobal('speechSynthesis', undefined);
+    await controller.connect();
+    expect(controller.getSnapshot().transport).toBe('error');
+    expect(controller.getSnapshot().error).toContain('当前浏览器不支持系统语音');
+    expect(Peer.instances).toHaveLength(0);
+    expect(wss.instances).toHaveLength(0);
+    expect(api.post).not.toHaveBeenCalled();
+  });
   it('announces a pending call before microphone acquisition and releases activity on disconnect', async () => {
     const { hasOtherAudioPlayback } = await import('@/lib/audio-playback-activity');
     const pending = deferred<typeof caps>();
@@ -129,7 +145,7 @@ describe('voice connection ownership', () => {
     await controller.connect(); await flush();
     expect(Peer.instances).toHaveLength(0);
     expect(voice.getVoiceIceServers).not.toHaveBeenCalled();
-    expect(controller.getSnapshot().transport).toBe('connected');
+    expect(controller.getSnapshot().transport, controller.getSnapshot().error ?? undefined).toBe('connected');
     expect(wss.instances[0].startCapture).toHaveBeenCalledWith(mic.stream);
     expect(controller.sendText('hello through WSS')).toBe(true);
     const messages = wss.instances[0].send.mock.calls.map(([raw]) => JSON.parse(raw));
@@ -507,6 +523,7 @@ describe('voice connection ownership', () => {
     expect(controller.getSnapshot().busyTaskIds).toEqual([]);
   });
   it('wraps browser TTS receipts in RTVI client-message, surfaces unavailability notices, and resumes WSS capture', async () => {
+    tts.loadVoiceTTS.mockResolvedValue({ engine: 'browser-native', systemVoice: '', kokoroVoice: 'zf_001', rate: 1 });
     const { authStore } = await import('@/api/auth-store');
     authStore.setSession({ workspaceId: 'workspace', userId: 'u1', accessToken: 'tok-1' });
     class FakeUtterance {

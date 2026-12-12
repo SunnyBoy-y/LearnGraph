@@ -26,6 +26,24 @@ def test_native_shell_executes_without_confirmation(automatic, choice, command):
     assert result['exit_code'] == 0 and ('automatic-' + choice) in result['output'], (result, meta)
 
 
+@pytest.mark.parametrize('tool', ['desktop_shell_exec', 'desktop_run_command'])
+def test_build_tools_receive_windows_paths_without_host_secrets(automatic, monkeypatch, tool):
+    runtime, _, root = automatic
+    paths = ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramData', 'ALLUSERSPROFILE']
+    for name in ('FLUTTER_ROOT', 'NSIS_HOME'):
+        monkeypatch.setenv(name, str(root / name))
+        paths.append(name)
+    monkeypatch.setenv('LEARNGRAPH_API_KEY', 'private-test-value')
+    monkeypatch.setenv('UNRELATED_SECRET', 'private-test-value')
+    names = ','.join(f"'{name}'" for name in paths + ['LEARNGRAPH_API_KEY', 'UNRELATED_SECRET'])
+    command = f"@({names}) | ForEach-Object {{ [Environment]::GetEnvironmentVariable($_) }}"
+    result, _ = dispatch(runtime, tool, {'command': command, 'shell': 'powershell'})
+    if tool == 'desktop_run_command':
+        result, _ = dispatch(runtime, 'desktop_get_command', {'process_id': result['process_id'], 'wait_seconds': 10})
+    assert result['exit_code'] == 0, result
+    assert result['output'].strip().splitlines() == [os.environ[name] for name in paths]
+
+
 def test_coding_command_and_preview_run_without_confirmation(automatic):
     runtime, _, root = automatic
     started, _ = dispatch(runtime, 'desktop_run_command', {'command': 'echo automatic-coding', 'shell': 'cmd'})

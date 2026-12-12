@@ -75,18 +75,29 @@ class DesktopBoundary:
             or (origin is not None and origin != f"http://{self.authority}")
             or req.headers.get("sec-fetch-site") in {"cross-site", "same-site"}
         )
+        denied_reason = (
+            "host_mismatch" if req.headers.get("host") != self.authority
+            else "origin_mismatch" if (origin is not None and origin != f"http://{self.authority}")
+            else "sec_fetch_site"
+        )
 
-        async def reject(status=403):
+        async def reject(status=403, reason="rejected"):
+            method = scope.get("method", "HTTP") if scope["type"] == "http" else "WS"
+            print(
+                f"DesktopBoundary rejected {method} {path or '/'} -> {status} ({reason})",
+                file=sys.stderr,
+                flush=True,
+            )
             if scope["type"] == "websocket":
                 return await send({"type": "websocket.close", "code": 1008})
             return await PlainTextResponse("LearnGraph Desktop", status)(scope, receive, send)
 
         if denied:
-            return await reject()
+            return await reject(reason=denied_reason)
         if scope["type"] == "http" and scope["method"] == "GET" and path.startswith("/__desktop/start/"):
             received = path.removeprefix("/__desktop/start/").encode()
             if self.used or not secrets.compare_digest(received, self.ticket.encode()):
-                return await reject(404)
+                return await reject(404, "invalid_start_ticket")
             self.used = True
             values = await run_in_threadpool(self.make_session)
             # Only server-generated JSON; escape < to prevent ending the script element.
@@ -101,17 +112,18 @@ class DesktopBoundary:
             )
             response.set_cookie(COOKIE, self.cookie, httponly=True, samesite="strict")
             return await response(scope, receive, send)
-        if not secrets.compare_digest(req.cookies.get(COOKIE, "").encode(), self.cookie.encode()):
-            return await reject()
+        received_cookie = req.cookies.get(COOKIE, "")
+        if not secrets.compare_digest(received_cookie.encode(), self.cookie.encode()):
+            return await reject(reason="cookie_missing" if not received_cookie else "cookie_mismatch")
         if path == "/api/v1/sandbox/bootstrap" or path.startswith("/api/v1/sandbox/bootstrap/"):
-            return await reject(404)
+            return await reject(404, "blocked_route")
         if scope["type"] == "http" and (
             path in {"/api/v1/auth/register", "/api/v1/auth/demo-login", "/api/v1/auth/delete-account"}
             or scope["method"] not in {"GET", "HEAD", "OPTIONS"}
             and (path == "/api/v1/users" or path.startswith("/api/v1/users/")
                  or path == "/api/v1/organizations" or path.startswith("/api/v1/organizations/"))
         ):
-            return await reject(404)
+            return await reject(404, "blocked_route")
         if path == "/api/v1/deployment/profile" and scope["type"] == "http" and scope["method"] == "GET":
             from starlette.responses import JSONResponse
             return await JSONResponse({

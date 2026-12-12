@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from collections.abc import Iterable
+from contextlib import contextmanager
 from copy import deepcopy
 from hashlib import sha256
 from typing import Any
@@ -382,6 +383,40 @@ class _StreamingHTTPProvider:
         from app.providers.remote.prompt_cache_diagnostics import fingerprint
 
         self._prompt_cache_diagnostic_scope = fingerprint([workspace_id, actor_id, session_id])
+
+    @contextmanager
+    def _agent_stream(self, client: httpx.Client, protocol: str, payload: dict[str, Any]):
+        # Scope is bound once per chat, not per tool round. Never add this
+        # optional extension to unrelated gateways or non-agent API calls.
+        path = 'responses' if protocol == 'responses' else 'chat/completions'
+        key = getattr(self, 'prompt_cache_key', None)
+        eligible = (self.model_id.casefold() == 'gpt-6.3-astra' and key
+                    and not _is_openai_origin(self.base_url)
+                    and 'prompt_cache_key' not in payload
+                    and self.capabilities.get('prompt_cache_key') is not False)
+        rejected = getattr(self, '_rejected_cache_protocols', set())
+        probe = bool(eligible and protocol not in rejected)
+        while True:
+            wire = {**payload, 'prompt_cache_key': key} if probe else payload
+            with client.stream('POST', f'{self.base_url}/{path}', json=wire) as response:
+                # Only retry explicit validation failures before any SSE output.
+                if probe and response.status_code in (400, 422):
+                    detail = response.read()[:8192].lower()
+                    if b'prompt_cache_key' in detail and any(marker in detail for marker in (
+                        b'unsupported', b'not supported', b'unknown', b'unrecognized',
+                        b'not allowed', b'not permitted', b'extra_forbidden', b'unexpected',
+                    )):
+                        self._rejected_cache_protocols = rejected = rejected | {protocol}
+                        probe = False
+                        continue
+                self._observe_prompt_cache(protocol, wire)
+                if self.model_id.casefold() == 'gpt-6.3-astra' and isinstance(self.last_prompt_cache_diagnostics, dict):
+                    self.last_prompt_cache_diagnostics.update(
+                        cache_key_sent='prompt_cache_key' in wire,
+                        cache_key_fallback=bool(eligible and protocol in rejected),
+                    )
+                yield response
+                return
 
     def _observe_prompt_cache(self, protocol: str, payload: dict[str, Any]) -> None:
         scope = getattr(self, "_prompt_cache_diagnostic_scope", None)
@@ -959,8 +994,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             if isinstance(description, str) and description:
                 definition["description"] = description
             strict = source.get("strict")
-            if isinstance(strict, bool):
-                definition["strict"] = strict
+            definition["strict"] = strict if isinstance(strict, bool) else False
             definitions.append(definition)
         return definitions
 
@@ -1349,12 +1383,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                     citations = ResponseCitations()
                     completed = False
                     try:
-                        self._observe_prompt_cache("responses", payload)
-                        with client.stream(
-                            "POST",
-                            f"{self.base_url}/responses",
-                            json=payload,
-                        ) as response:
+                        with self._agent_stream(client, "responses", payload) as response:
                             self._raise_for_status(response)
                             self.last_request_id = response.headers.get("x-request-id")
                             for event in self._sse_payloads(response):
@@ -1612,9 +1641,11 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
             return None
         result = OpenAIResponsesProvider._usage_from_response({"usage": {
             **usage, "input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"],
-            "input_tokens_details": usage.get("prompt_tokens_details"),
+            "input_tokens_details": usage.get("input_tokens_details") or usage.get("prompt_tokens_details"),
             "output_tokens_details": usage.get("completion_tokens_details"),
         }})
+        if "cached_input_tokens" not in result and usage.get("cached_input_tokens") is not None:
+            result["cached_input_tokens"] = int(usage["cached_input_tokens"])
         if usage.get("prompt_cache_hit_tokens") is not None:
             result["cached_input_tokens"] = int(usage["prompt_cache_hit_tokens"])
         if usage.get("prompt_cache_miss_tokens") is not None:
@@ -1813,12 +1844,7 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
         saw_model_output = False
         try:
             with self._client() as client:
-                self._observe_prompt_cache("chat_completions", payload)
-                with client.stream(
-                    "POST",
-                    f"{self.base_url}/chat/completions",
-                    json=payload,
-                ) as response:
+                with self._agent_stream(client, "chat_completions", payload) as response:
                     self._raise_for_status(response)
                     self.last_request_id = (
                         response.headers.get("x-request-id")

@@ -180,6 +180,9 @@ def stub_download(monkeypatch, payload=b"%PDF-1.4\nmock", chunks=None):
 
 
 def test_no_domain_consent_means_no_download(service, monkeypatch):
+    from app.domain.models import WorkspaceSetting
+    service.db.add(WorkspaceSetting(workspace_id="test-workspace", key="access.allowlist", value={"allow_all": False, "allowed_domains": []}))
+    service.db.commit()
     download = stub_download(monkeypatch)
     with pytest.raises(AppError) as exc:
         service.read(request())

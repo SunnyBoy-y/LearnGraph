@@ -37,7 +37,7 @@ TASK_COMMAND_HELP = (
 )
 REPLY_STOP_HELP = "- 「/abort」或「停止回答」：停止当前普通回复；不取消后台任务，也不撤回已发消息\n"
 GROUP_COMMAND_HELP = (
-    "LearnGraph 群聊帮助（规则直出，不调用 AI）：\n"
+    "LearnGraph 群聊帮助：\n"
     "@机器人 提问，或引用机器人在本群的回复继续聊；可发送文字、图片、语音和文件。\n"
     "例如：发完资料后说「后台整理这几份资料，好了发回这里」。\n"
     f"{TASK_COMMAND_HELP}\n"
@@ -48,7 +48,7 @@ GROUP_COMMAND_HELP = (
 
 
 COMMAND_HELP_TEXT = (
-    "LearnGraph 快捷指令（支持 / 或 # 前缀，本地规则直出、不消耗 AI）：\n"
+    "LearnGraph 快捷指令（支持 / 或 # 前缀）：\n"
     "- 「/status」或「#状态」：查看当前渠道、模型、会话与飞书授权状态\n"
     "- 「/model」或「#模型」：查看工作区可用模型列表\n"
     "- 「/model 模型名」或「#切换模型 模型名」：切换当前对话模型（发送 /model default 恢复默认）\n"
@@ -249,7 +249,7 @@ def _build_status_reply(db: Session, binding: IMBinding, *, current_inbound_id: 
         oauth_state = "未授权（仅应用身份，个人文档/日历需在网页端授权）"
 
     return (
-        "LearnGraph 通道运行状态（规则直出，未经过 AI）：\n"
+        "LearnGraph 通道运行状态：\n"
         f"- 当前渠道：{channel_label}\n"
         f"- 通道状态：{conn_state}（队列：{queue_state}）\n"
         f"- 当前模型：{model_label}\n"

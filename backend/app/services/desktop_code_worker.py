@@ -16,6 +16,11 @@ def run(payload):
     helpers = runpy.run_path(str(Path(__file__).with_name('desktop_file_worker.py')))
     fail = helpers['FileFailure']
     root = helpers['checked_root'](payload['root'], required=True)
+    if payload['action'] in ('glob', 'grep', 'patch'):
+        from app.services import desktop_source
+        if payload['action'] == 'patch':
+            return desktop_source.patch(root, payload, helpers, InterProcessFileLock)
+        return desktop_source.search(root, payload, helpers)
     name = helpers['relative_name'](payload['path'])
     target = helpers['target_in'](root, name)
     lock_key = hashlib.sha256(os.path.normcase(str(target)).encode()).hexdigest()

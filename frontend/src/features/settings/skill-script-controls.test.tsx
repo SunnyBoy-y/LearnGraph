@@ -24,8 +24,8 @@ describe('Skill script deployment boundaries',()=>{
     vi.spyOn(apiClient,'get').mockResolvedValue({status:'succeeded',result_json:{runtime_mode:'windows_native'},error_message:null})
     renderWithProviders(<SkillScriptControls skill={skill} workspaceId="ws"/>)
     fireEvent.click(screen.getByRole('button',{name:'运行包内脚本'}))
-    expect(screen.getByText(/当前 Windows 用户权限/)).toHaveTextContent('不是隔离沙箱')
-    expect(screen.getByText(/当前 Windows 用户权限/)).toHaveTextContent('脚本执行最长 60 秒，确认与文件准备另计')
+    expect(screen.getByText(/当前 Windows 用户权限/)).toHaveTextContent('可访问当前用户的文件和网络')
+    expect(screen.getByText(/当前 Windows 用户权限/)).toHaveTextContent('脚本执行最长 60 秒，文件准备另计')
     await waitFor(()=>expect(screen.getByRole('button',{name:'运行原始脚本'})).toBeEnabled())
     fireEvent.click(screen.getByRole('button',{name:'运行原始脚本'}))
     await waitFor(()=>expect(post).toHaveBeenCalledWith('/skills/skill/sandbox-run',{

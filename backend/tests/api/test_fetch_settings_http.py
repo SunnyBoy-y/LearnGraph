@@ -41,10 +41,10 @@ def test_fetch_settings_defaults(client, register_user, monkeypatch, global_gate
     assert body["priority"] == ["sandbox", "remote", "hosted"]
     assert body["persisted"] is False
     assert body["global_sandbox_gate"] is global_gate
-    # 新工作区：无白名单、无远程 fetch provider、无 hosted 伴随模型
-    assert body["sandbox_effective"] is False
+    # 新工作区默认放行出站域名（allow_all=True）；沙箱是否生效取决于全局开关
+    assert body["sandbox_effective"] is global_gate
     assert body["remote_configured"] is False
-    assert body["effective_channel"] is None
+    assert body["effective_channel"] == ("sandbox" if global_gate else None)
 
 
 def test_fetch_settings_update_persists_and_effective_channel(client, register_user):

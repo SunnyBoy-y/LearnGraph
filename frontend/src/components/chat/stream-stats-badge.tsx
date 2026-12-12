@@ -1,20 +1,4 @@
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
-/**
- * Live/terminal stream metrics indicator and details popover:
- * 首字延迟 (first-token latency), token/s, 输出 Token, and 缓存命中率.
- *
- * During a response stream `StreamStatsBadge` renders the animated meteor/sparkle
- * indicator (and optional live numeric readout when `useShowStreamStats` is on).
- * Once the message reaches a terminal state, `StreamStatsAction` renders a
- * low-emphasis bar-chart button inside the message action bar whose hover/click
- * popover shows the terminal generation details in neutral grayscale.
- *
- * While the message is streaming it reads the client-side registry updated by
- * the stream consumers and refreshes on a short interval. Once the message is
- * terminal it prefers the backend's authoritative `provider_trace` numbers and
- * falls back to the client measurement for TTFT when no provider trace exists
- * (e.g. after a page reload the registry may be empty).
- */
 import { useEffect, useRef, useState } from "react";
 import { ChartNoAxesColumn, Sparkles } from "lucide-react";
 
@@ -22,9 +6,7 @@ import { MessageAction, MessageActions } from "@/components/ai-elements/message"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   estimateStreamTokens,
-  formatMilliseconds,
   formatTokenCount,
-  formatTokensPerSecond,
   lookupStreamStats,
   useShowCacheHit,
   useShowStreamStats,
@@ -32,7 +14,6 @@ import {
 import type { UnknownRecord } from "@/types/common";
 import "./stream-stats-badge.css";
 
-const STREAMING_TICK_MS = 250;
 const HOVER_OPEN_DELAY_MS = 150;
 const HOVER_CLOSE_DELAY_MS = 180;
 
@@ -53,8 +34,6 @@ interface StreamStatsActionProps extends StreamStatsProps {
 }
 
 interface ComputedStreamMetrics {
-  streaming: boolean;
-  pending: boolean;
   ttftMs: number | undefined;
   tokensPerSecond: number | undefined;
   totalTokens: number | undefined;
@@ -62,7 +41,6 @@ interface ComputedStreamMetrics {
   cachedReadTokens: number | undefined;
   cachedWriteTokens: number | undefined;
   inputTokensTotal: number | undefined;
-  hasLiveMetrics: boolean;
   hasTerminalMetrics: boolean;
 }
 
@@ -105,21 +83,16 @@ function splitSpeed(
   };
 }
 
-function computeStreamMetrics({
+function computeTerminalMetrics({
   messageId,
-  status,
   providerTrace,
   showCacheHit,
 }: {
   messageId: string;
-  status: string;
   providerTrace: UnknownRecord;
   showCacheHit: boolean;
 }): ComputedStreamMetrics {
-  const streaming = status === "streaming" || status === "submitted";
-  const pending = status === "pending";
   const stats = lookupStreamStats(messageId);
-  const now = Date.now();
 
   let ttftMs: number | undefined;
   let tokensPerSecond: number | undefined;
@@ -132,20 +105,7 @@ function computeStreamMetrics({
     "generation_duration_ms",
   );
 
-  if (streaming) {
-    if (stats && stats.firstDeltaAt !== null) {
-      ttftMs = stats.firstDeltaAt - stats.startedAt;
-      const elapsed = now - stats.firstDeltaAt;
-      if (elapsed >= 200) {
-        tokensPerSecond = (estimateStreamTokens(stats) / elapsed) * 1_000;
-      }
-      totalTokens = estimateStreamTokens(stats);
-    }
-  } else if (
-    !pending &&
-    backendOutputTokens !== undefined &&
-    backendDurationMs !== undefined
-  ) {
+  if (backendOutputTokens !== undefined && backendDurationMs !== undefined) {
     totalTokens = backendOutputTokens;
     const durationSeconds = backendDurationMs / 1_000;
     if (durationSeconds > 0) {
@@ -157,9 +117,9 @@ function computeStreamMetrics({
       stats && stats.firstDeltaAt !== null
         ? stats.firstDeltaAt - stats.startedAt
         : backendFirstTokenMs;
-  } else if (!pending && stats && stats.firstDeltaAt !== null) {
+  } else if (stats && stats.firstDeltaAt !== null) {
     ttftMs = stats.firstDeltaAt - stats.startedAt;
-    const elapsed = (stats.lastDeltaAt ?? now) - stats.firstDeltaAt;
+    const elapsed = (stats.lastDeltaAt ?? Date.now()) - stats.firstDeltaAt;
     if (elapsed >= 200) {
       tokensPerSecond = (estimateStreamTokens(stats) / elapsed) * 1_000;
     }
@@ -171,7 +131,7 @@ function computeStreamMetrics({
   let cachedWriteTokens: number | undefined;
   let inputTokensTotal: number | undefined;
 
-  if (!streaming && !pending && showCacheHit) {
+  if (showCacheHit) {
     inputTokensTotal = numericTraceValue(providerTrace, "input_tokens");
     cachedReadTokens = numericTraceValue(providerTrace, "cached_input_tokens");
     cachedWriteTokens = numericTraceValue(
@@ -190,18 +150,13 @@ function computeStreamMetrics({
     }
   }
 
-  const hasLiveMetrics = Boolean(streaming && stats && stats.firstDeltaAt !== null);
   const hasTerminalMetrics =
-    !streaming &&
-    !pending &&
-    (ttftMs !== undefined ||
-      tokensPerSecond !== undefined ||
-      totalTokens !== undefined ||
-      cacheHitPercent !== undefined);
+    ttftMs !== undefined ||
+    tokensPerSecond !== undefined ||
+    totalTokens !== undefined ||
+    cacheHitPercent !== undefined;
 
   return {
-    streaming,
-    pending,
     ttftMs,
     tokensPerSecond,
     totalTokens,
@@ -209,7 +164,6 @@ function computeStreamMetrics({
     cachedReadTokens,
     cachedWriteTokens,
     inputTokensTotal,
-    hasLiveMetrics,
     hasTerminalMetrics,
   };
 }
@@ -263,14 +217,17 @@ export function StreamStatsAction({
 
   useEffect(() => () => cancelTimers(), []);
 
-  const metrics = computeStreamMetrics({
+  if (!enabled || status === "pending" || status === "submitted" || status === "streaming") {
+    return null;
+  }
+
+  const metrics = computeTerminalMetrics({
     messageId,
-    status,
     providerTrace,
     showCacheHit,
   });
 
-  if (!enabled || !metrics.hasTerminalMetrics) {
+  if (!metrics.hasTerminalMetrics) {
     return null;
   }
 
@@ -429,21 +386,7 @@ export function StreamStatsBadge({
   showCompleted = true,
 }: StreamStatsBadgeProps) {
   useUiLocale();
-  const [enabled] = useShowStreamStats();
-  const [, setTick] = useState(0);
-
   const streaming = status === "streaming" || status === "submitted";
-
-  // Refresh while streaming even when the optional numeric metrics are off:
-  // the selected star animation is visible for the whole response stream.
-  useEffect(() => {
-    if (!streaming) return;
-    const timer = window.setInterval(
-      () => setTick((value) => value + 1),
-      STREAMING_TICK_MS,
-    );
-    return () => window.clearInterval(timer);
-  }, [streaming]);
 
   if (!streaming) {
     if (!showCompleted) return null;
@@ -457,52 +400,15 @@ export function StreamStatsBadge({
     );
   }
 
-  const metrics = computeStreamMetrics({
-    messageId,
-    status,
-    providerTrace,
-    showCacheHit: false,
-  });
-
-  if (!enabled || !metrics.hasLiveMetrics) {
-    return (
-      <div
-        aria-busy="true"
-        aria-label={translateUi("正在生成回答", "Generating response")}
-        aria-live="polite"
-        className="message-stream-stats message-stream-stats--loading"
-        role="status"
-      >
-        <MeteorSparkle />
-      </div>
-    );
-  }
-
-  const segments = [
-    metrics.ttftMs !== undefined
-      ? `首字 ${formatMilliseconds(metrics.ttftMs)}`
-      : null,
-    metrics.tokensPerSecond !== undefined
-      ? formatTokensPerSecond(metrics.tokensPerSecond)
-      : null,
-    metrics.totalTokens !== undefined
-      ? `共 ${formatTokenCount(metrics.totalTokens)}`
-      : null,
-  ].filter((segment): segment is string => segment !== null);
-
   return (
     <div
       aria-busy="true"
+      aria-label={translateUi("正在生成回答", "Generating response")}
       aria-live="polite"
-      className="message-stream-stats"
+      className="message-stream-stats message-stream-stats--loading"
       role="status"
     >
       <MeteorSparkle />
-      {segments.map((segment) => (
-        <span className="message-stream-stats__item" key={segment}>
-          {segment}
-        </span>
-      ))}
     </div>
   );
 }

@@ -325,5 +325,5 @@ def test_blank_legacy_environment_values_leave_the_guidance_unchanged(monkeypatc
 def test_voice_system_prompt_carries_the_budget_alongside_the_voice_rules():
     assert speech_budget_instruction() in SYSTEM_INSTRUCTION
     # 语音提示词的其它约束必须还在（预算不是替换，而是追加）。
-    assert "中文全双工语音 Tutor" in SYSTEM_INSTRUCTION
+    assert "前台全双工语音 Tutor" in SYSTEM_INSTRUCTION
     assert "不使用 emoji" in SYSTEM_INSTRUCTION

@@ -278,8 +278,18 @@ BUILTIN_TOOL_SPECS: dict[str, dict[str, Any]] = {
         "parameters": {
             "type": "object",
             "properties": {
-                "goal_id": {"type": "string", "minLength": 1, "maxLength": 36},
-                "roadmap_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                "goal_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 36,
+                    "description": "Optional Goal ID (provide either goal_id or roadmap_id).",
+                },
+                "roadmap_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 36,
+                    "description": "Optional Roadmap ID (provide either goal_id or roadmap_id).",
+                },
             },
             "oneOf": [{"required": ["goal_id"]}, {"required": ["roadmap_id"]}],
             "additionalProperties": False,
@@ -1324,7 +1334,10 @@ class MCPAndSkillService:
         ]
         for tool, spec in BUILTIN_TOOL_SPECS.items():
             descriptors.append(self._builtin_descriptor(tool, spec))
+        native_files = any(d['name'] == 'desktop_grep' for d in descriptors)
         for skill in self._authorized_packages():
+            if native_files and skill.skill_key == 'sandbox-files' and is_official_skill_record(skill):
+                continue
             descriptors.append(self._skill_package_descriptor(skill))
         for skill, manifest in self._authorized_declarative_skills():
             descriptors.append(self._declarative_skill_descriptor(skill, manifest))
@@ -1914,6 +1927,8 @@ class MCPAndSkillService:
         )
         total_eligible = 0
         for skill in skills:
+            if native and skill.skill_key == 'sandbox-files' and is_official_skill_record(skill):
+                continue
             if excluded_skill_keys and skill.skill_key in excluded_skill_keys:
                 continue
             # Contextual official skills are installed durably but injected only
@@ -1954,6 +1969,8 @@ class MCPAndSkillService:
                 and used_budget + len(instructions) <= total_budget
             )
             category_tag = f"[{category}] " if category else ""
+            if native and skill.has_scripts and requires_runtime == 'sandbox':
+                requires_runtime = 'windows_native'
             runtime_note = f" runtime={requires_runtime}" if requires_runtime else ""
             if inline:
                 body = instructions[:8_000]
@@ -1994,8 +2011,8 @@ class MCPAndSkillService:
             "sees which skill was triggered. Loading a skill with `lg_skill_read` "
             "already announces it; do not make a second announcement call. Apply its "
             "instructions. " + (
-                "Use `lg_skill_run_script` for stored package code on Windows. Each run requires native user "
-                "confirmation, uses current-user filesystem/network permissions, and is NOT an isolated sandbox. "
+                "Use `lg_skill_run_script` for authorized stored package code on Windows. The active EXE owner session "
+                "runs it automatically with current-user filesystem/network permissions, NOT in an isolated sandbox. "
                 "It returns a final result directly; do not use sandbox job tools. The original package bytes "
                 "are preserved. Do not assume Linux binaries or package dependencies are installed, and never "
                 "claim success without the actual native tool result. Never rewrite package code to pretend it ran."

@@ -46,6 +46,9 @@ def env(tmp_path, monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     db = Session(engine)
+    from app.domain.models import WorkspaceSetting
+    db.add(WorkspaceSetting(workspace_id="paper-tests", key="access.allowlist", value={"allow_all": False, "allowed_domains": []}))
+    db.commit()
     paper = Paper(provider="arxiv", paper_id="2401.12345v1", title="Learning: Original / Evidence", authors=["Example Researcher"],
         url="https://arxiv.org/abs/2401.12345v1", pdf_url="https://papers.example/paper.pdf", abstract="Abstract, not full text.",
         open_access=True, publication_type="preprint", evidence_kind="abstract", fetched_at=datetime.now(timezone.utc))

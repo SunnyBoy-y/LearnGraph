@@ -27,9 +27,9 @@ export const SettingsRow = SettingRow
 // Native details keeps form state mounted while collapsed and supports keyboard navigation.
 export function AdvancedSettings({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   const [visited, setVisited] = useState(false)
-  return <details onToggle={event => { if (event.currentTarget.open) setVisited(true) }} className="settings-advanced group"><summary className="flex cursor-pointer items-center gap-3 rounded-lg py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
+  return <details onToggle={event => { if (event.currentTarget.open) setVisited(true) }} className="settings-advanced group"><summary className="flex cursor-pointer list-none items-center gap-3 rounded-lg py-3 [&::-webkit-details-marker]:hidden text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
     <span className="min-w-0 flex-1">{title}{description ? <span className="mt-1 block text-xs font-normal text-muted-foreground">{description}</span> : null}</span>
-    <ChevronDown className="size-4 shrink-0 transition-transform group-open:rotate-180"/></summary>
+    <ChevronDown className="size-4 shrink-0 motion-safe:transition-transform group-open:rotate-180"/></summary>
     <div className="space-y-4 pt-3">{visited ? children : null}</div></details>
 }
 

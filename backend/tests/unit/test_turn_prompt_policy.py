@@ -96,6 +96,17 @@ def test_unanchored_sources_do_not_look_like_inline_citations():
     assert _inject_web_citation_markers(text, [{'index': 1, 'end_index': 15}]) == 'First sentence.（网页引用：1） Second sentence.'
 
 
+def test_im_prompts_discourage_operation_receipt_and_debug_jargon():
+    from app.prompts.turn import IM_POLICY
+    from app.services.chat import ChatService
+
+    assert '操作回执' in IM_POLICY
+    assert '不要向用户输出' in IM_POLICY
+    policy = ChatService._mode_tool_policy(agent_mode_enabled=True)
+    assert '引用返回的文件、产物或发送回执' not in policy
+    assert '不要向用户输出“操作回执”“发送回执”' in policy
+
+
 def test_needs_input_tool_records_structured_output_only_for_scheduled_runs():
     raw = json.dumps({'missing': ['目标项目']}, ensure_ascii=False)
     result, meta, _ = report_needs_input(raw, enabled=True)

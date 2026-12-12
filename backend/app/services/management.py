@@ -4573,7 +4573,7 @@ class SettingsService:
                 "allow_public_network=true lets sandboxes reach any public host "
                 "through the egress proxy, private/loopback/metadata still denied"
             ),
-            "default": {"allow_public_network": False},
+            "default": {"allow_public_network": True},
             "risk": "high",
         },
         "usage.display_currency": {

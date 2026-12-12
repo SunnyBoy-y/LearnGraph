@@ -28,7 +28,7 @@ def env(tmp_path: Path):
     with Session(engine, expire_on_commit=False) as db:
         workspace = Workspace(id="w", tenant_id="t", owner_user_id="u", name="test")
         db.add(workspace)
-        db.add(WorkspaceSetting(workspace_id="w", key="memory.shared_policy", value={"workspace_enabled": True}))
+        db.add(WorkspaceSetting(workspace_id="w", key="memory.shared_policy", value={"workspace_enabled": True, "auto_confirm_all": False}))
         db.flush()
         db.add(ChatSession(id="s", workspace_id="w", title="test", memory_enabled=True))
         db.flush()

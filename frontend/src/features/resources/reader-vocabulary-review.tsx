@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { BookOpen, ChevronLeft, ChevronRight, Eye, EyeOff, ListFilter, ListRestart, MapPin, Repeat2, TextCursorInput, Type } from "lucide-react";
+import { BookOpen, ChevronLeft, ChevronRight, Eye, EyeOff, ListFilter, ListRestart, MapPin, Repeat2, Shuffle, TextCursorInput, Type } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -10,6 +10,7 @@ import { ReaderSpellingRecall } from "./reader-spelling-recall";
 import { createSourceCloze } from "./reader-cloze";
 import { ReaderPronunciation } from "./reader-pronunciation-control";
 import { ReaderSavedContext } from "./reader-saved-context";
+import { shuffleRemainingReviewKeys } from "./reader-review-order";
 
 type Props = { marks: ReaderMark[]; onClose: () => void; onNavigate: (mark: ReaderMark) => void; sourceLabel?: (mark: ReaderMark) => string | undefined };
 
@@ -20,6 +21,7 @@ export function ReaderVocabularyReview({ marks, onClose, onNavigate, sourceLabel
   const [mode, setMode] = useState("meaning");
   const [retryKeys, setRetryKeys] = useState<Set<string>>(() => new Set());
   const [retryRound, setRetryRound] = useState<string[] | null>(null);
+  const [order, setOrder] = useState<string[] | null>(null);
   const [run, setRun] = useState(0);
   const allEntries = useMemo(() => {
     const occurrences = new Map<string, number>();
@@ -31,6 +33,18 @@ export function ReaderVocabularyReview({ marks, onClose, onNavigate, sourceLabel
     });
   }, [marks]);
   const byKey = useMemo(() => new Map(allEntries.map(entry => [entry.key, entry])), [allEntries]);
+  const orderedKeys = useMemo(() => {
+    if (order === null) return allEntries.map(entry => entry.key);
+    const retained = order.filter(key => byKey.has(key));
+    const known = new Set(retained);
+    return [...retained, ...allEntries.filter(entry => !known.has(entry.key)).map(entry => entry.key)];
+  }, [allEntries, byKey, order]);
+  useEffect(() => {
+    if (order !== null && (order.length !== orderedKeys.length || order.some((key, index) => key !== orderedKeys[index]))) {
+      setOrder(orderedKeys);
+    }
+  }, [order, orderedKeys]);
+  const orderedEntries = orderedKeys.flatMap(key => { const entry = byKey.get(key); return entry ? [entry] : []; });
   // Prune unavailable snapshots so an old selection cannot silently reappear.
   useEffect(() => {
     setRetryKeys(previous => {
@@ -44,7 +58,7 @@ export function ReaderVocabularyReview({ marks, onClose, onNavigate, sourceLabel
     });
   }, [byKey]);
   const selected = allEntries.filter(entry => retryKeys.has(entry.key));
-  const entries = retryRound === null ? allEntries : retryRound.flatMap(key => { const entry = byKey.get(key); return entry ? [entry] : []; });
+  const entries = retryRound === null ? orderedEntries : retryRound.flatMap(key => { const entry = byKey.get(key); return entry ? [entry] : []; });
   const index = Math.max(0, Math.min(position, entries.length - 1));
   const currentEntry = entries[index];
   const current = currentEntry?.mark;
@@ -74,8 +88,12 @@ export function ReaderVocabularyReview({ marks, onClose, onNavigate, sourceLabel
   }
   function returnToAll() {
     setRetryRound(null);
-    move(Math.max(0, allEntries.findIndex(entry => entry.key === currentEntry?.key)));
+    move(Math.max(0, orderedEntries.findIndex(entry => entry.key === currentEntry?.key)));
     setRun(previous => previous + 1);
+  }
+  function shuffleRemaining() {
+    if (retryRound === null) setOrder(shuffleRemainingReviewKeys(orderedKeys, index));
+    else setRetryRound(shuffleRemainingReviewKeys(retryRound, index));
   }
 
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
@@ -115,6 +133,7 @@ export function ReaderVocabularyReview({ marks, onClose, onNavigate, sourceLabel
           <Button type="button" variant="ghost" size="icon-sm" aria-label={tx("上一条词句", "Previous vocabulary note")} title={tx("上一条词句", "Previous vocabulary note")} disabled={!current || index === 0} onClick={() => move(index - 1)}><ChevronLeft /></Button>
           <span aria-live="polite" className="min-w-12 text-center text-xs tabular-nums text-muted-foreground">{retryRound !== null ? tx("重练 · ", "Retry · ") : ""}{current ? index + 1 : 0} / {entries.length}</span>
           <Button type="button" variant="ghost" size="icon-sm" aria-label={tx("下一条词句", "Next vocabulary note")} title={tx("下一条词句", "Next vocabulary note")} disabled={!current || index >= entries.length - 1} onClick={() => move(index + 1)}><ChevronRight /></Button>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={tx("打乱后续词句", "Shuffle remaining notes")} title={tx("打乱后续词句", "Shuffle remaining notes")} disabled={entries.length - index < 3} onClick={shuffleRemaining}><Shuffle /></Button>
         </div>
         {current ? <Button type="button" variant="outline" onClick={() => { onClose(); onNavigate(current); }}><MapPin />{tx("定位原文", "Locate source")}</Button> : <Button type="button" variant="outline" onClick={onClose}>{tx("关闭", "Close")}</Button>}
       </DialogFooter>

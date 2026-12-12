@@ -55,6 +55,28 @@ def workspace_context(runtime, session_id):
     }
 
 
+def desktop_catalog(definitions, deferred):
+    """Keep coding tools hot; optional integrations remain searchable and activatable."""
+    descriptions = {
+        'desktop_grep': '项目代码全文搜索，正则检索。', 'desktop_glob': '按文件名查找项目文件。',
+        'desktop_apply_patch': '批量修改代码，多文件补丁。', 'desktop_list_processes': '查看后台任务、进程和历史。',
+    }
+    result = []
+    for definition in definitions:
+        fn = definition['function']
+        name = fn['name']
+        if name.startswith('feishu_') or name in {'get_news', 'subapp_analyze_events', 'subapp_observe',
+                                                 'subapp_patch_state', 'voice_practice_create'}:
+            deferred.add(name)
+        if name in descriptions:
+            fn = {**fn, 'description': descriptions[name] + fn['description']}
+        if name in {'download_external_image', 'download_github_source'}:
+            # These gateways target sandbox storage, not the current native directory.
+            deferred.add(name)
+        result.append({**definition, 'function': fn})
+    return result
+
+
 def runtime_prompt(runtime, session_id) -> str:
     """Dynamic prompt shared by both message builders in the desktop host."""
     context = workspace_context(runtime, session_id)
@@ -75,19 +97,32 @@ def runtime_prompt(runtime, session_id) -> str:
         'Skill enablement and current-version authorization, MCP launch-configuration review, capability checks and tool grants still apply. '
         'Use available web search, fetch and browser tools for online research and browser inspection. '
         'Native commands can also use PowerShell Invoke-WebRequest, Invoke-RestMethod, curl.exe or Python for network requests. '
-        'Use Windows paths and installed host runtimes. '
-        'You are a coding agent for this workspace. Inspect the project, implement requested code changes, '
-        'install required project dependencies, run tests/builds and verify the result. '
-        'Use desktop_write_file to create code and desktop_edit_file for precise edits; read first and pass '
-        'the returned sha256 when changing an existing file. Shell commands may also edit and search project files. '
-        'Dependency installation is allowed for the requested coding task. Use npm.cmd install for Node projects. '
-        'For Python, create a project environment with python -m venv .venv, then use '
-        '.venv/Scripts/python.exe -m pip install. Bundled Python includes ensurepip for bootstrapping pip. '
-        'Use desktop_run_command for dependency installs, builds, tests and other long-running commands, '
-        'desktop_get_command with wait_seconds=10 to inspect output/exit status, and desktop_stop_command to cancel. '
-        'Follow each command through completion, diagnose failures and retry corrections before reporting success. '
-        'Use the installed host toolchains and the task requirements when choosing dependencies. '
-        'For multiline commands choose PowerShell, or create a .cmd batch file with desktop_write_file and execute it with CMD. '
+        '\n<desktop_coding>\n'
+        'For coding tasks, respect analysis-only requests. For a requested fix, reproduce the symptom when feasible, '
+        'inspect relevant project instructions, scripts and git status/diff, then make the smallest complete change. '
+        'Preserve existing user edits. Commit or push only on request.\n'
+        'Each command starts a fresh shell. Set cwd explicitly on each subdirectory call. Use Windows PowerShell '
+        'for multiline commands or CMD for a single line. Use UTF-8 when reading source. '
+        'desktop_shell_exec returns 64 KiB head/tail within 60 seconds; truncation alone is not failure. '
+        'Use separate commands or check $LASTEXITCODE after each native step; collect output before Select-Object -First. '
+        'Use desktop_glob and desktop_grep instead of sandbox tools, then desktop_read_file with start_line/end_line. '
+        'Use desktop_apply_patch for multiple exact edits. Completed tests can be rerun; desktop_list_processes finds recent jobs.\n'
+        'For diagrams use a unique ID on the :::svg opening line AND an id on every node. Never print raw diagram JSON as prose.\n'
+        'Use desktop_write_file for new files. For existing UTF-8 code use desktop_read_file then desktop_edit_file '
+        'with unique old_text, new_text and expected_sha256 from the latest result. Re-read on conflict. '
+        'For a missing hash on a truncated read, use a targeted project-local script with match checks. '
+        'Do not hunt for apply_patch or another agent installation in user directories.\n'
+        'Reuse the project environment and lockfile. Install required project dependencies as needed '
+        '(npm.cmd for npm, python -m venv .venv and .venv/Scripts/python.exe -m pip for a new Python environment). '
+        'Use desktop_run_command for installs, builds and tests. Poll desktop_get_command with the returned '
+        'process_id and wait_seconds=10 until running=false. Use desktop_stop_command to cancel. '
+        'Check exit_code, output and expected artifacts. For noisy builds keep a log and inspect the first error.\n'
+        'When a tool is missing, check Get-Command, relevant path variables and project configuration before '
+        'concluding it is uninstalled. For Windows C++ builds check vswhere results, ProgramFiles(x86) and ProgramData. '
+        'An empty result with exit code 0 can still mean detection failed. Correct the cause and rerun the failing step. '
+        'Review the final diff, run focused checks and verify the requested target (launch the packaged EXE for desktop UI). '
+        'Report observed results, artifact paths and any unverified steps.\n'
+        '</desktop_coding>\n'
         'For an HTML canvas or multi-file subapp, write files inside this workspace and call '
         'desktop_preview_start(entry_path="index.html", cwd="."). '
         'For a development server, call desktop_preview_start with command, shell, cwd and entry_path. '

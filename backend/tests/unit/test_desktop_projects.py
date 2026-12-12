@@ -27,6 +27,9 @@ def desktop(tmp_path, monkeypatch):
     settings = Settings(_env_file=None, deployment_profile='personal_desktop', storage_root=tmp_path / 'storage')
     principal = Principal('bootstrap-admin', 'owner', 'tenant', 'desktop-login')
     monkeypatch.setattr(desktop_shell, '_login', ('desktop-login', tmp_path / 'terminal-workspace'))
+    monkeypatch.setattr(desktop_shell, 'is_native_host', lambda settings: (
+        settings.deployment_profile == 'personal_desktop' and desktop_shell._login is not None
+    ))
     monkeypatch.setattr(native, 'require_owner', lambda *_: tmp_path / 'projects')
     with Session(engine, expire_on_commit=False) as db:
         workspace = Workspace(id='admin-workspace', name='Desktop', owner_user_id=principal.user_id)
@@ -36,6 +39,18 @@ def desktop(tmp_path, monkeypatch):
         db.commit()
         yield db, WorkflowService(db, workspace, principal, settings), settings, tmp_path
     engine.dispose()
+
+
+@pytest.mark.parametrize('platform,profile,registered,expected', [
+    ('nt', 'personal_desktop', True, True),
+    ('posix', 'personal_desktop', True, False),
+    ('nt', 'self_hosted_team', True, False),
+    ('nt', 'personal_desktop', False, False),
+])
+def test_native_host_requires_registered_windows_desktop(monkeypatch, tmp_path, platform, profile, registered, expected):
+    monkeypatch.setattr(desktop_shell, 'os', NS(name=platform))
+    monkeypatch.setattr(desktop_shell, '_login', ('desktop-login', tmp_path) if registered else None)
+    assert native.native_enabled(NS(deployment_profile=profile)) is expected
 
 
 def test_default_creation_is_physical_persistent_and_collision_safe(desktop):

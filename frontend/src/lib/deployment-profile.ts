@@ -9,3 +9,8 @@ export function isWindowsDesktop(profile:DeploymentProfile|undefined) {
 export function useDesktopDeployment() {
   return useQuery({queryKey:['deployment-profile'],queryFn:fetchDeploymentProfile,staleTime:Infinity})
 }
+
+export function useCanLogOut() {
+  const deployment = useDesktopDeployment()
+  return import.meta.env.MODE !== 'desktop' && !deployment.isPending && !isWindowsDesktop(deployment.data)
+}

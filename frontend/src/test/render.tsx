@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, type RenderOptions, type RenderResult } from '@testing-library/react'
 import type { ReactElement, ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
+import { TooltipProvider } from '@/components/ui/tooltip'
 
 export function createTestQueryClient(): QueryClient {
   return new QueryClient({
@@ -34,7 +35,9 @@ export function renderWithProviders(
   function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={initialEntries}>{children}</MemoryRouter>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={initialEntries}>{children}</MemoryRouter>
+        </TooltipProvider>
       </QueryClientProvider>
     )
   }

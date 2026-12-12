@@ -149,17 +149,20 @@ function FilePreviewDocument({
   const [pdfTool, setPdfTool] = useState<PdfReaderTool>("select");
   const [penColor, setPenColor] = useState("#dc2626");
   const [markerColor, setMarkerColor] = useState("#eab308");
+  const [textColor, setTextColor] = useState("#dc2626");
   const [penSize, setPenSize] = useState(2);
   const [markerSize, setMarkerSize] = useState(16);
+  const [textSize, setTextSize] = useState(14);
   const [fullscreen, setFullscreen] = useState(false);
   const inkStore = usePdfInk(pdfInkKey);
   const ink = useMemo(() => ({
-    tool: !inkStore.writable && (pdfTool === "pen" || pdfTool === "marker" || pdfTool === "eraser") ? "select" as const : pdfTool,
-    color: pdfTool === "marker" ? markerColor : penColor,
-    size: pdfTool === "marker" ? markerSize : penSize,
+    tool: !inkStore.writable && (pdfTool === "pen" || pdfTool === "marker" || pdfTool === "text" || pdfTool === "eraser") ? "select" as const : pdfTool,
+    color: pdfTool === "marker" ? markerColor : pdfTool === "text" ? textColor : penColor,
+    size: pdfTool === "marker" ? markerSize : pdfTool === "text" ? textSize : penSize,
     strokesByPage: inkStore.strokesByPage,
+    textsByPage: inkStore.textsByPage,
     onChange: inkStore.onChange,
-  }), [inkStore.writable, inkStore.strokesByPage, inkStore.onChange, pdfTool, penColor, markerColor, penSize, markerSize]);
+  }), [inkStore.writable, inkStore.strokesByPage, inkStore.textsByPage, inkStore.onChange, pdfTool, penColor, markerColor, textColor, penSize, markerSize, textSize]);
   const canvasRef = useRef<HTMLDivElement>(null);
   const pageNumber = pdfPage ?? internalPageNumber;
   const setPageNumber = (next: number | ((current: number) => number)) => {
@@ -315,8 +318,8 @@ function FilePreviewDocument({
           </div>
           <PdfAnnotationToolbar ink={ink} store={inkStore} ready={pdfReady} page={pageNumber}
             onToolChange={tool => { window.getSelection()?.removeAllRanges(); setPdfTool(tool); }}
-            onColorChange={pdfTool === "marker" ? setMarkerColor : setPenColor}
-            onSizeChange={pdfTool === "marker" ? setMarkerSize : setPenSize} />
+            onColorChange={pdfTool === "marker" ? setMarkerColor : pdfTool === "text" ? setTextColor : setPenColor}
+            onSizeChange={pdfTool === "marker" ? setMarkerSize : pdfTool === "text" ? setTextSize : setPenSize} />
           </div>
           <PdfDocumentViewer
             blob={blob}

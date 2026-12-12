@@ -9,6 +9,11 @@ import type { SessionNavigator } from './use-session-navigator'
 
 vi.mock('@/api/deployment', () => ({ fetchDeploymentProfile: async () => ({ native_project_directories: false }) }))
 
+vi.mock('@/features/settings/session-memory-dialog', () => ({
+  SessionMemoryDialog: ({ title, sessionId }: { title: string; sessionId: string }) =>
+    <div role="dialog" aria-label={title}>{sessionId}</div>,
+}))
+
 vi.mock('./virtual-session-list', () => ({
   VirtualSessionList: ({ rows, renderRow }: { rows: { key: string }[]; renderRow: (row: { key: string }) => ReactNode }) => <div>{rows.map(row => <div key={row.key}>{renderRow(row)}</div>)}</div>,
   SessionPageSentinel: () => null,
@@ -59,6 +64,13 @@ async function enterBatchMode(trigger = '管理项目分组') {
 }
 
 describe('sidebar generation status', () => {
+  it('opens memory for the conversation whose menu was used', async () => {
+    fixture({ 'recent:root': true })
+    await openMenu('更多会话操作 最近阅读')
+    fireEvent.click(screen.getByRole('menuitem', { name: '会话记忆' }))
+    expect(await screen.findByRole('dialog', { name: '最近阅读' })).toHaveTextContent('r1')
+  })
+
   it.each(['s1', 'r1'])('replaces the trailing spinner with a completion dot for %s and clears it when viewed', sessionId => {
     seedSessionActivity(new Map())
     fixture({ 'project:p1': true })

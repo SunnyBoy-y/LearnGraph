@@ -20,8 +20,11 @@ def definitions():
             'additionalProperties':False}}},
         {'type':'function','function':{'name':READ_TOOL,
         'description':'Read a text file inside the current Windows desktop project. No Docker or Linux shell is used. '
-        'Returns at most 40000 characters. Paths are project-relative; cannot read outside the authorized project.',
+        'Read 1-based inclusive start_line/end_line or continue via offset=next_offset (character index). '
+        'Returns up to 40000 characters with whole-file sha256. Use unnumbered content for edits.',
         'parameters':{'type':'object','properties':{'path':{'type':'string','minLength':1,'maxLength':1024},
+            'start_line':{'type':'integer','minimum':1},'end_line':{'type':'integer','minimum':1},
+            'offset':{'type':'integer','minimum':0},'include_line_numbers':{'type':'boolean'},
             'encoding':{'type':'string','enum':['utf-8','utf-16','utf-16-le','utf-16-be','gb18030','cp1252']}},'required':['path'],'additionalProperties':False}}}]
 
 
@@ -62,11 +65,49 @@ def worker_request(runtime,session_id,action,path='',**options):
     return {'root':str(root),'root_name':root.name,'scope_key':scope,**value},data
 
 
-def read_text(runtime, session_id, path, encoding='utf-8'):
+def read_text(runtime, session_id, path, encoding='utf-8', *, start_line=1, end_line=None,
+              offset=0, include_line_numbers=False):
     if encoding not in ('utf-8','utf-16','utf-16-le','utf-16-be','gb18030','cp1252'):
         raise AppError(422,'native_encoding_invalid','Unsupported text encoding')
-    value,_=worker_request(runtime,session_id,'text',path,encoding=encoding,limit_bytes=MAX_BYTES)
-    return value
+    if (type(start_line) is not int or start_line < 1 or type(offset) is not int or offset < 0
+            or end_line is not None and (type(end_line) is not int or end_line < start_line)
+            or type(include_line_numbers) is not bool):
+        raise AppError(422, 'native_range_invalid', 'Use positive inclusive lines and a nonnegative offset')
+    # Read the authorized immutable snapshot, not just the worker's first 40k characters.
+    value, raw = worker_request(runtime, session_id, 'snapshot', path, limit_bytes=8 * MAX_BYTES)
+    if encoding == 'utf-8' and raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        encoding = 'utf-16'
+    try:
+        text = raw.decode('utf-8-sig' if encoding == 'utf-8' else encoding)
+    except UnicodeError as exc:
+        raise AppError(422, 'native_file_encoding', 'Select the correct Windows text encoding') from exc
+    if '\0' in text:
+        raise AppError(422, 'native_file_binary', 'Use the file preview for binary content')
+    total = text.count('\n') + int(bool(text) and not text.endswith('\n'))
+    pos = 0
+    for _ in range(min(start_line - 1, total)):
+        index = text.find('\n', pos)
+        pos = len(text) if index < 0 else index + 1
+    pos = min(len(text), max(pos, offset))
+    first = line = 1 + text.count('\n', 0, pos)
+    remaining, pieces = 40000, []
+    last = end_line or total
+    while pos < len(text) and line <= last:
+        prefix = f'{line}: ' if include_line_numbers else ''
+        if remaining <= len(prefix):
+            break
+        stop = min(len(text), pos + remaining - len(prefix))
+        newline = text.find('\n', pos, stop)
+        if newline >= 0:
+            stop = newline + 1
+        pieces.append(prefix + text[pos:stop])
+        remaining -= len(pieces[-1])
+        pos = stop
+        line += int(newline >= 0)
+    more = pos < len(text)
+    return {**value, 'encoding': encoding, 'content': ''.join(pieces), 'start_line': first,
+            'end_line': line - int(not pieces or text[pos-1] == '\n'), 'total_lines': total,
+            'next_offset': pos if more else None, 'has_more': more, 'truncated': more and line <= last}
 
 
 def open_directory(runtime, session_id, path=''):
@@ -82,7 +123,8 @@ def open_directory(runtime, session_id, path=''):
 def execute(runtime,name,arguments,*,session_id,turn_id):
     if not turn_id:
         return runtime._failure('native_files_noninteractive','An interactive user turn is required')
-    allowed={'path','show_hidden','offset'} if name==LIST_TOOL else {'path','encoding'}
+    allowed = ({'path', 'show_hidden', 'offset'} if name == LIST_TOOL else
+               {'path', 'encoding', 'start_line', 'end_line', 'offset', 'include_line_numbers'})
     if (not isinstance(arguments,dict) or set(arguments)-allowed
             or name==READ_TOOL and not isinstance(arguments.get('path'),str)):
         return runtime._failure('native_files_invalid','Invalid native file arguments')

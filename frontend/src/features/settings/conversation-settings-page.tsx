@@ -121,7 +121,7 @@ export function ConversationSettingsPage() {
     const behaviorContent = (
         <>
             <SettingsSection title="默认行为" description="">
-                <SettingRow title={translateUi("默认响应模式", "Default response mode")} description={translateUi("新建对话时的默认状态：极速 / 智能体；已有会话仍记住各自上次选择", "Default for new chats: Fast / Agent. Existing chats remember their last selection")}>
+                <SettingRow title={translateUi("默认响应模式", "Default response mode")} description={translateUi("已有对话沿用上次选择。", "Existing chats keep their last selection.")}>
                     <Select disabled={saveDefaultResponseMode.isPending} onValueChange={(value) => saveDefaultResponseMode.mutate(value as ResponseMode)} value={defaultResponseMode}>
                         <SelectTrigger aria-label={translateUi("默认响应模式", "Default response mode")} className="w-[8.5rem] shrink-0">
                             <SelectValue />
@@ -132,10 +132,10 @@ export function ConversationSettingsPage() {
                         </SelectContent>
                     </Select>
                 </SettingRow>
-                <SettingRow title={translateUi("生成下一步问题提示", "Generate follow-up suggestions")} description={translateUi("关闭后不会请求提示生成", "No suggestions are generated when disabled")}>
+                <SettingRow title={translateUi("生成下一步问题提示", "Generate follow-up suggestions")}>
                     <Switch aria-label={translateUi("生成下一步问题提示", "Generate follow-up suggestions")} checked={suggestedPromptsEnabled} disabled={saveSuggestedPrompts.isPending} onCheckedChange={(enabled) => saveSuggestedPrompts.mutate(enabled)} />
                 </SettingRow>
-                <SettingRow title={translateUi("思考过程默认显示状态", "Default reasoning display")} description={translateUi("默认折叠，可改为展开；最终回答开始时自动收起，也可随时手动展开查看。", "Collapsed by default. You can expand it; it collapses when the final answer starts and can be reopened anytime.")}>
+                <SettingRow title={translateUi("思考过程默认显示状态", "Default reasoning display")} description={translateUi("开始回答时自动收起。", "Collapses when the answer starts.")}>
                     <Select disabled={saveThinkingChainDefault.isPending} onValueChange={(value) => saveThinkingChainDefault.mutate(value as "open" | "collapsed")} value={thinkingChainDefaultOpen ? "open" : "collapsed"}>
                         <SelectTrigger aria-label={translateUi("思维链处理中默认状态", "Default reasoning display while processing")} className="w-[8.5rem] shrink-0">
                             <SelectValue />
@@ -151,13 +151,13 @@ export function ConversationSettingsPage() {
                 <SettingRow title="自动压缩长对话（会话摘要）" description={translateUi("自动压缩长对话，与长期记忆整理共用模型。", "Automatically compact long conversations using the memory organization model.")}>
                     <Switch aria-label={translateUi("会话摘要", "Conversation summary")} checked={memoryEnhancement.data?.summarization.enabled ?? true} disabled={memoryEnhancement.isPending || saveMemoryEnhancement.isPending} onCheckedChange={(enabled) => saveMemoryEnhancement.mutate({ summarization: { enabled } })} />
                 </SettingRow>
-                <SettingRow title={translateUi("上下文用量显示", "Context usage display")} description={translateUi("在输入框下方显示会话统计，悬停或点击查看上下文用量详情。", "Show conversation statistics below the composer. Hover or click for context usage details.")}>
+                <SettingRow title={translateUi("上下文用量显示", "Context usage display")} description={translateUi("在输入框下方显示用量。", "Show conversation statistics below the composer. Hover or click for context usage details.")}>
                     <Switch aria-label={translateUi("上下文用量显示", "Context usage display")} checked={contextUsageEnabled} disabled={saveContextUsage.isPending} onCheckedChange={(enabled) => saveContextUsage.mutate(enabled)} />
                 </SettingRow>
             </SettingsSection>
             <AdvancedSettings title={translateUi("高级诊断", "Diagnostics")} description={translateUi("响应性能指标 · 随当前账号和工作区同步", "Response performance · Synced for this account and workspace")}>
                 <SettingsSection title={translateUi("响应性能指标", "Response performance metrics")} description="">
-                    <SettingRow title={translateUi("显示流式指标", "Show streaming metrics")} description={translateUi("在回答中显示生成速度与 Token 用量。", "Show generation speed and token usage in responses.")}>
+                    <SettingRow title={translateUi("显示流式指标", "Show streaming metrics")} description={translateUi("回答结束后，可在「生成详情」中查看生成速度和 Token 用量。", "View generation speed and token usage in generation details after a response finishes.")}>
                         <Switch aria-label={translateUi("显示流式指标", "Show streaming metrics")} checked={performance.showStreamStats} disabled={!performance.ready} onCheckedChange={(value) => void performance.save('stream_stats', value)} />
                     </SettingRow>
                     <SettingRow title={translateUi("显示缓存命中", "Show cache hits")} description={translateUi("显示缓存读取比例。", "Show the cache read ratio.")}>

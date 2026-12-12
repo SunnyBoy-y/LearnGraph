@@ -638,7 +638,7 @@ function PlanItemRow({
             aria-label="标记任务完成"
             onClick={() => onComplete(item)}
             size="icon-xs"
-            title="标记任务完成（不等于节点已掌握）"
+            title="标记任务完成"
             variant="outline"
           >
             <Check className="size-3" />

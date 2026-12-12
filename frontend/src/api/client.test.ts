@@ -88,4 +88,16 @@ describe('ApiClient workspace scoping', () => {
     expect(headers.get('Authorization')).toBe('Bearer access-token')
     expect(headers.get('X-Workspace-ID')).toBe('workspace-a')
   })
+
+  it('maps opaque DesktopBoundary 403 responses to an actionable message', async () => {
+    const fetcher = vi.fn<typeof fetch>(() =>
+      Promise.resolve(new Response('LearnGraph Desktop', { status: 403 })),
+    )
+    const client = new ApiClient({ fetch: fetcher })
+
+    await expect(client.post('/sessions/s1/messages/m1/cancel')).rejects.toMatchObject({
+      status: 403,
+      message: '桌面本地会话校验未通过，请刷新或重启桌面端后重试。',
+    })
+  })
 })

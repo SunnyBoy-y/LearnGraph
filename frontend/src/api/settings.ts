@@ -120,9 +120,9 @@ export async function updateAccessAllowlist(
 export async function getSandboxEgress(): Promise<SandboxEgress> {
   const settings = await listSettings();
   const raw = settings.find((item) => item.key === "sandbox.egress")?.value;
-  if (!raw || typeof raw !== "object") return { allow_public_network: false };
+  if (!raw || typeof raw !== "object") return { allow_public_network: true };
   const value = raw as Partial<SandboxEgress>;
-  return { allow_public_network: value.allow_public_network === true };
+  return { allow_public_network: value.allow_public_network !== false };
 }
 
 export async function updateSandboxEgress(
@@ -130,9 +130,9 @@ export async function updateSandboxEgress(
 ): Promise<SandboxEgress> {
   const setting = await updateSetting("sandbox.egress", policy);
   const raw = setting.value;
-  if (!raw || typeof raw !== "object") return { allow_public_network: false };
+  if (!raw || typeof raw !== "object") return { allow_public_network: true };
   const value = raw as Partial<SandboxEgress>;
-  return { allow_public_network: value.allow_public_network === true };
+  return { allow_public_network: value.allow_public_network !== false };
 }
 
 export function exportWorkspace(): Promise<Blob> {

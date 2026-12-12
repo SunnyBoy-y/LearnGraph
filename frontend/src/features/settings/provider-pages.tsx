@@ -382,6 +382,11 @@ function HostBridgeHint({ status }: { status?: HostBridgeStatus }) {
   );
 }
 
+const PROVIDER_ROLE_ORDER: ProviderRole[] = [
+  "model", "vision", "image_generation", "search", "image_search",
+  "fetch", "transcription", "tts", "embedding", "memory",
+];
+
 export function ProvidersPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { workspaceId } = useAuth();
   return <ProvidersPageForm key={workspaceId} embedded={embedded}/>;
@@ -394,12 +399,12 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const roleParam = searchParams.get("role");
   const initialRoleFilter: ProviderRole =
-    roleParam && availableRoles.includes(roleParam as ProviderRole)
+    roleParam && PROVIDER_ROLE_ORDER.includes(roleParam as ProviderRole)
       ? (roleParam as ProviderRole)
       : "model";
   const [roleFilter, setRoleFilter] = useState<ProviderRole>(initialRoleFilter);
   useEffect(() => {
-    if (roleParam && availableRoles.includes(roleParam as ProviderRole) && roleParam !== roleFilter) {
+    if (roleParam && PROVIDER_ROLE_ORDER.includes(roleParam as ProviderRole) && roleParam !== roleFilter) {
       setRoleFilter(roleParam as ProviderRole);
     }
   }, [roleParam, roleFilter]);
@@ -767,28 +772,16 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
         .map((item) => item.role),
     ),
   ] as ProviderRole[];
-  const ROLE_ORDER: ProviderRole[] = [
-    "model",
-    "vision",
-    "image_generation",
-    "search",
-    "image_search",
-    "fetch",
-    "transcription",
-    "tts",
-    "embedding",
-    "memory",
-  ];
   const availableRoles = [...new Set([
-    ...ROLE_ORDER,
+    ...PROVIDER_ROLE_ORDER,
     ...(catalogRoles.length ? catalogRoles : providers.data.flatMap((provider) => {
       const role = catalogByType.get(provider.provider_type)?.role;
       return role ? [role] : [];
     })),
   ])].sort(
     (a, b) =>
-      (ROLE_ORDER.indexOf(a) === -1 ? 99 : ROLE_ORDER.indexOf(a)) -
-      (ROLE_ORDER.indexOf(b) === -1 ? 99 : ROLE_ORDER.indexOf(b)),
+      (PROVIDER_ROLE_ORDER.indexOf(a) === -1 ? 99 : PROVIDER_ROLE_ORDER.indexOf(a)) -
+      (PROVIDER_ROLE_ORDER.indexOf(b) === -1 ? 99 : PROVIDER_ROLE_ORDER.indexOf(b)),
   );
 
   async function runProviderBatch(

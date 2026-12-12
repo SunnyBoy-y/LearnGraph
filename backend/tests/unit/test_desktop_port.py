@@ -31,3 +31,31 @@ def test_occupied_profile_port_is_never_adopted(tmp_path):
         with socket.socket() as own:
             host.bind_local_socket(own,tmp_path,0)
             assert own.getsockname()[1]!=occupied
+
+
+def test_desktop_boundary_logs_rejection_reason(capsys):
+    import asyncio
+
+    host=host_module()
+    async def ok_app(scope,receive,send):
+        await send({'type':'http.response.start','status':200,'headers':[]})
+        await send({'type':'http.response.body','body':b'ok'})
+
+    boundary=host.DesktopBoundary(ok_app,authority='127.0.0.1:18762',ticket='t'*43,make_session=lambda:{})
+    sent=[]
+    async def receive():
+        return {'type':'http.request','body':b'','more_body':False}
+    async def send(msg):
+        sent.append(msg)
+    scope={
+        'type':'http',
+        'method':'POST',
+        'path':'/api/v1/sessions/s1/messages/m1/cancel',
+        'headers':[(b'host',b'127.0.0.1:18762'),(b'origin',b'http://127.0.0.1:18762')],
+        'query_string':b'',
+    }
+    asyncio.run(boundary(scope,receive,send))
+    assert sent[0]['status']==403
+    assert sent[1]['body']==b'LearnGraph Desktop'
+    err=capsys.readouterr().err
+    assert 'DesktopBoundary rejected POST /api/v1/sessions/s1/messages/m1/cancel -> 403 (cookie_missing)' in err

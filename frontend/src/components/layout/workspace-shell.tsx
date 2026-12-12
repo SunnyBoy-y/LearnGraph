@@ -96,6 +96,7 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { defaultUserAvatar } from "@/lib/user-avatar";
+import { useCanLogOut } from "@/lib/deployment-profile";
 import { NativeConnectionMenuItem } from "@/features/mobile/native-connection-menu-item";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import {
@@ -2129,6 +2130,7 @@ function UserMenu({
 }) {
   const { tx } = useI18n();
   const { logout, username, avatarUrl, workspaceId, workspaceName } = useAuth();
+  const showLogout = useCanLogOut();
   const navigate = useNavigate();
   const defaultAvatar = defaultUserAvatar(username);
   return (
@@ -2194,17 +2196,21 @@ function UserMenu({
           <Archive />
           {tx("工作区记忆", "Workspace memory")}
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onSelect={() => {
-            onNavigate?.();
-            void logout();
-          }}
-          variant="destructive"
-        >
-          <LogOut />
-          {tx("退出登录", "Log out")}
-        </DropdownMenuItem>
+        {showLogout && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => {
+                onNavigate?.();
+                void logout();
+              }}
+              variant="destructive"
+            >
+              <LogOut />
+              {tx("退出登录", "Log out")}
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

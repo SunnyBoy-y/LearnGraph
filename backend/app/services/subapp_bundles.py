@@ -109,7 +109,7 @@ def _mime_type(path: str, stored: str | None = None) -> str:
     return mime
 
 
-def _validate_entry_html(data: bytes, *, entry_path: str, known_paths: set[str]) -> list[str]:
+def _validate_entry_html(data: bytes, *, entry_path: str, known_paths: set[str]) -> tuple[list[str], list[str]]:
     try:
         html = data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -135,9 +135,14 @@ def _validate_entry_html(data: bytes, *, entry_path: str, known_paths: set[str])
     import re
 
     missing: list[str] = []
+    root_relative: list[str] = []
     parent = PurePosixPath(entry_path).parent
     for raw in re.findall(r"(?:src|href)\s*=\s*[\"']([^\"'#?]+)", html, flags=re.IGNORECASE):
         if raw.startswith(("data:", "blob:")) or re.match(r"^(https?:)?//", raw, flags=re.IGNORECASE):
+            continue
+        if raw.startswith("/"):
+            root_relative.append(raw)
+            missing.append(raw)
             continue
         candidate = str((parent / raw).as_posix())
         try:
@@ -147,7 +152,7 @@ def _validate_entry_html(data: bytes, *, entry_path: str, known_paths: set[str])
             continue
         if normalized not in known_paths:
             missing.append(raw)
-    return missing
+    return missing, root_relative
 
 
 class SubAppBundleService:
@@ -161,10 +166,100 @@ class SubAppBundleService:
         self.workspace_files = SessionWorkspaceService(db, workspace_id, actor_id, settings)
         self.audit = AuditRepository(db, workspace_id)
 
+    def _resolve_active_sandbox_session(
+        self, chat_session_id: str, sandbox_session_id: str | None
+    ):
+        from app.services.sandbox import SandboxAgentWorkspaceService
+
+        sandbox_service = SandboxAgentWorkspaceService(self.db, self.workspace_id, self.actor_id, self.settings)
+        if sandbox_session_id is not None:
+            return sandbox_service, sandbox_service._resolve_session(sandbox_session_id, chat_session_id)
+        from app.domain.models import SandboxSession
+        from app.services.sandbox import AGENT_SANDBOX_POLICY_REVISION
+        from app.services.session_file_scope import resolve_session_file_scope
+
+        scope = resolve_session_file_scope(self.db, self.workspace_id, chat_session_id)
+        existing = self.db.scalar(
+            select(SandboxSession)
+            .where(
+                SandboxSession.workspace_id == self.workspace_id,
+                SandboxSession.owner_user_id == self.actor_id,
+                SandboxSession.chat_session_id.in_(scope.session_ids),
+                SandboxSession.policy_revision == AGENT_SANDBOX_POLICY_REVISION,
+                SandboxSession.status == "ready",
+                SandboxSession.cleanup_status != "cleaned",
+            )
+            .order_by(SandboxSession.last_used_at.desc())
+        )
+        if existing is not None and sandbox_service._not_expired(existing):
+            return sandbox_service, existing
+        return sandbox_service, None
+
+    def _sync_dir_from_sandbox(
+        self,
+        *,
+        chat_session_id: str,
+        output_root: str,
+        sandbox_service: Any,
+        session: Any,
+    ) -> set[str] | None:
+        from app.domain.schemas.sandbox import SandboxAgentFileListRequest
+
+        prefix = output_root.rstrip("/") + "/"
+        try:
+            listed = sandbox_service.list_files(
+                SandboxAgentFileListRequest(
+                    chat_session_id=chat_session_id,
+                    sandbox_session_id=session.id,
+                    pattern=f"{output_root.rstrip('/')}/*",
+                    max_results=MAX_BUNDLE_FILES + 1,
+                )
+            )
+        except AppError:
+            return None
+        items = [item for item in listed.get("files", []) if str(item.get("path") or "").startswith(prefix)]
+        if not items:
+            return set()
+        if len(items) > MAX_BUNDLE_FILES:
+            raise AppError(422, "subapp_bundle_file_limit", "Bundle contains too many files")
+        synced_paths: set[str] = set()
+        for item in items:
+            rel = str(item["path"])
+            data = sandbox_service._read_workspace_bytes(
+                chat_session_id, rel, session, MAX_BUNDLE_FILE_BYTES
+            )
+            self.workspace_files.put_bytes(
+                chat_session_id=chat_session_id,
+                path=rel,
+                data=data,
+                role="output" if rel.startswith("outputs/") else "work",
+                sandbox_session_id=session.id,
+                source="bundle_validation",
+                publish_file=False,
+            )
+            synced_paths.add(rel)
+        return synced_paths
+
     def _entries_for_root(
         self, chat_session_id: str, output_root: str, sandbox_session_id: str | None
     ) -> list[Any]:
         prefix = output_root.rstrip("/") + "/"
+        sandbox_service, active_session = self._resolve_active_sandbox_session(
+            chat_session_id, sandbox_session_id
+        )
+        if active_session is not None and getattr(active_session, "backend_session_ref", None):
+            synced = self._sync_dir_from_sandbox(
+                chat_session_id=chat_session_id,
+                output_root=output_root,
+                sandbox_service=sandbox_service,
+                session=active_session,
+            )
+            if synced:
+                return [
+                    entry
+                    for entry in self.workspace_files.list_entries(chat_session_id)
+                    if entry.path in synced
+                ]
         entries = [
             entry
             for entry in self.workspace_files.list_entries(chat_session_id)
@@ -172,34 +267,45 @@ class SubAppBundleService:
         ]
         if entries:
             return entries
-        if sandbox_session_id is None:
-            raise AppError(422, "subapp_bundle_output_missing", "Bundle output directory contains no durable files")
-        from app.services.sandbox import _sandbox_workspace_path
+        effective_session_id = active_session.id if active_session is not None else sandbox_session_id
+        if effective_session_id is not None:
+            from app.services.sandbox import _sandbox_workspace_path
 
-        host_root = _sandbox_workspace_path(self.settings, f"{self.actor_id}/{sandbox_session_id}")
-        output_dir = (host_root / output_root).resolve()
-        if host_root not in output_dir.parents or not output_dir.is_dir():
-            raise AppError(422, "subapp_bundle_output_missing", "Bundle output directory contains no files")
-        discovered = [path for path in output_dir.rglob("*") if path.is_file()]
-        if len(discovered) > MAX_BUNDLE_FILES:
-            raise AppError(422, "subapp_bundle_file_limit", "Bundle contains too many files")
-        for candidate in discovered:
-            relative = candidate.relative_to(host_root).as_posix()
-            data = candidate.read_bytes()
-            self.workspace_files.put_bytes(
-                chat_session_id=chat_session_id,
-                path=relative,
-                data=data,
-                role="output" if relative.startswith("outputs/") else "work",
-                sandbox_session_id=sandbox_session_id,
-                source="bundle_validation",
-                publish_file=False,
+            host_root = _sandbox_workspace_path(self.settings, f"{self.actor_id}/{effective_session_id}")
+            output_dir = (host_root / output_root).resolve()
+            if host_root in output_dir.parents and output_dir.is_dir():
+                discovered = [path for path in output_dir.rglob("*") if path.is_file()]
+                if len(discovered) > MAX_BUNDLE_FILES:
+                    raise AppError(422, "subapp_bundle_file_limit", "Bundle contains too many files")
+                for candidate in discovered:
+                    relative = candidate.relative_to(host_root).as_posix()
+                    data = candidate.read_bytes()
+                    self.workspace_files.put_bytes(
+                        chat_session_id=chat_session_id,
+                        path=relative,
+                        data=data,
+                        role="output" if relative.startswith("outputs/") else "work",
+                        sandbox_session_id=effective_session_id,
+                        source="bundle_validation",
+                        publish_file=False,
+                    )
+                synced_entries = [
+                    entry
+                    for entry in self.workspace_files.list_entries(chat_session_id)
+                    if entry.path.startswith(prefix)
+                ]
+                if synced_entries:
+                    return synced_entries
+            raise AppError(
+                422,
+                "subapp_bundle_output_missing",
+                f"Bundle output directory '{output_root}' contains no files in the durable workspace or active sandbox",
             )
-        return [
-            entry
-            for entry in self.workspace_files.list_entries(chat_session_id)
-            if entry.path.startswith(prefix)
-        ]
+        raise AppError(
+            422,
+            "subapp_bundle_output_missing",
+            f"Bundle output directory '{output_root}' contains no durable files and no active sandbox session was found",
+        )
 
     def validate(
         self,
@@ -241,13 +347,18 @@ class SubAppBundleService:
         paths = {item["path"] for item in manifest_files}
         if _mime_type(entry) != "text/html":
             raise AppError(422, "subapp_bundle_entry_not_html", "Bundle entry must be an HTML document")
-        missing = _validate_entry_html(data_by_path[entry], entry_path=entry, known_paths=paths)
+        missing, root_relative = _validate_entry_html(data_by_path[entry], entry_path=entry, known_paths=paths)
         if missing:
+            message = "Bundle entry references resources absent from the durable output"
+            details: dict[str, Any] = {"paths": missing[:20]}
+            if root_relative:
+                message += " (use relative paths such as Vite base: './' instead of root-relative '/' paths)"
+                details["root_relative_paths"] = root_relative[:20]
             raise AppError(
                 422,
                 "subapp_bundle_asset_missing",
-                "Bundle entry references resources absent from the durable output",
-                {"paths": missing[:20]},
+                message,
+                details,
             )
         manifest = {"version": 1, "entry_path": entry, "files": manifest_files}
         manifest_sha256 = _sha256(_canonical_json(manifest))
@@ -289,6 +400,7 @@ class SubAppBundleService:
         *,
         chat_session_id: str,
         path: str,
+        sandbox_session_id: str | None = None,
     ) -> dict[str, Any]:
         """Load and validate a ``learngraph.subapp.json`` contract from the
         sandbox workspace, returning a stable checksum the publish step reuses.
@@ -299,7 +411,9 @@ class SubAppBundleService:
         """
         from app.services.components import _interaction_contract_guard
 
-        contract = self._load_contract_from_workspace(chat_session_id, path)
+        contract = self._load_contract_from_workspace(
+            chat_session_id, path, sandbox_session_id=sandbox_session_id
+        )
         try:
             _interaction_contract_guard(contract)
         except AppError as exc:
@@ -333,11 +447,34 @@ class SubAppBundleService:
             ),
         }
 
-    def _load_contract_from_workspace(self, chat_session_id: str, path: str) -> dict[str, Any]:
+    def _load_contract_from_workspace(
+        self, chat_session_id: str, path: str, *, sandbox_session_id: str | None = None
+    ) -> dict[str, Any]:
         from app.services.components import _interaction_contract_guard
 
         normalized = _normalize_bundle_path(path)
-        data = self.workspace_files.materialize_bytes(chat_session_id, normalized)
+        data: bytes | None = None
+        sandbox_service, active_session = self._resolve_active_sandbox_session(
+            chat_session_id, sandbox_session_id
+        )
+        if active_session is not None and getattr(active_session, "backend_session_ref", None):
+            try:
+                data = sandbox_service._read_workspace_bytes(
+                    chat_session_id, normalized, active_session, MAX_CONTRACT_FILE_BYTES
+                )
+                self.workspace_files.put_bytes(
+                    chat_session_id=chat_session_id,
+                    path=normalized,
+                    data=data,
+                    role="output" if normalized.startswith("outputs/") else "work",
+                    sandbox_session_id=active_session.id,
+                    source="bundle_validation",
+                    publish_file=False,
+                )
+            except AppError:
+                data = None
+        if data is None:
+            data = self.workspace_files.materialize_bytes(chat_session_id, normalized)
         if len(data) > MAX_CONTRACT_FILE_BYTES:
             raise AppError(
                 422,
@@ -395,7 +532,7 @@ class SubAppBundleService:
                     "Pass either interaction_contract or contract_path, not both",
                 )
             interaction_contract = self._load_contract_from_workspace(
-                chat_session_id, contract_path
+                chat_session_id, contract_path, sandbox_session_id=sandbox_session_id
             )
         if interaction_contract is not None:
             # Normalize optional fields before SQLAlchemy snapshots the JSON

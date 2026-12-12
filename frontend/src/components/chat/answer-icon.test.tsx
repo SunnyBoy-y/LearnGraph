@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/features/auth/auth-context-value', () => ({ useAuth: () => ({ workspaceId: 'ws-test' }) }));
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient } from '@/test/render';
 import { AnswerIcon } from './answer-icon';
 import { TextWithCitations } from './message-part-renderer';
 import { LazyStreamdown } from '@/components/ai-elements/lazy-streamdown';
@@ -41,8 +43,11 @@ describe('answer icons', () => {
 });
 
 describe('Fluent Emoji in the actual Markdown renderer', () => {
+  function renderMarkdown(ui: React.ReactElement) {
+    return render(<QueryClientProvider client={createTestQueryClient()}>{ui}</QueryClientProvider>);
+  }
   it('renders Unicode emoji inline in prose, links and tables, preserving literal code', async () => {
-    const { container } = render(<MemoryRouter><TextWithCitations content={'## 🚀 学习\n\n**🧠 思考**与[📚 阅读](https://example.com)\n\n| 项目 | 状态 |\n| --- | --- |\n| 测试 | ✅ |\n\n`💡 保持代码`\n\n```text\n🚀 保持围栏\n```'} /></MemoryRouter>);
+    const { container } = renderMarkdown(<MemoryRouter><TextWithCitations content={'## 🚀 学习\n\n**🧠 思考**与[📚 阅读](https://example.com)\n\n| 项目 | 状态 |\n| --- | --- |\n| 测试 | ✅ |\n\n`💡 保持代码`\n\n```text\n🚀 保持围栏\n```'} /></MemoryRouter>);
     await waitFor(() => expect(container.querySelectorAll('img.answer-icon')).toHaveLength(4));
     expect(container.querySelector('h2 img.answer-icon')).toBeTruthy();
     expect(container.querySelector('[data-streamdown="strong"] img.answer-icon')).toBeTruthy();
@@ -54,7 +59,7 @@ describe('Fluent Emoji in the actual Markdown renderer', () => {
     expect(container.textContent).toContain('🚀 保持围栏');
   });
   it('uses the same inline icons in safe Stream UI Markdown without allowing arbitrary images', async () => {
-    const { container } = render(<MemoryRouter><TextWithCitations safeDocument content={'💡 内容\n\n![不得加载](https://evil.example/pixel.png)'} /></MemoryRouter>);
+    const { container } = renderMarkdown(<MemoryRouter><TextWithCitations safeDocument content={'💡 内容\n\n![不得加载](https://evil.example/pixel.png)'} /></MemoryRouter>);
     await waitFor(() => expect(container.querySelectorAll('img.answer-icon')).toHaveLength(1));
     expect(container.querySelector('img[src^="https:"]')).toBeNull();
   });

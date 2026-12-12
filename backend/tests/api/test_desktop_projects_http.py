@@ -21,6 +21,7 @@ def test_project_create_read_import_and_external_edits_through_http(client, regi
     settings = get_settings().model_copy(update={'deployment_profile': 'personal_desktop'})
     monkeypatch.setattr(desktop_shell, '_login', ('http-desktop-test', tmp_path / 'terminal-workspace'))
     monkeypatch.setattr(desktop_shell, 'enabled', lambda _: True)
+    monkeypatch.setattr(desktop_shell, 'is_native_host', lambda _: True)
     monkeypatch.setattr(desktop_projects, 'require_owner', lambda *_: tmp_path / 'projects')
     app.dependency_overrides[get_settings] = lambda: settings
     try:

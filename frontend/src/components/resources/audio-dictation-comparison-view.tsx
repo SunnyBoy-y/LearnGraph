@@ -12,7 +12,7 @@ export const AudioDictationComparison = memo(function AudioDictationComparison({
   useI18n();
   return <section aria-label={tx("听写文本对照", "Dictation text comparison")} className="@container min-w-0 space-y-3" data-audio-dictation-comparison>
     <p role="status" className="text-xs leading-5 text-muted-foreground">{comparison.identical
-      ? tx("草稿与当前转写文本相同；这不代表听写正确。", "The texts are identical; this does not establish dictation correctness.")
+      ? tx("草稿与转写一致，请对照原音复核。", "The draft matches the transcript. Check against the recording.")
       : tx("以下仅标出文本对齐差异，不计分。ASR 参考可能有误。", "Text alignment differences only; no score. The ASR reference may be inaccurate.")}</p>
     <div className="grid min-w-0 gap-3 @lg:grid-cols-2">
       <div className="min-w-0 space-y-1.5"><p className="text-xs font-medium text-muted-foreground">{tx("本次对照草稿", "Compared draft")}</p>

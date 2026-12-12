@@ -7,6 +7,7 @@ import { workspaceQueryKey } from '@/lib/query-keys'
 import { settingsNav, legacySettingsRoutes } from '@/components/shared/settings-nav-data'
 import { settingsCatalog } from './settings-catalog'
 import { MemorySettingsPage } from './memory-settings-page'
+import { SessionMemoryDialog } from './session-memory-dialog'
 import { ConversationSettingsPage } from './conversation-settings-page'
 import { PersonalizationPage } from './personalization-page'
 import { TaskModelSettings } from './task-model-settings'
@@ -25,7 +26,7 @@ vi.mock('@/api/settings', async () => {
   const api = await import('@/api')
   return { listSettings: api.listSettings, updateSetting: api.updateSetting }
 })
-const authState = vi.hoisted(() => ({ workspaceId: 'ws-a', workspaceName: '学习区 A' }))
+const authState = vi.hoisted(() => ({ workspaceId: 'ws-a', workspaceName: '学习区 A', effectivePermissions: ['workspace.write', 'workspace.manage'] }))
 vi.mock('@/features/auth/auth-context-value', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/features/auth/auth-context-value')>(),
   useAuth: () => authState,
@@ -45,7 +46,7 @@ beforeEach(() => {
     embedding: { enabled: true, provider_id: '', model_id: '', semantic_weight: 0.5 }, active_memories: 7, indexed_memories: 0,
     current_model_key: null, stale_model_keys: [], cache_invalidated: null,
   } as MemoryEnhancement
-  policy = { workspace_id: 'ws-a', workspace_enabled: true, workspace_recall_enabled: true, workspace_learning_enabled: false,
+  policy = { workspace_id: 'ws-a', workspace_enabled: true, workspace_recall_enabled: true, workspace_learning_enabled: false, auto_confirm_all: true,
     session_id: null, session_enabled: null, effective_enabled: false } as MemoryPolicy
   vi.mocked(getMemoryEnhancement).mockImplementation(async () => structuredClone(enhancement))
   vi.mocked(getMemoryPolicy).mockImplementation(async () => structuredClone(policy))
@@ -80,7 +81,7 @@ describe('settings information architecture', () => {
     enhancement = { ...enhancement, workspace_id: 'ws-b', active_memories: 12 }
     policy = { ...policy, workspace_id: 'ws-b' }
     result.rerender(<MemorySettingsPage/>)
-    await screen.findByText('活跃记忆 12 条 · 已索引 0 条')
+    await screen.findByText('已索引 0 / 12 条活跃记忆')
     finishSave({ ...original, embedding: { ...original.embedding, enabled: false } })
     await waitFor(() => expect(screen.getByRole('switch', { name: '语义检索' })).toBeEnabled())
     expect(result.queryClient.getQueryData<MemoryEnhancement>(workspaceQueryKey('ws-b', 'memory-enhancement'))?.workspace_id).toBe('ws-b')
@@ -219,11 +220,11 @@ describe('settings information architecture', () => {
     expect(updateMemoryEnhancement).not.toHaveBeenCalled()
   })
 
-  it('does not mistake an unavailable session list for an empty workspace', async () => {
-    vi.mocked(listSessions).mockRejectedValue(new Error('会话不可访问'))
+  it('opens workspace memory without loading or preselecting conversations', async () => {
     renderWithProviders(<MemorySettingsPage/>)
-    expect(await screen.findByRole('alert')).toHaveTextContent('会话列表读取失败：会话不可访问')
-    expect(screen.queryByText('当前没有 Session；创建会话后可设置独立策略。')).not.toBeInTheDocument()
+    await screen.findByRole('switch', { name: '工作区共同记忆' })
+    expect(listSessions).not.toHaveBeenCalled()
+    expect(getMemoryPolicy).toHaveBeenCalledWith()
   })
 
   it('disables both rebuild actions when semantic retrieval is turned off', async () => {
@@ -314,37 +315,36 @@ describe('settings information architecture', () => {
     policy.workspace_learning_enabled = true
     renderWithProviders(<MemorySettingsPage/>)
     await screen.findByRole('heading', { name: '记忆与检索' })
-    expect(screen.getByText('活跃记忆 7 条 · 已索引 0 条')).toBeInTheDocument()
+    expect(screen.getByText('已索引 0 / 7 条活跃记忆')).toBeInTheDocument()
     expect(screen.getByText('尚未配置可用的 Embedding 模型，当前保持默认召回。')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '配置检索模型' })).toHaveAttribute('href', '/w/ws-a/settings/models?tab=tasks')
     expect(screen.queryByRole('combobox', { name: 'Embedding Provider' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('switch', { name: '高置信新记忆自动写入 Active Memory' }))
     await waitFor(() => expect(updateMemoryEnhancement).toHaveBeenCalledWith({ extraction: { auto_commit: false } }, { headers: { "X-Workspace-ID": "ws-a" } }))
     fireEvent.click(screen.getByRole('switch', { name: '自动确认所有记忆' }))
-    await waitFor(() => expect(updateMemoryPolicy).toHaveBeenCalledWith({ auto_confirm_all: true }, { headers: { "X-Workspace-ID": "ws-a" } }))
+    await waitFor(() => expect(updateMemoryPolicy).toHaveBeenCalledWith({ auto_confirm_all: false }, { headers: { "X-Workspace-ID": "ws-a" } }))
   })
 
   it('keeps session policy writes separate from the workspace policy', async () => {
-    vi.mocked(listSessions).mockResolvedValue([{ id: 'session-a', title: '独立会话', updated_at: '2026-10-15T00:00:00Z' }] as Awaited<ReturnType<typeof listSessions>>)
     vi.mocked(getMemoryPolicy).mockImplementation(async sessionId => ({ ...policy, session_id: sessionId ?? null, session_enabled: sessionId ? true : null, session_recall_enabled: true, session_learning_enabled: true }))
-    renderWithProviders(<MemorySettingsPage/>)
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'Session 读取记忆' })).toBeEnabled())
-    expect(screen.getByRole('switch', { name: 'Session 学习记忆' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('switch', { name: 'Session 读取记忆' }))
+    renderWithProviders(<SessionMemoryDialog sessionId="session-a" title="独立会话" onClose={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('switch', { name: '读取已有记忆' })).toBeEnabled())
+    expect(screen.getByRole('switch', { name: '贡献新记忆' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('switch', { name: '读取已有记忆' }))
     await waitFor(() => expect(updateMemoryPolicy).toHaveBeenCalledWith({ session_id: 'session-a', session_recall_enabled: false }, expect.anything()))
     expect(policy.workspace_recall_enabled).toBe(true)
   })
 
   it('loads the new workspace without reusing the previous memory configuration', async () => {
     const result = renderWithProviders(<MemorySettingsPage/>)
-    await screen.findByText('活跃记忆 7 条 · 已索引 0 条')
+    await screen.findByText('已索引 0 / 7 条活跃记忆')
     authState.workspaceId = 'ws-b'
     authState.workspaceName = '学习区 B'
     authStore.setSession({ accessToken: 'test', userId: 'user-a', workspaceId: 'ws-b' })
     enhancement = { ...enhancement, workspace_id: 'ws-b', active_memories: 12 }
     policy = { ...policy, workspace_id: 'ws-b', workspace_enabled: false }
     result.rerender(<MemorySettingsPage/>)
-    await screen.findByText('活跃记忆 12 条 · 已索引 0 条')
+    await screen.findByText('已索引 0 / 12 条活跃记忆')
     expect(screen.getByRole('switch', { name: '工作区共同记忆' })).not.toBeChecked()
     expect(result.queryClient.getQueryData<MemoryEnhancement>(workspaceQueryKey('ws-b', 'memory-enhancement'))?.workspace_id).toBe('ws-b')
   })

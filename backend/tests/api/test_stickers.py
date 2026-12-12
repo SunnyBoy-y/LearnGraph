@@ -83,10 +83,12 @@ def finish_index(workspace):
             if generation.status == "ready":
                 return generation.id
         with SessionLocal() as db:
-            for queued in db.scalars(select(DurableJob).where(DurableJob.status == "queued")).all():
+            for queued in db.scalars(select(DurableJob).where(
+                DurableJob.workspace_id == workspace, DurableJob.kind == "sticker.index", DurableJob.status == "queued",
+            )).all():
                 queued.available_at = utc_now() - timedelta(seconds=1)
             db.commit()
-        assert run_one_durable_job("sticker-test-worker")
+        assert run_one_durable_job("sticker-test-worker", kind="sticker.index")
     pytest.fail("Index failed to become ready")
 
 
@@ -243,7 +245,7 @@ def test_concurrent_configuration_change_cannot_publish_obsolete_index(client, r
     monkeypatch.setattr(StickerService, "embed", embed)
     with SessionLocal() as db:
         old = db.get(StickerIndexState, workspace).desired_generation_id
-    assert run_one_durable_job("sticker-test-worker")
+    assert run_one_durable_job("sticker-test-worker", kind="sticker.index")
     with SessionLocal() as db:
         state = db.get(StickerIndexState, workspace)
         assert state.desired_generation_id != old
@@ -627,7 +629,7 @@ def test_provider_configuration_repair_automatically_retries_failed_index(client
             for queued in db.scalars(select(DurableJob).where(DurableJob.workspace_id == workspace, DurableJob.status == "queued")).all():
                 queued.available_at = utc_now() - timedelta(seconds=1)
             db.commit()
-        assert run_one_durable_job("sticker-test-worker")
+        assert run_one_durable_job("sticker-test-worker", kind="sticker.index")
     with SessionLocal() as db:
         service = StickerService(db, workspace, actor)
         generation_id = service.state().desired_generation_id
@@ -819,13 +821,17 @@ def vision_fixture(workspace, monkeypatch, callback=None, output=None):
 def finish_semantics(workspace):
     for _ in range(100):
         with SessionLocal() as db:
-            pending = db.scalars(select(DurableJob).where(DurableJob.workspace_id == workspace, DurableJob.status.in_(["queued", "leased"]))).all()
+            pending = db.scalars(select(DurableJob).where(
+                DurableJob.workspace_id == workspace, DurableJob.kind.in_(["sticker.semantic", "sticker.index"]),
+                DurableJob.status.in_(["queued", "leased"]),
+            )).all()
             if not pending:
                 return
+            kind = pending[0].kind
             for job in pending:
                 job.available_at = utc_now() - timedelta(seconds=1)
             db.commit()
-        assert run_one_durable_job("sticker-pipeline-test")
+        assert run_one_durable_job("sticker-pipeline-test", kind=kind)
     pytest.fail("Semantic pipeline did not finish")
 
 

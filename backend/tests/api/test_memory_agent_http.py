@@ -119,6 +119,7 @@ def test_agent_reads_writes_observes_and_persists(client, register_user, auth_he
 def test_agent_low_confidence_stays_pending(client, register_user, auth_headers, model_agent):
     token, ws, _, _ = register_user()
     headers = auth_headers(token, ws)
+    assert client.put("/api/v1/memory/policy", headers=headers, json={"auto_confirm_all": False}).status_code == 200
     model_agent.decide = lambda i, _: (
         [call("read_memories", {})] if i == 0 else
         [call("update_memories", {"atoms": [atom(confidence=0.5)]})] if i == 1 else
@@ -253,6 +254,7 @@ def test_agent_unconfigured_never_saves_instruction(client, register_user, auth_
 def test_agent_cannot_auto_commit_unsupported_fact(client, register_user, auth_headers, model_agent):
     token, ws, _, _ = register_user()
     headers = auth_headers(token, ws)
+    assert client.put("/api/v1/memory/policy", headers=headers, json={"auto_confirm_all": False}).status_code == 200
     model_agent.decide = lambda i, _: (
         [call("read_memories", {})] if i == 0 else
         [call("update_memories", {"atoms": [{**atom(), "statement": "用户是外科医生。"}]})] if i == 1 else
@@ -266,6 +268,7 @@ def test_agent_cannot_auto_commit_unsupported_fact(client, register_user, auth_h
 def test_agent_cannot_turn_quoted_fact_into_personal_memory(client, register_user, auth_headers, model_agent):
     token, ws, _, _ = register_user()
     headers = auth_headers(token, ws)
+    assert client.put("/api/v1/memory/policy", headers=headers, json={"auto_confirm_all": False}).status_code == 200
     model_agent.decide = lambda i, _: (
         [call("read_memories", {})] if i == 0 else
         [call("update_memories", {"atoms": [atom()]})] if i == 1 else

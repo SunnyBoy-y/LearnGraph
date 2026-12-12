@@ -19,7 +19,7 @@ export function LearningReportPage() {
   return <PageFrame className="study-home">
     <HomeLink base={`/w/${workspaceId}`} />
     <header><h1 data-page-title className="text-2xl font-semibold">{translateUi("学习报告", "Learning report")}</h1>
-      <p className="mt-1 text-sm text-muted-foreground">{translateUi("活动记录包含创建会话、计划行动和完成行动，反映使用活跃度，不代表知识掌握程度。", "Activity includes conversations created and actions planned or completed. It reflects usage, not knowledge mastery.")}</p></header>
+      <p className="mt-1 text-sm text-muted-foreground">{translateUi("活跃度按新建会话、计划和完成的行动统计。", "Activity counts new conversations and actions planned or completed.")}</p></header>
     <div className="study-card study-activity"><ActivityHeatmap variant="report" /></div>
   </PageFrame>;
 }

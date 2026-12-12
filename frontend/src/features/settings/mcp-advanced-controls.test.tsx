@@ -46,7 +46,7 @@ describe("MCP advanced execution",()=>{
     renderWithProviders(<McpStdioControls server={native} onChanged={vi.fn()}/>);
     fireEvent.click(screen.getByRole('button',{name:'本机启动'}));
     expect(screen.queryByText('镜像 SHA256')).not.toBeInTheDocument();
-    expect(screen.getByText(/不是隔离沙箱/)).toBeInTheDocument();
+    expect(screen.getByText(/允许其以当前 Windows 用户运行/)).toBeInTheDocument();
     expect(screen.getByLabelText('环境变量（JSON）')).toHaveValue('');
     fireEvent.click(screen.getByRole('checkbox'));
     expect(screen.getByText('审批已登记规范')).not.toBeDisabled();

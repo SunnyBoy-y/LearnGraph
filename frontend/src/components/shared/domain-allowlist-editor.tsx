@@ -264,7 +264,7 @@ export function UnifiedAllowlistEditor() {
   );
 }
 
-/** 沙箱联网开关：工作区级，仅公网，默认关闭（沙箱完全断网）。 */
+/** 沙箱联网开关：工作区级，仅公网，默认开启。 */
 export function SandboxEgressSwitch() {
   useUiLocale();
   const queryClient = useQueryClient();
@@ -294,7 +294,7 @@ export function SandboxEgressSwitch() {
       </div>
     );
   }
-  const allow = policy.data?.allow_public_network ?? false;
+  const allow = policy.data?.allow_public_network ?? true;
   const toggle = (checked: boolean) =>
     update.mutate({ allow_public_network: checked });
   return (
@@ -302,7 +302,7 @@ export function SandboxEgressSwitch() {
       <div className="min-w-0 space-y-1">
         <p className="text-sm font-medium">允许沙箱访问公网</p>
         <p className="text-xs text-muted-foreground">
-          关闭（默认）：沙箱完全断网，仅能按白名单审批出网。开启后，沙箱可经出站代理访问所有公网域名；内网、本机与云元数据地址仍被拒绝。
+          开启（默认）：沙箱可经出站代理访问所有公网域名；内网、本机与云元数据地址仍被拒绝。关闭后，沙箱完全断网，仅能按白名单审批出网。
         </p>
       </div>
       <Switch
