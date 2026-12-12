@@ -1,8 +1,8 @@
-# LearnGraph Developer Docs
+# LearnGraph · GitHub Pages
 
-这是基于当前仓库代码、`README.md`、已确认设计共识与后端 API 文档生成的静态开发者文档。
-
-直接用浏览器打开 `index.html` 即可阅读；页面不依赖外部 CDN、构建工具或远程资源。
+- [产品首页](index.html) · [英文首页](index.html?lang=en) · [文档中心](guide.html) · [English guide](guide.html?lang=en)
+- `site/` 存放首页和阅读器样式、Three.js 书本与知识图谱（`book.js`）、静态预览图、Geist 字体和产品截图。旧版首页的章节链接会跳转到 `guide.html`。
+- 可直接打开 `index.html`，或从仓库根目录运行 `python -m http.server 8080 --bind 127.0.0.1 --directory docs`。GitHub Actions 直接发布 `docs/`，无需安装依赖或构建。
 
 公开站点：<https://sunnyboy-y.github.io/LearnGraph/>
 

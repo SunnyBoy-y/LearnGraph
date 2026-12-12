@@ -10,30 +10,75 @@
   const toast = document.querySelector("[data-toast]");
   let toastTimer;
 
-  sections.forEach((section) => {
-    const link = document.createElement("a");
-    link.href = `#${section.id}`;
-    link.textContent = section.dataset.title || section.querySelector("h2, h1")?.textContent || section.id;
-    toc?.appendChild(link);
+  const en = document.documentElement.lang === 'en';
+  const icons = ['compass','book-open','layers','cpu','hard-drive','code-xml'];
+  document.querySelectorAll('.nav-group p').forEach((label, index) => {
+    label.insertAdjacentHTML('afterbegin', '<svg aria-hidden="true"><use href="#i-' + icons[index] + '"/></svg>');
   });
+  if (navigator.platform.includes('Mac')) document.querySelector('.search-trigger kbd').textContent = '⌘ K';
+  const main = document.querySelector('main');
+  const crumb = document.createElement('div');
+  const pages = document.createElement('nav');
+  pages.className = 'pagination';
+  crumb.className = 'crumb';
+  main.prepend(crumb);
+  main.append(pages);
+  document.querySelector('.search-trigger').setAttribute('aria-label', en ? 'Search' : '搜索');
+  sections.forEach(section => {
+    section.querySelectorAll('h3').forEach((title,i) => { title.id ||= `${section.id}-${i+1}`; });
+  });
+  let headings = [];
+  function updateContents() {
+    const reachedEnd = window.scrollY > 0 && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+    const current = reachedEnd ? headings.at(-1) : headings.filter(node => node.getBoundingClientRect().top <= 120).pop() || headings[0];
+    for (const item of toc.children) item.classList.toggle('is-active', item.hash === '#' + current.id);
+  }
+  window.addEventListener('scroll', updateContents, {passive:true});
+  function navigate() {
+    const target = document.getElementById(location.hash.slice(1));
+    const section = target?.closest('.doc-section') || sections[0];
+    const link = primaryLinks.find(a => a.hash === `#${section.id}`);
+    sections.forEach(item => item.hidden = item !== section);
+    primaryLinks.forEach(item => item.classList.toggle('is-active',item === link));
+    crumb.textContent = `${link.parentElement.querySelector('p').textContent}  /  ${link.textContent}`;
+    document.title = `${link.textContent} · LearnGraph Docs`;
+    document.querySelector('.language').href = (en ? 'guide.html' : '?lang=en') +
+      (en || ['desktop','deployment','android','learning-workflow','workspace','voice','subapps'].includes(section.id) ? link.hash : '#overview');
+    toc.replaceChildren();
+    headings = [section, ...section.querySelectorAll('h3')];
+    for (const node of headings) {
+      const item = document.createElement('a');
+      item.href = `#${node.id}`;
+      item.textContent = node === section ? link.textContent : node.textContent;
+      item.classList.toggle('is-active',node === (target || section));
+      toc.append(item);
+    }
+    document.querySelector('.toc-top').href = link.hash;
+    pages.replaceChildren();
+    for (const delta of [-1,1]) {
+      const next = primaryLinks[primaryLinks.indexOf(link) + delta];
+      if (!next) continue;
+      const item = document.createElement('a');
+      item.href = next.hash;
+      item.rel = delta < 0 ? 'prev' : 'next';
+      const label = document.createElement('small');
+      label.textContent = delta < 0 ? (en ? '← Previous' : '← 上一章') : (en ? 'Next →' : '下一章 →');
+      item.append(label,next.textContent);
+      pages.append(item);
+    }
+    link.scrollIntoView({block:'nearest',behavior:'instant'});
+    if (target && target !== section && section.contains(target)) target.scrollIntoView({behavior:'instant'});
+    else window.scrollTo({top:0,behavior:'instant'});
+  }
+  window.addEventListener('hashchange', navigate);
+  navigate();
 
-  const tocLinks = [...document.querySelectorAll("[data-toc] a")];
-  const setActiveSection = (id) => {
-    primaryLinks.forEach((link) => link.classList.toggle("is-active", link.hash === `#${id}`));
-    tocLinks.forEach((link) => link.classList.toggle("is-active", link.hash === `#${id}`));
-  };
-
-  const observer = new IntersectionObserver(
-    (entries) => {
-      const visible = entries
-        .filter((entry) => entry.isIntersecting)
-        .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
-      if (visible) setActiveSection(visible.target.id);
-    },
-    { rootMargin: "-18% 0px -68% 0px", threshold: [0, 0.1, 0.3] }
-  );
-  sections.forEach((section) => observer.observe(section));
-
+  main.tabIndex = -1;
+  document.querySelector('.skip-link').addEventListener('click', event => {
+    event.preventDefault();
+    main.focus();
+    window.scrollTo(0,0);
+  });
   menuToggle?.addEventListener("click", () => {
     const isOpen = sidebar?.classList.toggle("is-open");
     menuToggle.setAttribute("aria-expanded", String(Boolean(isOpen)));
@@ -63,26 +108,16 @@
   }));
 
   const openSearch = () => {
-    dialog?.classList.add("is-open");
-    dialog?.setAttribute("aria-hidden", "false");
-    document.body.style.overflow = "hidden";
+    dialog.showModal();
     searchInput.value = "";
     renderSearch("");
-    setTimeout(() => searchInput?.focus(), 20);
+    searchInput.focus();
   };
-  const closeSearch = () => {
-    dialog?.classList.remove("is-open");
-    dialog?.setAttribute("aria-hidden", "true");
-    document.body.style.overflow = "";
-  };
-
+  const closeSearch = () => dialog.close();
+  let selected = 0;
   const renderSearch = (query) => {
-    if (!searchResults) return;
+    selected = 0;
     const normalized = query.trim().toLocaleLowerCase();
-    if (!normalized) {
-      searchResults.innerHTML = '<p class="search-hint">输入关键词以搜索本文档章节</p>';
-      return;
-    }
     const hits = searchIndex
       .filter((item) => item.text.toLocaleLowerCase().includes(normalized))
       .sort((a, b) => {
@@ -92,9 +127,9 @@
           title === normalized ? 3 : title.startsWith(normalized) ? 2 : title.includes(normalized) ? 1 : 0;
         return score(bTitle) - score(aTitle);
       })
-      .slice(0, 9);
+      .slice(0, normalized ? 9 : 5);
     if (!hits.length) {
-      searchResults.innerHTML = '<p class="search-empty">没有找到匹配章节</p>';
+      searchResults.innerHTML = `<p class="search-empty">${en ? 'No matching chapters' : '没有找到匹配章节'}</p>`;
       return;
     }
     searchResults.innerHTML = hits
@@ -106,6 +141,7 @@
         return `<a class="search-result" href="#${item.id}"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(excerpt)}…</span></a>`;
       })
       .join("");
+    searchResults.firstElementChild.classList.add('is-selected');
     searchResults.querySelectorAll(".search-result").forEach((result) => {
       result.addEventListener("click", closeSearch);
     });
@@ -122,6 +158,17 @@
 
   document.querySelectorAll("[data-open-search]").forEach((button) => button.addEventListener("click", openSearch));
   document.querySelectorAll("[data-close-search]").forEach((button) => button.addEventListener("click", closeSearch));
+  searchInput?.addEventListener('keydown', event => {
+    const links = searchResults.querySelectorAll('a');
+    if (!links.length) return;
+    if (event.key === 'Enter') links[selected].click();
+    if (!['ArrowUp','ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    links[selected].classList.remove('is-selected');
+    selected = (selected + (event.key === 'ArrowUp' ? -1 : 1) + links.length) % links.length;
+    links[selected].classList.add('is-selected');
+    links[selected].scrollIntoView({block:'nearest'});
+  });
   searchInput?.addEventListener("input", (event) => renderSearch(event.target.value));
   document.addEventListener("keydown", (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === "k") {
@@ -130,6 +177,7 @@
     }
     if (event.key === "Escape") {
       closeSearch();
+      menuToggle.setAttribute("aria-expanded", "false");
       sidebar?.classList.remove("is-open");
     }
   });
@@ -147,11 +195,11 @@
       const code = button.closest(".code-block")?.querySelector("code")?.textContent || "";
       try {
         await navigator.clipboard.writeText(code);
-        button.textContent = "已复制";
-        showToast("已复制到剪贴板");
-        setTimeout(() => (button.textContent = "复制"), 1500);
+        button.textContent = en ? 'Copied' : '已复制';
+        showToast(en ? 'Copied to clipboard' : '已复制到剪贴板');
+        setTimeout(() => (button.textContent = en ? 'Copy' : '复制'), 1500);
       } catch {
-        showToast("复制失败，请手动选择");
+        showToast(en ? 'Select the text to copy it manually.' : '复制失败，请手动选择');
       }
     });
   });
@@ -194,18 +242,4 @@
       { idle: "逐层展开工具上下文", done: "上下文已展开", toast: "能力地图、工具契约与执行轨迹已展开" }
     )
   );
-
-  const revealTargets = document.querySelectorAll(
-    ".timeline-item, .principle-grid article, .tool-matrix article, .callout"
-  );
-  revealTargets.forEach((element) => element.setAttribute("data-reveal", ""));
-  const revealObserver = new IntersectionObserver(
-    (entries) => entries.forEach((entry) => {
-      if (!entry.isIntersecting) return;
-      entry.target.classList.add("is-revealed");
-      revealObserver.unobserve(entry.target);
-    }),
-    { threshold: 0.12 }
-  );
-  revealTargets.forEach((element) => revealObserver.observe(element));
 })();
