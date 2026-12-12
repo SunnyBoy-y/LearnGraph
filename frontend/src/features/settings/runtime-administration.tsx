@@ -36,7 +36,7 @@ export function DesktopRuntimeStatus() {
   const rows = [
     [tx("执行位置", "Execution host"), tx("此电脑 · Windows", "This PC · Windows")],
     [tx("命令终端", "Shell"), "PowerShell / CMD"],
-    [tx("执行授权", "Approval"), tx("每条命令单独确认", "Confirm each command")],
+    [tx("执行方式", "Execution mode"), tx("自动执行", "Automatic execution")],
     [tx("系统权限", "Permissions"), tx("当前 Windows 用户", "Current Windows user")],
     [tx("单次限制", "Per-command limits"), tx("60 秒 · 64 KiB 输出", "60 seconds · 64 KiB output")],
     [tx("进程清理", "Process cleanup"), tx("结束时清理子进程", "Stop child processes on completion")],

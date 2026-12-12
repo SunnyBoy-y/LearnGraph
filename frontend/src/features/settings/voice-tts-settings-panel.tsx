@@ -1,5 +1,6 @@
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Check, Minus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -157,6 +158,15 @@ function VoiceTTSSettingsForm({ workspaceId }: { workspaceId: string }) {
         </SelectContent>
       </Select>
     </SettingRow>
+    {workspaceId ? (
+      <div className="flex flex-wrap items-center gap-2">
+        <Button asChild size="sm" variant="outline">
+          <Link to={`/w/${workspaceId}/settings/models?tab=connections&role=tts`}>
+            {translateUi("配置语音合成模型", "Configure speech synthesis models")}
+          </Link>
+        </Button>
+      </div>
+    ) : null}
     {isBrowser && <>
       <SettingRow title={translateUi("音色", "Voice")} description={!isKokoro && !voices.some((voice) => voice.lang.startsWith("zh")) ? translateUi("浏览器尚未报告中文音色；如不能正常播报，可先安装系统中文语音包。", "The browser has not reported any Chinese voices. Install a system Chinese voice pack if playback is unavailable.") : undefined}>
         {isKokoro ? (

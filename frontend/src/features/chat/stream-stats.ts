@@ -120,7 +120,7 @@ export function usePerformancePreferences(workspaceId?: string) {
       toast.error(translateUi("显示设置保存失败，请重试。", "Failed to save display settings. Please retry."));
     }
   }
-  return { showStreamStats: value?.stream_stats === true, showCacheHit: value?.cache_hit === true, save, ready: query.isSuccess };
+  return { showStreamStats: value?.stream_stats !== false, showCacheHit: value?.cache_hit !== false, save, ready: query.isSuccess };
 }
 
 export function useShowStreamStats(): [boolean] {

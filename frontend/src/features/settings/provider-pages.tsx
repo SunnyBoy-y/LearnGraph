@@ -19,6 +19,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -390,7 +391,18 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
   const frameClass = embedded ? "max-w-none px-0 pb-0 pt-0 sm:px-0 lg:pt-0" : undefined;
   const queryClient = useQueryClient();
   const providerWorkspaceId = String(currentWorkspaceQueryKey()[1]);
-  const [roleFilter, setRoleFilter] = useState<ProviderRole>("model");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const roleParam = searchParams.get("role");
+  const initialRoleFilter: ProviderRole =
+    roleParam && availableRoles.includes(roleParam as ProviderRole)
+      ? (roleParam as ProviderRole)
+      : "model";
+  const [roleFilter, setRoleFilter] = useState<ProviderRole>(initialRoleFilter);
+  useEffect(() => {
+    if (roleParam && availableRoles.includes(roleParam as ProviderRole) && roleParam !== roleFilter) {
+      setRoleFilter(roleParam as ProviderRole);
+    }
+  }, [roleParam, roleFilter]);
   const [providerSearch, setProviderSearch] = useState("");
   // 文搜图/图搜图 tab 内的能力筛选：all | text(文搜图) | image(图搜图) | both(都支持)
   const [imageModeFilter, setImageModeFilter] = useState<
@@ -887,6 +899,11 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                   if (roleFilter !== role) {
                     setRoleFilter(role);
                     providerSelection.clear();
+                    if (searchParams.has("role")) {
+                      const next = new URLSearchParams(searchParams);
+                      next.set("role", role);
+                      setSearchParams(next, { replace: true });
+                    }
                   }
                 }}
                 role="tab"
@@ -1716,7 +1733,25 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                 <div className="px-5 py-10 text-center text-sm text-muted-foreground">
                   {providerSearch.trim()
                     ? `没有匹配「${providerSearch.trim()}」的连接。`
-                    : `当前「${providerRoleLabel(roleFilter)}」分类下还没有实例。`}
+                    : roleFilter === "tts" ? (
+                        <div className="flex flex-col items-center gap-3">
+                          <p>
+                            {translateUi(
+                              "当前「语音合成」分类下还没有实例。未配置语音模型时默认使用系统语音。",
+                              "No instances under Text-to-speech yet. System speech is used by default when no cloud voice model is configured.",
+                            )}
+                          </p>
+                          {providerWorkspaceId ? (
+                            <Button asChild size="sm" variant="outline">
+                              <Link to={`/w/${providerWorkspaceId}/settings/voice?tab=tts`}>
+                                {translateUi("前往语音合成设置", "Go to Text-to-speech settings")}
+                              </Link>
+                            </Button>
+                          ) : null}
+                        </div>
+                      ) : (
+                        `当前「${providerRoleLabel(roleFilter)}」分类下还没有实例。`
+                      )}
                 </div>
               ) : null}
           </div>

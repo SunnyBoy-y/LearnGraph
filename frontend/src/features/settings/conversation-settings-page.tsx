@@ -149,7 +149,7 @@ export function ConversationSettingsPage() {
             </SettingsSection>
             <SettingsSection title={translateUi("上下文管理", "Context management")} description="">
                 <SettingRow title="自动压缩长对话（会话摘要）" description={translateUi("自动压缩长对话，与长期记忆整理共用模型。", "Automatically compact long conversations using the memory organization model.")}>
-                    <Switch aria-label={translateUi("会话摘要", "Conversation summary")} checked={memoryEnhancement.data?.summarization.enabled ?? false} disabled={memoryEnhancement.isPending || saveMemoryEnhancement.isPending} onCheckedChange={(enabled) => saveMemoryEnhancement.mutate({ summarization: { enabled } })} />
+                    <Switch aria-label={translateUi("会话摘要", "Conversation summary")} checked={memoryEnhancement.data?.summarization.enabled ?? true} disabled={memoryEnhancement.isPending || saveMemoryEnhancement.isPending} onCheckedChange={(enabled) => saveMemoryEnhancement.mutate({ summarization: { enabled } })} />
                 </SettingRow>
                 <SettingRow title={translateUi("上下文用量显示", "Context usage display")} description={translateUi("在输入框下方显示会话统计，悬停或点击查看上下文用量详情。", "Show conversation statistics below the composer. Hover or click for context usage details.")}>
                     <Switch aria-label={translateUi("上下文用量显示", "Context usage display")} checked={contextUsageEnabled} disabled={saveContextUsage.isPending} onCheckedChange={(enabled) => saveContextUsage.mutate(enabled)} />

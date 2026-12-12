@@ -66,7 +66,7 @@ function McpNativeStdioControls({server,onChanged}:{server:MCPServer;onChanged:(
   try {matchesRegistered=Boolean(server.native_launch)&&!server.native_launch?.configuration_error&&cwd===server.native_launch?.cwd&&!environment.trim()&&JSON.stringify(JSON.parse(argv))===JSON.stringify(server.launch_command);} catch { /* Invalid drafts cannot be approved. */ }
   function dirty(){setReview(false);setError('');}
   return <Dialog onOpenChange={open=>{if(!open){setEnvironment('');setReview(false);}}}><DialogTrigger asChild><Button size="xs" variant="outline">本机启动</Button></DialogTrigger>
-    <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-xl"><DialogHeader><DialogTitle>本机 MCP 启动规范</DialogTitle><DialogDescription>在此电脑运行，不依赖 Docker。每次操作仍需 Windows 确认；本机进程不是隔离沙箱，可访问当前用户的文件与网络。准备超时或目录、程序变化时不会启动。</DialogDescription></DialogHeader>
+    <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-xl"><DialogHeader><DialogTitle>本机 MCP 启动规范</DialogTitle><DialogDescription>在此电脑自动运行。本机进程可访问当前用户的文件与网络。准备超时或目录、程序变化时不会启动。</DialogDescription></DialogHeader>
       <p className="text-sm">审批状态：{server.native_launch&&server.launch_status==='approved'?'已审批':'未审批'}</p>
       {server.native_launch?.configuration_error ? <p role="alert" className="text-sm text-destructive">已登记的本机规范暂时不可读取。请检查目录和本机密钥服务后重试；登记新规范会替换旧配置。</p> : null}
       <Label className="block min-w-0 leading-normal">启动 argv（JSON）<Textarea dir="ltr" className="mt-2 min-h-24 min-w-0 font-mono" value={argv} onChange={e=>{setArgv(e.target.value);dirty();}}/></Label>
