@@ -1,5 +1,8 @@
 "use client";
 
+import { tx as translateUi } from '@/lib/i18n'
+
+
 import { useControllableState } from "@radix-ui/react-use-controllable-state";
 import {
   Collapsible,
@@ -153,19 +156,19 @@ export type ReasoningTriggerProps = ComponentProps<
 
 const defaultGetThinkingMessage = (isStreaming: boolean, duration?: number) => {
   if (isStreaming || duration === 0) {
-    return <p>正在思考…</p>;
+    return <p>{translateUi("正在思考…", "Thinking…")}</p>;
   }
   if (duration === undefined) {
-    return <p>思考过程</p>;
+    return <p>{translateUi("思考过程", "Reasoning")}</p>;
   }
   if (duration < 60) {
-    return <p>思考了 {duration}s</p>;
+    return <p>{translateUi("思考了", "Reasoned for ")} {duration}s</p>;
   }
   const minutes = Math.floor(duration / 60);
   const remain = duration % 60;
   return (
     <p>
-      思考了 {minutes}m{remain ? ` ${remain}s` : ""}
+      {translateUi("思考了", "Reasoned for ")} {minutes}m{remain ? ` ${remain}s` : ""}
     </p>
   );
 };
@@ -247,7 +250,7 @@ export const ReasoningContent = memo(
       >
         <ExpandableContent
           expandedWhileStreaming
-          label="步骤详情"
+          label={translateUi("步骤详情", "Step details")}
           lineLimit={18}
           streaming={isStreaming}
         >
@@ -266,7 +269,7 @@ export const ReasoningContent = memo(
                     <LazyStreamdown>{last}</LazyStreamdown>
                   </div>
                 ) : (
-                  <span className="sr-only">处理中</span>
+                  <span className="sr-only">{translateUi("处理中", "Processing")}</span>
                 )}
               </div>
             </>

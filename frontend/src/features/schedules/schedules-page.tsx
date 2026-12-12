@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -31,7 +33,7 @@ import { ScheduleDiscovery } from "./schedule-discovery";
 import "./schedules.css";
 
 const selectClass = "h-9 w-full rounded-lg border border-input bg-background px-3 text-sm";
-const statusText: Record<string, string> = { running: "执行中", succeeded: "成功", failed: "失败", denied: "权限失效", skipped: "已跳过", needs_input: "待补充信息", waiting_approval: "待审批" };
+const statusText: Record<string, string> = { get running() { return translateUi("执行中", "Running") }, get succeeded() { return translateUi("成功", "Succeeded") }, get failed() { return translateUi("失败", "Failed") }, get denied() { return translateUi("权限失效", "Permission expired") }, get skipped() { return translateUi("已跳过", "Skipped") }, get needs_input() { return translateUi("待补充信息", "Needs information") }, get waiting_approval() { return translateUi("待审批", "Awaiting approval") } };
 const isFailure = (status: string | null) => status === "failed" || status === "denied";
 const needsAttention = (status: string | null) => status === "needs_input" || status === "waiting_approval";
 const cadence = (task: ScheduledTask) => task.schedule_summary
@@ -44,8 +46,8 @@ const date = (value: string, timezone: string, precise = false) => {
   const valueDate = parseUtcDate(value);
   const format = (timeZone?: string) => {
     const local = timeZone ? { timeZone } : {};
-    const day = valueDate.toLocaleDateString("zh-CN", { ...local, month: "long", day: "numeric", ...(precise ? { year: "numeric" } : {}) });
-    const time = valueDate.toLocaleTimeString("zh-CN", { ...local, hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...(precise ? { second: "2-digit" } : {}) });
+    const day = valueDate.toLocaleDateString(uiLocale(), { ...local, month: "long", day: "numeric", ...(precise ? { year: "numeric" } : {}) });
+    const time = valueDate.toLocaleTimeString(uiLocale(), { ...local, hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...(precise ? { second: "2-digit" } : {}) });
     return `${day} ${time}`;
   };
   try { return format(timezone); }
@@ -70,6 +72,7 @@ export function SchedulesPage() {
 }
 
 function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
+  useUiLocale();
   const navigate = useNavigate();
   const client = useQueryClient();
   const compositionEndedAt = useRef(-Infinity);
@@ -120,7 +123,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
     if (kind === "run") {
       const prompt = task.prompt?.trim();
       if (task.task_type === "prompt" && prompt) {
-        const title = task.name ? `定时任务：${task.name}`.slice(0, 240) : "定时任务";
+        const title = task.name ? `定时任务：${task.name}`.slice(0, 240) : translateUi("定时任务", "Scheduled tasks");
         const session = await createSession({ title }, { headers: { "X-Workspace-ID": workspaceId } });
         return { redirected: true as const, sessionId: session.id, prompt };
       }
@@ -213,12 +216,12 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
     onSuccess: async ({ kind, succeededIds, failed }) => {
       if (kind === "delete") selection.removeIds(succeededIds);
       await invalidate();
-      const label = kind === "delete" ? "删除" : kind === "enable" ? "开启" : "暂停";
+      const label = kind === "delete" ? translateUi("删除", "Delete") : kind === "enable" ? "开启" : translateUi("暂停", "Pause");
       if (failed === 0) toast.success(`已${label} ${succeededIds.length} 个任务`);
       else if (succeededIds.length > 0) toast.warning(`已${label} ${succeededIds.length} 个任务，${failed} 个失败`);
       else toast.error(`批量${label}失败`);
     },
-    onError: (error: Error) => toast.error(error.message || "批量操作失败"),
+    onError: (error: Error) => toast.error(error.message || translateUi("批量操作失败", "Bulk operation failed")),
   });
   const isBusy = action.isPending || save.isPending || batchAction.isPending;
 
@@ -232,7 +235,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
   const running = current?.last_status === "running";
 
   return <><PageFrame className="schedules-page">
-    <header className="schedules-header"><h1 data-page-title>定时任务</h1></header>
+    <header className="schedules-header"><h1 data-page-title>{translateUi("定时任务", "Scheduled tasks")}</h1></header>
     <ScheduleDiscovery workspaceId={workspaceId} onManualCreate={opener => openEditor("new", opener)}>
       <section className="schedule-tasks" aria-labelledby="schedule-tasks-title">
         <div className="schedule-tasks__header">
@@ -250,7 +253,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
               <Select value={filter} onValueChange={setFilter}>
                 <SelectTrigger aria-label="任务状态" className="schedule-filter"><SelectValue /></SelectTrigger>
                 <SelectContent position="popper" align="end">
-                  <SelectItem value="all">全部任务</SelectItem><SelectItem value="enabled">已开启</SelectItem><SelectItem value="paused">已暂停</SelectItem>
+                  <SelectItem value="all">全部任务</SelectItem><SelectItem value="enabled">已开启</SelectItem><SelectItem value="paused">{translateUi("已暂停", "Paused")}</SelectItem>
                 </SelectContent>
               </Select>
               <Button
@@ -262,7 +265,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
                 variant={selection.multiSelect ? "secondary" : "ghost"}
               >
                 <SquareCheck className="size-4" />
-                {selection.multiSelect ? "退出多选" : "多选"}
+                {selection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
               </Button>
             </div>
           ) : null}
@@ -275,15 +278,15 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
           >
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
-                aria-label="全选当前列表"
+                aria-label={translateUi("全选当前列表", "Select all listed")}
                 checked={selection.visibleCheckboxState}
                 disabled={isBusy}
                 onCheckedChange={(checked) => selection.toggleVisible(checked === true)}
               />
-              全选当前列表
+              {translateUi("全选当前列表", "Select all listed")}
             </label>
             <span className="tabular-nums text-muted-foreground">
-              已选 {selection.selectedCount} 项
+              {translateUi("已选", "Selected ")} {selection.selectedCount} {translateUi("项", " items")}
               {selection.otherSelectedCount > 0 ? `（另有 ${selection.otherSelectedCount} 项不在当前筛选）` : ""}
             </span>
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -315,7 +318,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
                 variant="outline"
               >
                 <Pause className="size-3.5" />
-                暂停
+                {translateUi("暂停", "Pause")}
               </Button>
               <Button
                 disabled={isBusy || !selectedTasks.length}
@@ -338,11 +341,11 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
                 variant="destructive"
               >
                 <Trash2 className="size-3.5" />
-                删除
+                {translateUi("删除", "Delete")}
               </Button>
               {selection.selectedCount > 0 ? (
                 <Button disabled={isBusy} onClick={selection.clear} size="xs" type="button" variant="ghost">
-                  取消选择
+                  {translateUi("取消选择", "Deselect")}
                 </Button>
               ) : null}
             </div>
@@ -370,12 +373,12 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
               </button>
             </div>
             <div className="schedule-task__actions">
-              <Switch checked={task.enabled} disabled={isBusy} aria-label={`启用计划：${task.name}`} title={task.enabled ? "暂停" : "启用"} onCheckedChange={() => action.mutate({ kind: "toggle", task })} />
+              <Switch checked={task.enabled} disabled={isBusy} aria-label={`启用计划：${task.name}`} title={task.enabled ? translateUi("暂停", "Pause") : translateUi("启用", "Enable")} onCheckedChange={() => action.mutate({ kind: "toggle", task })} />
               <DropdownMenu><DropdownMenuTrigger asChild><Button size="icon-sm" variant="ghost" aria-label={`更多操作 ${task.name}`} onPointerDown={event => { inspectorOpener.current = event.currentTarget; }} onKeyDown={event => { if (["Enter", " ", "ArrowDown"].includes(event.key)) inspectorOpener.current = event.currentTarget; }}><MoreHorizontal className="size-4" /></Button></DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem disabled={isBusy || task.last_status === "running"} onSelect={() => action.mutate({ kind: "run", task })}><Play />立即运行</DropdownMenuItem>
                   {task.task_type !== "mcp" && task.last_status === "running" ? <DropdownMenuItem disabled={isBusy} onSelect={() => action.mutate({ kind: "cancel", task })}><Square />停止执行</DropdownMenuItem> : null}
-                  <DropdownMenuItem onSelect={() => showInspector(task, "history")}><History />执行记录</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => showInspector(task, "history")}><History />{translateUi("执行记录", "Run history")}</DropdownMenuItem>
                   <DropdownMenuItem disabled={isBusy || task.last_status === "running"} onSelect={() => openEditor(task)}><Pencil />编辑任务</DropdownMenuItem>
                   {task.trigger_type === "webhook" ? <DropdownMenuItem onSelect={() => { setWebhookTask(task); setWebhookToken(null); }}>Webhook</DropdownMenuItem> : null}
                   <DropdownMenuItem variant="destructive" disabled={isBusy || task.last_status === "running"} onSelect={() => setRemove(task)}><Trash2 />删除任务</DropdownMenuItem>
@@ -398,7 +401,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
         <div className="min-w-0">
           <div className="schedule-inspector__eyebrow">
             {current && inspector?.mode !== "details" ? <Button type="button" variant="ghost" size="icon-sm" aria-label="返回任务详情" disabled={save.isPending} onClick={goToDetails}><ArrowLeft className="size-4" /></Button> : null}
-            <span>{editor === "new" ? "定时任务" : inspector?.mode === "edit" ? "编辑任务" : inspector?.mode === "history" ? "执行记录" : "任务详情"}</span>
+            <span>{editor === "new" ? translateUi("定时任务", "Scheduled tasks") : inspector?.mode === "edit" ? "编辑任务" : inspector?.mode === "history" ? translateUi("执行记录", "Run history") : "任务详情"}</span>
           </div>
           <Drawer.Title ref={drawerTitle} tabIndex={-1} className="schedule-inspector__title">{editor === "new" ? "新建定时任务" : current?.name}</Drawer.Title>
         </div>
@@ -417,7 +420,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
           catch (error) { setFormError(error instanceof Error ? error.message : "JSON 格式错误"); } }}>
           <div className="schedule-inspector__body space-y-4">
           <h3 className="font-semibold">基本信息</h3>
-          <div className="space-y-2"><Label htmlFor="schedule-name">名称</Label><Input id="schedule-name" value={form.name} required maxLength={160} onChange={e => setForm({ ...form, name: e.target.value })} /></div>
+          <div className="space-y-2"><Label htmlFor="schedule-name">{translateUi("名称", "Name")}</Label><Input id="schedule-name" value={form.name} required maxLength={160} onChange={e => setForm({ ...form, name: e.target.value })} /></div>
           <div className="space-y-2"><Label htmlFor="schedule-description">任务摘要</Label><Input id="schedule-description" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></div>
           <h3 className="font-semibold">执行计划</h3>
           <ScheduleFields form={form} onChange={setForm} eventTypes={catalog.data?.event_types ?? []} conditionPaths={catalog.data?.condition_paths ?? []}/>
@@ -425,17 +428,17 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
             <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">任务指令</h3><Button type="button" variant="ghost" size="sm" aria-expanded={promptExpanded} onClick={() => setPromptExpanded(!promptExpanded)}>{promptExpanded ? "收起编辑器" : "展开完整编辑器"}</Button></div>
             {promptExpanded ? <><Label htmlFor="schedule-prompt">触发后执行的 Prompt</Label><Textarea id="schedule-prompt" required className="min-h-32" maxLength={32000} value={form.prompt ?? ""} onChange={e=>setForm({...form,prompt:e.target.value})}/></> : <p className="line-clamp-2 break-words rounded-xl bg-muted p-3 text-sm text-muted-foreground">{form.prompt || "尚未填写任务指令"}</p>}
           </div> : null}
-          <details className="schedule-inspector__advanced group"><summary className="cursor-pointer font-semibold">高级设置</summary><div className="mt-4 space-y-4">
+          <details className="schedule-inspector__advanced group"><summary className="cursor-pointer font-semibold">{translateUi("高级设置", "Advanced settings")}</summary><div className="mt-4 space-y-4">
           <div className="space-y-2"><Label htmlFor="schedule-type">执行类型</Label><select id="schedule-type" className={selectClass} value={form.task_type} onChange={e => { const type = e.target.value as TaskKind; setForm({ ...form, task_type: type, skill_id: null, mcp_server_id: null, tool_name: null, payload_json: {}, timeout_seconds:type === "prompt" ? form.timeout_seconds : Math.min(600,form.timeout_seconds) }); setPayloadText("{}"); setScriptPath("scripts/main.py"); setScriptArguments(""); }}><option value="prompt">Prompt（AI 指令）</option><option value="skill">Skill</option><option value="mcp">MCP 工具</option></select></div>
           {skills.isError || servers.isError ? <p role="alert" className="text-sm text-destructive">扩展列表读取失败，请刷新后重试。</p> : null}
-          {form.task_type !== "prompt" ? <div className="space-y-2"><Label htmlFor="schedule-target">{form.task_type === "skill" ? "技能" : "MCP 服务"}</Label><select id="schedule-target" className={selectClass} required value={(form.task_type === "skill" ? form.skill_id : form.mcp_server_id) ?? ""} onChange={e => setForm(form.task_type === "skill" ? { ...form, skill_id: e.target.value } : { ...form, mcp_server_id: e.target.value, tool_name: null })}>
+          {form.task_type !== "prompt" ? <div className="space-y-2"><Label htmlFor="schedule-target">{form.task_type === "skill" ? translateUi("技能", "Skills") : "MCP 服务"}</Label><select id="schedule-target" className={selectClass} required value={(form.task_type === "skill" ? form.skill_id : form.mcp_server_id) ?? ""} onChange={e => setForm(form.task_type === "skill" ? { ...form, skill_id: e.target.value } : { ...form, mcp_server_id: e.target.value, tool_name: null })}>
             <option value="">选择扩展</option>{form.task_type === "skill" ? skills.data?.map(skill => <option key={skill.id} value={skill.id}>{skill.name}{skill.enabled ? "" : "（未启用）"}</option>) : servers.data?.map(server => <option key={server.id} value={server.id}>{server.display_name}{server.enabled ? "" : "（未启用）"}</option>)}
           </select></div> : <>
             <div className="space-y-2"><Label htmlFor="schedule-session-mode">结果会话</Label><select id="schedule-session-mode" className={selectClass} value={form.session_mode ?? "new"} onChange={e=>setForm({...form,session_mode:e.target.value as "new"|"existing"})}><option value="new">每次新建结果会话</option><option value="existing">在指定会话继续</option></select></div>
-            {form.session_mode === "existing" ? <div className="space-y-2"><Label htmlFor="schedule-session-search">搜索会话</Label><Input id="schedule-session-search" placeholder="搜索会话标题" value={sessionSearch} onChange={e => setSessionSearch(e.target.value)} /><Label htmlFor="schedule-session">关联会话</Label><select id="schedule-session" className={selectClass} required value={form.target_session_id ?? ""} onChange={e => setForm({...form, target_session_id:e.target.value || null})}><option value="">选择会话</option>{form.target_session_id && !sessions.data?.some(session => session.id === form.target_session_id) ? <option value={form.target_session_id}>当前关联会话</option> : null}{sessions.data?.filter(session => session.id === form.target_session_id || (session.title || "未命名会话").toLowerCase().includes(sessionSearch.trim().toLowerCase())).map(session => <option key={session.id} value={session.id}>{session.title || "未命名会话"}</option>)}</select>{sessions.isError ? <p className="text-sm text-destructive">无法读取会话列表</p> : null}</div> : null}
+            {form.session_mode === "existing" ? <div className="space-y-2"><Label htmlFor="schedule-session-search">{translateUi("搜索会话", "Search conversations")}</Label><Input id="schedule-session-search" placeholder="搜索会话标题" value={sessionSearch} onChange={e => setSessionSearch(e.target.value)} /><Label htmlFor="schedule-session">关联会话</Label><select id="schedule-session" className={selectClass} required value={form.target_session_id ?? ""} onChange={e => setForm({...form, target_session_id:e.target.value || null})}><option value="">选择会话</option>{form.target_session_id && !sessions.data?.some(session => session.id === form.target_session_id) ? <option value={form.target_session_id}>当前关联会话</option> : null}{sessions.data?.filter(session => session.id === form.target_session_id || (session.title || translateUi("未命名会话", "Untitled chat")).toLowerCase().includes(sessionSearch.trim().toLowerCase())).map(session => <option key={session.id} value={session.id}>{session.title || translateUi("未命名会话", "Untitled chat")}</option>)}</select>{sessions.isError ? <p className="text-sm text-destructive">无法读取会话列表</p> : null}</div> : null}
             <div className="flex flex-wrap gap-5"><label className="flex items-center gap-2 text-sm"><Switch checked={form.agent_mode ?? true} onCheckedChange={value=>setForm({...form,agent_mode:value})}/>允许已授权工具</label><label className="flex items-center gap-2 text-sm"><Switch checked={form.web_search ?? false} onCheckedChange={value=>setForm({...form,web_search:value})}/>允许联网检索</label></div>
           </>}
-          {form.task_type === "mcp" ? <div className="space-y-2"><Label htmlFor="schedule-tool">工具</Label><select id="schedule-tool" className={selectClass} required value={form.tool_name ?? ""} onChange={e => setForm({ ...form, tool_name: e.target.value })}><option value="">选择已审核的工具</option>{activeServer?.requested_tools.map(tool => <option key={tool} value={tool}>{tool}</option>)}</select></div> : null}
+          {form.task_type === "mcp" ? <div className="space-y-2"><Label htmlFor="schedule-tool">{translateUi("工具", "Tools")}</Label><select id="schedule-tool" className={selectClass} required value={form.tool_name ?? ""} onChange={e => setForm({ ...form, tool_name: e.target.value })}><option value="">选择已审核的工具</option>{activeServer?.requested_tools.map(tool => <option key={tool} value={tool}>{tool}</option>)}</select></div> : null}
           {form.task_type === "skill" ? <div className="space-y-2">
             <Label htmlFor="schedule-script-path">技能脚本路径</Label>
             <Input id="schedule-script-path" value={scriptPath} required maxLength={500} onChange={event => setScriptPath(event.target.value)} />
@@ -454,7 +457,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
           </div></details>
           {formError ? <p role="alert" className="text-sm text-destructive">{formError}</p> : null}
           </div>
-          <div className="schedule-inspector__footer"><Button type="button" variant="outline" disabled={save.isPending} onClick={goToDetails}>取消</Button><Button type="submit" disabled={save.isPending}>{save.isPending ? "保存中…" : "保存任务"}</Button></div>
+          <div className="schedule-inspector__footer"><Button type="button" variant="outline" disabled={save.isPending} onClick={goToDetails}>{translateUi("取消", "Cancel")}</Button><Button type="submit" disabled={save.isPending}>{save.isPending ? translateUi("保存中…", "Saving…") : "保存任务"}</Button></div>
         </form>
       </> : current && inspector?.mode === "details" ? <div key="details" className="schedule-inspector__body schedule-details">
         <div className="schedule-details__intro">
@@ -499,7 +502,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
       </Drawer.Portal>
     </Drawer.Root>
     <Dialog open={webhookTask !== null} onOpenChange={open=>{if(!open){setWebhookTask(null);setWebhookToken(null);}}}><DialogContent><DialogHeader><DialogTitle>Webhook：{webhookTask?.name}</DialogTitle><DialogDescription>专用令牌只展示一次。重新生成会立即撤销旧令牌，请勿放入 Prompt 或 URL。</DialogDescription></DialogHeader><p className="break-all text-sm">POST /api/v1/scheduled-tasks/{webhookTask?.id}/trigger</p><Button disabled={webhook.isPending} onClick={()=>{if(webhookTask)webhook.mutate(webhookTask.id);}}>生成 / 轮换令牌</Button>{webhookToken ? <div className="space-y-2"><p className="text-sm">请求头：{webhookToken.header}</p><Input readOnly type="password" aria-label="Webhook 令牌" value={webhookToken.token}/><Button variant="outline" onClick={()=>void navigator.clipboard.writeText(webhookToken.token)}>复制令牌</Button><pre className="overflow-auto bg-muted p-3 text-xs" dir="ltr">{'{"event_type":"external_update","payload":{},"event_id":"unique-id"}'}</pre></div> : null}</DialogContent></Dialog>
-    <AlertDialog open={remove !== null} onOpenChange={open => { if (!open) setRemove(null); }}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>删除定时任务？</AlertDialogTitle><AlertDialogDescription>删除“{remove?.name}”及其执行记录，不会撤销已产生的外部操作。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction disabled={action.isPending} onClick={e => { e.preventDefault(); if (remove) action.mutate({ kind: "delete", task: remove }); }}>删除任务</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+    <AlertDialog open={remove !== null} onOpenChange={open => { if (!open) setRemove(null); }}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>删除定时任务？</AlertDialogTitle><AlertDialogDescription>删除“{remove?.name}”及其执行记录，不会撤销已产生的外部操作。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction disabled={action.isPending} onClick={e => { e.preventDefault(); if (remove) action.mutate({ kind: "delete", task: remove }); }}>删除任务</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
     {confirmDialog}
   </>;
 }

@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   useCallback,
   useEffect,
@@ -208,7 +210,7 @@ type GoalShelfEntry = {
   title: string;
   summary: string;
   goalId: string;
-  status: "待确认" | "正在学习";
+  status: string;
   progress: string;
 };
 
@@ -242,12 +244,12 @@ const TEMPLATE_SWATCHES = {
 } as const;
 
 const graphStateLabels: Record<string, string> = {
-  fresh: "掌握稳定",
-  due_soon: "即将复习",
-  due: "待复习",
-  relearning: "重新学习",
-  unverified: "未验证",
-  none: "暂无证据",
+  get fresh() { return translateUi("掌握稳定", "Stable mastery") },
+  get due_soon() { return translateUi("即将复习", "Review soon") },
+  get due() { return translateUi("待复习", "Review due") },
+  get relearning() { return translateUi("重新学习", "Relearn") },
+  get unverified() { return translateUi("未验证", "Unverified") },
+  get none() { return translateUi("暂无证据", "No evidence yet") },
   single: "单条证据",
   multi: "多条证据",
   cross_time: "跨时段证据",
@@ -265,7 +267,7 @@ const graphRelationLabels: Record<string, string> = {
   prerequisite: "前置",
   related: "关联",
   contrast: "对比",
-  application: "应用",
+  get application() { return translateUi("应用", "Apply") },
 };
 
 function graphStateLabel(value: string) {
@@ -310,9 +312,9 @@ function openLearningProject(detail: OpenLearningProjectDetail) {
 }
 
 function graphStatus(status: string) {
-  if (status === "published") return "正在学习";
+  if (status === "published") return translateUi("正在学习", "Learning");
   if (status === "candidate") return "待审核";
-  return status || "草稿";
+  return status || translateUi("草稿", "Draft");
 }
 
 function shelfStatus(book: ShelfBook) {
@@ -329,9 +331,9 @@ function shelfRecency(book: ShelfBook) {
   const date = new Date(book.lastStudiedAt);
   const now = new Date();
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  const label = date.toDateString() === now.toDateString() ? "今天"
-    : date.toDateString() === yesterday.toDateString() ? "昨天"
-    : date.toLocaleDateString("zh-CN");
+  const label = date.toDateString() === now.toDateString() ? translateUi("今天", "Today")
+    : date.toDateString() === yesterday.toDateString() ? translateUi("昨天", "Yesterday")
+    : date.toLocaleDateString(uiLocale());
   return `最近学习 · ${label}`;
 }
 
@@ -590,6 +592,7 @@ export function GraphBookshelf({
   onStartGoal: () => void;
   onStartLearning: (book: ShelfBook) => void;
 }) {
+  useUiLocale();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const view: "shelf" | "list" = searchParams.get("view") === "list" ? "list" : "shelf";
@@ -727,15 +730,15 @@ export function GraphBookshelf({
   }
 
   return (
-    <section className="graph-library graph-library--compact" aria-label="图谱书架">
+    <section className="graph-library graph-library--compact" aria-label={translateUi("图谱书架", "Graph library")}>
       <GraphCoverEditor book={coverBook} onClose={() => setCoverBook(undefined)} />
       <header className="graph-library__header">
         <div className="flex flex-wrap items-center gap-3">
-          <h1>图谱书架</h1>
+          <h1>{translateUi("图谱书架", "Graph library")}</h1>
           <nav aria-label="学习视图切换" className="inline-flex items-center gap-1 rounded-lg bg-muted/60 p-0.5 text-xs">
-            <span aria-current="page" className="rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs">知识图谱</span>
-            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/learning-plan`}>学习计划</Link>
-            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/capabilities`}>能力成长</Link>
+            <span aria-current="page" className="rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs">{translateUi("知识图谱", "Knowledge graph")}</span>
+            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/learning-plan`}>{translateUi("学习计划", "Learning plan")}</Link>
+            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/capabilities`}>{translateUi("能力成长", "Learning growth")}</Link>
           </nav>
         </div>
         <Button onClick={onStartGoal} size="sm"><BookPlus className="size-4" />新建学习意向</Button>
@@ -754,7 +757,7 @@ export function GraphBookshelf({
           <SelectContent>
             <SelectItem value="all">全部状态</SelectItem>
             <SelectItem value="new">尚未开始</SelectItem>
-            <SelectItem value="learning">正在学习</SelectItem>
+            <SelectItem value="learning">{translateUi("正在学习", "Learning")}</SelectItem>
             <SelectItem value="mastered">已掌握</SelectItem>
             <SelectItem value="review">待审核</SelectItem>
             <SelectItem value="goal">学习意向</SelectItem>
@@ -781,7 +784,7 @@ export function GraphBookshelf({
             variant={selection.multiSelect ? "secondary" : "outline"}
           >
             <SquareCheck className="size-4" />
-            {selection.multiSelect ? "退出多选" : "多选"}
+            {selection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
           </Button>
         ) : null}
       </div>
@@ -808,11 +811,11 @@ export function GraphBookshelf({
               type="button"
               variant="link"
             >
-              {allFilteredSelected ? "取消全选" : `全选筛选结果 (${visibleBooks.length})`}
+              {allFilteredSelected ? translateUi("取消全选", "Deselect all") : `全选筛选结果 (${visibleBooks.length})`}
             </Button>
           ) : null}
           <span className="tabular-nums text-muted-foreground">
-            已选 {selection.selectedCount} 项
+            {translateUi("已选", "Selected ")} {selection.selectedCount} {translateUi("项", " items")}
             {selection.otherSelectedCount > 0 ? `（本页 ${selection.selectedVisibleCount} 项，其他页 ${selection.otherSelectedCount} 项）` : ""}
           </span>
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -842,11 +845,11 @@ export function GraphBookshelf({
               variant="destructive"
             >
               <Trash2 className="size-3.5" />
-              批量删除
+              {translateUi("批量删除", "Delete selected")}
             </Button>
             {selection.selectedCount > 0 ? (
               <Button disabled={batchBusy} onClick={selection.clear} size="xs" type="button" variant="ghost">
-                取消选择
+                {translateUi("取消选择", "Deselect")}
               </Button>
             ) : null}
           </div>
@@ -898,7 +901,7 @@ export function GraphBookshelf({
               <div className="graph-library__book-actions">
                 <small title={entry.lastStudiedAt ?? undefined}>{shelfRecency(entry)}</small>
                 <Button onClick={() => entry.needsReview ? onReview(entry) : onStartLearning(entry)} size="xs" variant={entry.needsReview || !entry.graphId ? "secondary" : "default"}>
-                  {entry.needsReview ? "去审核" : !entry.graphId ? "继续澄清" : state === "new" ? "开始学习" : "继续学习"}
+                  {entry.needsReview ? "去审核" : !entry.graphId ? "继续澄清" : state === "new" ? "开始学习" : translateUi("继续学习", "Continue learning")}
                   <ArrowRight className="size-3.5" />
                 </Button>
                 <DropdownMenu>
@@ -944,7 +947,7 @@ export function GraphBookshelf({
             <ErrorState message="无法读取版本记录" onRetry={() => void revisions.refetch()} />
           ) : revisions.data.length ? (
             <ul className="divide-y text-sm">
-              {revisions.data.map((revision) => <li key={revision.id} className="flex flex-wrap justify-between gap-2 py-2"><span>修订 {revision.revision}</span><time dateTime={revision.created_at} className="text-muted-foreground">{new Date(revision.created_at).toLocaleString("zh-CN")}</time></li>)}
+              {revisions.data.map((revision) => <li key={revision.id} className="flex flex-wrap justify-between gap-2 py-2"><span>{translateUi("修订", "Revision")} {revision.revision}</span><time dateTime={revision.created_at} className="text-muted-foreground">{new Date(revision.created_at).toLocaleString(uiLocale())}</time></li>)}
             </ul>
           ) : <p className="text-sm text-muted-foreground">暂无历史记录</p>}
         </DialogContent>
@@ -986,6 +989,7 @@ function NodeTypeChip({ typeId }: { typeId: NodeTypeId }) {
 }
 
 export function GraphWorkspacePage() {
+  useUiLocale();
   const { graphId = "", workspaceId = "" } = useParams();
   const dockedInspector = useDockedInspector();
   const navigate = useNavigate();
@@ -1011,7 +1015,7 @@ export function GraphWorkspacePage() {
     title: goal.title,
     summary: (goal.intent || goal.raw_prompt).trim() === "document_learning" ? "文档学习" : goal.intent || goal.raw_prompt,
     goalId: goal.id,
-    status: goal.status === "approved" ? "正在学习" : "待确认",
+    status: goal.status === "approved" ? translateUi("正在学习", "Learning") : translateUi("待确认", "Awaiting confirmation"),
     progress: "学习意向",
   }));
   const [selectedNodeId, setSelectedNodeId] = useState<string>();
@@ -1504,9 +1508,9 @@ export function GraphWorkspacePage() {
     onSuccess: (updated) => {
       toast.success(
         updated.attention_state === "mastered"
-          ? "已标记为已掌握，将出现在能力成长图谱"
+          ? translateUi("已标记为已掌握，将出现在能力成长图谱", "Marked as mastered and added to the growth graph")
           : updated.attention_state === "focused"
-            ? "已设为重点节点"
+            ? translateUi("已设为重点节点", "Marked as focus node")
             : "已取消节点关注状态",
       );
       void queryClient.invalidateQueries({
@@ -1749,7 +1753,7 @@ export function GraphWorkspacePage() {
       ]);
     } catch (error) {
       setGoalDeleteError(
-        error instanceof Error ? error.message : "删除失败，请稍后重试",
+        error instanceof Error ? error.message : translateUi("删除失败，请稍后重试", "Deletion failed. Please try again later"),
       );
     } finally {
       setGoalDeleteConfirming(false);
@@ -1903,15 +1907,15 @@ export function GraphWorkspacePage() {
       )
       .filter((node): node is NonNullable<typeof node> => Boolean(node));
     const childHint = siblings.length
-      ? `已有下级：${siblings
+      ? translateUi("已有下级：{v0}。不要重复创建近义子节点。", "Existing child nodes: {v0}. Do not create duplicate or synonymous child nodes.", { v0: String(siblings
           .slice(0, 8)
           .map((child) => child.label)
-          .join("、")}。不要重复创建近义子节点。`
-      : "该节点目前还没有下级。";
+          .join("、")) })
+      : translateUi("该节点目前还没有下级。", "This node has no children yet.");
     const prompt =
-      `请对当前学习节点「${selectedNode.label}」做图谱拆分细化：` +
+      translateUi("请对当前学习节点「{v0}」做图谱拆分细化：", "Refine the current learning node “{v0}” in the graph: ", { v0: String(selectedNode.label) }) +
       `在保持教学树 contains 结构的前提下，增加 2～5 个更具体的子概念/练习节点，` +
-      `或修正本节点定义；与现有概念去重。${childHint}` +
+      translateUi("或修正本节点定义；与现有概念去重。{v0}", "Or revise this node's definition, without duplicating existing concepts. {v0}", { v0: String(childHint) }) +
       `输出需进入图谱变更审核，不要声称已写入正式图谱。`;
     openLearningProject({
       graphId: activeGraph.id,
@@ -1947,7 +1951,18 @@ export function GraphWorkspacePage() {
       navigate(`${base}/practice?tab=free&node=${encodeURIComponent(node.id)}`);
       return;
     }
-    const prompt = `带我学习「${node.label}」。有原文就结合原文；内容多的话分几轮，先带我学第一步。`;
+    const learningStatus = source
+      ? resolveLearningStatus({
+          stars: source.mastery_stars,
+          retrievalState: source.retrieval_state,
+          attentionState: source.attention_state,
+          blockedByPrerequisite: blockedNodeIds.has(source.id),
+        }).id
+      : undefined;
+    const prompt =
+      learningStatus === "learning"
+        ? undefined
+        : `带我学习「${node.label}」。有原文就结合原文；内容多的话分几轮，先带我学第一步。`;
     rememberLastLearnedNode(activeGraph.id, node.id);
     window.dispatchEvent(
       new CustomEvent("learngraph:open-learning-project", {
@@ -1957,7 +1972,7 @@ export function GraphWorkspacePage() {
           nodeId: node.id,
           nodeLabel: node.label,
           intent: "study",
-          prompt,
+          ...(prompt ? { prompt } : {}),
         },
       }),
     );
@@ -2181,18 +2196,18 @@ export function GraphWorkspacePage() {
   );
   const planButtonLabel =
     plan.state === "no-goal"
-      ? "学习计划"
+      ? translateUi("学习计划", "Learning plan")
       : plan.state === "empty"
         ? "生成学习计划"
         : plan.state === "ready"
           ? `学习计划 · ${plan.model.days.length} 天`
-          : "学习计划";
+          : translateUi("学习计划", "Learning plan");
 
   return (
     <PageFrame className="graph-library-page graph-workbench-page">
       <Sheet onOpenChange={setLibraryOpen} open={libraryOpen}>
         <SheetContent className="graph-library-sheet overflow-y-auto sm:max-w-xl">
-          <SheetTitle className="sr-only">图谱书架</SheetTitle>
+          <SheetTitle className="sr-only">{translateUi("图谱书架", "Graph library")}</SheetTitle>
           <div className="p-5 pt-12">
             <GraphBookshelf
               books={books}
@@ -2271,10 +2286,10 @@ export function GraphWorkspacePage() {
                   )}
                 >
                   {activeGraph.status === "published"
-                    ? "正在学习"
+                    ? translateUi("正在学习", "Learning")
                     : activeGraph.status === "candidate"
                       ? "待审核"
-                      : "草稿"}
+                      : translateUi("草稿", "Draft")}
                 </span>
               ) : null}
             </div>
@@ -2450,7 +2465,7 @@ export function GraphWorkspacePage() {
                 <div className="graph-workbench-search">
                   <Search className="size-3.5" />
                   <Input
-                    aria-label="搜索图谱节点"
+                    aria-label={translateUi("搜索图谱节点", "Search graph nodes")}
                     onBlur={() =>
                       window.setTimeout(() => setSearchOpen(false), 140)
                     }
@@ -2482,7 +2497,7 @@ export function GraphWorkspacePage() {
                   />
                   {searchOpen && nodeSearch.trim() ? (
                     <div
-                      aria-label="搜索结果"
+                      aria-label={translateUi("搜索结果", "Search results")}
                       className="graph-search-results"
                       role="listbox"
                     >
@@ -2534,7 +2549,7 @@ export function GraphWorkspacePage() {
                         </>
                       ) : (
                         <p className="graph-search-results__empty">
-                          没有匹配的节点
+                          {translateUi("没有匹配的节点", "No matching nodes")}
                         </p>
                       )}
                     </div>
@@ -2552,8 +2567,8 @@ export function GraphWorkspacePage() {
                     <SelectItem value="unlearned">未学习</SelectItem>
                     <SelectItem value="learning">学习中</SelectItem>
                     <SelectItem value="mastered">已掌握</SelectItem>
-                    <SelectItem value="due">待复习</SelectItem>
-                    <SelectItem value="locked">未解锁</SelectItem>
+                    <SelectItem value="due">{translateUi("待复习", "Review due")}</SelectItem>
+                    <SelectItem value="locked">{translateUi("未解锁", "Locked")}</SelectItem>
                     <SelectItem value="focused">重点节点</SelectItem>
                   </SelectContent>
                 </Select>
@@ -2613,7 +2628,7 @@ export function GraphWorkspacePage() {
                   <span>{editMode ? "编辑中" : "编辑模式"}</span>
                 </Button>
                 <Button
-                  aria-label={multiSelect ? "退出多选" : "进入多选"}
+                  aria-label={multiSelect ? translateUi("退出多选", "Exit selection") : "进入多选"}
                   aria-pressed={multiSelect}
                   onClick={() => {
                     const nextMultiSelect = !multiSelect;
@@ -2629,7 +2644,7 @@ export function GraphWorkspacePage() {
                     );
                   }}
                   size="icon-sm"
-                  title={multiSelect ? "退出多选" : "多选多个节点做联合学习"}
+                  title={multiSelect ? translateUi("退出多选", "Exit selection") : "多选多个节点做联合学习"}
                   variant={multiSelect ? "secondary" : "outline"}
                 >
                   <MousePointer2 className="size-3.5" />
@@ -2695,7 +2710,7 @@ export function GraphWorkspacePage() {
                 ) : (
                   <div className="graph-workbench-filter-empty" role="status">
                     <Search className="size-5" />
-                    <strong>没有匹配的节点</strong>
+                    <strong>{translateUi("没有匹配的节点", "No matching nodes")}</strong>
                     <p>调整关键词、状态或类型筛选后重试。</p>
                     <Button
                       onClick={() => {
@@ -2756,7 +2771,7 @@ export function GraphWorkspacePage() {
             {dockedInspector &&
             (planPanelOpen || (inspectorOpen && selectedNode)) ? (
               <aside
-                aria-label={planPanelOpen ? "学习计划" : "节点详情"}
+                aria-label={planPanelOpen ? translateUi("学习计划", "Learning plan") : "节点详情"}
                 className={cn(
                   "graph-workbench-inspector",
                   planPanelOpen && "graph-workbench-inspector--plan",
@@ -2801,7 +2816,7 @@ export function GraphWorkspacePage() {
             open={planPanelOpen}
           >
             <SheetContent className="graph-node-sheet overflow-y-auto sm:max-w-[400px]">
-              <SheetTitle className="sr-only">学习计划</SheetTitle>
+              <SheetTitle className="sr-only">{translateUi("学习计划", "Learning plan")}</SheetTitle>
               <div className="p-5 pt-12">{planInspector}</div>
             </SheetContent>
           </Sheet>
@@ -2957,6 +2972,7 @@ function GraphNodeInspector({
     onOpenPlan: () => void;
   };
 }) {
+  useUiLocale();
   const [tab, setTab] = useState<"core" | "relations" | "resources">("core");
   useEffect(() => { if (exploreOpen) setTab("core"); }, [exploreOpen, node?.id]);
   const importance = weightToImportance(draft.targetWeight);
@@ -2997,7 +3013,7 @@ function GraphNodeInspector({
             <span className="graph-node-panel__type">{typeLabel}</span>
           ) : null}
           {levelLabel ? (
-            <span className="graph-node-panel__level" title="图谱层级">
+            <span className="graph-node-panel__level" title={translateUi("图谱层级", "Graph levels")}>
               {levelLabel}
             </span>
           ) : null}
@@ -3007,11 +3023,11 @@ function GraphNodeInspector({
               title="教材、互动实验与闯关测评已生成"
             >
               <Sparkles aria-hidden="true" className="size-3" />
-              已生成交互页
+              {translateUi("已生成交互页", "Interactive page ready")}
             </span>
           ) : null}
           {currentLearning ? (
-            <span className="graph-node-panel__current">当前学习</span>
+            <span className="graph-node-panel__current">{translateUi("当前学习", "Current learning")}</span>
           ) : null}
         </div>
         <div className="graph-node-panel__title-row">
@@ -3030,13 +3046,13 @@ function GraphNodeInspector({
                 variant="outline"
               >
                 <Pencil className="size-3.5" />
-                {editMode ? "编辑" : "需编辑模式"}
+                {editMode ? translateUi("编辑", "Edit") : "需编辑模式"}
               </Button>
             ) : null}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
-                  aria-label="更多节点操作"
+                  aria-label={translateUi("更多节点操作", "More node actions")}
                   size="icon-xs"
                   variant="ghost"
                 >
@@ -3051,7 +3067,7 @@ function GraphNodeInspector({
                   >
                     <BadgeCheck className="size-4" />
                     {node.attention_state === "mastered"
-                      ? "取消已掌握"
+                      ? translateUi("取消已掌握", "Remove mastery mark")
                       : "标记为已掌握"}
                   </DropdownMenuItem>
                 ) : null}
@@ -3102,7 +3118,7 @@ function GraphNodeInspector({
               <span className="graph-node-panel__flag">重点</span>
             ) : null}
             {!focusEditable ? (
-              <span className="graph-node-panel__flag is-muted">候选图谱</span>
+              <span className="graph-node-panel__flag is-muted">{translateUi("候选图谱", "Candidate graph")}</span>
             ) : null}
           </div>
         ) : null}
@@ -3111,7 +3127,7 @@ function GraphNodeInspector({
       {editing ? (
         <div className="graph-node-panel__body space-y-3">
           <label className="grid gap-1.5 text-xs font-medium">
-            节点名称
+            {translateUi("节点名称", "Node name")}
             <Input
               maxLength={200}
               onChange={(event) =>
@@ -3197,7 +3213,7 @@ function GraphNodeInspector({
               type="button"
               variant="ghost"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               disabled={saving || !draft.label.trim()}
@@ -3206,7 +3222,7 @@ function GraphNodeInspector({
               type="button"
             >
               <Save className="size-3.5" />
-              {saving ? "保存中…" : "保存"}
+              {saving ? translateUi("保存中…", "Saving…") : translateUi("保存", "Save")}
             </Button>
           </div>
         </div>
@@ -3253,7 +3269,7 @@ function GraphNodeInspector({
             <div className="graph-node-panel__facts">
               <NodeProgressBreakdownCard progress={nodeResourcesQuery.data?.progress} />
               <div className="graph-node-panel__fact">
-                <span>学习状态</span>
+                <span>{translateUi("学习状态", "Learning status")}</span>
                 <strong>{statusLabel ?? "未学习"}</strong>
               </div>
               {(nodeType === "lab" || nodeType === "assessment") && (
@@ -3296,7 +3312,7 @@ function GraphNodeInspector({
                     <span>探索链</span>
                     <strong>
                       {exploreError ? "读取失败" : exploreLoading
-                        ? "加载中…"
+                        ? translateUi("加载中…", "Loading…")
                         : exploreRounds.length
                           ? `已深入 ×${exploreRounds.length}`
                           : "未深入"}
@@ -3310,7 +3326,7 @@ function GraphNodeInspector({
                       size="xs"
                       variant="ghost"
                     >
-                      {exploreOpen ? "收起" : "展开"}
+                      {exploreOpen ? translateUi("收起", "Collapse") : translateUi("展开", "Expand")}
                     </Button>
                   ) : null}
                 </div>
@@ -3360,7 +3376,7 @@ function GraphNodeInspector({
                       ))}
                     </ul>
                   ) : (
-                    <p className="graph-relation-empty">暂无</p>
+                    <p className="graph-relation-empty">{translateUi("暂无", "None yet")}</p>
                   )}
                 </section>
               ))}
@@ -3378,7 +3394,7 @@ function GraphNodeInspector({
       )}
 
       {schedule && !editing ? (
-        <section className="graph-node-panel__plan" aria-label="学习计划">
+        <section className="graph-node-panel__plan" aria-label={translateUi("学习计划", "Learning plan")}>
           <div className="graph-node-panel__plan-head">
             <span>计划</span>
             {schedule.items.length ? null : <em>尚未安排</em>}
@@ -3390,10 +3406,10 @@ function GraphNodeInspector({
                 <>
                   <p className="graph-node-panel__plan-when">
                     <strong>
-                      {item.isToday ? "今天" : item.headline} · {item.durationMinutes} 分钟
+                      {item.isToday ? translateUi("今天", "Today") : item.headline} · {item.durationMinutes} {translateUi("分钟", " minutes")}
                     </strong>
                     {schedule.items.length > 1 ? (
-                      <span>共 {schedule.items.length} 项安排</span>
+                      <span>{translateUi("共", "Total ")} {schedule.items.length} 项安排</span>
                     ) : (
                       <span>{item.routing.label.replace(/^开始/, "")}</span>
                     )}
@@ -3407,7 +3423,7 @@ function GraphNodeInspector({
                   <div className="graph-node-panel__plan-actions">
                     {item.done ? (
                       <Button disabled size="xs" variant="outline">
-                        已完成
+                        {translateUi("已完成", "Completed")}
                       </Button>
                     ) : (
                       <Button
@@ -3496,6 +3512,7 @@ function GraphNodeInspector({
 }
 
 export function JointStudyPage() {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -3823,7 +3840,7 @@ export function JointStudyPage() {
               variant="outline"
             >
               <Split className="size-4" />
-              {splitSessions.isPending ? "创建中…" : "拆分独立会话"}
+              {splitSessions.isPending ? translateUi("创建中…", "Creating…") : "拆分独立会话"}
             </Button>
           </div>
         </Surface>
@@ -3838,10 +3855,11 @@ const LEARNING_STATUS_LABEL: Record<string, string> = {
   mastered: "已掌握",
   familiar: "熟悉",
   learning: "学习中",
-  needs_review: "待复习",
+  get needs_review() { return translateUi("待复习", "Review due") },
 };
 
 export function CapabilityGraphPage() {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const mastery = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "mastery"),
@@ -3872,7 +3890,7 @@ export function CapabilityGraphPage() {
       type: "knowledge",
       position: { x: 0, y: 0 },
       data: {
-        label: "能力成长",
+        label: translateUi("能力成长", "Learning growth"),
         root: true,
         stars: 0,
         state: `${mastery.data?.length ?? 0} 个概念`,
@@ -3888,11 +3906,11 @@ export function CapabilityGraphPage() {
           label: item.label,
           stars: item.mastery_stars,
           state: item.retrieval_state,
-          evidence: `${item.accepted_evidence_count} 条已接受证据`,
+          evidence: translateUi("{v0} 条已接受证据", "{v0} accepted evidence items", { v0: String(item.accepted_evidence_count) }),
         },
       })),
     ];
-  }, [mastery.data]);
+  }, [mastery.data, uiLocale()]);
   const capabilityEdges = useMemo(
     () =>
       (mastery.data ?? []).map((item) => ({
@@ -3942,9 +3960,9 @@ export function CapabilityGraphPage() {
       <PageIntro
         actions={
           <nav aria-label="学习视图切换" className="inline-flex items-center gap-1 rounded-lg bg-muted/60 p-0.5 text-xs">
-            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/graphs`}>知识图谱</Link>
-            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/learning-plan`}>学习计划</Link>
-            <span aria-current="page" className="rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs">能力成长</span>
+            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/graphs`}>{translateUi("知识图谱", "Knowledge graph")}</Link>
+            <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/learning-plan`}>{translateUi("学习计划", "Learning plan")}</Link>
+            <span aria-current="page" className="rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs">{translateUi("能力成长", "Learning growth")}</span>
           </nav>
         }
         description="查看证据驱动的能力状态。"
@@ -3992,7 +4010,7 @@ export function CapabilityGraphPage() {
           rootEmphasis
           selectedId={selectedId}
           showZoomControls
-          title="能力成长图谱"
+          title={translateUi("能力成长图谱", "Learning growth graph")}
         />
         <Surface className="p-5">
           <SectionHeading
@@ -4078,7 +4096,7 @@ export function CapabilityGraphPage() {
               <Button asChild size="sm" variant="outline">
                 <Link to={`/w/${workspaceId}/practice`}>
                   <ListChecks className="size-4" />
-                  生成练习
+                  {translateUi("生成练习", "Generate exercise")}
                 </Link>
               </Button>
               <Button

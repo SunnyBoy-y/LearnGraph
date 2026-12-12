@@ -1,5 +1,8 @@
 "use client";
 
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
+
+
 import { Brain, ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -36,6 +39,7 @@ export function ReasoningSummaryRow({
   part: MessagePart;
   streaming: boolean;
 }) {
+  useUiLocale();
   const [expanded, setExpanded] = useState(false);
   const summaryRef = useRef<HTMLSpanElement | null>(null);
   const text = part.content ?? "";
@@ -67,7 +71,7 @@ export function ReasoningSummaryRow({
           aria-hidden="true"
           className="reasoning-summary-row__icon size-4 shrink-0"
         />
-        <span className="reasoning-summary-row__title">思考过程</span>
+        <span className="reasoning-summary-row__title">{translateUi("思考过程", "Reasoning")}</span>
         {!expanded ? (
           <span
             ref={summaryRef}
@@ -87,7 +91,7 @@ export function ReasoningSummaryRow({
       {expanded ? (
         <ExpandableContent
           className="reasoning-summary-row__expandable"
-          label="思考过程"
+          label={translateUi("思考过程", "Reasoning")}
           lineLimit={18}
           storageKey={`learngraph:expanded:reasoning-row:${part.id}`}
         >

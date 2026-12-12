@@ -3,8 +3,10 @@ import { RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from '@/lib/notifications';
 import { AppearanceSettings } from './appearance-settings';
+import { LanguageSettings } from './language-settings';
 import { LocationSettings } from '@/features/chat/location-controls';
 import { useSettingsDirty } from '@/lib/settings-dirty';
+import { useI18n } from '@/lib/i18n';
 import { listSettings, updateSetting } from "@/api";
 import { ErrorState, LoadingState, PageFrame, PageIntro, SectionHeading, Surface, } from "@/components/shared/page-elements";
 import { Button } from "@/components/ui/button";
@@ -23,6 +25,7 @@ function stylesEqual(a: ResponseStyleConfig, b: ResponseStyleConfig): boolean {
         a.verbosity === b.verbosity);
 }
 export function PersonalizationPage() {
+    const { isEn, tx } = useI18n();
     const { workspaceId } = useAuth();
     const queryClient = useQueryClient();
     const settings = useQuery({
@@ -50,7 +53,7 @@ export function PersonalizationPage() {
                 ...(current ?? []).filter((item) => item.key !== setting.key),
                 setting,
             ]);
-            toast.success("个性化设置已保存");
+            toast.success(tx("个性化设置已保存", "Personalization settings saved"));
         },
     });
     function updateField<K extends keyof ResponseStyleConfig>(key: K, value: ResponseStyleConfig[K]) {
@@ -68,40 +71,41 @@ export function PersonalizationPage() {
     }
     const baseOption = BASE_STYLE_OPTIONS.find((option) => option.value === draft.base_style);
     return (<PageFrame>
-      <PageIntro description="调整外观与回答风格。明确的对话指令优先。" eyebrow="Personalization" title="通用与个性化"/>
+      <PageIntro description={tx("调整语言、外观与回答风格。明确的对话指令优先。", "Adjust language, appearance, and response style. Explicit chat instructions take priority.")} eyebrow={tx("Personalization", "Personalization")} title={tx("通用与个性化", "General & Personalization")}/>
 
+      <LanguageSettings />
       <AppearanceSettings />
       <LocationSettings />
       <Surface className="p-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <SectionHeading title="回答风格"/>
+          <SectionHeading title={tx("回答风格", "Response style")}/>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {dirty ? <span role="status" className="text-xs text-muted-foreground">有未保存的修改</span> : null}
+            {dirty ? <span role="status" className="text-xs text-muted-foreground">{tx("有未保存的修改", "Unsaved changes")}</span> : null}
             <Button disabled={stylesEqual(draft, DEFAULT_RESPONSE_STYLE) || save.isPending} onClick={() => setDraft({ ...DEFAULT_RESPONSE_STYLE })} size="sm" type="button" variant="outline">
               <RotateCcw className="size-4"/>
-              恢复默认
+              {tx("恢复默认", "Reset")}
             </Button>
             <Button disabled={!dirty || save.isPending} onClick={() => save.mutate(draft)} size="sm" type="button">
-              {save.isPending ? "保存中…" : "保存"}
+              {save.isPending ? tx("保存中…", "Saving…") : tx("保存", "Save")}
             </Button>
           </div>
         </div>
 
         <div className="mt-4">
           <div className="space-y-3">
-            <Label htmlFor="base-style">基础风格</Label>
+            <Label htmlFor="base-style">{tx("基础风格", "Base style")}</Label>
             <Select onValueChange={(value) => updateField("base_style", value as BaseStyle)} value={draft.base_style}>
               <SelectTrigger className="w-full max-w-md" id="base-style">
-                <SelectValue placeholder="选择风格"/>
+                <SelectValue placeholder={tx("选择风格", "Select a style")}/>
               </SelectTrigger>
               <SelectContent>
                 {BASE_STYLE_OPTIONS.map((option) => (<SelectItem key={option.value} value={option.value}>
-                    {option.label}
+                    {isEn ? option.labelEn : option.label}
                   </SelectItem>))}
               </SelectContent>
             </Select>
             <p className="text-xs leading-5 text-muted-foreground">
-              {baseOption?.description}
+              {isEn ? baseOption?.descriptionEn : baseOption?.description}
             </p>
           </div>
         </div>
@@ -109,18 +113,18 @@ export function PersonalizationPage() {
         <div className="mt-4 divide-y">
           {CHARACTERISTIC_FIELDS.map((field) => (<div className="settings-row border-b last:border-b-0" key={field.key}>
               <div className="min-w-0">
-                <p className="text-sm font-medium">{field.label}</p>
-                {field.description ? <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  {field.description}
+                <p className="text-sm font-medium">{isEn ? field.labelEn : field.label}</p>
+                {(isEn ? field.descriptionEn : field.description) ? <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                  {isEn ? field.descriptionEn : field.description}
                 </p> : null}
               </div>
               <Select onValueChange={(value) => updateField(field.key, Number(value) as StyleLevel)} value={String(draft[field.key])}>
-                <SelectTrigger aria-label={field.label} className="w-full sm:w-44">
+                <SelectTrigger aria-label={isEn ? field.labelEn : field.label} className="w-full sm:w-44">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {LEVEL_OPTIONS.map((option) => (<SelectItem key={option.value} value={String(option.value)}>
-                      {option.label}
+                      {isEn ? option.labelEn : option.label}
                     </SelectItem>))}
                 </SelectContent>
               </Select>

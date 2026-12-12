@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>LearnGraph TTS Ownership Preview</title></head>
+  <body>
+    <div id="root"></div>
+    <script>
+      const fixtureFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input), location.origin);
+        if (url.pathname.endsWith('/voice/tts-preferences')) return Promise.resolve((init?.method ?? 'GET').toUpperCase() === 'GET'
+          ? Response.json({ value: { engine: 'browser-native', systemVoice: 'authored-local-voice', kokoroVoice: 'zf_001', rate: 1 }, revision: 1 })
+          : Response.json({ detail: 'Fixture does not save preferences' }, { status: 405 }));
+        if (url.pathname.startsWith('/api/')) return Promise.resolve(Response.json({ detail: 'No live API in this fixture' }, { status: 404 }));
+        return fixtureFetch(input, init);
+      };
+      window.Worker = class { constructor() { throw new Error('Model workers are disabled in this isolated fixture'); } };
+    </script>
+    <script type="module" src="./voice-tts-ownership.tsx"></script>
+  </body>
+</html>

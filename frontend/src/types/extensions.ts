@@ -69,6 +69,7 @@ export interface MCPServer {
   launch_status?: string;
   launch_command?: string[];
   runner_image_digest?: string | null;
+  native_launch?: {runtime_mode: 'windows_native'; cwd: string; environment_names: string[]; configuration_error?: string | null} | null;
   authorization_generation: number;
   last_error: string | null;
   last_checked_at: IsoDateTime | null;

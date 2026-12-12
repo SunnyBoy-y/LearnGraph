@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useState } from "react";
 import { apiClient } from "@/api/client";
 import { authStore } from "@/api/auth-store";
@@ -8,6 +9,7 @@ type Control = { status: string; agent_session_id: string; controller: string };
 
 type ChildTask = Snapshot & { task_id: string };
 export function ManagedChildSessionControls({ sessionId, parentId }: { sessionId: string; parentId: string }) {
+  useUiLocale();
   const [task, setTask] = useState<ChildTask | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -31,7 +33,7 @@ export function ManagedChildSessionControls({ sessionId, parentId }: { sessionId
   };
   if (!task) return null;
   const active = ["RUNNING", "STARTING", "QUEUED"].includes(task.status);
-  const labels: Record<string, string> = { RUNNING: "执行中", STARTING: "准备中", QUEUED: "排队中", PAUSED: "已暂停", SUCCEEDED: "已完成", PARTIAL: "部分完成", FAILED: "执行失败" };
+  const labels: Record<string, string> = { RUNNING: translateUi("执行中", "Running"), STARTING: "准备中", QUEUED: translateUi("排队中", "Queued"), PAUSED: translateUi("已暂停", "Paused"), SUCCEEDED: translateUi("已完成", "Completed"), PARTIAL: translateUi("部分完成", "Partially completed"), FAILED: translateUi("执行失败", "Execution failed") };
   return <section aria-label="子会话执行控制" className="flex flex-wrap items-center gap-2 border-b px-4 py-2 text-xs">
     <span>Agent 子会话 · {labels[task.status] ?? task.status}</span>
     {active ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void control("pause")}>暂停执行</Button> : null}

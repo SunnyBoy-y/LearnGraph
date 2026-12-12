@@ -71,6 +71,8 @@ class IMInbound(Base, TimestampMixin, WorkspaceScopedMixin):
     # Immutable generation of the binding. Unbind/rebind never resumes old work.
     binding_id: Mapped[str] = mapped_column(String(36), index=True)
     text: Mapped[str] = mapped_column(Text)
+    # Authored text is separated from quoted/forwarded evidence before task control routing.
+    authored_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     media_json: Mapped[str] = mapped_column(Text, default="")
     tts_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(24), default="queued")
@@ -217,6 +219,30 @@ class IMQuoteCache(Base, TimestampMixin):
     media_json: Mapped[str] = mapped_column(Text, default="")
     text_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     media_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class IMCardAction(Base, TimestampMixin, WorkspaceScopedMixin):
+    """An expiring, single-use capability for exactly one original IM reply."""
+
+    __tablename__ = "im_card_actions"
+    __table_args__ = (
+        UniqueConstraint("inbound_id", "action", name="uq_im_card_action_target"),
+        UniqueConstraint("token_hash", name="uq_im_card_action_token"),
+        Index("ix_im_card_action_expiry", "expires_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    inbound_id: Mapped[str] = mapped_column(ForeignKey("im_inbound.id", ondelete="CASCADE"), index=True)
+    binding_id: Mapped[str] = mapped_column(String(36), index=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("channel_conversations.id", ondelete="CASCADE"))
+    connection: Mapped[str] = mapped_column(String(64))
+    operator_open_id: Mapped[str] = mapped_column(String(192))
+    chat_id: Mapped[str] = mapped_column(String(192))
+    message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    action: Mapped[str] = mapped_column(String(32))
+    token_hash: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    outcome: Mapped[str] = mapped_column(String(32), default="pending")
 
 
 class IMCommandAudit(Base, TimestampMixin, WorkspaceScopedMixin):

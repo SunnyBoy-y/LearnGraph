@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { lazy, Suspense, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, Eye, Link2, MessageSquareShare, ShieldOff, SquareCheck } from "lucide-react";
@@ -52,7 +53,7 @@ function formatDate(value: string | null | undefined): string {
 function scopeLabel(scope: string): string {
   if (scope === "range") return "区间";
   if (scope === "answers") return "仅回答";
-  return "整段对话";
+  return translateUi("整段对话", "Entire conversation");
 }
 
 function shareStatus(share: SessionShareManagementView): string {
@@ -61,6 +62,7 @@ function shareStatus(share: SessionShareManagementView): string {
 }
 
 export function SessionSharingPage() {
+  useUiLocale();
   const { workspaceId } = useAuth();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -227,7 +229,7 @@ export function SessionSharingPage() {
               variant={selection.multiSelect ? "secondary" : "outline"}
             >
               <SquareCheck className="size-4" />
-              {selection.multiSelect ? "退出多选" : "多选"}
+              {selection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
             </Button>
           ) : null}
         </div>
@@ -244,12 +246,12 @@ export function SessionSharingPage() {
             {selection.multiSelect ? (
               <label className="flex items-center gap-2 text-sm">
                 <Checkbox
-                  aria-label="全选当前列表"
+                  aria-label={translateUi("全选当前列表", "Select all listed")}
                   checked={selection.visibleCheckboxState}
                   disabled={busy || !filteredRows.length}
                   onCheckedChange={(checked) => selection.toggleVisible(checked === true)}
                 />
-                全选当前列表
+                {translateUi("全选当前列表", "Select all listed")}
               </label>
             ) : null}
           </div>
@@ -262,7 +264,7 @@ export function SessionSharingPage() {
             role="region"
           >
             <span>
-              已选 <strong>{selection.selectedCount}</strong> 条分享
+              {translateUi("已选", "Selected ")} <strong>{selection.selectedCount}</strong> 条分享
               {selection.otherSelectedCount > 0 ? `（另有 ${selection.otherSelectedCount} 条不在当前筛选）` : ""}
             </span>
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -277,7 +279,7 @@ export function SessionSharingPage() {
                 批量取消分享
               </Button>
               <Button disabled={busy} onClick={selection.clear} size="xs" type="button" variant="ghost">
-                取消选择
+                {translateUi("取消选择", "Deselect")}
               </Button>
             </div>
           </div>
@@ -311,7 +313,7 @@ export function SessionSharingPage() {
                     <div className="flex min-w-0 items-start gap-3">
                       {selection.multiSelect ? (
                         <Checkbox
-                          aria-label={`选择分享 ${share.session_title || "未命名会话"}`}
+                          aria-label={`选择分享 ${share.session_title || translateUi("未命名会话", "Untitled chat")}`}
                           className="mt-2"
                           disabled={busy}
                           {...selection.checkboxProps(share.id)}
@@ -322,11 +324,11 @@ export function SessionSharingPage() {
                       </span>
                       <div className="min-w-0">
                         <h3 className="truncate text-sm font-semibold" title={share.session_title}>
-                          {share.session_title || "未命名会话"}
+                          {share.session_title || translateUi("未命名会话", "Untitled chat")}
                         </h3>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                           <Badge variant="outline">{scopeLabel(share.scope)}</Badge>
-                          <span>{share.message_count} 条消息</span>
+                          <span>{share.message_count} {translateUi("条消息", " messages")}</span>
                           <span aria-hidden="true">·</span>
                           <span>创建于 {formatDate(share.created_at)}</span>
                           {share.label ? (
@@ -345,12 +347,12 @@ export function SessionSharingPage() {
                         <Button asChild size="sm" variant="ghost">
                           <Link to={`/w/${workspaceId}/chat/${encodeURIComponent(sourceId)}`}>
                             <ExternalLink className="size-3.5" />
-                            原会话
+                            {translateUi("原会话", "Original conversation")}
                           </Link>
                         </Button>
                       ) : null}
                       <Button
-                        aria-label={`取消分享 ${share.session_title || "未命名会话"}`}
+                        aria-label={`取消分享 ${share.session_title || translateUi("未命名会话", "Untitled chat")}`}
                         disabled={busy}
                         onClick={() => setRevokeTarget(share)}
                         size="sm"
@@ -411,7 +413,7 @@ export function SessionSharingPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>取消这条会话分享？</AlertDialogTitle>
             <AlertDialogDescription>
-              “{revokeTarget?.session_title || "未命名会话"}”的所有分享链接会立即失效并从列表中移除。分享快照、阅读次数和记录仍会保留。
+              “{revokeTarget?.session_title || translateUi("未命名会话", "Untitled chat")}”的所有分享链接会立即失效并从列表中移除。分享快照、阅读次数和记录仍会保留。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -424,7 +426,7 @@ export function SessionSharingPage() {
               }}
               variant="destructive"
             >
-              {revoke.isPending ? "取消中…" : "取消分享"}
+              {revoke.isPending ? translateUi("取消中…", "Canceling…") : "取消分享"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -453,7 +455,7 @@ export function SessionSharingPage() {
               }}
               variant="destructive"
             >
-              {batchRevoke.isPending ? "取消中…" : `取消 ${selectedShares.length} 条分享`}
+              {batchRevoke.isPending ? translateUi("取消中…", "Canceling…") : `取消 ${selectedShares.length} 条分享`}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -33,7 +33,7 @@ export interface ConfigImportResult {
   failed: { name: string; reason: string }[];
 }
 export function getConfigSources() {
-  return apiClient.get<{ sources: ConfigSource[] }>('/providers/config-import/sources');
+  return apiClient.get<{ sources: ConfigSource[]; scope?: 'local_desktop' | 'deployment_server' }>('/providers/config-import/sources');
 }
 export function previewConfigSources(sourceIds: string[]) {
   return apiClient.post<ConfigPreview, { source_ids: string[] }>('/providers/config-import/preview', { source_ids: sourceIds });

@@ -79,6 +79,10 @@ class VoiceContextAdapter:
             )
 
         history_messages = self._append_history(messages, snapshot.get("history"))
+        from app.prompts.language import response_language_instruction
+        language_policy = response_language_instruction(snapshot.get("response_locale"))
+        if language_policy:
+            messages.append({"role": "system", "content": language_policy})
         turns = self._turn_loader(self.voice_session_id, limit=self.max_messages)
         # Snapshot and voice journal can overlap. Match durable identities;
         # repeated words in a different turn are never an identity.
@@ -110,7 +114,8 @@ class VoiceContextAdapter:
 
         messages = _bounded_unique(messages, self.max_messages)
         return VoiceContextState(
-            version=str(context_build_id) if context_build_id else None,
+            version=(f"{context_build_id or ''}:locale:{snapshot['response_locale']}" if language_policy
+                     else str(context_build_id) if context_build_id else None),
             context_build_id=(
                 str(context_build_id) if context_build_id is not None else None
             ),

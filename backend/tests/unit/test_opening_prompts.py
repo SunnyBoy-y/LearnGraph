@@ -100,6 +100,23 @@ def test_empty_has_no_fabrication_or_model_call(env):
     assert env.calls == []
 
 
+@pytest.mark.parametrize("mode", ["question", "goal"])
+def test_english_interface_requests_english_openers(env, mode):
+    seed_project(env)
+    env.service.generate(OpeningPromptRequest(response_locale="en-US", mode=mode))
+    assert "in English" in env.prompts[0]
+    assert "简体中文" not in env.prompts[0]
+
+
+def test_locale_switch_does_not_reuse_chinese_opener_pool(env):
+    seed_project(env)
+    env.service.generate(OpeningPromptRequest(response_locale="zh-CN"))
+    with pytest.raises(AppError) as error:
+        env.service.generate(OpeningPromptRequest(response_locale="en-US"))
+    assert error.value.code == "opening_prompt_rate_limited"
+    assert len(env.prompts) == 1
+
+
 def test_memory_grounded_pool_reused_without_session_message_batch(env):
     seed_memory(env)
     first = env.service.generate(OpeningPromptRequest())

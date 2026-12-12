@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Download, Info } from "lucide-react";
@@ -97,6 +98,7 @@ export function UsageEventsPanel({
   unknownCurrencyCount?: number;
   onOpenCatalog: () => void;
 }) {
+  useUiLocale();
   const { confirm, dialog } = useActionConfirmation();
   const [detailEvent, setDetailEvent] = useState<UsageEvent | null>(null);
 
@@ -171,7 +173,7 @@ export function UsageEventsPanel({
             <SelectContent>
               <SelectItem value="exclude">未归档</SelectItem>
               <SelectItem value="include">包含归档</SelectItem>
-              <SelectItem value="only">已归档</SelectItem>
+              <SelectItem value="only">{translateUi("已归档", "Archived")}</SelectItem>
             </SelectContent>
           </Select>
 
@@ -210,7 +212,7 @@ export function UsageEventsPanel({
                 confirm({
                   title: "归档用量明细？",
                   description: `归档当前 ${currency} 筛选范围的明细，保留账本费用和预算。`,
-                  label: "归档",
+                  label: translateUi("归档", "Archive"),
                   run: onArchiveScope,
                 })
               }
@@ -261,9 +263,9 @@ export function UsageEventsPanel({
           type="button"
           variant="outline"
         >
-          上一页
+          {translateUi("上一页", "Previous page")}
         </Button>
-        <span className="tabular-nums text-muted-foreground">第 {page + 1} 页</span>
+        <span className="tabular-nums text-muted-foreground">{translateUi("第", "No. ")} {page + 1} {translateUi("页", " page")}</span>
         <Button
           disabled={(eventsQuery.data?.length ?? 0) < pageSize}
           onClick={() => onPageChange(page + 1)}
@@ -271,7 +273,7 @@ export function UsageEventsPanel({
           type="button"
           variant="outline"
         >
-          下一页
+          {translateUi("下一页", "Next page")}
         </Button>
       </div>
 
@@ -296,6 +298,7 @@ function EventTable({
   historicalNames: Readonly<Record<string, string>>;
   onSelectDetail: (row: UsageEvent) => void;
 }) {
+  useUiLocale();
   if (!rows.length) {
     return (
       <section className={cn(USAGE_CARD_CLASS, "p-8 text-center text-sm text-muted-foreground")}>
@@ -309,12 +312,12 @@ function EventTable({
       <table className="w-full min-w-[780px] text-left text-xs">
         <thead className="border-b bg-muted/35 text-muted-foreground">
           <tr>
-            <th className="p-3 font-medium">时间</th>
+            <th className="p-3 font-medium">{translateUi("时间", "Time")}</th>
             <th className="p-3 font-medium">服务连接 / 模型</th>
-            <th className="p-3 font-medium">功能</th>
+            <th className="p-3 font-medium">{translateUi("功能", "Tool")}</th>
             <th className="p-3 text-right font-medium">Token 消耗</th>
             <th className="p-3 text-right font-medium">费用与状态</th>
-            <th className="p-3 text-right font-medium">操作</th>
+            <th className="p-3 text-right font-medium">{translateUi("操作", "Actions")}</th>
           </tr>
         </thead>
         <tbody className="divide-y">
@@ -332,7 +335,7 @@ function EventTable({
                   <span title={row.created_at}>{stamp(row.created_at)}</span>
                   {row.archived_at ? (
                     <span className="mt-1 block w-fit rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                      已归档
+                      {translateUi("已归档", "Archived")}
                     </span>
                   ) : null}
                 </td>
@@ -346,7 +349,7 @@ function EventTable({
                     </span>
                     {providerInfo.isDeleted ? (
                       <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                        已删除
+                        {translateUi("已删除", "Deleted")}
                       </span>
                     ) : null}
                   </div>
@@ -358,7 +361,7 @@ function EventTable({
                   <span title={row.feature}>{featureLabel}</span>
                   {row.attempt > 1 ? (
                     <span className="mt-0.5 block text-[11px] text-muted-foreground">
-                      第 {row.attempt} 次尝试
+                      {translateUi("第", "No. ")} {row.attempt} {translateUi("次尝试", " attempts")}
                     </span>
                   ) : null}
                 </td>
@@ -405,7 +408,7 @@ function EventTable({
                     type="button"
                     variant="ghost"
                   >
-                    详情
+                    {translateUi("详情", "Details")}
                   </Button>
                 </td>
               </tr>
@@ -428,6 +431,7 @@ function EventDetailDialog({
   activeProvidersMap: ReadonlyMap<string, Provider>;
   historicalNames: Readonly<Record<string, string>>;
 }) {
+  useUiLocale();
   if (!event) return null;
   const providerInfo = resolveProviderInfo(
     event.provider_id,
@@ -448,7 +452,7 @@ function EventDetailDialog({
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 text-xs">
           <dl className="grid gap-3 rounded-lg border bg-muted/20 p-3.5 sm:grid-cols-2">
             <div>
-              <dt className="text-muted-foreground">服务连接</dt>
+              <dt className="text-muted-foreground">{translateUi("服务连接", "Connections")}</dt>
               <dd className="mt-0.5 font-medium">
                 {providerInfo.name}
                 {providerInfo.isDeleted ? "（已删除）" : ""}
@@ -458,11 +462,11 @@ function EventDetailDialog({
               </dd>
             </div>
             <div>
-              <dt className="text-muted-foreground">模型</dt>
+              <dt className="text-muted-foreground">{translateUi("模型", "Model")}</dt>
               <dd className="mt-0.5 break-all font-mono font-medium">{event.model_id}</dd>
             </div>
             <div>
-              <dt className="text-muted-foreground">功能</dt>
+              <dt className="text-muted-foreground">{translateUi("功能", "Tool")}</dt>
               <dd className="mt-0.5 font-medium">{featureLabel}</dd>
               <dd className="mt-0.5 font-mono text-[11px] text-muted-foreground">
                 标识: {event.feature}
@@ -522,7 +526,7 @@ function EventDetailDialog({
             <div>
               <dt className="text-muted-foreground">尝试 / 耗时 / 价目版本</dt>
               <dd className="mt-0.5 tabular-nums">
-                第 {event.attempt} 次 · {event.latency_ms} ms
+                {translateUi("第", "No. ")} {event.attempt} 次 · {event.latency_ms} ms
               </dd>
               <dd className="break-all font-mono text-[11px] text-muted-foreground">
                 {event.price_version_id ?? "无价目版本"}

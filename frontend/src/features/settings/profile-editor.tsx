@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useSettingsDirty } from '@/lib/settings-dirty';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
@@ -15,6 +16,7 @@ import { defaultUserAvatar } from "@/lib/user-avatar";
 type ProfileAction = { kind: "name"; name: string } | { kind: "upload"; file: File } | { kind: "generate" };
 
 export function ProfileEditor() {
+  useUiLocale();
   const auth = useAuth();
   const defaultAvatar = defaultUserAvatar(auth.username);
   const [displayName, setDisplayName] = useState(auth.username);
@@ -61,7 +63,7 @@ export function ProfileEditor() {
     <div aria-busy={busy} className="space-y-5">
       <div className="flex flex-wrap items-center gap-4">
         <Avatar className="size-20">
-          {auth.avatarUrl ? <AvatarImage alt={`${auth.username}的头像`} src={auth.avatarUrl} /> : null}
+          {auth.avatarUrl ? <AvatarImage alt={translateUi("{v0}的头像", "{v0}'s avatar", { v0: String(auth.username) })} src={auth.avatarUrl} /> : null}
           <AvatarFallback className="sidebar-user-avatar text-2xl font-medium" data-avatar-tone={defaultAvatar.tone}>
             {defaultAvatar.initial}
           </AvatarFallback>

@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import type { SandboxAuthRequest } from "@/components/chat/sandbox-auth-dialog";
 import type {
   EgressAuthorizationCardData,
@@ -125,7 +126,7 @@ export function collectPendingApprovals(options: {
           requestId,
           kind: "egress",
           chatSessionId: sessionId,
-          hostname: data.hostname || "未知主机",
+          hostname: data.hostname || translateUi("未知主机", "Unknown host"),
           requestedUrl: data.requested_url,
           toolName: data.tool_name,
           toolLabel: data.tool_label,
@@ -146,7 +147,7 @@ export function collectPendingApprovals(options: {
           requestId,
           kind: "fetch",
           chatSessionId: sessionId,
-          hostname: data.hostname || "未知域名",
+          hostname: data.hostname || translateUi("未知域名", "Unknown domain"),
           requestedUrl: data.requested_url,
           toolName: data.tool_name,
           toolLabel: data.tool_label,

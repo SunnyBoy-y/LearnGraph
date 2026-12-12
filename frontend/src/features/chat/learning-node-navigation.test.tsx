@@ -222,17 +222,21 @@ describe("rail learning button navigation", () => {
     } finally { await view.dispose(); }
   }, 15_000);
 
-  it("allows an explicit retry after a failed auto-send without re-creating the bound session", async () => {
+  it.each(["provider_error", "stream_setup_failed"])("shows one failure notice and allows an explicit retry after %s without re-creating the bound session", async code => {
     const view = setup({ reuse: true, sameNode: true });
     const completedStream = vi.mocked(apiClient.postSse).getMockImplementation()!;
     vi.mocked(apiClient.postSse).mockImplementationOnce(() => (async function* () {
-      yield { event: "message.failed", rawData: "", data: { type: "message.failed", payload: { error: { code: "provider_error", message: "模型失败，请重试" } } } };
+      yield { event: "message.failed", rawData: "", data: { type: "message.failed", payload: { error: { code, message: "模型失败，请重试" } } } };
     })());
     try {
       fireEvent.click(await screen.findByRole("button", { name: "继续学习" }));
       await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(1));
       await waitFor(() => expect(getSessionStream(source.id)).toBeUndefined());
       await waitFor(() => expect(view.router.state.location.state).toBeNull());
+      await waitFor(() => expect(view.container.querySelectorAll("[data-turn-error-kind]")).toHaveLength(1));
+      expect(view.container.querySelectorAll(".message-part-error")).toHaveLength(0);
+      fireEvent.click(screen.getByRole("button", { name: "查看技术详情" }));
+      expect(view.container.querySelector("[data-turn-error-kind]")).toHaveTextContent(code);
       // Re-renders/refetches do not replay a failed intent. Only a new click retries.
       await act(async () => { await view.queryClient.invalidateQueries({ queryKey: workspaceQueryKey("test-workspace", "settings") }); });
       expect(apiClient.postSse).toHaveBeenCalledTimes(1);

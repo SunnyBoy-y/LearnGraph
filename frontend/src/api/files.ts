@@ -509,6 +509,12 @@ export function linkFileToGraph(fileId: string, graphId: string): Promise<FileRe
   });
 }
 
+export function linkFileToProject(fileId: string, projectId: string): Promise<FileReference> {
+  return apiClient.post<FileReference>(`/files/${encodeURIComponent(fileId)}/references`, {
+    target_type: "project", target_id: projectId, relation: "learning_material",
+  });
+}
+
 export function listFileReferences(fileId: string): Promise<FileReference[]> {
   return apiClient.get<FileReference[]>(
     `/files/${encodeURIComponent(fileId)}/references`,
@@ -597,6 +603,15 @@ function sessionFileEndpoint(sessionId: string, endpoint: string, params: Record
 
 export function readWorkspaceFile(sessionId: string, path: string, options: ApiRequestOptions = {}, download = false) {
   return apiClient.getBlob(sessionFileEndpoint(sessionId, "workspace-content", { path, download: String(download) }), options, download ? undefined : 16 * 1024 * 1024);
+}
+
+export async function workspaceFileStream(sessionId:string,path:string,options:ApiRequestOptions={}) {
+  const value=await apiClient.get<{ticket:string;path:string;revision:string;size_bytes:number;filename:string}>(
+    sessionFileEndpoint(sessionId,'workspace-stream-ticket',{path}),{timeoutMs:45_000,...options});
+  const endpoint=sessionFileEndpoint(sessionId,'workspace-stream',{
+    path:value.path,revision:value.revision,ticket:value.ticket,
+  });
+  return {url:apiClient.baseUrl.replace(/\/$/,'')+endpoint,size:value.size_bytes,revision:value.revision};
 }
 
 function archiveEndpoint(sessionId: string, location: SessionArchiveLocation, params: Record<string, string> = {}) {

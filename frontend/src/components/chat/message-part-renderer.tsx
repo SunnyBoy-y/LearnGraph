@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { normalizeLiveShellOutput } from "@/features/chat/live-shell-output";
 import { webActivityLabel } from "@/lib/web-activity";
 import { nativeMoney } from "@/lib/money";
@@ -6,7 +8,8 @@ import {
   createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState,
   type ComponentProps,
 } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { StickerPart } from "./sticker-image";
 import {
   CheckCircle2,
@@ -74,7 +77,7 @@ import { UnifiedArtifactCard } from "@/components/chat/unified-artifact-card";
 import { resolveArtifactMeta } from "@/features/chat/response-composer";
 import { WorkspaceFileLink } from "@/components/resources/workspace-file-link";
 import { FilePreviewDialog } from "@/components/resources/file-preview-dialog";
-import { fileStreamUrl } from "@/api/files";
+import { fileStreamUrl, listSessionFiles } from "@/api/files";
 import { useFileStreamUrl } from "@/hooks/use-file-stream-url";
 import { apiClient } from "@/api/client";
 import {
@@ -96,7 +99,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useAuth } from "@/features/auth/auth-context-value";
-import { isFailedArtifactPart } from "@/features/chat/chat-message-parts";
+import { isEmptyFileArtifactPart, isFailedArtifactPart } from "@/features/chat/chat-message-parts";
 import { toast } from '@/lib/notifications';
 import {
   documentHref,
@@ -174,6 +177,7 @@ function SandboxStatusPart({
   data: Record<string, unknown> | undefined;
   status?: string;
 }) {
+  useUiLocale();
   const authRequired = data?.auth_required === true;
   const paths = Array.isArray(data?.paths)
     ? data.paths.filter((item): item is string => typeof item === "string")
@@ -251,17 +255,17 @@ function SandboxStatusPart({
   }, [activeJob, jobId]);
 
   const phaseLabelMap: Record<string, string> = {
-    queued: "排队中",
-    starting: "启动中",
-    running: "运行中",
-    completed: "已完成",
-    succeeded: "已完成",
-    failed: "失败",
-    cancelled: "已取消",
-    expired: "已过期",
-    partial: "部分完成",
+    queued: translateUi("排队中", "Queued"),
+    starting: translateUi("启动中", "Starting"),
+    running: translateUi("运行中", "Running"),
+    completed: translateUi("已完成", "Completed"),
+    succeeded: translateUi("已完成", "Completed"),
+    failed: translateUi("失败", "Failed"),
+    cancelled: translateUi("已取消", "Canceled"),
+    expired: translateUi("已过期", "Expired"),
+    partial: translateUi("部分完成", "Partially completed"),
     timed_out: "超时",
-    interrupted: "已中断",
+    interrupted: translateUi("已中断", "Interrupted"),
   };
   const phaseLabel = phaseLabelMap[normalizedPhase] ?? phase;
 
@@ -276,7 +280,7 @@ function SandboxStatusPart({
       setCancelError(
         error instanceof Error && error.message
           ? `取消失败：${error.message}`
-          : "取消请求失败，请稍后重试",
+          : translateUi("取消请求失败，请稍后重试", "Cancel request failed. Please try again later"),
       );
     } finally {
       setCancelling(false);
@@ -296,12 +300,12 @@ function SandboxStatusPart({
     >
       <strong className="text-foreground">
         {authRequired
-          ? "需要授权沙箱操作"
+          ? translateUi("需要授权沙箱操作", "Sandbox permission required")
           : queued
-            ? "沙箱任务排队中"
+            ? translateUi("沙箱任务排队中", "Sandbox task queued")
             : cancelled
-              ? "沙箱任务已取消"
-              : "沙箱执行"}
+              ? translateUi("沙箱任务已取消", "Sandbox task canceled")
+              : translateUi("沙箱执行", "Sandbox execution")}
       </strong>
       <span className="ml-2">
         {phaseLabel}
@@ -316,7 +320,7 @@ function SandboxStatusPart({
           onClick={() => void handleCancelJob()}
           type="button"
         >
-          {cancelling ? "取消中…" : "取消任务"}
+          {cancelling ? translateUi("取消中…", "Canceling…") : translateUi("取消任务", "Cancel task")}
         </button>
       ) : null}
       {cancelError ? (
@@ -324,7 +328,7 @@ function SandboxStatusPart({
       ) : null}
       {queued ? (
         <p className="mt-1 leading-5">
-          服务器执行资源繁忙，任务已进入队列，资源可用后将自动开始，无需重新提交。
+          {translateUi("服务器执行资源繁忙，任务已进入队列，资源可用后将自动开始，无需重新提交。", "Server resources are busy. Your task is queued and will start automatically when resources become available. No resubmission is needed.")}
           {reason ? `（${reason}）` : ""}
         </p>
       ) : null}
@@ -339,14 +343,14 @@ function SandboxStatusPart({
         </ul>
       ) : null}
       {typeof data?.stdout_summary === "string" && data.stdout_summary ? (
-        <ExpandableContent className="mt-2" label="标准输出" lineLimit={12}>
+        <ExpandableContent className="mt-2" label={translateUi("标准输出", "Standard output")} lineLimit={12}>
           <pre className="whitespace-pre-wrap font-mono text-[10px]">
             {data.stdout_summary}
           </pre>
         </ExpandableContent>
       ) : null}
       {typeof data?.stderr_summary === "string" && data.stderr_summary ? (
-        <ExpandableContent className="mt-1" label="标准错误" lineLimit={12}>
+        <ExpandableContent className="mt-1" label={translateUi("标准错误", "Standard error")} lineLimit={12}>
           <pre className="whitespace-pre-wrap font-mono text-[10px] text-amber-800 dark:text-amber-200">
             {data.stderr_summary}
           </pre>
@@ -362,19 +366,19 @@ const AGENT_ROLE_LABELS: Record<string, string> = {
   architect: "设计",
   implementer: "实现",
   reviewer: "验证",
-  artifact: "产物",
+  get artifact() { return translateUi("产物", "Artifact") },
 };
 
 const AGENT_STATUS_LABELS: Record<string, { label: string; className: string }> = {
-  queued: { label: "等待调度", className: "bg-sky-100 text-sky-900 dark:bg-sky-950/60 dark:text-sky-200" },
-  running: { label: "正在处理", className: "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200" },
-  finalizing: { label: "整理交付物", className: "bg-violet-100 text-violet-900 dark:bg-violet-950/60 dark:text-violet-200" },
+  queued: { get label() { return translateUi("等待调度", "Waiting for scheduling") }, className: "bg-sky-100 text-sky-900 dark:bg-sky-950/60 dark:text-sky-200" },
+  running: { get label() { return translateUi("正在处理", "Processing") }, className: "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200" },
+  finalizing: { get label() { return translateUi("整理交付物", "Preparing deliverables") }, className: "bg-violet-100 text-violet-900 dark:bg-violet-950/60 dark:text-violet-200" },
   succeeded: { label: "已交付", className: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200" },
-  partial: { label: "部分完成", className: "bg-orange-100 text-orange-900 dark:bg-orange-950/60 dark:text-orange-200" },
-  failed: { label: "执行失败", className: "bg-red-100 text-red-900 dark:bg-red-950/60 dark:text-red-200" },
+  partial: { get label() { return translateUi("部分完成", "Partially completed") }, className: "bg-orange-100 text-orange-900 dark:bg-orange-950/60 dark:text-orange-200" },
+  failed: { get label() { return translateUi("执行失败", "Execution failed") }, className: "bg-red-100 text-red-900 dark:bg-red-950/60 dark:text-red-200" },
   timed_out: { label: "已超时", className: "bg-red-100 text-red-900 dark:bg-red-950/60 dark:text-red-200" },
-  cancelled: { label: "已取消", className: "bg-muted text-muted-foreground" },
-  interrupted: { label: "已中断", className: "bg-muted text-muted-foreground" },
+  cancelled: { get label() { return translateUi("已取消", "Canceled") }, className: "bg-muted text-muted-foreground" },
+  interrupted: { get label() { return translateUi("已中断", "Interrupted") }, className: "bg-muted text-muted-foreground" },
 };
 
 const AGENT_TERMINAL_STATUSES = new Set([
@@ -408,10 +412,11 @@ function SubagentTaskPart({
   data: Record<string, unknown> | undefined;
   status?: string;
 }) {
+  useUiLocale();
   const taskId =
     typeof data?.task_id === "string" && data.task_id ? data.task_id : "";
   const title =
-    typeof data?.title === "string" && data.title ? data.title : "子代理任务";
+    typeof data?.title === "string" && data.title ? data.title : translateUi("子代理任务", "Subagent task");
   const roleKey =
     typeof data?.role_key === "string" && data.role_key ? data.role_key : "generic";
   const phaseInitial =
@@ -452,7 +457,7 @@ function SubagentTaskPart({
   }, [taskId, terminal]);
 
   const statusMeta = AGENT_STATUS_LABELS[phase] ?? {
-    label: phase || "未知状态",
+    label: phase || translateUi("未知状态", "Unknown status"),
     className: "bg-muted text-muted-foreground",
   };
   const roleLabel = AGENT_ROLE_LABELS[roleKey] ?? roleKey;
@@ -485,9 +490,9 @@ function SubagentTaskPart({
     try {
       const task = await cancelAgentTask(taskId);
       setLive(task);
-      setToast("正在取消…");
+      setToast(translateUi("正在取消…", "Canceling…"));
     } catch {
-      setToast("取消失败");
+      setToast(translateUi("取消失败", "Cancellation failed"));
     } finally {
       setBusy(false);
     }
@@ -497,12 +502,12 @@ function SubagentTaskPart({
     if (!taskId || busy) return;
     setBusy(true);
     try {
-      const task = await retryAgentTask(taskId, { scope: "same", note: "前端重试" });
+      const task = await retryAgentTask(taskId, { scope: "same", note: translateUi("前端重试", "Client retry") });
       setLive(task);
       setOpen(false);
-      setToast("已重新排队");
+      setToast(translateUi("已重新排队", "Requeued"));
     } catch {
-      setToast("重试失败");
+      setToast(translateUi("重试失败", "Retry failed"));
     } finally {
       setBusy(false);
     }
@@ -541,23 +546,23 @@ function SubagentTaskPart({
             <p className="leading-5 text-muted-foreground">{progress}</p>
           ) : null}
           {reason ? (
-            <p className="leading-5 text-muted-foreground">原因：{reason}</p>
+            <p className="leading-5 text-muted-foreground">{translateUi("原因：", "Reason: ")}{reason}</p>
           ) : null}
           {errorMessage ? (
             <p className="leading-5 text-amber-800 dark:text-amber-200">
-              失败：{errorMessage}
+              {translateUi("失败：", "Failed: ")}{errorMessage}
               {errorClass ? `（${errorClass}）` : ""}
             </p>
           ) : null}
           {deliverables && typeof deliverables.summary === "string" ? (
             <p className="leading-5 text-muted-foreground">
-              交付：{deliverables.summary}
+              {translateUi("交付：", "Delivered: ")}{deliverables.summary}
               {artifactCount > 0 ? ` · ${artifactCount} 个文件` : ""}
             </p>
           ) : null}
           {latestAttempt && latestAttempt.rounds !== undefined ? (
             <p className="text-[10px] text-muted-foreground">
-              轮次 {latestAttempt.rounds} · 工具调用 {latestAttempt.tool_calls ?? 0}
+              {translateUi("轮次", "Turns")} {latestAttempt.rounds} {translateUi("· 工具调用", "· Tool calls")} {latestAttempt.tool_calls ?? 0}
               {latestAttempt.cost_amounts ? Object.entries(latestAttempt.cost_amounts).map(([currency, amount]) => " · " + nativeMoney(amount, currency as BillingCurrency)).join("") : " · 金额待核实"}
               {latestAttempt.unknown_cost_events ? " · " + latestAttempt.unknown_cost_events + " 次金额待核实" : ""}
             </p>
@@ -565,17 +570,17 @@ function SubagentTaskPart({
           {!terminal ? (
             <div className="flex items-center gap-2 pt-1">
               <Button size="sm" variant="outline" disabled={busy} onClick={handleRetry}>
-                重试
+                {translateUi("重试", "Retry")}
               </Button>
               <Button size="sm" variant="ghost" disabled={busy} onClick={handleCancel}>
-                取消
+                {translateUi("取消", "Cancel")}
               </Button>
             </div>
           ) : (
             <div className="flex items-center gap-2 pt-1">
               {phase === "partial" || phase === "failed" || phase === "timed_out" ? (
                 <Button size="sm" variant="outline" disabled={busy} onClick={handleRetry}>
-                  重试
+                  {translateUi("重试", "Retry")}
                 </Button>
               ) : null}
             </div>
@@ -588,14 +593,15 @@ function SubagentTaskPart({
 }
 
 function GraphContextPart({ data }: { data: PartData }) {
+  useUiLocale();
   const nodes = graphLabels(data?.nodes);
   return (
-    <section className="message-graph-context" aria-label="图谱上下文">
+    <section className="message-graph-context" aria-label={translateUi("图谱上下文", "Graph context")}>
       <div>
         <Network className="size-4" />
-        <strong>图谱上下文</strong>
+        <strong>{translateUi("图谱上下文", "Graph context")}</strong>
         <Badge className="ml-auto font-normal" variant="secondary">
-          {nodes.length} 个节点
+          {nodes.length} {translateUi("个节点", " nodes")}
         </Badge>
       </div>
       {nodes.length ? (
@@ -607,7 +613,7 @@ function GraphContextPart({ data }: { data: PartData }) {
           ))}
         </div>
       ) : (
-        <p>本轮没有绑定图谱节点。</p>
+        <p>{translateUi("本轮没有绑定图谱节点。", "No graph node is linked to this turn.")}</p>
       )}
     </section>
   );
@@ -639,13 +645,16 @@ function formatQuizOptionLabel(label: string, index: number): string {
 
 function QuizPart({
   data,
+  interactive = true,
   onAction,
   partId,
 }: {
   data: PartData;
+  interactive?: boolean;
   onAction?: (action: TrustedComponentAction) => void | Promise<void>;
   partId: string;
 }) {
+  useUiLocale();
   const persistence = usePartUIStatePersistence();
   const options = useMemo(() => quizOptions(data?.options), [data?.options]);
   const storageKey = partId ? `quiz:${partId}` : "";
@@ -715,7 +724,7 @@ function QuizPart({
       : "";
 
   if (!prompt || !options.length) {
-    return <EmptyPart>习题数据不完整，已停止渲染交互项。</EmptyPart>;
+    return <EmptyPart>{translateUi("习题数据不完整，已停止渲染交互项。", "Exercise data is incomplete. Interactive items were not rendered.")}</EmptyPart>;
   }
 
   const hasAnswerKey = correctIds.length > 0;
@@ -733,6 +742,7 @@ function QuizPart({
     nextState: { answer: string; submitted: boolean },
     options?: { immediate?: boolean },
   ) => {
+    if (!interactive) return;
     lastPersistedKeyRef.current = JSON.stringify(nextState);
     if (storageKey) {
       writeQuestionChoiceState(storageKey, nextState);
@@ -743,20 +753,21 @@ function QuizPart({
   };
 
   const handleSelect = (nextAnswer: string) => {
+    if (!interactive) return;
     setAnswer(nextAnswer);
     persistQuizState({ answer: nextAnswer, submitted: false });
   };
 
   return (
-    <section className="message-quiz" aria-label="即时验收题">
+    <section className="message-quiz" aria-label={translateUi("即时验收题", "Quick assessment")}>
       <div className="message-quiz__heading">
         <Sparkles className="size-4" />
-        <strong>即时验收题</strong>
+        <strong>{translateUi("即时验收题", "Quick assessment")}</strong>
       </div>
       <p>{prompt}</p>
       <RadioGroup
         className="message-quiz__options"
-        disabled={submitted}
+        disabled={!interactive || submitted}
         onValueChange={handleSelect}
         value={answer}
       >
@@ -778,7 +789,7 @@ function QuizPart({
               key={option.id}
             >
               <RadioGroupItem
-                disabled={submitted}
+                disabled={!interactive || submitted}
                 id={`quiz-${partId}-${option.id}`}
                 value={option.id}
               />
@@ -817,7 +828,7 @@ function QuizPart({
                     aria-hidden="true"
                     className="question-set-pager__verdict-icon is-correct size-5"
                   />
-                  <strong>回答正确</strong>
+                  <strong>{translateUi("回答正确", "Correct answer")}</strong>
                 </>
               ) : isCorrect === false ? (
                 <>
@@ -826,7 +837,7 @@ function QuizPart({
                     className="question-set-pager__verdict-icon is-wrong size-5"
                   />
                   <strong>
-                    回答错误
+                    {translateUi("回答错误", "Incorrect answer")}
                     {correctLabels.length
                       ? `，正确答案是 ${correctLabels.join("、")}`
                       : ""}
@@ -839,7 +850,7 @@ function QuizPart({
                     className="question-set-pager__verdict-icon is-submitted size-5"
                   />
                   <strong>
-                    已提交选择：{selectedOption?.label ?? answer}
+                    {translateUi("已提交选择：", "Submitted choice: ")}{selectedOption?.label ?? answer}
                   </strong>
                 </>
               )}
@@ -850,7 +861,9 @@ function QuizPart({
           </div>
           <div className="message-quiz__actions message-quiz__actions--submitted">
             <Button
+              disabled={!interactive}
               onClick={() => {
+                if (!interactive) return;
                 setSubmitted(false);
                 persistQuizState({ answer, submitted: false }, { immediate: true });
               }}
@@ -859,7 +872,7 @@ function QuizPart({
               variant="ghost"
             >
               <RotateCcw className="size-3.5" />
-              重新作答
+              {translateUi("重新作答", "Try again")}
             </Button>
           </div>
         </>
@@ -867,9 +880,9 @@ function QuizPart({
         <div className="message-quiz__actions">
           <Button
             className="message-quiz__submit-pill"
-            disabled={!answer || !onAction}
+            disabled={!interactive || !answer || !onAction}
             onClick={() => {
-              if (!selectedOption) return;
+              if (!interactive || !selectedOption) return;
               setSubmitted(true);
               persistQuizState({ answer, submitted: true }, { immediate: true });
               void onAction?.({
@@ -882,7 +895,7 @@ function QuizPart({
             size="sm"
             type="button"
           >
-            提交答案
+            {translateUi("提交答案", "Submit answer")}
           </Button>
         </div>
       )}
@@ -992,6 +1005,7 @@ function dedupeSourceItemsForDisplay(items: SourceItem[]): SourceItem[] {
 }
 
 function SourceListPart({ data }: { data: PartData }) {
+  useUiLocale();
   const { workspaceId } = useAuth();
   const navigate = useNavigate();
   const items = useMemo(
@@ -999,11 +1013,11 @@ function SourceListPart({ data }: { data: PartData }) {
     [data, workspaceId],
   );
 
-  if (!items.length) return <EmptyPart>服务端没有返回可访问的来源。</EmptyPart>;
+  if (!items.length) return <EmptyPart>{translateUi("服务端没有返回可访问的来源。", "The server did not return an accessible source.")}</EmptyPart>;
   return (
     <Sources className="message-sources" defaultOpen={false}>
       <SourcesTrigger count={items.length}>
-        <span>参考了 {items.length} 个来源</span>
+        <span>{translateUi("参考了", "Referenced ")} {items.length} {translateUi("个来源", " sources")}</span>
       </SourcesTrigger>
       <SourcesContent>
         {items.map((item) =>
@@ -1143,6 +1157,7 @@ function DocumentCitation({
   fileId: string;
   locators: string;
 }) {
+  useUiLocale();
   const lookup = useContext(CitationLookupContext)!;
   const { workspaceId } = useAuth();
   const sources = lookup.byFileId.get(fileId) ?? [];
@@ -1150,7 +1165,7 @@ function DocumentCitation({
     item.locator && locators &&
     (locators.includes(item.locator) || item.locator.includes(locators.split(/[、,，]/)[0] ?? "")),
   ) ?? sources[0];
-  const filename = preferred?.filename || preferred?.title || "引用文档";
+  const filename = preferred?.filename || preferred?.title || translateUi("引用文档", "Referenced document");
   const href = documentHref(workspaceId, fileId, {
     chunkId: preferred?.chunkId || undefined,
     locator: preferred?.locator || locators || undefined,
@@ -1196,12 +1211,31 @@ export function TextWithCitations({
   streamEpoch?: object;
   safeDocument?: boolean;
 }) {
+  useUiLocale();
   const { workspaceId } = useAuth();
+  const { sessionId } = useParams();
+  const sessionFiles = useQuery({
+    queryKey: ["workspaces", workspaceId, "sessions", sessionId, "files"],
+    queryFn: () => listSessionFiles(sessionId!),
+    enabled: Boolean(sessionId && sessionId !== "new" && /(?<!!)\[[^\]\n]+\]\(\s*sandbox:/i.test(content)),
+    staleTime: 10_000,
+  });
   const lookup = useCitationLookup(siblingParts, workspaceId);
-  const { markdown } = useMemo(
-    () => rewriteAllCitations(content, lookup.webIndexes, streaming),
-    [content, lookup.webIndexes, streaming],
-  );
+  const { markdown } = useMemo(() => {
+    const resolved = content.replace(/(?<!!)\[([^\]\n]+)\]\(\s*sandbox:([^)\s]+)\s*\)/gi, (match, label: string, rawPath: string) => {
+      const path = rawPath.replace(/^\.?\//, "");
+      const artifact = [...(siblingParts ?? [])].reverse().find((part) =>
+        part.type === "sandbox_artifact" &&
+        part.data?.path === path &&
+        typeof part.data.file_id === "string" &&
+        part.data.size_bytes !== 0
+      );
+      const sessionFile = sessionFiles.data?.find((file) => file.path === path && file.file_id && file.size_bytes !== 0);
+      const fileId = artifact?.data?.file_id ?? sessionFile?.file_id;
+      return fileId ? `[${label}](/__sandbox_file__/${encodeURIComponent(String(fileId))}/${encodeURIComponent(path.split("/").pop() || "download")})` : match;
+    });
+    return rewriteAllCitations(resolved, lookup.webIndexes, streaming);
+  }, [content, lookup.webIndexes, sessionFiles.data, siblingParts, streaming]);
 
   const components = useMemo<ComponentProps<typeof MessageResponse>["components"]>(
     () => ({
@@ -1240,10 +1274,10 @@ export function TextWithCitations({
           // the stream never shows a broken-image icon.
           return (
             <span
-              aria-label={alt ?? "图片加载中"}
+              aria-label={alt ?? translateUi("图片加载中", "Loading image")}
               className="inline-flex h-24 w-44 items-center justify-center rounded-lg border border-dashed border-muted bg-muted/30 px-3 text-xs text-muted-foreground"
             >
-              正在嵌入图片…
+              {translateUi("正在嵌入图片…", "Embedding image…")}
             </span>
           );
         }
@@ -1252,7 +1286,7 @@ export function TextWithCitations({
       },
       pre: (props: MarkdownPreProps) => safeDocument ? <pre className={props.className}>{props.children}</pre> : <PreviewableMarkdownPre {...props} />,
     }),
-    [safeDocument],
+    [safeDocument, uiLocale()],
   );
 
   // A replay can mark already-rendered text as streaming before its first
@@ -1298,6 +1332,7 @@ export function TextWithCitations({
 }
 
 function UserConfirmationPart({ data }: { data: PartData }) {
+  useUiLocale();
   const confirmationId =
     typeof data?.confirmation_id === "string" ? data.confirmation_id : "";
   const skillName =
@@ -1310,12 +1345,12 @@ function UserConfirmationPart({ data }: { data: PartData }) {
   const [error, setError] = useState("");
 
   if (!confirmationId || !skillName) {
-    return <EmptyPart>删除确认请求无效或已过期。</EmptyPart>;
+    return <EmptyPart>{translateUi("删除确认请求无效或已过期。", "The deletion confirmation is invalid or expired.")}</EmptyPart>;
   }
   if (status === "confirmed") {
     return (
       <section className="rounded-xl border border-destructive/30 bg-destructive/5 p-4">
-        <strong>Skill 已由用户确认删除</strong>
+        <strong>{translateUi("Skill 已由用户确认删除", "Skill deletion confirmed by user")}</strong>
       </section>
     );
   }
@@ -1325,13 +1360,13 @@ function UserConfirmationPart({ data }: { data: PartData }) {
       className="space-y-4 rounded-xl border border-destructive/40 bg-destructive/5 p-4"
     >
       <div>
-        <strong className="text-destructive">需要用户本人二次确认</strong>
+        <strong className="text-destructive">{translateUi("需要用户本人二次确认", "Personal confirmation required")}</strong>
         <p className="mt-1 text-sm text-muted-foreground">
-          永久删除 Skill“{skillName}”不可恢复。智能体不能代替你完成此操作。
+          {translateUi("永久删除 Skill“", "Permanently delete skill “")}{skillName}{translateUi("”不可恢复。智能体不能代替你完成此操作。", "” cannot be undone. The agent cannot confirm this action for you.")}
         </p>
       </div>
       <Label>
-        输入 Skill 名称
+        {translateUi("输入 Skill 名称", "Enter skill name")}
         <Input
           autoComplete="off"
           onChange={(event) => setConfirmationText(event.currentTarget.value)}
@@ -1339,7 +1374,7 @@ function UserConfirmationPart({ data }: { data: PartData }) {
         />
       </Label>
       <Label>
-        输入当前账户密码
+        {translateUi("输入当前账户密码", "Enter your account password")}
         <Input
           autoComplete="current-password"
           onChange={(event) => setPassword(event.currentTarget.value)}
@@ -1374,24 +1409,25 @@ function UserConfirmationPart({ data }: { data: PartData }) {
             .catch((reason: unknown) => {
               setStatus("pending");
               setError(
-                reason instanceof Error ? reason.message : "删除确认失败",
+                reason instanceof Error ? reason.message : translateUi("删除确认失败", "Deletion confirmation failed"),
               );
             });
         }}
         variant="destructive"
       >
-        {status === "submitting" ? "正在确认…" : "由我本人确认永久删除"}
+        {status === "submitting" ? translateUi("正在确认…", "Confirming…") : translateUi("由我本人确认永久删除", "I confirm permanent deletion")}
       </Button>
     </section>
   );
 }
 
 function ImagePart({ data, status }: { data: PartData; status: string }) {
+  useUiLocale();
   const directSrc = safeHref(data?.src ?? data?.url);
   const fileId = typeof data?.file_id === "string" ? data.file_id : "";
   const { source: fileSrc } = useFileStreamUrl(directSrc ? undefined : fileId);
   const [lightboxOpen, setLightboxOpen] = useState(false);
-  const title = typeof data?.title === "string" ? data.title : "图片任务";
+  const title = typeof data?.title === "string" ? data.title : translateUi("图片任务", "Image task");
   const alt = typeof data?.alt === "string" ? data.alt : title;
   const src = directSrc || fileSrc;
   return (
@@ -1451,6 +1487,7 @@ function AttachmentPreviewDialog({
 }
 
 function AttachmentPart({ data, status }: { data: PartData; status: string }) {
+  useUiLocale();
   const [downloading, setDownloading] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -1461,7 +1498,7 @@ function AttachmentPart({ data, status }: { data: PartData; status: string }) {
       ? data.filename
       : typeof data?.original_name === "string"
         ? data.original_name
-        : "学习资料";
+        : translateUi("学习资料", "Learning sources");
   const mediaType =
     typeof data?.mime_type === "string"
       ? data.mime_type
@@ -1471,14 +1508,14 @@ function AttachmentPart({ data, status }: { data: PartData; status: string }) {
   const previewKind = resolveFilePreviewKind(filename, mediaType);
   const isImage = previewKind === "image";
   const kind = data?.relation === "context_reference"
-    ? "回答引用的上下文"
+    ? translateUi("回答引用的上下文", "Context referenced by this response")
     : isImage
-      ? "图片"
+      ? translateUi("图片", "Images")
       : mediaType.includes("presentation") || /\.pptx?$/i.test(filename)
-        ? "演示文稿"
+        ? translateUi("演示文稿", "Presentation")
         : mediaType.includes("word") || /\.docx?$/i.test(filename)
-          ? "文档"
-          : mediaType || "文件";
+          ? translateUi("文档", "Document")
+          : mediaType || translateUi("文件", "File");
   // 图片走缩略图 + 灯箱；其余类型支持浏览器内预览，unsupported 只能下载。
   const canPreview =
     !isImage && previewKind !== "unsupported" && Boolean(fileId);
@@ -1558,7 +1595,7 @@ function AttachmentPart({ data, status }: { data: PartData; status: string }) {
               <WorkspaceFileLink fileId={fileId} iconOnly />
               <Button
                 aria-label={`下载 ${filename}`}
-                title="下载"
+                title={translateUi("下载", "Download")}
                 disabled={downloading || (!fileId && !href)}
                 onClick={() => void download()}
                 size="icon-sm"
@@ -1586,10 +1623,10 @@ function AttachmentPart({ data, status }: { data: PartData; status: string }) {
         </span>
         {canPreview ? (
           <Button
-            aria-label={`预览 ${filename}`}
+            aria-label={translateUi("预览 {v0}", "Preview {v0}", { v0: String(filename) })}
             onClick={() => setPreviewOpen(true)}
             size="icon-sm"
-            title="预览"
+            title={translateUi("预览", "Preview")}
             variant="ghost"
           >
             <Eye className="size-4" />
@@ -1620,14 +1657,15 @@ function AttachmentPart({ data, status }: { data: PartData; status: string }) {
 
 
 function DocumentSelectionPart({ content, data, partId }: { content: string; data: PartData; partId?: string }) {
-  const filename = stringField(data, "filename") || "文档选区";
+  useUiLocale();
+  const filename = stringField(data, "filename") || translateUi("文档选区", "Document selection");
   const locator =
     stringField(data, "locator_label") ||
     stringField(data, "locator") ||
-    "可验证原文定位";
+    translateUi("可验证原文定位", "Verifiable source location");
   const quote = stringField(data, "selected_text") || content;
   return (
-    <section className="border-l-2 border-primary bg-muted/35 px-3 py-2 text-xs" aria-label="文档选区">
+    <section className="border-l-2 border-primary bg-muted/35 px-3 py-2 text-xs" aria-label={translateUi("文档选区", "Document selection")}>
       <div className="flex min-w-0 items-center gap-2">
         <Quote className="size-3.5 flex-none" />
         <strong className="truncate">{filename}</strong>
@@ -1635,7 +1673,7 @@ function DocumentSelectionPart({ content, data, partId }: { content: string; dat
       </div>
       <ExpandableContent
         className="mt-1"
-        label="选区"
+        label={translateUi("选区", "Selection")}
         lineLimit={4}
         storageKey={partId ? `learngraph:expanded:selection:${partId}` : undefined}
       >
@@ -1646,8 +1684,9 @@ function DocumentSelectionPart({ content, data, partId }: { content: string; dat
 }
 
 function SelectionQuotePart({ content, data, partId }: { content: string; data: PartData; partId?: string }) {
+  useUiLocale();
   const sourceRole = stringField(data, "source_role");
-  const sourceLabel = sourceRole === "assistant" ? "引用模型回答" : "引用会话内容";
+  const sourceLabel = sourceRole === "assistant" ? translateUi("引用模型回答", "Quoted model response") : translateUi("引用会话内容", "Quoted conversation");
   return (
     <blockquote
       aria-label={sourceLabel}
@@ -1659,7 +1698,7 @@ function SelectionQuotePart({ content, data, partId }: { content: string; data: 
       </div>
       <ExpandableContent
         className="mt-1"
-        label="引用"
+        label={translateUi("引用", "Quote")}
         lineLimit={4}
         storageKey={partId ? `learngraph:expanded:selection:${partId}` : undefined}
       >
@@ -1689,6 +1728,7 @@ function AgentStepPart({
   status: string;
   streaming: boolean;
 }) {
+  useUiLocale();
   const title = stringField(data, "title") || stringField(data, "label");
   const summary = stringField(data, "summary");
   // Prefer real model/tool narration; never invent fixed host status copy.
@@ -1700,9 +1740,9 @@ function AgentStepPart({
   const completedLabel = title || detail;
   const label =
     status === "failed"
-      ? title || "智能体步骤失败"
+      ? title || translateUi("智能体步骤失败", "Agent step failed")
       : streaming
-        ? title || "正在执行智能体步骤"
+        ? title || translateUi("正在执行智能体步骤", "Running agent step")
         : completedLabel;
 
   return (
@@ -1712,7 +1752,7 @@ function AgentStepPart({
       isStreaming={streaming}
     >
       <ReasoningTrigger
-        aria-label="展开或收起智能体步骤"
+        aria-label={translateUi("展开或收起智能体步骤", "Expand or collapse agent steps")}
         getThinkingMessage={() => label}
       />
       <ReasoningContent>{detail}</ReasoningContent>
@@ -1728,15 +1768,15 @@ function toolDisplayTitle(
   const explicit = stringField(data, "title");
   if (explicit) return explicit;
   const documentToolTitles: Record<string, string> = {
-    file_inspect: "查看文档元数据",
-    file_outline: "读取文档目录",
-    file_search: "检索文档片段",
-    file_read: "分段阅读文档",
-    file_read_table: "读取文档表格",
-    file_read_image: "查看文档页面与插图",
-    file_scan: "全量扫描文档",
-    file_summary: "读取文档摘要",
-    read_tool_result: "恢复工具结果",
+    file_inspect: translateUi("查看文档元数据", "View document metadata"),
+    file_outline: translateUi("读取文档目录", "Read document contents"),
+    file_search: translateUi("检索文档片段", "Search document passages"),
+    file_read: translateUi("分段阅读文档", "Read document sections"),
+    file_read_table: translateUi("读取文档表格", "Read document tables"),
+    file_read_image: translateUi("查看文档页面与插图", "View document pages and figures"),
+    file_scan: translateUi("全量扫描文档", "Scan entire document"),
+    file_summary: translateUi("读取文档摘要", "Read document summary"),
+    read_tool_result: translateUi("恢复工具结果", "Restore tool result"),
   };
   if (toolName && toolName in documentToolTitles) {
     return documentToolTitles[toolName];
@@ -1750,7 +1790,7 @@ function toolDisplayTitle(
         ? (data.input as Record<string, unknown>)
         : null;
     const query = typeof input?.query === "string" ? input.query.trim() : "";
-    return query ? `搜索 ${query}` : "联网搜索";
+    return query ? `搜索 ${query}` : translateUi("联网搜索", "Web search");
   }
   if (toolName === "sandbox_bash" || toolName === "sandbox_exec" || toolName === "sandbox_run") {
     const input =
@@ -1767,9 +1807,9 @@ function toolDisplayTitle(
       const compact = rawCommand.replace(/\s+/g, " ");
       return `沙箱执行 · ${compact.length > 48 ? `${compact.slice(0, 47)}…` : compact}`;
     }
-    return "沙箱执行";
+    return translateUi("沙箱执行", "Sandbox execution");
   }
-  return toolName ?? "工具调用";
+  return toolName ?? translateUi("工具调用", "Tool calls");
 }
 
 function isSearchLikeTool(toolName: string | undefined) {
@@ -1789,6 +1829,7 @@ function ToolCallPart({
   part: MessagePart;
   streaming: boolean;
 }) {
+  useUiLocale();
   const isPending = part.status === "pending";
   const isRunning = part.status === "streaming" || (isPending && streaming);
   const isAwaitingResult = isRunning || isPending;
@@ -1913,9 +1954,9 @@ function ToolCallPart({
           data-live-shell-output="true"
         >
           <div className="mb-1 flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>实时输出（尾部）</span>
+            <span>{translateUi("实时输出（尾部）", "Live output (tail)")}</span>
             {normalizedLiveOutput?.truncated ? (
-              <span>前面输出已省略</span>
+              <span>{translateUi("前面输出已省略", "Earlier output omitted")}</span>
             ) : null}
           </div>
           <pre
@@ -1941,20 +1982,20 @@ function ToolCallPart({
                 className="text-xs text-muted-foreground"
                 role="status"
               >
-                正在等待工具结果…
+                {translateUi("正在等待工具结果…", "Waiting for tool result…")}
               </p>
             ) : (
               <ToolOutput
                 errorText={
                   part.status === "failed"
-                    ? content || "工具调用失败"
+                    ? content || translateUi("工具调用失败", "Tool call failed")
                     : undefined
                 }
                 output={
                   part.status === "failed"
                     ? part.data?.output
                     : (part.data?.output ??
-                      (content || "未返回可展示的工具输出"))
+                      (content || translateUi("未返回可展示的工具输出", "No displayable tool output returned")))
                 }
               />
             )}
@@ -1966,6 +2007,7 @@ function ToolCallPart({
 }
 
 function WebFetchAuthorizationCard({ data }: { data: FetchAuthorizationData }) {
+  useUiLocale();
   const requestId = data.authorization_request_id ?? "";
   const [state, setState] = useState<"pending" | "submitting" | "approved" | "denied">(
     data.authorization_status === "approved" || data.decision === "allow_once" || data.decision === "allow_always"
@@ -1985,7 +2027,7 @@ function WebFetchAuthorizationCard({ data }: { data: FetchAuthorizationData }) {
         await resumeFetchAuthorization(requestId);
       } else if (decision !== "deny" && data.requested_url && data.resume_mode !== "server") {
         window.dispatchEvent(new CustomEvent("learngraph:compose", {
-          detail: { content: `已批准读取 ${data.requested_url}，请继续使用 ${data.tool_name === "read_paper" ? "read_paper（沿用上一轮的 provider 和 paper_id）读取论文原文" : data.tool_name === "browser_read_page" ? "browser_read_page 获取网页内容" : "fetch_web_page 获取网页内容"}。`, autoSend: true },
+          detail: { content: `已批准读取 ${data.requested_url}，请继续使用 ${data.tool_name === "read_paper" ? translateUi("read_paper（沿用上一轮的 provider 和 paper_id）读取论文原文", "Read the paper with read_paper using the previous provider and paper_id") : data.tool_name === "browser_read_page" ? translateUi("browser_read_page 获取网页内容", "Read the page with browser_read_page") : translateUi("fetch_web_page 获取网页内容", "Read the page with fetch_web_page")}。`, autoSend: true },
         }));
       }
       // Refresh persisted history after every decision (including deny) so a
@@ -1996,42 +2038,42 @@ function WebFetchAuthorizationCard({ data }: { data: FetchAuthorizationData }) {
       setState(decision === "deny" ? "denied" : "approved");
       toast.success(
         decision === "allow_always"
-          ? "已加入你的网页抓取白名单"
+          ? translateUi("已加入你的网页抓取白名单", "Added to your web-fetch allowlist")
           : decision === "allow_once"
-            ? "已允许本次抓取"
-            : "已拒绝网页抓取",
+            ? translateUi("已允许本次抓取", "Allowed this fetch")
+            : translateUi("已拒绝网页抓取", "Web fetch denied"),
       );
     } catch (cause) {
       setState("pending");
-      setError(cause instanceof Error ? cause.message : "授权操作失败");
+      setError(cause instanceof Error ? cause.message : translateUi("授权操作失败", "Permission update failed"));
     }
   };
   if (!requestId) return null;
   if (state === "approved" || state === "denied") {
-    return <section className="mt-3 rounded-xl border border-muted p-4 text-sm text-muted-foreground">{state === "approved" ? "网页抓取已获授权。" : "已拒绝本次网页抓取。"}</section>;
+    return <section className="mt-3 rounded-xl border border-muted p-4 text-sm text-muted-foreground">{state === "approved" ? translateUi("网页抓取已获授权。", "Web fetch authorized.") : translateUi("已拒绝本次网页抓取。", "This web fetch was denied.")}</section>;
   }
   return (
-    <section aria-label="网页抓取授权" className="mt-3 space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/25">
+    <section aria-label={translateUi("网页抓取授权", "Web fetch permission")} className="mt-3 space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/25">
       <div>
-        <strong className="text-amber-700 dark:text-amber-400">需要网页抓取授权</strong>
-        <p className="mt-1 break-words text-sm text-foreground">{data.message_zh || `我将使用${data.tool_label || "网页抓取工具"}抓取${data.requested_url || "该"}网页，是否批准？`}</p>
-        {data.hostname ? <p className="mt-1 text-xs text-muted-foreground">域名：{data.hostname}</p> : null}
+        <strong className="text-amber-700 dark:text-amber-400">{translateUi("需要网页抓取授权", "Web fetch permission required")}</strong>
+        <p className="mt-1 break-words text-sm text-foreground">{data.message_zh || `我将使用${data.tool_label || translateUi("网页抓取工具", "Web fetch tool")}抓取${data.requested_url || "该"}网页，是否批准？`}</p>
+        {data.hostname ? <p className="mt-1 text-xs text-muted-foreground">{translateUi("域名：", "Domain: ")}{data.hostname}</p> : null}
       </div>
       {error ? <p className="text-sm text-destructive" role="alert">{error}</p> : null}
       <div className="flex flex-wrap gap-2">
-        <Button disabled={state === "submitting"} onClick={() => void decide("allow_once")} size="sm">{state === "submitting" ? "处理中…" : "本次允许"}</Button>
-        <Button disabled={state === "submitting"} onClick={() => void decide("allow_always")} size="sm" variant="outline">以后都允许</Button>
-        <Button disabled={state === "submitting"} onClick={() => void decide("deny")} size="sm" variant="ghost">拒绝</Button>
+        <Button disabled={state === "submitting"} onClick={() => void decide("allow_once")} size="sm">{state === "submitting" ? "处理中…" : translateUi("本次允许", "Allow once")}</Button>
+        <Button disabled={state === "submitting"} onClick={() => void decide("allow_always")} size="sm" variant="outline">{translateUi("以后都允许", "Always allow")}</Button>
+        <Button disabled={state === "submitting"} onClick={() => void decide("deny")} size="sm" variant="ghost">{translateUi("拒绝", "Deny")}</Button>
       </div>
       <p className="text-[11px] leading-4 text-muted-foreground">
-        此授权只放行网页抓取操作（应用层）。若抓取由沙箱容器执行，其网络出站仍受
-        「Egress 审批」（网络层）约束，两者相互独立。
+        {translateUi("此授权只放行网页抓取操作（应用层）。若抓取由沙箱容器执行，其网络出站仍受 「Egress 审批」（网络层）约束，两者相互独立。", "This authorizes application-level web fetching only. Sandbox network traffic still requires separate egress approval.")}
       </p>
     </section>
   );
 }
 
 function EgressAuthorizationCard({ data }: { data: EgressAuthorizationCardData }) {
+  useUiLocale();
   const requestId = data.authorization_request_id ?? "";
   const [state, setState] = useState<"pending" | "submitting" | "approved" | "denied">(
     data.authorization_status === "approved" || data.decision === "allow_once" || data.decision === "allow_always"
@@ -2058,7 +2100,7 @@ function EgressAuthorizationCard({ data }: { data: EgressAuthorizationCardData }
         window.dispatchEvent(new CustomEvent("learngraph:compose", {
           detail: {
             content: isAcquisition
-              ? `已批准${data.tool_label || "外部下载工具"}访问主机 ${data.hostname}。请使用与刚才完全相同的参数继续该下载。`
+              ? `已批准${data.tool_label || translateUi("外部下载工具", "External download tool")}访问主机 ${data.hostname}。请使用与刚才完全相同的参数继续该下载。`
               : `已批准沙箱访问主机 ${data.hostname}。请继续执行刚才需要该主机的命令。`,
             autoSend: true,
           },
@@ -2070,46 +2112,47 @@ function EgressAuthorizationCard({ data }: { data: EgressAuthorizationCardData }
       setState(decision === "deny" ? "denied" : "approved");
       toast.success(
         decision === "allow_always"
-          ? "已加入 Egress 允许列表"
+          ? translateUi("已加入 Egress 允许列表", "Added to egress allowlist")
           : decision === "allow_once"
-            ? "已允许本次出站访问"
-            : "已拒绝出站访问",
+            ? translateUi("已允许本次出站访问", "Allowed this outbound request")
+            : translateUi("已拒绝出站访问", "Outbound request denied"),
       );
     } catch (cause) {
       setState("pending");
-      setError(cause instanceof Error ? cause.message : "授权操作失败");
+      setError(cause instanceof Error ? cause.message : translateUi("授权操作失败", "Permission update failed"));
     }
   };
   const isAcquisition = data.tool_name === "download_external_image" || data.tool_name === "download_github_source";
-  const capabilityLabel = isAcquisition ? (data.tool_label || "外部下载工具") : "沙箱出站访问";
+  const capabilityLabel = isAcquisition ? (data.tool_label || translateUi("外部下载工具", "External download tool")) : translateUi("沙箱出站访问", "Sandbox outbound access");
   if (!requestId) return null;
   if (state === "approved" || state === "denied") {
     return <section className="mt-3 rounded-xl border border-muted p-4 text-sm text-muted-foreground">{state === "approved" ? `${capabilityLabel}已获授权。` : `已拒绝${capabilityLabel}。`}</section>;
   }
   return (
-    <section aria-label={isAcquisition ? "外部下载授权" : "沙箱出站授权"} className="mt-3 space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/25">
+    <section aria-label={isAcquisition ? translateUi("外部下载授权", "External download permission") : translateUi("沙箱出站授权", "Sandbox egress permission")} className="mt-3 space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/25">
       <div>
-        <strong className="text-amber-700 dark:text-amber-400">需要{capabilityLabel}授权</strong>
+        <strong className="text-amber-700 dark:text-amber-400">{translateUi("需要", "Requires ")}{capabilityLabel}{translateUi("授权", "Authorize")}</strong>
         <p className="mt-1 break-words text-sm text-foreground">{data.message_zh || `智能体需要访问主机 ${data.hostname || "该"}主机，是否批准？`}</p>
-        {data.hostname ? <p className="mt-1 text-xs text-muted-foreground">主机：{data.hostname}</p> : null}
-        {data.destination_path ? <p className="mt-1 break-all text-xs text-muted-foreground">写入：{data.destination_path}</p> : null}
+        {data.hostname ? <p className="mt-1 text-xs text-muted-foreground">{translateUi("主机：", "Host: ")}{data.hostname}</p> : null}
+        {data.destination_path ? <p className="mt-1 break-all text-xs text-muted-foreground">{translateUi("写入：", "Written: ")}{data.destination_path}</p> : null}
       </div>
       {error ? <p className="text-sm text-destructive" role="alert">{error}</p> : null}
       <div className="flex flex-wrap gap-2">
-        <Button disabled={state === "submitting"} onClick={() => void decide("allow_once")} size="sm">{state === "submitting" ? "处理中…" : "允许一次"}</Button>
-        <Button disabled={state === "submitting"} onClick={() => void decide("allow_always")} size="sm" variant="outline">总是允许</Button>
-        <Button disabled={state === "submitting"} onClick={() => void decide("deny")} size="sm" variant="ghost">拒绝</Button>
+        <Button disabled={state === "submitting"} onClick={() => void decide("allow_once")} size="sm">{state === "submitting" ? "处理中…" : translateUi("允许一次", "Allow once")}</Button>
+        <Button disabled={state === "submitting"} onClick={() => void decide("allow_always")} size="sm" variant="outline">{translateUi("总是允许", "Always allow")}</Button>
+        <Button disabled={state === "submitting"} onClick={() => void decide("deny")} size="sm" variant="ghost">{translateUi("拒绝", "Deny")}</Button>
       </div>
       <p className="text-[11px] leading-4 text-muted-foreground">
         {isAcquisition
-          ? "下载由宿主侧受控网关执行；沙箱仍保持断网。允许一次会绑定本次资源请求摘要，重定向到新主机时会再次审批。"
-          : "此授权只放行沙箱容器访问该主机的网络流量（网络层）。搜索与网页抓取的应用层白名单相互独立。"}
+          ? translateUi("下载由宿主侧受控网关执行；沙箱仍保持断网。允许一次会绑定本次资源请求摘要，重定向到新主机时会再次审批。", "Downloads use a controlled host gateway; the sandbox remains offline. One-time approval is bound to this request. Redirects to another host require approval again.")
+          : translateUi("此授权只放行沙箱容器访问该主机的网络流量（网络层）。搜索与网页抓取的应用层白名单相互独立。", "This authorizes sandbox network access to this host only. Search and web-fetch allowlists remain separate.")}
       </p>
     </section>
   );
 }
 
 function FetchSetupNoticePart({ data }: { data: PartData }) {
+  useUiLocale();
   const { workspaceId } = useAuth();
   const navigate = useNavigate();
   const storageKey = `learngraph:fetch-setup-dismissed:${workspaceId}`;
@@ -2127,11 +2170,11 @@ function FetchSetupNoticePart({ data }: { data: PartData }) {
       : `/w/${workspaceId}/settings/providers`;
   return (
     <section
-      aria-label="网页抓取未配置提示"
+      aria-label={translateUi("网页抓取未配置提示", "Web fetch not configured")}
       className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-muted bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
     >
       <span className="min-w-0 flex-1">
-        本轮已用联网搜索回答。配置网页抓取工具后，可直接读取你发送的网页全文，回答更精准。
+        {translateUi("本轮已用联网搜索回答。配置网页抓取工具后，可直接读取你发送的网页全文，回答更精准。", "This response used web search. Configure web fetching to read the full pages you share for more precise answers.")}
       </span>
       <Button
         onClick={() => navigate(settingsPath)}
@@ -2139,7 +2182,7 @@ function FetchSetupNoticePart({ data }: { data: PartData }) {
         variant="outline"
         className="h-7 px-2 text-xs"
       >
-        去配置
+        {translateUi("去配置", "Configure")}
       </Button>
       <Button
         onClick={() => {
@@ -2154,7 +2197,7 @@ function FetchSetupNoticePart({ data }: { data: PartData }) {
         variant="ghost"
         className="h-7 px-2 text-xs"
       >
-        不再提示
+        {translateUi("不再提示", "Don't show again")}
       </Button>
     </section>
   );
@@ -2169,13 +2212,14 @@ function AcknowledgementPart({
   partId?: string;
   streaming: boolean;
 }) {
+  useUiLocale();
   const text = content.trim();
   if (!text) return null;
   return (
     <ExpandableContent
       className="chat-acknowledgement-block"
       expandedWhileStreaming
-      label="说明"
+      label={translateUi("说明", "Description")}
       lineLimit={12}
       storageKey={partId ? `learngraph:expanded:ack:${partId}` : undefined}
       streaming={streaming}
@@ -2198,11 +2242,12 @@ function SubappEventPart({
 }: {
   data: Record<string, unknown> | null | undefined
 }) {
+  useUiLocale();
   const eventType = typeof data?.event_type === 'string' ? data.event_type : ''
   const eventId = typeof data?.subapp_event_id === 'string' ? data.subapp_event_id : ''
   return (
     <div className="chat-subapp-event" role="note">
-      <span>子应用事件</span>
+      <span>{translateUi("子应用事件", "Sub-application event")}</span>
       <code>{eventType || eventId || '已接收'}</code>
     </div>
   )
@@ -2226,6 +2271,8 @@ export function MessagePartRenderer({
   siblingParts?: MessagePart[];
   streaming?: boolean;
 }) {
+  useUiLocale();
+  if (isEmptyFileArtifactPart(part)) return null;
   if (
     part.data?.artifact_registry &&
     typeof part.data.artifact_registry === "object" &&
@@ -2240,7 +2287,7 @@ export function MessagePartRenderer({
     ? visibleStreamUIText(rawContent, streaming)
     : rawContent;
   if (isFailedArtifactPart(part)) {
-    const label = part.type === "image" ? "图片生成失败" : "产物生成失败";
+    const label = part.type === "image" ? translateUi("图片生成失败", "Image generation failed") : translateUi("产物生成失败", "Artifact generation failed");
     const title = typeof part.data?.title === "string" ? part.data.title : content;
     const error = typeof part.data?.error_message === "string" ? part.data.error_message : "";
     return (
@@ -2285,17 +2332,17 @@ export function MessagePartRenderer({
           <div className="chat-reasoning-step__label">
             {streaming
               ? isReasoningSummary
-                ? "正在生成推理摘要…"
-                : "思考过程"
+                ? translateUi("正在生成推理摘要…", "Generating reasoning summary…")
+                : translateUi("思考过程", "Reasoning")
               : isReasoningSummary
-                ? "推理摘要"
-                : "思考过程"}
+                ? translateUi("推理摘要", "Reasoning summary")
+                : translateUi("思考过程", "Reasoning")}
           </div>
           {content ? (
             <ExpandableContent
               className="chat-reasoning-step__expandable"
               expandedWhileStreaming
-              label="思考过程"
+              label={translateUi("思考过程", "Reasoning")}
               lineLimit={18}
               storageKey={`learngraph:expanded:reasoning:${part.id}`}
               streaming={streaming}
@@ -2330,12 +2377,12 @@ export function MessagePartRenderer({
     case "graph_context":
       return <GraphContextPart data={part.data} />;
     case "quiz":
-      return <QuizPart data={part.data} onAction={onAction} partId={part.id} />;
+      return <QuizPart data={part.data} interactive={interactive && !streaming} onAction={onAction} partId={part.id} />;
     case "source_list":
       return <SourceListPart data={part.data} />;
     case "chart":
       return (
-        <Suspense fallback={<div className="answer-preview-placeholder answer-preview-placeholder--chart" role="status">正在加载图表…</div>}>
+        <Suspense fallback={<div className="answer-preview-placeholder answer-preview-placeholder--chart" role="status">{translateUi("正在加载图表…", "Loading chart…")}</div>}>
           <ChartPart data={part.data} />
         </Suspense>
       );
@@ -2350,7 +2397,7 @@ export function MessagePartRenderer({
       ) {
         return null;
       }
-      return <Suspense fallback={<div className="answer-preview-placeholder" role="status">正在加载控件…</div>}><NativeWidget partId={part.id} data={part.data} interactive={interactive && (settled ?? !streaming) && part.status === "completed"} /></Suspense>;
+      return <Suspense fallback={<div className="answer-preview-placeholder" role="status">{translateUi("正在加载控件…", "Loading controls…")}</div>}><NativeWidget partId={part.id} data={part.data} interactive={interactive && (settled ?? !streaming) && part.status === "completed"} /></Suspense>;
     case "ui":
       return <StreamUI data={part.data} partId={part.id} siblingParts={siblingParts} interactive={interactive && !streaming} settled={settled ?? !streaming} failed={part.status === "failed"} onAction={onAction} />;
     case "user_confirmation":
@@ -2440,14 +2487,14 @@ export function MessagePartRenderer({
         typeof part.data?.origin === "string" ? part.data.origin : "";
       const originLabel =
         origin === "declarative_invoke"
-          ? "声明式调用"
+          ? translateUi("声明式调用", "Declarative invocation")
           : origin === "catalog_read"
-            ? "按需加载指令"
-            : "技能指令生效";
+            ? translateUi("按需加载指令", "Load instructions on demand")
+            : translateUi("技能指令生效", "Skill instructions active");
       return (
         <div className="chat-skill-trigger flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs">
           <Sparkles className="size-3.5 shrink-0 text-primary" />
-          <span className="font-medium">触发了 Skill · {skillName}</span>
+          <span className="font-medium">{translateUi("触发了 Skill ·", "Skill activated · ")} {skillName}</span>
           {skillKey && skillKey !== skillName ? (
             <span className="truncate font-mono text-[10px] text-muted-foreground">
               {skillKey}
@@ -2476,8 +2523,8 @@ export function MessagePartRenderer({
           <span>
             {content ||
               (part.status === "failed"
-                ? "图谱提案生成失败"
-                : "正在生成图谱提案")}
+                ? translateUi("图谱提案生成失败", "Graph proposal generation failed")
+                : translateUi("正在生成图谱提案", "Generating graph proposal"))}
           </span>
         </div>
       );
@@ -2498,16 +2545,16 @@ export function MessagePartRenderer({
     case "error":
       return (
         <p className="message-part-error" role="alert">
-          {content || "消息处理失败"}
+          {content || translateUi("消息处理失败", "Message processing failed")}
         </p>
       );
     default:
       return (
         <div className="message-part-unknown">
           <p>
-            <ShieldAlert className="size-4" />未知 Message Part 已安全降级
+            <ShieldAlert className="size-4" />{translateUi("未知 Message Part 已安全降级", "Unknown message part displayed in fallback mode")}
           </p>
-          <ExpandableContent label="详情" lineLimit={18}>
+          <ExpandableContent label={translateUi("详情", "Details")} lineLimit={18}>
             <pre>{JSON.stringify(part, null, 2)}</pre>
           </ExpandableContent>
         </div>

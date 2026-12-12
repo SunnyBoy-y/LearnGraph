@@ -148,6 +148,28 @@ def _make_env(tmp_path: Path):
     return engine, db, settings, ctx, wx_binding, fs_binding
 
 
+@pytest.mark.parametrize("origin,label", [("wechat", "微信"), ("feishu", "飞书")])
+def test_im_source_is_explicit_without_companion_and_propagates_to_tools(tmp_path: Path, origin, label) -> None:
+    from types import SimpleNamespace
+
+    _engine, db, settings, _ctx, _wx, _fs = _make_env(tmp_path)
+    service = ChatService(db, workspace_id="ws1", actor_id="u1", model_provider=None, settings=settings)
+    service.agent_tool_runtime = SimpleNamespace()
+    context = AgentExecutionContext(user_id="u1", workspace_id="ws1", origin=origin)
+    service.set_execution_context(context)
+    assert service.agent_tool_runtime._execution_context is context
+    base, runtime = service._style_instruction_parts()
+    assert "本轮消息通道" not in base
+    assert f"当前消息来自{label}（{origin}）" in runtime
+    assert f"channel='{origin}'" in runtime
+    assert "发我" in runtime
+    assert "持续数字生命角色" not in runtime
+    with patch("app.services.rsi_policy_resolver.build_prompt_policy_block", side_effect=RuntimeError):
+        assert f"当前消息来自{label}" in service._style_instruction_parts()[1]
+    service.set_execution_context(AgentExecutionContext(user_id="u1", workspace_id="ws1"))
+    assert "本轮消息通道" not in service._style_instructions()
+
+
 def test_normal_chat_has_zero_cat_persona_contamination(tmp_path: Path) -> None:
     """Scenario 1 & 6: Normal LearnGraph chat and Worker sub-agents never load cat persona."""
     _engine, db, settings, _ctx, wx_binding, _fs_binding = _make_env(tmp_path)

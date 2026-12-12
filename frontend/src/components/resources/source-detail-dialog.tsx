@@ -16,6 +16,7 @@ import { StatePill } from "@/components/shared/page-elements";
 import { SourceAssociationDialog } from "@/components/resources/source-association-dialog";
 import type { SourceRecord } from "@/types/workflow";
 import { PaperBibtexButton, PaperSavedBody } from "@/features/resources/paper-panels";
+import { PaperDocumentControls } from "@/features/resources/paper-document-controls";
 
 type SourceDetailDialogProps = {
   onOpenChange: (open: boolean) => void;
@@ -91,6 +92,7 @@ export function SourceDetailDialog({
             </div>
             <StatePill label={record.cache_status} status={record.cache_status} />
           </div>
+          {isPaper ? <div className="mt-4"><PaperDocumentControls workspaceId={record.workspace_id} source={record} /></div> : null}
           <dl className="mt-4 grid gap-x-5 gap-y-3 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-xs text-muted-foreground">授权域名</dt>

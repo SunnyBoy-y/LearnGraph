@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FileSearch, Link2, LoaderCircle, RefreshCcw, TextSearch } from "lucide-react";
@@ -56,6 +57,7 @@ export function FileDiagnosticsDialog({
   onOpenChange,
   open,
 }: FileDiagnosticsDialogProps) {
+  useUiLocale();
   const [visibleChunkCount, setVisibleChunkCount] = useState(CHUNK_PAGE_SIZE);
   const chunks = useQuery({
     queryKey: ["file-chunks", file.id],
@@ -113,11 +115,11 @@ export function FileDiagnosticsDialog({
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">最近一次解析结束时间</dt>
-              <dd className="mt-1 font-medium">{revisions.isPending ? "读取中…" : revisions.isError ? "无法读取" : lastParsedAt ? formattedDate(lastParsedAt) : "暂无记录"}</dd>
+              <dd className="mt-1 font-medium">{revisions.isPending ? translateUi("读取中…", "Loading…") : revisions.isError ? "无法读取" : lastParsedAt ? formattedDate(lastParsedAt) : translateUi("暂无记录", "No records yet")}</dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">文档分块数量</dt>
-              <dd className="mt-1 font-medium">{chunks.isPending ? "读取中…" : chunks.isError ? "无法读取" : `${allChunks.length} 段`}</dd>
+              <dd className="mt-1 font-medium">{chunks.isPending ? translateUi("读取中…", "Loading…") : chunks.isError ? "无法读取" : `${allChunks.length} 段`}</dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">解析器</dt>
@@ -131,7 +133,7 @@ export function FileDiagnosticsDialog({
               <dt className="text-xs text-muted-foreground">格式能力</dt>
               <dd className="mt-1 font-medium">
                 {capability
-                  ? `${capability.available ? "可用" : "当前不可用"} · ${capability.mode}`
+                  ? `${capability.available ? translateUi("可用", "Available") : "当前不可用"} · ${capability.mode}`
                   : "未匹配到格式声明"}
               </dd>
             </div>
@@ -181,7 +183,7 @@ export function FileDiagnosticsDialog({
             {visibleChunks.map((chunk) => (
               <li className="rounded-lg border p-3" key={chunk.id}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="secondary">第 {chunk.ordinal} 段</Badge>
+                  <Badge variant="secondary">{translateUi("第", "No. ")} {chunk.ordinal} 段</Badge>
                   <span className="font-mono text-[11px] text-muted-foreground">{chunk.locator}</span>
                   <span className="ml-auto text-[11px] text-muted-foreground">{formattedDate(chunk.created_at)}</span>
                 </div>

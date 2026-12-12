@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -83,10 +84,10 @@ type GoalPlanningDraft = {
 };
 
 const PLANNING_ACTION_TYPES = [
-  { value: "learn", label: "学习" },
-  { value: "practice", label: "练习" },
-  { value: "review", label: "复习" },
-  { value: "assessment", label: "测验/验收" },
+  { value: "learn", get label() { return translateUi("学习", "Learn") } },
+  { value: "practice", get label() { return translateUi("练习", "Practice") } },
+  { value: "review", get label() { return translateUi("复习", "Review") } },
+  { value: "assessment", get label() { return translateUi("测验/验收", "Quiz / assessment") } },
 ] as const;
 
 function localDateTimeInputValue(value: string) {
@@ -158,6 +159,7 @@ function GoalDraftField({
 }
 
 export function GoalConfirmPage() {
+  useUiLocale();
   const { goalId = "", workspaceId = "" } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -222,7 +224,7 @@ export function GoalConfirmPage() {
   if (goals.isPending)
     return (
       <PageFrame>
-        <LoadingState label="正在读取学习目标…" />
+        <LoadingState label={translateUi("正在读取学习目标…", "Loading learning goal…")} />
       </PageFrame>
     );
   if (goals.isError)
@@ -238,15 +240,15 @@ export function GoalConfirmPage() {
     return (
       <PageFrame>
         <EmptyState
-          description="请先完成目标澄清问卷。"
-          title="没有可确认的学习目标"
+          description={translateUi("请先完成目标澄清问卷。", "Complete the goal clarification questionnaire first.")}
+          title={translateUi("没有可确认的学习目标", "No learning goal to confirm")}
         />
       </PageFrame>
     );
   if (!draft || !planningDraft)
     return (
       <PageFrame>
-        <LoadingState label="正在准备学习目标…" />
+        <LoadingState label={translateUi("正在准备学习目标…", "Preparing learning goal…")} />
       </PageFrame>
     );
 
@@ -292,7 +294,7 @@ export function GoalConfirmPage() {
         />
         <div className="goal-draft-grid mt-5">
           <GoalDraftField
-            label="目标名称"
+            label={translateUi("目标名称", "Goal name")}
             onChange={(value) => setDraft({ ...draft, title: value })}
             value={draft.title}
           />
@@ -303,7 +305,7 @@ export function GoalConfirmPage() {
             value={draft.intent}
           />
           <GoalDraftField
-            label="时间约束"
+            label={translateUi("时间约束", "Time constraints")}
             onChange={(value) => setDraft({ ...draft, time_limit: value })}
             value={draft.time_limit}
           />
@@ -487,7 +489,7 @@ const REVIEW_RELATION_LABELS: Record<string, string> = {
   prerequisite: "前置",
   related: "关联",
   contrast: "对比",
-  application: "应用",
+  get application() { return translateUi("应用", "Apply") },
 };
 
 /** Graph → KnowledgeGraph 视图：contains 为教学层级，其余关系为视觉叠加。 */
@@ -530,6 +532,7 @@ function toReviewGraphView(graph: Graph) {
 }
 
 export function GraphReviewPage() {
+  useUiLocale();
   const { goalId = "", workspaceId = "" } = useParams();
   const [searchParams] = useSearchParams();
   const requestedGraph = searchParams.get("graph");
@@ -682,7 +685,7 @@ export function GraphReviewPage() {
     return (
       <PageFrame>
         <ErrorState
-          message={(graphs.error ?? graph.error)?.message ?? "图谱读取失败"}
+          message={(graphs.error ?? graph.error)?.message ?? translateUi("图谱读取失败", "Failed to load graph")}
           onRetry={() => {
             void graphs.refetch();
             void graph.refetch();
@@ -711,7 +714,7 @@ export function GraphReviewPage() {
         actions={<StatePill status={graph.data.status} />}
         description="节点与知识卡片双向联动。正式图谱只能由你发布，后台不会静默改写。"
         eyebrow="学习目标 · 3/3"
-        title="审核初始图谱"
+        title={translateUi("审核初始图谱", "Review initial graph")}
       />
       {graph.data.status === "published" ? (
         <SuccessNotice>
@@ -836,7 +839,7 @@ export function GraphReviewPage() {
                       <div>
                         <p className="font-medium">{item.title}</p>
                         <p className="mt-1 text-sm text-muted-foreground">
-                          第 {item.day_index || "—"} 天 · {item.duration_minutes} 分钟 ·{" "}
+                          {translateUi("第", "No. ")} {item.day_index || "—"} 天 · {item.duration_minutes} 分钟 ·{" "}
                           {item.action_type}
                         </p>
                         <p className="mt-2 text-xs leading-5 text-muted-foreground">
@@ -881,10 +884,10 @@ export function GraphReviewPage() {
             <SectionHeading title="变更清单与审核动作" />
             <div className="mt-3 flex flex-wrap gap-2">
               <Badge className="bg-primary/10 text-primary" variant="secondary">
-                新增 {graph.data.nodes.length} 节点
+                {translateUi("新增", "Add")} {graph.data.nodes.length} 节点
               </Badge>
               <Badge variant="secondary">
-                新增 {graph.data.edges.length} 关系
+                {translateUi("新增", "Add")} {graph.data.edges.length} 关系
               </Badge>
               <Badge variant="secondary">未修改即默认接受</Badge>
             </div>
@@ -948,6 +951,7 @@ function CandidateKnowledgeCard({
   retrying: boolean;
   selected: boolean;
 }) {
+  useUiLocale();
   const [editing, setEditing] = useState(false);
   const [retryOpen, setRetryOpen] = useState(false);
   const [retryInstruction, setRetryInstruction] = useState("");
@@ -1000,7 +1004,7 @@ function CandidateKnowledgeCard({
         </Badge>
       </div>
       <label className="candidate-knowledge-card__field">
-        <span>节点名称</span>
+        <span>{translateUi("节点名称", "Node name")}</span>
         <Input
           aria-label={`${node.label} 节点名称`}
           disabled={disabled || !editing || busy}
@@ -1069,7 +1073,7 @@ function CandidateKnowledgeCard({
               size="xs"
             >
               <Save className="size-3" />
-              {busy ? "保存中…" : "保存"}
+              {busy ? translateUi("保存中…", "Saving…") : translateUi("保存", "Save")}
             </Button>
             <Button
               disabled={busy}
@@ -1078,7 +1082,7 @@ function CandidateKnowledgeCard({
               type="button"
               variant="ghost"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
           </>
         ) : (
@@ -1090,7 +1094,7 @@ function CandidateKnowledgeCard({
             variant="outline"
           >
             <Pencil className="size-3" />
-            编辑
+            {translateUi("编辑", "Edit")}
           </Button>
         )}
         {retryOpen ? (
@@ -1121,7 +1125,7 @@ function CandidateKnowledgeCard({
               type="button"
               variant="ghost"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
           </>
         ) : (
@@ -1158,7 +1162,7 @@ function CandidateKnowledgeCard({
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel>取消</AlertDialogCancel>
+              <AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel>
               <AlertDialogAction onClick={onDelete}>删除节点</AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

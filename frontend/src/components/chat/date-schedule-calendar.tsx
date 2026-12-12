@@ -1,3 +1,4 @@
+import { getLocale, tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 // 日期选择日历（内嵌学习日程）：question_batch / lg_goal_ask 的 date 类型问题
 // 使用。月历网格 + 工作区 ActionItem 日程标注；选中日期时展示当天日程条目，
 // 用户结合日程选择日期，结果以 YYYY-MM-DD 回填。
@@ -26,6 +27,9 @@ function parseDueKey(raw: string | null | undefined): string | null {
 function formatLabel(dateKey: string): string {
   const [year, month, day] = dateKey.split("-").map(Number);
   const date = new Date(year, month - 1, day);
+  if (getLocale() === 'en-US') {
+    return new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }).format(date);
+  }
   const weekday = WEEKDAY_LABELS[date.getDay()];
   return `${year} 年 ${month} 月 ${day} 日（周${weekday}）`;
 }
@@ -39,6 +43,7 @@ export function DateScheduleCalendar({
   onChange: (dateKey: string, label: string) => void;
   value?: string;
 }) {
+  const { locale, isEn } = useUiLocale();
   const todayKey = toLocalDateKey(new Date());
   const [viewMonth, setViewMonth] = useState(() => {
     const seeded = value ? new Date(`${value}T00:00:00`) : new Date();
@@ -111,7 +116,7 @@ export function DateScheduleCalendar({
     <div className="date-schedule-calendar">
       <div className="date-schedule-calendar__head">
         <button
-          aria-label="上一个月"
+          aria-label={translateUi("上一个月", "Previous month")}
           className="date-schedule-calendar__nav"
           disabled={disabled}
           onClick={() => shiftMonth(-1)}
@@ -120,10 +125,10 @@ export function DateScheduleCalendar({
           <ChevronLeft className="size-3.5" />
         </button>
         <strong>
-          {viewMonth.getFullYear()} 年 {viewMonth.getMonth() + 1} 月
+          {new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(viewMonth)}
         </strong>
         <button
-          aria-label="下一个月"
+          aria-label={translateUi("下一个月", "Next month")}
           className="date-schedule-calendar__nav"
           disabled={disabled}
           onClick={() => shiftMonth(1)}
@@ -133,7 +138,7 @@ export function DateScheduleCalendar({
         </button>
       </div>
       <div className="date-schedule-calendar__weekdays">
-        {WEEKDAY_LABELS.map((label) => (
+        {(isEn ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] : WEEKDAY_LABELS).map((label) => (
           <span key={label}>{label}</span>
         ))}
       </div>
@@ -174,7 +179,7 @@ export function DateScheduleCalendar({
               <div className="date-schedule-calendar__schedule-head">
                 <CalendarDays className="size-3.5" />
                 <strong>{formatLabel(selected)}</strong>
-                <span>日程 {selectedItems.length} 项</span>
+                <span>{translateUi("日程", "Schedule")} {selectedItems.length} {translateUi("项", " items")}</span>
               </div>
               <ul>
                 {selectedItems.slice(0, 6).map((item) => (
@@ -186,25 +191,25 @@ export function DateScheduleCalendar({
                       {item.title}
                     </span>
                     {item.duration_minutes ? (
-                      <small>{item.duration_minutes} 分钟</small>
+                      <small>{item.duration_minutes} {translateUi("分钟", " minutes")}</small>
                     ) : null}
                   </li>
                 ))}
                 {selectedItems.length > 6 ? (
                   <li className="date-schedule-calendar__more">
-                    另有 {selectedItems.length - 6} 项
+                    {translateUi("另有", "Plus ")} {selectedItems.length - 6} {translateUi("项", " items")}
                   </li>
                 ) : null}
               </ul>
             </>
           ) : (
             <p className="date-schedule-calendar__empty">
-              {formatLabel(selected)} 暂无日程，可自由安排。
+              {formatLabel(selected)} {translateUi("暂无日程，可自由安排。", "No scheduled tasks. Your time is open.")}
             </p>
           )
         ) : (
           <p className="date-schedule-calendar__empty">
-            带数字标记的日期已有学习日程，选择日期后将自动回填。
+            {translateUi("带数字标记的日期已有学习日程，选择日期后将自动回填。", "Numbered dates have learning tasks. Select a date to fill it in.")}
           </p>
         )}
       </div>

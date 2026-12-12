@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ContextTarget } from "@/components/shared/context-actions";
 import { previewContextMenuPoint } from "@/lib/preview-context-menu-bridge";
@@ -143,6 +144,7 @@ export function FullscreenPreview({
   contextFrame?: RefObject<HTMLIFrameElement | null>;
   onExpandedChange?: (expanded: boolean) => void;
 }) {
+  useUiLocale();
   const contextMenu = useContextMenu();
   const inlineHostRef = useRef<HTMLDivElement>(null);
   const reservedHeight = useRef(0);
@@ -326,12 +328,12 @@ export function FullscreenPreview({
   };
 
   const runtimePauseTooltip = paused
-    ? "恢复整个沙箱运行环境（动画、计时器与音频）"
-    : "暂停整个沙箱运行环境（动画、计时器与音频），区别于应用内部控制";
+    ? translateUi("恢复整个沙箱运行环境（动画、计时器与音频）", "Resume the sandbox runtime, including animations, timers and audio")
+    : translateUi("暂停整个沙箱运行环境（动画、计时器与音频），区别于应用内部控制", "Pause the sandbox runtime, including animations, timers and audio, independently of app controls");
 
   const workspaceHeader = inline ? (active ? <strong>{label}</strong> : undefined) : header;
   const expandAction: ContentAction = { id: "fullscreen", label: "全屏", ariaLabel: `放大预览 ${label}`, icon: <Maximize2 />, onSelect: () => void toggleExpand() };
-  const pauseAction: ContentAction = { id: "pause", label: paused ? "恢复运行" : "暂停运行", icon: paused ? <Play /> : <Pause />, onSelect: handleTogglePause };
+  const pauseAction: ContentAction = { id: "pause", label: paused ? translateUi("恢复运行", "Resume runtime") : translateUi("暂停运行", "Pause runtime"), icon: paused ? <Play /> : <Pause />, onSelect: handleTogglePause };
 
   const outerActions = [...(!hideExpand ? [expandAction] : []), ...(!hidePause ? [pauseAction] : [])];
   const contextTarget: ContextTarget = {
@@ -454,7 +456,7 @@ export function FullscreenPreview({
                   variant={paused ? "secondary" : "ghost"}
                 >
                   {paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
-                  <span>{paused ? "恢复运行" : "暂停运行"}</span>
+                  <span>{paused ? translateUi("恢复运行", "Resume runtime") : translateUi("暂停运行", "Pause runtime")}</span>
                 </Button>
               )}
               {!hideExpand && (
@@ -464,7 +466,7 @@ export function FullscreenPreview({
                   data-preview-exit={active ? "" : undefined}
                   onClick={() => void toggleExpand()}
                   size="icon-xs"
-                  title={active ? "退出放大预览" : "放大预览"}
+                  title={active ? translateUi("退出放大预览", "Exit expanded preview") : translateUi("放大预览", "Expand preview")}
                   type="button"
                   variant="ghost"
                 >
@@ -481,7 +483,7 @@ export function FullscreenPreview({
           data-preview-control=""
           onClick={() => void toggleExpand()}
           size="icon-sm"
-          title={active ? "退出放大预览" : "放大预览"}
+          title={active ? translateUi("退出放大预览", "Exit expanded preview") : translateUi("放大预览", "Expand preview")}
           type="button"
           variant="ghost"
         >

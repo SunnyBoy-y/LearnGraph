@@ -113,7 +113,7 @@ class DurableQueue:
 
     def claim_next(
         self, *, now: datetime | None = None, kind: str | None = None,
-        exclude_kind: str | None = None,
+        exclude_kind: str | None = None, job_id: str | None = None,
     ) -> DurableJob | None:
         now = now or utc_now()
         eligible = or_(
@@ -129,6 +129,8 @@ class DurableQueue:
             statement = statement.where(DurableJob.kind == kind)
         if exclude_kind:
             statement = statement.where(DurableJob.kind != exclude_kind)
+        if job_id:
+            statement = statement.where(DurableJob.id == job_id)
         if self._last_claimed_workspace is not None:
             statement = statement.order_by(DurableJob.workspace_id == self._last_claimed_workspace)
         statement = statement.order_by(DurableJob.priority.desc(), ready_at, DurableJob.created_at)
@@ -160,6 +162,10 @@ class DurableQueue:
                 continue
             if candidate.lease_token:
                 self._end_attempt(candidate.lease_token, "lease_expired", now, "lease_expired")
+            if exhausted and candidate.kind in {"channel_task.run", "channel_task.deliver"}:
+                from app.services.channel_tasks import recover_exhausted_job
+
+                recover_exhausted_job(self.db, candidate.id)
             if not exhausted:
                 self.db.add(DurableJobAttempt(
                     lease_token=token, job_id=candidate.id, workspace_id=candidate.workspace_id,
@@ -431,6 +437,15 @@ def _execute_claimed_job(queue, job, settings, on_heartbeat):
                 from app.services.chat_durable import run_chat_continue_once
 
                 run_chat_continue_once(job.payload)
+                queue.complete(job)
+            elif job.kind in {"channel_task.run", "channel_task.deliver"}:
+                from app.services.channel_task_runner import execute_task_job
+
+                execute_task_job(queue, job)
+            elif job.kind == "im.stop_card":
+                from app.services.im_reply_control import finish_stopped_card
+
+                finish_stopped_card(db, str(job.payload["id"]), settings)
                 queue.complete(job)
             elif job.kind in {"im.process", "im.send"}:
                 from app.services.im_channels import deliver, process

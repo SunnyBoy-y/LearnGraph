@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Minus, Plus, Sparkles, X } from "lucide-react";
@@ -88,11 +89,14 @@ function ConfigSelect({
 }
 
 export function PracticeFreeTab() {
+  useUiLocale();
   const { workspaceId = "" } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [params] = useSearchParams();
   const presetNode = params.get("node");
+  const presetFile = params.get("file");
+  const presetKey = `${workspaceId}:${presetFile ?? ""}`;
   const materialPreset = params.get("material") === "1";
   const [selection, setSelection] = useState<string[] | null>(
     presetNode ? [presetNode] : null,
@@ -105,9 +109,10 @@ export function PracticeFreeTab() {
     useState<(typeof DIFFICULTIES)[number][0]>("auto");
   const [count, setCount] = useState(5);
   const [fileIds, setFileIds] = useState<string[]>([]);
-  const [filesOpen, setFilesOpen] = useState(materialPreset);
+  const [filesOpen, setFilesOpen] = useState(materialPreset && !presetFile);
   const [fileSearch, setFileSearch] = useState("");
-  const [batch, setBatch] = useState<{ id: string; config: string }>();
+  const [batch, setBatch] = useState<{ ids: string[]; count: number; config: string }>();
+  const [presetResolution, setPresetResolution] = useState<{ key: string; unavailable: boolean }>();
   const [modelError, setModelError] = useState<string>();
   const anchor = useRef<string | null>(null);
   const shift = useRef(false);
@@ -121,8 +126,8 @@ export function PracticeFreeTab() {
       );
   }, [presetNode]);
   useEffect(() => {
-    if (materialPreset) setFilesOpen(true);
-  }, [materialPreset]);
+    if (materialPreset && !presetFile) setFilesOpen(true);
+  }, [materialPreset, presetFile]);
 
   const mastery = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "mastery"),
@@ -135,10 +140,10 @@ export function PracticeFreeTab() {
   const files = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "files"),
     queryFn: () => listFiles(),
-    enabled: filesOpen || fileIds.length > 0,
+    enabled: filesOpen || fileIds.length > 0 || Boolean(presetFile),
   });
   const nodes = mastery.data ?? [];
-  const ids = selection ?? (nodes[0] ? [nodes[0].node_id] : []);
+  const ids = selection ?? [];
   const selected = new Set(ids);
   const nodeMap = new Map(nodes.map((node) => [node.node_id, node]));
   const titles = new Map(graphs.data?.map((graph) => [graph.id, graph.title]));
@@ -160,6 +165,24 @@ export function PracticeFreeTab() {
     () => (files.data ?? []).filter((file) => file.parse_status === "indexed"),
     [files.data],
   );
+  const filteredIndexedFiles = useMemo(
+    () =>
+      indexedFiles.filter((file) =>
+        file.original_name
+          .toLocaleLowerCase()
+          .includes(fileSearch.trim().toLocaleLowerCase()),
+      ),
+    [fileSearch, indexedFiles],
+  );
+  useEffect(() => {
+    if (!presetFile || !files.isSuccess || presetResolution?.key === presetKey) return;
+    const source = indexedFiles.find(file => file.id === presetFile);
+    setPresetResolution({ key: presetKey, unavailable: !source });
+    if (source) setFileIds(current => [...new Set([...current, source.id])]);
+  }, [files.isSuccess, indexedFiles, presetFile, presetKey, presetResolution?.key]);
+  const presetPending = Boolean(presetFile && presetResolution?.key !== presetKey);
+  const presetUnavailable = presetResolution?.key === presetKey && presetResolution.unavailable;
+  const sourceBlocked = presetPending || (presetUnavailable && fileIds.length === 0);
   const config = JSON.stringify([
     ids,
     questionType,
@@ -167,7 +190,8 @@ export function PracticeFreeTab() {
     count,
     fileIds,
   ]);
-  const batchId = batch?.config === config ? batch.id : null;
+  const batchIds = batch?.config === config ? batch.ids : undefined;
+  const needsBatch = fileIds.length > 0 && !batchIds;
 
   const onError = (error: unknown, fallback: string) => {
     const message = error instanceof Error ? error.message : fallback;
@@ -179,16 +203,18 @@ export function PracticeFreeTab() {
     toast.error(message);
   };
   const start = useMutation({
-    mutationFn: () =>
-      createPracticeSession({
-        mode: batchId ? "material" : "custom",
+    mutationFn: () => {
+      if (sourceBlocked || needsBatch) throw new Error(translateUi("请先按当前参考资料生成题目", "Generate questions for the current reference materials first"));
+      return createPracticeSession({
+        mode: batchIds ? "material" : "custom",
         node_ids: ids,
         question_type: questionType,
         count,
         difficulty: difficulty === "auto" ? null : difficulty,
         file_ids: fileIds,
-        generation_batch_id: batchId,
-      }),
+        generation_batch_ids: batchIds,
+      });
+    },
     onSuccess: (view) => {
       void queryClient.invalidateQueries({
         queryKey: workspaceQueryKey(workspaceId, "practice-overview"),
@@ -199,27 +225,31 @@ export function PracticeFreeTab() {
   });
   const generate = useMutation({
     mutationFn: async () => {
-      const targets = ids.slice(0, 5);
-      const perNodeCount = Math.max(
-        1,
-        Math.ceil(Math.min(10, count) / Math.max(1, targets.length)),
-      );
+      if (sourceBlocked) throw new Error(translateUi("请重新选择可用的参考资料", "Select available reference materials"));
+      if (!ids.length || ids.length > 5 || count > 10 || count < ids.length) {
+        throw new Error(translateUi("单次生成请选择最多 5 个知识点、最多 10 道题，且题量不少于知识点数", "For one generation, select up to 5 nodes and 10 questions, with at least one question per node"));
+      }
+      const targets = ids;
       const results = await Promise.all(
-        targets.map((id) =>
+        targets.map((id, index) =>
           generateExercises({
             node_id: id,
             question_type: questionType,
             difficulty: difficulty === "auto" ? "medium" : difficulty,
-            count: perNodeCount,
+            count: Math.floor(count / targets.length) + (index < count % targets.length ? 1 : 0),
             file_ids: fileIds,
           }),
         ),
       );
-      return { config, items: results.flat() };
+      const items = results.flat();
+      if (results.some(result => !result.length) || items.some(item => !item.generation_batch_id)) {
+        throw new Error(translateUi("生成题目缺少可复用的批次，请重试", "Generated questions have no reusable batch; try again"));
+      }
+      return { config, items };
     },
     onSuccess: ({ config: generatedConfig, items }) => {
-      const id = items[0]?.generation_batch_id;
-      setBatch(id ? { id, config: generatedConfig } : undefined);
+      const batchIds = [...new Set(items.map(item => item.generation_batch_id!))];
+      setBatch({ ids: batchIds, count: items.length, config: generatedConfig });
       setModelError(undefined);
       toast.success(`已生成 ${items.length} 道题目`);
       void queryClient.invalidateQueries({
@@ -287,7 +317,7 @@ export function PracticeFreeTab() {
             size="sm"
             variant="outline"
           >
-            {allChecked ? "取消当前全选" : "全选当前列表"}
+            {allChecked ? "取消当前全选" : translateUi("全选当前列表", "Select all listed")}
           </Button>
           {ids.length > 1 ? (
             <Button
@@ -354,7 +384,7 @@ export function PracticeFreeTab() {
         <h2 className="practice-heading">练习配置</h2>
         <div className="space-y-2">
           <p className="text-sm font-medium" aria-live="polite">
-            已选 {ids.length} 个知识点
+            {translateUi("已选", "Selected ")} {ids.length} 个知识点
           </p>
           <ul className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
             {ids.map((id) => {
@@ -480,24 +510,34 @@ export function PracticeFreeTab() {
         </div>
         <div className="flex flex-wrap gap-2 border-t pt-3">
           <Button
-            disabled={start.isPending || generate.isPending || !ids.length}
+            disabled={start.isPending || generate.isPending || !ids.length || sourceBlocked || needsBatch}
             onClick={() => start.mutate()}
           >
             <Sparkles className="size-4" />
             {start.isPending ? "准备中…" : "开始练习"}
           </Button>
           <Button
-            disabled={start.isPending || generate.isPending || !ids.length}
+            disabled={start.isPending || generate.isPending || !ids.length || sourceBlocked}
             onClick={() => generate.mutate()}
             variant="outline"
           >
             {generate.isPending ? "生成中…" : "只生成题目"}
           </Button>
         </div>
-        {batchId ? (
+        {batchIds ? (
           <p role="status" className="text-xs text-muted-foreground">
-            已生成题目，可开始练习。
+            {translateUi(`已生成 ${batch?.count} 道题目，可开始练习。`, `${batch?.count} questions generated. Ready to practice.`)}
           </p>
+        ) : null}
+        {needsBatch ? <p className="text-xs text-muted-foreground">{translateUi("当前参考资料尚未生成题目。", "No questions generated for the current reference materials.")}</p> : null}
+        {presetPending && files.isError ? <ErrorState message={files.error.message} onRetry={() => void files.refetch()} /> : null}
+        {presetUnavailable ? (
+          <div role="alert" className="space-y-2 text-sm text-destructive">
+            <p>{translateUi("原文资料不可用或尚未完成索引，请重新选择参考资料。", "The original material is unavailable or not indexed. Select another reference.")}</p>
+            <Button size="sm" variant="outline" onClick={() => setPresetResolution({ key: presetKey, unavailable: false })}>
+              <X className="size-3" />{translateUi("忽略原文预设", "Dismiss original-material preset")}
+            </Button>
+          </div>
         ) : null}
         {modelError ? (
           <div role="alert" className="practice-caution space-y-2 text-sm">
@@ -528,51 +568,69 @@ export function PracticeFreeTab() {
               onRetry={() => void files.refetch()}
             />
           ) : (
-            <ul className="max-h-[45vh] divide-y overflow-y-auto">
-              {indexedFiles
-                .filter((file) =>
-                  file.original_name
-                    .toLocaleLowerCase()
-                    .includes(fileSearch.trim().toLocaleLowerCase()),
-                )
-                .map((file) => (
-                  <li key={file.id}>
-                    <label className="flex cursor-pointer items-center gap-2 py-2 text-sm">
-                      <Checkbox
-                        aria-label={file.original_name}
-                        checked={fileIds.includes(file.id)}
-                        onCheckedChange={(checked) =>
-                          setFileIds((current) =>
-                            checked
-                              ? [...new Set([...current, file.id])]
-                              : current.filter((id) => id !== file.id),
-                          )
-                        }
-                      />
-                      <span className="min-w-0 break-words">
-                        {file.original_name}
-                      </span>
-                    </label>
-                  </li>
-                ))}
-              {!indexedFiles.some((file) =>
-                file.original_name
-                  .toLocaleLowerCase()
-                  .includes(fileSearch.trim().toLocaleLowerCase()),
-              ) ? (
-                <li className="py-2 text-sm text-muted-foreground">
-                  {indexedFiles.length
-                    ? "没有匹配的资料。"
-                    : "暂无已索引资料。"}
-                </li>
+            <div className="space-y-2">
+              {filteredIndexedFiles.length > 0 ? (
+                <div className="flex items-center justify-between border-b pb-2 text-xs text-muted-foreground">
+                  <label className="flex cursor-pointer items-center gap-2 text-sm text-foreground">
+                    <Checkbox
+                      aria-label="全选当前参考资料"
+                      checked={
+                        filteredIndexedFiles.every((f) => fileIds.includes(f.id))
+                          ? true
+                          : filteredIndexedFiles.some((f) => fileIds.includes(f.id))
+                            ? "indeterminate"
+                            : false
+                      }
+                      onCheckedChange={(checked) => {
+                        const visibleFileIds = filteredIndexedFiles.map((f) => f.id);
+                        setFileIds((current) =>
+                          checked === true
+                            ? [...new Set([...current, ...visibleFileIds])]
+                            : current.filter((id) => !visibleFileIds.includes(id)),
+                        );
+                      }}
+                    />
+                    {translateUi("全选当前列表", "Select all listed")}
+                  </label>
+                  <span>{translateUi("已选", "Selected ")} {fileIds.length} {translateUi("个", " items")}</span>
+                </div>
               ) : null}
-            </ul>
+              <ul className="max-h-[45vh] divide-y overflow-y-auto">
+                {filteredIndexedFiles.map((file) => (
+                    <li key={file.id}>
+                      <label className="flex cursor-pointer items-center gap-2 py-2 text-sm">
+                        <Checkbox
+                          aria-label={file.original_name}
+                          checked={fileIds.includes(file.id)}
+                          onCheckedChange={(checked) =>
+                            setFileIds((current) =>
+                              checked
+                                ? [...new Set([...current, file.id])]
+                                : current.filter((id) => id !== file.id),
+                            )
+                          }
+                        />
+                        <span className="min-w-0 break-words">
+                          {file.original_name}
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                {!filteredIndexedFiles.length ? (
+                  <li className="py-2 text-sm text-muted-foreground">
+                    {indexedFiles.length
+                      ? "没有匹配的资料。"
+                      : "暂无已索引资料。"}
+                  </li>
+                ) : null}
+              </ul>
+            </div>
           )}
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm text-muted-foreground">
-              已选 {fileIds.length} 份
+              {translateUi("已选", "Selected ")} {fileIds.length} 份
             </span>
-            <Button onClick={() => setFilesOpen(false)}>完成</Button>
+            <Button onClick={() => setFilesOpen(false)}>{translateUi("完成", "Done")}</Button>
           </div>
         </DialogContent>
       </Dialog>

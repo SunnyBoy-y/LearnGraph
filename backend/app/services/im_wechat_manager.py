@@ -160,6 +160,22 @@ class WeChatListenerManager:
                 if parsed.get("context_token"):
                     latest_context_token = parsed["context_token"]
 
+        for parsed in parsed_messages:
+            with SessionLocal() as db:
+                intake(
+                    db,
+                    connection,
+                    parsed["sender"],
+                    parsed["message_id"],
+                    parsed["text"],
+                    authored_text=parsed.get("authored_text", ""),
+                    context_token=parsed.get("context_token") or None,
+                    media=parsed.get("media") or None,
+                    ref_message_id=parsed.get("ref_message_id") or None,
+                    immediate_commands=True,
+                )
+
+        # A crash before this point replays the poll; intake deduplicates committed events.
         with SessionLocal() as db:
             state = db.get(IMChannelState, config_id)
             if state is None:
@@ -172,19 +188,6 @@ class WeChatListenerManager:
             state.session_expired = False
             state.last_error = None
             db.commit()
-
-        for parsed in parsed_messages:
-            with SessionLocal() as db:
-                intake(
-                    db,
-                    connection,
-                    parsed["sender"],
-                    parsed["message_id"],
-                    parsed["text"],
-                    context_token=parsed.get("context_token") or None,
-                    media=parsed.get("media") or None,
-                    ref_message_id=parsed.get("ref_message_id") or None,
-                )
 
     async def _poll_config(self, config_id: str, stop_event: asyncio.Event) -> None:
         loaded = await asyncio.to_thread(self._load_config_credentials, config_id)
@@ -298,8 +301,6 @@ class WeChatListenerManager:
                 failures = 0
                 self._statuses[config_id] = _ChannelRuntimeStatus(status="connected")
                 new_buf = data.get("get_updates_buf")
-                if isinstance(new_buf, str) and new_buf:
-                    sync_buf = new_buf
                 raw_msgs = data.get("msgs")
                 msgs = raw_msgs if isinstance(raw_msgs, list) else []
                 if msgs or (isinstance(new_buf, str) and new_buf):
@@ -307,9 +308,11 @@ class WeChatListenerManager:
                         self._record_poll_result,
                         config_id,
                         connection,
-                        sync_buf if isinstance(new_buf, str) and new_buf else None,
+                        new_buf if isinstance(new_buf, str) and new_buf else None,
                         msgs,
                     )
+                    if isinstance(new_buf, str) and new_buf:
+                        sync_buf = new_buf
 
     async def _stop_all(self) -> None:
         tasks = [managed.task for managed in self._tasks.values()]

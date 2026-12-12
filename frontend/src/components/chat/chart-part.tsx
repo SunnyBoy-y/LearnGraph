@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 // Keep Recharts' circular ESM dependency out of the static chat bundle.
 import { useEffect, useState } from "react";
 import { useReducedMotionPreference } from "@/lib/motion-preferences";
@@ -8,12 +9,13 @@ type RechartsModule = typeof import("recharts");
 const format = (value: number) => value.toLocaleString();
 
 function Sources({ data }: { data: PartData }) {
+  useUiLocale();
   const sources = Array.isArray(data?.sources) ? data.sources.filter((value): value is Record<string, unknown> => value != null && typeof value === "object" && !Array.isArray(value)) : [];
   const note = typeof data?.source_note === "string" ? data.source_note : "";
   if (!sources.length && !note && data?.data_kind !== "example") return null;
   return <>
-    {[data?.data_kind === "example" ? "示例数据" : "", note].filter(Boolean).join(" · ")}
-    {!!sources.length && <details><summary>数据来源</summary><ul>{sources.map((source, index) => {
+    {[data?.data_kind === "example" ? translateUi("示例数据", "Example data") : "", note].filter(Boolean).join(" · ")}
+    {!!sources.length && <details><summary>{translateUi("数据来源", "Data source")}</summary><ul>{sources.map((source, index) => {
       const title = typeof source.title === "string" ? source.title : `来源 ${index + 1}`;
       const url = typeof source.url === "string" && /^https?:\/\//i.test(source.url) ? source.url : "";
       return <li key={index}>{url ? <a href={url} rel="noopener noreferrer" target="_blank">{title}</a> : title}{typeof source.note === "string" && ` · ${source.note}`}</li>;
@@ -22,10 +24,11 @@ function Sources({ data }: { data: PartData }) {
 }
 
 export function ChartPart({ data }: { data: PartData }) {
+  useUiLocale();
   const reducedMotion = useReducedMotionPreference();
   const [recharts, setRecharts] = useState<RechartsModule | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const title = typeof data?.title === "string" ? data.title : "数据图表";
+  const title = typeof data?.title === "string" ? data.title : translateUi("数据图表", "Data chart");
   const description = typeof data?.summary === "string" ? data.summary : undefined;
   const hasCaption = (Array.isArray(data?.sources) && data.sources.length > 0) || !!data?.source_note || data?.data_kind === "example";
   useEffect(() => {
@@ -49,8 +52,8 @@ export function ChartPart({ data }: { data: PartData }) {
   const legacy = points.length > 0 && !!xKey && !!yKey && points.every(point => typeof point[yKey] === "number" && Number.isFinite(point[yKey]) && xKey in point);
 
   function renderChart() {
-    if (!structured && !legacy) return <div className="message-part-empty" role="status">图表数据不完整，未生成虚构趋势。</div>;
-    if (!recharts) return <div className="visualization-frame__plot message-part-empty" role="status">{loadFailed ? "图表组件暂时无法加载" : "图表组件加载中…"}</div>;
+    if (!structured && !legacy) return <div className="message-part-empty" role="status">{translateUi("图表数据不完整，未生成虚构趋势。", "Chart data is incomplete. No trend has been fabricated.")}</div>;
+    if (!recharts) return <div className="visualization-frame__plot message-part-empty" role="status">{loadFailed ? translateUi("图表组件暂时无法加载", "The chart could not be loaded") : translateUi("图表组件加载中…", "Loading chart…")}</div>;
     const { Area, AreaChart, Bar, BarChart, Cell, CartesianGrid, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } = recharts;
     const grid = <CartesianGrid stroke={ChartTheme.grid} strokeDasharray="3 3" vertical={false} />;
     const axis = { axisLine: false, tickLine: false, tick: ChartTheme.axis } as const;

@@ -53,7 +53,6 @@ x-app-environment: &app-environment
   LEARNGRAPH_DEPLOYMENT_PROFILE: ${LEARNGRAPH_DEPLOYMENT_PROFILE:-self_hosted_team}
   LEARNGRAPH_SECRET_PROVIDER: environment
   LEARNGRAPH_MASTER_KEY: ${LEARNGRAPH_MASTER_KEY:-}
-  LEARNGRAPH_BOOTSTRAP_ADMIN_PASSWORD: ${LEARNGRAPH_BOOTSTRAP_ADMIN_PASSWORD:-}
   # Demo 身份与演示数据开关（默认开启，与代码默认一致；透传后在根 .env 设置即可生效）。
   # Demo 默认禁用；只能在宿主机根目录 .env 显式开启并重建应用容器。
   # 关闭后普通登录与 /auth/demo-login 都拒绝，已有会话撤销；Demo 为普通用户。

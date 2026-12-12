@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { useCallback, useRef, useSyncExternalStore, type SetStateAction } from 'react'
 
 /** One immutable owner for drafts, attachments and queues, including unsent /new canvases. */
@@ -77,7 +78,7 @@ function revive(value: unknown, missing: string[]): unknown {
       return { ...part, url: URL.createObjectURL(part.localFile) }
     }
     if (part.localFileMissing || (typeof part.url === 'string' && part.url.startsWith('blob:'))) {
-      missing.push(String(part.filename || '本地附件'))
+      missing.push(String(part.filename || translateUi("本地附件", "Local attachment")))
       return undefined
     }
   }
@@ -152,7 +153,7 @@ function persist(scope: string, record: DraftRecord) {
     if (record.updatedAt !== updatedAt || records.get(scope) !== record) return
     if (!db) {
       if ((record.fields.files as unknown[] | undefined)?.length || (record.fields.queue as unknown[] | undefined)?.length) {
-        record.fields.storageWarning = '当前浏览器无法持久保存本地附件和发送队列；切换会话仍会保留，关闭页面前请先发送或备份。'
+        record.fields.storageWarning = translateUi("当前浏览器无法持久保存本地附件和发送队列；切换会话仍会保留，关闭页面前请先发送或备份。", "This browser cannot persist attachments or the send queue. They survive conversation switches, but send or back them up before closing this page.")
         emit(scope)
       }
       return
@@ -162,7 +163,7 @@ function persist(scope: string, record: DraftRecord) {
       transaction.objectStore('drafts').put({ fields: record.fields, updatedAt }, scope)
       transaction.onerror = () => {
         if ((record.fields.files as unknown[] | undefined)?.length) {
-          record.fields.storageWarning = '本地附件暂时无法持久保存；切换会话仍会保留，关闭页面前请先发送或备份。'
+          record.fields.storageWarning = translateUi("本地附件暂时无法持久保存；切换会话仍会保留，关闭页面前请先发送或备份。", "Local attachments cannot be saved persistently right now. They survive conversation switches, but send or back them up before closing this page.")
           emit(scope)
         }
       }

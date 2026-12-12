@@ -21,7 +21,7 @@ import threading
 import time
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.core.errors import AppError
 from app.domain.models import (
@@ -854,6 +854,7 @@ class SandboxToolkitMixin:
             "requested_mode": payload.network_capability,
         }
         requested_thinking = payload.thinking_mode or profile.default_thinking_mode
+        existing_orphan = None
         idempotency_key = (payload.idempotency_key or "").strip()
         task_id = (
             f"sa_{hashlib.sha256(idempotency_key.encode('utf-8')).hexdigest()[:16]}"
@@ -871,10 +872,12 @@ class SandboxToolkitMixin:
             if existing is not None:
                 if existing.chat_session_id != payload.chat_session_id:
                     raise AppError(409, "subagent_idempotency_conflict", "Idempotency key is already bound to a different chat session")
-                snapshot = self._agent_task_snapshot(existing)
-                snapshot["job_id"] = existing.latest_job_id
-                snapshot["idempotent_replay"] = True
-                return snapshot
+                if existing.latest_job_id or existing.status != "QUEUED":
+                    snapshot = self._agent_task_snapshot(existing)
+                    snapshot["job_id"] = existing.latest_job_id
+                    snapshot["idempotent_replay"] = True
+                    return snapshot
+                existing_orphan = existing
         title = payload.title or "子代理任务"
         requirement_group_id = payload.requirement_group_id or task_id
         context_snapshot = {
@@ -892,7 +895,7 @@ class SandboxToolkitMixin:
         inherited_route = getattr(self, "web_search_route", None)
         if inherited_route in {"disabled", "model_native", "external", "local", "auto"}:
             context_snapshot["web_search_route"] = inherited_route
-        task = SandboxAgentTask(
+        task = existing_orphan or SandboxAgentTask(
             workspace_id=self.workspace_id,
             owner_user_id=self.actor_id,
             task_id=task_id,
@@ -927,58 +930,62 @@ class SandboxToolkitMixin:
                 "output_contract": payload.output_contract or {},
             },
         )
-        self.db.add(task)
-        self.db.commit()
-        self.db.refresh(task)
-        scheduler = SandboxSchedulerService(self.db, self.settings)
-        job = scheduler.submit_job(
-            workspace_id=self.workspace_id,
-            owner_user_id=self.actor_id,
-            chat_session_id=payload.chat_session_id,
-            kind="subagent",
-            workload_class=profile.execution_lane,
-            payload={
-                "task_id": task.id,
-                "task_title": title,
-                "role_key": task.role_key,
-                "prompt": payload.prompt,
-                "tools": payload.tools,
-                "tool_mode": profile.tool_mode.value,
-                "execution_lane": profile.execution_lane,
-                "read_only": profile.read_only,
-                "network_policy": network_policy,
-                "thinking_mode": requested_thinking,
-                "requirement_version": payload.requirement_version,
-                "requirement_group_id": requirement_group_id,
-                "context_snapshot": context_snapshot,
-                "write_set": payload.write_set,
-                "budget": self._subagent_budget_payload(payload),
-                "sandbox_session_id": payload.sandbox_session_id,
-            },
-            idempotency_key=f"subagent:{task.id}:v1",
-            deadline_seconds=self.settings.sandbox_subagent_queue_deadline_seconds,
-        )
-        task.latest_job_id = job.id
-        from app.services.managed_agent_session import ensure_child_session
-        child = ensure_child_session(self.db, task, job)
-        append_agent_event(
-            self.db,
-            task,
-            "created",
-            {
-                "task_id": task.task_id,
-                "title": title,
-                "role_key": task.role_key,
-                "chat_session_id": task.chat_session_id,
-                "voice_session_id": payload.voice_session_id,
-                "turn_id": payload.turn_id,
-                "requirement_version": payload.requirement_version,
-                "execution_lane": profile.execution_lane,
-                "network_policy": network_policy,
-            },
-        )
-        append_agent_event(self.db, task, "queued", {"job_id": job.id})
-        self.db.commit()
+        try:
+            self.db.add(task)
+            self.db.flush()
+            scheduler = SandboxSchedulerService(self.db, self.settings)
+            job = scheduler.submit_job(
+                workspace_id=self.workspace_id,
+                owner_user_id=self.actor_id,
+                chat_session_id=payload.chat_session_id,
+                kind="subagent",
+                workload_class=profile.execution_lane,
+                payload={
+                    "task_id": task.id,
+                    "task_title": title,
+                    "role_key": task.role_key,
+                    "prompt": payload.prompt,
+                    "tools": payload.tools,
+                    "tool_mode": profile.tool_mode.value,
+                    "execution_lane": profile.execution_lane,
+                    "read_only": profile.read_only,
+                    "network_policy": network_policy,
+                    "thinking_mode": requested_thinking,
+                    "requirement_version": payload.requirement_version,
+                    "requirement_group_id": requirement_group_id,
+                    "context_snapshot": context_snapshot,
+                    "write_set": payload.write_set,
+                    "budget": self._subagent_budget_payload(payload),
+                    "sandbox_session_id": payload.sandbox_session_id,
+                },
+                idempotency_key=f"subagent:{task.id}:v1",
+                deadline_seconds=self.settings.sandbox_subagent_queue_deadline_seconds,
+                commit=False,
+            )
+            task.latest_job_id = job.id
+            from app.services.managed_agent_session import ensure_child_session
+            child = ensure_child_session(self.db, task, job, commit=False)
+            append_agent_event(
+                self.db,
+                task,
+                "created",
+                {
+                    "task_id": task.task_id,
+                    "title": title,
+                    "role_key": task.role_key,
+                    "chat_session_id": task.chat_session_id,
+                    "voice_session_id": payload.voice_session_id,
+                    "turn_id": payload.turn_id,
+                    "requirement_version": payload.requirement_version,
+                    "execution_lane": profile.execution_lane,
+                    "network_policy": network_policy,
+                },
+            )
+            append_agent_event(self.db, task, "queued", {"job_id": job.id})
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
         return {
             "subagent_id": task.task_id,
             "agent_session_id": child.id,
@@ -1112,51 +1119,74 @@ class SandboxToolkitMixin:
         spec = task.spec_json or {}
         if task.status in {"RUNNING", "STARTING", "QUEUED"}:
             raise AppError(409, "subagent_already_running", "Pause the task before retrying it")
-        if spec.get("voice_pause_requested"):
-            spec = {key: value for key, value in spec.items() if key not in {"voice_pause_requested", "voice_pause_requested_at"}}
-            task.spec_json = spec
+        spec = {key: value for key, value in spec.items() if key not in {
+            "voice_pause_requested", "voice_pause_requested_at", "pause_requested", "paused_at", "takeover_requested"}}
         budget = {}
         prompt = payload.prompt_override or spec.get("objective") or ""
         attempt_no = len(task.attempts_json or []) + 2
-        from app.domain.models import SandboxJob
+        from app.domain.models import ChatSession, Message, SandboxAgentTask, SandboxJob
         previous_job = self.db.get(SandboxJob, task.latest_job_id) if task.latest_job_id else None
-        scheduler = SandboxSchedulerService(self.db, self.settings)
-        job = scheduler.submit_job(
-            workspace_id=self.workspace_id,
-            owner_user_id=self.actor_id,
-            chat_session_id=task.chat_session_id,
-            kind="subagent",
-            workload_class=str(spec.get("execution_lane") or "sandbox"),
-            payload={
-                "task_id": task.id,
-                "task_title": task.title,
-                "role_key": task.role_key,
-                "prompt": prompt,
-                "tools": spec.get("tool_profile"),
-                "execution_lane": spec.get("execution_lane"),
-                "read_only": spec.get("read_only"),
-                "network_policy": spec.get("network_policy"),
-                "thinking_mode": spec.get("thinking_mode_requested"),
-                "requirement_version": spec.get("requirement_version") or 1,
-                "requirement_group_id": spec.get("requirement_group_id"),
-                "context_snapshot": spec.get("input_snapshot"),
-                "write_set": spec.get("write_set"),
-                "budget": budget,
-                "sandbox_session_id": task.sandbox_session_id,
-                "_resume_checkpoint": (previous_job.payload_json or {}).get("_resume_checkpoint") if previous_job else None,
-            },
-            idempotency_key=f"subagent:{task.id}:v{attempt_no}",
-            deadline_seconds=self.settings.sandbox_subagent_queue_deadline_seconds,
-        )
-        task.latest_job_id = job.id
-        task.status = "QUEUED"
-        task.status_reason = None
-        append_agent_event(
-            self.db,
-            task,
-            "retry_scheduled",
-            {"attempt": attempt_no, "scope": payload.scope, "note": payload.note[:200]},
-        )
+        if previous_job and previous_job.status in {"STARTING", "RUNNING"}:
+            raise AppError(409, "subagent_already_running", "Wait for the task's safe pause checkpoint")
+        checkpoint = (previous_job.payload_json or {}).get("_resume_checkpoint") if previous_job else None
+        if checkpoint and checkpoint.get("inflight_call_id"):
+            raise AppError(409, "subagent_reconciliation_required", "Inspect the interrupted tool's effects before retrying")
+        if payload.prompt_override:
+            spec["objective"] = payload.prompt_override
+        child_id = spec.get("agent_session_id")
+        if child_id and self.db.scalar(select(Message.id).where(Message.session_id == child_id,
+                Message.role == "assistant", Message.status.in_(("pending", "streaming"))).limit(1)):
+            raise AppError(409, "agent_takeover_turn_running", "Wait for the current user turn before retrying")
+        with self.db.begin_nested():
+            claimed = self.db.execute(update(SandboxAgentTask).where(
+                SandboxAgentTask.id == task.id, SandboxAgentTask.status == task.status,
+                SandboxAgentTask.latest_job_id == task.latest_job_id,
+            ).values(status="QUEUED"))
+            if claimed.rowcount != 1:
+                raise AppError(409, "subagent_already_running", "Task control changed; refresh before retrying")
+            task.spec_json = spec
+            scheduler = SandboxSchedulerService(self.db, self.settings)
+            job = scheduler.submit_job(
+                workspace_id=self.workspace_id,
+                owner_user_id=self.actor_id,
+                chat_session_id=task.chat_session_id,
+                kind="subagent",
+                workload_class=str(spec.get("execution_lane") or "sandbox"),
+                payload={
+                    "task_id": task.id,
+                    "task_title": task.title,
+                    "role_key": task.role_key,
+                    "prompt": prompt,
+                    "tools": spec.get("tool_profile"),
+                    "execution_lane": spec.get("execution_lane"),
+                    "read_only": spec.get("read_only"),
+                    "network_policy": spec.get("network_policy"),
+                    "thinking_mode": spec.get("thinking_mode_requested"),
+                    "requirement_version": spec.get("requirement_version") or 1,
+                    "requirement_group_id": spec.get("requirement_group_id"),
+                    "context_snapshot": spec.get("input_snapshot"),
+                    "write_set": spec.get("write_set"),
+                    "budget": budget,
+                    "sandbox_session_id": task.sandbox_session_id,
+                    "_resume_checkpoint": checkpoint,
+                    "_retry_instruction": payload.prompt_override,
+                    "_retry_generation": new_id() if payload.prompt_override else None,
+                },
+                idempotency_key=f"subagent:{task.id}:retry:{new_id()}",
+                deadline_seconds=self.settings.sandbox_subagent_queue_deadline_seconds,
+                commit=False,
+            )
+            task.latest_job_id = job.id
+            task.status = "QUEUED"
+            task.status_reason = None
+            task.finished_at = None
+            if child_id:
+                child = self.db.get(ChatSession, child_id)
+                if child and (child.context_capsule or {}).get("managed_agent"):
+                    child.context_capsule = {**child.context_capsule, "managed_agent": {
+                        **child.context_capsule["managed_agent"], "controller": "agent"}}
+            append_agent_event(self.db, task, "retry_scheduled",
+                {"attempt": attempt_no, "scope": payload.scope, "note": payload.note[:200]})
         self.db.commit()
         return self._agent_task_snapshot(task)
 

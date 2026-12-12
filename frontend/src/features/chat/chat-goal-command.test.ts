@@ -13,12 +13,13 @@ describe('parseGoalCommand', () => {
     expect(parseGoalCommand(`/goal ${action}`)).toEqual({ type: 'control', action })
   })
 
-  it('accepts multiline objectives and an explicit bounded round count', () => {
+  it('accepts multiline objectives and ignores retired round counts', () => {
     expect(parseGoalCommand('/goal --rounds 8 生成报告\n验收：附上出处')).toEqual({
-      type: 'start', objective: '生成报告\n验收：附上出处', maxRounds: 8,
+      type: 'start', objective: '生成报告\n验收：附上出处',
     })
     expect(parseGoalCommand('/goal pause and inspect')).toMatchObject({ type: 'start' })
-    for (const text of ['--rounds 0 任务', '--rounds 21 任务', '--rounds 5', 'a'.repeat(4001)]) {
+    expect(parseGoalCommand('/goal --rounds 200 任务')).toEqual({ type: 'start', objective: '任务' })
+    for (const text of ['--rounds nope 任务', '--rounds 5', 'a'.repeat(4001)]) {
       expect(parseGoalCommand(`/goal ${text}`)).toMatchObject({ type: 'invalid' })
     }
   })

@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { Folder, FolderOpen } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import type { SessionFile } from "@/types/files";
@@ -14,6 +16,7 @@ export function SessionFileTree({ files, renderFile }: {
   files: SessionFile[];
   renderFile: (file: SessionFile, name: string) => ReactNode;
 }) {
+  useUiLocale();
   const root = useMemo(() => {
     const root: FileDirectory = { name: "", path: "", directories: new Map(), files: [] };
     for (const file of files) {
@@ -32,7 +35,7 @@ export function SessionFileTree({ files, renderFile }: {
 
   function entries(directory: FileDirectory): ReactNode {
     return <ul className="session-file-tree__entries">
-      {[...directory.directories.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN", { numeric: true })).map(child => (
+      {[...directory.directories.values()].sort((a, b) => a.name.localeCompare(b.name, uiLocale(), { numeric: true })).map(child => (
         <li key={`directory:${child.path}`}>
           <details className="session-file-tree__directory">
             <summary title={child.path.slice(1)}>
@@ -44,11 +47,11 @@ export function SessionFileTree({ files, renderFile }: {
           </details>
         </li>
       ))}
-      {[...directory.files].sort((a, b) => sessionFilePath(a).localeCompare(sessionFilePath(b), "zh-CN", { numeric: true })).map(file => (
+      {[...directory.files].sort((a, b) => sessionFilePath(a).localeCompare(sessionFilePath(b), uiLocale(), { numeric: true })).map(file => (
         <li key={`file:${sessionFileKey(file)}`}>{renderFile(file, sessionFilePath(file).split("/").at(-1) || file.filename)}</li>
       ))}
     </ul>;
   }
 
-  return <nav aria-label="文件目录" className="session-file-tree">{entries(root)}</nav>;
+  return <nav aria-label={translateUi("文件目录", "File tree")} className="session-file-tree">{entries(root)}</nav>;
 }

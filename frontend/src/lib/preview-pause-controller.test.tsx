@@ -7,6 +7,7 @@ import {
   createPreviewPauseController,
   pauseAllPreviews,
   resumeAllPreviews,
+  stopPreviewMedia,
   usePreviewPause,
   type PreviewPauseController,
   type PreviewPauseScope,
@@ -75,6 +76,36 @@ afterEach(() => {
 })
 
 describe('preview pause channels', () => {
+  it('forgets an explicitly stopped media element across nested controllers, not its neighbors', () => {
+    const outer = document.createElement('div')
+    const inner = document.createElement('div')
+    const audio = document.createElement('audio')
+    const other = document.createElement('audio')
+    inner.append(audio)
+    outer.append(inner, other)
+    document.body.append(outer)
+    let paused = false
+    let otherPaused = false
+    Object.defineProperty(audio, 'paused', { get: () => paused })
+    Object.defineProperty(other, 'paused', { get: () => otherPaused })
+    vi.spyOn(audio, 'pause').mockImplementation(() => { paused = true })
+    vi.spyOn(other, 'pause').mockImplementation(() => { otherPaused = true })
+    const play = vi.spyOn(audio, 'play').mockImplementation(async () => { paused = false })
+    const otherPlay = vi.spyOn(other, 'play').mockImplementation(async () => { otherPaused = false })
+    const outerController = createController(outer)
+    const innerController = createController(inner)
+    pauseAllPreviews()
+    stopPreviewMedia(audio)
+    expect(outerController.paused).toBe(true)
+    expect(innerController.paused).toBe(true)
+    resumeAllPreviews()
+    expect(play).not.toHaveBeenCalled()
+    expect(otherPlay).toHaveBeenCalledOnce()
+    expect(paused).toBe(true)
+    expect(outerController.paused).toBe(false)
+    expect(innerController.paused).toBe(false)
+  })
+
   it('stays paused while any channel still holds the preview', () => {
     const { root, frame } = mountPreview()
     const controller = createController(root)

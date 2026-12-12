@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
@@ -7,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import type { ContextManifestReceipt } from '@/types/context-builds'
 
 export function ContextManifestPanel() {
+  useUiLocale();
   const [sessionId, setSessionId] = useState('')
   const [appliedSessionId, setAppliedSessionId] = useState('')
   const receipts = useQuery({
@@ -45,7 +47,7 @@ export function ContextManifestPanel() {
             >
               <div className="flex flex-wrap gap-4 text-muted-foreground">
                 <span className="font-mono text-xs">{receipt.context_build_id}</span>
-                <span>状态 {receipt.status}</span>
+                <span>{translateUi("状态", "Status")} {receipt.status}</span>
                 <span>
                   注入 {receipt.injected_ids.length} / 选择 {receipt.selected_ids.length} / 检索{' '}
                   {receipt.retrieved_ids.length}
@@ -53,10 +55,10 @@ export function ContextManifestPanel() {
                 <span>{receipt.injected_tokens} tokens</span>
               </div>
               <div className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
-                <span>候选 {receipt.candidate_ids.join(', ') || '无'}</span>
-                <span>排除 {receipt.excluded_ids.join(', ') || '无'}</span>
-                <span>截断 {receipt.truncated_ids.join(', ') || '无'}</span>
-                <span>原因 {JSON.stringify(receipt.reason_codes)}</span>
+                <span>候选 {receipt.candidate_ids.join(', ') || translateUi("无", "None")}</span>
+                <span>排除 {receipt.excluded_ids.join(', ') || translateUi("无", "None")}</span>
+                <span>截断 {receipt.truncated_ids.join(', ') || translateUi("无", "None")}</span>
+                <span>{translateUi("原因", "Reason")} {JSON.stringify(receipt.reason_codes)}</span>
               </div>
             </div>
           ))}

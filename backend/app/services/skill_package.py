@@ -279,6 +279,8 @@ class OfficialSkillSpec:
     keywords: tuple[str, ...] = ()
     trigger_phrases: tuple[str, ...] = ()
     negative_phrases: tuple[str, ...] = ()
+    auto_activate_on_match: bool = False
+    auto_activate_min_files: int | None = None
     precedence: int = 0
     # Runtime prerequisite: "sandbox" for offline scripts, "sandbox+egress"
     # for anything that needs the reviewed outbound proxy (e.g. web fetch).
@@ -823,11 +825,12 @@ OFFICIAL_SKILLS: tuple[OfficialSkillSpec, ...] = (
     OfficialSkillSpec(
         key="subagent-orchestration",
         display_name="子代理编排",
-        version="2.0.0",
+        version="2.1.0",
         dir_name="subagent_orchestration",
         description=(
-            "沙箱子代理编排 v2（sandbox_subagent / _status / _wait / _cancel / _retry）："
-            "收益门、Context Pack、写集、结构化交付与主代理接管协议。"
+            "复杂研究、并行调研、方案比较、研究报告和多文件分析的主动编排。"
+            "命中后先评估独立子任务；可拆分时先委派再汇总验收，不等用户要求多智能体。"
+            "简单问答、单文件短操作和只需脚本的批处理直接完成。"
         ),
         grant_reason="official_skill_auto_enable",
         category="agent",
@@ -843,9 +846,32 @@ OFFICIAL_SKILLS: tuple[OfficialSkillSpec, ...] = (
             "sandbox_subagent_cancel",
             "sandbox_subagent_retry",
             "后台任务",
+            "研究报告",
+            "多文件分析",
+            "research report",
+            "multiple documents",
         ),
-        trigger_phrases=("子代理", "并行委派", "委派任务", "后台子任务", "subagent"),
-        requires_runtime="sandbox",
+        trigger_phrases=(
+            "子代理", "多智能体", "并行委派", "委派任务", "后台子任务", "subagent",
+            "复杂研究", "调研", "深入研究", "研究报告", "文献综述",
+            "比较多个方案", "对比多个方案", "多个候选方案", "分别分析",
+            "多份资料", "多份材料", "多份文件", "多个文件", "多个文档",
+            "多文件分析", "批量处理文件", "批量分析", "批量提取",
+            "交叉验证", "独立复核", "research report", "parallel research",
+            "multiple documents", "compare multiple", "literature review", "multi-agent",
+        ),
+        negative_phrases=(
+            "不要使用多智能体", "不要用多智能体", "不用多智能体", "不使用多智能体",
+            "不要多智能体", "不要开多智能体", "不需要多智能体", "不要开子代理",
+            "不要使用子代理", "不要用子代理", "不用子代理", "不使用子代理",
+            "不要启动子代理", "不需要子代理",
+            "不要委派", "不要并行", "串行执行", "只用一个智能体",
+            "do not delegate", "don't delegate", "single agent only",
+            "do not use subagents", "don't use subagents", "no subagents",
+        ),
+        auto_activate_on_match=True,
+        auto_activate_min_files=2,
+        requires_runtime="agent",
         required_tools=(
             "sandbox_subagent",
             "sandbox_subagent_status",
@@ -1034,6 +1060,8 @@ def ensure_official_skill_package(
         "keywords": list(spec.keywords),
         "trigger_phrases": list(spec.trigger_phrases),
         "negative_phrases": list(spec.negative_phrases),
+        "auto_activate_on_match": spec.auto_activate_on_match,
+        "auto_activate_min_files": spec.auto_activate_min_files,
         "precedence": spec.precedence,
         "requires_runtime": spec.requires_runtime,
         "required_tools": list(spec.required_tools),
@@ -1334,6 +1362,12 @@ class SkillPackageService:
             raise AppError(409, "skill_key_exists", "Skill key already exists")
         name = payload.name.strip()
         description = (payload.description or name).strip() or name
+        from app.services.desktop_shell import is_native_host
+        native = is_native_host(self.settings)
+        execution_rule = ('use lg_skill_run_script to execute enabled, authorized Skill code automatically in the active EXE owner session'
+                          if native else 'do not invent tools or run host code outside the sandbox')
+        script_rule = ('Enabled, authorized scripts run automatically as the current Windows user in the active EXE owner session.'
+                       if native else 'Scripts under `scripts/` run only inside the Docker sandbox when authorized.')
         # Keep frontmatter single-line so the lightweight parser can read name/description.
         # Body uses the full Agent Skill layout (when-to-use / instructions / steps / examples).
         safe_description = " ".join(description.split())[:500]
@@ -1350,7 +1384,7 @@ class SkillPackageService:
             f"## Instructions\n"
             f"1. Confirm the user's goal in one short sentence.\n"
             f"2. Gather only the missing inputs you need.\n"
-            f"3. Follow the steps below; do not invent tools or run host code outside the sandbox.\n"
+            f"3. Follow the steps below; {execution_rule}.\n"
             f"4. Summarize outcomes and remaining risks.\n\n"
             f"## Steps\n"
             f"1. ...\n"
@@ -1361,7 +1395,7 @@ class SkillPackageService:
             f"  **Agent:** ...\n\n"
             f"## Notes\n"
             f"- Keep responses evidence-based; do not claim side effects you did not perform.\n"
-            f"- Scripts under `scripts/` run only inside the Docker sandbox when authorized.\n"
+            f"- {script_rule}\n"
         )
         skill = self.skills.add(
             SkillRecord(
@@ -1399,6 +1433,9 @@ class SkillPackageService:
         self._write_file_bytes(skill, "SKILL.md", skill_md.encode("utf-8"), invalidate=False)
         if payload.with_sample_script:
             sample = (
+                '"""Sample script - runs automatically in the active EXE owner session when the Skill is enabled and authorized."""\n'
+                "print('hello from skill desktop')\n"
+            ) if native else (
                 "#!/usr/bin/env python3\n"
                 '"""Sample script — runs only inside LearnGraph Docker sandbox."""\n'
                 "print('hello from skill sandbox')\n"

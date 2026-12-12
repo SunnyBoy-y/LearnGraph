@@ -1,0 +1,34 @@
+import { apiClient } from "./client";
+import type { FileRecord } from "@/types/files";
+
+export interface LibraryFolder {
+  id: string;
+  path: string;
+}
+
+export interface OrganizationEntry {
+  file_id: string;
+  original_name: string;
+  original_folder_id: string | null;
+  original_folder_path: string;
+  name: string;
+  folder_path: string;
+  reason: string;
+  basis: "content" | "filename";
+}
+
+export interface OrganizationRequest {
+  file_ids: string[];
+  rename: boolean;
+  categorize: boolean;
+  instruction: string;
+}
+
+const root = "/files/library";
+export const listLibraryFolders = () => apiClient.get<LibraryFolder[]>(`${root}/folders`);
+export const createLibraryFolder = (path: string) => apiClient.post<LibraryFolder>(`${root}/folders`, { path });
+export const renameLibraryFolder = (id: string, path: string) => apiClient.patch<LibraryFolder>(`${root}/folders/${encodeURIComponent(id)}`, { path });
+export const deleteLibraryFolder = (id: string) => apiClient.delete(`${root}/folders/${encodeURIComponent(id)}`);
+export const moveLibraryFiles = (fileIds: string[], folderId: string | null) => apiClient.post<FileRecord[]>(`${root}/move`, { file_ids: fileIds, folder_id: folderId });
+export const previewLibraryOrganization = (request: OrganizationRequest) => apiClient.post<{ items: OrganizationEntry[] }>(`${root}/organize-preview`, request, { timeoutMs: 180_000 });
+export const applyLibraryOrganization = (items: OrganizationEntry[]) => apiClient.post<FileRecord[]>(`${root}/organize-apply`, { items });

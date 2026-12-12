@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useContext, type ComponentProps, type ReactNode } from 'react'
 import { PageHeadingLevelContext } from './page-heading-level'
 import { AlertCircle, CheckCircle2, CircleDashed, LoaderCircle } from 'lucide-react'
@@ -148,25 +149,25 @@ const statusTone: Record<string, string> = {
 }
 
 const statusLabel: Record<string, string> = {
-  available: '可用',
+  get available() { return translateUi("可用", "Available") },
   healthy: '健康',
   healthy_local: '本地健康',
-  enabled: '已启用',
+  get enabled() { return translateUi("已启用", "Enabled") },
   enabled_unverified: '已启用 · 未探测',
   configured_disabled: '已配置 · 未启用',
-  unconfigured: '未配置',
-  disabled: '已停用',
+  get unconfigured() { return translateUi("未配置", "Not configured") },
+  get disabled() { return translateUi("已停用", "Disabled") },
   approved: '已审核',
   consumed: '已消费',
-  claimed: '执行中',
+  get claimed() { return translateUi("执行中", "Running") },
   fresh: '新鲜',
   pending: '待处理',
   reviewing: '审核中',
-  failed: '失败',
+  get failed() { return translateUi("失败", "Failed") },
   degraded: '降级',
-  unavailable: '不可用',
-  cancelled: '已取消',
-  completed: '已完成',
+  get unavailable() { return translateUi("不可用", "Unavailable") },
+  get cancelled() { return translateUi("已取消", "Canceled") },
+  get completed() { return translateUi("已完成", "Completed") },
 }
 
 export function StatePill({ status, label }: { status: string; label?: string }) {
@@ -199,6 +200,7 @@ export function LoadingState({ label = '正在读取工作区数据…' }: { lab
 }
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  useUiLocale();
   // U1-3: turn opaque transport/server errors into an actionable hint. Raw
   // "Internal Server Error" / "Request failed" strings do not tell the user
   // what happened or whether work was saved.
@@ -216,7 +218,7 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
     <div className="surface flex min-h-44 flex-col items-center justify-center gap-3 p-8 text-center" role="alert">
       <AlertCircle className="size-6 text-destructive" />
       <div><p className="font-medium">暂时无法加载</p><p className="mt-1 max-w-xl text-sm text-muted-foreground">{display}</p></div>
-      {onRetry ? <Button onClick={onRetry} size="sm" variant="outline">重试</Button> : null}
+      {onRetry ? <Button onClick={onRetry} size="sm" variant="outline">{translateUi("重试", "Retry")}</Button> : null}
     </div>
   )
 }

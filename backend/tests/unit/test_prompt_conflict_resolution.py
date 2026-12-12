@@ -106,6 +106,31 @@ def test_minimal_verbosity_and_low_headings_override_conflicting_defaults():
     assert "优先于基础风格与默认输出适配" in compiled
 
 
+def test_default_style_is_compiled_without_forced_order_or_followup():
+    compiled = build_style_instructions(ResponseStyleConfig())
+    assert "基础风格：自然靠谱" in compiled
+    assert "复杂分析：先给判断" not in compiled
+    assert "顺手接一个轻互动" not in compiled
+    assert "真人学长或私教" not in compiled
+
+
+def test_style_dimensions_can_be_combined_without_conflicting_base_rules():
+    professional = build_style_instructions(
+        ResponseStyleConfig(base_style="professional", enthusiasm=2, emoji=2)
+    )
+    assert "基础风格：专业可靠" in professional
+    assert "特征：热情洋溢 = 很高" in professional
+    assert "特征：表情符号 = 很多" in professional
+    assert "避免随意的玩笑" not in professional
+
+    exploratory = build_style_instructions(
+        ResponseStyleConfig(base_style="exploratory", verbosity=-2)
+    )
+    assert "基础风格：探索学习" in exploratory
+    assert "回答详细度 = 极简" in exploratory
+    assert "顺手递上一个" not in exploratory
+
+
 def test_rich_response_graph_and_timeline_examples_match_stream_ui_schema():
     assert "chart/table/graph/diagram/timeline 使用" not in CAPABILITY_CATALOG
     assert "不要给 graph/diagram/timeline 写 rows" in CAPABILITY_CATALOG

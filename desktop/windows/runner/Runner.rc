@@ -16,7 +16,7 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "FileDescription", "LearnGraph 桌面版\0"
+      VALUE "FileDescription", "LearnGraph Desktop\0"
       VALUE "FileVersion", FLUTTER_VERSION "\0"
       VALUE "InternalName", "learngraph\0"
       VALUE "OriginalFilename", "learngraph.exe\0"

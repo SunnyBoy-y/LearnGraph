@@ -13,7 +13,7 @@ export interface VoiceTTSSettings {
 }
 
 export const defaultVoiceTTS: VoiceTTSSettings = {
-  engine: "volcengine", systemVoice: "", kokoroVoice: "zf_001", rate: 1,
+  engine: "browser-native", systemVoice: "", kokoroVoice: "zf_001", rate: 1,
 };
 
 export const voiceTTSPreferencePath = "/voice/tts-preferences";

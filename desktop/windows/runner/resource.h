@@ -1,3 +1,8 @@
 #pragma once
 
 #define IDI_APP_ICON 100
+#define IDM_CONNECTION 0xA010
+#define IDM_BACK 0xA020
+#define IDM_FORWARD 0xA030
+#define IDM_RELOAD 0xA040
+#define IDM_TERMINAL 0xA050

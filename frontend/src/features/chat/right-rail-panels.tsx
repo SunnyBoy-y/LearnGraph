@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n'
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpRight,
@@ -44,10 +45,14 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { useComposerField } from "./composer-session-state";
+import type { Sticker } from "@/api/stickers";
+import { ComposerStickers } from "@/components/chat/composer-stickers";
 import { finalAnswerUpdate } from "./chat-message-parts";
 import { RailConversationComposer, RailConversationMessage } from "./rail-conversation";
 import { ConversationReferenceCard } from "./conversation-reference-card";
 import { SessionFileTree } from "./session-file-tree";
+import { DesktopFileExplorer } from './desktop-file-explorer';
+import { isWindowsDesktop, useDesktopDeployment } from '@/lib/deployment-profile';
 import { sessionFileKey as fileKey, sessionFilePath } from "@/lib/session-files";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SessionFilePreview, downloadSessionFile } from "./session-file-preview";
@@ -107,21 +112,21 @@ function fileKind(filename: string, mimeType?: string): {
   kind: FilePreviewKind;
 } {
   const kind = resolveFilePreviewKind(filename, mimeType);
-  if (kind === "image") return { label: "图片", Icon: ImageIcon, kind };
-  if (kind === "video") return { label: "视频", Icon: Video, kind };
-  if (kind === "spreadsheet") return { label: "表格", Icon: FileSpreadsheet, kind };
+  if (kind === "image") return { label: translateUi("图片", "Images"), Icon: ImageIcon, kind };
+  if (kind === "video") return { label: translateUi("视频", "Video"), Icon: Video, kind };
+  if (kind === "spreadsheet") return { label: translateUi("表格", "Spreadsheet"), Icon: FileSpreadsheet, kind };
   if (kind === "pdf" || kind === "word" || kind === "rtf" || kind === "powerpoint" || kind === "text" || kind === "html") {
-    return { label: kind === "powerpoint" ? "演示文稿" : kind === "html" ? "网页" : "文档", Icon: FileText, kind };
+    return { label: kind === "powerpoint" ? translateUi("演示文稿", "Presentation") : kind === "html" ? translateUi("网页", "Web page") : translateUi("文档", "Document"), Icon: FileText, kind };
   }
-  if (kind === "audio") return { label: "音频", Icon: FileText, kind };
-  if (kind === "legacy-office") return { label: "旧版 Office", Icon: FileArchive, kind };
-  return { label: "文件", Icon: FileText, kind };
+  if (kind === "audio") return { label: translateUi("音频", "Audio"), Icon: FileText, kind };
+  if (kind === "legacy-office") return { label: translateUi("旧版 Office", "Legacy Office file"), Icon: FileArchive, kind };
+  return { label: translateUi("文件", "File"), Icon: FileText, kind };
 }
 
 function sessionKindLabel(kind: Session["session_kind"]) {
-  if (kind === "side") return "侧边对话";
-  if (kind === "concept_branch") return "概念分支";
-  if (kind === "standalone") return "独立会话";
+  if (kind === "side") return translateUi("侧边对话", "Side conversation");
+  if (kind === "concept_branch") return translateUi("概念分支", "Concept branch");
+  if (kind === "standalone") return translateUi("独立会话", "Independent conversation");
   return "主会话";
 }
 
@@ -197,8 +202,12 @@ function railStreamError(data: Record<string, unknown>): string {
         : typeof data.message === "string"
           ? data.message
           : "";
-  return message.trim() || "侧边会话生成失败";
+  return message.trim() || translateUi("侧边会话生成失败", "Side conversation generation failed");
 }
+
+// Keep the original request on the optimistic message, in the same query cache
+// as the failure bubble. This is client-only and never sent as message data.
+type RailOptimisticMessage = Message & { railRetryRequest?: MessageCreateRequest };
 
 type RailStreamHandle = {
   controller: AbortController;
@@ -229,6 +238,7 @@ export function SideConversationRail({
   creationParentSessionId?: string;
   onCloseSelection?: () => void;
 }) {
+  useUiLocale();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: workspaceQueryKey(workspaceId, "settings"), queryFn: listSettings, staleTime: 30_000 });
@@ -316,6 +326,7 @@ export function SideConversationRail({
       ? currentSessionId
       : null);
   const activeSessionId = selection ? selection.explanationSessionId : selectedSessionId;
+  const [pendingStickers, setPendingStickers] = useComposerField<Sticker[]>(`${workspaceId}:rail:${activeSessionId || selection?.id || "new"}`, "stickers", []);
   const selectedSessionQuery = useSessionDetail(workspaceId, activeSessionId);
   const selectedSession = selectedSessionQuery.data;
   const storedReference = selectedSession?.context_capsule?.side_reference;
@@ -338,7 +349,7 @@ export function SideConversationRail({
   const canAddReference = workspaceTab?.visible && workspaceTab.mainSessionId && workspaceTab.mainSessionId !== "new" && workspaceTab.mainSessionId !== activeSessionId;
   const referenceUnavailable = referenceMessages.isError || source.isError;
   useEffect(() => {
-    if (selectedSession) tabRef.current?.onTitle(selectedSession.id, selectedSession.title || "新会话");
+    if (selectedSession) tabRef.current?.onTitle(selectedSession.id, selectedSession.title || translateUi("新会话", "New chat"));
   }, [selectedSession?.id, selectedSession?.title]);
   const { canSend, pending: modelsPending, control: modelControl, persistComposerPrefs, requestPreferences } =
     useRailConversationModel(workspaceId, activeSessionId || currentSessionId || "", activeSessionId, (selectedSession ?? currentSession)?.model_snapshot);
@@ -379,7 +390,7 @@ export function SideConversationRail({
   const createSideSession = useMutation({
     mutationFn: () =>
       createSession({
-        title: "侧边对话",
+        title: translateUi("侧边对话", "Side conversation"),
         session_kind: "side",
         parent_session_id: parentSessionId,
       }),
@@ -398,9 +409,9 @@ export function SideConversationRail({
       setSelectedSessionId(session.id);
       setLegacyDraft("");
       requestAnimationFrame(() => composerRef.current?.focus());
-      toast.success("已创建侧边会话，可以直接问答");
+      toast.success(translateUi("已创建侧边会话，可以直接问答", "Side conversation created. You can start chatting"));
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "创建侧边对话失败"),
+    onError: (error) => toast.error(error instanceof Error ? error.message : translateUi("创建侧边对话失败", "Failed to create side conversation")),
   });
 
   const ensureExplanationSession = useCallback(async (record: SelectionExplanationRecord): Promise<Session> => {
@@ -416,7 +427,7 @@ export function SideConversationRail({
     if (!pending) {
       const titleSeed = record.selectedText.replace(/\s+/gu, " ").slice(0, 24);
       pending = createSession({
-        title: `划词解释 · ${titleSeed || "选区"}`,
+        title: translateUi("划词解释 · {v0}", "Text explanation · {v0}", { v0: String(titleSeed || translateUi("选区", "Selection")) }),
         memory_enabled: false,
         session_kind: "side",
         parent_session_id: creationParentSessionId ?? parentSessionId,
@@ -443,7 +454,7 @@ export function SideConversationRail({
     } finally {
       creatingExplanationsRef.current.delete(record.id);
     }
-  }, [sessions.data, creationParentSessionId, parentSessionId, currentSession?.project_id, persistComposerPrefs, queryClient, workspaceId, messageKey]);
+  }, [sessions.data, creationParentSessionId, parentSessionId, currentSession?.project_id, persistComposerPrefs, queryClient, workspaceId, messageKey, uiLocale()]);
 
   const send = useCallback(
     async (
@@ -454,26 +465,33 @@ export function SideConversationRail({
         fileIds?: string[];
         analysisOnly?: boolean;
       },
+      retry?: { assistant: RailOptimisticMessage; request: MessageCreateRequest },
     ) => {
       event?.preventDefault();
-      const content = (contentOverride ?? inputDraft).trim();
-      if (!content || !canSend || selectedSession?.status === "closed") return;
+      const content = (retry?.request.content ?? contentOverride ?? inputDraft).trim();
+      const stickers = !retry && contentOverride === undefined ? pendingStickers : [];
+      const hasStickers = retry ? Boolean(retry.request.sticker_ids?.length) : stickers.length > 0;
+      if ((!content && !hasStickers) || !canSend || selectedSession?.status === "closed") return;
       let targetSession = selectedSession;
       if (!targetSession && selection && !selection.explanationSessionId) {
         try {
           targetSession = await ensureExplanationSession(selection);
         } catch (error) {
-          toast.error(error instanceof Error ? error.message : "创建解释会话失败");
+          toast.error(error instanceof Error ? error.message : translateUi("创建解释会话失败", "Failed to create explanation conversation"));
           return;
         }
       }
       if (!mountedRef.current || !targetSession || streamHandlesRef.current.has(targetSession.id)) return;
-      if (sourceId && !selection && referenceUnavailable) return;
       const sessionId = targetSession.id;
+      if (retry) {
+        if (retry.assistant.session_id !== sessionId || retry.assistant.workspace_id !== workspaceId) return;
+      } else if (sourceId && !selection && referenceUnavailable) {
+        return;
+      }
       persistComposerPrefs(sessionId);
       const stamp = Date.now();
       const userId = `rail-user-${stamp}-${createUuid()}`;
-      const assistantId = `rail-assistant-${stamp}-${createUuid()}`;
+      const assistantId = retry?.assistant.id ?? `rail-assistant-${stamp}-${createUuid()}`;
       const user: Message = {
         id: userId,
         workspace_id: workspaceId,
@@ -501,11 +519,15 @@ export function SideConversationRail({
             parent_session_id: selection.parentSessionId, action: selection.action },
         });
       }
-      const assistant: Message = {
+      user.parts.push(...stickers.map(sticker => ({
+        id: `${userId}-sticker-${sticker.id}`, type: "sticker" as const, status: "completed" as const,
+        data: { sticker_id: sticker.id, asset_version: sticker.content_hash, alt: sticker.name },
+      })));
+      const assistant: RailOptimisticMessage = {
         id: assistantId,
         workspace_id: workspaceId,
         session_id: sessionId,
-        parent_message_id: userId,
+        parent_message_id: retry ? retry.assistant.parent_message_id : userId,
         role: "assistant",
         version: 1,
         status: "streaming",
@@ -519,19 +541,14 @@ export function SideConversationRail({
           },
         ],
         provider_trace: {},
-        created_at: new Date().toISOString(),
+        created_at: retry?.assistant.created_at ?? new Date().toISOString(),
       };
-      patchMessages(sessionId, (current) => [
-        ...current.filter((message) => message.id !== userId && message.id !== assistantId),
-        user,
-        assistant,
-      ]);
-      if (contentOverride === undefined) updateDraft("");
 
       const prefs = getSessionComposerPrefs(sessionId);
       const searchRoute = selection ? "disabled" : prefs.searchRoute;
-      const request: MessageCreateRequest = {
+      const request: MessageCreateRequest = retry ? structuredClone(retry.request) : {
         content,
+        ...(stickers.length ? { sticker_ids: stickers.map(sticker => sticker.id) } : {}),
         generation_mode: "text",
         ...requestPreferences,
         search_route: searchRoute,
@@ -542,6 +559,18 @@ export function SideConversationRail({
         ...(options?.fileIds?.length ? { file_ids: options.fileIds } : {}),
         ...(options?.analysisOnly ? { analysis_only: true } : {}),
       };
+      assistant.railRetryRequest = structuredClone(request);
+      // Replace the failed bubble in place and leave its original user message
+      // and the current composer draft alone.
+      patchMessages(sessionId, (current) =>
+        retry ? current.map((message) => message.id === assistantId ? assistant : message)
+          : [...current, user, assistant],
+      );
+      if (!retry && contentOverride === undefined) {
+        updateDraft("");
+        setPendingStickers([]);
+      }
+
       const controller = new AbortController();
       const handle: RailStreamHandle = {
         controller,
@@ -601,7 +630,7 @@ export function SideConversationRail({
                   status: "failed",
                 }));
               } else if (type === "message.cancelled" || type === "message.interrupted") {
-                terminalFailure = "生成已取消";
+                terminalFailure = translateUi("生成已取消", "Generation canceled");
                 patchAssistant((message) => ({ ...message, status: "failed" }));
               } else if (type === "answer.started") {
                 const answerPayload =
@@ -646,17 +675,17 @@ export function SideConversationRail({
           }
           if (terminalFailure) throw new Error(terminalFailure);
           if (!completed && attempt === 2) {
-            throw transientError ?? new Error("侧边会话消息流中断");
+            throw transientError ?? new Error(translateUi("侧边会话消息流中断", "Side conversation stream interrupted"));
           }
         }
-        if (!completed) throw new Error("消息流结束但没有收到完成事件");
+        if (!completed) throw new Error(translateUi("消息流结束但没有收到完成事件", "Stream ended without a completion event"));
         await queryClient.invalidateQueries({ queryKey: messageKey(sessionId) });
         void queryClient.invalidateQueries({
           queryKey: workspaceQueryKey(workspaceId, "sessions"),
         });
       } catch (error) {
         if (!controller.signal.aborted) {
-          const message = error instanceof Error ? error.message : "侧边会话生成失败";
+          const message = error instanceof Error ? error.message : translateUi("侧边会话生成失败", "Side conversation generation failed");
           patchAssistant((current) => ({
             ...current,
             status: "failed",
@@ -679,6 +708,8 @@ export function SideConversationRail({
     },
     [
       inputDraft,
+      pendingStickers,
+      setPendingStickers,
       updateDraft,
       messageKey,
       patchMessages,
@@ -693,8 +724,7 @@ export function SideConversationRail({
       workspaceId,
       sourceId,
       excerpts,
-      referenceUnavailable,
-    ],
+      referenceUnavailable, uiLocale()],
   );
 
   const stop = useCallback(async () => {
@@ -732,20 +762,14 @@ export function SideConversationRail({
       if (!sessionId || !canSend || selectedSession?.status === "closed") return;
       if (streamHandlesRef.current.has(sessionId)) return;
       if (target.id.startsWith("rail-assistant-")) {
-        const list = messages.data ?? [];
-        const targetIndex = list.findIndex((item) => item.id === target.id);
-        const previousUser = targetIndex > 0
-          ? [...list.slice(0, targetIndex)].reverse().find((item) => item.role === "user")
-          : undefined;
-        const prompt = previousUser?.content?.trim();
-        if (!prompt) {
-          toast.error("未找到可重新发送的用户消息");
+        if (sessionId !== activeSessionId || target.workspace_id !== workspaceId) return;
+        const assistant = queryClient.getQueryData<RailOptimisticMessage[]>(messageKey(sessionId))
+          ?.find((item) => item.id === target.id && item.status === "failed");
+        if (!assistant?.railRetryRequest) {
+          toast.error(translateUi("找不到原始请求，请重新发送", "Original request unavailable. Please send it again."));
           return;
         }
-        patchMessages(sessionId, (current) =>
-          current.filter((item) => item.id !== target.id && item.id !== previousUser?.id),
-        );
-        await send(undefined, prompt);
+        await send(undefined, undefined, undefined, { assistant, request: assistant.railRetryRequest });
         return;
       }
 
@@ -797,7 +821,7 @@ export function SideConversationRail({
             terminalFailure = railStreamError(data);
             patchTarget((message) => ({ ...message, status: "failed" }));
           } else if (type === "message.cancelled" || type === "message.interrupted") {
-            terminalFailure = "生成已取消";
+            terminalFailure = translateUi("生成已取消", "Generation canceled");
             patchTarget((message) => ({ ...message, status: "failed" }));
           } else if (isRailMessagePart(data.part)) {
             const part = data.part;
@@ -817,12 +841,12 @@ export function SideConversationRail({
         }
         if (terminalFailure) throw new Error(terminalFailure);
         if (!completed && !controller.signal.aborted) {
-          throw new Error("重试消息流结束但没有收到完成事件");
+          throw new Error(translateUi("重试消息流结束但没有收到完成事件", "Retry stream ended without a completion event"));
         }
         await queryClient.invalidateQueries({ queryKey: messageKey(sessionId) });
       } catch (error) {
         if (!controller.signal.aborted) {
-          const errorMessage = error instanceof Error ? error.message : "重新生成失败";
+          const errorMessage = error instanceof Error ? error.message : translateUi("重新生成失败", "Regeneration failed");
           patchTarget((current) => ({
             ...current,
             status: "failed",
@@ -847,13 +871,14 @@ export function SideConversationRail({
       activeSessionId,
       canSend,
       messageKey,
-      messages.data,
       patchMessages,
       queryClient,
       requestPreferences,
       selectedSession?.status,
       send,
       setStreaming,
+      workspaceId,
+      uiLocale(),
     ],
   );
 
@@ -898,7 +923,7 @@ export function SideConversationRail({
         if (action.event === "image.follow_up") {
           const { fileId, title } = action.payload;
           if (typeof fileId !== "string" || !fileId) return;
-          return send(undefined, `请结合这张图片${typeof title === "string" ? `（${title.slice(0, 200)}）` : ""}，解释图中的主要内容和值得注意的细节。`, { fileIds: [fileId] });
+          return send(undefined, translateUi("请结合这张图片{v0}，解释图中的主要内容和值得注意的细节。", "Explain the main content and important details in this image{v0}.", { v0: String(typeof title === "string" ? `（${title.slice(0, 200)}）` : "") }), { fileIds: [fileId] });
         }
         if (
           action.event !== "explain" &&
@@ -921,12 +946,12 @@ export function SideConversationRail({
           typeof action.payload.userMessage === "string" && action.payload.userMessage.trim()
             ? action.payload.userMessage.trim()
             : uiAction.node_id
-              ? `请解释图谱节点「${uiAction.node_id}」及其关联。`
-              : "请解释当前图表，分析其中的主要信息。";
+              ? translateUi("请解释图谱节点「{v0}」及其关联。", "Explain the graph node “{v0}” and its relationships.", { v0: String(uiAction.node_id) })
+              : translateUi("请解释当前图表，分析其中的主要信息。", "Explain this chart and analyze its key information.");
         return send(undefined, userMessage, { uiAction });
       }
       if (action.componentType === "graph_update_proposal") {
-        toast.message("图谱变更请在主画布中审核");
+        toast.message(translateUi("图谱变更请在主画布中审核", "Review graph changes in the main canvas"));
         return;
       }
       if (
@@ -970,13 +995,13 @@ export function SideConversationRail({
                 ? (item as Record<string, unknown>)
                 : {};
             const prompt =
-              typeof record.prompt === "string" ? record.prompt : `问题 ${index + 1}`;
+              typeof record.prompt === "string" ? record.prompt : translateUi("问题 {v0}", "Question {v0}", { v0: String(index + 1) });
             const value =
               typeof record.labels === "string"
                 ? record.labels
                 : typeof record.value === "string"
                   ? record.value
-                  : "（跳过）";
+                  : translateUi("（跳过）", "(Skipped)");
             return `${index + 1}. ${prompt} → ${value}`;
           })
           .filter(Boolean)
@@ -986,14 +1011,14 @@ export function SideConversationRail({
         const draftPayload =
           (action.payload.draft as Record<string, unknown> | undefined) ??
           action.payload;
-        answer = `请按我修改后的字段确认目标草稿：${JSON.stringify(draftPayload)}`;
+        answer = translateUi("请按我修改后的字段确认目标草稿：{v0}", "Confirm the goal draft using my edited fields: {v0}", { v0: String(JSON.stringify(draftPayload)) });
       }
       if (!answer) {
         if (action.event === "create_plan") {
           const location =
             typeof action.payload.location === "string"
               ? action.payload.location
-              : "当前城市";
+              : translateUi("当前城市", "Current city");
           const condition =
             typeof action.payload.condition === "string"
               ? action.payload.condition
@@ -1002,19 +1027,19 @@ export function SideConversationRail({
             typeof action.payload.temperature_c === "number"
               ? `${action.payload.temperature_c}°C`
               : "";
-          answer = `请根据${location}的天气（${condition} ${temperature}）生成明日学习计划`;
+          answer = translateUi("请根据{v0}的天气（{v1} {v2}）生成明日学习计划", "Create tomorrow's learning plan based on the weather in {v0} ({v1} {v2})", { v0: String(location), v1: String(condition), v2: String(temperature) });
         } else if (action.event === "open_plan") {
-          answer = "请根据卡片中的指标继续分析并给出下一步学习建议";
+          answer = translateUi("请根据卡片中的指标继续分析并给出下一步学习建议", "Continue the analysis using the metrics in this card and suggest the next learning steps");
         } else {
-          answer = "跳过该问题";
+          answer = translateUi("跳过该问题", "Skip this question");
         }
       }
       if (action.event === "submit" && action.componentType !== "question_batch") {
-        answer = `我的回答：${answer}`;
+        answer = translateUi("我的回答：{v0}", "My answer: {v0}", { v0: String(answer) });
       }
       void send(undefined, answer);
     },
-    [send],
+    [send, uiLocale()],
   );
 
   useEffect(() => {
@@ -1028,28 +1053,28 @@ export function SideConversationRail({
   }, []);
 
   return (
-    <section aria-label="侧边对话" className="right-rail-panel right-rail-conversation">
+    <section aria-label={translateUi("侧边对话", "Side conversation")} className="right-rail-panel right-rail-conversation">
       {workspaceTab ? null : <><header className="right-rail-panel__header">
         <div className="right-rail-panel__heading">
-          <strong>侧边对话</strong>
+          <strong>{translateUi("侧边对话", "Side conversation")}</strong>
         </div>
         <div className="right-rail-panel__header-actions">
           <Button
-            aria-label="刷新会话列表"
+            aria-label={translateUi("刷新会话列表", "Refresh conversation list")}
             disabled={sessions.isFetching}
             onClick={() => void sessions.refetch()}
             size="icon-xs"
-            title="刷新会话列表"
+            title={translateUi("刷新会话列表", "Refresh conversation list")}
             variant="ghost"
           >
             <RefreshCw className={sessions.isFetching ? "size-3.5 animate-spin" : "size-3.5"} />
           </Button>
           <Button
-            aria-label="新建侧边对话"
+            aria-label={translateUi("新建侧边对话", "New side chat")}
             disabled={createSideSession.isPending}
             onClick={() => createSideSession.mutate()}
             size="icon-xs"
-            title="新建侧边对话"
+            title={translateUi("新建侧边对话", "New side chat")}
             variant="outline"
           >
             {createSideSession.isPending ? <LoaderCircle className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
@@ -1060,11 +1085,11 @@ export function SideConversationRail({
       <div className="rail-session-picker">
         <Popover open={pickerOpen} onOpenChange={(open) => { setPickerOpen(open); if (!open) setQuery(""); }}>
           <PopoverTrigger asChild>
-            <button aria-label="选择分屏会话" className="rail-session-picker__trigger" type="button">
+            <button aria-label={translateUi("选择分屏会话", "Select split-view conversation")} className="rail-session-picker__trigger" type="button">
               <MessageCircle className="size-4 shrink-0" />
               <span className="rail-session-picker__copy">
-                <strong>{selectedSession?.title || (selection ? "划词解释" : "选择一个会话")}</strong>
-                <small>{selectedSession ? `${sessionKindLabel(selectedSession.session_kind)} · ${selectedSession.id === currentSessionId ? "当前主区" : "可继续问答"}` : selection ? "侧边对话 · 划词解释" : "查看或继续一段对话"}</small>
+                <strong>{selectedSession?.title || (selection ? translateUi("划词解释", "Text explanation") : translateUi("选择一个会话", "Select a conversation"))}</strong>
+                <small>{selectedSession ? `${sessionKindLabel(selectedSession.session_kind)} · ${selectedSession.id === currentSessionId ? translateUi("当前主区", "Main conversation") : translateUi("可继续问答", "Ready to chat")}` : selection ? translateUi("侧边对话 · 划词解释", "Side conversation · Text explanation") : translateUi("查看或继续一段对话", "View or continue a conversation")}</small>
               </span>
               <ChevronDown className="size-3.5 shrink-0" />
             </button>
@@ -1072,26 +1097,26 @@ export function SideConversationRail({
           <PopoverContent align="start" className="rail-session-picker__popover">
             <div className="right-rail-conversation__search">
               <Search className="size-3.5" />
-              <Input aria-label="搜索会话" onChange={(event) => setQuery(event.currentTarget.value)} onCompositionStart={() => setComposingSearch(true)} onCompositionEnd={() => setComposingSearch(false)} placeholder="搜索会话…" value={query} />
+              <Input aria-label={translateUi("搜索会话", "Search conversations")} onChange={(event) => setQuery(event.currentTarget.value)} onCompositionStart={() => setComposingSearch(true)} onCompositionEnd={() => setComposingSearch(false)} placeholder={translateUi("搜索会话…", "Search conversations…")} value={query} />
             </div>
-            <div aria-label="分屏会话" className="rail-session-picker__list">
+            <div aria-label={translateUi("分屏会话", "Split-view conversation")} className="rail-session-picker__list">
               {visibleSessions.map((session) => (
                 <button aria-pressed={session.id === activeSessionId} key={session.id} type="button"
                   onClick={() => chooseSession(session.id)}>
-                  <span><strong>{session.title || "新会话"}</strong><small>{sessionKindLabel(session.session_kind)}{session.id === currentSessionId ? " · 当前主区" : ""}</small></span>
+                  <span><strong>{session.title || translateUi("新会话", "New chat")}</strong><small>{sessionKindLabel(session.session_kind)}{session.id === currentSessionId ? " · 当前主区" : ""}</small></span>
                   {session.id === activeSessionId ? <Check className="size-3.5" /> : null}
                 </button>
               ))}
-              {sessions.hasPreviousPage ? <Button variant="ghost" size="xs" disabled={sessions.isFetching} onClick={() => void sessions.fetchPreviousPage({ cancelRefetch: false })}>加载较新的会话</Button> : null}
-              {sessions.hasNextPage ? <Button variant="ghost" size="xs" disabled={sessions.isFetching || sessions.waiting} onClick={() => void sessions.fetchNextPage({ cancelRefetch: false })}>加载更多</Button> : null}
-              {sessions.isError ? <Button variant="ghost" size="xs" onClick={() => void sessions.refetch()}>加载失败，点击重试</Button> : null}
-              {!visibleSessions.length ? <p className="p-3 text-xs text-muted-foreground">{sessions.isPending || sessions.waiting ? "正在读取会话…" : "没有匹配的会话"}</p> : null}
+              {sessions.hasPreviousPage ? <Button variant="ghost" size="xs" disabled={sessions.isFetching} onClick={() => void sessions.fetchPreviousPage({ cancelRefetch: false })}>{translateUi("加载较新的会话", "Load newer conversations")}</Button> : null}
+              {sessions.hasNextPage ? <Button variant="ghost" size="xs" disabled={sessions.isFetching || sessions.waiting} onClick={() => void sessions.fetchNextPage({ cancelRefetch: false })}>{translateUi("加载更多", "Load more")}</Button> : null}
+              {sessions.isError ? <Button variant="ghost" size="xs" onClick={() => void sessions.refetch()}>{translateUi("加载失败，点击重试", "Failed to load. Click to retry")}</Button> : null}
+              {!visibleSessions.length ? <p className="p-3 text-xs text-muted-foreground">{sessions.isPending || sessions.waiting ? translateUi("正在读取会话…", "Loading chats…") : translateUi("没有匹配的会话", "No matching conversations")}</p> : null}
             </div>
           </PopoverContent>
         </Popover>
-        {selectedSession ? <Button aria-label="在主区打开这个会话" disabled={selectedSession.id === currentSessionId}
+        {selectedSession ? <Button aria-label={translateUi("在主区打开这个会话", "Open conversation in main view")} disabled={selectedSession.id === currentSessionId}
           onClick={() => navigate(`/w/${encodeURIComponent(workspaceId)}/chat/${encodeURIComponent(selectedSession.id)}`)}
-          size="icon-xs" title={selectedSession.id === currentSessionId ? "这就是当前主区会话" : "在主区打开这个会话"} variant="ghost">
+          size="icon-xs" title={selectedSession.id === currentSessionId ? translateUi("这就是当前主区会话", "This is the main conversation") : translateUi("在主区打开这个会话", "Open conversation in main view")} variant="ghost">
           <ArrowUpRight className="size-3.5" />
         </Button> : null}
       </div></>}
@@ -1106,9 +1131,9 @@ export function SideConversationRail({
                 className="chat-messages-content right-rail-conversation__messages"
               >
                 {messages.isPending && activeSessionId ? (
-                  <div className="right-rail-empty"><LoaderCircle className="size-4 animate-spin" />正在读取对话…</div>
+                  <div className="right-rail-empty"><LoaderCircle className="size-4 animate-spin" />{translateUi("正在读取对话…", "Loading conversation…")}</div>
                 ) : messages.isError ? (
-                  <div className="right-rail-empty is-error">对话读取失败，请稍后重试。</div>
+                  <div className="right-rail-empty is-error">{translateUi("对话读取失败，请稍后重试。", "Conversation failed to load. Please try again later.")}</div>
                 ) : messages.data?.length ? (
                   messages.data.map((message) => (
                     <RailConversationMessage
@@ -1123,7 +1148,7 @@ export function SideConversationRail({
                     />
                   ))
                 ) : (
-                  <div className="right-rail-empty"><MessageCircle className="size-4" /><strong>这个会话还没有消息</strong><span>在下方输入问题即可开始侧边问答。</span></div>
+                  <div className="right-rail-empty"><MessageCircle className="size-4" /><strong>{translateUi("这个会话还没有消息", "No messages in this conversation yet")}</strong><span>{translateUi("在下方输入问题即可开始侧边问答。", "Enter a question below to start a side conversation.")}</span></div>
                 )}
               </ConversationContent>
             </PartUIStateProvider>
@@ -1134,34 +1159,37 @@ export function SideConversationRail({
             workspaceId={workspaceId}
             busy={Boolean(activeSessionId && streamingSessionIds.has(activeSessionId))}
             disabled={!canSend || Boolean(activeSessionId && messages.isPending) || Boolean(sourceId && !selection && (referenceMessages.isPending || referenceUnavailable)) || createSideSession.isPending || selectedSession?.status === "closed"}
-            inputRef={composerRef} label="侧边会话输入" placeholder="输入消息…" sendLabel="发送侧边会话消息" stopLabel="停止侧边会话生成"
+            inputRef={composerRef} label={translateUi("侧边会话输入", "Side conversation input")} placeholder={translateUi("输入消息…", "Enter a message…")} sendLabel={translateUi("发送侧边会话消息", "Send side conversation message")} stopLabel={translateUi("停止侧边会话生成", "Stop side conversation generation")}
             scrollButtonHostRef={setScrollButtonHost}
             value={inputDraft} onChange={updateDraft} onSubmit={() => void send()} onStop={() => void stop()} controls={modelControl}
+            hasAttachments={pendingStickers.length > 0}
+            onSelectSticker={sticker => setPendingStickers(current => current.some(item => item.id === sticker.id) ? current : [...current, sticker])}
           >
+            <ComposerStickers stickers={pendingStickers} onRemove={id => setPendingStickers(current => current.filter(sticker => sticker.id !== id))} />
             {sourceId ? <ConversationReferenceCard
               key={`${sourceId}:${selection?.id || "session"}`}
-              title={source.data?.title || (initialSource?.session_id === sourceId && typeof initialSource.title === "string" ? initialSource.title : "来源会话")}
+              title={source.data?.title || (initialSource?.session_id === sourceId && typeof initialSource.title === "string" ? initialSource.title : translateUi("来源会话", "Source conversation"))}
               selection={Boolean(selection)}
-              status={selection ? "1 段原文" : referenceUnavailable ? "无法读取，可移除后继续" : referenceMessages.isPending ? "读取中…" : excerpts.length ? `最近 ${excerpts.length} 条消息` : "暂无可引用的消息"}
+              status={selection ? translateUi("1 段原文", "1 source passage") : referenceUnavailable ? translateUi("无法读取，可移除后继续", "Unable to read. Remove it to continue") : referenceMessages.isPending ? translateUi("读取中…", "Loading…") : excerpts.length ? translateUi("最近 {v0} 条消息", "Latest {v0} messages", { v0: String(excerpts.length) }) : translateUi("暂无可引用的消息", "No messages available to reference")}
               excerpts={selection ? [{ id: selection.sourceMessageId, role: "assistant", text: selection.selectedText }] : excerpts}
               sourceHref={(id) => `/w/${encodeURIComponent(workspaceId)}/chat/${encodeURIComponent(sourceId)}?message=${encodeURIComponent(id)}`}
               onRemove={() => { if (selection && !activeSessionId) { onCloseSelection?.(); return; } setSelection(null); setReferenceOverride("removed"); }}
               actions={selection ? <div className="flex gap-1 px-2 pt-1">{(["define", "explain"] as const).map(action =>
-                <Button key={action} aria-pressed={selection.action === action} onClick={() => setSelectionAction(action)} size="xs" type="button" variant={selection.action === action ? "secondary" : "ghost"}>{action === "define" ? "定义" : "解释"}</Button>,
+                <Button key={action} aria-pressed={selection.action === action} onClick={() => setSelectionAction(action)} size="xs" type="button" variant={selection.action === action ? "secondary" : "ghost"}>{action === "define" ? "定义" : translateUi("解释", "Explain")}</Button>,
               )}</div> : undefined}
-            /> : canAddReference ? <div className="rail-reference-add"><Button type="button" variant="ghost" size="xs" onClick={() => setReferenceOverride(workspaceTab!.mainSessionId!)}><Quote className="size-3.5" /> 引用左侧会话</Button></div> : null}
+            /> : canAddReference ? <div className="rail-reference-add"><Button type="button" variant="ghost" size="xs" onClick={() => setReferenceOverride(workspaceTab!.mainSessionId!)}><Quote className="size-3.5" /> {translateUi("引用左侧会话", "Reference left conversation")}</Button></div> : null}
             {!modelsPending && !canSend ? <div className="mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>没有可用的模型，请先配置。</span>
+              <span>{translateUi("没有可用的模型，请先配置。", "No models available. Configure one first.")}</span>
               <Button onClick={() => navigate(`/w/${workspaceId}/settings/providers`)} size="xs" type="button" variant="outline">配置</Button>
             </div> : null}
-            {selectedSession?.status === "closed" ? <p className="mb-2 text-xs text-muted-foreground">该会话已结束，请新建侧边对话。</p> : null}
+            {selectedSession?.status === "closed" ? <p className="mb-2 text-xs text-muted-foreground">{translateUi("该会话已结束，请新建侧边对话。", "This conversation has ended. Start a new side conversation.")}</p> : null}
           </RailConversationComposer>
         </div>
       ) : (
         <div className="right-rail-empty right-rail-empty--tall">
           <MessageCircle className="size-5" />
-          <strong>从会话列表选择一个分屏</strong>
-          <span>你可以保留当前学习页面，同时对照另一段对话。</span>
+          <strong>{translateUi("从会话列表选择一个分屏", "Select a conversation for split view")}</strong>
+          <span>{translateUi("你可以保留当前学习页面，同时对照另一段对话。", "Keep your learning page open while viewing another conversation.")}</span>
         </div>
       )}
     </section>
@@ -1169,7 +1197,15 @@ export function SideConversationRail({
 }
 
 /** Session directory and full-rail preview share the resource document renderer. */
-export function SessionFilePreviewRail({
+export function SessionFilePreviewRail(props: {workspaceId:string;sessionId?:string;onOpenFile?:(sessionId:string,file:SessionFile)=>void}) {
+  const deployment=useDesktopDeployment();
+  if(deployment.isPending&&props.sessionId&&props.sessionId!=='new')return <p role="status">{translateUi('正在读取文件…','Loading files…')}</p>;
+  return isWindowsDesktop(deployment.data)
+    ?<DesktopFileExplorer key={`${props.workspaceId}:${props.sessionId}`} {...props}/>
+    :<ServerSessionFilePreviewRail {...props}/>;
+}
+
+function ServerSessionFilePreviewRail({
   workspaceId,
   sessionId,
   onOpenFile,
@@ -1178,6 +1214,7 @@ export function SessionFilePreviewRail({
   sessionId?: string;
   onOpenFile?: (sessionId: string, file: SessionFile) => void;
 }) {
+  useUiLocale();
   const contextMenu = useContextMenu();
   const enabled = Boolean(sessionId && sessionId !== "new");
   const files = useQuery({
@@ -1217,49 +1254,49 @@ export function SessionFilePreviewRail({
     try {
       await downloadSessionFile(sessionId!, selectedFile);
     } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : "下载失败");
+      toast.error(reason instanceof Error ? reason.message : translateUi("下载失败", "Download failed"));
     } finally { setDownloading(false); }
   }
   if (!enabled) {
     return (
-      <section aria-label="会话文件预览" className="right-rail-panel right-rail-files">
-        <div className="right-rail-empty right-rail-empty--tall"><FolderOpen className="size-5" /><strong>新会话还没有文件</strong><span>上传或生成文件后，可在这里直接预览。</span></div>
+      <section aria-label={translateUi("会话文件预览", "Conversation file preview")} className="right-rail-panel right-rail-files">
+        <div className="right-rail-empty right-rail-empty--tall"><FolderOpen className="size-5" /><strong>{translateUi("新会话还没有文件", "No files in this new conversation yet")}</strong><span>{translateUi("上传或生成文件后，可在这里直接预览。", "Upload or generate files to preview them here.")}</span></div>
       </section>
     );
   }
 
   return (
-    <section aria-label="会话文件预览" className="right-rail-panel right-rail-files">
+    <section aria-label={translateUi("会话文件预览", "Conversation file preview")} className="right-rail-panel right-rail-files">
       <header className="right-rail-panel__header" hidden={Boolean(selectedFile)}>
         <div className="right-rail-panel__heading">
-          <strong>会话文件</strong>
-          <small>{list.length} 个文件</small>
+          <strong>{translateUi("会话文件", "Chat files")}</strong>
+          <small>{list.length} {translateUi("个文件", " files")}</small>
         </div>
         <Button
-          aria-label="刷新会话文件"
+          aria-label={translateUi("刷新会话文件", "Refresh conversation files")}
           disabled={files.isFetching}
           onClick={() => void files.refetch()}
           size="icon-xs"
-          title="刷新会话文件"
+          title={translateUi("刷新会话文件", "Refresh conversation files")}
           variant="ghost"
         >
           <RefreshCw className={files.isFetching ? "size-3.5 animate-spin" : "size-3.5"} />
         </Button>
       </header>
       {files.isPending ? (
-        <div className="right-rail-empty right-rail-empty--tall"><LoaderCircle className="size-4 animate-spin" />正在读取文件…</div>
+        <div className="right-rail-empty right-rail-empty--tall"><LoaderCircle className="size-4 animate-spin" />{translateUi("正在读取文件…", "Loading files…")}</div>
       ) : files.isError && !list.length ? (
-        <div className="right-rail-empty right-rail-empty--tall is-error">会话文件加载失败，请刷新重试。</div>
+        <div className="right-rail-empty right-rail-empty--tall is-error">{translateUi("会话文件加载失败，请刷新重试。", "Conversation files failed to load. Refresh and retry.")}</div>
       ) : !list.length ? (
-        <div className="right-rail-empty right-rail-empty--tall"><ImageIcon className="size-5" /><strong>还没有可预览的文件</strong><span>引用资料、生成图片或下载文件后会显示在这里。</span></div>
+        <div className="right-rail-empty right-rail-empty--tall"><ImageIcon className="size-5" /><strong>{translateUi("还没有可预览的文件", "No files to preview yet")}</strong><span>{translateUi("引用资料、生成图片或下载文件后会显示在这里。", "Referenced sources, generated images and downloaded files appear here.")}</span></div>
       ) : (
         <>
-          <div className="right-rail-files__list" aria-label="文件列表" hidden={Boolean(selectedFile)}>
+          <div className="right-rail-files__list" aria-label={translateUi("文件列表", "File list")} hidden={Boolean(selectedFile)}>
             <SessionFileTree key={scope} files={list} renderFile={(file, name) => {
               const { Icon, label } = fileKind(file.filename, file.mime_type);
               return (
                 <button
-                  aria-label={`预览 ${sessionFilePath(file)}`}
+                  aria-label={translateUi("预览 {v0}", "Preview {v0}", { v0: String(sessionFilePath(file)) })}
                   className="right-rail-file-card"
                   onClick={(event) => {
                     if (onOpenFile && sessionId) { onOpenFile(sessionId, file); return; }
@@ -1280,13 +1317,13 @@ export function SessionFilePreviewRail({
               if (event.key === "Escape" && !event.defaultPrevented) { event.stopPropagation(); closePreview(); }
             }}>
               <header {...contextMenu.bind({ kind: "file-preview", id: fileKey(selectedFile), title: selectedFile.filename, actions: () => [
-                { id: "download", label: "下载文件", icon: <Download />, disabled: (!selectedFile.file_id && !selectedFile.path) || downloading, run: () => void downloadSelected() },
-                { id: "close", label: "关闭预览", icon: <X />, run: closePreview },
+                { id: "download", label: translateUi("下载文件", "Download file"), icon: <Download />, disabled: (!selectedFile.file_id && !selectedFile.path) || downloading, run: () => void downloadSelected() },
+                { id: "close", label: translateUi("关闭预览", "Close preview"), icon: <X />, run: closePreview },
               ] })} className="right-rail-files__preview-head">
                 <div className="min-w-0"><strong title={sessionFilePath(selectedFile)}>{selectedFile.filename}</strong><span title={sessionFilePath(selectedFile)}>{sessionFilePath(selectedFile)}</span></div>
                 <div className="right-rail-files__preview-actions">
-                  <Button aria-label="下载文件" disabled={(!selectedFile.file_id && !selectedFile.path) || downloading} onClick={() => void downloadSelected()} size="icon-xs" title="下载文件" variant="ghost"><Download className="size-3.5" /></Button>
-                  <Button ref={closeButton} aria-label="关闭预览，返回文件列表" onClick={closePreview} size="icon-xs" title="关闭预览" variant="ghost"><X className="size-4" /></Button>
+                  <Button aria-label={translateUi("下载文件", "Download file")} disabled={(!selectedFile.file_id && !selectedFile.path) || downloading} onClick={() => void downloadSelected()} size="icon-xs" title={translateUi("下载文件", "Download file")} variant="ghost"><Download className="size-3.5" /></Button>
+                  <Button ref={closeButton} aria-label={translateUi("关闭预览，返回文件列表", "Close preview and return to file list")} onClick={closePreview} size="icon-xs" title={translateUi("关闭预览", "Close preview")} variant="ghost"><X className="size-4" /></Button>
                 </div>
               </header>
               <div className="right-rail-files__preview-body">

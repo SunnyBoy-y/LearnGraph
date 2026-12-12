@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowUp, ChevronDown, Mic, Plus, RefreshCw } from "lucide-react";
@@ -16,6 +17,7 @@ import { setSessionComposerPrefs } from "@/lib/session-composer-prefs";
 import { cn } from "@/lib/utils";
 
 export function ScheduleDiscovery({ workspaceId, onManualCreate, children }: { workspaceId: string; onManualCreate: (opener: HTMLButtonElement) => void; children?: ReactNode }) {
+  useUiLocale();
   const navigate = useNavigate();
   const [draft, setDraft] = useState("");
   const [expanded, setExpanded] = useState(true);
@@ -41,7 +43,7 @@ export function ScheduleDiscovery({ workspaceId, onManualCreate, children }: { w
   useEffect(() => {
     if (!isError || notifiedAt.current === errorUpdatedAt) return;
     notifiedAt.current = errorUpdatedAt;
-    toast.error("任务推荐生成失败", { action: { label: "重试", onClick: () => { void refetch(); } } });
+    toast.error("任务推荐生成失败", { action: { label: translateUi("重试", "Retry"), onClick: () => { void refetch(); } } });
   }, [isError, errorUpdatedAt, refetch]);
 
   const submit = async (text: string) => {
@@ -138,9 +140,9 @@ export function ScheduleDiscovery({ workspaceId, onManualCreate, children }: { w
                 variant="ghost"
                 size="icon"
                 className="chat-composer__microphone"
-                aria-label={dictation.isListening ? "停止语音输入" : "开始语音输入"}
+                aria-label={dictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("开始语音输入", "Start dictation")}
                 aria-pressed={dictation.isListening}
-                title={dictation.isListening ? "停止语音输入" : "语音输入"}
+                title={dictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("语音输入", "Voice input")}
                 disabled={pending}
                 onClick={dictation.toggleDictation}
               >
@@ -162,7 +164,7 @@ export function ScheduleDiscovery({ workspaceId, onManualCreate, children }: { w
           试试这些任务<ChevronDown aria-hidden="true" className={`size-4 transition-transform ${expanded ? "" : "-rotate-90"}`} />
         </button></h2>
         {expanded ? <Button type="button" variant="ghost" size="sm" className="schedule-suggestions__refresh" title="刷新任务推荐" disabled={suggestions.isFetching} onClick={() => { void suggestions.refetch(); }}>
-          换一组<RefreshCw aria-hidden="true" className={`size-4 ${suggestions.isFetching ? "animate-spin motion-reduce:animate-none" : ""}`} />
+          {translateUi("换一组", "Refresh")}<RefreshCw aria-hidden="true" className={`size-4 ${suggestions.isFetching ? "animate-spin motion-reduce:animate-none" : ""}`} />
         </Button> : null}
       </div>
       <ul id="schedule-suggestions" hidden={!expanded} className="schedule-suggestions__list" aria-busy={suggestions.isFetching}>

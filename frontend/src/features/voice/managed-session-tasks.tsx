@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiClient } from "@/api/client";
 import { acknowledgeVoiceScene } from "@/api/voice";
@@ -79,7 +80,8 @@ export function useManagedSessionTasks(sessionId: string | null) {
 }
 
 export function ManagedSessionTasks({ sessionId }: { sessionId: string }) {
+  useUiLocale();
   const { tasks, rendered } = useManagedSessionTasks(sessionId);
   if (!tasks.length) return null;
-  return <VoiceTaskCanvas tasks={tasks} onRender={rendered} label="会话后台任务" />;
+  return <VoiceTaskCanvas tasks={tasks} onRender={rendered} label={translateUi("会话后台任务", "Conversation background tasks")} />;
 }

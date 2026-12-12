@@ -9,6 +9,38 @@ from app.core.migrations import _project_sorting_and_activity
 from app.domain.models import ChatSession, Goal, Graph, GraphNode, Message, Project
 
 
+def test_project_pages_filter_permissions_before_offset(client, register_user, auth_headers, monkeypatch):
+    from app.services.authorization import AuthorizationService
+
+    token, workspace, *_ = register_user("projpages")
+    headers = auth_headers(token, workspace)
+    with SessionLocal() as db:
+        db.add_all([Project(id=f"paged-{index}", workspace_id=workspace, title=f"Page {index:02}") for index in range(13)])
+        db.commit()
+
+    original = AuthorizationService.can_access_resource
+
+    def allowed(self, target_workspace, resource_type, resource_id, permission):
+        if resource_type == "project" and resource_id in {"paged-1", "paged-3"}:
+            return False
+        return original(self, target_workspace, resource_type, resource_id, permission)
+
+    monkeypatch.setattr(AuthorizationService, "can_access_resource", allowed)
+    pages = []
+    for offset in (0, 5, 10, 15):
+        response = client.get(f"/api/v1/projects?sort=title_asc&limit=5&offset={offset}", headers=headers)
+        assert response.status_code == 200, response.text
+        pages.append([item["id"] for item in response.json()])
+    assert [len(page) for page in pages] == [5, 5, 1, 0]
+    assert [item for page in pages for item in page] == [f"paged-{index}" for index in range(13) if index not in {1, 3}]
+    assert client.get("/api/v1/projects/summary", headers=headers).json() == {"active": 11}
+    assert client.get("/api/v1/projects/paged-12", headers=headers).json()["id"] == "paged-12"
+    assert client.get("/api/v1/projects/paged-1", headers=headers).status_code == 404
+    assert client.get("/api/v1/projects/missing", headers=headers).status_code == 404
+    for query in ("limit=0", "limit=101", "offset=-1"):
+        assert client.get(f"/api/v1/projects?{query}", headers=headers).status_code == 422
+
+
 def test_project_sorting_modes_pinning_and_reorder(client, register_user, auth_headers):
     token, workspace, *_ = register_user("projsort")
     headers = auth_headers(token, workspace)

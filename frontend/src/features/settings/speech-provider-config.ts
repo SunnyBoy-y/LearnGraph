@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import type { ProviderCreateRequest, ProviderTypeCatalogItem, SpeechModelPreset } from "@/types/providers";
 
 export interface SpeechProviderDraft {
@@ -52,7 +53,7 @@ function numberInRange(value: string, min: number, max: number, label: string): 
 export function buildSpeechProviderPayload(draft: SpeechProviderDraft, model?: SpeechModelPreset): ProviderCreateRequest {
   if (!model || draft.modelId !== model.id) throw new Error("请先选择已适配模型。");
   const baseUrl = draft.baseUrl.trim();
-  assertEndpoint(baseUrl, model.purpose === "tts" ? ["wss:", "ws:"] : ["https:", "http:"], "服务地址");
+  assertEndpoint(baseUrl, model.purpose === "tts" ? ["wss:", "ws:"] : ["https:", "http:"], translateUi("服务地址", "Service URL"));
   const capabilities: Record<string, unknown> = {
     ...model.default_capabilities, speech_model_id: model.id, default_model: model.id,
   };
@@ -61,14 +62,14 @@ export function buildSpeechProviderPayload(draft: SpeechProviderDraft, model?: S
     if (!draft.resourceId.trim()) throw new Error("请填写资源 ID。");
     Object.assign(capabilities, {
       default_tts_model_id: model.id, voice_type: draft.voice.trim(), resource_id: draft.resourceId.trim(),
-      sample_rate: numberInRange(draft.sampleRate, 8000, 48000, "采样率"),
-      emotion: draft.emotion.trim(), speech_rate: numberInRange(draft.speechRate, -50, 100, "语速"),
+      sample_rate: numberInRange(draft.sampleRate, 8000, 48000, translateUi("采样率", "Sample rate")),
+      emotion: draft.emotion.trim(), speech_rate: numberInRange(draft.speechRate, -50, 100, translateUi("语速", "Speech rate")),
     });
   } else if (model.purpose === "realtime") {
     assertEndpoint(draft.websocketUrl.trim(), ["wss:", "ws:"], "实时连接地址");
     Object.assign(capabilities, {
       default_realtime_transcription_model_id: model.id, realtime_ws_url: draft.websocketUrl.trim(),
-      realtime_sample_rate: numberInRange(draft.sampleRate, 8000, 48000, "采样率"),
+      realtime_sample_rate: numberInRange(draft.sampleRate, 8000, 48000, translateUi("采样率", "Sample rate")),
       realtime_silence_ms: numberInRange(draft.silenceMs, 100, 3000, "断句等待"),
       realtime_language: draft.language.trim(),
     });

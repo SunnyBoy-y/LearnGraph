@@ -59,7 +59,7 @@ from app.services.memory_job_guard import claim_memory_job
 from app.services.memory_usage import classify_memory
 
 
-PROFILE_PROMPT_VERSION = "memory-profile-v3"
+PROFILE_PROMPT_VERSION = "memory-profile-v4-content-topics"
 _PROFILE_MAX_ATOMS = 160
 _PROFILE_INPUT_TOKENS = 32_000
 _MEMORY_OPERATION_INPUT_TOKENS = 12_000
@@ -371,13 +371,7 @@ def _atomization_schema() -> dict[str, Any]:
 
 
 def _profile_schema() -> dict[str, Any]:
-    """M2 contract: a mandatory overview plus structured dimensions.
-
-    ``key`` uses a stable vocabulary (long_term_direction / learning_style /
-    output_collaboration / stable_technical_preference / common_environment /
-    long_term_limit / current_state). A dimension without enough evidence is
-    simply omitted; the frontend never shows empty shells.
-    """
+    """An evidence-backed overview and content-derived topics, not a fixed taxonomy."""
 
     return {
         "type": "object",
@@ -393,8 +387,8 @@ def _profile_schema() -> dict[str, Any]:
                 "items": {
                     "type": "object",
                     "properties": {
-                        "key": {"type": "string"},
-                        "title": {"type": "string"},
+                        "key": {"type": "string", "description": "根据本次记忆主题命名的简短标识，不使用预设分类表"},
+                        "title": {"type": "string", "description": "从所引用记忆片段归纳出的具体栏目标题，不套固定模板"},
                         "paragraphs": {
                             "type": "array",
                             "minItems": 1,
@@ -804,6 +798,10 @@ class MemoryProfileService:
                 snapshot.status = "stale"
                 snapshot.stale_reason = "source_fingerprint_changed"
                 self.db.commit()
+            elif snapshot.prompt_version != PROFILE_PROMPT_VERSION:
+                snapshot.status = "stale"
+                snapshot.stale_reason = "summary_format_updated"
+                self.db.commit()
         return self._profile_view(snapshot)
 
     def _atomic_snapshot_view(self) -> MemoryProfileView:
@@ -1126,8 +1124,9 @@ class MemoryProfileService:
         report_time = utc_now().strftime("%Y-%m-%d")
         prompt = (
             "你是 LearnGraph 的长期记忆摘要整理器。仅依据 ATOMS JSON 写一篇完整的"
-            "中文学习报告。使用第二人称“你”。报告是高层综合，选取最有价值的学习主题，"
-            "不要逐条复述记忆，不要罗列全部兴趣、旧任务、临时指令或个人身份细节。\n"
+            "中文记忆摘要。使用第二人称“你”。摘要是高层综合，选取最有价值的记忆主题，"
+            "围绕有证据的长期事实、偏好和当前状态综合整理，不局限于学习评价。"
+            "不要逐条复述记忆，不要堆砌旧任务、临时指令或无关细节。\n"
             "必须遵守：\n"
             "1. 每个段落只能陈述所引用 atom_ids 能直接支持的事实，绝不推断或发明。\n"
             "2. 合并重复事实；当前计划和稳定偏好分开；不要把一次事件写成习惯。\n"
@@ -1135,14 +1134,13 @@ class MemoryProfileService:
             "如确有必要，只能写成曾经计划，并说明进度待确认，不推断已完成或未完成。\n"
             "4. overview 必填且是第一段概览，总体 1-4 句；overview_atom_ids "
             "只列出直接支撑概览的原子 ID，不要把所有原子都列入。\n"
-            "5. dimensions 使用稳定 key（long_term_direction/learning_style/"
-            "output_collaboration/stable_technical_preference/common_environment/"
-            "long_term_limit/current_state），title 为展示标题；"
-            "没有足够证据的维度不生成。学习薄弱点放 long_term_limit；"
-            "stable_technical_preference 仅写稳定技术偏好或有证据的优势；"
-            "common_environment 仅写实际学习/工作环境，没有就省略。\n"
-            "6. 全文目标 800-1200 中文字符，硬上限约 2000；按完整段落取舍。"
-            "最多 7 个维度，每个维度只写 1 个综合段落（不超过 240 字），"
+            "5. dimensions 的栏目必须根据本次 ATOMS 中的实际记忆片段归纳，"
+            "不得套用固定模板或预设分类表。先识别有证据的主题，再为每个主题"
+            "生成简洁具体的 title 和相应 key，按内容关联与重要性组织顺序。"
+            "栏目名称、数量和顺序随记忆内容变化；相关片段合并，没有证据的栏目省略，"
+            "不要为了凑栏目而重复概览，也不要把不同主题强行归入同一栏目。\n"
+            "6. 篇幅随有效记忆量调整，不为达到字数补写内容；全文硬上限约 2000 中文字符。"
+            "最多 7 个主题，每个主题只写 1 个综合段落（不超过 240 字），"
             "每段引用 1-8 条最直接的证据。概览不超过 240 字，引用不超过 12 条。\n"
             "7. atom_ids 必须逐字来自输入中的 A1、A2 等短编号。\n"
             "8. 引用编号只放在 overview_atom_ids / atom_ids 字段，正文不得出现编号。\n\n"

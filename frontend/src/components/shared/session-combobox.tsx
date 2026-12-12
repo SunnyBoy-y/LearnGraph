@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from 'react'
 import { ChevronsUpDown } from 'lucide-react'
 
@@ -18,7 +19,7 @@ export function SessionCombobox({
   sessions,
   value,
   onChange,
-  placeholder = '选择 Session',
+  placeholder = translateUi("选择 Session", "Select conversation"),
   disabled = false,
   id,
   className,
@@ -31,6 +32,7 @@ export function SessionCombobox({
   id?: string
   className?: string
 }) {
+  useUiLocale();
   const [open, setOpen] = useState(false)
   const selected = sessions.find((session) => session.id === value)
 
@@ -53,9 +55,9 @@ export function SessionCombobox({
       </PopoverTrigger>
       <PopoverContent align="start" className="w-(--radix-popover-trigger-width) p-0">
         <Command>
-          <CommandInput placeholder="搜索会话标题…" />
+          <CommandInput placeholder={translateUi("搜索会话标题…", "Search conversation titles…")} />
           <CommandList className="max-h-64" style={{ scrollbarWidth: 'thin' }}>
-            <CommandEmpty>没有匹配的会话</CommandEmpty>
+            <CommandEmpty>{translateUi("没有匹配的会话", "No matching conversations")}</CommandEmpty>
             {sessions.map((session) => (
               <CommandItem
                 data-checked={session.id === value}

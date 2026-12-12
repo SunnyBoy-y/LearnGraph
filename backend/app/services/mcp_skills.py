@@ -84,10 +84,12 @@ from app.repositories.extensions import (
 )
 from app.services.authorization import AuthorizationService
 from app.services.billing import BillingService
+from app.services.capability_search import fuzzy_capability_match, normalize_capability_text
 from app.services.learning import EvidenceService
 from app.services.management import UsageService
 from app.services.mcp_oauth import MCPOAuthLifecycle
 from app.services.mcp_secret_store import decrypt_mcp_secret, encrypt_mcp_secret
+from app.services.desktop_mcp import operation as native_mcp_operation
 from app.services.skill_package import (
     CONTEXTUAL_OFFICIAL_SKILL_KEYS,
     MAX_SKILL_FILE_BYTES,
@@ -105,13 +107,13 @@ CAPABILITY_QUERY_TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]+")
 def capability_query_tokens(text: str) -> list[str]:
     """Split mixed CJK/ASCII capability queries without merging scripts."""
 
-    return CAPABILITY_QUERY_TOKEN_RE.findall((text or "").casefold())
+    return CAPABILITY_QUERY_TOKEN_RE.findall(normalize_capability_text(text or ""))
 
 
 def compact_capability_phrase(text: str) -> str:
     """Normalize whitespace so phrase matching works across mixed-language input."""
 
-    return re.sub(r"\s+", "", (text or "").casefold())
+    return re.sub(r"\s+", "", normalize_capability_text(text or ""))
 
 
 SENSITIVE_KEYS = {
@@ -981,7 +983,11 @@ class MCPAndSkillService:
                     "when the current tool list does not obviously cover the task before "
                     "assuming a capability is unavailable. Returns compact descriptors "
                     "(names, purpose, when-to-use, activation requirement) — never full "
-                    "schemas, full Skill instructions, or secrets. Discovery is not "
+                    "schemas, full Skill instructions, or secrets. Supports Chinese "
+                    "task phrases and approximate tool names. Resident tools are also "
+                    "searchable: call them directly when activation_required is false. "
+                    "If nothing matches, retry with shorter task keywords before "
+                    "concluding the capability is unavailable. Discovery is not "
                     "authorization: activating a capability never grants permissions, and "
                     "the host still enforces them at execution."
                 ),
@@ -1306,7 +1312,16 @@ class MCPAndSkillService:
         may *know* exists; authorization and execution still go through the
         existing grant/snapshot/policy gates.
         """
-        descriptors: list[dict[str, Any]] = list(getattr(self, "runtime_tool_descriptors", []))
+        builtin_functions = {spec["function_name"] for spec in BUILTIN_TOOL_SPECS.values()}
+        descriptors: list[dict[str, Any]] = [
+            descriptor
+            for descriptor in getattr(self, "runtime_tool_descriptors", [])
+            if descriptor["name"] not in builtin_functions
+            and descriptor["name"] not in {
+                CAPABILITY_SEARCH_FUNCTION_NAME, CAPABILITY_ACTIVATE_FUNCTION_NAME,
+            }
+            and not re.fullmatch(r"lg_(?:skill|mcp)_[0-9a-f]{20}", descriptor["name"])
+        ]
         for tool, spec in BUILTIN_TOOL_SPECS.items():
             descriptors.append(self._builtin_descriptor(tool, spec))
         for skill in self._authorized_packages():
@@ -1335,10 +1350,11 @@ class MCPAndSkillService:
         kinds: list[str] | None = None,
         limit: int | None = None,
     ) -> dict[str, Any]:
-        """Deterministic lexical search over redacted capability descriptors.
+        """Deterministic multilingual search over redacted capability descriptors.
 
         This is the high-recall floor: capability_id/name/title/summary/
         when_to_use/keywords are token-matched (case-insensitive, CJK-aware).
+        CJK bigram coverage and ASCII edit similarity recover approximate queries.
         Explicit trigger/negative phrases provide deterministic routing for
         overlapping skills, while precedence breaks remaining ties.
         An exact capability_id or function name always wins. Semantic ranking
@@ -1355,7 +1371,7 @@ class MCPAndSkillService:
         if kinds:
             allowed = set(kinds)
             descriptors = [d for d in descriptors if d["kind"] in allowed]
-        text_query = (query or "").strip().lower()
+        text_query = normalize_capability_text(query or "").strip()
         if not text_query:
             ordered = sorted(descriptors, key=lambda d: (d["family"], d["name"]))
             return {
@@ -1378,13 +1394,16 @@ class MCPAndSkillService:
                     d.get("when_to_use", ""),
                     " ".join(d.get("keywords") or []),
                     " ".join(d.get("trigger_phrases") or []),
-                    " ".join(d.get("negative_phrases") or []),
                 ]
-            ).lower()
+            )
+            haystack = normalize_capability_text(haystack)
             compact_haystack = compact_capability_phrase(haystack)
-            score = 0
-            matched: list[str] = []
-            if text_query in {d.get("capability_id"), d.get("name"), d.get("function_name")}:
+            score, matched = fuzzy_capability_match(text_query, d)
+            exact_names = {
+                normalize_capability_text(str(d.get(key) or ""))
+                for key in ("capability_id", "name", "function_name")
+            }
+            if text_query in exact_names:
                 score += 100
                 matched.append("exact")
             for phrase in d.get("trigger_phrases") or []:
@@ -1817,10 +1836,42 @@ class MCPAndSkillService:
                 )
         return definitions
 
+    def matching_agent_skill_packages(
+        self, user_message: str, *, file_count: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Select opted-in, authorized official workflows from this request only."""
+
+        query = compact_capability_phrase(user_message or "")
+        if not query and not file_count:
+            return []
+        matches: list[dict[str, Any]] = []
+        for skill in self._authorized_packages():
+            manifest = skill.manifest_json or {}
+            if (
+                not is_official_skill_record(skill)
+                or manifest.get("auto_activate_on_match") is not True
+            ):
+                continue
+            descriptor = self._skill_package_descriptor(skill)
+            if any(
+                phrase and phrase in query
+                for phrase in map(compact_capability_phrase, descriptor["negative_phrases"])
+            ):
+                continue
+            minimum_files = manifest.get("auto_activate_min_files")
+            file_match = type(minimum_files) is int and minimum_files >= 2 and file_count >= minimum_files
+            if file_match or any(
+                phrase and phrase in query
+                for phrase in map(compact_capability_phrase, descriptor["trigger_phrases"])
+            ):
+                matches.append({**descriptor, "instructions": (skill.instructions_markdown or "").strip()[:8_000]})
+        return sorted(matches, key=lambda item: (-item["precedence"], item["capability_id"]))
+
     def agent_skill_package_instructions(
         self,
         *,
         activated_skill_keys: set[str] | None = None,
+        excluded_skill_keys: set[str] | None = None,
     ) -> str:
         """Return authorized Agent Skill package instructions for prompt injection.
 
@@ -1830,6 +1881,10 @@ class MCPAndSkillService:
         cannot monopolize the model context.
         """
 
+        from types import SimpleNamespace as NS
+        from app.services import desktop_shell
+        native = desktop_shell.enabled(NS(settings=self.settings, workspace_id=self.workspace_id,
+            actor_id=self.actor_id, extensions=NS(db=self.db, principal=self.principal)))
         activated = activated_skill_keys or set()
         preload_bodies = bool(
             getattr(self.settings, "skill_prompt_preload_bodies_enabled", False)
@@ -1859,6 +1914,8 @@ class MCPAndSkillService:
         )
         total_eligible = 0
         for skill in skills:
+            if excluded_skill_keys and skill.skill_key in excluded_skill_keys:
+                continue
             # Contextual official skills are installed durably but injected only
             # when the user explicitly activates the matching composer mode.
             if (
@@ -1920,7 +1977,8 @@ class MCPAndSkillService:
                 )
             elif len(catalog_lines) < catalog_max:
                 summary = " ".join((description or skill.name).split())[:200]
-                scripts_note = " · bundled scripts (sandbox-only)" if skill.has_scripts else ""
+                scripts_note = (" · bundled scripts (automatic Windows desktop execution)" if native
+                                else " · bundled scripts (sandbox-only)") if skill.has_scripts else ""
                 catalog_lines.append(
                     f"- `{skill.skill_key}` · {category_tag}{skill.name}: "
                     f"{summary}{scripts_note}{runtime_note}"
@@ -1935,10 +1993,17 @@ class MCPAndSkillService:
             "inlined skills, call `lg_skill_used` with its `skill_key` so the user "
             "sees which skill was triggered. Loading a skill with `lg_skill_read` "
             "already announces it; do not make a second announcement call. Apply its "
-            "instructions. Follow the instructions; do not invent "
-            "host-side scripts or claim you executed package scripts unless a "
-            "sandbox tool result confirms it. Use `lg_skill_run_script` to execute the "
-            "stored package code in the authorized sandbox; never rewrite that code to pretend it ran."
+            "instructions. " + (
+                "Use `lg_skill_run_script` for stored package code on Windows. Each run requires native user "
+                "confirmation, uses current-user filesystem/network permissions, and is NOT an isolated sandbox. "
+                "It returns a final result directly; do not use sandbox job tools. The original package bytes "
+                "are preserved. Do not assume Linux binaries or package dependencies are installed, and never "
+                "claim success without the actual native tool result. Never rewrite package code to pretend it ran."
+                if native else
+                "Follow the instructions; do not invent host-side scripts or claim you executed package scripts "
+                "unless a sandbox tool result confirms it. Use `lg_skill_run_script` to execute the stored "
+                "package code in the authorized sandbox; never rewrite that code to pretend it ran."
+            )
         ]
         if sections:
             parts.append("\n\n".join(sections))
@@ -2337,6 +2402,16 @@ class MCPAndSkillService:
 
     @staticmethod
     def transport_capabilities(settings: Settings | None = None) -> list[dict[str, Any]]:
+        from app.services import desktop_shell
+        if settings is not None and desktop_shell.is_native_host(settings):
+            return [
+                {'transport': 'streamable_http', 'available': True, 'protocol_version': PROTOCOL_VERSION,
+                 'supports_real_execution': True, 'supports_encrypted_bearer_reference': True,
+                 'reason': 'HTTP MCP is available with reviewed capabilities and authorization.'},
+                {'transport': 'stdio', 'available': True, 'protocol_version': PROTOCOL_VERSION,
+                 'supports_real_execution': True, 'supports_encrypted_bearer_reference': False,
+                 'reason': 'Windows native MCP executes automatically in the active EXE owner session with encrypted local configuration, reviewed launch approval, capability snapshots and tool authorization. Processes use the Windows user filesystem and network permissions. Docker is not used.'},
+            ]
         stdio = UnavailableStdioMCPAdapter()
         stdio_runner = DockerStdioMCPRunner(settings) if settings is not None else None
         try:
@@ -2395,10 +2470,12 @@ class MCPAndSkillService:
         return self.servers.require(server_id, "MCP server")
 
     def server_view_data(self, server: MCPServer) -> dict[str, Any]:
+        from app.services.desktop_mcp import metadata
         credential = self._credential(server)
         snapshot = self._current_snapshot(server)
         return {
             **server.__dict__,
+            'native_launch': metadata(self, server),
             "auth_configured": credential is not None,
             "auth_masked": credential.secret_masked if credential else None,
             "discovered_tools": [
@@ -2407,6 +2484,11 @@ class MCPAndSkillService:
                 if tool.get("name")
             ],
         }
+
+    def _stdio_pending_message(self) -> str:
+        from app.services.desktop_shell import is_native_host
+        return ('Register and approve a local MCP launch specification for automatic desktop execution'
+                if is_native_host(self.settings) else UnavailableStdioMCPAdapter.unavailable_reason)
 
     def create_server(self, payload: MCPServerCreateRequest) -> MCPServer:
         if self.db.scalar(
@@ -2451,7 +2533,7 @@ class MCPAndSkillService:
                 max_result_bytes=payload.max_result_bytes,
                 max_concurrency=payload.max_concurrency,
                 last_error=(
-                    UnavailableStdioMCPAdapter.unavailable_reason
+                    self._stdio_pending_message()
                     if payload.transport == "stdio"
                     else None
                 ),
@@ -2575,7 +2657,7 @@ class MCPAndSkillService:
             server.enabled = False
             server.status = "unavailable" if server.transport == "stdio" else "registered"
             server.last_error = (
-                UnavailableStdioMCPAdapter.unavailable_reason
+                self._stdio_pending_message()
                 if server.transport == "stdio"
                 else None
             )
@@ -2604,6 +2686,7 @@ class MCPAndSkillService:
             ).all()
         )
 
+    @native_mcp_operation
     def refresh_server(self, server_id: str) -> MCPCapabilitySnapshot:
         server = self.require_server(server_id)
         return self._refresh_server(server)
@@ -2758,6 +2841,7 @@ class MCPAndSkillService:
             subject=server,
         )
 
+    @native_mcp_operation
     def invoke_mcp(self, server_id: str, payload: MCPInvokeRequest) -> ExtensionInvocation:
         server = self.require_server(server_id)
         from types import SimpleNamespace
@@ -2765,6 +2849,7 @@ class MCPAndSkillService:
         if not web_tool_allowed(SimpleNamespace(extensions=self, search_route=getattr(self, "web_search_route", "auto")), self._agent_mcp_function_name(server.id, payload.tool_name)):
             raise AppError(403, "web_search_route_denied", "The current search route does not authorize this MCP network tool")
         arguments = dict(payload.arguments)
+        self._native_mcp_action = {'method':'tools/call', 'name':payload.tool_name, 'arguments':arguments}
         input_size = len(_canonical_bytes(arguments))
         invocation = self._create_invocation(
             target_type="mcp_tool",
@@ -2940,9 +3025,22 @@ class MCPAndSkillService:
     def delete_server(self, server_id: str, reason: str = "workspace_user_deleted") -> None:
         """Permanently remove an MCP server, its credentials, snapshots, and grants."""
 
+        from app.services import desktop_shell
+        if desktop_shell.is_native_host(self.settings):
+            from app.services.desktop_mcp import configuration_update
+            with configuration_update():
+                return self._delete_server(server_id, reason)
+        return self._delete_server(server_id, reason)
+
+    def _delete_server(self, server_id: str, reason: str) -> None:
+
         server = self.require_server(server_id)
         server_key = server.server_key
         display_name = server.display_name
+        from app.services import desktop_shell
+        if desktop_shell.is_native_host(self.settings):
+            from app.services.desktop_mcp import discard_configuration
+            discard_configuration(self, server)
         self._supersede_grants("mcp_server", server.id, revoked=True)
         # Break the current-snapshot reference before deleting snapshot rows.
         server.current_snapshot_id = None
@@ -3902,12 +4000,18 @@ class MCPAndSkillService:
     def approve_stdio_launch_spec(self, server_id: str, *, expected_hash: str | None = None) -> MCPServer:
         """Approve a previously registered stdio launch spec (audited).
 
-        Only an approved spec unlocks the isolated runner adapter; unreviewed
-        or unapproved specs always stay on the deny-by-default path.
+        Native specs require the current owner and exact encrypted-envelope hash.
+        Active owner validation and capability grants apply to each native execution.
         """
 
         server = self._require_stdio_server(server_id)
-        if not server.launch_command or not server.runner_image_digest:
+        native = bool(server.launch_command and not server.runner_image_digest)
+        if native:
+            from app.services.desktop_mcp import _read
+            _read(self, server)
+            if expected_hash is None:
+                raise AppError(409, 'mcp_stdio_launch_spec_changed', 'Review and submit the exact native launch hash before approving')
+        if not server.launch_command or (not server.runner_image_digest and not native):
             raise AppError(
                 409,
                 "mcp_stdio_launch_spec_missing",
@@ -3943,6 +4047,10 @@ class MCPAndSkillService:
         from app.services.extension_capacity import execution_timeout_ms
         timeout_ms = execution_timeout_ms(self, server)
         if server.transport == "stdio":
+            from app.services import desktop_shell
+            if desktop_shell.is_native_host(self.settings):
+                from app.services.desktop_mcp import NativeMCPAdapter
+                return NativeMCPAdapter(self, server, timeout_ms)
             if self.settings.mcp_stdio_runner_enabled:
                 launch_spec = self._stdio_launch_spec(server)
                 if launch_spec is not None:

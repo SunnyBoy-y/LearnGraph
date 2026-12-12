@@ -7,11 +7,11 @@ def test_personal_preferences_are_durable_and_isolated(client, register_user, au
     headers = auth_headers(token, workspace)
     other = auth_headers(other_token, other_workspace)
     display = BASE + '/user-preferences/chat-display'
-    assert client.get(display, headers=headers).json() == {'value': {}, 'revision': 0}
+    assert client.get(display, headers=headers).json() == {'value': {'stream_stats': True, 'cache_hit': True}, 'revision': 0}
     assert client.patch(display, headers=headers, json={'stream_stats': True}).status_code == 200
     assert client.patch(display, headers=headers, json={'cache_hit': True}).json()['value'] == {'stream_stats': True, 'cache_hit': True}
     assert client.get(display, headers=headers).json() == {'value': {'stream_stats': True, 'cache_hit': True}, 'revision': 2}
-    assert client.get(display, headers=other).json() == {'value': {}, 'revision': 0}
+    assert client.get(display, headers=other).json() == {'value': {'stream_stats': True, 'cache_hit': True}, 'revision': 0}
     assert client.patch(display, headers=headers, json={'cache_hit': 'true'}).status_code == 422
     composer = BASE + '/user-preferences/memory-composer'
     model = {'model': {'provider_id': 'provider', 'model_id': 'model'}}
@@ -44,3 +44,21 @@ def test_workspace_preference_patches_merge_on_the_server(client, register_user,
         'sidebar_project_folders': {'p': True}, 'sidebar_project_sort': 'title_asc', 'theme': 'dark',
     }
     assert client.patch(path, headers=headers, json={'sidebar_project_sort': 'invalid'}).status_code == 422
+
+
+def test_workspace_locale_patch_persists_without_overwriting_other_preferences(client, register_user, auth_headers):
+    token, workspace, _, _ = register_user()
+    headers = auth_headers(token, workspace)
+    path = BASE + '/settings/ui.preferences'
+    assert client.patch(path, headers=headers, json={'theme': 'dark'}).status_code == 200
+
+    for locale in ('en-US', 'zh-CN', 'system'):
+        saved = client.patch(path, headers=headers, json={'locale': locale})
+        assert saved.status_code == 200
+        assert saved.json()['value'] == {'theme': 'dark', 'locale': locale}
+
+    assert client.patch(path, headers=headers, json={'locale': 'invalid'}).status_code == 422
+    assert client.patch(path, headers=headers, json={'unexpected': True}).status_code == 422
+    settings = client.get(BASE + '/settings', headers=headers).json()
+    preferences = next(setting['value'] for setting in settings if setting['key'] == 'ui.preferences')
+    assert preferences == {'theme': 'dark', 'locale': 'system'}

@@ -12,17 +12,14 @@ stream fail with HTTP 400:
 - ``{"type": "null"}`` as a standalone branch inside ``anyOf``/``oneOf``
   — ``null`` is not a valid standalone type in the Gemini subset.
 
-``sanitize_tool_definitions`` folds every tool schema into the shared
-single-``type`` subset before it reaches any provider transport.  The
-runtime still validates tool arguments against its own Pydantic schemas
-(the Agent dispatcher reads optional fields through ``arguments.get``),
-so dropping ``null`` from the model-facing schema never weakens
-execution checks — it only stops the upstream 400.  All other keywords
-(``enum``/``minimum``/``required``/…) are preserved verbatim.
+Normalize simple nullable schemas to a single type with an OpenAPI
+``nullable`` hint. Describe other alternatives without narrowing the
+schema, so every original valid argument remains available to the model.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 _UNION_KEYS = ("anyOf", "oneOf")
@@ -31,17 +28,7 @@ _SCHEMA_MAP_KEYS = ("properties", "$defs", "definitions", "patternProperties")
 
 
 def sanitize_json_schema(node: Any) -> Any:
-    """Return a copy of ``node`` restricted to the shared JSON Schema subset.
-
-    Rules:
-    - ``type`` arrays collapse to the first non-``"null"`` type, keeping a
-      ``nullable`` hint when the original list allowed ``null``.
-    - ``anyOf`` / ``oneOf`` unions collapse to the first non-``"null"``
-      branch; pure ``{"required": [...]}``-constraint branches are merged
-      into the parent ``required`` list instead of being dropped.
-    - Nested ``properties`` / ``items`` / ``$defs`` are sanitized
-      recursively; every other keyword passes through unchanged.
-    """
+    """Copy a schema, retaining all valid alternatives in a compatible form."""
 
     if isinstance(node, list):
         return [sanitize_json_schema(item) for item in node]
@@ -50,49 +37,38 @@ def sanitize_json_schema(node: Any) -> Any:
 
     result: dict[str, Any] = {}
 
-    # 1) type arrays: ["string", "null"] -> type: string (+ nullable)
     raw_type = node.get("type")
-    if isinstance(raw_type, list):
+    if isinstance(raw_type, list) and len(raw_type) == 2 and "null" in raw_type:
         non_null = [item for item in raw_type if item != "null"]
-        result["type"] = non_null[0] if non_null else "string"
-        if "null" in raw_type:
+        if len(non_null) == 1:
             result["nullable"] = True
-    elif raw_type is not None:
-        result["type"] = raw_type
+            result["type"] = non_null[0]
 
-    # 2) anyOf / oneOf unions
-    union_key = next(
-        (key for key in _UNION_KEYS if isinstance(node.get(key), list)),
-        None,
-    )
-    if union_key is not None:
-        branches = [sanitize_json_schema(item) for item in node[union_key]]
-        non_null = [branch for branch in branches if branch.get("type") != "null"]
-        had_null = len(non_null) != len(branches)
-        if non_null and all(set(branch.keys()) <= {"required"} for branch in non_null):
-            # Pure required-constraint union: merge into the parent list.
-            merged: list[str] = []
-            for branch in non_null:
-                for name in branch.get("required", []):
-                    if name not in merged:
-                        merged.append(name)
-            result["required"] = merged
-        elif len(non_null) == 1 or non_null:
-            # One typed branch, or a multi-type union: keep the first typed
-            # branch.  Gemini rejects anyOf outright and LearnGraph revalidates
-            # arguments at dispatch time, so collapsing is safe.
-            branch = non_null[0]
-            for key, value in branch.items():
-                result[key] = value
-            if had_null:
-                result["nullable"] = True
-        else:
-            # Only null branches were present; degrade to a plain string.
-            result["type"] = "string"
-
-    # 3) every remaining keyword, recursing into nested schemas
+    alternative_notes: list[str] = []
     for key, value in node.items():
-        if key == "type" or key in _UNION_KEYS:
+        if key == "not":
+            converted = sanitize_json_schema(value)
+            if converted != value:
+                alternative_notes.append(f"not: {json.dumps(value, ensure_ascii=True, separators=(',', ':'))}")
+            else:
+                result[key] = converted
+            continue
+        if key in _UNION_KEYS and isinstance(value, list) and len(value) == 2 and {"type": "null"} in value:
+            branch = next((item for item in value if item != {"type": "null"}), None)
+            if isinstance(branch, dict) and (
+                isinstance(branch.get("type"), str) or isinstance(branch.get("$ref"), str)
+            ) and not branch.keys() & node.keys() and not branch.keys() & result.keys():
+                # Keep sibling constraints rather than overwriting them on flattening.
+                result.update(sanitize_json_schema(branch))
+                result["nullable"] = True
+                continue
+        if key in _UNION_KEYS and isinstance(value, list):
+            alternative_notes.append(f"{key}: {json.dumps(value, ensure_ascii=True, separators=(',', ':'))}")
+            continue
+        if key == "type" and key in result:
+            continue
+        if key == "type" and isinstance(value, list):
+            alternative_notes.append(f"type: {json.dumps(value, ensure_ascii=True, separators=(',', ':'))}")
             continue
         if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
             result[key] = {
@@ -102,6 +78,10 @@ def sanitize_json_schema(node: Any) -> Any:
             continue
         result[key] = sanitize_json_schema(value)
 
+    if alternative_notes:
+        description = result.get("description")
+        notes = "Accepted alternatives (JSON Schema): " + "; ".join(alternative_notes)
+        result["description"] = f"{description}\n{notes}" if isinstance(description, str) and description else notes
     return result
 
 

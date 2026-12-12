@@ -1,5 +1,7 @@
 """Compact default surface; legacy/specialist tools remain discoverable and callable."""
 
+from app.services.capability_search import TOOL_SEARCH_ALIASES
+
 SANDBOX_CORE = frozenset({
     "sandbox_env_info", "sandbox_exec", "sandbox_get_job", "sandbox_cancel_job",
     "sandbox_read_result", "sandbox_read_file", "sandbox_write_file", "sandbox_edit_file",
@@ -17,7 +19,10 @@ def keywords(name):
               "alert": "告警 通知", "setting": "设置 配置", "memory": "记忆 向量 索引",
               "plugin": "插件 扩展", "skill": "技能 扩展", "subagent": "子代理 委派 并行",
               "notebook": "持久 Python 计算 内核", "git": "代码 仓库 版本", "secret": "密钥 凭据"}
-    return [text for token, text in groups.items() if token in name]
+    return [
+        *[text for token, text in groups.items() if token in name],
+        *TOOL_SEARCH_ALIASES.get(name, ()),
+    ]
 
 
 def compact_definitions(definitions, *, management_names, active_ids, active_families, progressive):
@@ -29,14 +34,14 @@ def compact_definitions(definitions, *, management_names, active_ids, active_fam
     for definition in definitions:
         function = definition["function"]
         name = function["name"]
-        if name in deferred:
-            descriptors.append({
-                "capability_id": f"runtime:{name}", "name": name, "function_name": name,
-                "title": name, "summary": function.get("description", "")[:300],
-                "family": "runtime", "kind": "builtin_tool", "authorized": True,
-                "activation_required": True,
-                "keywords": keywords(name),
-            })
+        # Resident entry points must also be found by a natural-language search.
+        descriptors.append({
+            "capability_id": f"runtime:{name}", "name": name, "function_name": name,
+            "title": name, "summary": function.get("description", "")[:300],
+            "family": "runtime", "kind": "builtin_tool", "authorized": True,
+            "activation_required": name in deferred,
+            "keywords": keywords(name),
+        })
         if not progressive or name not in deferred or f"runtime:{name}" in active_ids or "runtime" in active_families:
             visible.append(definition)
     return visible, descriptors

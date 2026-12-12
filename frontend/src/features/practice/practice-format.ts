@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 export function percent(value: number | null | undefined, digits = 0): string {
   if (value === null || value === undefined) return "—";
   return `${(value * 100).toFixed(digits)}%`;
@@ -57,14 +58,14 @@ export function errorTypeLabel(errorType?: string | null): string {
 // 图谱画布用的是同一套文案；接口里是内部码，不能直接展示。
 const RETRIEVAL_STATE_LABELS: Record<string, string> = {
   unverified: "未学习",
-  due: "待复习",
-  due_soon: "即将复习",
-  fresh: "掌握稳定",
-  relearning: "重新学习",
+  get due() { return translateUi("待复习", "Review due") },
+  get due_soon() { return translateUi("即将复习", "Review soon") },
+  get fresh() { return translateUi("掌握稳定", "Stable mastery") },
+  get relearning() { return translateUi("重新学习", "Relearn") },
 };
 
 const EVIDENCE_STATE_LABELS: Record<string, string> = {
-  none: "暂无证据",
+  get none() { return translateUi("暂无证据", "No evidence yet") },
   single: "单条证据",
   multi: "多条证据",
   cross_time: "跨时段证据",
@@ -78,7 +79,7 @@ export function retrievalStateLabel(state?: string | null): string {
 }
 
 export function evidenceStateLabel(state?: string | null): string {
-  return EVIDENCE_STATE_LABELS[state ?? ""] ?? "暂无证据";
+  return EVIDENCE_STATE_LABELS[state ?? ""] ?? translateUi("暂无证据", "No evidence yet");
 }
 
 /** 知识点 → 图谱节点深链：复用现有图谱页的 `?node=` 定位能力。 */

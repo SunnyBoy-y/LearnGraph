@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Code2, FileText, Sparkles } from "lucide-react";
@@ -127,6 +128,7 @@ export function ArtifactPreview({ card, onKindResolved, version, workspaceId }: 
   version?: number;
   workspaceId: string;
 }) {
+  useUiLocale();
   const containerRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   const [scale, setScale] = useState(0.4);
@@ -183,7 +185,7 @@ export function ArtifactPreview({ card, onKindResolved, version, workspaceId }: 
       ) : preview.isError ? (
         <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
           <p className="line-clamp-2 text-xs text-destructive">{preview.error.message || "加载预览失败"}</p>
-          <Button className="relative z-10" onClick={() => void preview.refetch()} size="xs" type="button" variant="outline">重新加载</Button>
+          <Button className="relative z-10" onClick={() => void preview.refetch()} size="xs" type="button" variant="outline">{translateUi("重新加载", "Reload")}</Button>
         </div>
       ) : card.card_type === DECLARATIVE_COMPONENT_CARD_TYPE ? (
         <div className="pointer-events-none h-full overflow-hidden p-3">

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState } from "react";
 import { toast } from '@/lib/notifications';
 
@@ -10,12 +11,13 @@ import { toast } from '@/lib/notifications';
 export function MiddleEllipsis({
   text,
   className,
-  copyToast = "会话 ID 已复制",
+  copyToast = translateUi("会话 ID 已复制", "Conversation ID copied"),
 }: {
   text: string;
   className?: string;
   copyToast?: string;
 }) {
+  useUiLocale();
   const ref = useRef<HTMLSpanElement>(null);
   const [display, setDisplay] = useState(text);
 
@@ -75,7 +77,7 @@ export function MiddleEllipsis({
       await navigator.clipboard.writeText(text);
       toast.success(copyToast);
     } catch {
-      toast.error("复制失败");
+      toast.error(translateUi("复制失败", "Copy failed"));
     }
   };
 

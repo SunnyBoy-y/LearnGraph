@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -56,6 +57,7 @@ function splitFrontmatter(markdown: string): {
 
 /** Lightweight MVP editor for agent_skill_package file trees (D-081). */
 export function SkillPackageEditor({ skill }: { skill: Skill }) {
+  useUiLocale();
   const { confirm, dialog } = useActionConfirmation();
   const queryClient = useQueryClient();
   const [selectedPath, setSelectedPath] = useState("SKILL.md");
@@ -103,7 +105,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
       toast.success(
         result.reauthorization_required
           ? "已保存；内容变更，需重新授权"
-          : "已保存",
+          : translateUi("已保存", "Saved"),
       );
       void queryClient.invalidateQueries({ queryKey: ["skill-files", skill.id] });
       void queryClient.invalidateQueries({
@@ -257,7 +259,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
             variant="outline"
           >
             <Languages className="size-3" />
-            翻译
+            {translateUi("翻译", "Translate")}
           </Button>
           <Button
             onClick={() => {
@@ -268,7 +270,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
             variant="ghost"
           >
             <RefreshCcw className="size-3" />
-            刷新
+            {translateUi("刷新", "Refresh")}
           </Button>
         </div>
       </div>
@@ -349,7 +351,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
                     : semanticReport.verdict === "warn"
                       ? "警告"
                       : "不通过"}{" "}
-                  · {semanticReport.risk_score}分
+                  · {semanticReport.risk_score}{translateUi("分", " points")}
                 </Badge>
                 <span className="text-muted-foreground">
                   {semanticReport.model_id}
@@ -435,7 +437,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
                 variant="ghost"
               >
                 <FolderPlus className="size-3" />
-                目录
+                {translateUi("目录", "Contents")}
               </Button>
             </div>
           </div>
@@ -455,7 +457,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
                   variant={previewing ? "ghost" : "secondary"}
                 >
                   <PencilLine className="size-3" />
-                  编辑
+                  {translateUi("编辑", "Edit")}
                 </Button>
                 <Button
                   className="rounded-none border-l"
@@ -464,7 +466,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
                   variant={previewing ? "secondary" : "ghost"}
                 >
                   <Eye className="size-3" />
-                  预览
+                  {translateUi("预览", "Preview")}
                 </Button>
               </div>
             ) : null}
@@ -474,7 +476,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
               size="xs"
             >
               <Save className="size-3" />
-              保存
+              {translateUi("保存", "Save")}
             </Button>
             <Button
               disabled={
@@ -483,13 +485,13 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
                 !selectedPath
               }
               onClick={() => {
-                confirm({ title: `删除 ${selectedPath}？`, description: "此文件将从技能包中移除。", label: "删除", destructive: true, run: () => remove.mutate() });
+                confirm({ title: `删除 ${selectedPath}？`, description: "此文件将从技能包中移除。", label: translateUi("删除", "Delete"), destructive: true, run: () => remove.mutate() });
               }}
               size="xs"
               variant="ghost"
             >
               <Trash2 className="size-3" />
-              删除
+              {translateUi("删除", "Delete")}
             </Button>
           </div>
           {file.isPending ? (

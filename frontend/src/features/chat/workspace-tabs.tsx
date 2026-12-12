@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getFile } from '@/api/files'
 import { getSession } from '@/api/session-browser'
@@ -36,12 +37,14 @@ import {
   WORKSPACE_SPLIT_SESSION_PARAM,
   serializeWorkbenchTabs,
   workspaceToolLabels,
+  getWorkspaceToolLabel,
   toolTab,
   type SavedWorkbenchTab,
   type WorkspaceTabsState,
   type WorkspaceTab,
   type WorkspaceTool,
 } from './workspace-tabs-state'
+import { useI18n } from '@/lib/i18n'
 import { MOTION_DURATION_MS, MOTION_EASE, MOTION_SPRING_TAB, usePrefersReducedMotion } from '@/lib/motion'
 import './workspace-tabs.css'
 
@@ -106,9 +109,11 @@ async function restoreWorkbenchTab(saved: SavedWorkbenchTab, headers: HeadersIni
 }
 
 function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voiceEnabled, settingsReady, railVisible, onBack, selection, selectionParentId, onCloseSelection, renderTool }: Props) {
+  const { tx } = useI18n()
   const contextMenu = useContextMenu()
   const serverTabs = useUserPreference<SavedWorkbenchTab[]>(WORKBENCH_TABS_PATH, workspaceId)
   const [state, setState] = useState(() => readWorkspaceTabs(workspaceId, serverTabs.scope.userId))
+  const [sourcesLauncherId, setSourcesLauncherId] = useState<string>()
   const [hydratedRevision, setHydratedRevision] = useState<number>()
   const [savingTabs, setSavingTabs] = useState(false)
   const saveLock = useRef(false)
@@ -158,7 +163,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
       setState(transform)
     }).catch(error => {
       if (error instanceof ApiError && error.status === 409) void serverTabs.refetch()
-      toast.error(error instanceof ApiError && error.status === 409 ? '另一设备已更新工作台标签，请重试。' : '标签设置保存失败，请重试。')
+      toast.error(error instanceof ApiError && error.status === 409 ? translateUi("另一设备已更新工作台标签，请重试。", "Another device updated workspace tabs. Please retry.") : translateUi("标签设置保存失败，请重试。", "Failed to save tab settings. Please retry."))
     }).finally(() => {
       saveLock.current = false
       setSavingTabs(false)
@@ -186,7 +191,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
     if (openedSplit.current === request) return
     openedSplit.current = request
     if (splitRequest.data && requestedSplit !== sessionId) setState(current => openWorkspaceTab(current, chatTab(splitRequest.data)))
-    else if (splitRequest.isError) toast.error('无法打开这个会话')
+    else if (splitRequest.isError) toast.error(translateUi("无法打开这个会话", "Unable to open this conversation"))
     const params = new URLSearchParams(location.search)
     params.delete(WORKSPACE_SPLIT_SESSION_PARAM)
     navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { replace: true, state: location.state })
@@ -203,7 +208,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
     const request = `${location.key}:${requestedArtifact}`
     if (!requestedArtifact || openedArtifact.current === request || (!artifactRequest.data && !artifactRequest.isError)) return
     openedArtifact.current = request
-    if (!artifactRequest.data) { toast.error('产物不存在、已删除或无权访问。'); return }
+    if (!artifactRequest.data) { toast.error(translateUi("产物不存在、已删除或无权访问。", "This artifact does not exist, was deleted or is inaccessible.")); return }
     const { preview_snapshot: _snapshot, ...artifact } = artifactRequest.data
     setState(current => openWorkspaceTab(current, { id: `artifact:${encodeURIComponent(artifact.card_id)}`, kind: 'artifact', title: artifact.title, artifact }))
   }, [location.key, requestedArtifact, artifactRequest.data, artifactRequest.isError])
@@ -213,7 +218,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
     const request = `${location.key}:${requestedFile}`
     if (!requestedFile || openedRequest.current === request || (!storedFile.data && !storedFile.isError)) return
     openedRequest.current = request
-    if (storedFile.isError) { toast.error('文件不存在、已删除或无权访问。'); return }
+    if (storedFile.isError) { toast.error(translateUi("文件不存在、已删除或无权访问。", "This file does not exist, was deleted or is inaccessible.")); return }
     const file = storedFile.data!
     const sourceSessionId = file.source_session_id ?? ''
     const data: SessionFile = { file_id: file.id, filename: file.original_name, mime_type: file.mime_type, size_bytes: file.size_bytes, path: null, origin: file.origin ?? 'other', source: file.source ?? null, relation: null, message_id: null, is_image: file.mime_type.startsWith('image/'), storage_status: file.storage_status, prompt_summary: null, created_at: file.created_at }
@@ -263,7 +268,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
   useEffect(() => {
     if (!selection) return
     const record = ensureSelectionExplanationRecord(selection, selection.parentSessionId)
-    const tab: WorkspaceTab = { id: `chat:selection:${record.id}`, kind: 'chat', title: `划词解释 · ${record.selectedText.replace(/\s+/gu, ' ').slice(0, 24)}`, sessionId: record.explanationSessionId }
+    const tab: WorkspaceTab = { id: `chat:selection:${record.id}`, kind: 'chat', title: translateUi("划词解释 · {v0}", "Text explanation · {v0}", { v0: String(record.selectedText.replace(/\s+/gu, ' ').slice(0, 24)) }), sessionId: record.explanationSessionId }
     const known = state.tabs.find(item => item.id === tab.id || (tab.sessionId && item.sessionId === tab.sessionId))
     setSelections(current => ({ ...current, [known?.id ?? tab.id]: { detail: { ...selection, recordId: record.id }, parent: selectionParentId } }))
     setState(current => openWorkspaceTab(current, tab))
@@ -351,7 +356,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
           )
         })
         .catch(() => {
-          toast.error('无法打开目标学习材料')
+          toast.error(translateUi("无法打开目标学习材料", "Unable to open learning source"))
         })
     })
   }, [state.tabs, sessionId])
@@ -378,6 +383,11 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
     const tab = nextLauncher()
     setState(current => openWorkspaceTab(current, tab))
   }
+  const openSources = () => {
+    const tab = state.tabs.find(tab => tab.kind === 'launcher') ?? nextLauncher()
+    setSourcesLauncherId(tab.id)
+    setState(current => openWorkspaceTab(current, tab))
+  }
   const openFromLauncher = (launcherId: string, tab: WorkspaceTab) => {
     setState(current => replaceWorkspaceLauncher(current, launcherId, tab))
   }
@@ -401,11 +411,11 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
     setCreating(true)
     try {
       const sourceId = sessionId && sessionId !== 'new' ? sessionId : undefined
-      const created = await createSession({ title: sourceId ? '侧边追问' : '侧边对话', session_kind: 'side', parent_session_id: session?.parent_session_id ?? sourceId, project_id: projectId, reference_session_id: sourceId })
+      const created = await createSession({ title: sourceId ? translateUi("侧边追问", "Side follow-up") : translateUi("侧边对话", "Side conversation"), session_kind: 'side', parent_session_id: session?.parent_session_id ?? sourceId, project_id: projectId, reference_session_id: sourceId })
       cacheCreatedSession(client, workspaceId, created)
       openFromLauncher(launcherId, chatTab(created))
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '创建侧边会话失败')
+      toast.error(error instanceof Error ? error.message : translateUi("创建侧边会话失败", "Failed to create side conversation"))
     } finally {
       creatingRef.current = false
       setCreating(false)
@@ -422,9 +432,9 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
 
   return <div className="chat-graph-rail workspace-tabs">
     <div className="chat-graph-rail__switch workspace-tabs__bar">
-      <Button className="workspace-tabs__back" size="icon-xs" variant="ghost" aria-label="返回主区" onClick={onBack}><ArrowLeft size={16} /></Button>
+      <Button className="workspace-tabs__back" size="icon-xs" variant="ghost" aria-label={translateUi("返回主区", "Return to main view")} onClick={onBack}><ArrowLeft size={16} /></Button>
       {overflow.left && (
-        <Button className="workspace-tabs__scroll-btn" size="icon-xs" variant="ghost" aria-label="向左滚动标签" onClick={() => scrollStrip(-1)}>
+        <Button className="workspace-tabs__scroll-btn" size="icon-xs" variant="ghost" aria-label={translateUi("向左滚动标签", "Scroll tabs left")} onClick={() => scrollStrip(-1)}>
           <ChevronLeft size={15} />
         </Button>
       )}
@@ -432,7 +442,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
       <div
         className="workspace-tabs__strip"
         role="tablist"
-        aria-label="右侧工作区"
+        aria-label={translateUi("右侧工作区", "Right workspace")}
         ref={strip}
         onScroll={updateOverflow}
         onWheel={event => {
@@ -445,19 +455,25 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
       >
         {visible.map((tab, index) => {
           const Icon = toolIcons[tab.kind]
-          const title = tab.alias || tab.title
+          const defaultTitle =
+            tab.kind === 'launcher'
+              ? tx('新标签页', 'New tab')
+              : Object.hasOwn(workspaceToolLabels, tab.kind)
+                ? getWorkspaceToolLabel(tab.kind as WorkspaceTool)
+                : tab.title
+          const title = tab.alias || defaultTitle
           const isActive = tab.id === activeId
           const target: ContextTarget = { kind: 'workspace-tab', id: tab.id, title, actions: () => [
             ...(tab.kind === 'launcher' ? [] : [
-              { id: 'pin', label: tab.pinned ? '取消固定' : '固定标签', disabled: !tabsReady, run: () => changeSavedTabs(current => ({ ...current, tabs: current.tabs.map(item => item.id === tab.id ? { ...item, pinned: !item.pinned } : item) })) },
-              { id: 'rename', label: '重命名标签', disabled: !tabsReady, run: () => setRename({ id: tab.id, text: title }) },
+              { id: 'pin', label: tab.pinned ? translateUi("取消固定", "Unpin") : translateUi("固定标签", "Pin tab"), disabled: !tabsReady, run: () => changeSavedTabs(current => ({ ...current, tabs: current.tabs.map(item => item.id === tab.id ? { ...item, pinned: !item.pinned } : item) })) },
+              { id: 'rename', label: translateUi("重命名标签", "Rename tab"), disabled: !tabsReady, run: () => setRename({ id: tab.id, text: title }) },
             ]),
             ...(tab.sessionId ? [
-              { id: 'promote', label: '移至主区', disabled: runs[tab.id] === 'running', run: () => promote(tab, false) },
-              { id: 'swap', label: '交换主副会话', disabled: !sessionId || sessionId === 'new' || runs[tab.id] === 'running', run: () => promote(tab, true) },
+              { id: 'promote', label: translateUi("移至主区", "Move to main view"), disabled: runs[tab.id] === 'running', run: () => promote(tab, false) },
+              { id: 'swap', label: translateUi("交换主副会话", "Swap main and side conversations"), disabled: !sessionId || sessionId === 'new' || runs[tab.id] === 'running', run: () => promote(tab, true) },
             ] : []),
-            { id: 'close-others', label: '关闭其他标签', disabled: !visible.some(item => item.id !== tab.id && !item.pinned), run: () => { setState(current => ensureWorkspaceTabs({ ...removeWorkspaceTabs(current, item => item.id !== tab.id && !item.pinned), activeId: tab.id }, nextLauncher)); if (selection && !selections[tab.id]) onCloseSelection?.() } },
-            { id: 'close', label: '关闭标签', disabled: tab.pinned, run: () => close(tab.id) },
+            { id: 'close-others', label: translateUi("关闭其他标签", "Close other tabs"), disabled: !visible.some(item => item.id !== tab.id && !item.pinned), run: () => { setState(current => ensureWorkspaceTabs({ ...removeWorkspaceTabs(current, item => item.id !== tab.id && !item.pinned), activeId: tab.id }, nextLauncher)); if (selection && !selections[tab.id]) onCloseSelection?.() } },
+            { id: 'close', label: translateUi("关闭标签", "Close tab"), disabled: tab.pinned, run: () => close(tab.id) },
           ] }
           return <motion.div
             key={tab.id}
@@ -470,13 +486,13 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
             data-drop={tab.id === dragOver}
           >
             <div {...contextMenu.bind(target)} className="workspace-tabs__item-surface" draggable={!rename && tabsReady} onDragStart={event => { dragged.current = tab.id; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', title) }} onDragEnd={() => { dragged.current = undefined; setDragOver(undefined) }} onDragOver={event => { if (dragged.current) { event.preventDefault(); setDragOver(tab.id) } }} onDrop={event => { if (!dragged.current) return; event.preventDefault(); const from = dragged.current; changeSavedTabs(current => moveWorkspaceTab(current, from, tab.id)); setDragOver(undefined) }}>
-            {rename?.id === tab.id ? <form onSubmit={event => { event.preventDefault(); const alias = rename.text.trim(); changeSavedTabs(current => ({ ...current, tabs: current.tabs.map(item => item.id === tab.id ? { ...item, alias: alias || undefined } : item) })); setRename(undefined) }}><Input autoFocus aria-label="标签名称" maxLength={80} value={rename.text} onChange={event => setRename({ id: tab.id, text: event.target.value })} onBlur={() => setRename(undefined)} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setRename(undefined) } }} /></form> : <button type="button" role="tab" id={`${domId}-tab-${tab.id}`} aria-controls={`${domId}-panel-${tab.id}`} aria-selected={isActive} tabIndex={isActive ? 0 : -1} title={title} onClick={() => activate(tab.id)} onKeyDown={event => {
+            {rename?.id === tab.id ? <form onSubmit={event => { event.preventDefault(); const alias = rename.text.trim(); changeSavedTabs(current => ({ ...current, tabs: current.tabs.map(item => item.id === tab.id ? { ...item, alias: alias || undefined } : item) })); setRename(undefined) }}><Input autoFocus aria-label={translateUi("标签名称", "Tab name")} maxLength={80} value={rename.text} onChange={event => setRename({ id: tab.id, text: event.target.value })} onBlur={() => setRename(undefined)} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setRename(undefined) } }} /></form> : <button type="button" role="tab" id={`${domId}-tab-${tab.id}`} aria-controls={`${domId}-panel-${tab.id}`} aria-selected={isActive} tabIndex={isActive ? 0 : -1} title={title} onClick={() => activate(tab.id)} onKeyDown={event => {
               if (event.key === 'Delete' && !tab.pinned) { event.preventDefault(); close(tab.id); return }
               const next = event.key === 'ArrowRight' ? (index + 1) % visible.length : event.key === 'ArrowLeft' ? (index + visible.length - 1) % visible.length : event.key === 'Home' ? 0 : event.key === 'End' ? visible.length - 1 : -1
               if (next === -1) return
               event.preventDefault(); activate(visible[next].id); document.getElementById(`${domId}-tab-${visible[next].id}`)?.focus()
             }}>
-              {runs[tab.id] === 'running' ? <LoaderCircle size={14} className={railVisible ? 'animate-spin' : undefined} aria-label="正在生成" /> : runs[tab.id] === 'done' ? <Check size={14} aria-label="后台已结束" /> : <Icon size={14} />}
+              {runs[tab.id] === 'running' ? <LoaderCircle size={14} className={railVisible ? 'animate-spin' : undefined} aria-label={translateUi("正在生成", "Generating")} /> : runs[tab.id] === 'done' ? <Check size={14} aria-label={translateUi("后台已结束", "Background task finished")} /> : <Icon size={14} />}
               <span>{title}</span>
             </button>}
             <button {...contextMenu.trigger(target)} type="button" className="workspace-tabs__menu" aria-label={`${title}的操作`}><MoreHorizontal size={14} /></button>
@@ -489,11 +505,11 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
       </LayoutGroup>
       <div className="workspace-tabs__actions">
         {overflow.right && (
-          <Button className="workspace-tabs__scroll-btn" size="icon-xs" variant="ghost" aria-label="向右滚动标签" onClick={() => scrollStrip(1)}>
+          <Button className="workspace-tabs__scroll-btn" size="icon-xs" variant="ghost" aria-label={translateUi("向右滚动标签", "Scroll tabs right")} onClick={() => scrollStrip(1)}>
             <ChevronRight size={15} />
           </Button>
         )}
-        <Button className="workspace-tabs__add" aria-label="打开工作台标签" size="icon-xs" variant="ghost" title="新标签页" onClick={openLauncher}><Plus size={17} /></Button>
+        <Button className="workspace-tabs__add" aria-label={translateUi("打开工作台标签", "Open workspace tab")} size="icon-xs" variant="ghost" title={translateUi("新标签页", "New tab")} onClick={openLauncher}><Plus size={17} /></Button>
       </div>
     </div>
     {launcher && (
@@ -501,6 +517,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
         <NewTabPage
           workspaceId={workspaceId}
           launcherId={launcher.id}
+          initialView={launcher.id === sourcesLauncherId ? 'file' : 'home'}
           mainSessionId={sessionId}
           projectId={projectId}
           voiceEnabled={voiceEnabled}
@@ -512,13 +529,13 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
         />
       </div>
     )}
-    {active && active.kind !== 'chat' && active.kind !== 'launcher' && <div className="chat-graph-rail__panel" role="tabpanel" id={`${domId}-panel-${active.id}`} aria-labelledby={`${domId}-tab-${active.id}`} key={active.id}>{active.kind === 'file' ? (railVisible && active.file ? <Suspense fallback={<p role="status">正在打开文件…</p>}><SessionFilePreviewTab workspaceId={workspaceId} sessionId={active.file.sessionId} file={active.file.data} resourceId={active.file.data.file_id ?? active.id} /></Suspense> : null) : active.kind === 'artifact' ? (railVisible && active.artifact ? <Suspense fallback={<p role="status">正在打开产物…</p>}><ArtifactPreview workspaceId={workspaceId} card={active.artifact} /></Suspense> : null) : renderTool(active.kind, openFile)}</div>}
+    {active && active.kind !== 'chat' && active.kind !== 'launcher' && <div className="chat-graph-rail__panel" role="tabpanel" id={`${domId}-panel-${active.id}`} aria-labelledby={`${domId}-tab-${active.id}`} key={active.id}>{active.kind === 'file' ? (railVisible && active.file ? <Suspense fallback={<p role="status">{translateUi("正在打开文件…", "Opening file…")}</p>}><SessionFilePreviewTab workspaceId={workspaceId} sessionId={active.file.sessionId} file={active.file.data} resourceId={active.file.data.file_id ?? active.id} onOpenSources={openSources} /></Suspense> : null) : active.kind === 'artifact' ? (railVisible && active.artifact ? <Suspense fallback={<p role="status">{translateUi("正在打开产物…", "Opening artifact…")}</p>}><ArtifactPreview workspaceId={workspaceId} card={active.artifact} /></Suspense> : null) : renderTool(active.kind, openFile)}</div>}
     {mountedChats.map(saved => {
       const tab = state.tabs.find(item => item.id === saved.id) ?? saved
       const details = selections[tab.id]
       const shown = activeId === tab.id
       return <div key={tab.id} role="tabpanel" id={`${domId}-panel-${tab.id}`} aria-labelledby={`${domId}-tab-${tab.id}`} className="chat-graph-rail__panel" data-state={shown ? 'active' : 'inactive'} hidden={!shown} inert={!shown || undefined}>
-        <Suspense fallback={<p role="status">正在打开会话…</p>}><SideConversationRail workspaceId={workspaceId} currentSessionId={details?.detail.parentSessionId ?? tab.sessionId} creationParentSessionId={details?.parent} focusSessionId={tab.sessionId} selectionDetail={details?.detail}
+        <Suspense fallback={<p role="status">{translateUi("正在打开会话…", "Opening conversation…")}</p>}><SideConversationRail workspaceId={workspaceId} currentSessionId={details?.detail.parentSessionId ?? tab.sessionId} creationParentSessionId={details?.parent} focusSessionId={tab.sessionId} selectionDetail={details?.detail}
           workspaceTab={{ visible: shown && railVisible, mainSessionId: sessionId, title: tab.alias || tab.title, promote: tab.sessionId && runs[tab.id] !== 'running' ? () => promote(tab, false) : undefined,
             onTitle: (id, title) => setState(current => ({ ...current, tabs: current.tabs.filter(item => item.id === tab.id || item.sessionId !== id).map(item => item.id === tab.id && (item.title !== title || item.sessionId !== id) ? { ...item, sessionId: id, title } : item) })),
             onRunning: (running) => setRuns(current => ({ ...current, [tab.id]: running ? 'running' : shown && railVisible ? undefined : 'done' }) as typeof current),

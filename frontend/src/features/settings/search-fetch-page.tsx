@@ -1,7 +1,8 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useSettingsDirty } from '@/lib/settings-dirty';
 import { AdvancedSettings, SettingsSection } from './settings-primitives';
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { CircleAlert, Plus, RefreshCcw, SquareCheck } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { toast } from '@/lib/notifications';
@@ -57,8 +58,9 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useListSelection } from "@/lib/list-selection";
+import { useDesktopDeployment } from "@/lib/deployment-profile";
 import { workspaceResourcePrefix } from "@/lib/query-keys";
-import type { WebFetchChannel } from "@/types/fetch-authorization";
+import type { WebFetchChannel, WebFetchRuntimeSettings } from "@/types/fetch-authorization";
 import type {
   EgressAuthorizationDecision,
   EgressAuthorizationRequest,
@@ -71,11 +73,11 @@ const FETCH_CHANNEL_LABELS: Record<WebFetchChannel, string> = {
 };
 
 const STATUS_FILTERS: Array<{ value: string; label: string }> = [
-  { value: "", label: "全部" },
-  { value: "pending", label: "待审批" },
-  { value: "approved", label: "已允许" },
-  { value: "denied", label: "已拒绝" },
-  { value: "expired", label: "已过期" },
+  { value: "", get label() { return translateUi("全部", "All") } },
+  { value: "pending", get label() { return translateUi("待审批", "Awaiting approval") } },
+  { value: "approved", get label() { return translateUi("已允许", "Allowed") } },
+  { value: "denied", get label() { return translateUi("已拒绝", "Denied") } },
+  { value: "expired", get label() { return translateUi("已过期", "Expired") } },
   { value: "consumed", label: "已消费" },
 ];
 
@@ -93,11 +95,12 @@ function DecisionButtons({
   onDecide: (decision: EgressAuthorizationDecision) => void;
   busy: boolean;
 }) {
+  useUiLocale();
   if (request.status !== "pending") return null;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Button disabled={busy} onClick={() => onDecide("allow_once")} size="sm" variant="outline">
-        允许一次
+        {translateUi("允许一次", "Allow once")}
       </Button>
       <Button
         disabled={busy}
@@ -106,22 +109,22 @@ function DecisionButtons({
         title="写入工作区出站允许列表"
         variant="outline"
       >
-        总是允许
+        {translateUi("总是允许", "Always allow")}
       </Button>
       <Button disabled={busy} onClick={() => onDecide("deny")} size="sm" variant="outline">
-        拒绝
+        {translateUi("拒绝", "Deny")}
       </Button>
     </div>
   );
 }
 
 /** 网页抓取通道设置（工作区级：沙箱开关 + 通道优先级）。 */
-function FetchChannelSettings() {
+function FetchChannelSettings({ nativeDesktop, settingsQuery }: {
+  nativeDesktop: boolean;
+  settingsQuery: UseQueryResult<WebFetchRuntimeSettings, Error>;
+}) {
+  useUiLocale();
   const queryClient = useQueryClient();
-  const settingsQuery = useQuery({
-    queryKey: ["fetch-authorization-settings"],
-    queryFn: getWebFetchSettings,
-  });
   const save = useMutation({
     mutationFn: updateWebFetchSettings,
     onSuccess: (next) => {
@@ -160,7 +163,9 @@ function FetchChannelSettings() {
     next.splice(Math.min(rank - 1, next.length), 0, channel);
     return next;
   };
-  const effectiveLabel = data?.sandbox_effective && data.effective_channel === "sandbox"
+  const effectiveLabel = data?.effective_channel === "native"
+    ? translateUi("本机网络抓取", "Native host fetch")
+    : data?.sandbox_effective && data.effective_channel === "sandbox"
     ? "沙箱隔离抓取"
     : data?.effective_channel === "remote"
       ? "远程抓取 Provider"
@@ -169,7 +174,7 @@ function FetchChannelSettings() {
         : "当前无可用抓取通道";
   if (settingsQuery.isPending) return <LoadingState label="正在读取抓取设置…" />;
   if (settingsQuery.isError) return <ErrorState message={settingsQuery.error.message} />;
-  return (
+  const channelSettings = (
     <div className="space-y-5">
       <div className="flex items-start justify-between gap-4">
         <div className="space-y-1">
@@ -248,15 +253,78 @@ function FetchChannelSettings() {
           status={data?.effective_channel ? "healthy" : "failed"}
         />
         <Button disabled={!dirty || save.isPending} onClick={() => save.mutate({ sandbox_enabled: sandboxEnabled, priority })} size="sm">
-          {save.isPending ? "保存中…" : "保存设置"}
+          {save.isPending ? translateUi("保存中…", "Saving…") : "保存设置"}
         </Button>
       </div>
+    </div>
+  );
+  if (!nativeDesktop || !data) return channelSettings;
+  const nativeReady = data.native_effective === true && data.effective_channel === "native";
+  const nativeStatusKnown = typeof data.native_effective === "boolean";
+  const browserKnown = typeof data.native_browser_available === "boolean";
+  const browserName = data.native_browser_name?.trim() || "Chrome / Edge";
+  return (
+    <div className="space-y-5">
+      <section aria-label={translateUi("本机网页抓取", "Native web fetch")} className="space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <p className="text-sm font-medium">{translateUi("本机网络", "Host network")}</p>
+            <p className="text-xs leading-5 text-muted-foreground">
+              {translateUi("默认通过此电脑的网络抓取网页，遵循系统网络与代理设置。", "Web fetch uses this computer’s network and system proxy settings by default.")}
+            </p>
+          </div>
+          <Button disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()} size="sm" variant="outline">
+            <RefreshCcw className="size-4" />
+            {translateUi("刷新状态", "Refresh status")}
+          </Button>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <StatePill
+            label={nativeReady
+              ? translateUi("本机抓取：就绪", "Native fetch ready")
+              : nativeStatusKnown
+                ? translateUi("本机抓取：未就绪", "Native fetch unavailable")
+                : translateUi("本机抓取状态待更新", "Native fetch status pending")}
+            status={nativeReady ? "healthy" : "warning"}
+          />
+          <StatePill
+            label={data.native_browser_available
+              ? translateUi(`已检测到 ${browserName}`, `${browserName} detected`)
+              : browserKnown
+                ? translateUi("未检测到 Chrome / Edge", "Chrome / Edge not detected")
+                : translateUi("浏览器状态待更新", "Browser status pending")}
+            status={data.native_browser_available ? "healthy" : "warning"}
+          />
+          {nativeStatusKnown ? <StatePill
+            label={data.allow_all
+              ? translateUi("网络访问：不拦截", "Network access unrestricted")
+              : translateUi("网络访问：按工作区策略", "Network access follows workspace policy")}
+            status={data.allow_all ? "healthy" : "warning"}
+          /> : null}
+        </div>
+        <p className="text-xs leading-5 text-muted-foreground">
+          {!nativeStatusKnown
+            ? translateUi("当前后端尚未返回本机抓取状态，请更新桌面运行时后刷新。", "Update the desktop runtime and refresh to retrieve native fetch status.")
+            : !nativeReady
+              ? translateUi("请刷新本机抓取状态，或重新打开桌面工作区。", "Refresh native fetch status or reopen the desktop workspace.")
+            : data.native_browser_available
+              ? translateUi("动态网页可使用检测到的浏览器加载。", "Dynamic pages can load using the detected browser.")
+              : translateUi("基础网页抓取仍可使用；动态网页需要本机安装 Chrome 或 Edge，安装后刷新状态。", "Basic web fetch remains available. Install Chrome or Edge for dynamic pages, then refresh status.")}
+        </p>
+      </section>
+      <AdvancedSettings
+        title={translateUi("其他抓取通道", "Other fetch channels")}
+        description={translateUi("管理沙箱、远程 Provider 与托管抓取的工作区偏好。本机通道由桌面运行时管理。", "Manage workspace preferences for sandbox, remote, and hosted fetch. The desktop runtime manages the native channel.")}
+      >
+        {channelSettings}
+      </AdvancedSettings>
     </div>
   );
 }
 
 /** 出站审批：待审批队列 + 新建请求 + 历史记录。 */
 function EgressApprovalQueue() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const { workspaceId = "" } = useParams();
   const [statusFilter, setStatusFilter] = useState("");
@@ -354,10 +422,10 @@ function EgressApprovalQueue() {
       await invalidate();
       const label =
         decision === "allow_once"
-          ? "允许一次"
+          ? translateUi("允许一次", "Allow once")
           : decision === "allow_always"
-            ? "总是允许"
-            : "拒绝";
+            ? translateUi("总是允许", "Always allow")
+            : translateUi("拒绝", "Deny");
       const failed = selectedPending.length - okIds.length;
       if (failed === 0) toast.success(`已${label} ${okIds.length} 条出站请求`);
       else if (okIds.length > 0) toast.warning(`已${label} ${okIds.length} 条，${failed} 条失败`);
@@ -415,7 +483,7 @@ function EgressApprovalQueue() {
                 variant={selection.multiSelect ? "secondary" : "outline"}
               >
                 <SquareCheck className="size-4" />
-                {selection.multiSelect ? "退出多选" : "多选"}
+                {selection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
               </Button>
             ) : null}
           </div>
@@ -449,7 +517,7 @@ function EgressApprovalQueue() {
               全选本页待审批
             </label>
             <span className="tabular-nums text-muted-foreground">
-              已选 {selection.selectedCount} 条
+              {translateUi("已选", "Selected ")} {selection.selectedCount} {translateUi("条", " items")}
             </span>
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
               <Button
@@ -459,7 +527,7 @@ function EgressApprovalQueue() {
                 type="button"
                 variant="outline"
               >
-                允许一次
+                {translateUi("允许一次", "Allow once")}
               </Button>
               <Button
                 disabled={batchBusy || !selectedPending.length}
@@ -475,7 +543,7 @@ function EgressApprovalQueue() {
                 type="button"
                 variant="outline"
               >
-                总是允许
+                {translateUi("总是允许", "Always allow")}
               </Button>
               <Button
                 disabled={batchBusy || !selectedPending.length}
@@ -521,7 +589,7 @@ function EgressApprovalQueue() {
                     ) : null}
                     <code className="text-sm font-semibold">{request.hostname}</code>
                     <StatePill status={request.status} />
-                    {request.allow_always && <Badge variant="outline">总是允许</Badge>}
+                    {request.allow_always && <Badge variant="outline">{translateUi("总是允许", "Always allow")}</Badge>}
                     {request.decided_by === "system:allowlist" && <Badge variant="outline">白名单自动放行</Badge>}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -560,7 +628,7 @@ function EgressApprovalQueue() {
       <div className="flex justify-end">
         <Button disabled={approvals.isFetching} onClick={() => void approvals.refetch()} size="sm" variant="ghost">
           <RefreshCcw className="size-4" />
-          刷新
+          {translateUi("刷新", "Refresh")}
         </Button>
       </div>
       {dialog}
@@ -570,6 +638,7 @@ function EgressApprovalQueue() {
 
 /** 我的个人白名单：聊天授权卡片「以后都允许」写入的域名（仅当前用户）。 */
 function PersonalFetchAllowlist() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const { workspaceId = "" } = useParams();
   const queryKey = [
@@ -603,7 +672,7 @@ function PersonalFetchAllowlist() {
       <div className="flex items-center justify-between gap-3 text-sm text-destructive">
         <span>{policy.error.message || "个人白名单读取失败"}</span>
         <Button onClick={() => void policy.refetch()} size="sm" variant="outline">
-          重试
+          {translateUi("重试", "Retry")}
         </Button>
       </div>
     );
@@ -641,27 +710,28 @@ function PersonalFetchAllowlist() {
 }
 
 const FETCH_STATUS_FILTERS: Array<{ value: string; label: string }> = [
-  { value: "", label: "全部" },
-  { value: "pending", label: "待审批" },
-  { value: "approved", label: "已允许" },
-  { value: "denied", label: "已拒绝" },
+  { value: "", get label() { return translateUi("全部", "All") } },
+  { value: "pending", get label() { return translateUi("待审批", "Awaiting approval") } },
+  { value: "approved", get label() { return translateUi("已允许", "Allowed") } },
+  { value: "denied", get label() { return translateUi("已拒绝", "Denied") } },
 ];
 
 const FETCH_STATUS_LABELS: Record<string, string> = {
-  pending: "待审批",
-  approved: "已允许",
-  denied: "已拒绝",
+  get pending() { return translateUi("待审批", "Awaiting approval") },
+  get approved() { return translateUi("已允许", "Allowed") },
+  get denied() { return translateUi("已拒绝", "Denied") },
 };
 
 function decisionLabel(decision: string | null): string | null {
-  if (decision === "allow_once") return "允许一次";
+  if (decision === "allow_once") return translateUi("允许一次", "Allow once");
   if (decision === "allow_always") return "已入个人白名单";
-  if (decision === "deny") return "已拒绝";
+  if (decision === "deny") return translateUi("已拒绝", "Denied");
   return null;
 }
 
 /** 网页抓取审批记录：聊天内授权卡片的持久化历史（fetch_authorization_requests）。 */
 function FetchApprovalHistory() {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -806,7 +876,7 @@ function FetchApprovalHistory() {
           variant="ghost"
         >
           <RefreshCcw className="size-4" />
-          刷新
+          {translateUi("刷新", "Refresh")}
         </Button>
       </div>
     </Surface>
@@ -815,6 +885,7 @@ function FetchApprovalHistory() {
 
 /** 前端沙箱联网审计：MagicCard / HTML 预览沙箱的免审批网络直连记录。 */
 function SandboxNetAuditHistory() {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const queryPrefix = workspaceResourcePrefix(workspaceId, "sandbox-net-audit");
   const audit = useQuery({
@@ -860,7 +931,7 @@ function SandboxNetAuditHistory() {
                         ? "已拦截"
                         : status != null
                           ? status < 400
-                            ? "成功"
+                            ? translateUi("成功", "Succeeded")
                             : status < 500
                               ? `错误 ${status}`
                               : `失败 ${status}`
@@ -877,7 +948,7 @@ function SandboxNetAuditHistory() {
                   <span>时间：{formatTime(entry.created_at)}</span>
                   {size ? <span>大小：{size}</span> : null}
                   {entry.outcome === "denied" && typeof details.reason === "string" ? (
-                    <span>原因：{details.reason}</span>
+                    <span>{translateUi("原因：", "Reason: ")}{details.reason}</span>
                   ) : null}
                 </div>
               </li>
@@ -893,7 +964,7 @@ function SandboxNetAuditHistory() {
           variant="ghost"
         >
           <RefreshCcw className="size-4" />
-          刷新
+          {translateUi("刷新", "Refresh")}
         </Button>
       </div>
     </Surface>
@@ -905,6 +976,7 @@ function SandboxNetAuditHistory() {
  * 网页抓取通道 + 出站审批。替代原「访问与审批」「Egress 审批」「搜索与研究」。
  */
 function BrowserProfilesSection() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const profilesQuery = useQuery({
     queryKey: ["browser-profiles"],
@@ -964,7 +1036,7 @@ function BrowserProfilesSection() {
       invalidate();
       toast.success("Profile 已删除");
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "删除失败"),
+    onError: (err) => toast.error(err instanceof Error ? err.message : translateUi("删除失败", "Failed to delete")),
   });
 
   const items = profilesQuery.data?.items ?? [];
@@ -1011,7 +1083,7 @@ function BrowserProfilesSection() {
           onClick={() => createMutation.mutate()}
         >
           <Plus className="mr-1.5 h-3.5 w-3.5" />
-          {createMutation.isPending ? "创建中…" : "创建 Profile"}
+          {createMutation.isPending ? translateUi("创建中…", "Creating…") : "创建 Profile"}
         </Button>
       </div>
       {profilesQuery.isPending ? (
@@ -1054,7 +1126,7 @@ function BrowserProfilesSection() {
                       disabled={revokeMutation.isPending}
                       onClick={() => revokeMutation.mutate(item.id)}
                     >
-                      撤销
+                      {translateUi("撤销", "Undo")}
                     </Button>
                   ) : null}
                   <Button
@@ -1063,7 +1135,7 @@ function BrowserProfilesSection() {
                     disabled={deleteMutation.isPending}
                     onClick={() => deleteMutation.mutate(item.id)}
                   >
-                    删除
+                    {translateUi("删除", "Delete")}
                   </Button>
                 </div>
               </div>
@@ -1076,7 +1148,7 @@ function BrowserProfilesSection() {
                     onChange={(e) => setEditingStateText(e.target.value)}
                   />
                   <div className="flex justify-end gap-2">
-                    <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>取消</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>{translateUi("取消", "Cancel")}</Button>
                     <Button
                       size="sm"
                       disabled={!editingStateText.trim() || updateStateMutation.isPending}
@@ -1096,6 +1168,13 @@ function BrowserProfilesSection() {
 }
 
 export function SearchFetchPage() {
+  useUiLocale();
+  const deployment = useDesktopDeployment();
+  const settingsQuery = useQuery({
+    queryKey: ["fetch-authorization-settings"],
+    queryFn: getWebFetchSettings,
+  });
+  const nativeDesktop = deployment.data?.native_runtime === "windows" || settingsQuery.data?.native_effective === true;
   const { workspaceId = "" } = useParams();
   const egressPrefix = workspaceResourcePrefix(workspaceId, "egress-approvals");
   const pending = useQuery({
@@ -1104,14 +1183,7 @@ export function SearchFetchPage() {
     enabled: Boolean(workspaceId),
   });
   const pendingItems = pending.data?.items ?? [];
-  return (
-    <PageFrame>
-      <PageIntro
-        description="统一管理搜索、网页抓取与沙箱出站的拦截策略与审批。"
-        eyebrow="Search, fetch & egress"
-        title="搜索与抓取"
-      />
-      <SettingsSection title="搜索能力" description="搜索服务连接统一在模型与服务中管理。"><Button asChild variant="outline" size="sm"><Link to={`/w/${workspaceId}/settings/models`}>管理搜索服务连接</Link></Button></SettingsSection>
+  const accessPolicy = (
       <Surface className="space-y-5 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <SectionHeading
@@ -1121,7 +1193,7 @@ export function SearchFetchPage() {
           <StatePill
             label={
               pending.isLoading
-                ? "读取中…"
+                ? translateUi("读取中…", "Loading…")
                 : pendingItems.length
                   ? `${pendingItems.length} 条待审批`
                   : "无待审批"
@@ -1140,16 +1212,30 @@ export function SearchFetchPage() {
           </div>
         </div>
       </Surface>
+  );
+  return (
+    <PageFrame>
+      <PageIntro
+        description={nativeDesktop
+          ? translateUi("管理本机网页抓取、浏览器与搜索服务。", "Manage native web fetch, browser capabilities, and search services.")
+          : "统一管理搜索、网页抓取与沙箱出站的拦截策略与审批。"}
+        eyebrow="Search, fetch & egress"
+        title="搜索与抓取"
+      />
+      <SettingsSection title="搜索能力" description="搜索服务连接统一在模型与服务中管理。"><Button asChild variant="outline" size="sm"><Link to={`/w/${workspaceId}/settings/models`}>管理搜索服务连接</Link></Button></SettingsSection>
+      {!nativeDesktop ? accessPolicy : null}
       <Surface className="space-y-5 p-5">
         <SectionHeading
           description="网页抓取走哪个通道（工作区级，对所有会话生效）。"
           title="网页抓取通道"
         />
-        <FetchChannelSettings />
+        <FetchChannelSettings nativeDesktop={nativeDesktop} settingsQuery={settingsQuery} />
       </Surface>
       <BrowserProfilesSection />
-      <EgressApprovalQueue />
-      <AdvancedSettings title="高级工具设置" description="沙箱联网控制、抓取审批历史与出站诊断"><Surface className="space-y-5 p-5">
+      {!nativeDesktop ? <EgressApprovalQueue /> : null}
+      <AdvancedSettings title="高级工具设置" description="沙箱联网控制、抓取审批历史与出站诊断">
+        {nativeDesktop ? <>{accessPolicy}<EgressApprovalQueue /></> : null}
+        <Surface className="space-y-5 p-5">
         <SectionHeading
           description="控制沙箱（Agent 代码执行环境）的出站网络。关闭时沙箱完全断网，仅能按白名单审批出网。"
           title="沙箱联网"

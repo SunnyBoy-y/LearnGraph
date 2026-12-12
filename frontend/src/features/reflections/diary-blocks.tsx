@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { createElement, useMemo, type ReactNode } from "react";
 import {
   AppWindow,
@@ -145,6 +146,7 @@ export function DiaryBlockStream({
   onOpenSession,
   nested = false,
 }: DiaryBlockStreamProps) {
+  useUiLocale();
   const strategyById = new Map(
     strategyProposals
       .filter((s) => s.changeset_id)
@@ -628,7 +630,7 @@ export function DiaryBlockStream({
                 </div>
                 <span className={`diary-status-pill is-${status}`}>
                   {status === "applied"
-                    ? "已启用"
+                    ? translateUi("已启用", "Enabled")
                     : status === "rolled_back"
                       ? "已回滚"
                       : "候选策略"}

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useQuery } from "@tanstack/react-query";
 import { Download, ExternalLink, FileText } from "lucide-react";
 import { getSkillMarketDetail, translateSkillMarket } from "@/api/extensions";
@@ -21,6 +22,7 @@ export function SkillMarketDetailDialog({ card, onClose, onInstall, installing }
   onInstall: (detail: SkillMarketDetail) => void;
   installing: boolean;
 }) {
+  useUiLocale();
   const detail = useQuery({
     queryKey: ["skill-market-detail", card?.market_id, card?.version],
     queryFn: () => getSkillMarketDetail(card!.market_id, card!.version || undefined),
@@ -54,7 +56,7 @@ export function SkillMarketDetailDialog({ card, onClose, onInstall, installing }
         <Tabs defaultValue="instructions" key={`${data.market_id}:${data.version}`}>
           <TabsList className="h-auto flex-wrap justify-start">
             <TabsTrigger value="instructions">完整说明</TabsTrigger>
-            <TabsTrigger value="files">文件列表{data.files_error ? "" : ` (${data.files.length})`}</TabsTrigger>
+            <TabsTrigger value="files">{translateUi("文件列表", "File list")}{data.files_error ? "" : ` (${data.files.length})`}</TabsTrigger>
             {data.changelog && <TabsTrigger value="changelog">更新说明</TabsTrigger>}
           </TabsList>
           <TabsContent value="instructions" className="min-w-0 space-y-4 pt-3">
@@ -67,7 +69,7 @@ export function SkillMarketDetailDialog({ card, onClose, onInstall, installing }
           </TabsContent>
           <TabsContent value="files" className="space-y-3 pt-3">
             {data.files_error ? <div className="space-y-3"><ErrorState message={data.files_error} /><Button size="sm" variant="outline" onClick={() => void detail.refetch()}>重试文件列表</Button></div> : <>
-              <p className="text-xs text-muted-foreground">{data.version ? `v${data.version} · ` : ""}共 {data.files.length} 个文件 · 来源版本清单</p>
+              <p className="text-xs text-muted-foreground">{data.version ? `v${data.version} · ` : ""}{translateUi("共", "Total ")} {data.files.length} 个文件 · 来源版本清单</p>
               {data.files.length ? <ul className="divide-y rounded-xl border">{data.files.map((file) => <li className="min-w-0 p-3" key={file.path}>
                 <div className="flex items-start gap-2"><FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><code className="min-w-0 flex-1 break-all text-xs leading-5">{file.path}</code><span className="shrink-0 text-xs text-muted-foreground">{fileSize(file.size_bytes)}</span></div>
                 {file.content_type && <p className="mt-1 pl-6 text-[11px] text-muted-foreground">{file.content_type}</p>}

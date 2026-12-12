@@ -1,5 +1,6 @@
 import { lazy } from 'react'
 import { PageFrame, PageIntro } from '@/components/shared/page-elements'
+import { useI18n } from '@/lib/i18n'
 import { SettingsTabs } from './settings-tabs'
 import { SettingsSection } from './settings-primitives'
 import { VoiceInputSettings } from './voice-input-settings'
@@ -24,50 +25,58 @@ const AuditPage = lazy(() => import('./governance-pages').then(m => ({ default: 
 const MigrationPage = lazy(() => import('./governance-pages').then(m => ({ default: m.MigrationPage })))
 
 export function ModelSettingsPage() {
-  return <PageFrame><PageIntro title="模型与服务" description="管理服务连接、任务模型与用量预算。"/>
+  const { tx } = useI18n()
+  return <PageFrame><PageIntro title={tx("模型与服务", "Models & Providers")} description={tx("管理服务连接、任务模型与用量预算。", "Manage provider connections, task models, and usage budgets.")}/>
     <SettingsTabs items={[
-      { id: 'connections', label: '服务连接', content: <ProvidersPage/> },
-      { id: 'tasks', label: '任务模型分配', content: <TaskModelSettings/> },
-      { id: 'usage', label: '用量与预算', content: <UsagePage/> },
+      { id: 'connections', label: tx('服务连接', 'Connections'), content: <ProvidersPage/> },
+      { id: 'tasks', label: tx('任务模型分配', 'Task models'), content: <TaskModelSettings/> },
+      { id: 'usage', label: tx('用量与预算', 'Usage & budget'), content: <UsagePage/> },
     ]}/></PageFrame>
 }
 
 export function VoiceSettingsPage() {
-  return <PageFrame><PageIntro title="语音与音频" description="管理语音识别、音频处理与中继连接。"/>
+  const { tx } = useI18n()
+  return <PageFrame><PageIntro title={tx("语音与音频", "Voice & Audio")} description={tx("管理语音识别、音频处理与中继连接。", "Manage speech recognition, audio processing, and voice relay.")}/>
     <SettingsTabs items={[
-      { id: 'input', label: '语音输入', content: <VoiceInputSettings/> },
-      { id: 'tts', label: '语音合成', content: <VoiceTTSSettingsPanel/> },
-      { id: 'relay', label: '语音中继', content: <SettingsSection title="语音中继" description="全系统配置，仅系统管理员可修改。"><VoiceRelayPage/></SettingsSection> },
-      { id: 'diagnostics', label: '高级诊断', content: <VoiceDebugSettings/> },
+      { id: 'input', label: tx('语音输入', 'Voice input'), content: <VoiceInputSettings/> },
+      { id: 'tts', label: tx('语音合成', 'Text-to-speech'), content: <VoiceTTSSettingsPanel/> },
+      { id: 'relay', label: tx('语音中继', 'Voice relay'), content: <SettingsSection title={tx("语音中继", "Voice relay")} description={tx("全系统配置，仅系统管理员可修改。", "System-wide configuration, editable by administrators only.")}><VoiceRelayPage/></SettingsSection> },
+      { id: 'diagnostics', label: tx('高级诊断', 'Diagnostics'), content: <VoiceDebugSettings/> },
     ]}/></PageFrame>
 }
 
 export function ToolsSettingsPage() {
-  return <PageFrame><PageIntro title="工具与扩展" description="管理扩展、搜索与网页抓取能力。"/>
+  const { tx } = useI18n()
+  return <PageFrame><PageIntro title={tx("工具与扩展", "Tools & Extensions")} description={tx("管理扩展、搜索与网页抓取能力。", "Manage extensions, search, web fetch, and messaging channels.")}/>
     <SettingsTabs items={[
-      { id: 'extensions', label: '已安装工具与扩展', content: <ExtensionsPage/> },
-      { id: 'search', label: '搜索与网页抓取', content: <SearchFetchPage/> },
-      { id: 'im', label: '消息渠道', content: <IMChannelsSettings/> },
+      { id: 'extensions', label: tx('已安装工具与扩展', 'Installed extensions'), content: <ExtensionsPage/> },
+      { id: 'search', label: tx('搜索与网页抓取', 'Search & fetch'), content: <SearchFetchPage/> },
+      { id: 'im', label: tx('消息渠道', 'Messaging channels'), content: <IMChannelsSettings/> },
     ]}/></PageFrame>
 }
 
 export function WorkspaceSettingsPage() {
-  return <PageFrame><PageIntro title="工作区与协作" description="查看工作区资料，管理成员、分享与权限审计。"/>
+  const { tx } = useI18n()
+  return <PageFrame><PageIntro title={tx("工作区与协作", "Workspace & Collaboration")} description={tx("查看工作区资料，管理成员、分享与权限审计。", "View workspace details and manage members, sharing, and audit logs.")}/>
     <SettingsTabs items={[
-      { id: 'overview', label: '工作区概览', content: <WorkspaceOverview/> },
-      { id: 'members', label: '成员与访问', content: <AccessManagementPage section="collaboration"/> },
-      { id: 'sharing', label: '会话与分享', content: <SessionSharingPage/> },
-      { id: 'audit', label: '权限审计', content: <AuditPage/> },
+      { id: 'overview', label: tx('工作区概览', 'Overview'), content: <WorkspaceOverview/> },
+      { id: 'members', label: tx('成员与访问', 'Members & access'), content: <AccessManagementPage section="collaboration"/> },
+      { id: 'sharing', label: tx('会话与分享', 'Session sharing'), content: <SessionSharingPage/> },
+      { id: 'audit', label: tx('权限审计', 'Access audit'), content: <AuditPage/> },
     ]}/></PageFrame>
 }
 
 export function DataSettingsPage() {
-  return <PageFrame><PageIntro title="数据与存储" description="清理本设备数据，管理存储与迁移。"/>
+  const { tx } = useI18n()
+  return <PageFrame><PageIntro title={tx("数据与存储", "Data & Storage")} description={tx("清理本设备数据，管理存储与迁移。", "Clear local device data and manage storage and migrations.")}/>
     <SettingsTabs items={[
-      { id: 'local', label: '本地数据', content: <LocalDataSettings/> },
-      { id: 'backup', label: '全站备份与恢复', content: <SiteBackupPanel/> },
-      { id: 'migration', label: '存储与数据迁移', content: <MigrationPage/> },
+      { id: 'local', label: tx('本地数据', 'Local data'), content: <LocalDataSettings/> },
+      { id: 'backup', label: tx('全站备份与恢复', 'Backup & restore'), content: <SiteBackupPanel/> },
+      { id: 'migration', label: tx('存储与数据迁移', 'Storage migration'), content: <MigrationPage/> },
     ]}/></PageFrame>
 }
 
-export function AboutSettingsPage() { return <PageFrame><PageIntro title="关于" description="查看 LearnGraph 信息与版本更新。"/><SettingsTabs items={[{id:'about',label:'关于 LearnGraph',content:<AboutPage/>},{id:'updates',label:'版本与更新',content:<UpdatesPage/>}]}/></PageFrame> }
+export function AboutSettingsPage() {
+  const { tx } = useI18n()
+  return <PageFrame><PageIntro title={tx("关于", "About")} description={tx("查看 LearnGraph 信息与版本更新。", "View LearnGraph info and software updates.")}/><SettingsTabs items={[{id:'about',label:tx('关于 LearnGraph', 'About LearnGraph'),content:<AboutPage/>},{id:'updates',label:tx('版本与更新', 'Updates'),content:<UpdatesPage/>}]}/></PageFrame>
+}

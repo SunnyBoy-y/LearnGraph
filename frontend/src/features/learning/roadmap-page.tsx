@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -125,7 +127,7 @@ function formatDayKey(date: Date) {
 }
 
 function formatDayLabel(date: Date) {
-  return date.toLocaleDateString("zh-CN", {
+  return date.toLocaleDateString(uiLocale(), {
     month: "short",
     day: "numeric",
     weekday: "short",
@@ -159,7 +161,7 @@ function itemPrerequisites(item: ActionItem): PrerequisiteEntry[] {
       return { label: entry, satisfied: item.status !== "blocked" };
     }
     return {
-      label: entry.label ?? entry.node_id ?? "未知前置",
+      label: entry.label ?? entry.node_id ?? translateUi("未知前置", "Unknown prerequisite"),
       node_id: entry.node_id,
       satisfied: entry.satisfied ?? item.status !== "blocked",
     };
@@ -186,17 +188,17 @@ function dayMarkerForItems(items: ActionItem[]): DayMarker {
 function markerLabel(marker: DayMarker) {
   switch (marker) {
     case "completed":
-      return "全部完成";
+      return translateUi("全部完成", "All completed");
     case "in-progress":
-      return "进行中";
+      return translateUi("进行中", "In progress");
     case "blocked":
-      return "有阻断";
+      return translateUi("有阻断", "Blocked");
     case "mixed":
-      return "部分完成";
+      return translateUi("部分完成", "Partially completed");
     case "has-tasks":
-      return "有任务";
+      return translateUi("有任务", "Has tasks");
     default:
-      return "空";
+      return translateUi("空", "Empty");
   }
 }
 
@@ -218,6 +220,7 @@ function RoadmapRescheduleDialog({
     rationale: string;
   }) => void;
 }) {
+  useUiLocale();
   const [dayIndex, setDayIndex] = useState(item.day_index || 1);
   const [position, setPosition] = useState(item.position + 1);
   const [durationMinutes, setDurationMinutes] = useState(item.duration_minutes);
@@ -282,7 +285,7 @@ function RoadmapRescheduleDialog({
         </Label>
         <DialogFooter>
           <Button onClick={() => onOpenChange(false)} variant="outline">
-            取消
+            {translateUi("取消", "Cancel")}
           </Button>
           <Button
             disabled={!valid || pending}
@@ -295,7 +298,7 @@ function RoadmapRescheduleDialog({
               })
             }
           >
-            {pending ? "保存中…" : "保存调整"}
+            {pending ? translateUi("保存中…", "Saving…") : "保存调整"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -316,6 +319,7 @@ function TaskCard({
   reschedulePending: boolean;
   onReschedule: (item: ActionItem) => void;
 }) {
+  useUiLocale();
   const metadata = item.metadata_json as Record<string, unknown>;
   const scoreBreakdown = metadata.score_breakdown as
     | Record<string, number>
@@ -346,7 +350,7 @@ function TaskCard({
           <Badge variant="outline">{item.action_type}</Badge>
           <StatePill status={item.status} />
           <span className="lg-roadmap-task__meta">
-            {item.duration_minutes} 分钟
+            {item.duration_minutes} {translateUi("分钟", " minutes")}
           </span>
         </div>
 
@@ -383,7 +387,7 @@ function TaskCard({
           <details className="lg-roadmap-task__score">
             <summary>排序依据</summary>
             <p>
-              优先级 {item.priority} · 权重{" "}
+              {translateUi("优先级", "Priority")} {item.priority} · 权重{" "}
               {Math.round((scoreBreakdown?.importance ?? 0) * 100)}% · 掌握缺口{" "}
               {Math.round((scoreBreakdown?.mastery_gap ?? 0) * 100)}% · 复习紧迫度{" "}
               {Math.round((scoreBreakdown?.retrieval_urgency ?? 0) * 100)}% ·
@@ -430,6 +434,7 @@ function TaskCard({
 }
 
 export function RoadmapPlannerPage() {
+  useUiLocale();
   const { workspaceId = "", goalId = "" } = useParams();
   const queryClient = useQueryClient();
   const [editingItem, setEditingItem] = useState<ActionItem>();
@@ -676,12 +681,12 @@ export function RoadmapPlannerPage() {
   const statusPie = [
     { name: "待处理", value: pendingItems.length, color: CHART_COLORS.pending },
     {
-      name: "进行中",
+      name: translateUi("进行中", "In progress"),
       value: inProgressItems.length,
       color: CHART_COLORS.inProgress,
     },
     {
-      name: "已完成",
+      name: translateUi("已完成", "Completed"),
       value: completedItems.length,
       color: CHART_COLORS.completed,
     },
@@ -876,14 +881,14 @@ export function RoadmapPlannerPage() {
               <span>总时长</span>
               <strong>
                 {totalMinutes}
-                <small>分钟</small>
+                <small>{translateUi("分钟", " minutes")}</small>
               </strong>
             </div>
             <div>
               <span>可执行</span>
               <strong>
                 {scheduledItems.length}
-                <small>{completedItems.length} 完成</small>
+                <small>{completedItems.length} {translateUi("完成", "Done")}</small>
               </strong>
             </div>
             <div>
@@ -894,7 +899,7 @@ export function RoadmapPlannerPage() {
               <span>日容量</span>
               <strong>
                 {dailyCapacity}
-                <small>分钟</small>
+                <small>{translateUi("分钟", " minutes")}</small>
               </strong>
             </div>
             <div>
@@ -1027,7 +1032,7 @@ export function RoadmapPlannerPage() {
                     </PieChart>
                   </ResponsiveContainer>
                 ) : (
-                  <p className="lg-roadmap-chart__empty">暂无任务</p>
+                  <p className="lg-roadmap-chart__empty">{translateUi("暂无任务", "No tasks yet")}</p>
                 )}
               </div>
             </section>
@@ -1114,8 +1119,8 @@ export function RoadmapPlannerPage() {
                 <ChevronLeft className="size-4" />
               </Button>
               <strong>
-                {calendarMonth.getFullYear()} 年 {calendarMonth.getMonth() + 1}{" "}
-                月
+                {calendarMonth.getFullYear()} {translateUi("年", " year ")} {calendarMonth.getMonth() + 1}{" "}
+                {translateUi("月", " month ")}
               </strong>
               <Button
                 onClick={() =>
@@ -1136,11 +1141,11 @@ export function RoadmapPlannerPage() {
           </div>
 
           <div className="lg-roadmap-calendar__legend" aria-label="日历图例">
-            <span data-marker="has-tasks">有任务</span>
-            <span data-marker="in-progress">进行中</span>
-            <span data-marker="completed">全部完成</span>
-            <span data-marker="blocked">有阻断</span>
-            <span data-marker="mixed">部分完成</span>
+            <span data-marker="has-tasks">{translateUi("有任务", "Has tasks")}</span>
+            <span data-marker="in-progress">{translateUi("进行中", "In progress")}</span>
+            <span data-marker="completed">{translateUi("全部完成", "All completed")}</span>
+            <span data-marker="blocked">{translateUi("有阻断", "Blocked")}</span>
+            <span data-marker="mixed">{translateUi("部分完成", "Partially completed")}</span>
           </div>
 
           <div className="lg-roadmap-calendar__weekdays" aria-hidden>
@@ -1179,7 +1184,7 @@ export function RoadmapPlannerPage() {
                   ) : null}
                   {cell.items.length ? (
                     <span className="lg-roadmap-calendar__meta">
-                      {cell.items.length} 项
+                      {cell.items.length} {translateUi("项", " items")}
                       {cell.minutes ? ` · ${cell.minutes}m` : ""}
                     </span>
                   ) : (
@@ -1317,7 +1322,7 @@ export function RoadmapPlannerPage() {
                     </span>
                     <span className="lg-roadmap-list-day__meta">
                       <span>
-                        {group.minutes} 分钟 · {group.items.length} 项
+                        {group.minutes} 分钟 · {group.items.length} {translateUi("项", " items")}
                       </span>
                       <em data-marker={group.marker}>
                         {markerLabel(group.marker)}
@@ -1369,7 +1374,7 @@ export function RoadmapPlannerPage() {
                         </span>
                       ))}
                       {group.items.length > 2 ? (
-                        <span>等 {group.items.length} 项</span>
+                        <span>等 {group.items.length} {translateUi("项", " items")}</span>
                       ) : null}
                     </div>
                   )}

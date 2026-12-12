@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMutation } from '@tanstack/react-query'
 import { useId, useState, type FormEvent } from 'react'
 import { toast } from '@/lib/notifications'
@@ -27,6 +28,7 @@ function validateForm(operation: 'backup' | 'restore', credentials: BackupCreden
 }
 
 export function SiteBackupPanel() {
+  useUiLocale();
   const { isSystemAdmin } = useAuth()
   const errorId = useId()
   const [operation, setOperation] = useState<'backup' | 'restore' | null>(null)
@@ -120,7 +122,7 @@ export function SiteBackupPanel() {
             {submitted && errors.confirmation && <p id={`${errorId}-confirmation`} role="alert" className="mt-1 text-xs text-destructive">{errors.confirmation}</p>}
           </div>}
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" disabled={busy} onClick={close}>取消</Button>
+            <Button type="button" variant="outline" disabled={busy} onClick={close}>{translateUi("取消", "Cancel")}</Button>
             <Button type="submit" disabled={busy}>{busy ? '处理中…' : operation === 'backup' ? '验证并下载' : '验证并暂存'}</Button>
           </div>
         </form>

@@ -1,10 +1,10 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { downloadBlobInBrowser } from "@/lib/browser-download";
-import { useState, type FormEvent } from "react";
+import { useContext, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Download, Link2, LoaderCircle, Search } from "lucide-react";
 import { getPaperBibtex, readPaper, savePaper, searchPapers } from "@/api/papers";
 import { SourceAssociationDialog } from "@/components/resources/source-association-dialog";
-import { useCopyFeedback } from "@/components/shared/copy-feedback";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,13 @@ import { toast } from "@/lib/notifications";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import type { Paper, PaperExcerpt, PaperProvider, PaperReadResponse, PaperSearchRequest } from "@/types/papers";
 import type { SourceRecord } from "@/types/workflow";
+import { PaperChannelControls } from "./paper-channel-controls";
+import { PaperExcerptReader } from "./paper-excerpt-reader";
+import { PaperDocumentControls } from "./paper-document-controls";
+import { AuthContext } from "@/features/auth/auth-context-value";
+import { paperResultKey, usePaperSearchState, type PaperCardState } from "./paper-search-state";
+
+export { PaperExcerptView } from "./paper-excerpt-reader";
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : "论文服务暂时不可用";
@@ -31,22 +38,13 @@ function domainChallenge(error: unknown): string | null {
   return typeof details?.hostname === "string" ? details.hostname : null;
 }
 
-export function PaperExcerptView({ excerpt, url, title, hash }: { excerpt: PaperExcerpt; url: string; title: string; hash: string }) {
-  const destination = `${url}#page=${excerpt.locator.split(":")[1]}`;
-  const { copy, copied } = useCopyFeedback(`${hash}:${excerpt.locator}`);
-  return <section className="space-y-2 border-t-[0.5px] py-3">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <a className="text-sm underline underline-offset-4" href={destination} rel="noreferrer" target="_blank">{excerpt.locator.replace("page:", "第 ")} 页</a>
-      <Button type="button" size="sm" variant="ghost" onClick={() => void copy(`“${excerpt.content}”\n${title}\n${excerpt.locator}\n${destination}\nSHA-256: ${hash}`)}>{copied ? "已复制" : "复制原文与引用"}</Button>
-    </div>
-    <p className="whitespace-pre-wrap break-words text-sm leading-6">{excerpt.content}</p>
-  </section>;
-}
-
-function PaperResultCard({ paper, workspaceId }: { paper: Paper; workspaceId: string }) {
+function PaperResultCard({ paper, workspaceId, state, onChange }: { paper: Paper; workspaceId: string; state?: PaperCardState; onChange: (value: PaperCardState) => boolean }) {
+  useUiLocale();
   const queryClient = useQueryClient();
-  const [reading, setReading] = useState<PaperReadResponse | null>(null);
-  const [saved, setSaved] = useState<SourceRecord | null>(null);
+  const reading = state?.reading ?? null;
+  const saved = state?.saved ?? null;
+  const setReading = (value: PaperReadResponse) => onChange({ reading: value });
+  const setSaved = (value: SourceRecord) => onChange({ saved: value });
   const [associationOpen, setAssociationOpen] = useState(false);
   const [extraDomains, setExtraDomains] = useState<string[]>([]);
   const [operation, setOperation] = useState<"read" | "save">("read");
@@ -60,7 +58,7 @@ function PaperResultCard({ paper, workspaceId }: { paper: Paper; workspaceId: st
   const save = useMutation({
     mutationFn: (approvedDomains: string[]) => savePaper({ ...reference, include_full_text: Boolean(reading), authorized_domains: approvedDomains }),
     onSuccess: async (record) => {
-      setSaved(record);
+      if (!setSaved(record)) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "paper-library") }),
         queryClient.invalidateQueries({ queryKey: ["source-records"] }),
@@ -74,7 +72,7 @@ function PaperResultCard({ paper, workspaceId }: { paper: Paper; workspaceId: st
   return <article className="space-y-3 border-t-[0.5px] py-5" aria-label={paper.title}>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
       <span>{paper.provider === "arxiv" ? "arXiv" : "OpenAlex"}</span>
-      {paper.year ? <span>{paper.year} 年</span> : null}
+      {paper.year ? <span>{paper.year} {translateUi("年", " year ")}</span> : null}
       {paper.publication_type === "preprint" ? <span>预印本</span> : null}
       <span>{reading ? "已读正文片段" : paper.abstract ? "仅摘要" : "仅元数据"}</span>
     </div>
@@ -86,7 +84,7 @@ function PaperResultCard({ paper, workspaceId }: { paper: Paper; workspaceId: st
     <div className="flex flex-wrap gap-2">
       <Button type="button" size="sm" variant="outline" disabled={busy || !paper.open_access || !paper.pdf_url} onClick={() => { setOperation("read"); save.reset(); read.mutate(domains); }}>
         {read.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <BookOpen className="size-4" />}
-        {read.isPending ? "读取中…" : "读取公开正文"}
+        {read.isPending ? translateUi("读取中…", "Loading…") : "读取公开正文"}
       </Button>
       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setOperation("save"); read.reset(); save.mutate(domains); }}>
         {save.isPending ? "收藏中…" : reading ? "读取并收藏正文片段" : "收藏论文"}
@@ -96,6 +94,7 @@ function PaperResultCard({ paper, workspaceId }: { paper: Paper; workspaceId: st
         <PaperBibtexButton sourceId={saved.id} />
       </> : null}
     </div>
+    <PaperDocumentControls workspaceId={workspaceId} paper={paper} source={saved ?? undefined} onImported={setSaved} />
     {activeError ? <p role="alert" className="text-sm text-destructive">{errorText(activeError)}</p> : null}
     {challenge ? <div className="flex flex-wrap items-center gap-2 text-sm">
       <span>原文需要访问：{challenge}</span>
@@ -105,27 +104,40 @@ function PaperResultCard({ paper, workspaceId }: { paper: Paper; workspaceId: st
         if (operation === "save") save.mutate(next); else read.mutate(next);
       }}>授权此域名并重试</Button>
     </div> : null}
-    {reading ? <details open className="space-y-2">
+    {reading ? <details open className="min-w-0 space-y-2">
       <summary className="cursor-pointer text-sm font-medium">可定位引用的正文片段{reading.truncated ? "（内容已截断）" : ""}</summary>
-      {reading.excerpts.map((excerpt) => <PaperExcerptView key={excerpt.locator} excerpt={excerpt} url={reading.url} title={paper.title} hash={reading.content_hash} />)}
+      <PaperExcerptReader excerpts={reading.excerpts} url={reading.url} title={paper.title} hash={reading.content_hash} truncated={reading.truncated} notice={reading.notice} />
     </details> : null}
     {saved && associationOpen ? <SourceAssociationDialog open source={saved} onOpenChange={setAssociationOpen} /> : null}
   </article>;
 }
 
-export function PaperSearchPanel({ workspaceId }: { workspaceId: string }) {
-  const [query, setQuery] = useState("");
-  const [provider, setProvider] = useState<PaperProvider>("openalex");
-  const [author, setAuthor] = useState("");
-  const [yearFrom, setYearFrom] = useState("");
-  const [yearTo, setYearTo] = useState("");
-  const [openAccess, setOpenAccess] = useState(false);
-  const [sort, setSort] = useState<"relevance" | "newest">("relevance");
+export function PaperSearchPanel({ workspaceId, embedded = false }: { workspaceId: string; embedded?: boolean }) {
+  const actor = useContext(AuthContext)?.userId ?? "local";
+  return <WorkspacePaperSearch key={JSON.stringify([workspaceId, actor])} workspaceId={workspaceId} actor={actor} embedded={embedded} />;
+}
+
+function WorkspacePaperSearch({ workspaceId, actor, embedded }: { workspaceId: string; actor: string; embedded: boolean }) {
+  useUiLocale();
+  const { state, patch, receive, changeCard, epoch } = usePaperSearchState(workspaceId, actor);
+  const { query, provider, author, yearFrom, yearTo, openAccess, sort, response } = state;
+  const setQuery = (query: string) => patch({ query });
+  const setProvider = (provider: PaperProvider) => patch({ provider });
+  const setAuthor = (author: string) => patch({ author });
+  const setYearFrom = (yearFrom: string) => patch({ yearFrom });
+  const setYearTo = (yearTo: string) => patch({ yearTo });
+  const setOpenAccess = (openAccess: boolean) => patch({ openAccess });
+  const setSort = (sort: "relevance" | "newest") => patch({ sort });
   const [validation, setValidation] = useState("");
-  const search = useMutation({ mutationFn: (request: PaperSearchRequest) => searchPapers(request) });
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    if (query.trim().length < 2) { setValidation("请输入至少两个字符的论文关键词"); return; }
+  const search = useMutation({ mutationFn: async ({ request }: { request: PaperSearchRequest; epoch: number }) => {
+    const response = await searchPapers(request);
+    receive(response);
+    return response;
+  } });
+  const searching = search.isPending && search.variables?.epoch === epoch;
+  const searchError = search.variables?.epoch === epoch ? search.error : null;
+  function currentRequest(): PaperSearchRequest | undefined {
+    if (query.trim().length < 2 || query.trim().length > 500) { setValidation("请输入 2 至 500 个字符的论文关键词"); return; }
     const from = yearFrom ? Number(yearFrom) : undefined;
     const to = yearTo ? Number(yearTo) : undefined;
     if ((from !== undefined && (!Number.isInteger(from) || from < 1500 || from > 2200)) ||
@@ -133,11 +145,28 @@ export function PaperSearchPanel({ workspaceId }: { workspaceId: string }) {
       setValidation("请填写有效年份，起始年份不能晚于结束年份"); return;
     }
     setValidation("");
-    search.mutate({ query: query.trim(), provider, author: author.trim(), year_from: from, year_to: to,
-                    open_access_only: openAccess, sort, max_results: 8 });
+    return { query: query.trim(), provider, author: author.trim(), year_from: from, year_to: to,
+             open_access_only: openAccess, sort, max_results: 8 };
   }
-  return <section className="space-y-4 border-[0.5px] p-5" aria-label="论文专用搜索">
-    <h2 className="text-base font-medium">论文专用搜索</h2>
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const request = currentRequest();
+    if (request) search.mutate({ request, epoch });
+  }
+  function runChannel(request: PaperSearchRequest) {
+    setQuery(request.query);
+    setProvider(request.provider);
+    setAuthor(request.author ?? "");
+    setYearFrom(request.year_from?.toString() ?? "");
+    setYearTo(request.year_to?.toString() ?? "");
+    setOpenAccess(request.open_access_only ?? false);
+    setSort(request.sort ?? "relevance");
+    setValidation("");
+    search.mutate({ request, epoch });
+  }
+  return <section className={embedded ? "min-w-0 space-y-4" : "min-w-0 space-y-4 border-[0.5px] p-4 sm:p-5"} aria-label="论文专用搜索">
+    <h2 className={embedded ? "sr-only" : "text-base font-medium"}>论文专用搜索</h2>
+    <PaperChannelControls workspaceId={workspaceId} getRequest={currentRequest} onRun={runChannel} busy={searching} />
     <form onSubmit={submit} className="space-y-3" onKeyDown={(event) => {
       if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
     }}>
@@ -147,14 +176,14 @@ export function PaperSearchPanel({ workspaceId }: { workspaceId: string }) {
           <SelectTrigger aria-label="论文来源" className="sm:w-auto"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="openalex">OpenAlex</SelectItem><SelectItem value="arxiv">arXiv 预印本</SelectItem></SelectContent>
         </Select>
-        <Button type="submit" disabled={search.isPending}>{search.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <Search className="size-4" />}{search.isPending ? "检索中…" : "搜索论文"}</Button>
+        <Button type="submit" disabled={searching}>{searching ? <LoaderCircle className="size-4 animate-spin" /> : <Search className="size-4" />}{searching ? "检索中…" : translateUi("搜索论文", "Search papers")}</Button>
       </div>
-      <details>
+      <details open={state.filtersOpen} onToggle={event => { if (event.currentTarget.open !== state.filtersOpen) patch({ filtersOpen: event.currentTarget.open }); }}>
         <summary className="cursor-pointer text-sm text-muted-foreground">作者、年份与开放获取筛选</summary>
         <div className="mt-3 flex flex-wrap items-end gap-3">
-          <div className="space-y-1"><Label htmlFor="paper-author">作者</Label><Input id="paper-author" value={author} onChange={(e) => setAuthor(e.target.value)} maxLength={200} /></div>
-          <div className="space-y-1"><Label htmlFor="paper-year-from">起始年份</Label><Input id="paper-year-from" type="number" min={1500} max={2200} value={yearFrom} onChange={(e) => setYearFrom(e.target.value)} /></div>
-          <div className="space-y-1"><Label htmlFor="paper-year-to">结束年份</Label><Input id="paper-year-to" type="number" min={1500} max={2200} value={yearTo} onChange={(e) => setYearTo(e.target.value)} /></div>
+          <div className="min-w-0 flex-1 basis-40 space-y-1"><Label htmlFor="paper-author">作者</Label><Input id="paper-author" value={author} onChange={(e) => setAuthor(e.target.value)} maxLength={200} /></div>
+          <div className="min-w-0 flex-1 basis-28 space-y-1"><Label htmlFor="paper-year-from">起始年份</Label><Input id="paper-year-from" type="number" min={1500} max={2200} value={yearFrom} onChange={(e) => setYearFrom(e.target.value)} /></div>
+          <div className="min-w-0 flex-1 basis-28 space-y-1"><Label htmlFor="paper-year-to">结束年份</Label><Input id="paper-year-to" type="number" min={1500} max={2200} value={yearTo} onChange={(e) => setYearTo(e.target.value)} /></div>
           <Select value={sort} onValueChange={(v) => setSort(v as "relevance" | "newest")}>
             <SelectTrigger aria-label="论文排序" className="w-auto"><SelectValue /></SelectTrigger>
             <SelectContent><SelectItem value="relevance">相关性优先</SelectItem><SelectItem value="newest">最新优先</SelectItem></SelectContent>
@@ -164,11 +193,11 @@ export function PaperSearchPanel({ workspaceId }: { workspaceId: string }) {
       </details>
     </form>
     {validation ? <p role="alert" className="text-sm text-destructive">{validation}</p> : null}
-    {search.error ? <p role="alert" className="text-sm text-destructive">{errorText(search.error)}</p> : null}
-    {search.data ? <div aria-live="polite">
-      <p className="text-xs text-muted-foreground">“{search.data.query}”找到 {search.data.results.length} 条结果。{search.data.notice}</p>
-      {!search.data.results.length ? <p className="py-3 text-sm text-muted-foreground">没有找到匹配的论文，可调整关键词或明确选择另一来源。</p> : null}
-      {search.data.results.map((paper) => <PaperResultCard key={`${paper.provider}:${paper.paper_id}`} paper={paper} workspaceId={workspaceId} />)}
+    {searchError ? <p role="alert" className="text-sm text-destructive">{errorText(searchError)}</p> : null}
+    {response ? <div aria-live="polite">
+      <p className="text-xs text-muted-foreground">“{response.query}”找到 {response.results.length} 条结果。{response.notice}</p>
+      {!response.results.length ? <p className="py-3 text-sm text-muted-foreground">没有找到匹配的论文，可调整关键词或明确选择另一来源。</p> : null}
+      {response.results.map((paper) => <PaperResultCard key={paperResultKey(paper)} paper={paper} workspaceId={workspaceId} state={state.cards[paperResultKey(paper)]} onChange={value => changeCard(paperResultKey(paper), value)} />)}
     </div> : null}
   </section>;
 }
@@ -191,11 +220,11 @@ export function PaperSavedBody({ source }: { source: SourceRecord }) {
   const raw = source.metadata_json.excerpts;
   const excerpts = Array.isArray(raw) ? raw.filter((value): value is PaperExcerpt =>
     typeof value === "object" && value !== null && typeof value.locator === "string" &&
-    /^page:\d+$/.test(value.locator) && typeof value.content === "string") : [];
+    /^page:[1-9]\d*$/.test(value.locator) && typeof value.content === "string") : [];
   const hash = source.metadata_json.document_sha256;
   if (source.metadata_json.page_read === true && excerpts.length && typeof hash === "string") {
-    return <>{excerpts.map((excerpt) => <PaperExcerptView key={excerpt.locator} excerpt={excerpt}
-      url={source.final_url} title={source.title} hash={hash} />)}</>;
+    return <PaperExcerptReader excerpts={excerpts} url={source.final_url} title={source.title} hash={hash}
+      truncated={source.metadata_json.truncated === true} />;
   }
   return <p className="whitespace-pre-wrap break-words text-sm leading-6">{source.content || "暂无摘要或正文"}</p>;
 }

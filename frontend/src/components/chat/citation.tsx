@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useId, useRef, useState } from "react";
 import { FileText, Globe } from "lucide-react";
 import { citationHttpUrl } from "@/lib/citation-url";
@@ -32,9 +33,9 @@ function sourceUrl(source: CitationSource) {
 
 function sourceName(source: CitationSource) {
   if (source.siteName?.trim()) return source.siteName.trim();
-  if (source.kind === "document") return "文档";
+  if (source.kind === "document") return translateUi("文档", "Document");
   const url = citationHttpUrl(source.url);
-  return url ? new URL(url).hostname.replace(/^www\./, "") : "来源不可用";
+  return url ? new URL(url).hostname.replace(/^www\./, "") : translateUi("来源不可用", "Source unavailable");
 }
 
 function SourceFavicon({ source }: { source: CitationSource }) {
@@ -124,6 +125,7 @@ function CitationSourceItem({ source }: { source: CitationSource }) {
 
 /** A source group shared by web, RAG and document citations. */
 export function Citation({ sources }: { sources: CitationSource[] }) {
+  useUiLocale();
   const [open, setOpen] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -166,7 +168,7 @@ export function Citation({ sources }: { sources: CitationSource[] }) {
           {sources.length > 1 ? <span className="citation-pill-count">· +{sources.length - 1}</span> : null}
         </button>
       </PopoverTrigger>
-      <PopoverContent id={cardId} ref={contentRef} aria-label="引用来源"
+      <PopoverContent id={cardId} ref={contentRef} aria-label={translateUi("引用来源", "Sources")}
         className="citation-hover-card" side="bottom" align="start" sideOffset={8}
         collisionPadding={16} avoidCollisions sticky="always"
         onOpenAutoFocus={(event) => { if (pointerOpen.current) event.preventDefault(); }}

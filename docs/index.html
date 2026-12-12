@@ -244,7 +244,7 @@ npm.cmd run check</code></pre>
           <div class="section-heading"><div><p class="overline">Deployment</p><h2>部署与更新</h2></div></div>
           <p>Docker Compose 默认启动 app、sandboxd 和 egress-proxy。主站与 API 使用 18000，交互式子应用预览使用 18001。</p>
           <div class="code-block"><div class="code-header"><span>Shell</span><button type="button" data-copy-code>复制</button></div><pre><code>docker compose up -d --build</code></pre></div>
-          <p>首次登录使用容器日志中的管理员临时密码，用户名为 <code>admin</code>。数据库、上传文件和主密钥需随数据卷备份；迁移到 PostgreSQL 后还需备份数据库卷。</p>
+          <p>新安装的第一个注册账户将成为系统管理员，请先在本机注册，再对外开放服务。已有安装继续使用原账号。数据库、上传文件和主密钥需随数据卷备份；迁移到 PostgreSQL 后还需备份数据库卷。</p>
           <p>管理员可在「设置 → 关于 → 版本与更新」通过独立的宿主机更新器升级或回退。网页更新和命令行 <code>--database-only</code> 模式都会创建并校验主库备份，附件和沙箱状态仍在原数据卷中。需要完整备份时使用指南中的 <code>--backup-only</code> 流程。</p>
           <div class="source-ref"><a href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/docs/deployment-and-updates.md">安装、备份与更新</a> · <a href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/docs/container-topology.md">容器拓扑</a> · <a href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/docs/storage/sqlite-postgresql-online-migration.md">数据库迁移</a></div>
         </section>
@@ -282,10 +282,10 @@ npm.cmd run check</code></pre>
 
         <section id="voice" class="doc-section" data-title="全双工语音">
           <div class="section-heading"><div><p class="overline">Duplex voice</p><h2>全双工语音</h2></div></div>
-          <p>配置对话模型和实时语音识别后，可在支持的客户端选择浏览器语音合成或配置云端 TTS。语音会话复用对话模型、记忆和学习证据，支持插话打断和句级字幕。</p>
+          <p>全双工通话需要对话模型与 DashScope 实时语音识别。播报可使用默认的火山引擎云端 TTS，也可在「设置 → 语音与音频 → 语音合成」选择系统语音或浏览器本地 Kokoro；这两种浏览器方案不需要火山引擎 TTS 密钥。语音会话复用对话模型、记忆和学习证据，支持插话打断和句级字幕。</p>
           <p>前端优先使用同源 WebSocket 传输音频；服务端关闭该通道或前端指定 <code>VITE_VOICE_TRANSPORT=webrtc</code> 时可使用 WebRTC。反向代理需支持 WebSocket Upgrade，HTTPS 页面还需使用安全连接。</p>
-          <p><code>GET /api/v1/voice/capabilities</code> 返回服务端能力和权限状态。练习通过统一判分链写入作答与学习证据；研究和其他后台任务的进度与结果显示在当前对话。浏览器麦克风需要 localhost 或 HTTPS，Android 客户端还需录音权限。</p>
-          <div class="source-ref">代码：<code>backend/app/api/routers/voice.py</code> · <code>backend/app/voice/</code> · <code>frontend/src/features/voice/</code> · <a href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/docs/voice-wss-transport.md">WebSocket 传输说明</a></div>
+          <p><code>GET /api/v1/voice/capabilities</code> 返回服务端能力和权限状态。练习通过统一判分链写入作答与学习证据；研究和其他后台任务的进度与结果显示在当前对话。浏览器麦克风需要 localhost、127.0.0.1 或 HTTPS，Android 客户端还需录音权限。</p>
+          <div class="source-ref">代码：<code>backend/app/api/routers/voice.py</code> · <code>backend/app/voice/</code> · <code>frontend/src/features/voice/</code> · <a href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/docs/voice/browser-tts.md">浏览器语音合成说明</a> · <a href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/docs/voice-wss-transport.md">WebSocket 传输说明</a></div>
         </section>
 
         <section id="research" class="doc-section" data-title="联网研究与论文">

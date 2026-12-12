@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -10,6 +11,7 @@ from app.domain.models import utc_now
 from app.domain.rsi_models import BehavioralSignal
 from app.domain.schemas.rsi import BehavioralSignalView
 
+logger = logging.getLogger(__name__)
 
 URGENCY_CUES = (
     "快点",
@@ -183,15 +185,22 @@ def observe_chat_turn_signal(
         event_type = "turn_observed"
         observed_action = f"turn_{ctx['task_type']}"
 
-    return record_behavioral_signal(
-        db,
-        workspace_id=workspace_id,
-        user_id=user_id,
-        event_type=event_type,
-        observed_action=observed_action,
-        context=ctx,
-        metadata={"message_length": len(text)},
-    )
+    # Optional telemetry must not invalidate the caller's chat transaction.
+    # Roll back only this savepoint, never the pending user message/history.
+    try:
+        with db.begin_nested():
+            return record_behavioral_signal(
+                db,
+                workspace_id=workspace_id,
+                user_id=user_id,
+                event_type=event_type,
+                observed_action=observed_action,
+                context=ctx,
+                metadata={"message_length": len(text)},
+            )
+    except Exception:
+        logger.warning("Chat behavioral observation skipped", exc_info=True)
+        return None
 
 
 def list_behavioral_signals(

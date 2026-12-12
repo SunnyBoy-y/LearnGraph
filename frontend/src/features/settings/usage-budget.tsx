@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
@@ -68,6 +69,7 @@ export function BudgetPanel({
   historicalProviderNames: Readonly<Record<string, string>>;
   onCurrencyChange: (next: BillingCurrency) => void;
 }) {
+  useUiLocale();
   const client = useQueryClient();
   const { confirm, dialog } = useActionConfirmation();
   const key = (...parts: unknown[]) =>
@@ -207,7 +209,7 @@ export function BudgetPanel({
                       <div className="space-y-2 rounded-lg bg-muted/30 p-3 text-xs">
                         <div className="flex flex-wrap items-baseline justify-between gap-2 tabular-nums">
                           <span>
-                            已用{" "}
+                            {translateUi("已用", "Used ")}{" "}
                             <strong
                               className="font-semibold text-foreground"
                               title={formatExactMoney(status.spent_amount, status.currency)}
@@ -260,7 +262,7 @@ export function BudgetPanel({
                             type="button"
                             variant="outline"
                           >
-                            编辑
+                            {translateUi("编辑", "Edit")}
                           </Button>
                           <Button
                             disabled={!item.enabled || disable.isPending}
@@ -277,7 +279,7 @@ export function BudgetPanel({
                             type="button"
                             variant="outline"
                           >
-                            停用
+                            {translateUi("停用", "Disable")}
                           </Button>
                         </div>
                       ) : null}
@@ -320,7 +322,7 @@ export function BudgetPanel({
                             {item.level === "hard" ? "硬限额阻断" : "软限额提醒"}
                           </span>
                           <StatePill
-                            label={item.status === "acknowledged" ? "已确认" : "待确认"}
+                            label={item.status === "acknowledged" ? "已确认" : translateUi("待确认", "Awaiting confirmation")}
                             status={item.status === "acknowledged" ? "completed" : "pending"}
                           />
                           <span
@@ -331,7 +333,7 @@ export function BudgetPanel({
                           </span>
                         </div>
                         <p className="text-muted-foreground tabular-nums">
-                          已用 {formatDisplayMoney(item.spent_amount, item.currency)} · 占用{" "}
+                          {translateUi("已用", "Used ")} {formatDisplayMoney(item.spent_amount, item.currency)} · 占用{" "}
                           {formatDisplayMoney(item.reserved_amount, item.currency)} · 本次{" "}
                           {formatDisplayMoney(item.projected_amount, item.currency)} · 限额{" "}
                           {formatDisplayMoney(item.limit_amount, item.currency)}
@@ -389,7 +391,7 @@ export function BudgetPanel({
             }}
           >
             <label className="grid gap-1 text-sm">
-              名称
+              {translateUi("名称", "Name")}
               <Input defaultValue={policy?.name ?? ""} name="name" required />
             </label>
             {!policy ? (
@@ -425,7 +427,7 @@ export function BudgetPanel({
                 defaultChecked={policy?.enabled ?? true}
                 name="enabled"
               />
-              <span>启用</span>
+              <span>{translateUi("启用", "Enable")}</span>
             </label>
             <Button disabled={save.isPending} type="submit">
               保存预算
@@ -438,6 +440,7 @@ export function BudgetPanel({
 }
 
 export function EmailPanel({ scope }: { scope: UsageScope }) {
+  useUiLocale();
   const client = useQueryClient();
   const key = workspaceQueryKey(
     scope.workspaceId,
@@ -506,7 +509,7 @@ export function EmailPanel({ scope }: { scope: UsageScope }) {
               [
                 ["host", "SMTP 主机", config.smtp_host],
                 ["port", "端口", String(config.smtp_port)],
-                ["username", "用户名", config.smtp_username],
+                ["username", translateUi("用户名", "Username"), config.smtp_username],
                 ["from", "发件地址", config.from_address],
                 ["to", "收件地址（逗号分隔）", config.to_addresses.join(",")],
               ] as const
@@ -525,7 +528,7 @@ export function EmailPanel({ scope }: { scope: UsageScope }) {
               >
                 <option value="ssl">SSL</option>
                 <option value="starttls">STARTTLS</option>
-                <option value="none">无</option>
+                <option value="none">{translateUi("无", "None")}</option>
               </select>
             </label>
             <label className="grid gap-1 text-sm">
@@ -533,7 +536,7 @@ export function EmailPanel({ scope }: { scope: UsageScope }) {
               <Input
                 autoComplete="new-password"
                 name="password"
-                placeholder={config.has_password ? "已保存，留空保留" : "未配置"}
+                placeholder={config.has_password ? "已保存，留空保留" : translateUi("未配置", "Not configured")}
                 type="password"
               />
             </label>

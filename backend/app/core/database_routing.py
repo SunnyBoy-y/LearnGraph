@@ -512,6 +512,10 @@ def install_postgres_writer_order(engine: Engine) -> None:
             connection.info["_lg_pg_writer"] = True
 
     def clear(connection, *_args):
+        # Invalidated connections have already lost their physical-connection state.
+        # Accessing .info here would try to reconnect before rollback can finish.
+        if connection.closed or connection.invalidated:
+            return
         connection.info.pop("_lg_pg_writer", None)
     event.listen(engine, "commit", clear)
     event.listen(engine, "rollback", clear)

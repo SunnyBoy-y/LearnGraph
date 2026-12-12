@@ -4,6 +4,7 @@ export interface FileRecord {
   id: string
   workspace_id: string
   original_name: string
+  folder_id?: string | null
   mime_type: string
   size_bytes: number
   sha256: string

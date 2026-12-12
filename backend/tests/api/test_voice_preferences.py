@@ -4,7 +4,7 @@ def test_tts_engine_preferences_persist_per_user_and_workspace(client, register_
     path = "/api/v1/voice/tts-preferences"
     initial = client.get(path, headers=headers)
     assert initial.status_code == 200, initial.text
-    assert initial.json()["value"]["engine"] == "volcengine"
+    assert initial.json()["value"]["engine"] == "browser-native"
     payload = {"engine": "browser-kokoro", "systemVoice": "local-zh", "kokoroVoice": "zf_002", "rate": 1.25}
     saved = client.put(path, headers=headers, json=payload)
     assert saved.status_code == 200, saved.text
@@ -93,3 +93,25 @@ def test_voice_web_search_preference_defaults_on_and_toggles_cleanly(client, reg
     enabled = client.patch(path, headers=headers, json={"web_search_enabled": True})
     assert enabled.status_code == 200
     assert enabled.json()["web_search_enabled"] is True
+
+
+def test_voice_response_locale_persists_and_emits_a_live_context_update(client, register_user, auth_headers):
+    token, workspace, *_ = register_user("voice_response_locale")
+    headers = auth_headers(token, workspace)
+    chat = client.post("/api/v1/sessions", headers=headers, json={"title": "locale"}).json()
+    created = client.post("/api/v1/voice/sessions", headers=headers,
+                          json={"chat_session_id": chat["id"], "response_locale": "en-US"})
+    assert created.status_code == 200, created.text
+    voice = created.json()
+    assert voice["context_snapshot"]["response_locale"] == "en-US"
+    path = f"/api/v1/voice/sessions/{voice['id']}/preferences"
+    changed = client.patch(path, headers=headers, json={"response_locale": "zh-CN"})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["context_snapshot"]["response_locale"] == "zh-CN"
+    resumed = client.post("/api/v1/voice/sessions", headers=headers,
+                          json={"chat_session_id": chat["id"]})
+    assert resumed.json()["context_snapshot"]["response_locale"] == "zh-CN"
+    events = client.get(f"/api/v1/voice/sessions/{voice['id']}/events", headers=headers).json()["events"]
+    assert any(event["type"] == "context.updated" and event["payload"].get("response_locale") == "zh-CN" for event in events)
+    for locale in ("system", "arbitrary prompt", None):
+        assert client.patch(path, headers=headers, json={"response_locale": locale}).status_code == 422

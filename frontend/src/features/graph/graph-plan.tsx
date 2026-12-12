@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 /**
  * Learning-plan UI: the controller hook, the schedule / add-to-plan dialogs and
  * the plan inspector that the Graph workbench docks as its right-hand panel.
@@ -334,6 +335,7 @@ export function PlanScheduleDialog({
     rationale: string;
   }) => void;
 }) {
+  useUiLocale();
   const [dayIndex, setDayIndex] = useState(item.dayIndex);
   const [durationMinutes, setDurationMinutes] = useState(item.durationMinutes);
   const [rationale, setRationale] = useState("");
@@ -353,7 +355,7 @@ export function PlanScheduleDialog({
         </DialogHeader>
         <div className="grid gap-4 py-1">
           <Label className="grid gap-2 text-xs">
-            日期
+            {translateUi("日期", "Date")}
             <Select
               onValueChange={(value) => setDayIndex(Number(value))}
               value={String(dayIndex)}
@@ -383,7 +385,7 @@ export function PlanScheduleDialog({
               <SelectContent>
                 {DURATION_OPTIONS.map((value) => (
                   <SelectItem key={value} value={String(value)}>
-                    {value} 分钟
+                    {value} {translateUi("分钟", " minutes")}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -401,7 +403,7 @@ export function PlanScheduleDialog({
         </div>
         <DialogFooter>
           <Button onClick={onClose} variant="outline">
-            取消
+            {translateUi("取消", "Cancel")}
           </Button>
           <Button
             disabled={pending}
@@ -415,7 +417,7 @@ export function PlanScheduleDialog({
               })
             }
           >
-            {pending ? "保存中…" : "保存"}
+            {pending ? translateUi("保存中…", "Saving…") : translateUi("保存", "Save")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -444,6 +446,7 @@ export function AddToPlanDialog({
     rationale: string;
   }) => void;
 }) {
+  useUiLocale();
   const [dayIndex, setDayIndex] = useState(suggestion.dayIndex);
   const [durationMinutes, setDurationMinutes] = useState(
     suggestion.durationMinutes,
@@ -462,7 +465,7 @@ export function AddToPlanDialog({
         <div className="lg-plan-suggest">
           <p className="lg-plan-suggest__head">
             系统建议：{suggestion.label}
-            <span>· {suggestion.durationMinutes} 分钟</span>
+            <span>· {suggestion.durationMinutes} {translateUi("分钟", " minutes")}</span>
           </p>
           <ul>
             {suggestion.reasons.map((reason) => (
@@ -472,7 +475,7 @@ export function AddToPlanDialog({
         </div>
         <div className="grid gap-4 py-1">
           <Label className="grid gap-2 text-xs">
-            日期
+            {translateUi("日期", "Date")}
             <Select
               onValueChange={(value) => setDayIndex(Number(value))}
               value={String(dayIndex)}
@@ -502,7 +505,7 @@ export function AddToPlanDialog({
               <SelectContent>
                 {DURATION_OPTIONS.map((value) => (
                   <SelectItem key={value} value={String(value)}>
-                    {value} 分钟
+                    {value} {translateUi("分钟", " minutes")}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -516,7 +519,7 @@ export function AddToPlanDialog({
         )}
         <DialogFooter>
           <Button onClick={onClose} variant="outline">
-            取消
+            {translateUi("取消", "Cancel")}
           </Button>
           <Button
             disabled={pending || !available}
@@ -557,6 +560,7 @@ function PlanItemRow({
   onComplete?: (item: PlanItemView) => void;
   onReschedule?: (item: PlanItemView) => void;
 }) {
+  useUiLocale();
   return (
     <article
       className={[
@@ -579,7 +583,7 @@ function PlanItemRow({
         <p className="lg-plan-item__meta">
           <span>{item.routing.label.replace(/^开始/, "")}</span>
           <span>·</span>
-          <span>{item.durationMinutes} 分钟</span>
+          <span>{item.durationMinutes} {translateUi("分钟", " minutes")}</span>
           <span>·</span>
           <span>{item.dayLabel}</span>
         </p>
@@ -604,7 +608,7 @@ function PlanItemRow({
         ) : (
           <Button disabled={busy || item.done} onClick={() => onStart(item)} size="xs">
             <Play className="size-3" />
-            {item.done ? "已完成" : item.routing.label}
+            {item.done ? translateUi("已完成", "Completed") : item.routing.label}
           </Button>
         )}
         {item.nodeId ? (
@@ -660,13 +664,14 @@ function PlanDaySection({
   onComplete?: (item: PlanItemView) => void;
   onReschedule?: (item: PlanItemView) => void;
 }) {
+  useUiLocale();
   return (
     <section className="lg-plan-day">
       <header className="lg-plan-day__head">
         <strong>{day.headline}</strong>
         <span>{planMonthDayLabel(day.date)}</span>
         <em className={day.overMinutes > 0 ? "is-warn" : undefined}>
-          {day.minutes} 分钟 · {day.items.length} 项
+          {day.minutes} 分钟 · {day.items.length} {translateUi("项", " items")}
         </em>
       </header>
       <div className="lg-plan-day__items">
@@ -705,6 +710,7 @@ export function GraphPlanInspector({
   onStartLearn: (item: PlanItemView) => void;
   onStartPractice: (item: PlanItemView) => void;
 }) {
+  useUiLocale();
   const { model, state } = controller;
   const [tab, setTab] = useState<PlanTab>("today");
   const [scheduleTarget, setScheduleTarget] = useState<PlanItemView>();
@@ -739,7 +745,7 @@ export function GraphPlanInspector({
     { id: "today", label: `今天 (${model.todayItems.length})` },
     { id: "upcoming", label: `接下来 (${model.upcomingItems.length})` },
     { id: "calendar", label: "日历" },
-    { id: "settings", label: "设置" },
+    { id: "settings", label: translateUi("设置", "Settings") },
   ];
 
   const upcomingDays = model.days.filter(
@@ -776,14 +782,14 @@ export function GraphPlanInspector({
     <div className="lg-plan">
       <header className="lg-plan__head">
         <div>
-          <span className="lg-plan__eyebrow">学习计划</span>
-          <h2>{controller.roadmap?.title ?? "学习计划"}</h2>
+          <span className="lg-plan__eyebrow">{translateUi("学习计划", "Learning plan")}</span>
+          <h2>{controller.roadmap?.title ?? translateUi("学习计划", "Learning plan")}</h2>
         </div>
         <Button
           aria-label="关闭学习计划"
           onClick={onClose}
           size="icon-xs"
-          title="关闭"
+          title={translateUi("关闭", "Close")}
           variant="ghost"
         >
           <X className="size-3.5" />
@@ -845,7 +851,7 @@ export function GraphPlanInspector({
                   onClick={controller.generate}
                   size="xs"
                 >
-                  {controller.generating ? "更新中…" : "更新计划"}
+                  {controller.generating ? translateUi("更新中…", "Updating…") : "更新计划"}
                 </Button>
               </div>
             </div>
@@ -882,7 +888,7 @@ export function GraphPlanInspector({
                       约 {planDurationLabel(model.totals.windowMinutes)}
                     </p>
                     <p className="lg-plan__summary-sub">
-                      已完成 {model.totals.completedCount}/{model.totals.itemCount}
+                      {translateUi("已完成", "Completed")} {model.totals.completedCount}/{model.totals.itemCount}
                       {model.totals.blockedCount
                         ? ` · ${model.totals.blockedCount} 项待解锁`
                         : ""}
@@ -893,7 +899,7 @@ export function GraphPlanInspector({
                     <div className="lg-plan__alert" key={day.dayIndex} role="status">
                       <div>
                         <strong>{day.headline}</strong>
-                        <span>超出你的日学习容量 {day.overMinutes} 分钟</span>
+                        <span>超出你的日学习容量 {day.overMinutes} {translateUi("分钟", " minutes")}</span>
                       </div>
                       {day.item ? (
                         <Button
@@ -966,7 +972,7 @@ export function GraphPlanInspector({
                           size="xs"
                           variant="ghost"
                         >
-                          查看全部 {model.items.length} 项
+                          {translateUi("查看全部", "View all")} {model.items.length} {translateUi("项", " items")}
                         </Button>
                       ) : null}
                     </>
@@ -1006,7 +1012,7 @@ export function GraphPlanInspector({
                       <header className="lg-plan-day__head">
                         <strong>待解锁</strong>
                         <span>前置未完成</span>
-                        <em>{blockedItems.length} 项</em>
+                        <em>{blockedItems.length} {translateUi("项", " items")}</em>
                       </header>
                       <div className="lg-plan-day__items">
                         {blockedItems.map((item) => (
@@ -1029,7 +1035,7 @@ export function GraphPlanInspector({
                 <div className="lg-plan__body">
                   <div className="lg-plan-calendar__nav">
                     <Button
-                      aria-label="上一个月"
+                      aria-label={translateUi("上一个月", "Previous month")}
                       onClick={() =>
                         setCalendarMonth(
                           new Date(
@@ -1045,10 +1051,10 @@ export function GraphPlanInspector({
                       <ChevronLeft className="size-3.5" />
                     </Button>
                     <strong>
-                      {calendarMonth.getFullYear()} 年 {calendarMonth.getMonth() + 1} 月
+                      {calendarMonth.getFullYear()} {translateUi("年", " year ")} {calendarMonth.getMonth() + 1} {translateUi("月", " month ")}
                     </strong>
                     <Button
-                      aria-label="下一个月"
+                      aria-label={translateUi("下一个月", "Next month")}
                       onClick={() =>
                         setCalendarMonth(
                           new Date(
@@ -1091,7 +1097,7 @@ export function GraphPlanInspector({
                         type="button"
                       >
                         <span>{cell.date.getDate()}</span>
-                        {cell.day ? <em>{cell.day.items.length} 项</em> : null}
+                        {cell.day ? <em>{cell.day.items.length} {translateUi("项", " items")}</em> : null}
                       </button>
                     ))}
                   </div>
@@ -1180,6 +1186,7 @@ function PlanSettingsSection({
   controller: PlanController;
   model: PlanModel;
 }) {
+  useUiLocale();
   const formatDate = (value: Date | null) =>
     value
       ? `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(
@@ -1251,7 +1258,7 @@ function PlanSettingsSection({
             <SelectContent>
               {DURATION_OPTIONS.map((value) => (
                 <SelectItem key={value} value={String(value)}>
-                  {value} 分钟
+                  {value} {translateUi("分钟", " minutes")}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -1291,7 +1298,7 @@ function PlanSettingsSection({
         size="sm"
       >
         <Timer className="size-3.5" />
-        {controller.savingSettings ? "保存中…" : "保存并重新规划"}
+        {controller.savingSettings ? translateUi("保存中…", "Saving…") : "保存并重新规划"}
       </Button>
 
       <p className="lg-plan__hint">

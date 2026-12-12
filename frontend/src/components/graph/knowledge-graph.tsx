@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   memo,
   useCallback,
@@ -211,12 +212,12 @@ export type KnowledgeGraphCanvasApi = {
 };
 
 const knowledgeStateLabels: Record<string, string> = {
-  fresh: "掌握稳定",
-  due_soon: "即将复习",
-  due: "待复习",
-  relearning: "重新学习",
+  get fresh() { return translateUi("掌握稳定", "Stable mastery") },
+  get due_soon() { return translateUi("即将复习", "Review soon") },
+  get due() { return translateUi("待复习", "Review due") },
+  get relearning() { return translateUi("重新学习", "Relearn") },
   unverified: "未学习",
-  none: "暂无证据",
+  get none() { return translateUi("暂无证据", "No evidence yet") },
   single: "单条证据",
   multi: "多条证据",
   cross_time: "跨时段证据",
@@ -241,6 +242,7 @@ const KnowledgeNodeView = memo(function KnowledgeNodeView({
   selected,
   id,
 }: NodeProps<KnowledgeNode>) {
+  useUiLocale();
   const contextMenu = useContextMenu();
   if (data.initial)
     return (
@@ -300,7 +302,7 @@ const KnowledgeNodeView = memo(function KnowledgeNodeView({
   const nodeActions = [
     ...(data.onInspect ? [{ id: "open", label: "查看节点", run: () => (data.onInspect as () => void)() }] : []),
     ...(data.onStudy ? [{ id: "study", label: NODE_PRIMARY_ACTIONS[typeProfile.id], run: () => data.onStudy?.(id) }] : []),
-    ...(data.onOpenExplore ? [{ id: "explore", label: "深挖", run: () => data.onOpenExplore?.(id) }] : []),
+    ...(data.onOpenExplore ? [{ id: "explore", label: translateUi("深挖", "Explore deeper"), run: () => data.onOpenExplore?.(id) }] : []),
     ...(hasChildren && data.onToggleCollapse ? [{ id: "collapse", label: collapsed ? "展开子节点" : "折叠子节点", run: () => data.onToggleCollapse?.(id) }] : []),
   ];
   return (
@@ -351,10 +353,10 @@ const KnowledgeNodeView = memo(function KnowledgeNodeView({
       />
       {data.hasLearningPage ? (
         <span
-          aria-label="已生成交互页"
+          aria-label={translateUi("已生成交互页", "Interactive page ready")}
           className="knowledge-node__page-badge"
           role="img"
-          title="已生成交互页：教材、互动实验与闯关测评已就绪"
+          title={translateUi("已生成交互页：教材、互动实验与闯关测评已就绪", "Interactive page ready: learning materials, experiments and assessments")}
         >
           <Sparkles aria-hidden="true" />
         </span>
@@ -372,7 +374,7 @@ const KnowledgeNodeView = memo(function KnowledgeNodeView({
             {typeProfile.label}
           </span>
           {tree ? (
-            <span className="knowledge-node__level" title="图谱层级">
+            <span className="knowledge-node__level" title={translateUi("图谱层级", "Graph levels")}>
               {graphLevelLabel(data.depth)}
             </span>
           ) : null}
@@ -391,7 +393,7 @@ const KnowledgeNodeView = memo(function KnowledgeNodeView({
         </div>
       ) : null}
       <strong>{tree && isRoot ? "根" : data.label}</strong>
-      {data.achievementScore != null && <span className="knowledge-node__achievement" title="正式测评通过；与自评掌握状态分别记录">✦ 已通关 · {data.achievementScore} 分</span>}
+      {data.achievementScore != null && <span className="knowledge-node__achievement" title={translateUi("正式测评通过；与自评掌握状态分别记录", "Assessment passed; recorded separately from self-reported mastery")}>{translateUi("✦ 已通关 ·", "✦ Passed · ")} {data.achievementScore} {translateUi("分", " points")}</span>}
       {tree && !isRoot && data.description ? (
         <p className="knowledge-node__summary">{data.description}</p>
       ) : null}
@@ -438,7 +440,7 @@ const KnowledgeNodeView = memo(function KnowledgeNodeView({
         </button>
       ) : null}
       {isCurrent && tree && !isRoot ? (
-        <span className="knowledge-node__current-badge">当前学习</span>
+        <span className="knowledge-node__current-badge">{translateUi("当前学习", "Current learning")}</span>
       ) : null}
       {!tree && !isRoot ? (
         <small>
@@ -655,6 +657,7 @@ export function KnowledgeGraph({
   collapsedIds: collapsedIdsProp,
   onCollapsedIdsChange,
 }: KnowledgeGraphProps) {
+  useUiLocale();
   const relationFeedback = useGraphRelationFeedback(nodes, edges);
   const [view, setView] = useState<KnowledgeGraphLayout>(layout);
   const [showAllCrossRelations, setShowAllCrossRelations] = useState(false);
@@ -1685,10 +1688,10 @@ export function KnowledgeGraph({
           <span />
         )}
         {interactive && toolbarMode === "minimal" ? <div className="graph-rail-zoom pointer-events-auto flex items-center gap-1">
-          <Button aria-label="缩小图谱" disabled={!flowInstance || zoom <= minimumZoom + 0.01} onClick={() => zoomBy(-0.15)} size="icon-sm" variant="ghost"><ZoomOut className="size-3.5" /></Button>
+          <Button aria-label={translateUi("缩小图谱", "Zoom out graph")} disabled={!flowInstance || zoom <= minimumZoom + 0.01} onClick={() => zoomBy(-0.15)} size="icon-sm" variant="ghost"><ZoomOut className="size-3.5" /></Button>
           <output aria-live="polite" className="text-xs tabular-nums">{Math.round(zoom * 100)}%</output>
-          <Button aria-label="放大图谱" disabled={!flowInstance || zoom >= maximumZoom - 0.01} onClick={() => zoomBy(0.15)} size="icon-sm" variant="ghost"><ZoomIn className="size-3.5" /></Button>
-          <Button aria-label="适应完整图谱" title="适应完整图谱" disabled={!flowInstance} onClick={resetView} size="icon-sm" variant="ghost"><RotateCcw className="size-3.5" /></Button>
+          <Button aria-label={translateUi("放大图谱", "Zoom in graph")} disabled={!flowInstance || zoom >= maximumZoom - 0.01} onClick={() => zoomBy(0.15)} size="icon-sm" variant="ghost"><ZoomIn className="size-3.5" /></Button>
+          <Button aria-label={translateUi("适应完整图谱", "Fit entire graph")} title={translateUi("适应完整图谱", "Fit entire graph")} disabled={!flowInstance} onClick={resetView} size="icon-sm" variant="ghost"><RotateCcw className="size-3.5" /></Button>
         </div> : null}
         {interactive && toolbarMode === "full" &&
           (toolbarNarrow ? (
@@ -1700,13 +1703,13 @@ export function KnowledgeGraph({
               >
                 <DropdownMenuTrigger asChild>
                   <Button
-                    aria-label="图谱操作"
+                    aria-label={translateUi("图谱操作", "Graph actions")}
                     className="touch-manipulation"
                     onClick={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
                     onTouchStart={(event) => event.stopPropagation()}
                     size="icon-sm"
-                    title="图谱操作（缩放 / 布局 / 导出 / 重置）"
+                    title={translateUi("图谱操作（缩放 / 布局 / 导出 / 重置）", "Graph actions (zoom / layout / export / reset)")}
                     variant="ghost"
                   >
                     <MoreHorizontal />
@@ -1723,7 +1726,7 @@ export function KnowledgeGraph({
                     <>
                       <div className="flex items-center justify-between px-2 pt-1">
                         <span className="text-[11px] font-medium text-muted-foreground">
-                          缩放
+                          {translateUi("缩放", "Zoom")}
                         </span>
                         <output
                           aria-live="polite"
@@ -1734,24 +1737,24 @@ export function KnowledgeGraph({
                       </div>
                       <div className="flex items-center gap-1 px-1.5 pb-1">
                         <Button
-                          aria-label="缩小图谱"
+                          aria-label={translateUi("缩小图谱", "Zoom out graph")}
                           disabled={!flowInstance || zoom <= minimumZoom + 0.01}
                           onClick={() => zoomBy(-0.15)}
                           size="sm"
                           variant="ghost"
                         >
                           <ZoomOut />
-                          缩小
+                          {translateUi("缩小", "Zoom out")}
                         </Button>
                         <Button
-                          aria-label="放大图谱"
+                          aria-label={translateUi("放大图谱", "Zoom in graph")}
                           disabled={!flowInstance || zoom >= maximumZoom - 0.01}
                           onClick={() => zoomBy(0.15)}
                           size="sm"
                           variant="ghost"
                         >
                           <ZoomIn />
-                          放大
+                          {translateUi("放大", "Zoom in")}
                         </Button>
                       </div>
                       <DropdownMenuSeparator />
@@ -1759,7 +1762,7 @@ export function KnowledgeGraph({
                   ) : null}
                   {allowLayoutSwitch ? (
                     <>
-                      <DropdownMenuLabel>布局</DropdownMenuLabel>
+                      <DropdownMenuLabel>{translateUi("布局", "Layout")}</DropdownMenuLabel>
                       <DropdownMenuItem
                         className="gap-2"
                         onClick={() => selectLayout("tree")}
@@ -1767,7 +1770,7 @@ export function KnowledgeGraph({
                         <span className="flex size-4 items-center justify-center">
                           {view === "tree" && <Check className="size-3.5" />}
                         </span>
-                        树形布局
+                        {translateUi("树形布局", "Tree layout")}
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         className="gap-2"
@@ -1776,7 +1779,7 @@ export function KnowledgeGraph({
                         <span className="flex size-4 items-center justify-center">
                           {view === "spatial" && <Check className="size-3.5" />}
                         </span>
-                        空间布局
+                        {translateUi("空间布局", "Spatial layout")}
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         className="gap-2"
@@ -1785,7 +1788,7 @@ export function KnowledgeGraph({
                         <span className="flex size-4 items-center justify-center">
                           {view === "flat" && <Check className="size-3.5" />}
                         </span>
-                        平铺布局
+                        {translateUi("平铺布局", "Flat layout")}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                     </>
@@ -1799,27 +1802,27 @@ export function KnowledgeGraph({
                         <span className="flex size-4 items-center justify-center">
                           {showAllCrossRelations && <Check className="size-3.5" />}
                         </span>
-                        显示全部跨节点关联
+                        {translateUi("显示全部跨节点关联", "Show all cross-node relationships")}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                     </>
                   ) : null}
-                  <DropdownMenuLabel>导出</DropdownMenuLabel>
+                  <DropdownMenuLabel>{translateUi("导出", "Export")}</DropdownMenuLabel>
                   <DropdownMenuItem
                     disabled={exporting === "svg"}
                     onSelect={() => void exportGraph("svg")}
                   >
-                    导出为 SVG（矢量）
+                    {translateUi("导出为 SVG（矢量）", "Export as SVG (vector)")}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     disabled={exporting === "png"}
                     onSelect={() => void exportGraph("png")}
                   >
-                    导出为 PNG（高清）
+                    {translateUi("导出为 PNG（高清）", "Export as PNG (high resolution)")}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem disabled={!flowInstance} onClick={resetView}>
-                    重置视图
+                    {translateUi("重置视图", "Reset view")}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -1829,11 +1832,11 @@ export function KnowledgeGraph({
               {showZoomControls ? (
                 <>
                   <Button
-                    aria-label="缩小图谱"
+                    aria-label={translateUi("缩小图谱", "Zoom out graph")}
                     disabled={!flowInstance || zoom <= minimumZoom + 0.01}
                     onClick={() => zoomBy(-0.15)}
                     size="icon-sm"
-                    title="缩小（-）"
+                    title={translateUi("缩小（-）", "Zoom out (-)")}
                     variant="ghost"
                   >
                     <ZoomOut />
@@ -1845,11 +1848,11 @@ export function KnowledgeGraph({
                     {Math.round(zoom * 100)}%
                   </output>
                   <Button
-                    aria-label="放大图谱"
+                    aria-label={translateUi("放大图谱", "Zoom in graph")}
                     disabled={!flowInstance || zoom >= maximumZoom - 0.01}
                     onClick={() => zoomBy(0.15)}
                     size="icon-sm"
-                    title="放大（+）"
+                    title={translateUi("放大（+）", "Zoom in (+)")}
                     variant="ghost"
                   >
                     <ZoomIn />
@@ -1859,28 +1862,28 @@ export function KnowledgeGraph({
               {allowLayoutSwitch ? (
                 <>
                   <Button
-                    aria-label="树形布局"
+                    aria-label={translateUi("树形布局", "Tree layout")}
                     onClick={() => selectLayout("tree")}
                     size="icon-sm"
-                    title="树形布局"
+                    title={translateUi("树形布局", "Tree layout")}
                     variant={view === "tree" ? "secondary" : "ghost"}
                   >
                     <GitFork />
                   </Button>
                   <Button
-                    aria-label="空间布局"
+                    aria-label={translateUi("空间布局", "Spatial layout")}
                     onClick={() => selectLayout("spatial")}
                     size="icon-sm"
-                    title="空间布局"
+                    title={translateUi("空间布局", "Spatial layout")}
                     variant={view === "spatial" ? "secondary" : "ghost"}
                   >
                     <Box />
                   </Button>
                   <Button
-                    aria-label="平铺布局"
+                    aria-label={translateUi("平铺布局", "Flat layout")}
                     onClick={() => selectLayout("flat")}
                     size="icon-sm"
-                    title="平铺布局"
+                    title={translateUi("平铺布局", "Flat layout")}
                     variant={view === "flat" ? "secondary" : "ghost"}
                   >
                     <LayoutDashboard />
@@ -1889,7 +1892,7 @@ export function KnowledgeGraph({
               ) : null}
               {hasCrossRelations ? (
                 <Button
-                  aria-label={showAllCrossRelations ? "隐藏全部跨节点关联" : "显示全部跨节点关联"}
+                  aria-label={showAllCrossRelations ? "隐藏全部跨节点关联" : translateUi("显示全部跨节点关联", "Show all cross-node relationships")}
                   aria-pressed={showAllCrossRelations}
                   onClick={() => setShowAllCrossRelations((v) => !v)}
                   size="icon-sm"
@@ -1902,10 +1905,10 @@ export function KnowledgeGraph({
               <DropdownMenu open={exportOpen} onOpenChange={setExportOpen}>
                 <DropdownMenuTrigger asChild>
                   <Button
-                    aria-label="导出图谱"
+                    aria-label={translateUi("导出图谱", "Export graph")}
                     disabled={!flowInstance || nodes.length === 0 || exporting !== false}
                     size="icon-sm"
-                    title="导出图谱为图片（SVG 矢量 / PNG 高清）"
+                    title={translateUi("导出图谱为图片（SVG 矢量 / PNG 高清）", "Export graph as image (SVG vector / high-resolution PNG)")}
                     variant="ghost"
                   >
                     <Download />
@@ -1916,22 +1919,22 @@ export function KnowledgeGraph({
                     disabled={exporting === "svg"}
                     onSelect={() => void exportGraph("svg")}
                   >
-                    导出为 SVG（矢量）
+                    {translateUi("导出为 SVG（矢量）", "Export as SVG (vector)")}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     disabled={exporting === "png"}
                     onSelect={() => void exportGraph("png")}
                   >
-                    导出为 PNG（高清）
+                    {translateUi("导出为 PNG（高清）", "Export as PNG (high resolution)")}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
               <Button
-                aria-label="重置图谱视图"
+                aria-label={translateUi("重置图谱视图", "Reset graph view")}
                 disabled={!flowInstance}
                 onClick={resetView}
                 size="icon-sm"
-                title="重置视图（0）"
+                title={translateUi("重置视图（0）", "Reset view (0)")}
                 variant="ghost"
               >
                 <RotateCcw />

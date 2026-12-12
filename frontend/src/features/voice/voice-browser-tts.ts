@@ -1,4 +1,7 @@
 import { systemVoiceSupported, type VoiceTTSSettings } from "./voice-tts-settings";
+import { setAudioPlaybackActive } from "@/lib/audio-playback-activity";
+
+export const BROWSER_SPEECH_MAX_LENGTH = 360;
 
 export interface BrowserSpeechCommand { generation_id: number; turn_id: string; sentence_seq: number; text: string }
 export interface BrowserSpeechReceipt extends Omit<BrowserSpeechCommand, "text"> { phase: "started" | "ended" | "failed"; duration_ms?: number }
@@ -11,6 +14,7 @@ let worker: Worker | null = null;
 let sequence = 0;
 const jobs = new Map<number, Job>();
 const warmed = new Map<VoiceTTSSettings["kokoroVoice"], Promise<KokoroStatus>>();
+const systemSpeechOwners = new WeakMap<SpeechSynthesis, symbol>();
 
 function resetWorker() {
   worker?.terminate();
@@ -101,12 +105,15 @@ export class BrowserTTSPlayback {
   private settings: VoiceTTSSettings;
   private receipt: (message: BrowserSpeechReceipt) => void;
   private synthesize: (options: VoiceTTSSettings, text: string) => Promise<PCM>;
+  private systemVoiceFilter?: (voice: SpeechSynthesisVoice) => boolean;
 
   constructor(settings: VoiceTTSSettings, receipt: (message: BrowserSpeechReceipt) => void,
-    synthesize = async (options: VoiceTTSSettings, text: string) => await runKokoro(options, text, false) as PCM) {
+    synthesize = async (options: VoiceTTSSettings, text: string) => await runKokoro(options, text, false) as PCM,
+    systemVoiceFilter?: (voice: SpeechSynthesisVoice) => boolean) {
     this.settings = settings;
     this.receipt = receipt;
     this.synthesize = synthesize;
+    this.systemVoiceFilter = systemVoiceFilter;
     if (settings.engine === "browser-kokoro") {
       this.context = new AudioContext();
       this.gain = this.context.createGain();
@@ -128,7 +135,7 @@ export class BrowserTTSPlayback {
       return;
     }
     if (action !== "speak" || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1
-      || typeof text !== "string" || !text.trim() || text.length > 360) return;
+      || typeof text !== "string" || !text.trim() || text.length > BROWSER_SPEECH_MAX_LENGTH) return;
     if (this.retiredTurns.has(turn)) return;
     if (generation !== this.generation || turn !== this.turn) {
       if (this.turn && this.turn !== turn) this.cancelTurn(this.turn);
@@ -194,8 +201,13 @@ export class BrowserTTSPlayback {
     this.prefetched = null;
     this.firstPCM = true;
     this.busy = this.speaking = false;
-    this.stop?.();
+    this.clearOutput();
+  }
+
+  private clearOutput() {
+    const stop = this.stop;
     this.stop = null;
+    try { stop?.(); } finally { setAudioPlaybackActive(this, false); }
   }
 
   close() {
@@ -219,6 +231,8 @@ export class BrowserTTSPlayback {
     if (!job) return;
     const token = this.token;
     this.busy = true;
+    setAudioPlaybackActive(this, true);
+    if (token !== this.token || this.closed) return;
     let startedAt = 0;
     const notify = (phase: BrowserSpeechReceipt["phase"]) => {
       if (token !== this.token || this.closed) return;
@@ -230,9 +244,8 @@ export class BrowserTTSPlayback {
         this.receipt({ ...identity, phase });
         return;
       }
-      this.stop?.();
-      this.stop = null;
       this.speaking = this.busy = false;
+      this.clearOutput();
       this.receipt({ ...identity, phase, duration_ms: startedAt ? Math.round(performance.now() - startedAt) : undefined });
       if (phase === "failed") this.cancelTurn(job.turn_id);
       else this.pump();
@@ -250,17 +263,24 @@ export class BrowserTTSPlayback {
   private playSystem(text: string, notify: (phase: BrowserSpeechReceipt["phase"]) => void) {
     if (!systemVoiceSupported()) throw new Error("System TTS unavailable");
     const synth = window.speechSynthesis;
+    // Web Speech cannot cancel one queued utterance without canceling its owner.
+    if (systemSpeechOwners.has(synth)) throw new Error("System speech is already in use");
+    const voices = synth.getVoices();
+    const voice = chooseSystemVoice(text, this.settings.systemVoice, this.systemVoiceFilter ? voices.filter(this.systemVoiceFilter) : voices);
+    if (this.systemVoiceFilter && !voice) throw new Error("No eligible system voice is available");
     if (synth.paused) synth.resume();
     const utterance = new SpeechSynthesisUtterance(text);
-    const voice = chooseSystemVoice(text, this.settings.systemVoice, synth.getVoices());
     if (voice) utterance.voice = voice;
     utterance.lang = voice?.lang ?? (/\p{Script=Han}/u.test(text) ? "zh-CN" : "en-US");
     utterance.rate = this.settings.rate;
     const playTimeoutMs = Math.max(45_000, Math.ceil((text.length / Math.max(this.settings.rate, 0.5)) * 600) + 15_000);
+    const owner = Symbol();
     let timeout = setTimeout(() => notify("failed"), 20_000);
     this.stop = () => {
       clearTimeout(timeout);
       utterance.onstart = utterance.onend = utterance.onerror = null;
+      if (systemSpeechOwners.get(synth) !== owner) return;
+      systemSpeechOwners.delete(synth);
       if (synth.speaking || synth.pending || synth.paused) synth.cancel();
       if (synth.paused) synth.resume();
     };
@@ -271,6 +291,7 @@ export class BrowserTTSPlayback {
     };
     utterance.onend = () => notify("ended");
     utterance.onerror = () => notify("failed");
+    systemSpeechOwners.set(synth, owner);
     synth.speak(utterance);
   }
 

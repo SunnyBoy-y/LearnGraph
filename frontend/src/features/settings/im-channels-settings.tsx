@@ -1,15 +1,19 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
   Copy,
   ExternalLink,
   KeyRound,
   Loader2,
+  MessageSquare,
   QrCode,
   RefreshCw,
+  Settings2,
 } from 'lucide-react'
 import { Link, useInRouterContext } from 'react-router-dom'
 import QRCode from 'qrcode'
@@ -18,12 +22,15 @@ import { adaptivePollInterval } from '@/lib/network-quality'
 import { Badge } from '@/components/ui/badge'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { useAuth } from '@/features/auth/auth-context-value'
 import { toast } from '@/lib/notifications'
 import { IMChannelTutorialDialog, type IMTutorialChannel } from './im-channel-tutorial-dialog'
 import { SettingsSection } from './settings-primitives'
+import { FEISHU_READ_FEATURES, FeishuAccessPanel, type FeishuAccessSetup, type FeishuReadFeature, type FeishuWriteFeature } from './feishu-access-panel'
 
 const feishuEndpoint = '/im/feishu'
 const wechatEndpoint = '/im/wechat'
@@ -37,7 +44,21 @@ const IM_QUICK_COMMANDS: ReadonlyArray<{ cmd: string; alias: string; desc: strin
   { cmd: '/help', alias: '#帮助', desc: '在微信/飞书中随时呼出完整指令菜单' },
 ]
 
-function IMCommandsHintBox({ channelLabel }: { channelLabel: string }) {
+function IMCommandsHintBox({ channelLabel, collapsed = false }: { channelLabel: string; collapsed?: boolean }) {
+  if (collapsed) return (
+    <details className="group/commands">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground outline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        <span className="flex-1">快捷指令</span><code className="font-mono text-[11px]">/help</code>
+        <ChevronDown className="size-3.5 transition-transform group-open/commands:rotate-180" />
+      </summary>
+      <dl className="space-y-3 pb-4 text-xs">
+        {IM_QUICK_COMMANDS.map(item => <div key={item.cmd} className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3">
+          <dt className="font-mono">{item.cmd}</dt>
+          <dd className="min-w-0 space-y-0.5 text-muted-foreground"><p>{item.desc}</p><p className="font-mono text-[11px]">{item.alias}</p></dd>
+        </div>)}
+      </dl>
+    </details>
+  )
   return (
     <div className="w-full max-w-md space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
       <div className="flex items-center justify-between gap-2">
@@ -75,6 +96,7 @@ type FeishuStatus = {
   session_id: string | null
   config_source: 'user' | 'env' | null
   app_id: string | null
+  card_actions_enabled?: boolean
   connection_status?: ChannelConnectionStatus
   last_error?: string | null
   retry_count?: number
@@ -87,6 +109,7 @@ type FeishuStatus = {
     expires_at?: string | null
     expired?: boolean
     read_permissions?: Partial<Record<FeishuReadFeature, boolean>>
+    write_permissions?: Partial<Record<FeishuWriteFeature, boolean>>
   }
 }
 
@@ -98,18 +121,9 @@ type FeishuQrStartResponse = {
   interval: number
 }
 
-type FeishuOAuthSetup = {
-  redirect_uri: string
-  developer_url: string
+type FeishuOAuthSetup = FeishuAccessSetup & {
   scope: string
-  permissions_url?: string
-  read_scopes?: Record<FeishuReadFeature, string>
 }
-
-const FEISHU_READ_FEATURES = [
-  ['drive', '云空间列表'], ['document', '云文档正文'], ['task', '任务'], ['calendar', '日历'],
-] as const
-type FeishuReadFeature = typeof FEISHU_READ_FEATURES[number][0]
 
 type FeishuQrPollResponse = {
   status: 'pending' | 'confirmed' | 'denied' | 'expired' | 'error'
@@ -143,12 +157,13 @@ function resolveWeChatConnectionStatus(data: WeChatStatus): ChannelConnectionSta
 }
 
 function ConnectionStatusBadge({ status }: { status: ChannelConnectionStatus }) {
+  useUiLocale();
   switch (status) {
     case 'connected':
       return (
         <Badge variant="secondary" className="gap-1.5">
           <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-          已连接
+          {translateUi("已连接", "Connected")}
         </Badge>
       )
     case 'connecting':
@@ -166,12 +181,12 @@ function ConnectionStatusBadge({ status }: { status: ChannelConnectionStatus }) 
         </Badge>
       )
     case 'expired':
-      return <Badge variant="destructive">登录已失效</Badge>
+      return <Badge variant="destructive">{translateUi("登录已失效", "Login expired")}</Badge>
     case 'error':
-      return <Badge variant="destructive">连接异常</Badge>
+      return <Badge variant="destructive">{translateUi("连接异常", "Connection error")}</Badge>
     case 'disconnected':
     default:
-      return <Badge variant="outline">未连接</Badge>
+      return <Badge variant="outline">{translateUi("未连接", "Disconnected")}</Badge>
   }
 }
 
@@ -250,6 +265,7 @@ function QrLoginBox({
   onRefresh: () => void
   onCancel: () => void
 }) {
+  useUiLocale();
   const [image, setImage] = useState<{ target: string; url: string; failed?: boolean }>()
 
   useEffect(() => {
@@ -324,7 +340,7 @@ function QrLoginBox({
             刷新二维码
           </Button>
           <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
-            取消
+            {translateUi("取消", "Cancel")}
           </Button>
         </div>
       </div>
@@ -344,14 +360,15 @@ function ConnectorSection({ title, description, variant, status, pending, failed
   personal: boolean | undefined
   children: ReactNode
 }) {
+  useUiLocale();
   if (variant === 'page') return <SettingsSection title={title} description={description}>{children}</SettingsSection>
   return (
     <details className="min-w-0 border-t border-border/70">
       <summary className="cursor-pointer px-3 py-2.5 text-sm focus-visible:outline-2 focus-visible:outline-ring">
         <span className="ms-1 inline-flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-x-3 gap-y-1 align-middle">
           <span className="font-medium">{title}</span>
-          {failed ? <span className="text-destructive">读取失败</span> : pending ? <span className="text-muted-foreground">读取中…</span> : personal ? <ConnectionStatusBadge status={status} /> : <span className="text-muted-foreground">需要个人工作区</span>}
-          <span className="text-xs text-muted-foreground">{personal && !pending && !failed ? (status === 'disconnected' ? '连接' : status === 'expired' ? '重新授权' : '管理') : '详情'}</span>
+          {failed ? <span className="text-destructive">读取失败</span> : pending ? <span className="text-muted-foreground">{translateUi("读取中…", "Loading…")}</span> : personal ? <ConnectionStatusBadge status={status} /> : <span className="text-muted-foreground">需要个人工作区</span>}
+          <span className="text-xs text-muted-foreground">{personal && !pending && !failed ? (status === 'disconnected' ? translateUi("连接", "Connect") : status === 'expired' ? translateUi("重新授权", "Authorize again") : '管理') : translateUi("详情", "Details")}</span>
         </span>
       </summary>
       <div className="px-3 pb-3 [overflow-wrap:anywhere]">{children}</div>
@@ -366,17 +383,19 @@ function DisconnectControl({ variant, busy, onDisconnect, label, description }: 
   label: string
   description: string
 }) {
+  useUiLocale();
   if (variant === 'page') return <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onDisconnect}>{label}</Button>
   return <AlertDialog>
     <AlertDialogTrigger asChild><Button type="button" variant="outline" size="sm" disabled={busy}>{label}</Button></AlertDialogTrigger>
     <AlertDialogContent>
       <AlertDialogHeader><AlertDialogTitle>{label}？</AlertDialogTitle><AlertDialogDescription>{description}</AlertDialogDescription></AlertDialogHeader>
-      <AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={onDisconnect}>确认{label}</AlertDialogAction></AlertDialogFooter>
+      <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction onClick={onDisconnect}>{translateUi("确认", "Confirm")}{label}</AlertDialogAction></AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>
 }
 
-export function IMChannelsSettings({ variant = 'page' }: { variant?: ConnectorVariant } = {}) {
+export function IMChannelsSettings({ variant = 'page', channel }: { variant?: ConnectorVariant; channel?: IMTutorialChannel } = {}) {
+  useUiLocale();
   const { workspaceId } = useAuth()
   const inRouter = useInRouterContext()
   const [tutorialOpen, setTutorialOpen] = useState(false)
@@ -390,25 +409,24 @@ export function IMChannelsSettings({ variant = 'page' }: { variant?: ConnectorVa
   return (
     <>
       {variant === 'page' && workspaceId ? (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/30 px-4 py-3 text-sm">
-          <p className="text-muted-foreground">消息收发、会话绑定与连接管理已整合到「渠道」工作台。</p>
-          <Button asChild size="sm" variant="outline">
+        <div className="mb-4 flex justify-end">
+          <Button asChild size="sm" variant="ghost" className="text-muted-foreground">
             {inRouter ? (
               <Link to={`/w/${workspaceId}/channels`}>
-                打开渠道中心
+                {translateUi("打开渠道中心", "Open channels")}
                 <ExternalLink className="size-3.5" />
               </Link>
             ) : (
               <a href={`/w/${workspaceId}/channels`}>
-                打开渠道中心
+                {translateUi("打开渠道中心", "Open channels")}
                 <ExternalLink className="size-3.5" />
               </a>
             )}
           </Button>
         </div>
       ) : null}
-      <FeishuChannelSection key={`feishu-${workspaceId}`} workspaceId={workspaceId} variant={variant} onOpenTutorial={() => openTutorial('feishu')} />
-      <WeChatChannelSection key={`wechat-${workspaceId}`} workspaceId={workspaceId} variant={variant} onOpenTutorial={() => openTutorial('wechat')} />
+      {channel !== 'wechat' && <FeishuChannelSection key={`feishu-${workspaceId}`} workspaceId={workspaceId} variant={variant} onOpenTutorial={() => openTutorial('feishu')} />}
+      {channel !== 'feishu' && <WeChatChannelSection key={`wechat-${workspaceId}`} workspaceId={workspaceId} variant={variant} onOpenTutorial={() => openTutorial('wechat')} />}
       <IMChannelTutorialDialog open={tutorialOpen} initialTab={tutorialTab} onOpenChange={setTutorialOpen} />
     </>
   )
@@ -423,15 +441,19 @@ function FeishuChannelSection({
   onOpenTutorial: () => void
   variant: ConnectorVariant
 }) {
+  useUiLocale();
+  const cardActionsId = useId()
   const queryClient = useQueryClient()
   const [command, setCommand] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [editingConfig, setEditingConfig] = useState(false)
+  const [connectionOpen, setConnectionOpen] = useState(false)
   const [appId, setAppId] = useState('')
   const [appSecret, setAppSecret] = useState('')
   const [oauthLink, setOAuthLink] = useState<{ url: string; expiresAt: number } | null>(null)
   const [readFeatures, setReadFeatures] = useState<FeishuReadFeature[]>(() => FEISHU_READ_FEATURES.map(([key]) => key))
+  const [writeFeatures, setWriteFeatures] = useState<FeishuWriteFeature[]>([])
   const [qrSession, setQrSession] = useState<{
     sessionId: string
     qrUrl: string
@@ -455,8 +477,6 @@ function FeishuChannelSection({
     },
   })
   const data = status.data
-  const grantedReads = FEISHU_READ_FEATURES.filter(([key]) => data?.oauth_status?.read_permissions?.[key]).length
-  const partialReadGrant = data?.oauth_status?.authorized && data.oauth_status.read_permissions && grantedReads < FEISHU_READ_FEATURES.length
   const connStatus = data ? resolveFeishuConnectionStatus(data) : 'disconnected'
   const oauthSetup = useQuery({
     queryKey: ['im-feishu-oauth-setup', workspaceId, data?.app_id],
@@ -625,6 +645,25 @@ function FeishuChannelSection({
     setEditingConfig(true)
   }
 
+  async function setCardActions(enabled: boolean) {
+    if (busy || !data?.app_id || data.config_source !== 'user') return
+    setBusy(true)
+    setError('')
+    try {
+      const updated = await apiClient.put<FeishuStatus, { app_id: string; card_actions_enabled: boolean }>(
+        `${feishuEndpoint}/config`, { app_id: data.app_id, card_actions_enabled: enabled }, options,
+      )
+      queryClient.setQueryData(['im-feishu', workspaceId], updated)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : translateUi('卡片操作设置未保存', 'Card action setting was not saved')
+      setError(message)
+      toast.error(message)
+      void queryClient.invalidateQueries({ queryKey: ['im-feishu', workspaceId] })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function saveConfig(event: FormEvent) {
     event.preventDefault()
     const trimmedId = appId.trim()
@@ -731,15 +770,17 @@ function FeishuChannelSection({
     setBusy(true)
     setOAuthLink(null)
     try {
-      const res = await apiClient.post<FeishuOAuthSetup & { authorize_url: string; expires_in: number }, { read_features: FeishuReadFeature[] }>(
+      const res = await apiClient.post<FeishuOAuthSetup & { authorize_url: string; expires_in: number }, { read_features: FeishuReadFeature[]; write_features?: FeishuWriteFeature[] }>(
         `${feishuEndpoint}/oauth/start`,
-        { read_features: readFeatures },
+        { read_features: readFeatures, ...(oauthSetup.data?.write_scopes ? { write_features: writeFeatures } : {}) },
         options,
       )
       queryClient.setQueryData<FeishuOAuthSetup>(['im-feishu-oauth-setup', workspaceId, data?.app_id], {
         ...queryClient.getQueryData<FeishuOAuthSetup>(['im-feishu-oauth-setup', workspaceId, data?.app_id]),
         redirect_uri: res.redirect_uri, developer_url: res.developer_url, scope: res.scope,
         permissions_url: res.permissions_url,
+        read_scopes: res.read_scopes,
+        write_scopes: res.write_scopes,
       })
       const url = new URL(res.authorize_url)
       if (url.origin !== 'https://accounts.feishu.cn' && url.origin !== 'https://accounts.larksuite.com') {
@@ -769,21 +810,8 @@ function FeishuChannelSection({
   }
 
   return (
-    <ConnectorSection title="飞书" description="通过飞书机器人私聊提问，并在 LearnGraph 继续同一条会话。" variant={variant} status={connStatus} pending={status.isPending} failed={status.isError} personal={data?.personal_workspace}>
-      <div className="space-y-3 pt-1">
-        <div className="flex flex-wrap items-center gap-2">
-          {data?.personal_workspace ? <ConnectionStatusBadge status={connStatus} /> : null}
-          {data?.personal_workspace && data.configured ? (
-            <Badge variant={data.bound ? 'secondary' : 'outline'}>
-              {data.bound ? '已绑定' : '待绑定'}
-            </Badge>
-          ) : null}
-          <Button type="button" variant="outline" size="sm" onClick={onOpenTutorial}>
-            <BookOpen className="size-3.5" />
-            查看飞书接入教程
-          </Button>
-        </div>
-
+    <ConnectorSection title={translateUi("飞书", "Feishu")} description="" variant={variant} status={connStatus} pending={status.isPending} failed={status.isError} personal={data?.personal_workspace}>
+      <div className="w-full max-w-xl space-y-5 pt-2">
         {status.isPending ? (
           <p className="text-sm text-muted-foreground">正在读取连接状态…</p>
         ) : status.isError ? (
@@ -793,12 +821,24 @@ function FeishuChannelSection({
         ) : (
           <>
             {data.configured && !editingConfig && !qrSession && (
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="text-muted-foreground">
-                  {data.config_source === 'user' ? '已配置个人飞书机器人' : '当前使用系统默认飞书机器人'}
-                  {data.app_id ? `（App ID: ${data.app_id}）` : ''}
-                </span>
-                <Button variant="outline" size="sm" disabled={busy} onClick={() => void startQrLogin()}>
+              <Dialog open={connectionOpen} onOpenChange={setConnectionOpen}>
+              <section aria-label="飞书机器人连接" className="border-b border-border/60 pb-5">
+                <div className="flex items-center gap-3.5">
+                  <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted/60 text-muted-foreground"><MessageSquare className="size-[18px]" /></div>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-sm font-medium">机器人连接</h3>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><ConnectionStatusBadge status={connStatus} /><span>{data.bound ? '已绑定' : '待绑定'}</span></div>
+                  </div>
+                  <DialogTrigger asChild><Button type="button" variant="outline" size="sm" className="min-w-24 shrink-0" disabled={busy} aria-label="管理飞书连接"><Settings2 className="size-3.5" />管理连接</Button></DialogTrigger>
+                </div>
+                  <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-lg sm:max-w-lg">
+                    <DialogHeader><DialogTitle>机器人连接</DialogTitle><DialogDescription className="sr-only">管理飞书机器人配置与账号绑定</DialogDescription></DialogHeader>
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
+                  <span className="text-muted-foreground">{data.config_source === 'user' ? '个人机器人' : '系统机器人'}</span>
+                  {data.app_id && <code className="min-w-0 select-all break-all text-muted-foreground">{data.app_id}</code>}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                <Button variant="outline" size="sm" disabled={busy} onClick={() => { setConnectionOpen(false); void startQrLogin() }}>
                   <QrCode className="size-3.5" />
                   重新扫码接入
                 </Button>
@@ -806,16 +846,30 @@ function FeishuChannelSection({
                   variant="outline"
                   size="sm"
                   disabled={busy}
-                  onClick={() => openConfigEditor(data.config_source === 'user' ? data.app_id : '')}
+                  onClick={() => { setConnectionOpen(false); openConfigEditor(data.config_source === 'user' ? data.app_id : '') }}
                 >
                   {data.config_source === 'user' ? '修改手动配置' : '手动配置自己的机器人'}
                 </Button>
                 {data.config_source === 'user' && (
-                  <Button variant="ghost" size="sm" disabled={busy} onClick={() => void removeConfig()}>
+                  <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setConnectionOpen(false); void removeConfig() }}>
                     移除配置
                   </Button>
                 )}
-              </div>
+                  {data.bound && <DisconnectControl variant={variant} busy={busy} onDisconnect={() => { setConnectionOpen(false); void act(true) }} label="解除绑定" description="飞书私聊将不再同步到当前 LearnGraph 会话。" />}
+                </div>
+                {data.config_source === 'user' && (
+                  <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-3">
+                    <Label htmlFor={cardActionsId} className="min-w-0 text-xs leading-5">
+                      {translateUi('卡片操作（已订阅回调）', 'Card actions (callback subscribed)')}
+                      <code className="mt-1 block font-mono text-[11px] font-normal text-muted-foreground">card.action.trigger</code>
+                    </Label>
+                    <Switch id={cardActionsId} checked={data.card_actions_enabled === true} disabled={busy}
+                      onCheckedChange={enabled => void setCardActions(enabled)} />
+                  </div>
+                )}
+                  </DialogContent>
+              </section>
+              </Dialog>
             )}
 
             {!data.configured && !editingConfig && !qrSession && (
@@ -891,7 +945,7 @@ function FeishuChannelSection({
                 </div>
                 <div className="flex items-center gap-2 pt-1">
                   <Button type="submit" size="sm" disabled={busy}>
-                    保存配置
+                    {translateUi("保存配置", "Save settings")}
                   </Button>
                   <Button
                     type="button"
@@ -903,7 +957,7 @@ function FeishuChannelSection({
                       setError('')
                     }}
                   >
-                    取消
+                    {translateUi("取消", "Cancel")}
                   </Button>
                 </div>
               </form>
@@ -920,16 +974,7 @@ function FeishuChannelSection({
               />
             )}
 
-            {data.configured && !qrSession && (
-              data.bound ? (
-                <div className="flex flex-col items-start gap-2">
-                  <p className="flex items-center gap-1.5 text-sm text-foreground">
-                    <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
-                    已绑定（支持私聊、群聊 @ 机器人、引用回复与 #状态 等固定命令）。
-                  </p>
-                  <DisconnectControl variant={variant} busy={busy} onDisconnect={() => void act(true)} label="解除绑定" description="飞书私聊将不再同步到当前 LearnGraph 会话。" />
-                </div>
-              ) : (
+            {data.configured && !qrSession && !data.bound && (
                 <div className="flex flex-col items-start gap-2">
                   <Button size="sm" disabled={busy} onClick={() => void act(false)}>
                     {command ? '重新生成绑定码' : '生成绑定码'}
@@ -959,89 +1004,33 @@ function FeishuChannelSection({
                     </div>
                   )}
                 </div>
-              )
             )}
 
             {data.configured && !qrSession && (
-              <div className="w-full max-w-md space-y-2 rounded-lg border border-border/70 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-foreground">飞书办公生态个人授权</span>
-                  <span className="text-xs text-muted-foreground">
-                    {data.oauth_status?.authorized
-                      ? `${partialReadGrant ? (grantedReads ? '部分读取权限已开通' : '账号已连接，缺少读取权限') : '已授权'}${data.oauth_status.name ? ` · ${data.oauth_status.name}` : ''}`
-                      : data.oauth_status?.expired ? '授权已过期' : '未授权'}
-                  </span>
-                </div>
-                <p className="text-xs leading-5 text-muted-foreground">
-                  勾选需要读取的内容。请先在飞书应用的权限管理中开通对应的用户权限，再重新授权。
-                </p>
-                {oauthSetup.data?.read_scopes && (
-                  <fieldset className="grid gap-1.5 text-xs">
-                    <legend className="mb-1 font-medium">读取权限</legend>
-                    {FEISHU_READ_FEATURES.map(([key, label]) => (
-                      <label key={key} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <input type="checkbox" aria-label={label} checked={readFeatures.includes(key)} disabled={busy} onChange={event => {
-                          const checked = event.currentTarget.checked
-                          setReadFeatures(previous => checked ? [...previous, key] : previous.filter(value => value !== key))
-                          setOAuthLink(null)
-                        }} />
-                        <span>{label}</span>
-                        <span className="text-muted-foreground">{data.oauth_status?.read_permissions?.[key] ? '已授予' : '未授予'}</span>
-                        <code className="break-all text-muted-foreground">{oauthSetup.data?.read_scopes?.[key]}</code>
-                      </label>
-                    ))}
-                    {oauthSetup.data.permissions_url && (
-                      <a href={oauthSetup.data.permissions_url} target="_blank" rel="noopener noreferrer" className="w-fit font-medium underline underline-offset-2">打开飞书权限管理</a>
-                    )}
-                  </fieldset>
-                )}
-                {oauthSetup.data ? (
-                  <details open={data.oauth_status?.authorized ? undefined : true} className="space-y-2 text-xs leading-5">
-                    <summary className="cursor-pointer font-medium">飞书重定向 URL</summary>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="min-w-0 flex-1 basis-52 select-all break-all rounded bg-muted px-2 py-1">{oauthSetup.data.redirect_uri}</code>
-                      <Button type="button" size="sm" variant="outline" onClick={async () => {
-                        try {
-                          if (oauthSetup.data) await navigator.clipboard.writeText(oauthSetup.data.redirect_uri)
-                          toast.success('已复制重定向 URL')
-                        } catch {
-                          toast.error('复制失败，请选中地址手动复制')
-                        }
-                      }}><Copy className="size-3.5" />复制</Button>
-                    </div>
-                    <p className="text-muted-foreground">
-                      首次授权或遇到飞书错误 20029 时，请在对应应用的{' '}
-                      <a href={oauthSetup.data.developer_url} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline underline-offset-2">安全设置</a>
-                      {' '}添加这条完整地址。
-                    </p>
-                  </details>
-                ) : oauthSetup.isError ? (
-                  <p role="alert" className="text-xs text-destructive">{oauthSetup.error instanceof ApiError ? oauthSetup.error.message : '无法读取飞书重定向 URL。'}</p>
-                ) : null}
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" size="sm" variant={oauthLink || data.oauth_status?.authorized ? 'outline' : 'default'} disabled={busy || !readFeatures.length} onClick={() => void startFeishuOAuth()}>
-                    {oauthLink ? '重新生成链接' : data.oauth_status?.authorized ? '重新授权' : '授权访问飞书办公生态'}
-                  </Button>
-                  {oauthLink && (
-                    <>
-                      <Button asChild size="sm">
-                        <a href={oauthLink.url} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-3.5" />前往飞书授权</a>
-                      </Button>
-                      <Button type="button" size="sm" variant="ghost" onClick={() => void status.refetch()}>
-                        <RefreshCw className="size-3.5" />刷新授权状态
-                      </Button>
-                    </>
-                  )}
-                  {(data.oauth_status?.authorized || data.oauth_status?.expired) && (
-                    <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void revokeFeishuOAuth()}>
-                      取消授权
-                    </Button>
-                  )}
-                </div>
-              </div>
+              <FeishuAccessPanel
+                status={data.oauth_status}
+                setup={oauthSetup.data}
+                setupError={oauthSetup.isError ? oauthSetup.error instanceof ApiError ? oauthSetup.error.message : '无法读取飞书授权配置。' : undefined}
+                actionError={error}
+                busy={busy}
+                reads={readFeatures}
+                writes={writeFeatures}
+                authorizeUrl={oauthLink?.url}
+                onOpen={() => setError('')}
+                onReadChange={(key, selected) => {
+                  setReadFeatures(previous => selected ? [...previous, key] : previous.filter(value => value !== key))
+                  setOAuthLink(null)
+                }}
+                onWriteChange={(key, selected) => {
+                  setWriteFeatures(previous => selected ? [...previous, key] : previous.filter(value => value !== key))
+                  setOAuthLink(null)
+                }}
+                onAuthorize={() => void startFeishuOAuth()}
+                onRefresh={() => void status.refetch()}
+                onRevoke={() => void revokeFeishuOAuth()}
+              />
             )}
 
-            {data.configured && !qrSession && <IMCommandsHintBox channelLabel="飞书" />}
           </>
         )}
         {error && (
@@ -1049,6 +1038,10 @@ function FeishuChannelSection({
             {error}
           </p>
         )}
+        <div className="flex items-start gap-4 border-t border-border/60 pt-1">
+          <div className="min-w-0 flex-1">{data?.configured && !qrSession && <IMCommandsHintBox channelLabel={translateUi("飞书", "Feishu")} collapsed />}</div>
+          <Button type="button" variant="ghost" size="sm" className="mt-1 text-xs text-muted-foreground" aria-label="查看飞书接入教程" onClick={onOpenTutorial}><BookOpen className="size-3.5" />接入教程</Button>
+        </div>
       </div>
     </ConnectorSection>
   )
@@ -1063,6 +1056,7 @@ function WeChatChannelSection({
   onOpenTutorial: () => void
   variant: ConnectorVariant
 }) {
+  useUiLocale();
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -1236,7 +1230,7 @@ function WeChatChannelSection({
   return (
     <ConnectorSection
       variant={variant} status={connStatus} pending={status.isPending} failed={status.isError} personal={data?.personal_workspace}
-      title="个人微信"
+      title={translateUi("个人微信", "Personal WeChat")}
       description="通过微信 ClawBot（iLink）扫码授权接入私聊问答，并在 LearnGraph 继续同一条会话。"
     >
       <div className="space-y-3 pt-1">
@@ -1332,12 +1326,12 @@ function WeChatChannelSection({
                     <QrCode className="size-3.5" />
                     {data.session_expired ? '重新扫码登录' : '重新扫码'}
                   </Button>
-                  <DisconnectControl variant={variant} busy={busy} onDisconnect={() => void disconnect()} label="退出登录" description="微信机器人将停止收发消息，恢复连接需要重新扫码。" />
+                  <DisconnectControl variant={variant} busy={busy} onDisconnect={() => void disconnect()} label={translateUi("退出登录", "Sign out")} description="微信机器人将停止收发消息，恢复连接需要重新扫码。" />
                 </div>
               </div>
             )}
 
-            {data.configured && !qrSession && <IMCommandsHintBox channelLabel="微信" />}
+            {data.configured && !qrSession && <IMCommandsHintBox channelLabel={translateUi("微信", "WeChat")} />}
           </>
         )}
         {error && (

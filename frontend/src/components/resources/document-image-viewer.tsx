@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle, Maximize2, Minus, Plus } from "lucide-react";
 
@@ -43,6 +44,7 @@ export function DocumentImageViewer({
   fileId?: string;
   url?: string;
 }) {
+  useUiLocale();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageNode, setStageNode] = useState<HTMLDivElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
@@ -198,7 +200,7 @@ export function DocumentImageViewer({
   if (failed || decodeError) {
     return (
       <div className={cn("file-image-viewer file-image-viewer--error", className)} role="alert">
-        无法读取这张图片，可下载后查看。
+        {translateUi("无法读取这张图片，可下载后查看。", "Unable to read this image. Download it to view.")}
       </div>
     );
   }
@@ -225,9 +227,9 @@ export function DocumentImageViewer({
           style={fitted ? { width: fitted.width * zoom, height: fitted.height * zoom } : undefined}
         />
       </div>
-      <div aria-label="图片查看工具" className="file-image-tools" role="toolbar">
+      <div aria-label={translateUi("图片查看工具", "Image viewer tools")} className="file-image-tools" role="toolbar">
         <Button
-          aria-label="缩小"
+          aria-label={translateUi("缩小", "Zoom out")}
           disabled={zoom <= ZOOM_MIN}
           onClick={() => applyZoom((current) => current - ZOOM_STEP)}
           size="icon-sm"
@@ -239,7 +241,7 @@ export function DocumentImageViewer({
           {Math.round(zoom * 100)}%
         </span>
         <Button
-          aria-label="放大"
+          aria-label={translateUi("放大", "Zoom in")}
           disabled={zoom >= ZOOM_MAX}
           onClick={() => applyZoom((current) => current + ZOOM_STEP)}
           size="icon-sm"
@@ -248,15 +250,15 @@ export function DocumentImageViewer({
           <Plus className="size-4" />
         </Button>
         <Button
-          aria-label="适应窗口"
+          aria-label={translateUi("适应窗口", "Fit window")}
           aria-pressed={zoom === 1}
           onClick={() => applyZoom(1)}
           size="sm"
           variant="ghost"
         >
-          适应窗口
+          {translateUi("适应窗口", "Fit window")}
         </Button>
-        <Button aria-label="全屏查看" onClick={toggleFullscreen} size="icon-sm" variant="ghost">
+        <Button aria-label={translateUi("全屏查看", "View fullscreen")} onClick={toggleFullscreen} size="icon-sm" variant="ghost">
           <Maximize2 className="size-4" />
         </Button>
       </div>

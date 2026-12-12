@@ -19,7 +19,9 @@ router = APIRouter(tags=["health"])
 @router.get("/version")
 def app_version(settings: AppSettings) -> dict[str, str]:
     """Release identity is available even when the database/updater is offline."""
-    return {"version": settings.app_version, "runtime_mode": "docker" if running_in_container() else "source"}
+    from app.services.desktop_shell import is_native_host
+    mode = 'desktop' if is_native_host(settings) else ('docker' if running_in_container() else 'source')
+    return {"version": settings.app_version, "runtime_mode": mode}
 
 
 @router.get("/livez")

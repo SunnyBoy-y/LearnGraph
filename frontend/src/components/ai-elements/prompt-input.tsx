@@ -1,5 +1,8 @@
 "use client";
 
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
+
+
 import {
   Command,
   CommandEmpty,
@@ -46,6 +49,7 @@ import { cn } from "@/lib/utils";
 import type { ChatStatus, FileUIPart, SourceDocumentUIPart } from "ai";
 import {
   CornerDownLeftIcon,
+  ChevronRightIcon,
   FileArchiveIcon,
   FileSpreadsheetIcon,
   FileTextIcon,
@@ -53,6 +57,7 @@ import {
   Monitor,
   PlusIcon,
   PresentationIcon,
+  ScanTextIcon,
   SquareIcon,
   XIcon,
 } from "lucide-react";
@@ -87,6 +92,8 @@ import { createPortal } from "react-dom";
 // ============================================================================
 // Helpers
 // ============================================================================
+
+const PromptInputSubmittingContext = createContext(false);
 
 const convertBlobUrlToDataUrl = async (url: string): Promise<string | null> => {
   try {
@@ -523,6 +530,8 @@ export const PromptInput = ({
   // Refs
   const inputRef = useRef<HTMLInputElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+  const submittingRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
 
   // ----- Local attachments (only used when no provider)
   const [items, setLocalItems] = useState<
@@ -864,16 +873,19 @@ export const PromptInput = ({
   const handleSubmit: FormEventHandler<HTMLFormElement> = useCallback(
     async (event) => {
       event.preventDefault();
-
-      const form = event.currentTarget;
-      const text = usingProvider
-        ? controller.textInput.value
-        : (() => {
-            const formData = new FormData(form);
-            return (formData.get("message") as string) || "";
-          })();
+      if (submittingRef.current) return;
+      submittingRef.current = true;
+      setSubmitting(true);
 
       try {
+        const form = event.currentTarget;
+        const text = usingProvider
+          ? controller.textInput.value
+          : (() => {
+              const formData = new FormData(form);
+              return (formData.get("message") as string) || "";
+            })();
+
         // Convert blob URLs to data URLs asynchronously
         const convertedFiles: FileUIPart[] = await Promise.all(
           files.map(async ({ id: _id, localFile, ...item }) => {
@@ -913,6 +925,9 @@ export const PromptInput = ({
         }
       } catch {
         // Don't clear on error - user may want to retry
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
       }
     },
     [usingProvider, controller, files, onSubmit, clear, controlledAttachments, setItems, clearReferencedSources],
@@ -938,15 +953,17 @@ export const PromptInput = ({
         title="Upload files"
         type="file"
       />
-      <form
-        className={cn("w-full", className)}
-        onSubmit={handleSubmit}
-        ref={formRef}
-        {...props}
-      >
-        {attachmentChildren}
-        <InputGroup className="overflow-hidden">{inputChildren}</InputGroup>
-      </form>
+      <PromptInputSubmittingContext.Provider value={submitting}>
+        <form
+          className={cn("w-full", className)}
+          onSubmit={handleSubmit}
+          ref={formRef}
+          {...props}
+        >
+          {attachmentChildren}
+          <InputGroup className="overflow-hidden">{inputChildren}</InputGroup>
+        </form>
+      </PromptInputSubmittingContext.Provider>
     </>
   );
 
@@ -967,16 +984,16 @@ export const PromptInput = ({
 export type PromptInputBodyProps = HTMLAttributes<HTMLDivElement>;
 
 function attachmentPresentation(file: FileUIPart) {
-  const filename = file.filename ?? "未命名附件";
+  const filename = file.filename ?? translateUi("未命名附件", "Untitled attachment");
   const extension = filename.split(".").pop()?.toLocaleLowerCase() ?? "";
   if (file.mediaType?.startsWith("image/")) {
-    return { Icon: ImageIcon, kind: "图片", tone: "image" };
+    return { Icon: ImageIcon, kind: translateUi("图片", "Images"), tone: "image" };
   }
   if (["xls", "xlsx", "csv", "tsv"].includes(extension)) {
-    return { Icon: FileSpreadsheetIcon, kind: "表格", tone: "sheet" };
+    return { Icon: FileSpreadsheetIcon, kind: translateUi("表格", "Spreadsheet"), tone: "sheet" };
   }
   if (["ppt", "pptx", "key"].includes(extension)) {
-    return { Icon: PresentationIcon, kind: "演示文稿", tone: "slides" };
+    return { Icon: PresentationIcon, kind: translateUi("演示文稿", "Presentation"), tone: "slides" };
   }
   if (["zip", "rar", "7z", "tar", "gz"].includes(extension)) {
     return { Icon: FileArchiveIcon, kind: "压缩包", tone: "archive" };
@@ -985,11 +1002,11 @@ function attachmentPresentation(file: FileUIPart) {
     return { Icon: FileTextIcon, kind: "PDF", tone: "pdf" };
   }
   if (["doc", "docx", "md", "txt", "rtf"].includes(extension)) {
-    return { Icon: FileTextIcon, kind: "文档", tone: "document" };
+    return { Icon: FileTextIcon, kind: translateUi("文档", "Document"), tone: "document" };
   }
   return {
     Icon: FileTextIcon,
-    kind: extension ? extension.toLocaleUpperCase() : "文件",
+    kind: extension ? extension.toLocaleUpperCase() : translateUi("文件", "File"),
     tone: "file",
   };
 }
@@ -1008,18 +1025,20 @@ export interface PromptInputAttachmentsProps
 
 export const PromptInputAttachments = ({
   className,
+  children,
   portalTarget,
   ...props
 }: PromptInputAttachmentsProps) => {
+  useUiLocale();
   const attachments = usePromptInputAttachments();
   const [preview, setPreview] = useState<(FileUIPart & { localFile?: File }) | null>(null);
   const imagePreview = preview && resolveFilePreviewKind(preview.filename ?? "", preview.mediaType) === "image" && preview.url
     ? preview
     : null;
-  if (!attachments.files.length) return null;
+  if (!attachments.files.length && !children) return null;
   const row = (
     <div
-      aria-label="待发送附件"
+      aria-label={translateUi("待发送附件", "Pending attachments")}
       className={cn("prompt-attachments", className)}
       {...props}
     >
@@ -1028,7 +1047,7 @@ export const PromptInputAttachments = ({
         return (
         <div className="prompt-attachment" data-tone={presentation.tone} key={file.id}>
           <button
-            aria-label={`预览附件 ${file.filename ?? "未命名附件"}`}
+            aria-label={`预览附件 ${file.filename ?? translateUi("未命名附件", "Untitled attachment")}`}
             className="prompt-attachment__open"
             onClick={() => setPreview(file)}
             type="button"
@@ -1041,14 +1060,14 @@ export const PromptInputAttachments = ({
             )}
           </span>
           <span className="prompt-attachment__copy">
-            <strong title={file.filename ?? "未命名附件"}>
-              {file.filename ?? "未命名附件"}
+            <strong title={file.filename ?? translateUi("未命名附件", "Untitled attachment")}>
+              {file.filename ?? translateUi("未命名附件", "Untitled attachment")}
             </strong>
             <small>{presentation.kind}</small>
           </span>
           </button>
           <button
-            aria-label={`移除附件 ${file.filename ?? "未命名附件"}`}
+            aria-label={translateUi("移除附件 {v0}", "Remove attachment {v0}", { v0: String(file.filename ?? translateUi("未命名附件", "Untitled attachment")) })}
             className="prompt-attachment__remove"
             onClick={() => attachments.remove(file.id)}
             type="button"
@@ -1058,10 +1077,11 @@ export const PromptInputAttachments = ({
         </div>
         );
       })}
+      {children}
       {imagePreview ? (
         <ImageLightbox
           alt={imagePreview.filename ?? "附件预览"}
-          dialogTitle={`预览附件 ${imagePreview.filename ?? "未命名附件"}`}
+          dialogTitle={`预览附件 ${imagePreview.filename ?? translateUi("未命名附件", "Untitled attachment")}`}
           onOpenChange={(open) => { if (!open) setPreview(null); }}
           open
           src={imagePreview.url}
@@ -1074,12 +1094,55 @@ export const PromptInputAttachments = ({
         mimeType={preview?.mediaType}
         open={Boolean(preview) && !imagePreview}
         onOpenChange={(open) => { if (!open) setPreview(null); }}
-        description="待发送附件 · 内置预览"
+        description={translateUi("待发送附件 · 内置预览", "Pending attachment · Built-in preview")}
       />
     </div>
   );
   return portalTarget ? createPortal(row, portalTarget) : row;
 };
+
+export function PromptInputTextAttachment({
+  text,
+  onInsert,
+  onRemove,
+}: {
+  text: string;
+  onInsert: () => void;
+  onRemove: () => void;
+}) {
+  useUiLocale();
+  const summary = text.slice(0, 200).replace(/\s+/g, " ").trim() || "粘贴的文本";
+  return (
+    <div className="prompt-attachment prompt-attachment--text" data-tone="document">
+      <button
+        aria-label={translateUi("在文本框中显示", "Show in composer")}
+        className="prompt-attachment__open"
+        onClick={onInsert}
+        type="button"
+      >
+        <span className="prompt-attachment__preview">
+          <ScanTextIcon aria-hidden="true" />
+        </span>
+        <span className="prompt-attachment__copy">
+          <strong>{summary}</strong>
+          <small className="prompt-attachment__text-action">
+            <span>{translateUi("在文本框中显示", "Show in composer")}</span>
+            <ChevronRightIcon aria-hidden="true" />
+          </small>
+        </span>
+      </button>
+      <button
+        aria-label={translateUi("移除粘贴的文本", "Remove pasted text")}
+        className="prompt-attachment__remove"
+        onClick={onRemove}
+        title={translateUi("移除粘贴的文本", "Remove pasted text")}
+        type="button"
+      >
+        <XIcon className="size-3.5" />
+      </button>
+    </div>
+  );
+}
 
 export const PromptInputBody = ({
   className,
@@ -1388,6 +1451,7 @@ export const PromptInputSubmit = ({
   children,
   ...props
 }: PromptInputSubmitProps) => {
+  const submitting = useContext(PromptInputSubmittingContext);
   const isGenerating = status === "submitted" || status === "streaming";
 
   let Icon = <CornerDownLeftIcon className="size-4" />;
@@ -1421,8 +1485,10 @@ export const PromptInputSubmit = ({
       type={isGenerating && onStop ? "button" : "submit"}
       variant={variant}
       {...props}
+      aria-busy={submitting || undefined}
+      disabled={submitting || props.disabled}
     >
-      {children ?? Icon}
+      {submitting ? <Spinner /> : children ?? Icon}
     </InputGroupButton>
   );
 };

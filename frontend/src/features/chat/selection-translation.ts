@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { authStore } from "@/api/auth-store";
 import {
   findSelectionRange,
@@ -140,7 +141,7 @@ export function listSelectionTranslations(
       return {
         ...item,
         status: "error" as const,
-        error: item.error ?? "翻译未完成，点击重试",
+        error: item.error ?? translateUi("翻译未完成，点击重试", "Translation incomplete. Click to retry"),
       };
     }
     return item;
@@ -191,7 +192,7 @@ export async function runSelectionTranslationRequest(
     result = {
       ...record,
       status: "error",
-      error: error instanceof Error ? error.message : "翻译失败，请重试",
+      error: error instanceof Error ? error.message : translateUi("翻译失败，请重试", "Translation failed. Please retry"),
     };
   } finally {
     pendingTranslations.delete(record.id);
@@ -309,7 +310,7 @@ export function decorateSelectionTranslationMarks(
         "aria-label",
         `查看划词翻译：${hit.needle.slice(0, 40)}`,
       );
-      span.title = "点击查看翻译";
+      span.title = translateUi("点击查看翻译", "Click to view translation");
 
       try {
         range.surroundContents(span);

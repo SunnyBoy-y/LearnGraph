@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 /**
  * Client-side live stream metrics: first-token latency (TTFT) and token/s.
  *
@@ -116,10 +117,10 @@ export function usePerformancePreferences(workspaceId?: string) {
       const saved = await apiClient.patch<Preference<PerformancePreferences>>(PERFORMANCE_PREFERENCE_PATH, { [key]: enabled }, { headers: query.scope.headers });
       query.accept(saved);
     } catch {
-      toast.error('显示设置保存失败，请重试。');
+      toast.error(translateUi("显示设置保存失败，请重试。", "Failed to save display settings. Please retry."));
     }
   }
-  return { showStreamStats: value?.stream_stats === true, showCacheHit: value?.cache_hit === true, save, ready: query.isSuccess };
+  return { showStreamStats: value?.stream_stats !== false, showCacheHit: value?.cache_hit !== false, save, ready: query.isSuccess };
 }
 
 export function useShowStreamStats(): [boolean] {

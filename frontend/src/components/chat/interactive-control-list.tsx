@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { createContext, useContext, useState, type ComponentProps } from "react";
 import type { Element, ElementContent } from "hast";
 import { cn } from "@/lib/utils";
@@ -8,7 +9,8 @@ const text = (node: ElementContent): string => node.type === "text" ? node.value
   : node.type === "element" && !["ul", "ol"].includes(node.tagName) ? node.children.map(text).join("") : "";
 
 export function MarkdownTaskListItem({ node, children, className, ...props }: ComponentProps<"li"> & { node?: Element }) {
-  const label = node?.children.map(text).join("").replace(/\s+/g, " ").trim() || "清单项";
+  useUiLocale();
+  const label = node?.children.map(text).join("").replace(/\s+/g, " ").trim() || translateUi("清单项", "Checklist item");
   return <TaskLabel.Provider value={label}><li {...props} className={cn("py-1 [&>p]:inline", className)} data-streamdown="list-item">{children}</li></TaskLabel.Provider>;
 }
 

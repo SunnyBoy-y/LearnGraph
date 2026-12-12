@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
@@ -61,8 +62,8 @@ function taskSummary(task: VoiceTask, now: number): string {
   const capability = task.capabilityId
       ? ({
         workspace_read: "读取工作区",
-        learning_read: "学习状态",
-        practice_prepare: "练习",
+        learning_read: translateUi("学习状态", "Learning status"),
+        practice_prepare: translateUi("练习", "Practice"),
         learning_evidence: "学习证据",
         graph_proposal: "图谱提案",
         artifact_create: "子线程产物",
@@ -91,6 +92,7 @@ export interface VoiceTaskChipProps {
 }
 
 export function VoiceTaskChip({ tasks, onCancel, onApprove, onReject, onRetryApproval, busyTaskIds }: VoiceTaskChipProps) {
+  useUiLocale();
   const hasActive = tasks.some(voiceTaskIsActive);
   const [now, setNow] = useState(() => Date.now());
   const visibleTasks = useMemo(() => {
@@ -186,7 +188,7 @@ export function VoiceTaskChip({ tasks, onCancel, onApprove, onReject, onRetryApp
             {task.sources.length ? (
               <div className="mt-3">
                 <p className="text-[0.68rem] font-medium uppercase tracking-wide text-muted-foreground">
-                  来源
+                  {translateUi("来源", "Source")}
                 </p>
                 <ul className="mt-1 space-y-1">
                   {task.sources.slice(0, 6).map((source) => (
@@ -204,7 +206,7 @@ export function VoiceTaskChip({ tasks, onCancel, onApprove, onReject, onRetryApp
             {task.artifacts.length ? (
               <div className="mt-3">
                 <p className="text-[0.68rem] font-medium uppercase tracking-wide text-muted-foreground">
-                  产物
+                  {translateUi("产物", "Artifact")}
                 </p>
                 <ul className="mt-1 space-y-1">
                   {task.artifacts.slice(0, 6).map((artifact) => (
@@ -273,7 +275,7 @@ export function VoiceTaskChip({ tasks, onCancel, onApprove, onReject, onRetryApp
                     type="button"
                     variant="outline"
                   >
-                    拒绝
+                    {translateUi("拒绝", "Deny")}
                   </Button>
                 ) : null}
                 {onApprove ? (
@@ -297,7 +299,7 @@ export function VoiceTaskChip({ tasks, onCancel, onApprove, onReject, onRetryApp
                   type="button"
                   variant="destructive"
                 >
-                  取消任务
+                  {translateUi("取消任务", "Cancel task")}
                 </Button>
               </div>
             ) : null}

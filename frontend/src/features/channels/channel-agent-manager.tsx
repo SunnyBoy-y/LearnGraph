@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Bot, Cat, Check, ChevronDown, Plus, Sparkles, Unlink } from 'lucide-react'
@@ -50,7 +51,7 @@ export function agentBadgeClass(color?: string | null): string {
 
 export function formatBoundChannels(channels: string[]): string {
   if (!channels || channels.length === 0) return '未绑定渠道'
-  const labels = channels.map((ch) => (ch === 'wechat' ? '微信' : ch === 'feishu' ? '飞书' : ch))
+  const labels = channels.map((ch) => (ch === 'wechat' ? translateUi("微信", "WeChat") : ch === 'feishu' ? translateUi("飞书", "Feishu") : ch))
   return labels.join(' · ')
 }
 
@@ -67,6 +68,7 @@ export function ChannelAgentSelector({
   identities,
   onOpenCreate,
 }: ChannelAgentSelectorProps) {
+  useUiLocale();
   const queryClient = useQueryClient()
   const currentId = conversation.agent_identity_id ?? null
   const currentAgent =
@@ -90,9 +92,9 @@ export function ChannelAgentSelector({
         queryKey: workspaceQueryKey(workspaceId, 'living-agent-identities'),
       })
       if (res.agent_identity) {
-        toast.success(`已将${conversation.platform === 'wechat' ? '微信' : '飞书'}绑定到「${res.agent_identity.identity_name}」`)
+        toast.success(`已将${conversation.platform === 'wechat' ? translateUi("微信", "WeChat") : translateUi("飞书", "Feishu")}绑定到「${res.agent_identity.identity_name}」`)
       } else {
-        toast.success(`已解除绑定，${conversation.platform === 'wechat' ? '微信' : '飞书'}将使用普通专业助手`)
+        toast.success(`已解除绑定，${conversation.platform === 'wechat' ? translateUi("微信", "WeChat") : translateUi("飞书", "Feishu")}将使用普通专业助手`)
       }
     },
     onError: (err: unknown) => {
@@ -193,6 +195,7 @@ export function MyAgentsSidebarSection({
   identities,
   onOpenCreate,
 }: MyAgentsSidebarSectionProps) {
+  useUiLocale();
   return (
     <div className="shrink-0 border-t border-border px-3 py-2.5" data-testid="channel-my-agents-section">
       <div className="mb-1.5 flex items-center justify-between">
@@ -209,7 +212,7 @@ export function MyAgentsSidebarSection({
           variant="ghost"
         >
           <Plus className="size-3" />
-          新建
+          {translateUi("新建", "New")}
         </Button>
       </div>
       {identities.length === 0 ? (
@@ -268,6 +271,7 @@ export function CreateAgentIdentityDialog({
   onOpenChange,
   defaultBindConversationId,
 }: CreateAgentIdentityDialogProps) {
+  useUiLocale();
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
   const [callname, setCallname] = useState('主人')
@@ -388,7 +392,7 @@ export function CreateAgentIdentityDialog({
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button onClick={() => onOpenChange(false)} size="sm" type="button" variant="outline">
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               data-testid="confirm-create-agent-btn"

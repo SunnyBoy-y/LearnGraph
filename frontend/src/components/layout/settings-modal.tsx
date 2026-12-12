@@ -31,6 +31,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import { SettingsDirtyContext } from "@/lib/settings-dirty";
 import { SettingsModalContext } from "@/lib/settings-modal-context";
+import { useI18n } from "@/lib/i18n";
 import "@/features/settings/settings-center.css";
 import {
   isSettingsNavActive,
@@ -58,6 +59,7 @@ export function SettingsModal({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const { isEn, tx } = useI18n();
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const { workspaceId = "" } = useParams();
@@ -92,9 +94,10 @@ export function SettingsModal({
   const activeItem = settingsNav.find((item) =>
     isSettingsNavActive(pathname, item),
   );
+  const activeLabel = activeItem ? (isEn ? activeItem.labelEn : activeItem.label) : undefined;
   const dialogLabel = activeItem
-    ? `设置 · ${activeItem.label}`
-    : "设置";
+    ? `${tx("设置", "Settings")} · ${activeLabel}`
+    : tx("设置", "Settings");
 
   // Route pages are lazy-loaded. Treat category changes as a transition so
   // React keeps the already visible settings page mounted until the next
@@ -112,18 +115,19 @@ export function SettingsModal({
   const sections: Array<{ title: string | null; items: SettingsNavItem[] }> =
     [];
   for (const item of settingsNav) {
+    const sectionTitle = (isEn ? item.sectionEn : item.section) ?? null;
     const last = sections[sections.length - 1];
-    if (last && last.title === (item.section ?? null)) {
+    if (last && last.title === sectionTitle) {
       last.items.push(item);
     } else {
-      sections.push({ title: item.section ?? null, items: [item] });
+      sections.push({ title: sectionTitle, items: [item] });
     }
   }
 
   const aboutActive = pathname.endsWith("/settings/about");
 
   return (
-    <SettingsModalContext.Provider value={{ inSettingsModal: true, activeCategoryLabel: activeItem?.label }}>
+    <SettingsModalContext.Provider value={{ inSettingsModal: true, activeCategoryLabel: activeLabel }}>
     <SettingsDirtyContext.Provider value={registerDirty}>
     <Dialog onOpenChange={handleOpenChange} open={open}>
       <DialogContent
@@ -148,11 +152,11 @@ export function SettingsModal({
         <DialogTitle className="sr-only">{dialogLabel}</DialogTitle>
 
         <nav
-          aria-label="设置导航"
+          aria-label={tx("设置导航", "Settings navigation")}
           className="hidden min-h-0 flex-col border-r bg-muted/35 sm:flex"
         >
           <div className="flex h-12 shrink-0 items-center px-4">
-            <p className="text-sm font-semibold tracking-tight">设置</p>
+            <p className="text-sm font-semibold tracking-tight">{tx("设置", "Settings")}</p>
           </div>
           <ScrollArea className="min-h-0 flex-1">
             <ul className="flex flex-col gap-0.5 px-2.5 pb-3">
@@ -183,7 +187,7 @@ export function SettingsModal({
                             )}
                           >
                             <Icon className={cn("size-4 shrink-0", active ? "text-foreground" : "text-muted-foreground")} />
-                            <span className="truncate">{item.label}</span>
+                            <span className="truncate">{isEn ? item.labelEn : item.label}</span>
                           </button>
                         </li>
                       );
@@ -206,7 +210,7 @@ export function SettingsModal({
               )}
             >
               <Info className={cn("size-4 shrink-0", aboutActive ? "text-foreground" : "text-muted-foreground")} />
-              <span>关于</span>
+              <span>{tx("关于", "About")}</span>
             </button>
           </div>
         </nav>
@@ -228,14 +232,14 @@ export function SettingsModal({
                   <button
                     type="button"
                     className="group flex h-11 min-w-0 flex-1 items-center gap-2 rounded-2xl px-2.5 text-left outline-none transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-muted"
-                    aria-label={`切换设置分类，当前为${activeItem?.label ?? "设置"}`}
+                    aria-label={tx(`切换设置分类，当前为${activeLabel ?? "设置"}`, `Switch settings category, current: ${activeLabel ?? "Settings"}`)}
                   >
                     <span className="min-w-0 flex-1">
                       <span className="block text-[10px] font-semibold uppercase leading-none tracking-[0.16em] text-muted-foreground/70">
-                        设置
+                        {tx("设置", "Settings")}
                       </span>
                       <span className="mt-1 block truncate text-[15px] font-semibold leading-none tracking-tight">
-                        {activeItem?.label ?? "选择分类"}
+                        {activeLabel ?? tx("选择分类", "Select category")}
                       </span>
                     </span>
                     <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-data-[state=open]:rotate-180" />
@@ -248,7 +252,7 @@ export function SettingsModal({
                   className="settings-mobile-menu max-h-[min(68dvh,34rem)] w-[calc(100vw-1.5rem)] min-w-0 overflow-y-auto !rounded-[1.25rem] border bg-popover/98 !p-2 !shadow-2xl ring-1 ring-foreground/5"
                 >
                   <DropdownMenuLabel className="px-2.5 pb-2 pt-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
-                    设置分类
+                    {tx("设置分类", "Settings categories")}
                   </DropdownMenuLabel>
                   {sections.map((section, sectionIndex) => (
                     <div key={section.title ?? sectionIndex}>
@@ -282,7 +286,7 @@ export function SettingsModal({
                               <Icon className="size-4" />
                             </span>
                             <span className="min-w-0 flex-1 truncate font-medium">
-                              {item.label}
+                              {isEn ? item.labelEn : item.label}
                             </span>
                             {active ? <Check className="size-4 shrink-0" /> : null}
                           </DropdownMenuItem>
@@ -294,13 +298,13 @@ export function SettingsModal({
               </DropdownMenu>
             </div>
             <p className="hidden min-w-0 flex-1 truncate text-sm font-medium sm:block">
-              {activeItem?.label ?? "设置"}
+              {activeLabel ?? tx("设置", "Settings")}
             </p>
             <button
               type="button"
               onClick={() => handleOpenChange(false)}
               className="grid size-11 shrink-0 place-items-center rounded-2xl border border-border/70 bg-background/80 text-muted-foreground shadow-sm transition-[color,background-color,border-color,opacity,transform] hover:bg-muted hover:text-foreground active:scale-95 sm:size-8 sm:rounded-lg sm:border-0 sm:bg-transparent sm:shadow-none"
-              aria-label="关闭设置"
+              aria-label={tx("关闭设置", "Close settings")}
             >
               <X className="size-5 sm:size-4" />
             </button>
@@ -322,20 +326,20 @@ export function SettingsModal({
                 <FilePenLine className="size-5" aria-hidden="true" />
               </AlertDialogMedia>
               <AlertDialogTitle className="text-lg font-semibold">
-                放弃未保存的修改？
+                {tx("放弃未保存的修改？", "Discard unsaved changes?")}
               </AlertDialogTitle>
               <AlertDialogDescription className="leading-relaxed">
-                当前页面有尚未保存的修改。离开后，这些修改将丢失。
+                {tx("当前页面有尚未保存的修改。离开后，这些修改将丢失。", "This page has unsaved changes. If you leave now, they will be lost.")}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter className="m-0 rounded-none border-0 bg-transparent p-0 pt-1">
-              <AlertDialogCancel className="h-10 px-4">继续编辑</AlertDialogCancel>
+              <AlertDialogCancel className="h-10 px-4">{tx("继续编辑", "Keep editing")}</AlertDialogCancel>
               <AlertDialogAction
                 variant="destructive"
                 className="h-10 px-4"
                 onClick={() => { if (blocker.state === "blocked") blocker.proceed(); }}
               >
-                放弃修改并离开
+                {tx("放弃修改并离开", "Discard and leave")}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

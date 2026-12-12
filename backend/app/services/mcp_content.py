@@ -7,6 +7,7 @@ from app.core.errors import AppError
 from app.domain.models import utc_now
 from app.providers.ports.mcp import MCPTransportFailure
 from app.services.mcp_skills import _canonical_bytes, _hash, _contains_sensitive_key, _redact_sensitive_keys
+from app.services.desktop_mcp import operation as native_mcp_operation
 
 
 def content_tool_definitions(manager) -> list[dict[str, Any]]:
@@ -37,6 +38,7 @@ def content_tool_definitions(manager) -> list[dict[str, Any]]:
     return definitions
 
 
+@native_mcp_operation
 def invoke_content(manager, server_id: str, kind: str, identifier: str, arguments=None):
     server = manager.require_server(server_id)
     if kind not in {"resource", "prompt"}:
@@ -47,6 +49,7 @@ def invoke_content(manager, server_id: str, kind: str, identifier: str, argument
     if not isinstance(arguments, dict) or not all(isinstance(k,str) and isinstance(v,str) for k,v in arguments.items()):
         raise AppError(422, "mcp_content_arguments_invalid", "Content arguments must be strings")
     payload = {"uri": identifier, "arguments": arguments} if kind == "resource" else {"name": identifier, "arguments": arguments}
+    manager._native_mcp_action = {'method':'resources/read' if kind == 'resource' else 'prompts/get', 'parameters':payload}
     raw = _canonical_bytes(payload)
     if len(raw) > server.max_input_bytes or _contains_sensitive_key(payload):
         raise AppError(422, "mcp_content_input_invalid", "Input is too large or contains credentials")

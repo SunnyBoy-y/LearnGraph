@@ -31,10 +31,13 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Annotated
 
+import httpx
 from fastapi import APIRouter, FastAPI, Path
 from fastapi.responses import Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 from app.api.deps import AppSettings, DB
+from app.api.routers.artifact_gateway import download_shared_artifact
 from app.api.routers import runtime_libs as runtime_libs_router
 from app.core.config import get_settings
 from app.core.database import init_database
@@ -46,6 +49,39 @@ from app.services.subapp_bundles import SubAppBundleService
 router = APIRouter(prefix="/api/v1/subapps", tags=["subapp-preview"])
 
 health_router = APIRouter(prefix="/api/v1", tags=["subapp-preview"])
+
+
+@health_router.get("/artifact-share/{raw_token}")
+def download_preview_shared_artifact(raw_token: str, db: DB, settings: AppSettings):
+    if not settings.sqlite_read_only:
+        return download_shared_artifact(raw_token, db, settings)
+
+    # The managed preview is read-only. The API atomically claims the download
+    # and streams the file, preserving token expiry, revocation and usage limits.
+    from urllib.parse import quote
+
+    from app.core.errors import AppError
+
+    client = httpx.Client(timeout=30, trust_env=False)
+    try:
+        request = client.build_request("GET", f"http://127.0.0.1:8000/api/v1/artifact-share/{quote(raw_token, safe='')}")
+        upstream = client.send(request, stream=True)
+    except httpx.TransportError as exc:
+        client.close()
+        raise AppError(503, "artifact_share_unavailable", "文件分享下载暂时不可用，请稍后重试") from exc
+
+    def close():
+        try:
+            upstream.close()
+        finally:
+            client.close()
+
+    headers = {key: value for key, value in upstream.headers.items() if key in {
+        "content-type", "content-disposition", "content-length", "content-encoding", "etag",
+        "cache-control", "x-content-type-options",
+    }}
+    return StreamingResponse(upstream.iter_raw(), status_code=upstream.status_code,
+                             headers=headers, background=BackgroundTask(close))
 
 # --------------------------------------------------------------------------- //
 # Browser-sandbox runtime shim (opaque-origin iframe)

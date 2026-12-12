@@ -1,8 +1,8 @@
 import type { IsoDateTime, UnknownRecord } from './common'
 
 export type ProjectSortMode = 'recent_activity' | 'created_desc' | 'created_asc' | 'title_asc'
-export interface Project { id: string; workspace_id: string; title: string; status: string; primary_goal_id: string | null; primary_graph_id: string | null; position: number; is_pinned?: boolean; last_activity_at?: IsoDateTime | null; archived_at: IsoDateTime | null; created_at: IsoDateTime; updated_at: IsoDateTime }
-export interface ProjectCreate { title: string; primary_goal_id?: string | null; primary_graph_id?: string | null }
+export interface Project { id: string; workspace_id: string; title: string; local_path?: string | null; status: string; primary_goal_id: string | null; primary_graph_id: string | null; position: number; is_pinned?: boolean; last_activity_at?: IsoDateTime | null; archived_at: IsoDateTime | null; created_at: IsoDateTime; updated_at: IsoDateTime }
+export interface ProjectCreate { title: string; local_path?: string | null; primary_goal_id?: string | null; primary_graph_id?: string | null }
 export interface DeleteImpact { resource_type: string; resource_id: string; title: string; confirmation_text: string; impacts: Array<{ resource_type: string; count: number; action: string }> }
 export interface SourceRecord { id: string; workspace_id: string; provider_id: string; source_url: string; final_url: string; title: string; content: string; content_hash: string; content_type: string; authorized_domain: string; cache_status: string; metadata_json: UnknownRecord; created_at: IsoDateTime }
 export type SourceTargetType = 'project' | 'goal' | 'graph' | 'node'

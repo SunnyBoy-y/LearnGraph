@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 /**
  * Graph node presentation layer.
  *
@@ -45,7 +46,7 @@ export type NodeTypeProfile = {
 export const NODE_TYPE_PROFILES: Record<NodeTypeId, NodeTypeProfile> = {
   root: {
     id: "root",
-    label: "目标",
+    get label() { return translateUi("目标", "Goal") },
     icon: Target,
     tone: "root",
     hint: "整张图谱的学习目标根节点",
@@ -73,7 +74,7 @@ export const NODE_TYPE_PROFILES: Record<NodeTypeId, NodeTypeProfile> = {
   },
   application: {
     id: "application",
-    label: "应用",
+    get label() { return translateUi("应用", "Apply") },
     icon: Box,
     tone: "application",
     hint: "把知识用到真实场景里的能力点",
@@ -96,7 +97,7 @@ export const NODE_TYPE_PROFILES: Record<NodeTypeId, NodeTypeProfile> = {
 };
 
 const LAB_STATES: Record<string, string> = { completed: "实验已完成", in_progress: "实验中" };
-const EXAM_STATES: Record<string, string> = { active: "测评中", grading: "评分中", needs_review: "待复核", failed: "未通过", passed: "已通过" };
+const EXAM_STATES: Record<string, string> = { active: "测评中", grading: "评分中", needs_review: "待复核", failed: "未通过", get passed() { return translateUi("已通过", "Passed") } };
 
 export function nodeExecutionLabel(type: NodeTypeId, state?: string | null) {
   if (type === "lab") return LAB_STATES[state ?? ""] ?? "未运行";
@@ -206,11 +207,11 @@ export type NodeLearningStatus = {
 };
 
 export const NODE_STATUS_PROFILES: Record<NodeLearningStatusId, NodeLearningStatus> = {
-  unlearned: { id: "unlearned", label: "未学习", tone: "neutral", ctaLabel: "学习此节点" },
-  learning: { id: "learning", label: "学习中", tone: "progress", ctaLabel: "继续学习" },
-  mastered: { id: "mastered", label: "已掌握", tone: "mastered", ctaLabel: "复习" },
-  due: { id: "due", label: "待复习", tone: "due", ctaLabel: "开始复习" },
-  locked: { id: "locked", label: "未解锁", tone: "locked", ctaLabel: "查看前置知识" },
+  unlearned: { id: "unlearned", label: "未学习", tone: "neutral", get ctaLabel() { return translateUi("学习此节点", "Learn this node") } },
+  learning: { id: "learning", label: "学习中", tone: "progress", get ctaLabel() { return translateUi("继续学习", "Continue learning") } },
+  mastered: { id: "mastered", label: "已掌握", tone: "mastered", get ctaLabel() { return translateUi("复习", "Review") } },
+  due: { id: "due", get label() { return translateUi("待复习", "Review due") }, tone: "due", ctaLabel: "开始复习" },
+  locked: { id: "locked", get label() { return translateUi("未解锁", "Locked") }, tone: "locked", ctaLabel: "查看前置知识" },
 };
 
 export const NODE_STATUS_ORDER: NodeLearningStatusId[] = [

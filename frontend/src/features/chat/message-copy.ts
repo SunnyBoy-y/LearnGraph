@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { documentMarkdown } from "@/genui/document-export";
 import { stripRawWebCitations } from "@/lib/document-citations";
 import { committedNumericPreview, parseUISnapshot, visibleStreamUIText } from "@/lib/stream-ui";
@@ -15,7 +16,7 @@ export function messageCopyText(parts: MessagePart[], fallback = ""): string {
         ? documentMarkdown(committedNumericPreview(snapshot)).trim()
         : "";
     }
-    if (part.type === "sticker") return `[表情：${String(part.data?.alt ?? "表情包")}]`;
+    if (part.type === "sticker") return translateUi("[表情：{v0}]", "[Sticker: {v0}]", { v0: String(String(part.data?.alt ?? translateUi("表情包", "Stickers"))) });
     if (part.type === "text" || part.type === "acknowledgement") {
       const streaming = part.status === "streaming";
       return stripRawWebCitations(visibleStreamUIText(part.content ?? "", streaming), streaming);

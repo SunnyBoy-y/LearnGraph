@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { MessageAction, type MessageActionProps } from '@/components/ai-elements/message'
@@ -34,10 +35,11 @@ export function useCopyFeedback(scope = '') {
 }
 
 type CopyMessageActionProps = Omit<MessageActionProps, 'onClick' | 'children'> & { text: string; scope?: string }
-export function CopyMessageAction({ text, scope, label = '复制全文', tooltip, ...props }: CopyMessageActionProps) {
+export function CopyMessageAction({ text, scope, label = translateUi("复制全文", "Copy full text"), tooltip, ...props }: CopyMessageActionProps) {
+  useUiLocale();
   const { copied, copy } = useCopyFeedback(scope ?? text)
   return (
-    <MessageAction {...props} label={copied ? '已复制' : label} tooltip={copied ? '已复制' : tooltip ?? label} onClick={() => void copy(text)}>
+    <MessageAction {...props} label={copied ? translateUi("已复制", "Copied") : label} tooltip={copied ? translateUi("已复制", "Copied") : tooltip ?? label} onClick={() => void copy(text)}>
       {copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
       <span className="sr-only" role="status">{copied ? '内容已复制到剪贴板' : ''}</span>
     </MessageAction>

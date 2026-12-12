@@ -1058,6 +1058,59 @@ class PracticeService:
         pool.sort(key=lambda item: (history_by_exercise.get(item.id, 0), item.created_at))
         return pool[:wanted]
 
+    def _select_generated_batches(
+        self,
+        payload: PracticeSessionCreateRequest,
+        batch_ids: list[str],
+        exercises_by_node: dict[str, list[Exercise]],
+    ) -> tuple[list[Exercise], list[str]]:
+        node_ids = list(dict.fromkeys(payload.node_ids))
+        if not node_ids:
+            raise AppError(422, "practice_nodes_required", "请选择至少一个知识点")
+        for node_id in node_ids:
+            self.nodes.require(node_id, "graph node")
+        requested = set(batch_ids)
+        available = [
+            item for items in exercises_by_node.values() for item in items
+            if item.generation_batch_id in requested
+        ]
+        if {item.generation_batch_id for item in available} != requested:
+            raise AppError(409, "practice_batch_unavailable", "生成批次已不可用，请重新生成题目")
+        if any(item.node_id not in node_ids for item in available):
+            raise AppError(409, "practice_batch_mismatch", "生成批次与所选知识点不符，请重新生成题目")
+        # Explicit materials are authorized again; linked files can legitimately
+        # add other references to a batch, so compare by inclusion, not equality.
+        required_files = set(self.exercise_service.documents.resolve_query_file_ids(
+            payload.file_ids, payload.collection_ids,
+        )) if payload.file_ids or payload.collection_ids else set()
+        for file_id in required_files:
+            record = self.exercise_service.documents.files.require(file_id, "file")
+            if record.lifecycle_status != "active" or record.storage_status != "stored":
+                raise AppError(409, "practice_material_unavailable", "参考资料已不可用，请重新选择并生成题目")
+        matching = [
+            item for item in available
+            if (payload.question_type == "mixed" or item.question_type == payload.question_type)
+            and (payload.difficulty is None or item.difficulty == payload.difficulty)
+            and (
+                not required_files
+                or (
+                    isinstance((item.metadata_json or {}).get("file_ids"), list)
+                    and all(file_id in item.metadata_json["file_ids"] for file_id in required_files)
+                )
+            )
+        ]
+        if (
+            {item.generation_batch_id for item in matching} != requested
+            or {item.node_id for item in matching} != set(node_ids)
+        ):
+            raise AppError(409, "practice_batch_mismatch", "生成批次与当前题型、难度或参考资料不符，请重新生成题目")
+        wanted = payload.count or 5
+        selected = self._interleave(matching)[:wanted]
+        warnings = []
+        if len(selected) < wanted:
+            warnings.append(f"所选批次仅有 {len(selected)} 道可用题目（原计划 {wanted} 道），未混入其他题目或追加生成")
+        return selected, warnings
+
     def create_session(
         self,
         payload: PracticeSessionCreateRequest,
@@ -1086,7 +1139,22 @@ class PracticeService:
         # 这样详情页刷新后仍能给出「去设置」入口。
         model_setting_required = False
 
-        if payload.mode == "scheduled":
+        batch_ids = list(dict.fromkeys([
+            *([payload.generation_batch_id] if payload.generation_batch_id else []),
+            *payload.generation_batch_ids,
+        ]))
+        if batch_ids and payload.mode in {"scheduled", "wrong_book"}:
+            raise AppError(422, "practice_batch_mode_invalid", "此练习模式不支持指定生成批次")
+        if not batch_ids and (
+            payload.mode == "material"
+            or (payload.mode in {"custom", "node"} and (payload.file_ids or payload.collection_ids))
+        ):
+            raise AppError(409, "practice_material_batch_required", "请先按当前参考资料生成题目，再开始练习")
+
+        if batch_ids:
+            selected, warnings = self._select_generated_batches(payload, batch_ids, exercises_by_node)
+            node_ids = list(dict.fromkeys(payload.node_ids))
+        elif payload.mode == "scheduled":
             plan = self.build_today_plan(tz_offset_minutes=tz_offset_minutes)
             provider_available = self._provider_available()
             model_setting_required = not provider_available
@@ -1183,14 +1251,6 @@ class PracticeService:
                     available=available,
                     history_by_exercise=history_by_exercise,
                 )
-                if payload.generation_batch_id:
-                    batch_items = [
-                        item
-                        for item in available
-                        if item.generation_batch_id == payload.generation_batch_id
-                    ]
-                    if batch_items:
-                        picked = batch_items[:per_node]
                 if len(picked) < per_node:
                     if not provider_available:
                         warnings.append(

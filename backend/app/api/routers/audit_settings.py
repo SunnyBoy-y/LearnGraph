@@ -133,8 +133,9 @@ def apply_native_setting(key: str, payload: Apply, db: DB, context: CurrentWorks
     return SettingView.model_validate(saved) if saved is not None else None
 
 
-class AppearanceAndSortPatch(BaseModel):
+class UiPreferencesPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    locale: Literal["system", "zh-CN", "en-US"] | None = None
     theme: Literal["light", "dark", "system"] | None = None
     colorTheme: Annotated[str, StringConstraints(min_length=1, max_length=32)] | None = None
     customColor: Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
@@ -142,7 +143,7 @@ class AppearanceAndSortPatch(BaseModel):
 
 
 @router.patch("/settings/ui.preferences", response_model=SettingView)
-def patch_ui_preferences(payload: AppearanceAndSortPatch, db: DB, context: CurrentWorkspace) -> SettingView:
+def patch_ui_preferences(payload: UiPreferencesPatch, db: DB, context: CurrentWorkspace) -> SettingView:
     context.require_permission("workspace.manage")
     lock_workspace_settings(db, context.workspace_id)
     service = SettingsService(db, context.workspace_id, context.principal.user_id)
@@ -187,7 +188,7 @@ def search_location_cities(
 
 @router.get("/user-preferences/chat-display")
 def read_chat_display(db: DB, context: CurrentWorkspace) -> dict:
-    return _personal(db, context).read("chat-display", {})
+    return _personal(db, context).read("chat-display", {"stream_stats": True, "cache_hit": True})
 
 
 @router.patch("/user-preferences/chat-display")

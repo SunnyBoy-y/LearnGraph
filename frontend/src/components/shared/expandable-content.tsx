@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   useCallback,
   useEffect,
@@ -69,8 +70,9 @@ export function ExpandableContent({
   storageKey,
   expandedWhileStreaming = false,
   streaming = false,
-  label = "内容",
+  label = translateUi("内容", "Content"),
 }: ExpandableContentProps) {
+  useUiLocale();
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [overflowing, setOverflowing] = useState(false);
   const [estimatedLines, setEstimatedLines] = useState(lineLimit + 1);

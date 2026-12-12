@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.domain.im_models import (
@@ -23,28 +23,59 @@ class DispatchedCommand:
     reply: str
 
 
+@dataclass(frozen=True)
+class TaskCommand:
+    name: str
+    args: str
+
+
+TASK_COMMAND_HELP = (
+    "- 「/tasks」或「#任务」：列出本会话的后台任务\n"
+    "- 「/task 编号」或「#进度 编号」：查看真实处理进度\n"
+    "- 「/stop 编号」或「#取消任务 编号」：取消指定后台任务；多个任务时必须带编号\n"
+    "编号可用任务列表中的前 8 位；/stop 不会中断普通聊天回复。"
+)
+REPLY_STOP_HELP = "- 「/abort」或「停止回答」：停止当前普通回复；不取消后台任务，也不撤回已发消息\n"
+GROUP_COMMAND_HELP = (
+    "LearnGraph 群聊帮助（规则直出，不调用 AI）：\n"
+    "@机器人 提问，或引用机器人在本群的回复继续聊；可发送文字、图片、语音和文件。\n"
+    "例如：发完资料后说「后台整理这几份资料，好了发回这里」。\n"
+    f"{TASK_COMMAND_HELP}\n"
+    f"{REPLY_STOP_HELP}"
+    "- 「/?」、「/help」或「#帮助」：立即查看本菜单\n"
+    "任务只在当前群聊话题内查询和操作；账号设置请私聊机器人。"
+)
+
+
 COMMAND_HELP_TEXT = (
     "LearnGraph 快捷指令（支持 / 或 # 前缀，本地规则直出、不消耗 AI）：\n"
     "- 「/status」或「#状态」：查看当前渠道、模型、会话与飞书授权状态\n"
     "- 「/model」或「#模型」：查看工作区可用模型列表\n"
     "- 「/model 模型名」或「#切换模型 模型名」：切换当前对话模型（发送 /model default 恢复默认）\n"
-    "- 「/new」/「/reset」或「#新对话」/「#重置」：开启新对话并清空上下文\n"
+    "- 「/new」/「/reset」或「#新对话」/「#重置」：开启新对话，旧聊天记录仍保留\n"
+    f"{TASK_COMMAND_HELP}\n"
+    f"{REPLY_STOP_HELP}"
     "- 「/feishu」或「#飞书授权」：查看飞书办公生态（文档/日历/任务）授权状态\n"
     "- 「/tts 问题」或「用语音回复」：附带语音条播报回复\n"
-    "- 「/help」或「#帮助」：随时查看本指令菜单\n"
+    "- 「/?」、「/help」或「#帮助」：立即查看控制指令大全\n"
     "提示：支持直接发送文字、语音条、图片、文件、视频、链接以及引用历史消息；飞书群聊中 @机器人 即可触发。"
 )
 
 WELCOME_COMMAND_SUMMARY = (
-    "已绑定 LearnGraph！现在可以直接发送文字、语音、图片、文件、视频或链接开始对话。\n\n"
-    f"{COMMAND_HELP_TEXT}"
+    "已绑定 LearnGraph！直接发消息就能聊，也可以发送语音、图片或文件。\n"
+    "连续发送的内容会先合并处理，引用历史消息可继续追问。\n"
+    "发完资料后，可以说「后台整理这些资料，好了发回这里」。\n\n"
+    "常用指令：/? 立即查看控制指令大全；/help 也可查看；/new 开始新对话；/tasks 查看后台任务；/task 编号 查进度。\n"
+    "取消后台任务用 /stop 编号（不影响普通聊天回复）；也支持 #帮助、#新对话、#任务、#进度。"
+    "停止普通回复可发送 /abort 或「停止回答」。"
 )
 
 
 _HELP_RE = re.compile(
-    r"^\s*(?:[/#](?:help|帮助|指令|菜单)|\?|帮助|指令|菜单)\s*$",
+    r"^\s*(?:[/#](?:help|帮助|指令|菜单|[?？])|[?？]|帮助|指令|菜单)\s*$",
     re.IGNORECASE,
 )
+_HELP_WIDTH_TRANSLATION = str.maketrans({code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)})
 _STATUS_RE = re.compile(
     r"^\s*(?:[/#](?:status|状态|信息|详情)|查看状态|当前状态)\s*$",
     re.IGNORECASE,
@@ -65,6 +96,53 @@ _FEISHU_AUTH_RE = re.compile(
     r"^\s*(?:[/#](?:feishu|oauth|飞书授权)|飞书授权状态)\s*$",
     re.IGNORECASE,
 )
+_TASK_COMMAND_RE = re.compile(
+    r"^[/#](tasks|task|stop|cancel|任务|进度|停止任务|取消任务)(?:[ \t]+([^\r\n]*))?$",
+    re.IGNORECASE,
+)
+_SLASH_COMMAND_RE = re.compile(r"^/([a-z][a-z_-]*)(?:[ \t]+[^\r\n]*)?$", re.IGNORECASE)
+_REPLY_STOP_RE = re.compile(r"^(?:[/#](?:abort|停止回答|停止回复)|停止回答|停止回复|stop answering|stop replying)$", re.IGNORECASE)
+
+
+def is_reply_stop_command(text: str) -> bool:
+    return bool(_REPLY_STOP_RE.fullmatch((text or "").strip().rstrip("。.!！").strip()))
+
+
+def parse_task_command(text: str) -> TaskCommand | None:
+    match = _TASK_COMMAND_RE.fullmatch((text or "").strip())
+    if not match:
+        return None
+    name = match[1].casefold()
+    if name in {"tasks", "任务"}:
+        action = "list"
+    elif name in {"task", "进度"}:
+        action = "status"
+    else:
+        action = "cancel"
+    return TaskCommand(action, (match[2] or "").strip())
+
+
+def is_help_command(text: str) -> bool:
+    # Normalize only for recognition; keep the original message and command arguments intact.
+    normalized = (text or "").translate(_HELP_WIDTH_TRANSLATION).strip()
+    normalized = re.sub(r"[ \t\u3000]+", "", normalized)
+    return bool(_HELP_RE.fullmatch(normalized))
+
+
+def is_read_only_command(text: str) -> bool:
+    stripped = (text or "").strip()
+    task = parse_task_command(stripped)
+    return bool(
+        is_help_command(stripped) or _STATUS_RE.fullmatch(stripped)
+        or _MODEL_LIST_RE.fullmatch(stripped) or _FEISHU_AUTH_RE.fullmatch(stripped)
+        or (task and task.name in {"list", "status"})
+    )
+
+
+def _looks_like_command(text: str) -> bool:
+    match = _SLASH_COMMAND_RE.fullmatch(text)
+    # /tts is handled by the inbound media parser, not the local command menu.
+    return bool(match and match[1].casefold() not in {"tts", "bind"})
 
 
 def is_deterministic_command(text: str) -> bool:
@@ -72,12 +150,15 @@ def is_deterministic_command(text: str) -> bool:
     if not stripped:
         return False
     return bool(
-        _HELP_RE.match(stripped)
+        is_help_command(stripped)
         or _STATUS_RE.match(stripped)
         or _NEW_CHAT_RE.match(stripped)
         or _MODEL_LIST_RE.match(stripped)
         or _MODEL_SWITCH_RE.match(stripped)
         or _FEISHU_AUTH_RE.match(stripped)
+        or parse_task_command(stripped)
+        or is_reply_stop_command(stripped)
+        or _looks_like_command(stripped)
         or stripped in {"恢复默认模型", "使用默认模型"}
     )
 
@@ -122,23 +203,25 @@ def _record_audit(
         pass
 
 
-def _build_status_reply(db: Session, binding: IMBinding) -> str:
+def _build_status_reply(db: Session, binding: IMBinding, *, current_inbound_id: str | None = None) -> str:
     channel_label = "个人微信 (iLink)" if binding.connection.startswith("wechat:") else "飞书 (OpenAPI)"
     model_label = binding.preferred_model_id or "工作区默认模型"
     session_title = "未开启（下一条消息将自动创建）"
     if binding.session_id:
         chat = db.get(ChatSession, binding.session_id)
         session_title = f"{chat.title} ({binding.session_id[:8]})" if chat else binding.session_id[:8]
-    queued_in = db.scalar(
-        select(IMInbound.id).where(IMInbound.binding_id == binding.id, IMInbound.status == "queued").limit(1)
+    pending = select(func.count()).select_from(IMInbound).where(
+        IMInbound.binding_id == binding.id, IMInbound.status == "queued"
     )
+    if current_inbound_id:
+        pending = pending.where(IMInbound.id != current_inbound_id)
+    queued_in = db.scalar(pending) or 0
     queued_out = db.scalar(
-        select(IMOutbound.id)
+        select(func.count()).select_from(IMOutbound)
         .join(IMInbound, IMOutbound.id == IMInbound.id)
         .where(IMInbound.binding_id == binding.id, IMOutbound.status.in_(("queued", "sending")))
-        .limit(1)
-    )
-    queue_state = "有任务处理中" if (queued_in or queued_out) else "空闲"
+    ) or 0
+    queue_state = f"处理中或排队 {queued_in} 条，待发送 {queued_out} 条" if (queued_in or queued_out) else "空闲"
 
     provider = "wechat" if binding.connection.startswith("wechat:") else "feishu"
     cfg = db.scalar(
@@ -175,19 +258,30 @@ def _build_status_reply(db: Session, binding: IMBinding) -> str:
     )
 
 
-def dispatch_im_command(db: Session, binding: IMBinding, text: str) -> DispatchedCommand | None:
+def dispatch_im_command(
+    db: Session, binding: IMBinding, text: str, *, current_inbound_id: str | None = None, group: bool = False
+) -> DispatchedCommand | None:
     """Match and execute deterministic IM commands with `/` or `#` prefixes without invoking LLM."""
     stripped = (text or "").strip()
     if not stripped:
         return None
 
-    if _HELP_RE.match(stripped):
-        reply = COMMAND_HELP_TEXT
+    if is_help_command(stripped):
+        reply = GROUP_COMMAND_HELP if group else COMMAND_HELP_TEXT
         _record_audit(db, binding=binding, command_name="help", raw_text=stripped, args_text="", result_text=reply)
         return DispatchedCommand(name="help", args="", reply=reply)
 
+    if parse_task_command(stripped) or is_reply_stop_command(stripped):
+        # Task controls require the verified conversation scope, not just the account binding.
+        return None
+    if group and is_deterministic_command(stripped):
+        return DispatchedCommand(
+            name="private_only", args="",
+            reply="这条指令在群聊中不可用。账号、模型和私聊会话设置仅可在私聊中操作。\n发送 /help 查看群聊菜单，/tasks 查看本话题后台任务。",
+        )
+
     if _STATUS_RE.match(stripped):
-        reply = _build_status_reply(db, binding)
+        reply = _build_status_reply(db, binding, current_inbound_id=current_inbound_id)
         _record_audit(db, binding=binding, command_name="status", raw_text=stripped, args_text="", result_text=reply)
         return DispatchedCommand(name="status", args="", reply=reply)
 
@@ -218,7 +312,7 @@ def dispatch_im_command(db: Session, binding: IMBinding, text: str) -> Dispatche
                 old_chat.title = f"{old_chat.title}（{stamp}）"
         binding.session_id = None
         db.commit()
-        reply = "已开启新对话，当前上下文已重置。请直接发送你的新问题。"
+        reply = "已开启新对话，旧聊天记录仍保留。请直接发送你的新问题。"
         _record_audit(db, binding=binding, command_name="new_chat", raw_text=stripped, args_text="", result_text=reply)
         return DispatchedCommand(name="new_chat", args="", reply=reply)
 
@@ -246,6 +340,9 @@ def dispatch_im_command(db: Session, binding: IMBinding, text: str) -> Dispatche
             reply = "已恢复使用工作区默认模型。"
             _record_audit(db, binding=binding, command_name="model_switch", raw_text=stripped, args_text="default", result_text=reply)
             return DispatchedCommand(name="model_switch", args="default", reply=reply)
+        if _looks_like_command(stripped):
+            reply = "没有识别这条指令。发送 /help 查看菜单；查看后台任务用 /tasks，开始新对话用 /new。"
+            return DispatchedCommand(name="unknown", args="", reply=reply)
         return None
 
     target = match.group(1).strip()

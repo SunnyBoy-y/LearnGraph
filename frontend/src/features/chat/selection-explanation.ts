@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { authStore } from "@/api/auth-store";
 
 /**
@@ -262,13 +263,13 @@ export function buildSelectionExplainPrompt(
   const quote = selectedText.trim();
   if (action === "define") {
     return (
-      `请用简洁中文定义或解释下面这个词/短语的含义。` +
+      translateUi("请用简洁中文定义或解释下面这个词/短语的含义。", "Briefly define or explain the following word or phrase in English.") +
       `先给一句话定义，再补充必要的语境、易混点与一个简短例子。\n\n` +
       `「${quote}」`
     );
   }
   return (
-    `请解释下面这段内容的含义。` +
+    translateUi("请解释下面这段内容的含义。", "Explain the meaning of the following passage.") +
     `先概括它在上下文中的意思，再说明关键概念、为什么这样写/说，以及需要注意的点。\n\n` +
     `「${quote}」`
   );
@@ -566,8 +567,8 @@ export function decorateSelectionExplanationMarks(
     span.type = "button";
     span.className = "selection-explain-mark";
     span.dataset.selectionExplainId = hit.id;
-    span.setAttribute("aria-label", `打开划词解释：${hit.needle.slice(0, 40)}`);
-    span.title = "打开历史划词解释";
+    span.setAttribute("aria-label", translateUi("打开划词解释：{v0}", "Open text explanation: {v0}", { v0: String(hit.needle.slice(0, 40)) }));
+    span.title = translateUi("打开历史划词解释", "Open previous text explanations");
     try {
       range.surroundContents(span);
     } catch {

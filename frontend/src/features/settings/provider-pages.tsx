@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { ClearableSearchInput } from "@/components/shared/clearable-search-input";
 import "./provider-settings-layout.css";
@@ -17,6 +19,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -206,6 +209,7 @@ function SearchableModelSelect({
   onValueChange: (value: string) => void;
   value: string;
 }) {
+  useUiLocale();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const models = (() => {
@@ -248,7 +252,7 @@ function SearchableModelSelect({
         .sort((left, right) => left.score - right.score)
         .map((entry) => entry.model)
     : models;
-  const selectedLabel = value || "选择已发现的模型";
+  const selectedLabel = value || translateUi("选择已发现的模型", "Select a discovered model");
 
   return (
     <Popover
@@ -261,7 +265,7 @@ function SearchableModelSelect({
       <PopoverTrigger asChild>
         <button
           aria-expanded={open}
-          aria-label={ariaLabel ?? "默认模型"}
+          aria-label={ariaLabel ?? translateUi("默认模型", "Default model")}
           className="flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-input bg-transparent px-2.5 text-left font-mono text-xs whitespace-nowrap transition-colors outline-none hover:bg-muted/50 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
           type="button"
         >
@@ -275,7 +279,7 @@ function SearchableModelSelect({
         <Command shouldFilter={false}>
           <CommandInput
             onValueChange={setSearch}
-            placeholder="搜索模型名称…"
+            placeholder={translateUi("搜索模型名称…", "Search model names…")}
             value={search}
           />
           {/* CommandList 自带 no-scrollbar，改由 ScrollArea 承担滚动并常驻显示滚动条 */}
@@ -284,7 +288,7 @@ function SearchableModelSelect({
               className="[&>[data-slot=scroll-area-viewport]]:max-h-64"
               type="always"
             >
-              <CommandEmpty>没有匹配的模型</CommandEmpty>
+              <CommandEmpty>{translateUi("没有匹配的模型", "No matching models")}</CommandEmpty>
               {visibleModels.map(({ disabled, id: modelId }) => (
                 <CommandItem
                   className="pr-4"
@@ -295,7 +299,7 @@ function SearchableModelSelect({
                     onValueChange(modelId);
                     setOpen(false);
                   }}
-                  title={disabled ? "该模型已在供应商配置中停用" : undefined}
+                  title={disabled ? translateUi("该模型已在供应商配置中停用", "This model is disabled in provider settings") : undefined}
                   value={modelId}
                 >
                   <span
@@ -308,7 +312,7 @@ function SearchableModelSelect({
                   {disabled ? (
                     <span className="ml-auto flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
                       <LockKeyhole className="size-3" />
-                      已停用
+                      {translateUi("已停用", "Disabled")}
                     </span>
                   ) : modelId === value ? (
                     <span className="ml-auto text-xs">✓</span>
@@ -333,6 +337,7 @@ function fuzzyMatchesModelId(text: string, query: string): boolean {
 }
 
 function HostBridgeHint({ status }: { status?: HostBridgeStatus }) {
+  useUiLocale();
   // 仅当工作区配置了依赖宿主服务的本地 loopback provider（Ollama 等）时提示；
   // 容器化部署按宿主访问策略分别展示：bridge（安全桥接）或 direct（可信桌面
   // 直连）；源码模式或无关 provider 不打扰。
@@ -341,7 +346,7 @@ function HostBridgeHint({ status }: { status?: HostBridgeStatus }) {
     if (status.host_gateway_reachable === true) return null;
     return (
       <div className="mx-5 mt-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-        <p className="font-medium">可信桌面直连已启用，但宿主机网关不可达</p>
+        <p className="font-medium">{translateUi("可信桌面直连已启用，但宿主机网关不可达", "Trusted desktop access is enabled, but the host gateway is unreachable")}</p>
         <p className="mt-1 whitespace-pre-line text-xs leading-relaxed">
           {status.guidance}
         </p>
@@ -351,8 +356,8 @@ function HostBridgeHint({ status }: { status?: HostBridgeStatus }) {
   if (!status.host_bridge_url) return null;
   const ready = status.bridge_reachable === true && status.bridge_token_ready;
   const title = ready
-    ? "宿主机 Host Service Bridge 已就绪"
-    : "要使用本机模型服务，请先启动宿主机 Host Service Bridge";
+    ? translateUi("宿主机 Host Service Bridge 已就绪", "Host Service Bridge is ready")
+    : translateUi("要使用本机模型服务，请先启动宿主机 Host Service Bridge", "Start Host Service Bridge to use local model services");
   return (
     <div
       className={
@@ -370,7 +375,7 @@ function HostBridgeHint({ status }: { status?: HostBridgeStatus }) {
       {ready && status.bridge_reachable === true && (
         <p className="mt-1 text-xs">
           bridge：{status.host_bridge_url}
-          {status.auto_derived ? "（自动推导）" : ""}
+          {status.auto_derived ? translateUi("（自动推导）", "(Automatic)") : ""}
         </p>
       )}
     </div>
@@ -382,10 +387,22 @@ export function ProvidersPage({ embedded = false }: { embedded?: boolean } = {})
   return <ProvidersPageForm key={workspaceId} embedded={embedded}/>;
 }
 function ProvidersPageForm({ embedded }: { embedded: boolean }) {
+  useUiLocale();
   const frameClass = embedded ? "max-w-none px-0 pb-0 pt-0 sm:px-0 lg:pt-0" : undefined;
   const queryClient = useQueryClient();
   const providerWorkspaceId = String(currentWorkspaceQueryKey()[1]);
-  const [roleFilter, setRoleFilter] = useState<ProviderRole>("model");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const roleParam = searchParams.get("role");
+  const initialRoleFilter: ProviderRole =
+    roleParam && availableRoles.includes(roleParam as ProviderRole)
+      ? (roleParam as ProviderRole)
+      : "model";
+  const [roleFilter, setRoleFilter] = useState<ProviderRole>(initialRoleFilter);
+  useEffect(() => {
+    if (roleParam && availableRoles.includes(roleParam as ProviderRole) && roleParam !== roleFilter) {
+      setRoleFilter(roleParam as ProviderRole);
+    }
+  }, [roleParam, roleFilter]);
   const [providerSearch, setProviderSearch] = useState("");
   // 文搜图/图搜图 tab 内的能力筛选：all | text(文搜图) | image(图搜图) | both(都支持)
   const [imageModeFilter, setImageModeFilter] = useState<
@@ -447,7 +464,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
   const probe = useMutation({
     mutationFn: probeProvider,
     onSuccess: () => {
-      toast.success("Provider 健康探测通过");
+      toast.success(translateUi("Provider 健康探测通过", "Provider health check passed"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error) => toast.error(error.message),
@@ -459,7 +476,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
   const customBalance = useMutation({
     mutationFn: async (provider: Provider) => {
       const config = providerBalanceQueryConfig(provider);
-      if (!config?.enabled) throw new Error("尚未启用自定义余额查询");
+      if (!config?.enabled) throw new Error(translateUi("尚未启用自定义余额查询", "Custom balance queries are not enabled"));
       const outcome = await runCustomBalanceQuery(provider.id, config);
       try {
         await persistCustomBalanceResult(outcome);
@@ -541,11 +558,11 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
     mutationFn: (payload: Parameters<typeof createProvider>[0]) => createProvider(payload, { headers: { 'X-Workspace-ID': providerWorkspaceId } }),
     onSuccess: (provider) => {
       if (provider.enabled && provider.status === "healthy") {
-        toast.success("Provider 探测健康，已自动启用");
+        toast.success(translateUi("Provider 探测健康，已自动启用", "Provider is healthy and was enabled automatically"));
       } else if (provider.status === "probe_failed") {
-        toast.warning("Provider 已保存，但自动健康探测未通过");
+        toast.warning(translateUi("Provider 已保存，但自动健康探测未通过", "Provider saved, but its health check failed"));
       } else {
-        toast.success("Provider 元数据已创建");
+        toast.success(translateUi("Provider 元数据已创建", "Provider metadata created"));
       }
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
@@ -582,7 +599,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       }),
     onSuccess: (provider, variables) => {
       const modelChanged = Object.entries(variables).some(([key, value]) => key.startsWith("default_") && value !== undefined);
-      toast.success(modelChanged ? "默认模型已保存" : variables.provider_priority !== undefined ? "优先级已保存" : provider.enabled ? "供应商已启用" : "供应商已停用");
+      toast.success(modelChanged ? translateUi("默认模型已保存", "Default model saved") : variables.provider_priority !== undefined ? translateUi("优先级已保存", "Priority saved") : provider.enabled ? translateUi("供应商已启用", "Provider enabled") : translateUi("供应商已停用", "Provider disabled"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error, variables) => {
@@ -604,7 +621,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       untested_modes: string[];
     }) => updateProvider(id, { enabled, tested_modes, untested_modes }),
     onSuccess: () => {
-      toast.success("转写通道测试标注已更新");
+      toast.success(translateUi("转写通道测试标注已更新", "Transcription test status updated"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error) => toast.error(error.message),
@@ -614,7 +631,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       updateProvider(id, { base_url: baseUrl.trim() || null }),
     onSuccess: () => {
       setEndpointTarget(null);
-      toast.success("Provider Base URL 已更新");
+      toast.success(translateUi("Provider Base URL 已更新", "Provider base URL updated"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error) => toast.error(error.message),
@@ -630,7 +647,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
     onSuccess: () => {
       setHeadersTarget(null);
       setHeadersValue("");
-      toast.success("自定义请求头已更新");
+      toast.success(translateUi("自定义请求头已更新", "Custom headers updated"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error) => toast.error(error.message),
@@ -641,7 +658,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
     onSuccess: () => {
       setSecretTarget(null);
       setSecretValue("");
-      toast.success("Provider Secret 已轮换");
+      toast.success(translateUi("Provider Secret 已轮换", "Provider secret rotated"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error) => toast.error(error.message),
@@ -657,7 +674,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
         next.delete(deletedId);
         return next;
       });
-      toast.success("Provider 实例已删除");
+      toast.success(translateUi("Provider 实例已删除", "Provider deleted"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error) => toast.error(error.message),
@@ -810,7 +827,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
             query.queryKey[1] === providerWorkspaceId &&
             query.queryKey[2] === "providers"),
       });
-      const label = mode === "enable" ? "启用" : mode === "disable" ? "停用" : "删除";
+      const label = mode === "enable" ? translateUi("启用", "Enable") : mode === "disable" ? translateUi("停用", "Disable") : translateUi("删除", "Delete");
       const failed = targets.length - okIds.length;
       if (failed === 0) toast.success(`已${label} ${okIds.length} 个供应商`);
       else if (okIds.length > 0) toast.warning(`已${label} ${okIds.length} 个供应商，${failed} 个失败`);
@@ -859,12 +876,12 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       ) : null}
       <Surface className="overflow-hidden">
         <div className="provider-list-heading border-b p-5">
-          <SectionHeading title="已配置连接" />
+          <SectionHeading title={translateUi("已配置连接", "Configured connections")} />
           <ClearableSearchInput
-            aria-label="搜索供应商"
+            aria-label={translateUi("搜索供应商", "Search providers")}
             containerClassName="w-full min-[721px]:w-64 lg:w-72"
             onChange={setProviderSearch}
-            placeholder="搜索名称、地址或协议…"
+            placeholder={translateUi("搜索名称、地址或协议…", "Search name, URL or protocol…")}
             value={providerSearch}
           />
         </div>
@@ -872,7 +889,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
           <div
             className="provider-role-switch"
             role="tablist"
-            aria-label="连接分类"
+            aria-label={translateUi("连接分类", "Connection category")}
           >
             {availableRoles.map((role) => (
               <button
@@ -882,6 +899,11 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                   if (roleFilter !== role) {
                     setRoleFilter(role);
                     providerSelection.clear();
+                    if (searchParams.has("role")) {
+                      const next = new URLSearchParams(searchParams);
+                      next.set("role", role);
+                      setSearchParams(next, { replace: true });
+                    }
                   }
                 }}
                 role="tab"
@@ -895,7 +917,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
         {roleFilter === "image_search" ? (
           <div className="border-b px-5 py-3">
             <p className="mb-2 text-xs font-medium text-muted-foreground">
-              能力筛选
+              {translateUi("能力筛选", "Filter capabilities")}
             </p>
             <div className="flex flex-wrap gap-2">
               {IMAGE_SEARCH_MODE_FILTERS.map((option) => (
@@ -917,14 +939,14 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
           </div>
         ) : null}
         <div
-          aria-label="连接列表工具栏"
+          aria-label={translateUi("连接列表工具栏", "Connection list toolbar")}
           className="flex h-11 items-center justify-between gap-2 border-b bg-muted/15 px-5 text-xs"
           role="region"
         >
           <div className="flex min-w-0 items-center gap-3">
             <label className="flex cursor-pointer items-center gap-2.5 select-none">
               <Checkbox
-                aria-label="全选当前列表"
+                aria-label={translateUi("全选当前列表", "Select all listed")}
                 checked={providerSelection.visibleCheckboxState}
                 disabled={batchProviderBusy || filteredProviders.length === 0}
                 onCheckedChange={(checked) =>
@@ -933,7 +955,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
               />
               {providerSelection.selectedCount === 0 ? (
                 <span className="whitespace-nowrap text-muted-foreground">
-                  全选
+                  {translateUi("全选", "Select all")}
                 </span>
               ) : null}
             </label>
@@ -943,11 +965,11 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                   aria-live="polite"
                   className="font-medium tabular-nums whitespace-nowrap text-foreground"
                 >
-                  已选 {providerSelection.selectedCount} 项
+                  {translateUi("已选", "Selected ")} {providerSelection.selectedCount} {translateUi("项", " items")}
                 </span>
                 {providerSelection.otherSelectedCount > 0 ? (
                   <span className="hidden truncate text-muted-foreground sm:inline">
-                    （另有 {providerSelection.otherSelectedCount} 项不在当前筛选）
+                    {translateUi("（另有", " (plus ")} {providerSelection.otherSelectedCount} {translateUi("项不在当前筛选）", " outside this filter)")}
                   </span>
                 ) : null}
                 <Button
@@ -958,7 +980,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                   type="button"
                   variant="ghost"
                 >
-                  取消选择
+                  {translateUi("取消选择", "Deselect")}
                 </Button>
               </>
             ) : null}
@@ -966,7 +988,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
           <div className="flex shrink-0 items-center gap-1">
             {providerSelection.selectedCount === 0 ? (
               <span className="tabular-nums whitespace-nowrap text-muted-foreground">
-                共 {filteredProviders.length} 个连接
+                {translateUi("共", "Total ")} {filteredProviders.length} {translateUi("个连接", " connections")}
               </span>
             ) : (
               <>
@@ -985,7 +1007,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                   type="button"
                   variant="ghost"
                 >
-                  启用
+                  {translateUi("启用", "Enable")}
                 </Button>
                 <Button
                   disabled={
@@ -1002,7 +1024,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                   type="button"
                   variant="ghost"
                 >
-                  停用
+                  {translateUi("停用", "Disable")}
                 </Button>
                 <Button
                   className="text-destructive hover:bg-destructive/10 hover:text-destructive"
@@ -1011,7 +1033,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                     confirmProviderBatch({
                       title: `删除选中的 ${selectedProviders.length} 个供应商实例？`,
                       description:
-                        "将删除所选实例的配置及其加密 Secret，历史用量记录保留。",
+                        translateUi("将删除所选实例的配置及其加密 Secret，历史用量记录保留。", "Selected provider configurations and encrypted secrets will be deleted. Usage history will be kept."),
                       label: `删除 ${selectedProviders.length} 项`,
                       destructive: true,
                       run: () => void runProviderBatch("delete", selectedProviders),
@@ -1022,7 +1044,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                   variant="ghost"
                 >
                   <Trash2 className="size-3.5" />
-                  删除
+                  {translateUi("删除", "Delete")}
                 </Button>
               </>
             )}
@@ -1071,8 +1093,8 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                   (!providerSpec?.requires_base_url || Boolean(provider.base_url)) &&
                   (!providerSpec?.requires_secret || provider.secret_status === "active");
                 const configurationNotice = providerSpec?.requires_secret
-                  ? "请先配置 Base URL 和有效 Secret 后再执行此操作"
-                  : "请先配置 Base URL 后再执行此操作";
+                  ? translateUi("请先配置 Base URL 和有效 Secret 后再执行此操作", "Configure a base URL and valid secret before this operation")
+                  : translateUi("请先配置 Base URL 后再执行此操作", "Configure a base URL before this operation");
                 const configuredModelValue = isImageGenerationProvider
                   ? provider.capabilities.default_image_generation_model_id
                   : isTranscriptionProvider
@@ -1224,7 +1246,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                               ) : null}
                               {isOfficialOpenAi ? (
                                 <span className="rounded-md border border-foreground/15 bg-foreground/[0.04] px-1.5 py-0.5 text-[10px] font-medium text-foreground">
-                                  OpenAI 官方
+                                  {translateUi("OpenAI 官方", "Official OpenAI")}
                                 </span>
                               ) : isDeepSeek ? (
                                 <span className="rounded-md border border-[#4d6bfe]/30 bg-[#4d6bfe]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#4d6bfe]">
@@ -1256,7 +1278,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                                     ? "text-destructive"
                                     : "text-muted-foreground"
                                 }`}
-                                title="自定义余额查询的缓存结果"
+                                title={translateUi("自定义余额查询的缓存结果", "Cached custom balance query result")}
                               >
                                 {formatBalanceQuerySummary(customBalanceLast)} ·{" "}
                                 {relativeTimeLabel(customBalanceLast.queried_at)}
@@ -1302,7 +1324,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             type="button"
                             variant={provider.enabled ? "ghost" : "default"}
                           >
-                            {provider.enabled ? "停用" : "启用"}
+                            {provider.enabled ? translateUi("停用", "Disable") : translateUi("启用", "Enable")}
                           </Button>
                           <button
                             aria-controls={detailsPanelId}
@@ -1335,14 +1357,14 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                           <p className="mb-1 text-xs text-muted-foreground">
                             API Key
                           </p>
-                          <p>{provider.api_key_masked ?? "未保存"}</p>
+                          <p>{provider.api_key_masked ?? translateUi("未保存", "Unsaved")}</p>
                         </div>
                         <div>{isTranscriptionProvider ? (
                         <>
                           <div className="grid min-w-64 gap-3">
                           <div className="grid gap-1">
                             <Label className="text-[10px] text-muted-foreground">
-                              文件转写模型（上传音频 / HTTP）
+                              {translateUi("文件转写模型（上传音频 / HTTP）", "File transcription model (audio upload / HTTP)")}
                             </Label>
                             {storedTranscriptionModels.length ? (
                               <SearchableModelSelect
@@ -1360,7 +1382,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                                 value={modelValue}
                               >
                                 <SelectTrigger className="h-7 w-64 font-mono text-xs">
-                                  <SelectValue placeholder="选择非 realtime 模型" />
+                                  <SelectValue placeholder={translateUi("选择非 realtime 模型", "Select a non-realtime model")} />
                                 </SelectTrigger>
                                 <SelectContent className="max-h-72 overflow-y-auto">
                                   {storedTranscriptionModels.map((model) => (
@@ -1389,19 +1411,19 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                                     default_transcription_model_id: value,
                                   });
                                 }}
-                                placeholder="如 qwen3-asr-flash"
+                                placeholder={translateUi("如 qwen3-asr-flash", "For example: qwen3-asr-flash")}
                                 value={modelValue}
                               />
                             )}
                             {modelValue && isRealtimeTranscriptionModel(modelValue) ? (
                               <p className="text-[10px] text-destructive">
-                                文件模型不能使用 realtime 型号。
+                                {translateUi("文件模型不能使用 realtime 型号。", "File transcription cannot use a realtime model.")}
                               </p>
                             ) : null}
                           </div>
                           <div className="grid gap-1">
                             <Label className="text-[10px] text-muted-foreground">
-                              实时听写模型（麦克风 / WebSocket）
+                              {translateUi("实时听写模型（麦克风 / WebSocket）", "Realtime dictation model (microphone / WebSocket)")}
                             </Label>
                             {realtimeTranscriptionOptions.length ? (
                               <SearchableModelSelect
@@ -1419,7 +1441,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                                 value={realtimeModelValue}
                               >
                                 <SelectTrigger className="h-7 w-64 font-mono text-xs">
-                                  <SelectValue placeholder="选择 realtime 模型" />
+                                  <SelectValue placeholder={translateUi("选择 realtime 模型", "Select a realtime model")} />
                                 </SelectTrigger>
                                 <SelectContent className="max-h-72 overflow-y-auto">
                                   {realtimeTranscriptionOptions.map((model) => (
@@ -1448,14 +1470,14 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                                     default_realtime_transcription_model_id: value,
                                   });
                                 }}
-                                placeholder="如 paraformer-realtime-v2"
+                                placeholder={translateUi("如 paraformer-realtime-v2", "For example: paraformer-realtime-v2")}
                                 value={realtimeModelValue}
                               />
                             )}
                             {realtimeModelValue &&
                             !isRealtimeTranscriptionModel(realtimeModelValue) ? (
                               <p className="text-[10px] text-destructive">
-                                实时听写模型必须是 realtime 型号。
+                                {translateUi("实时听写模型必须是 realtime 型号。", "Realtime dictation requires a realtime model.")}
                               </p>
                             ) : null}
                           </div>
@@ -1496,7 +1518,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             aria-label={`${provider.display_name} 默认模型`}
                             className="h-7 w-full min-w-0 font-mono text-xs"
                           >
-                            <SelectValue placeholder="选择已发现的模型" />
+                            <SelectValue placeholder={translateUi("选择已发现的模型", "Select a discovered model")} />
                           </SelectTrigger>
                           <SelectContent className="max-h-72 overflow-y-auto">
                             {(providerModels?.models ?? []).map((model) => (
@@ -1512,27 +1534,35 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                           </SelectContent>
                         </SearchableModelSelect>
                       ) : hasConfigurableDefaultModel ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Input aria-label={`${provider.display_name} 默认模型`} className="h-7 min-w-0 flex-1 font-mono text-xs"
-                            onChange={(event) => setDefaultModels((current) => ({ ...current, [provider.id]: event.target.value }))}
-                            placeholder="手动输入模型 ID" value={modelValue} />
-                          <Button type="button" size="xs" variant="outline" disabled={update.isPending || !modelValue.trim()}
-                            onClick={() => update.mutate({ id: provider.id,
-                              default_model: isModelProvider || isEmbeddingProvider ? modelValue.trim() : undefined,
-                              default_image_generation_model_id: isImageGenerationProvider ? modelValue.trim() : undefined,
-                              default_transcription_model_id: isTranscriptionProvider ? modelValue.trim() : undefined,
-                              default_vision_model_id: isVisionProvider ? modelValue.trim() : undefined,
-                            })}>保存默认模型</Button>
-                        </div>
+                        <Input aria-label={`${provider.display_name} 默认模型`} className="h-7 min-w-0 w-full font-mono text-xs"
+                          disabled={update.isPending}
+                          onBlur={(event) => {
+                            const next = event.currentTarget.value.trim();
+                            if (next && next !== configuredModel && !update.isPending) {
+                              update.mutate({ id: provider.id,
+                                default_model: isModelProvider || isEmbeddingProvider ? next : undefined,
+                                default_image_generation_model_id: isImageGenerationProvider ? next : undefined,
+                                default_transcription_model_id: isTranscriptionProvider ? next : undefined,
+                                default_vision_model_id: isVisionProvider ? next : undefined,
+                              });
+                            }
+                          }}
+                          onChange={(event) => setDefaultModels((current) => ({ ...current, [provider.id]: event.target.value }))}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                              event.currentTarget.blur();
+                            }
+                          }}
+                          placeholder={translateUi("手动输入模型 ID", "Enter model ID manually")} value={modelValue} />
                       ) : (
                         <p className="text-xs text-muted-foreground">
                           {providerSpec
                             ? `${providerRoleLabel(providerSpec.role)}服务不设置默认模型`
-                            : "不适用"}
+                            : translateUi("不适用", "Not applicable")}
                         </p>
                       )}</div><div><div className="flex flex-wrap justify-start gap-2">
                         <div className="flex items-center gap-1.5 rounded-lg border px-2 py-1">
-                          <span className="text-[10px] text-muted-foreground">优先级</span>
+                          <span className="text-[10px] text-muted-foreground">{translateUi("优先级", "Priority")}</span>
                           <Input
                             aria-label={`${provider.display_name} 供应商优先级`}
                             className="h-6 w-12 px-1 text-center text-xs"
@@ -1560,7 +1590,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             variant="outline"
                           >
                             <RefreshCcw className="size-3" />
-                            发现模型
+                            {translateUi("发现模型", "Discover models")}
                           </Button>
                         ) : null}
                         {supportsProbe ? (
@@ -1576,7 +1606,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             variant="outline"
                           >
                             <Activity className="size-3" />
-                            能力探测
+                            {translateUi("能力探测", "Probe capabilities")}
                           </Button>
                         ) : null}
                         {supportsBalance ? (
@@ -1600,9 +1630,9 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             size="xs"
                             title={
                               customBalanceEnabled
-                                ? "使用自定义脚本查询余额"
+                                ? translateUi("使用自定义脚本查询余额", "Query balance using a custom script")
                                 : hasProbeConfiguration
-                                  ? "按需读取当前账户余额 / 用量"
+                                  ? translateUi("按需读取当前账户余额 / 用量", "Read account balance / usage on demand")
                                   : configurationNotice
                             }
                             variant="outline"
@@ -1610,19 +1640,19 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             <WalletCards className="size-3" />
                             {!customBalanceEnabled &&
                             provider.provider_type === "codex_chatgpt"
-                              ? "查询用量"
-                              : "查询余额"}
+                              ? translateUi("查询用量", "Query usage")
+                              : translateUi("查询余额", "Query balance")}
                           </Button>
                         ) : null}
                         {!isModelProvider && provider.provider_type !== "local_mock" ? (
                           <Button
                             onClick={() => setBalanceQueryTarget(provider)}
                             size="xs"
-                            title="配置余额查询方式：官方内置或自定义脚本"
+                            title={translateUi("配置余额查询方式：官方内置或自定义脚本", "Configure balance queries: built-in or custom script")}
                             variant="outline"
                           >
                             <Settings2 className="size-3" />
-                            余额配置
+                            {translateUi("余额配置", "Balance settings")}
                           </Button>
                         ) : null}
                         {supportsManagedModels ? (
@@ -1634,11 +1664,11 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                               })
                             }
                             size="xs"
-                            title="模型能力、模型开关、连接与余额查询统一在这里配置"
+                            title={translateUi("模型能力、模型开关、连接与余额查询统一在这里配置", "Configure model capabilities, availability, connections and balance queries here")}
                             variant="outline"
                           >
                             <SlidersHorizontal className="size-3" />
-                            供应商配置
+                            {translateUi("供应商配置", "Provider settings")}
                           </Button>
                         ) : null}
                         {!isModelProvider && providerSpec?.requires_base_url ? (
@@ -1665,7 +1695,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                               );
                             }}
                             size="xs"
-                            title="配置中转站/代理所需的自定义请求头"
+                            title={translateUi("配置中转站/代理所需的自定义请求头", "Configure custom headers for a gateway or proxy")}
                             variant="outline"
                           >
                             Headers
@@ -1682,7 +1712,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             size="xs"
                             variant="outline"
                           >
-                            轮换 Secret
+                            {translateUi("轮换 Secret", "Rotate secret")}
                           </Button>
                         ) : null}
                         <Button
@@ -1692,7 +1722,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                           variant="ghost"
                         >
                           <Trash2 className="size-3" />
-                          删除
+                          {translateUi("删除", "Delete")}
                         </Button>
                       </div></div></div>
                     ) : null}
@@ -1703,7 +1733,25 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                 <div className="px-5 py-10 text-center text-sm text-muted-foreground">
                   {providerSearch.trim()
                     ? `没有匹配「${providerSearch.trim()}」的连接。`
-                    : `当前「${providerRoleLabel(roleFilter)}」分类下还没有实例。`}
+                    : roleFilter === "tts" ? (
+                        <div className="flex flex-col items-center gap-3">
+                          <p>
+                            {translateUi(
+                              "当前「语音合成」分类下还没有实例。未配置语音模型时默认使用系统语音。",
+                              "No instances under Text-to-speech yet. System speech is used by default when no cloud voice model is configured.",
+                            )}
+                          </p>
+                          {providerWorkspaceId ? (
+                            <Button asChild size="sm" variant="outline">
+                              <Link to={`/w/${providerWorkspaceId}/settings/voice?tab=tts`}>
+                                {translateUi("前往语音合成设置", "Go to Text-to-speech settings")}
+                              </Link>
+                            </Button>
+                          ) : null}
+                        </div>
+                      ) : (
+                        `当前「${providerRoleLabel(roleFilter)}」分类下还没有实例。`
+                      )}
                 </div>
               ) : null}
           </div>
@@ -1732,14 +1780,14 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
           >
             <DialogHeader>
               <DialogTitle>
-                轮换 {secretTarget?.display_name} 的 Secret
+                {translateUi("轮换", "Rotate ")} {secretTarget?.display_name} {translateUi("的 Secret", " secret")}
               </DialogTitle>
               <DialogDescription>
-                新 Secret 只提交给后端一次；成功后旧密文立即被替换。
+                {translateUi("新 Secret 只提交给后端一次；成功后旧密文立即被替换。", "The new secret is sent to the server once. On success, the old encrypted secret is replaced immediately.")}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-2 py-5">
-              <Label htmlFor="provider-secret-rotation">新 API Key</Label>
+              <Label htmlFor="provider-secret-rotation">{translateUi("新 API Key", "New API key")}</Label>
               <Input
                 autoComplete="off"
                 id="provider-secret-rotation"
@@ -1760,13 +1808,13 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                 type="button"
                 variant="outline"
               >
-                取消
+                {translateUi("取消", "Cancel")}
               </Button>
               <Button
                 disabled={rotateSecret.isPending || !secretValue}
                 type="submit"
               >
-                {rotateSecret.isPending ? "轮换中…" : "确认轮换"}
+                {rotateSecret.isPending ? translateUi("轮换中…", "Rotating…") : translateUi("确认轮换", "Confirm rotation")}
               </Button>
             </DialogFooter>
           </form>
@@ -1815,9 +1863,9 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
               return (
                 <>
                   <DialogHeader>
-                    <DialogTitle>编辑 Provider Base URL</DialogTitle>
+                    <DialogTitle>{translateUi("编辑 Provider Base URL", "Edit provider base URL")}</DialogTitle>
                     <DialogDescription>
-                      {endpointTarget?.display_name} 的连接地址由后端保存并在下次调用时生效。可填写官方地址或自定义网关。
+                      {endpointTarget?.display_name} {translateUi("的连接地址由后端保存并在下次调用时生效。可填写官方地址或自定义网关。", " connection URL is saved on the server and used on the next call. Use an official URL or custom gateway.")}
                     </DialogDescription>
                   </DialogHeader>
                   <div className="space-y-4 py-5">
@@ -1836,7 +1884,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                         </p>
                       ) : spec?.default_base_url ? (
                         <p className="text-xs text-muted-foreground">
-                          官方默认地址：
+                          {translateUi("官方默认地址：", "Official default URL: ")}
                           <button
                             className="ml-1 font-mono text-primary underline-offset-2 hover:underline"
                             onClick={() => setEndpointValue(spec.default_base_url ?? "")}
@@ -1848,8 +1896,8 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                       ) : (
                         <p className="text-xs text-muted-foreground">
                           {endpointUsesWebSocket
-                            ? "TTS 连接地址必须使用 ws:// 或 wss:// 协议。"
-                            : "支持官方 API 或兼容网关地址。OpenAI 兼容网关的 API 地址通常以 /v1 结尾（如 http://localhost:8080/v1）。"}
+                            ? translateUi("TTS 连接地址必须使用 ws:// 或 wss:// 协议。", "TTS connection URLs must use ws:// or wss://.")
+                            : translateUi("支持官方 API 或兼容网关地址。OpenAI 兼容网关的 API 地址通常以 /v1 结尾（如 http://localhost:8080/v1）。", "Use an official API or compatible gateway URL. OpenAI-compatible URLs usually end in /v1, such as http://localhost:8080/v1.")}
                         </p>
                       )}
                       {endpointValid && endpointPathHint ? (
@@ -1867,7 +1915,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             rel="noreferrer"
                             target="_blank"
                           >
-                            官方文档
+                            {translateUi("官方文档", "Official documentation")}
                           </a>
                         ) : null}
                         {spec.key_management_url ? (
@@ -1877,7 +1925,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             rel="noreferrer"
                             target="_blank"
                           >
-                            获取或管理 API Key
+                            {translateUi("获取或管理 API Key", "Get or manage API keys")}
                           </a>
                         ) : null}
                       </div>
@@ -1895,7 +1943,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                       type="button"
                       variant="outline"
                     >
-                      取消
+                      {translateUi("取消", "Cancel")}
                     </Button>
                     <Button
                       disabled={
@@ -1905,7 +1953,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                       }
                       type="submit"
                     >
-                      {updateEndpoint.isPending ? "保存中…" : "保存地址"}
+                      {updateEndpoint.isPending ? translateUi("保存中…", "Saving…") : translateUi("保存地址", "Save URL")}
                     </Button>
                   </DialogFooter>
                 </>
@@ -1936,22 +1984,21 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                 });
               } catch (error) {
                 toast.error(
-                  error instanceof Error ? error.message : "请求头格式不正确",
+                  error instanceof Error ? error.message : translateUi("请求头格式不正确", "Invalid header format"),
                 );
               }
             }}
           >
             <DialogHeader>
-              <DialogTitle>自定义请求头</DialogTitle>
+              <DialogTitle>{translateUi("自定义请求头", "Custom headers")}</DialogTitle>
               <DialogDescription>
                 {headersTarget?.display_name}
-                。用于对接中转站/代理站所需的专用请求头。不要在这里填写
-                Authorization / API Key——密钥仍走 Secret Store。
+                {translateUi("。用于对接中转站/代理站所需的专用请求头。不要在这里填写 Authorization / API Key——密钥仍走 Secret Store。", ". Use custom headers required by your gateway or proxy. Do not enter Authorization or API keys here; secrets use the secret store.")}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-3 py-5">
               <div className="space-y-2">
-                <Label htmlFor="provider-extra-headers">请求头（JSON 对象）</Label>
+                <Label htmlFor="provider-extra-headers">{translateUi("请求头（JSON 对象）", "Headers (JSON object)")}</Label>
                 <Textarea
                   className="min-h-36 font-mono text-xs"
                   id="provider-extra-headers"
@@ -1960,8 +2007,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                   value={headersValue}
                 />
                 <p className="text-xs leading-5 text-muted-foreground">
-                  留空并保存可清除全部自定义请求头。最多 32 项；
-                  Authorization / x-api-key / Cookie 等会被后端忽略。
+                  {translateUi("留空并保存可清除全部自定义请求头。最多 32 项； Authorization / x-api-key / Cookie 等会被后端忽略。", "Save an empty value to clear custom headers. Up to 32 entries. Authorization, x-api-key and Cookie are ignored by the server.")}
                 </p>
               </div>
               {updateHeaders.isError ? (
@@ -1980,10 +2026,10 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                 type="button"
                 variant="outline"
               >
-                取消
+                {translateUi("取消", "Cancel")}
               </Button>
               <Button disabled={updateHeaders.isPending} type="submit">
-                {updateHeaders.isPending ? "保存中…" : "保存请求头"}
+                {updateHeaders.isPending ? translateUi("保存中…", "Saving…") : translateUi("保存请求头", "Save headers")}
               </Button>
             </DialogFooter>
           </form>
@@ -2039,10 +2085,10 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
               <Trash2 />
             </AlertDialogMedia>
             <AlertDialogTitle>
-              删除 {deleteTarget?.display_name}？
+              {translateUi("删除", "Delete")} {deleteTarget?.display_name}？
             </AlertDialogTitle>
             <AlertDialogDescription>
-              将删除 Provider 配置及其加密 Secret。历史用量记录会保留，但此实例之后不能再被调用。
+              {translateUi("将删除 Provider 配置及其加密 Secret。历史用量记录会保留，但此实例之后不能再被调用。", "The provider configuration and encrypted secret will be deleted. Usage history is preserved, but this provider can no longer be used.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {remove.isError ? (
@@ -2051,7 +2097,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
             </p>
           ) : null}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={remove.isPending}>取消，保留</AlertDialogCancel>
+            <AlertDialogCancel disabled={remove.isPending}>{translateUi("取消，保留", "Cancel and keep")}</AlertDialogCancel>
             <AlertDialogAction
               disabled={remove.isPending}
               onClick={(event) => {
@@ -2060,7 +2106,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
               }}
               variant="destructive"
             >
-              {remove.isPending ? "正在删除…" : "确认删除"}
+              {remove.isPending ? translateUi("正在删除…", "Deleting…") : translateUi("确认删除", "Confirm deletion")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -2198,29 +2244,30 @@ const IMAGE_SEARCH_MODE_FILTERS: Array<{
   value: "all" | "text" | "image" | "both";
   label: string;
 }> = [
-  { value: "all", label: "全部" },
-  { value: "text", label: "文搜图" },
-  { value: "image", label: "图搜图" },
-  { value: "both", label: "都支持" },
+  { value: "all", get label() { return translateUi("全部", "All") } },
+  { value: "text", get label() { return translateUi("文搜图", "Text-to-image search") } },
+  { value: "image", get label() { return translateUi("图搜图", "Reverse image search") } },
+  { value: "both", get label() { return translateUi("都支持", "Both supported") } },
 ];
 
 /** 文搜图/图搜图供应商行内标签：免费徽标 + 能力 tag。 */
 function ImageSearchBadges({ spec }: { spec: ProviderTypeCatalogItem }) {
+  useUiLocale();
   const modes = spec.image_search_modes ?? [];
   const hasText = modes.includes("text");
   const hasImage = modes.includes("image");
   const modeLabel = hasText
     ? hasImage
-      ? "都支持"
-      : "仅文搜图"
+      ? translateUi("都支持", "Both supported")
+      : translateUi("仅文搜图", "Text-to-image search only")
     : hasImage
-      ? "仅图搜图"
+      ? translateUi("仅图搜图", "Reverse image search only")
       : null;
   return (
     <>
       {spec.is_free ? (
         <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-          免费
+          {translateUi("免费", "Free")}
         </span>
       ) : null}
       {modeLabel ? (
@@ -2241,23 +2288,23 @@ function ImageSearchBadges({ spec }: { spec: ProviderTypeCatalogItem }) {
 function providerRoleLabel(role: ProviderRole) {
   switch (role) {
     case "model":
-      return "模型";
+      return translateUi("模型", "Model");
     case "image_generation":
-      return "图片生成";
+      return translateUi("图片生成", "Image generation");
     case "vision":
-      return "识图 / 视觉";
+      return translateUi("识图 / 视觉", "Image understanding / vision");
     case "search":
-      return "搜索";
+      return translateUi("搜索", "Search");
     case "image_search":
-      return "文搜图 / 图搜图";
+      return translateUi("文搜图 / 图搜图", "Text / reverse image search");
     case "fetch":
       return "网页抓取";
     case "memory":
-      return "共同记忆";
+      return translateUi("共同记忆", "Shared memory");
     case "transcription":
-      return "语音转写";
+      return translateUi("语音转写", "Transcription");
     case "tts":
-      return "语音合成";
+      return translateUi("语音合成", "Text-to-speech");
     case "embedding":
       return "Embedding";
   }
@@ -2278,6 +2325,7 @@ function ProviderBalanceDialog({
   result: ProviderBalance | undefined;
   target: Provider | null;
 }) {
+  useUiLocale();
   const visibleResult = result?.provider_id === target?.id ? result : undefined;
   const loading = isPending || (!error && !visibleResult);
 
@@ -2288,21 +2336,21 @@ function ProviderBalanceDialog({
           <DialogTitle>
             {visibleResult?.vendor_label
               ? `${visibleResult.vendor_label} 账户余额`
-              : "账户余额"}
+              : translateUi("账户余额", "Account balance")}
           </DialogTitle>
           <DialogDescription>
             {target?.display_name ?? "Provider"}
-            。余额仅在你主动查询时从已配置的账户读取。
+            {translateUi("。余额仅在你主动查询时从已配置的账户读取。", ". Balance is read from the configured account only when you request it.")}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-1">
           {loading ? (
             <div className="py-3">
-              <LoadingState label="正在读取账户余额…" />
+              <LoadingState label={translateUi("正在读取账户余额…", "Loading account balance…")} />
             </div>
           ) : error ? (
             <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4" role="alert">
-              <p className="font-medium text-destructive">余额查询未完成</p>
+              <p className="font-medium text-destructive">{translateUi("余额查询未完成", "Balance query incomplete")}</p>
               <p className="mt-1 text-sm leading-6 text-muted-foreground">
                 {error.message}
               </p>
@@ -2311,11 +2359,11 @@ function ProviderBalanceDialog({
             <>
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-muted/20 px-4 py-3">
                 <StatePill
-                  label={visibleResult.is_available ? "账户余额可用" : "账户余额不足"}
+                  label={visibleResult.is_available ? translateUi("账户余额可用", "Balance available") : translateUi("账户余额不足", "Insufficient balance")}
                   status={visibleResult.is_available ? "healthy" : "failed"}
                 />
                 <p className="text-xs text-muted-foreground">
-                  查询于 {formatProviderBalanceTimestamp(visibleResult.queried_at)}
+                  {translateUi("查询于", "Queried at ")} {formatProviderBalanceTimestamp(visibleResult.queried_at)}
                 </p>
               </div>
               {visibleResult.usage_windows?.length ? (
@@ -2328,7 +2376,7 @@ function ProviderBalanceDialog({
                       <div className="flex items-baseline justify-between gap-3">
                         <p className="text-sm font-medium">{usageWindow.label}</p>
                         <p className="font-mono text-sm font-semibold">
-                          已用 {usageWindow.used_percent.toFixed(0)}%
+                          {translateUi("已用", "Used ")} {usageWindow.used_percent.toFixed(0)}%
                         </p>
                       </div>
                       <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
@@ -2345,8 +2393,8 @@ function ProviderBalanceDialog({
                       </div>
                       {usageWindow.resets_at ? (
                         <p className="mt-2 text-xs text-muted-foreground">
-                          将于 {formatProviderBalanceTimestamp(usageWindow.resets_at)}{" "}
-                          重置
+                          {translateUi("将于", "Scheduled for ")} {formatProviderBalanceTimestamp(usageWindow.resets_at)}{" "}
+                          {translateUi("重置", "Reset")}
                         </p>
                       ) : null}
                     </section>
@@ -2374,7 +2422,7 @@ function ProviderBalanceDialog({
                         <dl className="mt-3 grid grid-cols-2 gap-x-5 gap-y-2 text-xs">
                           {balanceInfo.granted_balance !== null ? (
                             <div>
-                              <dt className="text-muted-foreground">赠送余额</dt>
+                              <dt className="text-muted-foreground">{translateUi("赠送余额", "Promotional balance")}</dt>
                               <dd className="mt-1 font-mono">
                                 {formatProviderBalanceAmount(
                                   balanceInfo.granted_balance,
@@ -2385,7 +2433,7 @@ function ProviderBalanceDialog({
                           ) : null}
                           {balanceInfo.topped_up_balance !== null ? (
                             <div>
-                              <dt className="text-muted-foreground">充值余额</dt>
+                              <dt className="text-muted-foreground">{translateUi("充值余额", "Paid balance")}</dt>
                               <dd className="mt-1 font-mono">
                                 {formatProviderBalanceAmount(
                                   balanceInfo.topped_up_balance,
@@ -2401,7 +2449,7 @@ function ProviderBalanceDialog({
                 </div>
               ) : !visibleResult.usage_windows?.length ? (
                 <p className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">
-                  未返回可展示的币种余额。
+                  {translateUi("未返回可展示的币种余额。", "No currency balances were returned.")}
                 </p>
               ) : null}
               {visibleResult.notice ? (
@@ -2410,19 +2458,19 @@ function ProviderBalanceDialog({
                 </p>
               ) : null}
               <p className="text-xs leading-5 text-muted-foreground">
-                结果不会写入 Provider 配置；关闭后如需更新，请再次主动查询。
+                {translateUi("结果不会写入 Provider 配置；关闭后如需更新，请再次主动查询。", "Results are not saved to provider settings. Query again to refresh them.")}
               </p>
             </>
           ) : null}
         </div>
         <DialogFooter>
           <Button onClick={onClose} type="button" variant="outline">
-            关闭
+            {translateUi("关闭", "Close")}
           </Button>
           {!loading ? (
             <Button onClick={onRetry} type="button">
               <RefreshCcw className="size-4" />
-              {error ? "重试查询" : "刷新余额"}
+              {error ? translateUi("重试查询", "Retry query") : translateUi("刷新余额", "Refresh balance")}
             </Button>
           ) : null}
         </DialogFooter>
@@ -2436,7 +2484,7 @@ function formatProviderBalanceAmount(amount: string, currency: "CNY" | "USD") {
 }
 
 function formatProviderBalanceTimestamp(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", {
+  return new Intl.DateTimeFormat(uiLocale(), {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(new Date(value));
@@ -2479,10 +2527,10 @@ function parseExtraHeadersInput(input: string): Record<string, string> {
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    throw new Error("请求头必须是合法 JSON 对象，例如 {\"X-Foo\":\"bar\"}");
+    throw new Error(translateUi("请求头必须是合法 JSON 对象，例如 {\"X-Foo\":\"bar\"}", "Headers must be a valid JSON object, for example {\"X-Foo\":\"bar\"}"));
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("请求头必须是 JSON 对象（不是数组或字符串）");
+    throw new Error(translateUi("请求头必须是 JSON 对象（不是数组或字符串）", "Headers must be a JSON object, not an array or string"));
   }
   const headers: Record<string, string> = {};
   for (const [rawKey, rawValue] of Object.entries(
@@ -2517,22 +2565,22 @@ type QuickProvider = {
 };
 
 const QUICK_PROVIDERS: QuickProvider[] = [
-  { id: "openai", name: "OpenAI", description: "官方 Responses API", baseUrl: "https://api.openai.com/v1", brandId: "openai", iconUrl: openAiMark, protocol: "openai", keyUrl: "https://platform.openai.com/api-keys" },
-  { id: "deepseek", name: "DeepSeek", description: "OpenAI 兼容接口", baseUrl: "https://api.deepseek.com", brandId: "deepseek", iconUrl: deepseekBrandMark, protocol: "openai", keyUrl: "https://platform.deepseek.com/api_keys" },
-  { id: "qwen", name: "通义千问", description: "阿里云 Model Studio", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", brandId: "qwen", iconUrl: qwenMark, protocol: "openai", keyUrl: "https://bailian.console.aliyun.com/?tab=model#/api-key" },
-  { id: "gemini", name: "Google Gemini", description: "OpenAI 兼容接口", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", brandId: "gemini", iconUrl: googleGeminiMark, protocol: "openai", keyUrl: "https://aistudio.google.com/apikey" },
-  { id: "mimo", name: "Xiaomi MiMo", description: "OpenAI / Anthropic 兼容", baseUrl: "https://api.xiaomimimo.com/v1", brandId: "mimo", iconUrl: xiaomiMark, protocol: "openai", keyUrl: "https://platform.xiaomimimo.com/#/console/api-keys", defaultModel: "mimo-v2.5-pro", endpoints: { openai: "https://api.xiaomimimo.com/v1", anthropic: "https://api.xiaomimimo.com/anthropic" }, models: { openai: "mimo-v2.5-pro", anthropic: "mimo-v2.5-pro" } },
+  { id: "openai", name: "OpenAI", get description() { return translateUi("官方 Responses API", "Official Responses API") }, baseUrl: "https://api.openai.com/v1", brandId: "openai", iconUrl: openAiMark, protocol: "openai", keyUrl: "https://platform.openai.com/api-keys" },
+  { id: "deepseek", name: "DeepSeek", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: "https://api.deepseek.com", brandId: "deepseek", iconUrl: deepseekBrandMark, protocol: "openai", keyUrl: "https://platform.deepseek.com/api_keys" },
+  { id: "qwen", get name() { return translateUi("通义千问", "Qwen") }, get description() { return translateUi("阿里云 Model Studio", "Alibaba Cloud Model Studio") }, baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", brandId: "qwen", iconUrl: qwenMark, protocol: "openai", keyUrl: "https://bailian.console.aliyun.com/?tab=model#/api-key" },
+  { id: "gemini", name: "Google Gemini", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", brandId: "gemini", iconUrl: googleGeminiMark, protocol: "openai", keyUrl: "https://aistudio.google.com/apikey" },
+  { id: "mimo", name: "Xiaomi MiMo", get description() { return translateUi("OpenAI / Anthropic 兼容", "OpenAI / Anthropic compatible") }, baseUrl: "https://api.xiaomimimo.com/v1", brandId: "mimo", iconUrl: xiaomiMark, protocol: "openai", keyUrl: "https://platform.xiaomimimo.com/#/console/api-keys", defaultModel: "mimo-v2.5-pro", endpoints: { openai: "https://api.xiaomimimo.com/v1", anthropic: "https://api.xiaomimimo.com/anthropic" }, models: { openai: "mimo-v2.5-pro", anthropic: "mimo-v2.5-pro" } },
   { id: "anthropic", name: "Anthropic", description: "Claude Messages API", baseUrl: "https://api.anthropic.com", brandId: "anthropic", iconUrl: anthropicMark, protocol: "anthropic", keyUrl: "https://platform.claude.com/settings/keys" },
-  { id: "github_copilot", name: "GitHub Copilot", description: "GitHub 账号设备授权", baseUrl: "https://api.githubcopilot.com", brandId: "github", iconUrl: githubMark, protocol: "openai", defaultModel: "claude-sonnet-5", models: { openai: "claude-sonnet-5" } },
-  { id: "qianfan", name: "Baidu Qianfan Coding Plan", description: "Anthropic 兼容接口", baseUrl: "https://qianfan.baidubce.com/anthropic/coding", brandId: "qianfan", iconUrl: baiduMark, protocol: "anthropic", keyUrl: "https://console.bce.baidu.com/qianfan/ais/console/applicationConsole/application", defaultModel: "qianfan-code-latest", models: { anthropic: "qianfan-code-latest" } },
-  { id: "volc_agentplan", name: "火山 Agentplan", description: "Anthropic 兼容接口", baseUrl: "https://ark.cn-beijing.volces.com/api/coding", brandId: "volc_agentplan", iconUrl: bytedanceMark, protocol: "anthropic", keyUrl: "https://www.volcengine.com/activity/codingplan", defaultModel: "ark-code-latest", models: { anthropic: "ark-code-latest" } },
-  { id: "openrouter", name: "OpenRouter", description: "Anthropic 兼容接口", baseUrl: "https://openrouter.ai/api", brandId: "openrouter", iconUrl: openrouterMark, protocol: "anthropic", keyUrl: "https://openrouter.ai/keys", defaultModel: "anthropic/claude-sonnet-5", models: { anthropic: "anthropic/claude-sonnet-5" } },
-  { id: "longcat", name: "Longcat", description: "Anthropic 兼容接口", baseUrl: "https://api.longcat.chat/anthropic", brandId: "longcat", iconUrl: longcatMark, protocol: "anthropic", keyUrl: "https://longcat.chat/platform/api_keys", defaultModel: "LongCat-2.0", models: { anthropic: "LongCat-2.0" }, capabilityOverrides: { max_output_tokens: 131072 } },
-  { id: "kimi", name: "Kimi", description: "Anthropic 兼容接口", baseUrl: "https://api.moonshot.cn/anthropic", brandId: "kimi", iconUrl: moonshotMark, protocol: "anthropic", keyUrl: "https://platform.kimi.com/console/api-keys", defaultModel: "kimi-k2.7-code", models: { anthropic: "kimi-k2.7-code" } },
-  { id: "kimi_coding", name: "Kimi For Coding", description: "Anthropic 兼容 Coding Plan", baseUrl: "https://api.kimi.com/coding/", brandId: "kimi_coding", iconUrl: moonshotMark, protocol: "anthropic", keyUrl: "https://www.kimi.com/code/", defaultModel: "kimi-for-coding", models: { anthropic: "kimi-for-coding" }, capabilityOverrides: { context_window_tokens: 262144, context_limit_tokens: 262144 } },
-  { id: "modelscope", name: "ModelScope", description: "Anthropic 兼容接口", baseUrl: "https://api-inference.modelscope.cn", brandId: "modelscope", iconUrl: modelscopeMark, protocol: "anthropic", keyUrl: "https://modelscope.cn/my/myaccesstoken", defaultModel: "ZhipuAI/GLM-5.1", models: { anthropic: "ZhipuAI/GLM-5.1" } },
-  { id: "minimax", name: "MiniMax", description: "OpenAI 兼容接口", baseUrl: "https://api.minimaxi.com/v1", brandId: "minimax", iconUrl: minimaxMark, protocol: "openai", keyUrl: "https://platform.minimaxi.com/user-center/basic-information/interface-key" },
-  { id: "ollama", name: "Ollama", description: "本地模型（无需 API Key）", baseUrl: "http://127.0.0.1:11434/v1", brandId: "ollama", iconUrl: ollamaMark, protocol: "openai" },
+  { id: "github_copilot", name: "GitHub Copilot", get description() { return translateUi("GitHub 账号设备授权", "GitHub device authorization") }, baseUrl: "https://api.githubcopilot.com", brandId: "github", iconUrl: githubMark, protocol: "openai", defaultModel: "claude-sonnet-5", models: { openai: "claude-sonnet-5" } },
+  { id: "qianfan", name: "Baidu Qianfan Coding Plan", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://qianfan.baidubce.com/anthropic/coding", brandId: "qianfan", iconUrl: baiduMark, protocol: "anthropic", keyUrl: "https://console.bce.baidu.com/qianfan/ais/console/applicationConsole/application", defaultModel: "qianfan-code-latest", models: { anthropic: "qianfan-code-latest" } },
+  { id: "volc_agentplan", get name() { return translateUi("火山 Agentplan", "Volcengine Agentplan") }, get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://ark.cn-beijing.volces.com/api/coding", brandId: "volc_agentplan", iconUrl: bytedanceMark, protocol: "anthropic", keyUrl: "https://www.volcengine.com/activity/codingplan", defaultModel: "ark-code-latest", models: { anthropic: "ark-code-latest" } },
+  { id: "openrouter", name: "OpenRouter", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://openrouter.ai/api", brandId: "openrouter", iconUrl: openrouterMark, protocol: "anthropic", keyUrl: "https://openrouter.ai/keys", defaultModel: "anthropic/claude-sonnet-5", models: { anthropic: "anthropic/claude-sonnet-5" } },
+  { id: "longcat", name: "Longcat", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://api.longcat.chat/anthropic", brandId: "longcat", iconUrl: longcatMark, protocol: "anthropic", keyUrl: "https://longcat.chat/platform/api_keys", defaultModel: "LongCat-2.0", models: { anthropic: "LongCat-2.0" }, capabilityOverrides: { max_output_tokens: 131072 } },
+  { id: "kimi", name: "Kimi", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://api.moonshot.cn/anthropic", brandId: "kimi", iconUrl: moonshotMark, protocol: "anthropic", keyUrl: "https://platform.kimi.com/console/api-keys", defaultModel: "kimi-k2.7-code", models: { anthropic: "kimi-k2.7-code" } },
+  { id: "kimi_coding", name: "Kimi For Coding", get description() { return translateUi("Anthropic 兼容 Coding Plan", "Anthropic-compatible Coding Plan") }, baseUrl: "https://api.kimi.com/coding/", brandId: "kimi_coding", iconUrl: moonshotMark, protocol: "anthropic", keyUrl: "https://www.kimi.com/code/", defaultModel: "kimi-for-coding", models: { anthropic: "kimi-for-coding" }, capabilityOverrides: { context_window_tokens: 262144, context_limit_tokens: 262144 } },
+  { id: "modelscope", name: "ModelScope", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://api-inference.modelscope.cn", brandId: "modelscope", iconUrl: modelscopeMark, protocol: "anthropic", keyUrl: "https://modelscope.cn/my/myaccesstoken", defaultModel: "ZhipuAI/GLM-5.1", models: { anthropic: "ZhipuAI/GLM-5.1" } },
+  { id: "minimax", name: "MiniMax", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: "https://api.minimaxi.com/v1", brandId: "minimax", iconUrl: minimaxMark, protocol: "openai", keyUrl: "https://platform.minimaxi.com/user-center/basic-information/interface-key" },
+  { id: "ollama", name: "Ollama", get description() { return translateUi("本地模型（无需 API Key）", "Local model (no API key)") }, baseUrl: "http://127.0.0.1:11434/v1", brandId: "ollama", iconUrl: ollamaMark, protocol: "openai" },
 ];
 
 type RoleQuickProvider = {
@@ -2620,7 +2668,7 @@ function roleQuickProviders(
     return [
       {
         id: "qwen",
-        name: "通义千问",
+        name: translateUi("通义千问", "Qwen"),
         description: "DashScope ASR（qwen3-asr-flash）",
         baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
         brandId: "qwen",
@@ -2632,7 +2680,7 @@ function roleQuickProviders(
       {
         id: "openai",
         name: "OpenAI",
-        description: "官方 Audio Transcriptions",
+        description: translateUi("官方 Audio Transcriptions", "Official Audio Transcriptions"),
         baseUrl: "https://api.openai.com/v1",
         brandId: "openai",
         iconUrl: openAiMark,
@@ -2646,7 +2694,7 @@ function roleQuickProviders(
     return [
       {
         id: "qwen",
-        name: "通义千问",
+        name: translateUi("通义千问", "Qwen"),
         description: "text-embedding-v4（DashScope）",
         baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
         brandId: "qwen",
@@ -2658,7 +2706,7 @@ function roleQuickProviders(
       {
         id: "openai",
         name: "OpenAI",
-        description: "官方 Embeddings",
+        description: translateUi("官方 Embeddings", "Official Embeddings"),
         baseUrl: "https://api.openai.com/v1",
         brandId: "openai",
         iconUrl: openAiMark,
@@ -2670,7 +2718,7 @@ function roleQuickProviders(
             {
               id: "ollama",
               name: "Ollama",
-              description: "本地 Embeddings（nomic-embed-text 等）",
+              description: translateUi("本地 Embeddings（nomic-embed-text 等）", "Local embeddings (such as nomic-embed-text)"),
               baseUrl: "http://127.0.0.1:11434/v1",
               brandId: "ollama",
               iconUrl: ollamaMark,
@@ -2705,6 +2753,7 @@ function CodexDeviceLoginPanel({
   hasCredential: boolean;
   onAuthorized: (secret: string, planType: string | null) => void;
 }) {
+  useUiLocale();
   const [login, setLogin] = useState<CodexDeviceLoginStart | null>(null);
   const [error, setError] = useState<string>();
   const [waiting, setWaiting] = useState(false);
@@ -2732,7 +2781,7 @@ function CodexDeviceLoginPanel({
       if (cancelled || polling) return;
       if (Date.now() > deadline) {
         setWaiting(false);
-        setError("设备码已过期，请重新发起直登。");
+        setError(translateUi("设备码已过期，请重新发起直登。", "Device code expired. Start sign-in again."));
         return;
       }
       polling = true;
@@ -2747,7 +2796,7 @@ function CodexDeviceLoginPanel({
         if (result.status !== "authorized" || !result.api_key) return;
         setWaiting(false);
         onAuthorized(result.api_key, result.plan_type);
-        toast.success("Codex 直登成功，凭据已填入");
+        toast.success(translateUi("Codex 直登成功，凭据已填入", "Codex sign-in complete. Credentials filled in"));
       } catch (pollError) {
         if (cancelled) return;
         consecutiveFailures += 1;
@@ -2758,13 +2807,13 @@ function CodexDeviceLoginPanel({
           setError(
             pollError instanceof Error
               ? pollError.message
-              : "Codex 直登轮询失败",
+              : translateUi("Codex 直登轮询失败", "Codex sign-in polling failed"),
           );
         } else {
           setError(
             pollError instanceof Error
               ? `直登轮询暂时失败（${pollError.message}），正在重试…`
-              : "直登轮询暂时失败，正在重试…",
+              : translateUi("直登轮询暂时失败，正在重试…", "Sign-in polling failed temporarily. Retrying…"),
           );
         }
       } finally {
@@ -2781,7 +2830,7 @@ function CodexDeviceLoginPanel({
     <div className="space-y-2 rounded-xl border bg-muted/25 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs font-medium">
-          使用 ChatGPT 账号直登（设备码授权）
+          {translateUi("使用 ChatGPT 账号直登（设备码授权）", "Sign in with ChatGPT (device authorization)")}
         </p>
         <Button
           disabled={start.isPending || waiting}
@@ -2791,13 +2840,13 @@ function CodexDeviceLoginPanel({
           variant="outline"
         >
           <LockKeyhole className="size-3" />
-          {waiting ? "等待授权…" : hasCredential ? "重新直登" : "开始直登"}
+          {waiting ? translateUi("等待授权…", "Waiting for authorization…") : hasCredential ? translateUi("重新直登", "Sign in again") : translateUi("开始直登", "Start sign-in")}
         </Button>
       </div>
       {login ? (
         <div className="space-y-1.5">
           <p className="text-xs text-muted-foreground">
-            在打开的页面输入配对码后完成授权；本页会自动收取凭据。
+            {translateUi("在打开的页面输入配对码后完成授权；本页会自动收取凭据。", "Enter the pairing code on the opened page. Credentials will be received here automatically.")}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <code className="rounded-md border bg-background px-2 py-1 font-mono text-sm tracking-widest">
@@ -2809,7 +2858,7 @@ function CodexDeviceLoginPanel({
               rel="noreferrer"
               target="_blank"
             >
-              重新打开授权页 ↗
+              {translateUi("重新打开授权页 ↗", "Reopen authorization page ↗")}
             </a>
           </div>
         </div>
@@ -2830,6 +2879,7 @@ function CopilotDeviceLoginPanel({
   hasCredential: boolean;
   onAuthorized: (secret: string) => void;
 }) {
+  useUiLocale();
   const [login, setLogin] = useState<CopilotDeviceLoginStart | null>(null);
   const [error, setError] = useState<string>();
   const [waiting, setWaiting] = useState(false);
@@ -2855,7 +2905,7 @@ function CopilotDeviceLoginPanel({
       if (cancelled || polling) return;
       if (Date.now() > deadline) {
         setWaiting(false);
-        setError("GitHub 设备码已过期，请重新授权。");
+        setError(translateUi("GitHub 设备码已过期，请重新授权。", "GitHub device code expired. Authorize again."));
         return;
       }
       polling = true;
@@ -2870,7 +2920,7 @@ function CopilotDeviceLoginPanel({
         if (result.status !== "authorized" || !result.api_key) return;
         setWaiting(false);
         onAuthorized(result.api_key);
-        toast.success("GitHub Copilot 授权成功，凭据已填入");
+        toast.success(translateUi("GitHub Copilot 授权成功，凭据已填入", "GitHub Copilot authorized. Credentials filled in"));
       } catch (pollError) {
         if (cancelled) return;
         consecutiveFailures += 1;
@@ -2881,13 +2931,13 @@ function CopilotDeviceLoginPanel({
           setError(
             pollError instanceof Error
               ? pollError.message
-              : "GitHub Copilot 授权轮询失败",
+              : translateUi("GitHub Copilot 授权轮询失败", "GitHub Copilot authorization polling failed"),
           );
         } else {
           setError(
             pollError instanceof Error
               ? `授权轮询暂时失败（${pollError.message}），正在重试…`
-              : "授权轮询暂时失败，正在重试…",
+              : translateUi("授权轮询暂时失败，正在重试…", "Authorization polling failed temporarily. Retrying…"),
           );
         }
       } finally {
@@ -2903,7 +2953,7 @@ function CopilotDeviceLoginPanel({
   return (
     <div className="space-y-2 rounded-xl border bg-muted/25 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-medium">使用 GitHub 账号授权 Copilot</p>
+        <p className="text-xs font-medium">{translateUi("使用 GitHub 账号授权 Copilot", "Authorize Copilot with GitHub")}</p>
         <Button
           disabled={start.isPending || waiting}
           onClick={() => start.mutate()}
@@ -2912,13 +2962,13 @@ function CopilotDeviceLoginPanel({
           variant="outline"
         >
           <LockKeyhole className="size-3" />
-          {waiting ? "等待授权…" : hasCredential ? "重新授权" : "开始授权"}
+          {waiting ? translateUi("等待授权…", "Waiting for authorization…") : hasCredential ? translateUi("重新授权", "Authorize again") : translateUi("开始授权", "Start authorization")}
         </Button>
       </div>
       {login ? (
         <div className="space-y-1.5">
           <p className="text-xs text-muted-foreground">
-            在 GitHub 页面输入配对码；完成后本页会自动收取凭据。
+            {translateUi("在 GitHub 页面输入配对码；完成后本页会自动收取凭据。", "Enter the pairing code on GitHub. Credentials will appear here automatically.")}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <code className="rounded-md border bg-background px-2 py-1 font-mono text-sm tracking-widest">
@@ -2930,7 +2980,7 @@ function CopilotDeviceLoginPanel({
               rel="noreferrer"
               target="_blank"
             >
-              重新打开授权页 ↗
+              {translateUi("重新打开授权页 ↗", "Reopen authorization page ↗")}
             </a>
           </div>
         </div>
@@ -2983,11 +3033,11 @@ function isValidWsUrl(value: string): boolean {
 
 function invalidBaseUrlMessage(value: string): string {
   const trimmed = value.trim();
-  if (!trimmed) return "Base URL 不能为空";
+  if (!trimmed) return translateUi("Base URL 不能为空", "Base URL is required");
   if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !trimmed.startsWith("//")) {
     return `Base URL 缺少协议前缀，请填写以 http:// 或 https:// 开头的完整地址（如 https://${trimmed.split(/\s+/)[0]}）`;
   }
-  return "Base URL 必须以 http:// 或 https:// 开头，且包含有效的主机名";
+  return translateUi("Base URL 必须以 http:// 或 https:// 开头，且包含有效的主机名", "Base URL must start with http:// or https:// and contain a valid hostname");
 }
 
 /** 官方预设端点的主机名集合。这些端点不带 /v1 也是正确地址（如 DeepSeek 官方），不应误报缺路径。 */
@@ -3084,6 +3134,7 @@ function ProviderDialog({
   onCreate: (payload: ProviderCreateRequest) => Promise<Provider>;
   secretStoreAvailable: boolean;
 }) {
+  useUiLocale();
   const [open, setOpen] = useState(false);
   const submitting = useRef(false);
   async function completeCreate(payload: ProviderCreateRequest) {
@@ -3145,7 +3196,7 @@ function ProviderDialog({
   const customPreset = role === "vision"
     ? roleTypes.find((item) => item.provider_type === "openai_compatible_vision")
     : role === "model" ? compatiblePreset : roleTypes[0];
-  const customCard = { id: "compatible", name: "自定义连接", description: "手动配置", iconUrl: undefined };
+  const customCard = { id: "compatible", name: translateUi("自定义连接", "Custom connection"), description: translateUi("手动配置", "Manual configuration"), iconUrl: undefined };
   // Reserve one slot for the custom entry: 8 vendors on desktop, 5 on mobile.
   const featuredCards = quickProviders.slice(0, 8);
   if (!showAllVendors && activeQuickProvider && !featuredCards.slice(0, 5).includes(activeQuickProvider)) {
@@ -3232,7 +3283,7 @@ function ProviderDialog({
       return;
     }
     if (next.provider_type === "openai_compatible_chat") {
-      setName("自定义兼容服务");
+      setName(translateUi("自定义兼容服务", "Custom compatible service"));
       return;
     }
     setName(next.label);
@@ -3332,14 +3383,14 @@ function ProviderDialog({
       try {
         void completeCreate(buildSpeechProviderPayload(speechDraft, selectedSpeechModel));
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "语音 Provider 配置不完整");
+        toast.error(error instanceof Error ? error.message : translateUi("语音 Provider 配置不完整", "Speech provider configuration is incomplete"));
       }
       return;
     }
     // Intercept unusable endpoints before the request reaches the backend
     // probe: a URL without an http(s) protocol can never be issued.
     if (selected.requires_base_url && !trimmedBaseUrl) {
-      toast.error("该 Provider 需要填写 Base URL 才能创建");
+      toast.error(translateUi("该 Provider 需要填写 Base URL 才能创建", "This provider requires a base URL"));
       return;
     }
     if (trimmedBaseUrl && !baseUrlValid) {
@@ -3351,7 +3402,7 @@ function ProviderDialog({
       extraHeaders = parseExtraHeadersInput(headersText);
     } catch (error) {
       setShowAdvanced(true);
-      toast.error(error instanceof Error ? error.message : "请求头格式不正确");
+      toast.error(error instanceof Error ? error.message : translateUi("请求头格式不正确", "Invalid header format"));
       return;
     }
     const capabilities: Record<string, unknown> = {};
@@ -3420,7 +3471,7 @@ function ProviderDialog({
       <DialogTrigger asChild>
         <Button disabled={catalogPending || Boolean(catalogError)} size="sm">
           <Plus className="size-4" />
-          添加连接
+          {translateUi("添加连接", "Add connection")}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-hidden p-0 sm:max-w-2xl">
@@ -3429,8 +3480,8 @@ function ProviderDialog({
           onSubmit={submit}
         >
           <DialogHeader className="shrink-0 px-4 pt-4 pr-12 sm:px-5">
-            <DialogTitle>添加连接</DialogTitle>
-            <DialogDescription className="sr-only">选择服务能力并配置连接。</DialogDescription>
+            <DialogTitle>{translateUi("添加连接", "Add connection")}</DialogTitle>
+            <DialogDescription className="sr-only">{translateUi("选择服务能力并配置连接。", "Choose a service capability and configure its connection.")}</DialogDescription>
           </DialogHeader>
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3 sm:px-5">
             {catalogError ? (
@@ -3439,11 +3490,11 @@ function ProviderDialog({
               </p>
             ) : null}
             <div className="space-y-2">
-              <Label>服务能力</Label>
+              <Label>{translateUi("服务能力", "Service capability")}</Label>
               <div
                 className="flex flex-wrap gap-1"
                 role="tablist"
-                aria-label="Provider 服务能力"
+                aria-label={translateUi("Provider 服务能力", "Provider capability")}
               >
                 {roles.map((item) => (
                   <button
@@ -3467,9 +3518,9 @@ function ProviderDialog({
               <div className="space-y-4 rounded-2xl border border-primary/20 bg-primary/[0.035] p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <p className="text-sm font-semibold">选择已适配模型</p>
+                    <p className="text-sm font-semibold">{translateUi("选择已适配模型", "Select a supported model")}</p>
                     <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                      语音配置按模型能力生成，避免先选厂商再猜协议和参数。
+                      {translateUi("语音配置按模型能力生成，避免先选厂商再猜协议和参数。", "Speech settings follow model capabilities, including the required protocol and parameters.")}
                     </p>
                   </div>
                   <span className="rounded-full bg-primary/10 px-2 py-1 text-[10px] font-medium text-primary">
@@ -3492,40 +3543,40 @@ function ProviderDialog({
                   ))}
                 </div>
                 {!speechModels.length ? (
-                  <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">当前服务端尚未返回已适配的语音模型。</p>
+                  <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">{translateUi("当前服务端尚未返回已适配的语音模型。", "The server has not returned any supported speech models.")}</p>
                 ) : null}
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="space-y-2 sm:col-span-2">
-                    <Label htmlFor="speech-name">显示名称</Label>
+                    <Label htmlFor="speech-name">{translateUi("显示名称", "Display name")}</Label>
                     <Input id="speech-name" value={speechDraft.name} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, name: event.target.value }))} />
                   </div>
                   <div className="space-y-2 sm:col-span-2">
-                    <Label htmlFor="speech-base-url">服务地址</Label>
+                    <Label htmlFor="speech-base-url">{translateUi("服务地址", "Service URL")}</Label>
                     <Input id="speech-base-url" value={speechDraft.baseUrl} onChange={(event) => { const value = event.target.value; setSpeechDraft((draft) => ({ ...draft, baseUrl: value })); setBaseUrl(value); }} placeholder={selectedSpeechModel?.default_base_url ?? "https://provider.example/v1"} />
                   </div>
                   {selectedSpeechModel?.purpose === "realtime" ? (
                     <div className="space-y-2 sm:col-span-2">
-                      <Label htmlFor="speech-ws-url">实时 WebSocket 地址</Label>
+                      <Label htmlFor="speech-ws-url">{translateUi("实时 WebSocket 地址", "Realtime WebSocket URL")}</Label>
                       <Input id="speech-ws-url" value={speechDraft.websocketUrl} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, websocketUrl: event.target.value }))} placeholder="wss://..." />
                     </div>
                   ) : null}
                   <div className="space-y-2 sm:col-span-2">
-                    <Label htmlFor="speech-key">API Key{selected?.requires_secret ? "（必填）" : "（可选）"}</Label>
-                    <Input autoComplete="off" id="speech-key" type="password" value={speechDraft.apiKey} onChange={(event) => { const value = event.target.value; setSpeechDraft((draft) => ({ ...draft, apiKey: value })); setKey(value); }} placeholder="仅提交一次" />
+                    <Label htmlFor="speech-key">API Key{selected?.requires_secret ? translateUi("（必填）", "(Required)") : translateUi("（可选）", "(Optional)")}</Label>
+                    <Input autoComplete="off" id="speech-key" type="password" value={speechDraft.apiKey} onChange={(event) => { const value = event.target.value; setSpeechDraft((draft) => ({ ...draft, apiKey: value })); setKey(value); }} placeholder={translateUi("仅提交一次", "Sent once only")} />
                   </div>
                   {selectedSpeechModel?.purpose === "tts" ? (
                     <>
-                      <div className="space-y-2"><Label htmlFor="speech-voice">音色 ID</Label><Input id="speech-voice" value={speechDraft.voice} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, voice: event.target.value }))} /></div>
-                      <div className="space-y-2"><Label htmlFor="speech-resource">资源 ID</Label><Input id="speech-resource" value={speechDraft.resourceId} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, resourceId: event.target.value }))} /></div>
-                      <div className="space-y-2"><Label htmlFor="speech-rate">采样率</Label><Input id="speech-rate" inputMode="numeric" value={speechDraft.sampleRate} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, sampleRate: event.target.value }))} /></div>
-                      <div className="space-y-2"><Label htmlFor="speech-speed">语速（-50 至 100）</Label><Input id="speech-speed" inputMode="numeric" value={speechDraft.speechRate} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, speechRate: event.target.value }))} /></div>
+                      <div className="space-y-2"><Label htmlFor="speech-voice">{translateUi("音色 ID", "Voice ID")}</Label><Input id="speech-voice" value={speechDraft.voice} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, voice: event.target.value }))} /></div>
+                      <div className="space-y-2"><Label htmlFor="speech-resource">{translateUi("资源 ID", "Resource ID")}</Label><Input id="speech-resource" value={speechDraft.resourceId} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, resourceId: event.target.value }))} /></div>
+                      <div className="space-y-2"><Label htmlFor="speech-rate">{translateUi("采样率", "Sample rate")}</Label><Input id="speech-rate" inputMode="numeric" value={speechDraft.sampleRate} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, sampleRate: event.target.value }))} /></div>
+                      <div className="space-y-2"><Label htmlFor="speech-speed">{translateUi("语速（-50 至 100）", "Speech rate (-50 to 100)")}</Label><Input id="speech-speed" inputMode="numeric" value={speechDraft.speechRate} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, speechRate: event.target.value }))} /></div>
                     </>
                   ) : null}
                   {selectedSpeechModel?.purpose === "realtime" ? (
                     <>
-                      <div className="space-y-2"><Label htmlFor="speech-sample-rate">采样率</Label><Input id="speech-sample-rate" inputMode="numeric" value={speechDraft.sampleRate} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, sampleRate: event.target.value }))} /></div>
-                      <div className="space-y-2"><Label htmlFor="speech-silence">断句等待（毫秒）</Label><Input id="speech-silence" inputMode="numeric" value={speechDraft.silenceMs} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, silenceMs: event.target.value }))} /></div>
-                      <div className="space-y-2"><Label htmlFor="speech-language">语言</Label><Input id="speech-language" value={speechDraft.language} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, language: event.target.value }))} /></div>
+                      <div className="space-y-2"><Label htmlFor="speech-sample-rate">{translateUi("采样率", "Sample rate")}</Label><Input id="speech-sample-rate" inputMode="numeric" value={speechDraft.sampleRate} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, sampleRate: event.target.value }))} /></div>
+                      <div className="space-y-2"><Label htmlFor="speech-silence">{translateUi("断句等待（毫秒）", "Endpoint delay (ms)")}</Label><Input id="speech-silence" inputMode="numeric" value={speechDraft.silenceMs} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, silenceMs: event.target.value }))} /></div>
+                      <div className="space-y-2"><Label htmlFor="speech-language">{translateUi("语言", "Language")}</Label><Input id="speech-language" value={speechDraft.language} onChange={(event) => setSpeechDraft((draft) => ({ ...draft, language: event.target.value }))} /></div>
                     </>
                   ) : null}
                 </div>
@@ -3534,7 +3585,7 @@ function ProviderDialog({
             {!isSpeechRole ? <>
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <Label>快捷接入</Label>
+                <Label>{translateUi("快捷接入", "Quick setup")}</Label>
                 {quickProviders.length > 5 ? (
                   <button
                     aria-controls="provider-create-vendors"
@@ -3543,7 +3594,7 @@ function ProviderDialog({
                     onClick={() => setShowAllVendors((current) => !current)}
                     type="button"
                   >
-                    {showAllVendors ? "收起厂商" : "全部厂商"}
+                    {showAllVendors ? translateUi("收起厂商", "Collapse providers") : translateUi("全部厂商", "All providers")}
                     <ChevronDown aria-hidden="true" className={`size-3.5 ${showAllVendors ? "rotate-180" : ""}`} />
                   </button>
                 ) : null}
@@ -3576,21 +3627,21 @@ function ProviderDialog({
               </div>
             </div>
             <div className="flex items-center justify-between gap-2 border-t pt-3">
-              <h3 className="text-sm font-semibold">连接配置</h3>
+              <h3 className="text-sm font-semibold">{translateUi("连接配置", "Connection settings")}</h3>
               {activeQuickProvider ? (
-                <span className="min-w-0 truncate text-xs text-muted-foreground">{activeQuickProvider.name} 预设</span>
+                <span className="min-w-0 truncate text-xs text-muted-foreground">{activeQuickProvider.name} {translateUi("预设", "Preset")}</span>
               ) : null}
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="min-w-0 space-y-1.5">
-                <Label htmlFor="provider-name">显示名称</Label>
+                <Label htmlFor="provider-name">{translateUi("显示名称", "Display name")}</Label>
                 <Input id="provider-name" onChange={(event) => setName(event.target.value)} value={name} />
               </div>
               <div className="min-w-0 space-y-1.5">
-                <Label htmlFor="provider-create-protocol">协议类型</Label>
+                <Label htmlFor="provider-create-protocol">{translateUi("协议类型", "Protocol")}</Label>
                 <Select disabled={!roleTypes.length} onValueChange={selectType} value={roleTypes.some((item) => item.provider_type === type) ? type : ""}>
                   <SelectTrigger id="provider-create-protocol" className="w-full">
-                    <SelectValue placeholder="当前能力下无可用协议">
+                    <SelectValue placeholder={translateUi("当前能力下无可用协议", "No protocols available for this capability")}>
                       <span className="min-w-0 truncate">{roleTypes.find((item) => item.provider_type === type)?.label}</span>
                     </SelectValue>
                   </SelectTrigger>
@@ -3609,7 +3660,7 @@ function ProviderDialog({
             </div>
             <div className="space-y-2">
               <Label htmlFor="provider-url">
-                Base URL{selected?.requires_base_url ? "（启用必填）" : "（可选）"}
+                Base URL{selected?.requires_base_url ? translateUi("（启用必填）", "(Required to enable)") : translateUi("（可选）", "(Optional)")}
               </Label>
               <Input
                 id="provider-url"
@@ -3636,11 +3687,11 @@ function ProviderDialog({
               <div className="flex items-center justify-between gap-2">
                 <Label htmlFor="provider-key">
                   {isCodex
-                    ? "Codex 凭据"
+                    ? translateUi("Codex 凭据", "Codex credentials")
                     : isCopilot
-                      ? "GitHub OAuth 凭据"
+                      ? translateUi("GitHub OAuth 凭据", "GitHub OAuth credentials")
                       : "API Key"}
-                  {selected?.requires_secret ? "（启用必填）" : "（可选）"}
+                  {selected?.requires_secret ? translateUi("（启用必填）", "(Required to enable)") : translateUi("（可选）", "(Optional)")}
                 </Label>
                 {apiKeyUrl && !isCodex && !isCopilot ? (
                   <a
@@ -3649,7 +3700,7 @@ function ProviderDialog({
                     rel="noreferrer"
                     target="_blank"
                   >
-                    获取 API Key ↗
+                    {translateUi("获取 API Key ↗", "Get API key ↗")}
                   </a>
                 ) : null}
               </div>
@@ -3659,7 +3710,7 @@ function ProviderDialog({
                   onAuthorized={(secret, planType) => {
                     setKey(secret);
                     setName(
-                      planType ? `Codex（${planType}）` : "Codex 官方直登",
+                      planType ? `Codex（${planType}）` : translateUi("Codex 官方直登", "Official Codex sign-in"),
                     );
                   }}
                 />
@@ -3679,23 +3730,22 @@ function ProviderDialog({
                 onChange={(event) => setKey(event.target.value)}
                 placeholder={
                   isCodex
-                    ? "直登后自动填入，也可粘贴 ~/.codex/auth.json 内容"
+                    ? translateUi("直登后自动填入，也可粘贴 ~/.codex/auth.json 内容", "Filled automatically after sign-in, or paste ~/.codex/auth.json")
                     : isCopilot
-                      ? "授权后自动填入 GitHub OAuth token"
-                      : "仅提交一次"
+                      ? translateUi("授权后自动填入 GitHub OAuth token", "GitHub OAuth token is filled in after authorization")
+                      : translateUi("仅提交一次", "Sent once only")
                 }
                 type="password"
                 value={key}
               />
               {isCodex ? (
                 <p className="text-xs leading-5 text-muted-foreground">
-                  凭据为 ChatGPT OAuth 令牌，按订阅计划计费而非 API 额度。令牌会自动续期，
-                  续期后的新令牌将加密保存。
+                  {translateUi("凭据为 ChatGPT OAuth 令牌，按订阅计划计费而非 API 额度。令牌会自动续期， 续期后的新令牌将加密保存。", "Uses ChatGPT OAuth tokens and your subscription, not API credits. Tokens refresh automatically and are stored encrypted.")}
                 </p>
               ) : null}
               {isCopilot ? (
                 <p className="text-xs leading-5 text-muted-foreground">
-                  长期 GitHub OAuth token 会进入 Secret Store；调用时后端仅在内存中换取短期 Copilot token。
+                  {translateUi("长期 GitHub OAuth token 会进入 Secret Store；调用时后端仅在内存中换取短期 Copilot token。", "The long-lived GitHub OAuth token is stored in the secret store. Short-lived Copilot tokens are exchanged in server memory only.")}
                 </p>
               ) : null}
             </div>
@@ -3703,11 +3753,11 @@ function ProviderDialog({
               <CollapsibleTrigger asChild>
                 <Button className="group -ml-2 gap-1 text-muted-foreground" size="sm" type="button" variant="ghost">
                   <ChevronRight aria-hidden="true" className="size-4 transition-transform group-data-[state=open]:rotate-90" />
-                  高级配置
+                  {translateUi("高级配置", "Advanced configuration")}
                 </Button>
               </CollapsibleTrigger>
               <CollapsibleContent className="space-y-2 pt-2">
-                <Label htmlFor="provider-create-headers">自定义请求头（可选，中转站用）</Label>
+                <Label htmlFor="provider-create-headers">{translateUi("自定义请求头（可选，中转站用）", "Custom headers (optional, for gateways)")}</Label>
                 <Textarea
                   className="min-h-24 font-mono text-xs"
                   id="provider-create-headers"
@@ -3716,24 +3766,24 @@ function ProviderDialog({
                   value={headersText}
                 />
                 <p className="text-xs text-muted-foreground">
-                  请输入 JSON 对象。Authorization / API Key 请使用上方凭据字段。
+                  {translateUi("请输入 JSON 对象。Authorization / API Key 请使用上方凭据字段。", "Enter a JSON object. Use the credentials field above for Authorization or API keys.")}
                 </p>
                 {isDeepSeekQuick && type !== "openai_compatible_chat" ? (
-                  <p className="text-xs text-muted-foreground">请确认 DeepSeek 端点支持所选协议。</p>
+                  <p className="text-xs text-muted-foreground">{translateUi("请确认 DeepSeek 端点支持所选协议。", "Confirm that the DeepSeek endpoint supports the selected protocol.")}</p>
                 ) : null}
                 {selected?.probe_notice ? (
-                  <p className="text-xs text-muted-foreground">探测说明：{selected.probe_notice}</p>
+                  <p className="text-xs text-muted-foreground">{translateUi("探测说明：", "Probe notes: ")}{selected.probe_notice}</p>
                 ) : null}
                 {selected?.documentation_url || isDeepSeekQuick ? (
                   <div className="flex flex-wrap gap-3 text-xs">
                     {selected?.documentation_url ? (
                       <a className="text-primary underline-offset-4 hover:underline" href={selected.documentation_url} rel="noreferrer" target="_blank">
-                        官方文档 ↗
+                        {translateUi("官方文档 ↗", "Official documentation ↗")}
                       </a>
                     ) : null}
                     {isDeepSeekQuick ? (
                       <a className="text-primary underline-offset-4 hover:underline" href="https://api-docs.deepseek.com/" rel="noreferrer" target="_blank">
-                        DeepSeek 文档 ↗
+                        {translateUi("DeepSeek 文档 ↗", "DeepSeek documentation ↗")}
                       </a>
                     ) : null}
                   </div>
@@ -3743,14 +3793,14 @@ function ProviderDialog({
             {!secretStoreAvailable ? (
               <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/25 dark:text-amber-200">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                当前系统安全凭据库不可用。可先不填 API Key 保存配置，恢复安全凭据库后再录入。
+                {translateUi("当前系统安全凭据库不可用。可先不填 API Key 保存配置，恢复安全凭据库后再录入。", "The system credential store is unavailable. Save without an API key and add it when the store is restored.")}
               </div>
             ) : null}
             </> : null}
           </div>
           <DialogFooter className="mx-0 mb-0 shrink-0 flex-row justify-end rounded-none px-4 py-3 sm:px-5">
             <Button disabled={busy} onClick={() => { if (!submitting.current) setOpen(false); }} type="button" variant="outline">
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               disabled={
@@ -3759,7 +3809,7 @@ function ProviderDialog({
               }
               type="submit"
             >
-              {busy ? "创建中…" : "保存并连接"}
+              {busy ? translateUi("创建中…", "Creating…") : translateUi("保存并连接", "Save and connect")}
             </Button>
           </DialogFooter>
         </form>
@@ -3890,16 +3940,16 @@ function parseThinkingMappingValue(
 function searchRouteLabel(route: SearchRoute) {
   switch (route) {
     case "model_native":
-      return "仅原生";
+      return translateUi("仅原生", "Native only");
     case "external":
-      return "仅外挂";
+      return translateUi("仅外挂", "External only");
     case "auto":
-      return "自动（有原生则原生，否则外挂搜索）";
+      return translateUi("自动（有原生则原生，否则外挂搜索）", "Auto (native if available, otherwise external search)");
     // Retain labels for legacy values that can still arrive from saved data.
     case "disabled":
-      return "自动（有原生则原生，否则外挂搜索）";
+      return translateUi("自动（有原生则原生，否则外挂搜索）", "Auto (native if available, otherwise external search)");
     case "local":
-      return "仅外挂";
+      return translateUi("仅外挂", "External only");
   }
 }
 
@@ -3922,6 +3972,7 @@ export function ModelCapabilitiesDialog({
   onStatesSaved: (result: ProviderModelStatesView) => void;
   provider: Provider;
 }) {
+  useUiLocale();
   const { confirm, dialog } = useActionConfirmation();
   const queryClient = useQueryClient();
   const providerWorkspaceId = String(currentWorkspaceQueryKey()[1]);
@@ -4061,6 +4112,7 @@ export function ModelCapabilitiesDialog({
     },
     onError: (error) => toast.error(error.message),
   });
+  const [savingAll, setSavingAll] = useState(false);
   const updateConnection = useMutation({
     mutationFn: (draft: typeof savedConnection) =>
       updateProvider(provider.id, {
@@ -4076,15 +4128,14 @@ export function ModelCapabilitiesDialog({
         ),
       );
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-balance-status", provider.id) });
-      toast.success("连接配置已保存");
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error) => toast.error(error.message),
   });
   const saveModelStates = useMutation({
-    mutationFn: (input: { states: Record<string, boolean>; keepOpen: boolean }) =>
+    mutationFn: (input: { states: Record<string, boolean> }) =>
       updateProviderModelStates(provider.id, input.states),
-    onSuccess: (result, { keepOpen }) => {
+    onSuccess: (result) => {
       setModelsList((current) => ({
         ...current,
         models: current.models.map((model) => ({
@@ -4099,8 +4150,6 @@ export function ModelCapabilitiesDialog({
       );
       onStatesSaved(result);
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
-      toast.success("模型开关已保存");
-      if (!keepOpen) onClose();
     },
     onError: (error) => toast.error(error.message),
   });
@@ -4109,7 +4158,6 @@ export function ModelCapabilitiesDialog({
     onSuccess: () => {
       setSecret("");
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-balance-status", provider.id) });
-      toast.success("Secret 已更新");
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
     onError: (error) => toast.error(error.message),
@@ -4118,14 +4166,16 @@ export function ModelCapabilitiesDialog({
   const connectionDraft = { baseUrl, protocolType, headers };
   const connectionDirty = baseUrl.trim() !== savedConnection.baseUrl.trim() || protocolType !== savedConnection.protocolType || headers.trim() !== savedConnection.headers.trim();
   const modelsDirty = modelsList.models.some((model) => modelStates[model.id] !== (model.enabled !== false));
+  const secretDirty = Boolean(secret.trim());
+  const hasSaveableChanges = modelsDirty || connectionDirty || secretDirty;
   const unsavedSections = [
-    modelsDirty && "模型开关",
-    connectionDirty && "连接配置",
-    Boolean(secret.trim()) && "Secret",
-    Boolean(manualModelId.trim()) && "待添加的模型 ID",
+    modelsDirty && translateUi("模型开关", "Model availability"),
+    connectionDirty && translateUi("连接配置", "Connection settings"),
+    secretDirty && "Secret",
+    Boolean(manualModelId.trim()) && translateUi("待添加的模型 ID", "Model IDs to add"),
   ].filter(Boolean);
   useSettingsDirty(`provider-configuration-${provider.id}`, unsavedSections.length > 0);
-  const saving = saveModelStates.isPending || updateConnection.isPending || rotateSecretHere.isPending || addManualModel.isPending;
+  const saving = savingAll || saveModelStates.isPending || updateConnection.isPending || rotateSecretHere.isPending || addManualModel.isPending;
   const connectionUrl = baseUrl.trim();
   const urlError = connectionUrl && !isValidHttpUrl(connectionUrl) ? invalidBaseUrlMessage(connectionUrl) : null;
   const urlHint = urlError ? null : missingApiPathHint(connectionUrl);
@@ -4134,22 +4184,54 @@ export function ModelCapabilitiesDialog({
     catch { return 0; }
   })();
 
-  function submitConnection(event: FormEvent) {
-    event.preventDefault();
-    if (saving || !connectionDirty) return;
-    if (urlError) {
-      toast.error(urlError);
-      return;
+  async function saveAll() {
+    if (saving || !hasSaveableChanges) return;
+    if (connectionDirty) {
+      if (urlError) {
+        toast.error(urlError);
+        return;
+      }
+      try {
+        parseExtraHeadersInput(headers);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : translateUi("请求头格式无效", "Invalid header format"));
+        return;
+      }
     }
-    updateConnection.mutate(connectionDraft);
+    setSavingAll(true);
+    try {
+      let savedCount = 0;
+      let lastLabel = translateUi("供应商配置已保存", "Provider settings saved");
+      if (connectionDirty) {
+        await updateConnection.mutateAsync(connectionDraft);
+        savedCount += 1;
+        lastLabel = translateUi("连接配置已保存", "Connection settings saved");
+      }
+      if (secretDirty) {
+        await rotateSecretHere.mutateAsync();
+        savedCount += 1;
+        lastLabel = translateUi("Secret 已更新", "Secret updated");
+      }
+      if (modelsDirty) {
+        await saveModelStates.mutateAsync({ states: modelStates });
+        savedCount += 1;
+        lastLabel = translateUi("模型开关已保存", "Model availability saved");
+      }
+      toast.success(savedCount > 1 ? translateUi("供应商配置已保存", "Provider settings saved") : lastLabel);
+      if (!manualModelId.trim()) onClose();
+    } catch {
+      // 失败提示已由各 mutation 的 onError 处理，保留弹窗以便用户重试
+    } finally {
+      setSavingAll(false);
+    }
   }
 
   function addManualModelHandler() {
     try {
       const ids = parseModelIds(manualModelId, modelsList.models.map((model) => model.id));
-      if (!ids.length) { toast.error("没有新的模型ID可添加"); return; }
+      if (!ids.length) { toast.error(translateUi("没有新的模型ID可添加", "No new model IDs to add")); return; }
       addManualModel.mutate(ids);
-    } catch (error) { toast.error(error instanceof Error ? error.message : "模型输入无效"); }
+    } catch (error) { toast.error(error instanceof Error ? error.message : translateUi("模型输入无效", "Invalid model input")); }
   }
 
   const overridesRaw = provider.capabilities.models;
@@ -4238,7 +4320,7 @@ export function ModelCapabilitiesDialog({
       const failed = ids.length - removedIds.length;
       if (failed === 0) toast.success(`已删除 ${removedIds.length} 个模型`);
       else if (removedIds.length > 0) toast.warning(`已删除 ${removedIds.length} 个模型，${failed} 个失败`);
-      else toast.error("批量删除模型失败");
+      else toast.error(translateUi("批量删除模型失败", "Failed to delete selected models"));
     } finally {
       setBatchDeletingModels(false);
     }
@@ -4254,7 +4336,7 @@ export function ModelCapabilitiesDialog({
   const requestClose = () => {
     if (saving) return;
     if (unsavedSections.length) {
-      confirm({ title: "放弃修改？", description: `尚未保存：${unsavedSections.join("、")}。`, label: "放弃修改", destructive: true, run: onClose });
+      confirm({ title: translateUi("放弃修改？", "Discard changes?"), description: `尚未保存：${unsavedSections.join("、")}。`, label: translateUi("放弃修改", "Discard changes"), destructive: true, run: onClose });
     } else onClose();
   };
   return (
@@ -4266,33 +4348,33 @@ export function ModelCapabilitiesDialog({
             被 overflow-hidden 直接裁掉。form 与滚动层都必须能收缩。 */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <DialogHeader className="shrink-0 border-b px-5 py-5 pr-14">
-            <DialogTitle>供应商配置</DialogTitle>
+            <DialogTitle>{translateUi("供应商配置", "Provider settings")}</DialogTitle>
           </DialogHeader>
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-5">
             <div className="space-y-5">
               <section className="space-y-2.5" aria-labelledby="provider-model-list-title">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-baseline gap-x-2">
-                    <h3 id="provider-model-list-title" className="text-sm font-semibold">模型列表</h3>
-                    <span className="text-xs text-muted-foreground">已启用 {enabledModelCount} / {orderedModels.length} 个模型</span>
+                    <h3 id="provider-model-list-title" className="text-sm font-semibold">{translateUi("模型列表", "Model list")}</h3>
+                    <span className="text-xs text-muted-foreground">{translateUi("已启用", "Enabled")} {enabledModelCount} / {orderedModels.length} {translateUi("个模型", " models")}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {orderedModels.length > 0 ? (
                       <Button aria-pressed={modelSelection.multiSelect} disabled={batchDeletingModels} onClick={modelSelection.toggleMultiSelect} size="xs" type="button" variant={modelSelection.multiSelect ? "secondary" : "outline"}>
-                        <SquareCheck className="size-3" />{modelSelection.multiSelect ? "退出多选" : "多选"}
+                        <SquareCheck className="size-3" />{modelSelection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
                       </Button>
                     ) : null}
                     <Button type="button" size="xs" variant="outline" disabled={latestModels.isFetching || saving} onClick={() => void latestModels.refetch()}>
-                      <RefreshCcw className="size-3" />{latestModels.isFetching ? "刷新中…" : "刷新模型"}
+                      <RefreshCcw className="size-3" />{latestModels.isFetching ? translateUi("刷新中…", "Refreshing…") : translateUi("刷新模型", "Refresh models")}
                     </Button>
                     <Button aria-expanded={showAddModel} type="button" size="xs" variant="outline" disabled={saving} onClick={() => setShowAddModel(!showAddModel)}>
-                      <Plus className="size-3" />添加模型
+                      <Plus className="size-3" />{translateUi("添加模型", "Add model")}
                     </Button>
                   </div>
                 </div>
                 {showAddModel ? <div className="flex flex-wrap items-center gap-2">
                   <Textarea
-                    aria-label="批量添加模型"
+                    aria-label={translateUi("批量添加模型", "Add multiple models")}
                     className="min-h-16 min-w-0 flex-1 font-mono text-xs"
                     disabled={addManualModel.isPending}
                     onChange={(event) => setManualModelId(event.target.value)}
@@ -4302,7 +4384,7 @@ export function ModelCapabilitiesDialog({
                         addManualModelHandler();
                       }
                     }}
-                    placeholder="粘贴多个模型ID，每行一个；也支持逗号分隔"
+                    placeholder={translateUi("粘贴多个模型ID，每行一个；也支持逗号分隔", "Paste model IDs, one per line or separated by commas")}
                     value={manualModelId}
                   />
                   <Button
@@ -4313,32 +4395,32 @@ export function ModelCapabilitiesDialog({
                     variant="outline"
                   >
                     <Plus className="size-3" />
-                    {addManualModel.isPending ? "添加中…" : "手动添加"}
+                    {addManualModel.isPending ? translateUi("添加中…", "Adding…") : translateUi("手动添加", "Add manually")}
                   </Button>
                 </div> : null}
-                {latestModels.isError ? <p role="alert" className="text-xs text-destructive">模型刷新失败：{latestModels.error.message}；保留现有列表。</p> : null}
-                <ClearableSearchInput aria-label="搜索模型" onChange={setModelSearch} placeholder="模糊搜索模型名称…" value={modelSearch} />
+                {latestModels.isError ? <p role="alert" className="text-xs text-destructive">{translateUi("模型刷新失败：", "Failed to refresh models: ")}{latestModels.error.message}{translateUi("；保留现有列表。", "; the current list was kept.")}</p> : null}
+                <ClearableSearchInput aria-label={translateUi("搜索模型", "Search models")} onChange={setModelSearch} placeholder={translateUi("模糊搜索模型名称…", "Search model names…")} value={modelSearch} />
                 {modelSelection.multiSelect && visibleModels.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/25 px-3 py-1.5 text-xs">
                     <label className="flex items-center gap-2">
                       <Checkbox
-                        aria-label="全选当前可见模型"
+                        aria-label={translateUi("全选当前可见模型", "Select all visible models")}
                         checked={modelSelection.visibleCheckboxState}
                         disabled={batchDeletingModels}
                         onCheckedChange={(checked) => modelSelection.toggleVisible(checked === true)}
                       />
-                      全选当前可见
+                      {translateUi("全选当前可见", "Select all visible")}
                     </label>
-                    <span className="tabular-nums text-muted-foreground">已选 {modelSelection.selectedCount} 个</span>
+                    <span className="tabular-nums text-muted-foreground">{translateUi("已选", "Selected ")} {modelSelection.selectedCount} {translateUi("个", " items")}</span>
                     <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                      <Button disabled={saving || allTargetSelected} onClick={() => setTargetModelStates(true)} size="xs" type="button" variant="outline">{modelSearch.trim() ? "启用搜索结果" : "全部启用"}</Button>
-                      <Button disabled={saving || !anyTargetSelected} onClick={() => setTargetModelStates(false)} size="xs" type="button" variant="outline">{modelSearch.trim() ? "停用搜索结果" : "全部停用"}</Button>
+                      <Button disabled={saving || allTargetSelected} onClick={() => setTargetModelStates(true)} size="xs" type="button" variant="outline">{modelSearch.trim() ? translateUi("启用搜索结果", "Enable search results") : translateUi("全部启用", "Enable all")}</Button>
+                      <Button disabled={saving || !anyTargetSelected} onClick={() => setTargetModelStates(false)} size="xs" type="button" variant="outline">{modelSearch.trim() ? translateUi("停用搜索结果", "Disable search results") : translateUi("全部停用", "Disable all")}</Button>
                       <Button
                         disabled={saving || batchDeletingModels || !selectedModelIds.length}
                         onClick={() =>
                           confirm({
                             title: `移除选中的 ${selectedModelIds.length} 个模型？`,
-                            description: "将从该供应商配置中移除所选模型（若包含当前默认模型，需要重新设置默认模型）。",
+                            description: translateUi("将从该供应商配置中移除所选模型（若包含当前默认模型，需要重新设置默认模型）。", "Selected models will be removed from this provider. Set a new default if the current default is removed."),
                             label: `移除 ${selectedModelIds.length} 个`,
                             destructive: true,
                             run: () => void deleteSelectedModels(selectedModelIds),
@@ -4349,24 +4431,24 @@ export function ModelCapabilitiesDialog({
                         variant="destructive"
                       >
                         <Trash2 className="size-3" />
-                        批量删除
+                        {translateUi("批量删除", "Delete selected")}
                       </Button>
                       {modelSelection.selectedCount > 0 ? (
                         <Button disabled={batchDeletingModels} onClick={modelSelection.clear} size="xs" type="button" variant="ghost">
-                          取消选择
+                          {translateUi("取消选择", "Deselect")}
                         </Button>
                       ) : null}
                     </div>
                   </div>
                 ) : null}
                 {newModelCount > 0 ? (
-                  <p className="text-xs text-muted-foreground">发现 {newModelCount} 个新增模型（已置顶，默认未启用）</p>
+                  <p className="text-xs text-muted-foreground">{translateUi("发现", "Discovered ")} {newModelCount} {translateUi("个新增模型（已置顶，默认未启用）", " new models (pinned, disabled by default)")}</p>
                 ) : null}
                 <div className="divide-y rounded-lg border">
                     {modelsList.models.length === 0 ? (
-                      <p className="px-3 py-4 text-xs text-muted-foreground">尚未配置模型。可批量粘贴模型ID，或点击本面板「刷新模型列表」。</p>
+                      <p className="px-3 py-4 text-xs text-muted-foreground">{translateUi("尚未配置模型。可批量粘贴模型ID，或点击本面板「刷新模型列表」。", "No models configured. Paste model IDs or refresh the model list.")}</p>
                     ) : visibleModels.length === 0 ? (
-                      <p className="px-3 py-4 text-xs text-muted-foreground">没有匹配的模型。</p>
+                      <p className="px-3 py-4 text-xs text-muted-foreground">{translateUi("没有匹配的模型。", "No matching models.")}</p>
                     ) : null}
                     {visibleModels.map((model) => (
                     <div
@@ -4384,18 +4466,18 @@ export function ModelCapabilitiesDialog({
                         <span className="min-w-0 truncate font-mono">{model.id}</span>
                         {model.is_new ? (
                           <span className="shrink-0 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                            新增
+                            {translateUi("新增", "Add")}
                           </span>
                         ) : null}
                       </button>
-                      {defaultModelId === model.id ? <span className="shrink-0 rounded bg-muted px-1.5 py-0.5">默认</span> : null}
-                      {overrideModelIds.includes(model.id) ? <span className="shrink-0 text-muted-foreground">单独配置</span> : null}
+                      {defaultModelId === model.id ? <span className="shrink-0 rounded bg-muted px-1.5 py-0.5">{translateUi("默认", "Default")}</span> : null}
+                      {overrideModelIds.includes(model.id) ? <span className="shrink-0 text-muted-foreground">{translateUi("单独配置", "Configure model")}</span> : null}
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <Button aria-label={`模型 ${model.id} 的更多操作`} size="icon-xs" type="button" variant="ghost"><Ellipsis /></Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          <DropdownMenuItem onSelect={() => setEditModelId(model.id)}>编辑</DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => setEditModelId(model.id)}>{translateUi("编辑", "Edit")}</DropdownMenuItem>
                           <DropdownMenuItem disabled={saving || defaultModelId === model.id || modelStates[model.id] !== true} onSelect={async () => {
                             try {
                               if (model.enabled === false) {
@@ -4410,24 +4492,24 @@ export function ModelCapabilitiesDialog({
                               await onSetDefault(model.id);
                               setDefaultModelId(model.id);
                             } catch { /* parent mutation displays the actual PATCH failure */ }
-                          }}>设为默认</DropdownMenuItem>
+                          }}>{translateUi("设为默认", "Set as default")}</DropdownMenuItem>
                           <DropdownMenuItem onSelect={async () => {
                             try {
                               await navigator.clipboard.writeText(model.id);
-                              toast.success("已复制模型 ID");
+                              toast.success(translateUi("已复制模型 ID", "Model ID copied"));
                             } catch {
-                              toast.error("无法访问剪贴板，请手动复制模型 ID");
+                              toast.error(translateUi("无法访问剪贴板，请手动复制模型 ID", "Clipboard unavailable. Copy the model ID manually"));
                             }
-                          }}>复制 ID</DropdownMenuItem>
+                          }}>{translateUi("复制 ID", "Copy ID")}</DropdownMenuItem>
                           <DropdownMenuItem disabled={saving || removeModel.isPending || batchDeletingModels} variant="destructive" onSelect={() =>
                             confirm({
                               title: `移除模型「${model.id}」？`,
-                              description: "将从此供应商的模型列表移除，可通过刷新模型列表或手动添加重新恢复。",
-                              label: "移除",
+                              description: translateUi("将从此供应商的模型列表移除，可通过刷新模型列表或手动添加重新恢复。", "The model will be removed from this provider. Restore it by refreshing the list or adding it manually."),
+                              label: translateUi("移除", "Remove"),
                               destructive: true,
                               run: () => removeModel.mutate(model.id),
                             })
-                          }>删除</DropdownMenuItem>
+                          }>{translateUi("删除", "Delete")}</DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
                       <Switch
@@ -4446,15 +4528,12 @@ export function ModelCapabilitiesDialog({
                   ))}
                 </div>
               </section>
-              <form className="space-y-2.5 border-t pt-5" aria-labelledby="provider-connection-title" onSubmit={submitConnection}>
+              <section className="space-y-2.5 border-t pt-5" aria-labelledby="provider-connection-title">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 id="provider-connection-title" className="text-sm font-semibold">连接配置</h3>
-                  <Button disabled={saving || !connectionDirty} size="xs" type="submit" variant="outline">
-                    {updateConnection.isPending ? "保存中…" : "保存连接"}
-                  </Button>
+                  <h3 id="provider-connection-title" className="text-sm font-semibold">{translateUi("连接配置", "Connection settings")}</h3>
                 </div>
                 <div className="provider-config-field">
-                  <Label className="whitespace-nowrap" htmlFor="provider-config-protocol">协议类型</Label>
+                  <Label className="whitespace-nowrap" htmlFor="provider-config-protocol">{translateUi("协议类型", "Protocol")}</Label>
                   <Select disabled={saving} onValueChange={setProtocolType} value={protocolType}>
                     <SelectTrigger id="provider-config-protocol" className="!h-9 w-full min-w-0 sm:w-fit sm:max-w-full"><SelectValue /></SelectTrigger>
                     <SelectContent>
@@ -4475,40 +4554,37 @@ export function ModelCapabilitiesDialog({
                 </div>
                 <div className="provider-config-field">
                   <Label htmlFor="provider-config-secret">Secret</Label>
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Input id="provider-config-secret" autoComplete="new-password" className="h-9 min-w-0" disabled={saving} onChange={(event) => setSecret(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} placeholder="输入新 Secret" type="password" value={secret} />
-                    <Button className="h-9" disabled={saving || !secret.trim()} onClick={() => rotateSecretHere.mutate()} type="button" variant="outline">{rotateSecretHere.isPending ? "更新中…" : "更新密钥"}</Button>
-                  </div>
+                  <Input id="provider-config-secret" autoComplete="new-password" className="h-9 min-w-0" disabled={saving} onChange={(event) => setSecret(event.target.value)} placeholder={translateUi("输入新 Secret", "Enter new secret")} type="password" value={secret} />
                 </div>
                 <Collapsible>
                   <CollapsibleTrigger className="group flex min-h-9 w-full flex-wrap items-center gap-x-2 rounded-md px-1 py-1 text-left text-sm hover:bg-muted" type="button">
                     <ChevronRight className="size-4 shrink-0 group-data-[state=open]:rotate-90" />
-                    高级连接配置
-                    <span className="text-xs text-muted-foreground">自定义请求头{configuredHeaderCount > 0 ? ` · 已配置 ${configuredHeaderCount} 项` : ""}</span>
+                    {translateUi("高级连接配置", "Advanced connection settings")}
+                    <span className="text-xs text-muted-foreground">{translateUi("自定义请求头", "Custom headers")}{configuredHeaderCount > 0 ? ` · 已配置 ${configuredHeaderCount} 项` : ""}</span>
                   </CollapsibleTrigger>
                   <CollapsibleContent>
                     <div className="provider-config-field mt-2">
-                      <Label className="whitespace-nowrap" htmlFor="provider-config-headers">请求头</Label>
-                      <Textarea id="provider-config-headers" disabled={saving} className="min-h-16 min-w-0 font-mono text-sm" placeholder='JSON 对象，如 {"X-Example":"value"}' onChange={(event) => setHeaders(event.target.value)} value={headers} />
+                      <Label className="whitespace-nowrap" htmlFor="provider-config-headers">{translateUi("请求头", "Headers")}</Label>
+                      <Textarea id="provider-config-headers" disabled={saving} className="min-h-16 min-w-0 font-mono text-sm" placeholder={translateUi("JSON 对象，如 {\"X-Example\":\"value\"}", "JSON object, such as {\"X-Example\":\"value\"}")} onChange={(event) => setHeaders(event.target.value)} value={headers} />
                     </div>
                   </CollapsibleContent>
                 </Collapsible>
-              </form>
+              </section>
               <section className="space-y-2.5 border-t pt-5" aria-labelledby="provider-balance-title">
                 <ProviderBalanceStatus providerId={provider.id} />
                 <Collapsible>
                   <CollapsibleTrigger className="group flex min-h-9 w-full items-center gap-2 rounded-md px-1 py-1 text-left text-sm hover:bg-muted" type="button">
                     <ChevronRight className="size-4 shrink-0 group-data-[state=open]:rotate-90" />
-                    高级余额配置
+                    {translateUi("高级余额配置", "Advanced balance settings")}
                   </CollapsibleTrigger>
                   <CollapsibleContent>
                     <div className="flex flex-wrap items-center justify-between gap-2 py-2">
                       <div className="space-y-1 text-xs text-muted-foreground">
-                        <p>自定义脚本仅供手动查询，浏览器不会自动轮询。</p>
+                        <p>{translateUi("自定义脚本仅供手动查询，浏览器不会自动轮询。", "Custom scripts run for manual queries only. The browser does not poll automatically.")}</p>
                         {balanceLast ? <p>{formatBalanceQuerySummary(balanceLast)} · {relativeTimeLabel(balanceLast.queried_at)}</p> : null}
                       </div>
                       <Button onClick={onConfigureBalance} size="xs" type="button" variant="outline">
-                        <Settings2 className="size-3" />配置余额查询
+                        <Settings2 className="size-3" />{translateUi("配置余额查询", "Configure balance queries")}
                       </Button>
                     </div>
                   </CollapsibleContent>
@@ -4522,13 +4598,13 @@ export function ModelCapabilitiesDialog({
             </div>
           </div>
           <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none rounded-b-2xl px-5 py-4">
-            <Button disabled={saving} onClick={requestClose} type="button" variant="outline">关闭</Button>
+            <Button disabled={saving} onClick={requestClose} type="button" variant="outline">{translateUi("关闭", "Close")}</Button>
             <Button
-              disabled={saving || !modelsDirty}
-              onClick={() => saveModelStates.mutate({ states: modelStates, keepOpen: connectionDirty || Boolean(secret.trim() || manualModelId.trim()) })}
+              disabled={saving || !hasSaveableChanges}
+              onClick={() => void saveAll()}
               type="button"
             >
-              {saveModelStates.isPending ? "保存中…" : "保存模型配置"}
+              {savingAll || saveModelStates.isPending ? translateUi("保存中…", "Saving…") : translateUi("保存配置", "Save settings")}
             </Button>
           </DialogFooter>
         </div>
@@ -4566,6 +4642,7 @@ function CompactionRatioField({
   ratio: number;
   tokenLimit: number;
 }) {
+  useUiLocale();
   const percent = clampCompactionPercent(ratio * 100);
   const updatePercent = (value: number) => onChange(clampCompactionPercent(value) / 100);
 
@@ -4577,7 +4654,7 @@ function CompactionRatioField({
           <p className="mt-1 text-xs text-muted-foreground">{description}</p>
         </div>
         <span className="text-xs tabular-nums text-muted-foreground">
-          约 {Math.round(tokenLimit * (percent / 100)).toLocaleString()} tokens
+          {translateUi("约", "About ")} {Math.round(tokenLimit * (percent / 100)).toLocaleString()} tokens
         </span>
       </div>
       <Slider
@@ -4626,14 +4703,14 @@ function capabilityContextError(capabilities: ProviderModelCapabilities): string
     capabilities.context_window_tokens < 8_000 ||
     capabilities.context_window_tokens > 10_000_000
   ) {
-    return "最大输入上下文必须在 8,000 到 10,000,000 tokens 之间";
+    return translateUi("最大输入上下文必须在 8,000 到 10,000,000 tokens 之间", "Maximum input context must be between 8,000 and 10,000,000 tokens");
   }
   if (
     !Number.isFinite(capabilities.max_output_tokens) ||
     capabilities.max_output_tokens < 1 ||
     capabilities.max_output_tokens > 1_000_000
   ) {
-    return "最大输出上下文必须在 1 到 1,000,000 tokens 之间";
+    return translateUi("最大输出上下文必须在 1 到 1,000,000 tokens 之间", "Maximum output context must be between 1 and 1,000,000 tokens");
   }
   if (
     capabilities.chat_compaction_ratio < 0.1 ||
@@ -4641,7 +4718,7 @@ function capabilityContextError(capabilities: ProviderModelCapabilities): string
     capabilities.agent_compaction_ratio < 0.1 ||
     capabilities.agent_compaction_ratio > 1
   ) {
-    return "压缩门槛必须在 10% 到 100% 之间";
+    return translateUi("压缩门槛必须在 10% 到 100% 之间", "Compaction threshold must be between 10% and 100%");
   }
   return null;
 }
@@ -4672,6 +4749,7 @@ function CapabilityFormFields({
   providerType: string;
   setCapabilities: Dispatch<SetStateAction<ProviderModelCapabilities>>;
 }) {
+  useUiLocale();
   const [showThinkingAdvanced, setShowThinkingAdvanced] = useState(false);
 
   function toggleReasoningEffort(
@@ -4697,23 +4775,23 @@ function CapabilityFormFields({
     <>
       <section className="space-y-4 rounded-xl border p-4">
         <div>
-          <p className="text-sm font-semibold">上下文限制</p>
+          <p className="text-sm font-semibold">{translateUi("上下文限制", "Context limits")}</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            分别设置模型可接收的最大输入和最大输出，并按模式控制历史消息压缩门槛。
+            {translateUi("分别设置模型可接收的最大输入和最大输出，并按模式控制历史消息压缩门槛。", "Set maximum input and output sizes, and history compaction thresholds for each mode.")}
           </p>
           <p className="mt-1 text-xs text-muted-foreground">
-            当前输入上限来源：{capabilities.context_window_source === "provider"
-              ? "供应商声明"
+            {translateUi("当前输入上限来源：", "Input limit source: ")}{capabilities.context_window_source === "provider"
+              ? translateUi("供应商声明", "Provider declaration")
               : capabilities.context_window_source === "official_catalog"
-                ? "模型目录"
+                ? translateUi("模型目录", "Model catalog")
                 : capabilities.context_window_source === "user_declared"
-                  ? "手动设置"
-                  : "默认值（供应商未提供，可手动调整）"}
+                  ? translateUi("手动设置", "Manual setting")
+                  : translateUi("默认值（供应商未提供，可手动调整）", "Default (not supplied by provider; editable)")}
           </p>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <Label>
-            最大输入上下文
+            {translateUi("最大输入上下文", "Maximum input context")}
             <Input
               className="mt-2"
               max={10_000_000}
@@ -4732,7 +4810,7 @@ function CapabilityFormFields({
             />
           </Label>
           <Label>
-            最大输出上下文
+            {translateUi("最大输出上下文", "Maximum output context")}
             <Input
               className="mt-2"
               max={1_000_000}
@@ -4750,8 +4828,8 @@ function CapabilityFormFields({
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <CompactionRatioField
-            description="极速与思考模式共用此门槛。"
-            label="对话模式压缩门槛"
+            description={translateUi("极速与思考模式共用此门槛。", "Fast and Think modes share this threshold.")}
+            label={translateUi("对话模式压缩门槛", "Chat compaction threshold")}
             onChange={(ratio) =>
               setCapabilities((current) => ({
                 ...current,
@@ -4762,8 +4840,8 @@ function CapabilityFormFields({
             tokenLimit={capabilities.context_window_tokens}
           />
           <CompactionRatioField
-            description="为后续工具调用和结果预留空间。"
-            label="智能体模式压缩门槛"
+            description={translateUi("为后续工具调用和结果预留空间。", "Reserve space for subsequent tool calls and results.")}
+            label={translateUi("智能体模式压缩门槛", "Agent compaction threshold")}
             onChange={(ratio) =>
               setCapabilities((current) => ({
                 ...current,
@@ -4783,9 +4861,9 @@ function CapabilityFormFields({
           <CollapsibleTrigger asChild>
             <button className="group flex w-full items-center justify-between gap-3 rounded-lg text-left">
               <span>
-                <p className="text-sm font-semibold">推理强度与映射（高级）</p>
+                <p className="text-sm font-semibold">{translateUi("推理强度与映射（高级）", "Reasoning effort & mapping (advanced)")}</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  已按官方文档自动适配，一般无需修改；展开可覆盖该模型实际接受的参数形状与档位映射。
+                  {translateUi("已按官方文档自动适配，一般无需修改；展开可覆盖该模型实际接受的参数形状与档位映射。", "Configured from official documentation. Usually no changes are needed. Expand to override parameter shape and effort mapping.")}
                 </p>
               </span>
               <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
@@ -4793,9 +4871,9 @@ function CapabilityFormFields({
           </CollapsibleTrigger>
           <CollapsibleContent className="space-y-3 pt-3">
         <div>
-          <p className="text-sm font-semibold">推理强度与映射</p>
+          <p className="text-sm font-semibold">{translateUi("推理强度与映射", "Reasoning effort & mapping")}</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            选择 LearnGraph 可以请求的级别，并映射为该 Provider 实际接受的参数值。
+            {translateUi("选择 LearnGraph 可以请求的级别，并映射为该 Provider 实际接受的参数值。", "Choose the effort levels LearnGraph can request and map them to provider parameter values.")}
           </p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -4812,7 +4890,7 @@ function CapabilityFormFields({
                       toggleReasoningEffort(effort, checked === true)
                     }
                   />
-                  <Label htmlFor={inputId}>支持 {thinkingLabels[effort]}（{effort}）</Label>
+                  <Label htmlFor={inputId}>{translateUi("支持", "Supported")} {thinkingLabels[effort]}（{effort}）</Label>
                 </div>
                 <Input
                   className="mt-3 h-8 font-mono text-xs"
@@ -4838,7 +4916,7 @@ function CapabilityFormFields({
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
-            <Label>实际参数形状</Label>
+            <Label>{translateUi("实际参数形状", "Parameter format")}</Label>
             <Select
               onValueChange={(value) =>
                 setCapabilities((current) => ({
@@ -4859,10 +4937,10 @@ function CapabilityFormFields({
                   reasoning.effort
                 </SelectItem>
                 <SelectItem value="enable_thinking">
-                  enable_thinking（布尔开关）
+                  {translateUi("enable_thinking（布尔开关）", "enable_thinking (boolean)")}
                 </SelectItem>
                 <SelectItem value="thinking_budget">
-                  thinking_budget（Token 预算）
+                  {translateUi("thinking_budget（Token 预算）", "thinking_budget (token budget)")}
                 </SelectItem>
                 <SelectItem value="thinking">
                   thinking（adaptive / disabled）
@@ -4871,7 +4949,7 @@ function CapabilityFormFields({
             </Select>
           </div>
           <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
-            <Label htmlFor={`${idPrefix}-thinking-required`}>仅支持思考模式</Label>
+            <Label htmlFor={`${idPrefix}-thinking-required`}>{translateUi("仅支持思考模式", "Reasoning mode only")}</Label>
             <Switch
               checked={capabilities.thinking_required === true}
               id={`${idPrefix}-thinking-required`}
@@ -4895,13 +4973,13 @@ function CapabilityFormFields({
       </section>
       <section className="space-y-4 rounded-xl border p-4">
         <div>
-          <p className="text-sm font-semibold">联网能力</p>
+          <p className="text-sm font-semibold">{translateUi("联网能力", "Web capabilities")}</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            设置模型是否可使用原生网页搜索，以及默认的联网方式。
+            {translateUi("设置模型是否可使用原生网页搜索，以及默认的联网方式。", "Configure native web search support and the default search route.")}
           </p>
         </div>
         <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
-          <Label htmlFor={`${idPrefix}-hosted-web-search`}>支持托管网页搜索</Label>
+          <Label htmlFor={`${idPrefix}-hosted-web-search`}>{translateUi("支持托管网页搜索", "Supports hosted web search")}</Label>
           <Switch
             checked={capabilities.hosted_web_search}
             id={`${idPrefix}-hosted-web-search`}
@@ -4919,7 +4997,7 @@ function CapabilityFormFields({
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
-            <Label htmlFor={`${idPrefix}-hosted-web-fetch`}>原生网页抓取</Label>
+            <Label htmlFor={`${idPrefix}-hosted-web-fetch`}>{translateUi("原生网页抓取", "Native web fetching")}</Label>
             <Switch
               checked={capabilities.hosted_web_fetch === true}
               id={`${idPrefix}-hosted-web-fetch`}
@@ -4932,7 +5010,7 @@ function CapabilityFormFields({
             />
           </div>
           <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
-            <Label htmlFor={`${idPrefix}-hosted-image-search`}>原生图片搜索</Label>
+            <Label htmlFor={`${idPrefix}-hosted-image-search`}>{translateUi("原生图片搜索", "Native image search")}</Label>
             <Switch
               checked={capabilities.hosted_image_search === true}
               id={`${idPrefix}-hosted-image-search`}
@@ -4957,7 +5035,7 @@ function CapabilityFormFields({
           </p>
         ) : null}
         <div className="space-y-2">
-          <Label>默认联网路由</Label>
+          <Label>{translateUi("默认联网路由", "Default search route")}</Label>
           <Select
             onValueChange={(value) =>
               setCapabilities((current) => ({
@@ -4988,15 +5066,13 @@ function CapabilityFormFields({
       </section>
       <section className="space-y-3 rounded-xl border p-4">
         <div>
-          <p className="text-sm font-semibold">多模态输入</p>
+          <p className="text-sm font-semibold">{translateUi("多模态输入", "Multimodal input")}</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            开启「支持图片输入」后，图片会从受授权对象存储直接传给本次模型调用。
-            未开启时默认走工作区「识图 / 视觉」Provider（外挂描述后再由本模型回答）。
-            图片不会写入消息正文。
+            {translateUi("开启「支持图片输入」后，图片会从受授权对象存储直接传给本次模型调用。 未开启时默认走工作区「识图 / 视觉」Provider（外挂描述后再由本模型回答）。 图片不会写入消息正文。", "With image input enabled, authorized images are passed directly to the model. Otherwise, the workspace vision provider describes them first. Images are not written into message text.")}
           </p>
         </div>
         <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
-          <Label htmlFor={`${idPrefix}-supports-image-input`}>支持图片输入</Label>
+          <Label htmlFor={`${idPrefix}-supports-image-input`}>{translateUi("支持图片输入", "Supports image input")}</Label>
           <Switch
             checked={capabilities.supports_image_input}
             id={`${idPrefix}-supports-image-input`}
@@ -5018,7 +5094,7 @@ function CapabilityFormFields({
           />
         </div>
         <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
-          <Label htmlFor={`${idPrefix}-supports-video-input`}>支持视频理解</Label>
+          <Label htmlFor={`${idPrefix}-supports-video-input`}>{translateUi("支持视频理解", "Supports video understanding")}</Label>
           <Switch
             checked={capabilities.supports_video_input === true}
             id={`${idPrefix}-supports-video-input`}
@@ -5034,12 +5110,11 @@ function CapabilityFormFields({
         (capabilities.supports_image_input ||
           capabilities.supports_video_input) ? (
           <p className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs leading-5">
-            可将此模型作为其他文本模型的视觉伴随模型。视频理解会按采样帧计入输入 Token；
-            使用前请确认文件大小、时长与当前快照限制。
+            {translateUi("可将此模型作为其他文本模型的视觉伴随模型。视频理解会按采样帧计入输入 Token； 使用前请确认文件大小、时长与当前快照限制。", "Use this as a vision companion for text models. Sampled video frames count as input tokens. Check file size, duration and snapshot limits first.")}
           </p>
         ) : null}
         <div className="space-y-2">
-          <Label>图片输入路径</Label>
+          <Label>{translateUi("图片输入路径", "Image input route")}</Label>
           <Select
             onValueChange={(value) =>
               setCapabilities((current) => ({
@@ -5061,16 +5136,16 @@ function CapabilityFormFields({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="auto">
-                自动（有原生用原生，否则外挂视觉）
+                {translateUi("自动（有原生用原生，否则外挂视觉）", "Auto (native if available, otherwise external vision)")}
               </SelectItem>
               <SelectItem
                 disabled={!capabilities.supports_image_input}
                 value="native"
               >
-                原生多模态
+                {translateUi("原生多模态", "Native multimodal")}
               </SelectItem>
               <SelectItem value="external_vision">
-                外挂识图 Provider
+                {translateUi("外挂识图 Provider", "External vision provider")}
               </SelectItem>
             </SelectContent>
           </Select>
@@ -5093,6 +5168,7 @@ export function ModelOverrideDialog({
   onSaved: (snapshot: ProviderModelCapabilityView) => void;
   provider: Provider;
 }) {
+  useUiLocale();
   const { confirm, dialog } = useActionConfirmation();
   const [edited, setEdited] = useState(false);
   const [validationMessage, setValidationMessage] = useState("");
@@ -5142,7 +5218,7 @@ export function ModelOverrideDialog({
           capability_source: "official_catalog",
         }),
       );
-      toast.success("已填入官方默认参数，确认后请保存");
+      toast.success(translateUi("已填入官方默认参数，确认后请保存", "Official defaults filled in. Review and save"));
     },
     onError: (error) => toast.error(error.message),
   });
@@ -5161,7 +5237,7 @@ export function ModelOverrideDialog({
       );
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
       onSaved(snapshot);
-      toast.success("模型配置已保存", { scope: `${providerWorkspaceId}:${provider.id}:${modelId}`, context: modelId });
+      toast.success(translateUi("模型配置已保存", "Model settings saved"), { scope: `${providerWorkspaceId}:${provider.id}:${modelId}`, context: modelId });
       onClose();
     },
     // The dialog keeps the failed configuration and its retry button visible.
@@ -5177,14 +5253,14 @@ export function ModelOverrideDialog({
       capabilities.default_thinking_mode !== "off" &&
       !capabilities.reasoning_efforts.includes(capabilities.default_thinking_mode)
     ) {
-      setValidationMessage("默认思考模式必须已列入支持的推理强度");
+      setValidationMessage(translateUi("默认思考模式必须已列入支持的推理强度", "Default reasoning mode must be included in supported effort levels"));
       return;
     }
     if (
       capabilities.default_search_route === "model_native" &&
       !capabilities.hosted_web_search
     ) {
-      setValidationMessage("模型原生联网需要先确认托管网页搜索能力");
+      setValidationMessage(translateUi("模型原生联网需要先确认托管网页搜索能力", "Confirm hosted web search support before enabling native search"));
       return;
     }
     const contextError = capabilityContextError(capabilities);
@@ -5197,7 +5273,7 @@ export function ModelOverrideDialog({
 
   const requestClose = () => {
     if (save.isPending) return;
-    if (edited) confirm({ title: "放弃修改？", description: "模型参数尚未保存。", label: "放弃修改", destructive: true, run: onClose });
+    if (edited) confirm({ title: translateUi("放弃修改？", "Discard changes?"), description: translateUi("模型参数尚未保存。", "Model parameters are not saved yet."), label: translateUi("放弃修改", "Discard changes"), destructive: true, run: onClose });
     else onClose();
   };
   return (
@@ -5209,13 +5285,13 @@ export function ModelOverrideDialog({
           <DialogHeader className="shrink-0 border-b px-5 py-5 pr-14">
             <DialogTitle className="min-w-0 break-all font-mono text-base">{modelId}</DialogTitle>
             <DialogDescription>
-              单模型参数配置，保存后仅对该模型生效。
+              {translateUi("单模型参数配置，保存后仅对该模型生效。", "These settings apply to this model only after saving.")}
             </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5">
             {capabilitiesQuery.isPending ? (
               <div className="py-10">
-                <LoadingState label="正在读取已保存的能力快照…" />
+                <LoadingState label={translateUi("正在读取已保存的能力快照…", "Loading saved capability snapshot…")} />
               </div>
             ) : terminalError ? (
               <div className="py-5">
@@ -5225,12 +5301,12 @@ export function ModelOverrideDialog({
               <div className="space-y-5 py-5">
                 {globalOverrideOn ? (
                   <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/25 dark:text-amber-200">
-                    单模型配置会直接保存并用于后续调用。
+                    {translateUi("单模型配置会直接保存并用于后续调用。", "Model settings are saved directly and used for subsequent calls.")}
                   </p>
                 ) : null}
                 {snapshotMissing ? (
                   <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
-                    尚未保存过该模型的单独配置，以下为当前生效的默认参数。
+                    {translateUi("尚未保存过该模型的单独配置，以下为当前生效的默认参数。", "No custom settings saved for this model. Current defaults are shown below.")}
                   </p>
                 ) : null}
                 <CapabilityFormFields
@@ -5242,7 +5318,7 @@ export function ModelOverrideDialog({
                 {validationMessage ? <p role="status" className="text-sm text-muted-foreground">{validationMessage}</p> : null}
                 {save.isError ? (
                   <p className="text-sm text-destructive" role="alert">
-                    未能保存配置：{save.error.message}
+                    {translateUi("未能保存配置：", "Failed to save settings: ")}{save.error.message}
                   </p>
                 ) : null}
               </div>
@@ -5258,7 +5334,7 @@ export function ModelOverrideDialog({
               type="button"
               variant="outline"
             >
-              {loadCatalogDefaults.isPending ? "读取中…" : "填入官方默认参数"}
+              {loadCatalogDefaults.isPending ? translateUi("读取中…", "Loading…") : translateUi("填入官方默认参数", "Use official defaults")}
             </Button>
             <Button
               disabled={save.isPending}
@@ -5266,7 +5342,7 @@ export function ModelOverrideDialog({
               type="button"
               variant="outline"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               disabled={
@@ -5274,7 +5350,7 @@ export function ModelOverrideDialog({
               }
               type="submit"
             >
-              {save.isPending ? "保存中…" : save.isError ? "重试保存" : "保存该模型配置"}
+              {save.isPending ? translateUi("保存中…", "Saving…") : save.isError ? translateUi("重试保存", "Retry save") : translateUi("保存该模型配置", "Save model settings")}
             </Button>
           </DialogFooter>
         </form>
@@ -5298,10 +5374,10 @@ const ASR_TESTED_MODES = [
 ] as const;
 
 const ASR_TESTED_MODE_LABELS: Record<string, string> = {
-  realtime_ws: "实时 WS 流式",
-  http_segments: "分段上传",
-  async_file: "异步文件识别",
-  openai_multipart: "OpenAI 兼容接口",
+  get realtime_ws() { return translateUi("实时 WS 流式", "Realtime WebSocket streaming") },
+  get http_segments() { return translateUi("分段上传", "Segment uploads") },
+  get async_file() { return translateUi("异步文件识别", "Asynchronous file transcription") },
+  get openai_multipart() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") },
 };
 
 function asrModeLabel(mode: string): string {
@@ -5329,6 +5405,7 @@ function AsrTestedModesBadge({
   capabilities: Record<string, unknown> | undefined;
   onSave: (tested: string[], untested: string[]) => void;
 }) {
+  useUiLocale();
   const { tested, untested } = readAsrModes(capabilities);
   const cycle = (mode: string) => {
     const nextTested = new Set(tested);
@@ -5346,7 +5423,7 @@ function AsrTestedModesBadge({
   return (
     <div className="grid gap-1">
       <span className="text-[10px] text-muted-foreground">
-        已测试支持的模式（点击循环：未标注 → 已验证 → 未验证）
+        {translateUi("已测试支持的模式（点击循环：未标注 → 已验证 → 未验证）", "Tested modes (click to cycle: unmarked → verified → unverified)")}
       </span>
       <div className="flex flex-wrap items-center gap-1">
         {ASR_TESTED_MODES.map((mode) => {
@@ -5359,10 +5436,10 @@ function AsrTestedModesBadge({
               type="button"
               title={
                 isTested
-                  ? "已验证：点击改为未验证"
+                  ? translateUi("已验证：点击改为未验证", "Verified: click to mark unverified")
                   : isUntested
-                    ? "未验证：点击清除标注"
-                    : "未标注：点击标记为已验证"
+                    ? translateUi("未验证：点击清除标注", "Unverified: click to clear")
+                    : translateUi("未标注：点击标记为已验证", "Unmarked: click to verify")
               }
               className={`rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors ${
                 isTested
@@ -5380,7 +5457,7 @@ function AsrTestedModesBadge({
       </div>
       {!tested.length && !untested.length ? (
         <span className="text-[10px] text-muted-foreground/70">
-          尚未标注测试状态；各语音 ASR 接口协议不同，请按真实网关验收后标注。
+          {translateUi("尚未标注测试状态；各语音 ASR 接口协议不同，请按真实网关验收后标注。", "Test status is not marked. ASR protocols vary; verify against the actual gateway before marking.")}
         </span>
       ) : null}
     </div>

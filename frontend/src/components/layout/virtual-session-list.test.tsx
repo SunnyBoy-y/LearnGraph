@@ -14,6 +14,16 @@ it('mounts a bounded window for 10,000 loaded records', async () => {
 })
 
 describe('continuation sentinel', () => {
+  it('does not automatically continue recent pages when visible or scrolled', () => {
+    const load = vi.fn(), activate = vi.fn()
+    const navigator = { load, activate, scopes: new Map([['recent', { isError: false, isPending: false, isFetching: false, hasNextPage: true }]]) } as unknown as SessionNavigator
+    const view = render(<div className="sidebar-nav__scroll"><SessionPageSentinel scope={{ ungrouped: true, limit: 5 }} navigator={navigator} /></div>)
+    fireEvent.scroll(view.container.firstChild!)
+    expect(load).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '展开更多最近会话' }))
+    expect(load).toHaveBeenCalledExactlyOnceWith({ ungrouped: true, limit: 5 }, 'next')
+  })
+
   it('keeps errors local and requires explicit retry after a failure', () => {
     const load = vi.fn(), activate = vi.fn()
     const navigator = { load, activate, scopes: new Map([['recent', { isError: true, isPending: false, isFetching: false, hasNextPage: true }]]) } as unknown as SessionNavigator

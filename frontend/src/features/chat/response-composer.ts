@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import type { MessagePart } from "@/types/sessions";
 import { normalizeHeightMode, type HeightMode } from "@/lib/artifact-frame-size";
 
@@ -253,7 +254,7 @@ function buildEntry(
     stringField(data, "title")?.trim() ||
     (path ? path.split("/").pop() ?? "" : "") ||
     part.content?.trim() ||
-    "产物";
+    translateUi("产物", "Artifact");
 
   let svgMarkup = existingSvgMarkup;
   let isStaticSvgCard = false;
@@ -588,7 +589,7 @@ export function reconcileArtifacts(parts: MessagePart[]): {
   return { parts: reconciled, entriesByPartId: entryByPartId };
 }
 
-function isTrailingNonPrimary(part: MessagePart): boolean {
+export function isTrailingNonPrimary(part: MessagePart): boolean {
   if (part.type === "quiz") return true;
   if (part.type !== "component") return false;
   const ct = typeof part.data?.component_type === "string" ? part.data.component_type : "";

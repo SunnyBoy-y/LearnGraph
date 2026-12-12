@@ -1,0 +1,48 @@
+import 'dart:io';
+
+/// A marker opts a complete release directory into portable storage.
+/// Unmarked installations keep the existing per-user profile and upgrade path.
+class DesktopStorage {
+  DesktopStorage._(this.root, this.portable);
+
+  static const markerName = 'learngraph.portable';
+  final Directory root;
+  final bool portable;
+
+  static DesktopStorage resolve({
+    required String executable,
+    required String? localAppData,
+  }) {
+    final folder = File(executable).absolute.parent;
+    if (File('${folder.path}${Platform.pathSeparator}$markerName')
+        .existsSync()) {
+      return DesktopStorage._(
+        Directory('${folder.path}${Platform.pathSeparator}LearnGraphData'),
+        true,
+      );
+    }
+    if (localAppData == null || localAppData.isEmpty) {
+      throw StateError('找不到 Windows 本地应用数据目录。');
+    }
+    return DesktopStorage._(
+      Directory('$localAppData${Platform.pathSeparator}LearnGraphDesktop'),
+      false,
+    );
+  }
+
+  Future<void> prepare() async {
+    await root.create(recursive: true);
+    if (portable) {
+      await Directory('${root.path}/cache/tmp').create(recursive: true);
+      await Directory('${root.path}/cache/pycache').create(recursive: true);
+      await Directory('${root.path}/WebView2').create(recursive: true);
+    }
+  }
+
+  List<String> get pythonOptions =>
+      portable ? ['-X', 'pycache_prefix=${root.path}/cache/pycache'] : const [];
+
+  Map<String, String> get environment => portable
+      ? {'TEMP': '${root.path}/cache/tmp', 'TMP': '${root.path}/cache/tmp'}
+      : const {};
+}

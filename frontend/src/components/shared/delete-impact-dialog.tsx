@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { AlertTriangle } from "lucide-react";
 
 import {
@@ -17,15 +18,15 @@ import type { DeleteImpact } from "@/types/workflow";
 const resourceLabels: Record<string, string> = {
   action_item: "行动项",
   answer_record: "作答记录",
-  chat_session: "会话",
+  get chat_session() { return translateUi("会话", "Conversation") },
   evidence: "证据",
-  exercise: "练习",
-  file: "文件",
+  get exercise() { return translateUi("练习", "Practice") },
+  get file() { return translateUi("文件", "File") },
   file_batch: "批量文件",
   file_reference: "文件引用",
   file_text_chunk: "文本切片",
   goal: "学习目标",
-  graph: "知识图谱",
+  get graph() { return translateUi("知识图谱", "Knowledge graph") },
   graph_edge: "图谱连线",
   graph_node: "知识节点",
   graph_revision: "图谱修订",
@@ -34,19 +35,19 @@ const resourceLabels: Record<string, string> = {
   memory: "关联记忆",
   memory_draft: "记忆草稿",
   conversation_episode: "会话记忆摘要",
-  project: "项目",
+  get project() { return translateUi("项目", "Project") },
   research_job: "研究任务",
   roadmap: "学习路线",
   source_link: "资料关联",
   source: "网页来源",
   source_citation: "来源引用",
   session_batch: "会话批次",
-  mixed_batch: "批量删除",
-  suggested_prompt_batch: "推荐问题",
+  get mixed_batch() { return translateUi("批量删除", "Delete selected") },
+  get suggested_prompt_batch() { return translateUi("推荐问题", "Suggested questions") },
 };
 
 const actionLabels: Record<string, string> = {
-  delete: "永久删除",
+  get delete() { return translateUi("永久删除", "Delete permanently") },
   detach: "解除关联",
   preserve: "保留",
   preserve_history: "保留历史",
@@ -58,7 +59,7 @@ function impactLabel(value: string) {
 }
 
 export function DeleteImpactDialog({
-  confirmLabel = "确认删除",
+  confirmLabel = translateUi("确认删除", "Confirm deletion"),
   error,
   impact,
   isConfirming = false,
@@ -80,6 +81,7 @@ export function DeleteImpactDialog({
   open: boolean;
   title?: string;
 }) {
+  useUiLocale();
   const visibleImpacts = impact?.impacts.filter((item) => item.count > 0) ?? [];
 
   return (
@@ -150,7 +152,7 @@ export function DeleteImpactDialog({
 
         <AlertDialogFooter>
           <AlertDialogCancel disabled={isConfirming}>
-            取消，保留
+            {translateUi("取消，保留", "Cancel and keep")}
           </AlertDialogCancel>
           <AlertDialogAction
             aria-busy={isConfirming}
@@ -162,7 +164,7 @@ export function DeleteImpactDialog({
             variant="destructive"
           >
             {isConfirming ? <Spinner aria-label="正在删除" /> : null}
-            {isConfirming ? "正在删除…" : confirmLabel}
+            {isConfirming ? translateUi("正在删除…", "Deleting…") : confirmLabel}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -1,71 +1,193 @@
-# LearnGraph Desktop · Flutter Windows GUI
+<p align="center">
+  <img src=".github/assets/learngraph-readme-hero.png" alt="LearnGraph: an interactive knowledge roadmap that grows as you learn" width="100%">
+</p>
 
-基于 [SunnyBoy-y/LearnGraph](https://github.com/SunnyBoy-y/LearnGraph) 重写的本地学习应用。界面全部由 Flutter 绘制，启动直接进入学习界面；图谱、练习、资料、记忆、反思与目标在本机保存。AI 功能直接调用用户配置的 OpenAI 兼容模型接口。
+<h1 align="center">LearnGraph</h1>
 
-**平台假设：以 Windows 10/11 x64 单人便携使用为目标，所有应用数据和临时文件随 exe 所在目录一起保存。**
+<p align="center">
+  <strong>An open-source, self-hosted AI learning workspace that turns any goal into an interactive knowledge graph, sandboxed hands-on labs, and a full-duplex voice tutor.</strong><br>
+  <span>Knowledge Graph · Intellectual UI · Bidirectional Sub-Apps · Docker Sandbox · Full-Duplex Voice</span><br>
+  <span>Web + Android · Self-Hosted</span>
+</p>
 
-本次原生重写版本为 **1.0.0**。旧的 `v0.7.0-windows` 发行版是 WebView2 工作区客户端，功能和启动方式与本版不同；本地交付包以本次说明和 SHA-256 清单为准。
+<p align="center">
+  <img alt="Project status: early development" src="https://img.shields.io/badge/status-early_development-E5A93D">
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white">
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white">
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white">
+  <a href="https://sunnyboy-y.github.io/LearnGraph/"><img alt="Developer Docs" src="https://img.shields.io/badge/docs-developer_guide-08745C"></a>
+  <a href="https://github.com/SunnyBoy-y/LearnGraph/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/SunnyBoy-y/LearnGraph?color=0969DA"></a>
+  <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-2EA44F"></a>
+</p>
 
-## 使用
+<p align="center">
+  <a href="#-quick-start">Quick Start</a> ·
+  <a href="#-a-minimal-course-workflow">Minimal Workflow</a> ·
+  <a href="#-screenshots">Screenshots</a> ·
+  <a href="#-core-capabilities">Features</a> ·
+  <a href="#-architecture">Architecture</a> ·
+  <a href="#-development--checks">Development</a> ·
+  <a href="https://sunnyboy-y.github.io/LearnGraph/">Docs</a>
+</p>
 
-将 `LearnGraph-Windows-x64.zip` **完整解压到可写目录**，双击 `learngraph.exe`。保留同目录的 `flutter_windows.dll` 和 `data/`。运行库缺失时安装 [Microsoft Visual C++ 2015–2022 x64 Runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
+<p align="center">
+  <strong>English</strong> · <a href="./README_zh.md">简体中文</a>
+</p>
 
-无需启动 React、FastAPI、Docker，也无需配置 LearnGraph 工作区地址或登录账号。未运行模型服务时，仍可管理图谱、手工练习、资料、记忆、反思和目标。
+## 🖼 Screenshots
 
-需要 AI 时，在「设置 → 模型服务」配置 Base URL、模型名和可选 API Key。例如 Ollama：`http://127.0.0.1:11434/v1`，模型填本机已下载模型名。点击「测试连接」和「保存」。远端 OpenAI 兼容接口也可使用，应用会直接向该地址发送对话上下文。
+<table>
+  <tr>
+    <th width="50%">v0.7 Multi-Tab Workspace</th>
+    <th width="50%">Interactive Knowledge Graph</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-v07-workspace.png" alt="LearnGraph v0.7 multi-tab workspace"></td>
+    <td><img src=".github/assets/product-graph-clean.png" alt="LearnGraph interactive knowledge graph"></td>
+  </tr>
+  <tr>
+    <th width="50%">Intellectual UI Streaming Layout</th>
+    <th width="50%">Document Learning & Source Grounding</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-intellectual-ui.jpg" alt="LearnGraph Intellectual UI structured streaming layout"></td>
+    <td><img src=".github/assets/product-document-learning-clean.png" alt="LearnGraph document learning and source-grounded Q&A"></td>
+  </tr>
+  <tr>
+    <th>Full-Duplex Voice Tutor</th>
+    <th>Android Mobile Client</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-voice.png" alt="LearnGraph full-duplex voice interaction"></td>
+    <td><img src=".github/assets/product-android-home.png" alt="LearnGraph Android client home screen"></td>
+  </tr>
+</table>
 
-## 已实现
+> **Why LearnGraph?** When facing an unfamiliar domain, ordinary chat gives you one-off answers and scattered threads. LearnGraph turns your goal into a persistent, growable knowledge graph so AI guides you from start to mastery—whether you want to:
+> - Learn AI Agents in 3 days
+> - Build a RAG project from scratch
+> - Review for an exam from a PDF
+> - Understand an unfamiliar open-source repo from zero
 
-| 页面 | 原生 GUI 功能 |
+### A Minimal Course Workflow
+
+1. **Set a Goal & Build the Graph** — Describe what you want to learn (or upload a PDF/paper), answer a quick scoping check, and refine the generated knowledge graph and study path.
+2. **Learn Around a Node** — Click any node to chat with the Agent. Responses stream with **Intellectual UI** (inline mindmaps, flowcharts, and **Stream SVG** diagrams), and you can open the **Paper Reader** or **browser-style tabs** to keep sources alongside your chat.
+3. **Practice Hands-On** — Ask for an **interactive sub-app** (algorithm visualizer, parameter lab, drag-and-drop drill, or quiz) or execute code inside the isolated **Docker Sandbox**; every interaction feeds back to the Agent.
+4. **Track Evidence & Keep Going** — Quizzes, exercises, and practice update node mastery and suggest the next step. Switch to **Full-Duplex Voice** anytime to review or interrupt hands-free.
+
+> [!IMPORTANT]
+> This project is in early development and is intended for evaluation, research, and collaboration. Do not use it in production.
+
+## 🚀 Quick Start
+
+### Docker Compose (Recommended)
+
+With [Docker](https://www.docker.com/) installed:
+
+```bash
+git clone https://github.com/SunnyBoy-y/LearnGraph.git
+cd LearnGraph
+docker compose up -d --build
+```
+
+Open **http://127.0.0.1:18000** and register. On a new installation, the first account becomes the system administrator. [Complete setup locally](docs/deployment-and-updates.md#首次设置管理员) before exposing the service to the network.
+
+| URL | Purpose |
 | --- | --- |
-| 概览 | 图谱、掌握节点、对话、正确率统计及快捷入口 |
-| 知识图谱 | 新建/删除图谱、节点增删与备注、关系连线、拖动布局、掌握状态、节点对话、AI 生成图谱 |
-| 学习对话 | 多会话历史、流式回复、停止生成、节点/资料/记忆上下文 |
-| 练习 | 手工题目与 AI 出题、选择/简答、答案反馈、作答记录与正确率 |
-| 资料库 | 系统文件选择、文本/Markdown/CSV/JSON/日志与 DOCX 正文导入、粘贴、检索、AI 摘要 |
-| 记忆与反思 | 增删与检索、标签、关联知识点、AI 追问 |
-| 目标与日程 | 学习分钟目标、进度、每周时间段及启用开关 |
-| 设置与数据 | 模型连接测试、主题、称呼、导出/恢复、上游工作区导出 ZIP 本地导入 |
+| `http://127.0.0.1:18000` | Web UI & API |
+| `http://127.0.0.1:18001` | Interactive sub-app preview |
+| `http://127.0.0.1:18000/api/v1/health` | Health check |
 
-## 数据与临时文件
+The Demo account is disabled by default. To enable it locally, set `LEARNGRAPH_ENABLE_DEMO_LOGIN=true` in `.env` and run `docker compose up -d --force-recreate app`.
+
+Data is persisted in Docker volumes by default. See [Deployment & Updates](docs/deployment-and-updates.md) for backups, LAN/public access, host service connections, and in-app updates, and `.env.example` for environment variables. Pre-built release artifacts are listed on [Releases](https://github.com/SunnyBoy-y/LearnGraph/releases).
+
+### Local Source Development
+
+Requires Node.js 20+, npm 10+, Python 3.11+, and [uv](https://docs.astral.sh/uv/). Docker is required for the code execution sandbox.
+
+```bash
+git clone https://github.com/SunnyBoy-y/LearnGraph.git
+cd LearnGraph
+npm run dev:install   # Install dependencies and start dev servers
+npm run dev           # Subsequent starts
+```
+
+By default, the frontend runs at `http://127.0.0.1:5173`, the API at `http://127.0.0.1:8000`, and OpenAPI docs at `http://127.0.0.1:8000/docs`. The dev script initializes `.env` from `.env.example` if missing.
+
+## ⚡ Core Capabilities
+
+| Capability | What It Does |
+| --- | --- |
+| 🌱 **Knowledge Graph** | Generates a structured learning roadmap from any goal, lets you edit nodes, and updates mastery states and next-step recommendations from learning evidence. |
+| ✨ **Intellectual UI & Stream SVG** | Auto-formats answers with streaming mindmaps, flowcharts, and icons, plus progressive **Stream SVG** rendering so diagrams appear stroke by stroke without waiting. |
+| 🤖 **Learning Agent & Multi-Tab Sidebar** | Explains concepts, designs exercises, runs code, and manages multiple learning files and chat sessions with a browser-style tabbed sidebar. |
+| 🧩 **Interactive Labs & Sub-Apps** | Generates interactive study guides, simulations, mini-apps, and quizzes from graph nodes; user actions inside sub-apps feed back to the Agent. |
+| 🛡 **Isolated Code Sandbox** | Executes Agent code and file tasks inside an isolated Docker sandbox (`sandboxd`) with network disabled by default and explicit egress authorization. |
+| 🧠 **Long-Term Memory** | Records traceable learning events and sources, retrieves relevant context per task, and supports memory governance. |
+| 🔎 **Paper Reader & Research Library** | Built-in **Paper Reader** for side-by-side breakdown and Q&A, uploaded media/doc parsing, web search with citations, and OpenAlex / arXiv BibTeX export. |
+| 🎙 **Full-Duplex Voice** | Talk and interrupt in real time with sentence-level captions. Voice and text share sessions, memory, and learning evidence; playback can use browser TTS or a cloud engine. |
+| ⏱ **Goals & Scheduled Tasks** | Run pausable multi-turn `/goal` workflows in chat and schedule authorized Skill or MCP tasks. |
+| 📱 **Android Client** | Connect to your self-hosted workspace from mobile with camera, share sheet, QR scan, downloads, notifications, and voice. |
+
+### Optional: Android & Voice Setup
+
+- **Voice input (ASR)**: Full-duplex calls require a chat model and Alibaba DashScope for real-time speech recognition. To use the browser microphone, grant permission on `localhost`, `127.0.0.1`, or an HTTPS page.
+- **Voice playback (TTS)**: In **Settings → Voice & Audio → Text-to-speech**, choose **System Voice** (offline support depends on the voice), **Local AI Voice (Kokoro)** (downloads the model from Hugging Face on first use, then synthesizes in the browser), or the default **Volcengine TTS 2.0** cloud engine. The two browser options do not require a Volcengine TTS key. Save and reconnect to apply the setting. See the [browser TTS guide](docs/voice/browser-tts.md) (Chinese).
+
+## 🏗 Architecture
 
 ```text
-解压目录/
-  learngraph.exe
-  flutter_windows.dll
-  data/                       # Flutter 引擎资源，随程序分发
-  LearnGraphData/              # 首次启动自动创建
-    settings.json             # 模型、主题、称呼
-    learngraph.json            # 桌面 JSON 数据，schema v1
-    attachments/              # 导入资料的副本
-    cache/tmp/                # TEMP/TMP 与临时工作目录
-    exports/                  # 桌面备份
-    imports/                  # 导入源包留存
+Web: React + TypeScript              Android: Kotlin + Compose + GeckoView
+                         │
+                  FastAPI Backend
+       ┌─────────────────┼──────────────────┐
+  Graph & Evidence    Agent / Voice / Memory   Providers / MCP / Skills
+       └─────────────────┼──────────────────┘
+           Docker Sandbox (sandboxd) & Controlled Egress
 ```
 
-迁移电脑时先退出程序，再复制整个程序目录。目录只读时会显示路径错误，不会转存到 AppData。每个程序目录只允许运行一个实例。API Key 保存在本机配置中，桌面导出备份会去除它；分享整个数据目录前应自行清除。
+Application state defaults to SQLite (WAL) and can be migrated to PostgreSQL. Session messages, stream events, and memory events are persisted with backend-enforced auth, workspace permissions, and provider routing.
 
-## 从源码运行与打包
+| Directory | Contents |
+| --- | --- |
+| [`frontend/`](./frontend) | React + TypeScript web application |
+| [`backend/`](./backend) | FastAPI server, learning services, Agent, and provider adapters |
+| [`sandboxd/`](./sandboxd) | Isolated Docker sandbox daemon with controlled network egress |
+| [`docs/`](./docs) | Feature and architecture documentation |
 
-```powershell
-cd desktop
-flutter pub get
-flutter analyze
-flutter test
-flutter run -d windows
-flutter build windows --release
-```
+Further reading: [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/), [Web Research](docs/web-tool-supplements.md), [Paper Search & Library](docs/paper-search-and-library.md), [Long-Horizon Goals](docs/chat-goals.md), and [Scheduled Tasks](docs/skill-mcp-schedules-verification.md#定时任务).
 
-构建环境为 Flutter **3.50.2 / Dart 3.14.2**、Visual Studio 2022 C++ 桌面工具及 Windows SDK。完整依赖、打包脚本、数据迁移与操作说明见 [桌面说明](desktop/README.md)，实际测试和未验证项见 [验证记录](desktop/VERIFICATION.md)。
+## 🧪 Development & Checks
 
-## 迁移范围与兼容性
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Start frontend and backend dev servers |
+| `npm run dev:install` | Install dependencies and start dev servers |
+| `npm run check` | Run frontend, backend, and `sandboxd` checks |
+| `npm run check:frontend` | Run frontend checks |
+| `npm run check:backend` | Run backend checks |
+| `npm run build:frontend` | Build frontend production bundle |
+| `npm run docker:up` | Generate config and start Docker Compose |
 
-`desktop/` 是独立运行的 Flutter 应用。保留的上游 `frontend/`、`backend/`、`sandboxd/`、`mobile/` 是原项目源码，桌面进程不加载它们。原 Web 部署说明另存于 [README.web.md](README.web.md)。
 
-桌面存储采用独立 JSON schema，**不会直接打开上游 SQLite/PostgreSQL 数据库**。支持在上游设置中导出工作区 ZIP 后，本地转换可映射的学习数据；原 ZIP 归档留存，导入界面列出未映射内容。桌面备份可以在本版之间恢复。
+## 🤝 Contributing
 
-本版完成主要学习流程的原生界面和本地运行方式，**尚未覆盖上游全部业务能力**：实时语音、Docker 执行沙箱、Skills/MCP 工具执行、动态 HTML 子应用、论文联网研究、第三方渠道、多人工作区权限、长程 Agent 及定时自动执行未移植。每周日程用于规划，不执行后台任务。PDF/OCR 和音视频正文提取也尚未实现。详见 [功能映射与限制](desktop/MIGRATION.md)。
+Issues and Pull Requests are welcome! See the [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/) for technical details.
 
-## 来源与许可
+## 📄 License
 
-上游基线：`b1e1b18f45999c0820f2503287098a901d75f321`。保留原项目 [MIT License](LICENSE) 和 [第三方声明](THIRD_PARTY_NOTICES.md)。Flutter/Dart 依赖的许可由发行包 `data/flutter_assets/NOTICES.Z` 汇总。
+LearnGraph is open-sourced under the [MIT License](./LICENSE).
+
+## ⭐ Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=SunnyBoy-y/LearnGraph&type=Date)](https://www.star-history.com/#SunnyBoy-y/LearnGraph&Date)
+
+## 🙏 Acknowledgments
+
+Thanks to [CC-Switch](https://github.com/farion1231/cc-switch) for its open-source contributions, which informed parts of the GitHub Copilot integration and provider quick-setup presets.
+
+## 🔗 Links
+
+- [Linux DO](https://linux.do/)

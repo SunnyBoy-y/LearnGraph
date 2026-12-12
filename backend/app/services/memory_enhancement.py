@@ -78,7 +78,8 @@ from app.services.memory_plan import (
     resolve_target_for_operation,
 )
 from app.services.temporal_normalizer import TemporalNormalizer
-from app.services.memory_safety import direct_user_assertions, unsafe_memory_reason
+from app.services.memory_safety import direct_user_assertions, durable_presentation_assertions, unsafe_memory_reason
+from app.services.chat_goal_origin import is_goal_continuation, message_turn_origin
 from app.services.token_estimate import estimate_tokens
 
 logger = logging.getLogger(__name__)
@@ -159,7 +160,7 @@ def _is_low_signal_extraction_batch(
         return True
     if any(_EXPLICIT_MEMORY_INTENT_RE.search(text) for text in texts):
         return False
-    if any(_MEMORY_SIGNAL_RE.search(text) for text in texts):
+    if any(_MEMORY_SIGNAL_RE.search(text) or durable_presentation_assertions(text) for text in texts):
         return False
 
     substantive_texts: list[str] = []
@@ -299,7 +300,7 @@ def default_enhancement_config() -> dict[str, Any]:
             "auto_commit": True,
         },
         "embedding": {
-            "enabled": False,
+            "enabled": True,
             "provider_id": "",
             "model_id": "",
             "semantic_weight": 0.8,
@@ -308,7 +309,7 @@ def default_enhancement_config() -> dict[str, Any]:
         # kind='model'). Empty provider/model falls back to the extraction
         # model, so enabling the toggle alone is enough once extraction is set.
         "summarization": {
-            "enabled": False,
+            "enabled": True,
             "provider_id": "",
             "model_id": "",
             "follow_conversation": False,
@@ -1778,6 +1779,8 @@ def _extraction_prompt(
         "做过某个题材的项目只能形成任务经历，不能推断用户喜欢该题材。"
         "同一任务的多轮修改只算一次经历；客户、作业或替别人提出的要求不属于用户偏好。"
         "只有用户明确表达稳定偏好时才使用 learning_preference；其余任务细节使用 event_summary 或 NOOP。"
+        "‘以后回答多举例’和‘今后用流式 SVG 图解抽象概念’是明确的长期表达偏好，"
+        "按原话保留，不与单次任务的输出要求混淆。"
         "计划过去不代表已经完成；取消用 CANCEL，"
         "改期用 RESCHEDULE，没有足够证据用 NOOP。\n"
         "summary_eligibility 取值：durable（稳定长期事实）、current（当前有效状态）、"
@@ -1816,7 +1819,8 @@ def _new_messages_since(
         )
         .order_by(Message.created_at, Message.id)
     )
-    messages = [item for item in db.scalars(statement).all() if (item.content or "").strip()]
+    messages = [item for item in db.scalars(statement).all()
+                if (item.content or "").strip() and not is_goal_continuation(message_turn_origin(item))]
     if state is not None and state.last_message_id:
         cutoff = next(
             (index for index, item in enumerate(messages) if item.id == state.last_message_id),
@@ -1870,7 +1874,10 @@ def _user_evidence_for_messages(
     messages: list[Message],
 ) -> dict[str, MemoryEvidence]:
     by_message: dict[str, MemoryEvidence] = {}
-    unique_messages = {message.id: message for message in messages}
+    unique_messages = {message.id: message for message in messages
+                       if not is_goal_continuation(message_turn_origin(message))}
+    if not unique_messages:
+        return {}
     payloads = {item: ((message.content or "").strip(), message)
                 for item, message in unique_messages.items()}
     hashes = {item: hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -2167,6 +2174,7 @@ def extract_session_memories(
             "</evidence>"
         )
         for item in messages
+        if item.id in evidence_by_message
     )
     batch_query_text = " ".join(
         (transcript_slices.get(item.id) or item.content or "").strip()

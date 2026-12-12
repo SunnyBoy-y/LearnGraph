@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import type { MessagePart } from "@/types/sessions";
 
 /** Labels come from real persisted tool/native events, never composer intent. */
@@ -10,7 +11,7 @@ export function webActivityLabel(part: MessagePart): string | null {
     ? output as Record<string, unknown> : {};
   const provider = typeof meta.provider_label === "string" ? meta.provider_label
     : typeof activity.provider_label === "string" ? activity.provider_label : "网页服务";
-  const operation = activity.operation === "search" ? "搜索" : "读取网页";
+  const operation = activity.operation === "search" ? translateUi("搜索", "Search") : translateUi("读取网页", "Read web page");
   const reason = typeof meta.reason === "string" ? meta.reason : "";
   const waiting = ["fetch_domain_authorization_required", "egress_authorization_required", "sandbox_auth_required"].includes(reason);
   const label = waiting ? "等待授权" : activity.completion_unconfirmed === true ? `${operation}状态未确认`

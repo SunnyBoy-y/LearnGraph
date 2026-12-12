@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowRight, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Database, Download, Eye, HardDrive, Play, RefreshCcw, RotateCcw, Settings2, ShieldAlert, Trash2, X } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -35,25 +36,25 @@ const migrationTargetOptions: Record<
 };
 
 const adapterCapabilityLabels: Record<string, string> = {
-  database: "数据库",
-  queue: "队列",
-  object_storage: "对象存储",
+  get database() { return translateUi("数据库", "Database") },
+  get queue() { return translateUi("队列", "Queue") },
+  get object_storage() { return translateUi("对象存储", "Object storage") },
 };
 
 const adapterProviderLabels: Record<string, string> = {
   sqlite: "SQLite",
   postgresql: "PostgreSQL",
   mysql: "MySQL",
-  in_process: "进程内",
+  get in_process() { return translateUi("进程内", "In-process") },
   redis: "Redis",
-  local: "本地文件",
+  get local() { return translateUi("本地文件", "Local files") },
   minio: "MinIO",
 };
 
 const adapterDetailLabels: Record<string, string> = {
-  reason: "原因",
-  transaction: "事务",
-  round_trip: "往返读写",
+  get reason() { return translateUi("原因", "Reason") },
+  get transaction() { return translateUi("事务", "Transaction") },
+  get round_trip() { return translateUi("往返读写", "Round-trip read/write") },
   durability: "持久性",
   protocol: "协议",
   dialect: "方言",
@@ -64,10 +65,10 @@ const adapterDetailLabels: Record<string, string> = {
 
 const adapterDetailValueLabels: Record<string, string> = {
   passed: "通过",
-  failed: "失败",
+  get failed() { return translateUi("失败", "Failed") },
   missing_configuration: "缺少配置",
   driver_missing: "缺少驱动",
-  connection_failed: "连接失败",
+  get connection_failed() { return translateUi("连接失败", "Connection failed") },
 };
 
 /** Session key used to group related audit events for the same conversation. */
@@ -116,13 +117,13 @@ function auditImpact(event: AuditEvent): { label: string; tone: "neutral" | "wri
   const details = event.details ?? {};
 
   if (action.endsWith(".delete") || action.includes("delete") || action.includes("deleted")) {
-    return { label: "删除", tone: "danger" };
+    return { label: translateUi("删除", "Delete"), tone: "danger" };
   }
   if (action.includes("blocked") || event.outcome === "blocked") {
     return { label: "权限阻断", tone: "auth" };
   }
   if (action.includes("failed") || event.outcome === "failure" || event.outcome === "failed") {
-    return { label: "执行失败", tone: "danger" };
+    return { label: translateUi("执行失败", "Execution failed"), tone: "danger" };
   }
   if (
     action.includes("create") ||
@@ -147,7 +148,7 @@ function auditImpact(event: AuditEvent): { label: string; tone: "neutral" | "wri
           ? "更新设置"
           : action.includes("export")
             ? "导出数据"
-            : "写入变更";
+            : translateUi("写入变更", "Write changes");
     return { label: target, tone: "write" };
   }
   if (
@@ -237,7 +238,7 @@ const checkKeyLabels: Record<string, string> = {
 
 const checkStatusLabels: Record<string, string> = {
   passed: "通过",
-  failed: "失败",
+  get failed() { return translateUi("失败", "Failed") },
   missing: "缺失",
   blocked: "阻断",
 };
@@ -357,6 +358,7 @@ function FlagStatusIcon({ value }: { value: boolean }) {
 }
 
 export function MigrationPage() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const [resourceKind, setResourceKind] =
     useState<MigrationResourceKind>("object_storage");
@@ -473,7 +475,7 @@ export function MigrationPage() {
       <PageIntro
         description="管理主业务数据库与文件存储；数据库在线迁移仅对系统管理员开放。"
         eyebrow="Storage migration"
-        title="存储与数据迁移"
+        title={translateUi("存储与数据迁移", "Storage migration")}
       />
       <PrimaryDatabaseMigrationPanel />
       <Surface className="p-5">
@@ -493,7 +495,7 @@ export function MigrationPage() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="object_storage">对象存储</SelectItem>
+              <SelectItem value="object_storage">{translateUi("对象存储", "Object storage")}</SelectItem>
             </SelectContent>
           </Select>
           <div className="flex items-center gap-2 text-lg font-semibold">
@@ -502,7 +504,7 @@ export function MigrationPage() {
             ) : (
               <HardDrive className="size-5 text-primary" />
             )}
-            {resourceKind === "database" ? "SQLite" : "本地文件"}
+            {resourceKind === "database" ? "SQLite" : translateUi("本地文件", "Local files")}
             <ArrowRight className="size-4 text-muted-foreground" />
             <Select onValueChange={setTarget} value={target}>
               <SelectTrigger className="w-36">
@@ -724,7 +726,7 @@ export function MigrationPage() {
               variant="default"
             >
               <Check className="size-4" />
-              {commit.isPending ? "正在提交…" : "提交切换"}
+              {commit.isPending ? translateUi("正在提交…", "Submitting…") : "提交切换"}
             </Button>
             <Button
               disabled={!canRollback}
@@ -786,7 +788,7 @@ export function MigrationPage() {
               ["任务", shortJobId(job.id), job.id],
               [
                 "资源",
-                job.resource_kind === "database" ? "数据库" : "对象存储",
+                job.resource_kind === "database" ? translateUi("数据库", "Database") : translateUi("对象存储", "Object storage"),
                 `${job.source_kind} → ${job.target_kind}`,
               ],
               ["维护窗口", job.maintenance_active ? "已锁定" : "未锁定", undefined],
@@ -819,7 +821,7 @@ export function MigrationPage() {
                 服务端 Checkpoint
                 {job.checkpoints.length ? (
                   <span className="ml-2 text-xs font-normal text-muted-foreground">
-                    {job.checkpoints.length} 条
+                    {job.checkpoints.length} {translateUi("条", " items")}
                   </span>
                 ) : null}
               </span>
@@ -946,7 +948,7 @@ export function MigrationPage() {
                       variant="ghost"
                     >
                       <Settings2 className="size-3.5" />
-                      {adapter.configured ? "编辑" : "配置"}
+                      {adapter.configured ? translateUi("编辑", "Edit") : "配置"}
                     </Button>
                   ) : (
                     <span aria-hidden="true" />
@@ -972,7 +974,7 @@ export function MigrationPage() {
               <SelectContent>
                 {migrationJobs.map((item) => (
                   <SelectItem key={item.id} value={item.id}>
-                    {item.resource_kind === "database" ? "数据库" : "对象存储"} ·{" "}
+                    {item.resource_kind === "database" ? translateUi("数据库", "Database") : translateUi("对象存储", "Object storage")} ·{" "}
                     {item.source_kind} → {item.target_kind} ·{" "}
                     {migrationMilestoneLabels[item.status] ?? item.status} ·{" "}
                     {new Date(item.created_at).toLocaleString()}
@@ -981,7 +983,7 @@ export function MigrationPage() {
               </SelectContent>
             </Select>
             <Button onClick={() => void refreshMigrationData()} size="sm" variant="outline">
-              <RefreshCcw className="size-4" />刷新列表
+              <RefreshCcw className="size-4" />{translateUi("刷新列表", "Refresh")}
             </Button>
           </div>
         </Surface>
@@ -1007,12 +1009,12 @@ export function MigrationPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="flex justify-end gap-2">
-            <Button onClick={() => setCommitOpen(false)} variant="outline">取消</Button>
+            <Button onClick={() => setCommitOpen(false)} variant="outline">{translateUi("取消", "Cancel")}</Button>
             <Button
               disabled={!canCommit}
               onClick={() => job && commit.mutate(job.id)}
             >
-              {commit.isPending ? "正在提交…" : "确认提交切换"}
+              {commit.isPending ? translateUi("正在提交…", "Submitting…") : "确认提交切换"}
             </Button>
           </div>
         </DialogContent>
@@ -1027,7 +1029,7 @@ export function MigrationPage() {
           </DialogHeader>
           <div className="flex justify-end gap-2">
             <Button onClick={() => setRollbackOpen(false)} variant="outline">
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               disabled={!job || rollback.isPending}
@@ -1054,6 +1056,7 @@ type AuditSessionGroup = {
 };
 
 export function AuditPage() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const [action, setAction] = useState("");
   const [selected, setSelected] = useState<AuditEvent | null>(null);
@@ -1352,14 +1355,14 @@ export function AuditPage() {
                           {group.label}
                         </span>
                         <Badge className="font-normal" variant="outline">
-                          {group.events.length} 条
+                          {group.events.length} {translateUi("条", " items")}
                         </Badge>
                         {group.failureCount > 0 ? (
                           <Badge
                             className="border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
                             variant="outline"
                           >
-                            {group.failureCount} 失败
+                            {group.failureCount} {translateUi("失败", "Failed")}
                           </Badge>
                         ) : null}
                         {group.writeCount > 0 ? (
@@ -1400,14 +1403,14 @@ export function AuditPage() {
                           <thead className="bg-muted/35 text-muted-foreground">
                             <tr>
                               <th className="w-10 px-4 py-2" />
-                              <th className="px-4 py-2">时间</th>
+                              <th className="px-4 py-2">{translateUi("时间", "Time")}</th>
                               <th className="px-4 py-2">Action</th>
                               <th className="px-4 py-2">影响</th>
                               <th className="px-4 py-2">操作者</th>
                               <th className="px-4 py-2">对象</th>
                               <th className="px-4 py-2">结果</th>
                               <th className="px-4 py-2">Trace</th>
-                              <th className="px-4 py-2">操作</th>
+                              <th className="px-4 py-2">{translateUi("操作", "Actions")}</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y">
@@ -1512,7 +1515,7 @@ export function AuditPage() {
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3">
           <p className="text-xs text-muted-foreground">
-            第 {safePage} / {totalPages} 页 · 每页 {AUDIT_PAGE_SIZE} 个会话组
+            {translateUi("第", "No. ")} {safePage} / {totalPages} 页 · 每页 {AUDIT_PAGE_SIZE} 个会话组
           </p>
           <div className="flex items-center gap-1">
             <Button
@@ -1522,7 +1525,7 @@ export function AuditPage() {
               variant="outline"
             >
               <ChevronLeft className="size-4" />
-              上一页
+              {translateUi("上一页", "Previous page")}
             </Button>
             <Button
               disabled={safePage >= totalPages}
@@ -1530,7 +1533,7 @@ export function AuditPage() {
               size="sm"
               variant="outline"
             >
-              下一页
+              {translateUi("下一页", "Next page")}
               <ChevronRight className="size-4" />
             </Button>
           </div>
@@ -1614,7 +1617,7 @@ export function AuditPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={deleting}>{translateUi("取消", "Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               disabled={deleting}
               onClick={(event) => {
@@ -1628,7 +1631,7 @@ export function AuditPage() {
               }}
               variant="destructive"
             >
-              {deleting ? "删除中…" : "确认删除"}
+              {deleting ? "删除中…" : translateUi("确认删除", "Confirm deletion")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

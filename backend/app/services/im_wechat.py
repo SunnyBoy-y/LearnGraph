@@ -79,11 +79,19 @@ def chunk_text(text: str, limit: int = MAX_TEXT_CHUNK) -> list[str]:
     return chunks
 
 
+def _is_shared_message(msg: dict) -> bool:
+    # This iLink binding has only a direct peer and a per-message context token.
+    # Do not silently send an explicitly shared-room event to that peer's DM.
+    return (any(msg.get(k) for k in ("group_id", "room_id", "chatroom_id"))
+            or str(msg.get("chat_type") or "").lower() in {"group", "room", "chatroom"}
+            or any(str(msg.get(k) or "").lower().endswith("@chatroom") for k in ("from_user_id", "to_user_id")))
+
+
 def parse_message(msg: dict) -> tuple[str, str, str, str] | None:
     """Return (sender_id, message_id, text, context_token) for a user text message."""
     if not isinstance(msg, dict):
         return None
-    if msg.get("message_type") != 1:
+    if msg.get("message_type") != 1 or _is_shared_message(msg):
         return None
     sender = str(msg.get("from_user_id") or "").strip()
     raw_mid = msg.get("message_id")
@@ -194,7 +202,7 @@ def _parse_ilink_item(item: dict, mid: str, idx: int, *, is_quote: bool = False)
                 kind="audio",
                 filename=f"{mid}_{'q_' if is_quote else ''}{idx}{ext}",
                 mime_type="audio/ogg" if ext == ".ogg" else f"audio/{ext.lstrip('.')}",
-                extra={"wechat_asr_text": asr_text, "playtime": voice.get("playtime")},
+                extra={"wechat_asr_text": asr_text, "playtime": voice.get("playtime"), "authored_voice": not is_quote},
             )
             if ref:
                 media.append(ref)
@@ -264,7 +272,7 @@ def parse_message_rich(msg: dict) -> dict | None:
     """Return structured message payload including text, quotes, ref_message_id, links, emojis, media items, and context_token."""
     if not isinstance(msg, dict):
         return None
-    if msg.get("message_type") != 1:
+    if msg.get("message_type") != 1 or _is_shared_message(msg):
         return None
     sender = str(msg.get("from_user_id") or "").strip()
     raw_mid = msg.get("message_id")
@@ -276,6 +284,7 @@ def parse_message_rich(msg: dict) -> dict | None:
     if not isinstance(items, list):
         return None
 
+    authored_parts: list[str] = []
     parts: list[str] = []
     media: list[dict] = []
     ref_message_id = ""
@@ -313,6 +322,11 @@ def parse_message_rich(msg: dict) -> dict | None:
                     if cand:
                         ref_message_id = cand
                         break
+        if isinstance(item, dict):
+            key = {1: "text_item", 3: "voice_item"}.get(item.get("type"))
+            body = item.get(key) if key else None
+            if isinstance(body, dict) and isinstance(body.get("text"), str) and body["text"].strip():
+                authored_parts.append(body["text"].strip())
         i_parts, i_media = _parse_ilink_item(item, mid, idx)
         parts.extend(i_parts)
         media.extend(i_media)
@@ -327,6 +341,7 @@ def parse_message_rich(msg: dict) -> dict | None:
         "sender": sender,
         "message_id": mid,
         "text": text,
+        "authored_text": "\n".join(authored_parts)[:8000],
         "context_token": context_token,
         "media": media,
         "ref_message_id": ref_message_id,
@@ -382,17 +397,16 @@ def download_media(
     base_url: str = DEFAULT_BASE_URL,
     max_bytes: int = 32 * 1024 * 1024,
 ) -> bytes:
-    resolved_base = normalize_base_url(base_url)
-    url = str(media_ref.get("url") or "").strip()
+    url = str(media_ref.get("url") or media_ref.get("full_url") or "").strip()
     enc = str(media_ref.get("encrypt_query_param") or "").strip()
     aes_key_raw = str(media_ref.get("aes_key") or "").strip()
     if not url and enc:
-        url = f"{resolved_base}/c2c/download?encrypted_query_param={enc}"
+        url = f"{CDN_BASE_URL}/download?encrypted_query_param={quote(enc, safe='')}"
     if not url:
         raise AppError(422, "wechat_media_missing", "WeChat media URL is missing")
     try:
         with httpx.Client(timeout=30, follow_redirects=True) as client:
-            resp = client.get(url, headers={"AuthorizationType": "ilink_bot_token", "Authorization": f"Bearer {bot_token}"})
+            resp = client.get(url)
             if resp.status_code == 429 or resp.status_code >= 500:
                 raise AppError(503, "wechat_unavailable", "WeChat media download unavailable")
             if not resp.is_success:
@@ -401,7 +415,7 @@ def download_media(
             if len(raw) > max_bytes:
                 raise AppError(413, "im_attachment_too_large", "IM attachment exceeds size limit")
             key = _decode_aes_key(aes_key_raw)
-            if key and media_ref.get("encrypt_type", 1) == 1:
+            if key:
                 return _aes_ecb_decrypt(raw, key)
             return raw
     except AppError:
@@ -563,6 +577,27 @@ def format_wechat_text(text: str) -> str:
     return cleaned.strip()
 
 
+def _message_receipt(resp: httpx.Response, nonce: str) -> str:
+    """Accept both explicit success codes and iLink's message-id-only response."""
+    if resp.status_code == 429 or resp.status_code >= 500:
+        raise AppError(503, "wechat_unavailable", "WeChat iLink service is temporarily unavailable")
+    data = resp.json() if resp.content else {}
+    if not isinstance(data, dict):
+        raise AppError(503, "wechat_unavailable", "WeChat iLink returned invalid response")
+    errcode = data.get("errcode", 0)
+    ret = data.get("ret", 0)
+    if errcode == SESSION_EXPIRED_ERRCODE or ret == SESSION_EXPIRED_ERRCODE:
+        raise AppError(422, "wechat_session_expired", "WeChat bot session expired")
+    if not resp.is_success or ret not in (0, None) or errcode not in (0, None):
+        raise AppError(422, "wechat_rejected", str(data.get("errmsg") or "WeChat rejected the message"))
+    message_id = str(data.get("message_id") or "")
+    if re.fullmatch(r"[1-9][0-9]*", message_id):
+        return message_id
+    if any(isinstance(data.get(key), int) and not isinstance(data[key], bool) for key in ("ret", "errcode")):
+        return nonce
+    raise AppError(503, "wechat_unavailable", "WeChat iLink returned invalid response")
+
+
 def send_text(
     sender: str,
     text: str,
@@ -572,6 +607,9 @@ def send_text(
     base_url: str = DEFAULT_BASE_URL,
     context_token: str = "",
 ) -> str:
+    from app.services.im_receipts import record_text_receipt, start_text_delivery
+
+    start_text_delivery("wechat", sender, nonce)
     resolved_base = normalize_base_url(base_url)
     formatted = format_wechat_text(text)
     if not formatted:
@@ -610,17 +648,9 @@ def send_text(
                     headers=build_headers(bot_token),
                     json=payload,
                 )
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    raise AppError(503, "wechat_unavailable", "WeChat iLink service is temporarily unavailable")
-                data = resp.json() if resp.content else {}
-                if not isinstance(data, dict):
-                    raise AppError(503, "wechat_unavailable", "WeChat iLink returned invalid response")
-                errcode = data.get("errcode", 0)
-                ret = data.get("ret", 0)
-                if errcode == SESSION_EXPIRED_ERRCODE or ret == SESSION_EXPIRED_ERRCODE:
-                    raise AppError(422, "wechat_session_expired", "WeChat bot session expired")
-                if not resp.is_success or (ret not in (0, None)) or (errcode not in (0, None)):
-                    raise AppError(422, "wechat_rejected", str(data.get("errmsg") or "WeChat rejected the message"))
+                last_client_id = _message_receipt(resp, client_id)
+                record_text_receipt("wechat", sender, nonce, last_client_id, chunk,
+                                    reference_kind="client_id" if last_client_id == client_id else "platform_receipt")
         return last_client_id
     except AppError:
         raise
@@ -659,18 +689,7 @@ def _send_ilink_message(
                 headers=build_headers(bot_token),
                 json=payload,
             )
-            if resp.status_code == 429 or resp.status_code >= 500:
-                raise AppError(503, "wechat_unavailable", "WeChat iLink service is temporarily unavailable")
-            data = resp.json() if resp.content else {}
-            if not isinstance(data, dict):
-                raise AppError(503, "wechat_unavailable", "WeChat iLink returned invalid response")
-            errcode = data.get("errcode", 0)
-            ret = data.get("ret", 0)
-            if errcode == SESSION_EXPIRED_ERRCODE or ret == SESSION_EXPIRED_ERRCODE:
-                raise AppError(422, "wechat_session_expired", "WeChat bot session expired")
-            if not resp.is_success or (ret not in (0, None)) or (errcode not in (0, None)):
-                raise AppError(422, "wechat_rejected", str(data.get("errmsg") or "WeChat rejected the message"))
-            return nonce
+            return _message_receipt(resp, nonce)
     except AppError:
         raise
     except (httpx.TransportError, ValueError) as exc:
@@ -891,23 +910,13 @@ def send_audio(
         raise AppError(422, "wechat_context_missing", "WeChat message context token is missing")
     if not audio_bytes:
         raise AppError(422, "wechat_empty_media", "WeChat cannot send an empty audio file")
+    from app.services.im_media import convert_audio_to_silk
+
     ext = os.path.splitext(filename or "")[1].casefold()
-    silk_bytes: bytes | None = None
-    effective_duration_ms = max(100, int(duration_ms))
-    if ext == ".silk":
-        from app.services.im_media import normalize_tencent_silk
-
-        silk_bytes = normalize_tencent_silk(audio_bytes) or audio_bytes
-    else:
-        from app.services.im_media import convert_audio_to_silk
-
-        converted = convert_audio_to_silk(audio_bytes, src_ext=ext or ".wav", sample_rate=24_000)
-        if converted is not None:
-            silk_bytes, converted_ms = converted
-            if converted_ms > 0:
-                effective_duration_ms = max(100, int(converted_ms))
-
-    if silk_bytes:
+    converted = convert_audio_to_silk(audio_bytes, src_ext=ext or ".wav", sample_rate=24_000)
+    if converted is not None:
+        silk_bytes, converted_ms = converted
+        effective_duration_ms = max(100, int(converted_ms or duration_ms))
         uploaded = _upload_media(sender, silk_bytes, media_type=4, bot_token=bot_token, base_url=base_url)
         return _send_ilink_message(
             sender,
@@ -932,15 +941,9 @@ def send_audio(
             base_url=base_url,
             context_token=context_token,
         )
-    # Fallback: send standard audio file (wav/ogg/mp3) as file attachment so it is always playable on WeChat.
-    return send_file(
-        sender,
-        audio_bytes,
-        filename or "reply.wav",
-        nonce,
-        bot_token=bot_token,
-        base_url=base_url,
-        context_token=context_token,
+    raise AppError(
+        422, "wechat_voice_encoding_failed",
+        "无法将音频编码为微信原生语音，未发送文件附件。请检查音频及 pysilk/ffmpeg；若要发送音频文件，请显式使用 kind=file。",
     )
 
 

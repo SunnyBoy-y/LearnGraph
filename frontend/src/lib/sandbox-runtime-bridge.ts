@@ -31,6 +31,8 @@ export interface SandboxRuntimeBridgeOptions {
   bundleId?: string | null
   /** Preview gateway URL for the bundle; used to derive the entry path for relative resolution. */
   bundlePreviewUrl?: string | null
+  /** Verified desktop worker URL; enables reads within this live preview directory. */
+  nativePreviewUrl?: string | null
   /** Absolute cap for a single VFS read (bytes). */
   maxVfsBytes?: number
   /** Absolute cap for a single relayed network response (bytes). */
@@ -141,6 +143,8 @@ export function createSandboxRuntimeBridge(
 ): SandboxRuntimeBridge {
   const bundleId = options.bundleId ?? null
   const entryPath = entryPathFromPreviewUrl(options.bundlePreviewUrl)
+  const nativeEntry = options.nativePreviewUrl ? new URL(options.nativePreviewUrl) : null
+  const nativeDirectory = nativeEntry ? new URL('.', nativeEntry) : null
   const maxVfsBytes = options.maxVfsBytes ?? SANDBOX_RUNTIME_MAX_VFS_BYTES
   const maxRelayBytes = options.maxRelayBytes ?? SANDBOX_RUNTIME_MAX_RELAY_BYTES
   let destroyed = false
@@ -155,7 +159,7 @@ export function createSandboxRuntimeBridge(
   }
 
   async function handleVfsRead(message: RelayEnvelope & { id: number }): Promise<void> {
-    if (!bundleId) {
+    if (!bundleId && !nativeEntry) {
       postResult(message.id, { ok: false, error: 'vfs unavailable: no bundle context' })
       return
     }
@@ -166,12 +170,23 @@ export function createSandboxRuntimeBridge(
     }
     const normalized = resolveBundlePath(rawPath, entryPath ?? 'index.html')
     try {
-      const blob = await apiClient.getBlob(
-        `/subapps/bundles/${encodeURIComponent(bundleId)}/files/${normalized
-          .split('/')
-          .map(encodeURIComponent)
-          .join('/')}`,
-      )
+      let blob: Blob
+      if (bundleId) {
+        blob = await apiClient.getBlob(
+          `/subapps/bundles/${encodeURIComponent(bundleId)}/files/${normalized
+            .split('/')
+            .map(encodeURIComponent)
+            .join('/')}`,
+        )
+      } else {
+        const url = new URL(rawPath, nativeEntry!)
+        if (url.origin !== nativeDirectory!.origin || !url.pathname.startsWith(nativeDirectory!.pathname) ||
+            url.username || url.password) throw new Error('path is outside the native preview directory')
+        const response = await fetch(url.href, { credentials: 'omit', referrerPolicy: 'no-referrer' })
+        if (!response.ok) throw new Error(`native preview returned HTTP ${response.status}`)
+        if (Number(response.headers.get('content-length')) > maxVfsBytes) throw new Error('vfs file exceeds size limit')
+        blob = await response.blob()
+      }
       if (blob.size > maxVfsBytes) {
         postResult(message.id, { ok: false, error: 'vfs file exceeds size limit' })
         return

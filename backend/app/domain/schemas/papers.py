@@ -5,6 +5,8 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from app.domain.schemas.files import FileView
+from app.domain.schemas.sources import SourceRecordView
 
 
 class PaperSearchRequest(BaseModel):
@@ -81,3 +83,17 @@ class PaperReadResponse(BaseModel):
 
 class PaperSaveRequest(PaperReadRequest):
     include_full_text: bool = False
+
+
+class PaperDocumentView(BaseModel):
+    file: FileView
+    source_id: str
+    provider: Literal["openalex", "arxiv"]
+    paper_id: str
+    original_url: str
+    document_sha256: str
+
+
+class PaperImportResponse(PaperDocumentView):
+    source: SourceRecordView
+    reused: bool = False

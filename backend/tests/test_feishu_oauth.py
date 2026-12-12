@@ -73,6 +73,10 @@ def test_setup_and_start_agree_on_public_redirect_and_configured_scopes(monkeypa
         params = parse_qs(urlsplit(started["authorize_url"]).query)
         assert params["scope"] == ["drive:drive:readonly docx:document:readonly"]
         assert params["prompt"] == ["consent"]
+        started = client.post("/api/v1/im/feishu/oauth/start", json={"read_features": [], "write_features": ["document", "drive"]}).json()
+        params = parse_qs(urlsplit(started["authorize_url"]).query)
+        assert set(params["scope"][0].split()) == {"docx:document", "drive:drive"}
+        assert started["write_scopes"] == {"document": "docx:document", "drive": "drive:drive"}
 
 
 def test_oauth_v3_exchange_rotates_credentials_and_preserves_account(db, settings, monkeypatch):

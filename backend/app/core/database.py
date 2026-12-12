@@ -719,6 +719,13 @@ class BillingSession(Session):
 SessionLocal = sessionmaker(bind=engine, class_=BillingSession, autoflush=False, expire_on_commit=False)
 
 
+@event.listens_for(Session, "before_flush")
+def _fence_goal_input_publication(session, _flush_context, _instances):
+    from app.core.goal_input_fencing import fence_pending_goal_inputs
+
+    fence_pending_goal_inputs(session, _instances)
+
+
 def _is_sqlite_locked_error(exc: OperationalError) -> bool:
     """True when the OperationalError is SQLite write-lock contention."""
 
@@ -988,6 +995,7 @@ def describe_pending_sqlite_migrations() -> list[str]:
         extension_models,
         graph_cover_models,
         im_models,
+        channel_task_models,
         memory_event_models,
         migration_models,
         models,
@@ -1038,6 +1046,8 @@ def describe_pending_sqlite_migrations() -> list[str]:
                 if migration.revision not in applied
             )
 
+        if "_lg_document_fts_locators" not in existing_tables:
+            pending.append("create document FTS row locators")
         for name in _FTS_TRIGGER_NAMES:
             stored = _sqlite_object_sql(connection, "trigger", name)
             if stored is None:
@@ -1198,6 +1208,7 @@ def _init_database_under_route_lease() -> None:
         extension_models,
         graph_cover_models,
         im_models,
+        channel_task_models,
         memory_event_models,
         migration_models,
         models,
@@ -1350,13 +1361,13 @@ def _apply_sqlite_subapp_persistence_migration() -> None:
 # Current schema revision identifier.  Bump this whenever an additive or
 # destructive migration is applied (via apply_schema_migrations) so the startup
 # check catches stale databases before they cause data integrity issues.
-CURRENT_SCHEMA_REVISION = "v1.24.0"
-CURRENT_SCHEMA_DESCRIPTION = "Persist deletion of channel conversations"
+CURRENT_SCHEMA_REVISION = "v1.30.0"
+CURRENT_SCHEMA_DESCRIPTION = "Durable chat goal verification checkpoints and progress audit"
 
 
 def _compute_schema_checksum() -> str:
     """Hash of all table/schema metadata for drift detection."""
-    from app.domain import extension_models, graph_cover_models, im_models, migration_models, models, learning_package_models, queued_turn_models, sandbox_checkpoint_models  # noqa: F401
+    from app.domain import extension_models, graph_cover_models, im_models, channel_task_models, migration_models, models, learning_package_models, queued_turn_models, sandbox_checkpoint_models  # noqa: F401
 
     h = hashlib.sha256()
     for table_name in sorted(Base.metadata.tables):
@@ -2361,6 +2372,8 @@ def _apply_sqlite_additive_migrations(connection: Any = None) -> None:
                 "CREATE VIRTUAL TABLE IF NOT EXISTS document_chunks_fts USING fts5("
                 "chunk_id UNINDEXED, workspace_id UNINDEXED, file_id UNINDEXED, content)"
             )
+        from app.core.sqlite_document_projection import ensure_document_fts_locators
+        ensure_document_fts_locators(connection)
         ensure_sqlite_session_search_projection(connection)
 
 

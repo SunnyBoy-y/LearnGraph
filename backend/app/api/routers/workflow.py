@@ -3,9 +3,9 @@ from typing import Annotated
 from fastapi import APIRouter, Query, status
 from sqlalchemy import select
 
-from app.api.deps import CurrentWorkspace, DB
+from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.core.errors import AppError
-from app.domain.models import ChatSession, GraphNode, Roadmap
+from app.domain.models import ChatSession, GraphNode, Project, Roadmap
 from app.domain.schemas.chat import SessionUpdateRequest, SessionView
 from app.domain.schemas.common import ActionResponse
 from app.domain.schemas.workflow import (
@@ -130,11 +130,13 @@ def projects(
     context: CurrentWorkspace,
     include_archived: Annotated[bool, Query()] = False,
     sort: Annotated[ProjectSortMode, Query()] = "recent_activity",
+    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
     authz = AuthorizationService(db, context.principal)
     return [
         item
-        for item in service(db, context).projects(include_archived, sort=sort)
+        for item in service(db, context).projects(include_archived, sort=sort, limit=limit, offset=offset)
         if authz.can_access_resource(context.workspace, "project", item.id, "read")
     ]
 
@@ -148,11 +150,38 @@ def reorder_pinned_projects(payload: ProjectReorderRequest, db: DB, context: Cur
     ]
 
 @router.post("/projects", response_model=ProjectView, status_code=status.HTTP_201_CREATED)
-def create_project(payload: ProjectCreate, db: DB, context: CurrentWorkspace): return service(db, context).create_project(payload)
+def create_project(payload: ProjectCreate, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    return WorkflowService(db, context.workspace, context.principal, settings).create_project(payload)
+
+
+@router.post("/desktop/project-directory")
+def choose_project_directory(context: CurrentWorkspace, settings: AppSettings):
+    from app.services.desktop_projects import choose_directory
+    return choose_directory(settings, context.workspace_id, context.principal)
 
 @router.post("/graphs/{graph_id}/learning-folder", response_model=ProjectView)
 def open_graph_folder(graph_id: str, db: DB, context: CurrentWorkspace):
     return service(db, context).open_graph_folder(graph_id)
+
+@router.get("/projects/summary")
+def project_summary(db: DB, context: CurrentWorkspace) -> dict[str, int]:
+    authz = AuthorizationService(db, context.principal)
+    ids = db.scalars(select(Project.id).where(
+        Project.workspace_id == context.workspace_id, Project.status != "archived",
+    ).execution_options(yield_per=100))
+    return {"active": sum(1 for project_id in ids if authz.can_access_resource(
+        context.workspace, "project", project_id, "read",
+    ))}
+
+
+@router.get("/projects/{project_id}", response_model=ProjectView)
+def project_detail(project_id: str, db: DB, context: CurrentWorkspace):
+    if not AuthorizationService(db, context.principal).can_access_resource(
+        context.workspace, "project", project_id, "read",
+    ):
+        raise AppError(404, "project_not_found", "Project was not found")
+    return service(db, context)._project(project_id)
+
 
 @router.patch("/projects/{project_id}", response_model=ProjectView)
 def update_project(project_id: str, payload: ProjectUpdate, db: DB, context: CurrentWorkspace): return service(db, context).update_project(project_id, payload)

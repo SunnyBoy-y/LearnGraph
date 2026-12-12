@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useReducedMotionPreference } from '@/lib/motion-preferences'
@@ -48,6 +49,7 @@ function MemoryModelPicker({
   onChange: (selection: { providerId: string; modelId: string }) => void
   providerId: string
 }) {
+  useUiLocale();
   const { choices, providers } = useFeatureModelChoices()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -65,7 +67,7 @@ function MemoryModelPicker({
     `${choice.label} ${choice.value}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
   )
   const selected = options.find((choice) => choice.value === selectedValue)
-  const shortLabel = selected?.modelId || (modelId ? modelId : '默认模型')
+  const shortLabel = selected?.modelId || (modelId ? modelId : translateUi("默认模型", "Default model"))
 
   return (
     <DropdownMenu
@@ -140,7 +142,7 @@ function MemoryModelPicker({
           </DropdownMenuRadioGroup>
         ) : (
           <DropdownMenuItem disabled>
-            {choices.length ? '没有匹配的模型' : '暂无可用模型，请先配置 Provider'}
+            {choices.length ? translateUi("没有匹配的模型", "No matching models") : '暂无可用模型，请先配置 Provider'}
           </DropdownMenuItem>
         )}
       </DropdownMenuContent>
@@ -175,6 +177,7 @@ export function MemoryReportComposer({
   providerId: string
   selection: MemoryReportSelection | null
 }) {
+  useUiLocale();
   const { workspaceId } = useAuth()
   const reducedMotion = useReducedMotionPreference()
   const localTextareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -258,7 +261,7 @@ export function MemoryReportComposer({
               onClick={onClearSelection}
               type="button"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </button>
           </motion.div>
         ) : null}
@@ -287,7 +290,6 @@ export function MemoryReportComposer({
               aria-label="告诉 AI 导师需要记住、修改或忘记什么"
               className="chat-composer__textarea memory-report-composer__textarea"
               disabled={busy}
-              maxLength={2000}
               onChange={(event) => onDraftChange(event.currentTarget.value)}
               placeholder="告诉 AI 导师需要记住、修改或忘记什么……"
               ref={(node) => {
@@ -305,12 +307,12 @@ export function MemoryReportComposer({
               providerId={providerId}
             />
             <PromptInputButton
-              aria-label={dictation.isListening ? '停止语音输入' : '开始语音输入'}
+              aria-label={dictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("开始语音输入", "Start dictation")}
               aria-pressed={dictation.isListening}
               className="chat-composer__microphone"
               disabled={busy}
               onClick={dictation.toggleDictation}
-              title={dictation.isListening ? '停止语音输入' : '语音输入'}
+              title={dictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("语音输入", "Voice input")}
             >
               <Mic className="size-[18px]" />
             </PromptInputButton>

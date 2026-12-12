@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LearnGraph Reader Height Regression Preview</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      const { documentPreviewProviders, documentPreviewModels } = await import('/src/test/fixtures/document-model.ts');
+      const nativeFetch = window.fetch.bind(window);
+      const kind = new URLSearchParams(location.search).get('kind') || 'pptx';
+      const mime = kind === 'pdf' ? 'application/pdf' : kind === 'png' ? 'image/svg+xml' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+      const file = {
+        id: 'reader-height', workspace_id: 'preview', original_name: `Reader-layout.${kind === 'png' ? 'svg' : kind}`,
+        mime_type: mime, size_bytes: 340000, sha256: 'fixture', storage_status: 'stored',
+        parse_status: 'pending', parse_capability: 'attachment_only', parser_name: null, parser_version: null,
+        created_at: '2026-12-11T00:00:00Z',
+      };
+      function samplePdf() {
+        const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>'];
+        for (let index = 0; index < 2; index++) {
+          const stream = `0.92 0.94 0.96 rg 0 0 960 540 re f 0.15 0.2 0.2 rg BT /F1 32 Tf 50 440 Td (Reader layout - page ${index + 1}) Tj ET`;
+          objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 960 540] /Resources << /Font << /F1 7 0 R >> >> /Contents ${4 + index * 2} 0 R >>`, `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+        }
+        objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+        let pdf = '%PDF-1.4\n';
+        const offsets = [0];
+        objects.forEach((object, index) => { offsets.push(pdf.length); pdf += `${index + 1} 0 obj\n${object}\nendobj\n`; });
+        const xref = pdf.length;
+        pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+        pdf += offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+        pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+        return new TextEncoder().encode(pdf);
+      }
+      window.fetch = async (input, init) => {
+        const url = new URL(typeof input === 'string' ? input : input.url || input, location.href);
+        if (!url.pathname.startsWith('/api/')) return nativeFetch(input, init);
+        if (url.pathname.endsWith('/content')) {
+          if (kind !== 'pdf' && kind !== 'png') return nativeFetch('./document-learning-height.pptx');
+          const bytes = kind === 'pdf' ? samplePdf() : '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540"><rect width="960" height="540" fill="#eaf0f6"/><text x="80" y="250" font-size="40">Reader layout image</text></svg>';
+          const headers = new Headers(init?.headers);
+          const range = headers.get('range');
+          if (range && bytes instanceof Uint8Array) {
+            const [, start, end] = range.match(/bytes=(\d+)-(\d*)/);
+            const last = end ? Math.min(Number(end), bytes.length - 1) : bytes.length - 1;
+            return new Response(bytes.slice(Number(start), last + 1), { status: 206, headers: { 'Content-Type': mime, 'Content-Range': `bytes ${start}-${last}/${bytes.length}`, 'Accept-Ranges': 'bytes' } });
+          }
+          return new Response(bytes, { headers: { 'Content-Type': mime, 'Content-Length': String(bytes.length) } });
+        }
+        if (url.pathname.endsWith('/stream-url')) return Response.json({ url: `/api/v1/files/${file.id}/content` });
+        if (url.pathname.endsWith('/reading-summary')) return Response.json({ state: { last_location: {}, visited_locations: [] } });
+        if (url.pathname.endsWith('/files')) return Response.json([file]);
+        if (url.pathname.endsWith('/providers')) return Response.json(documentPreviewProviders);
+        if (url.pathname.includes('/providers/') && url.pathname.endsWith('/models')) {
+          const provider = documentPreviewProviders.find(item => url.pathname.includes(item.id));
+          return Response.json({ provider_id: provider.id, status: 'ok', models: documentPreviewModels(provider) });
+        }
+        if (url.pathname.endsWith(`/files/${file.id}`)) return Response.json(file);
+        return Response.json([]);
+      };
+      await import('./document-learning-height.tsx');
+    </script>
+  </body>
+</html>

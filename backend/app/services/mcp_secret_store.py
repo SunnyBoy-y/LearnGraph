@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 
 from app.core.config import Settings
-from app.core.errors import AppError
+from app.core.app_error import AppError
 from app.core.secret_store import SecretStoreUnavailable, secret_store_from_settings
 from app.core.security import SecretCipher
 from app.services.provider_secrets import (

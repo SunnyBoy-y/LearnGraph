@@ -160,7 +160,7 @@ describe("unified GenerationConfigMenu & ModelSelector", () => {
     expect(onManageModels).toHaveBeenCalledTimes(1);
   });
 
-  it("renders dynamic capability-driven stops in ReasoningSelector with stop descriptions", async () => {
+  it("renders supported reasoning stops without explanatory paragraphs", async () => {
     const user = userEvent.setup();
     render(<MenuHarness thinkingModes={["low", "high", "max"]} />);
 
@@ -168,7 +168,7 @@ describe("unified GenerationConfigMenu & ModelSelector", () => {
     await user.click(screen.getByRole("menuitem", { name: /^思考强度/ }));
 
     expect(await screen.findByRole("slider", { name: "思考强度" })).toBeVisible();
-    expect(screen.getByText("适合日常问答、基础分析和常规任务。")).toBeVisible();
+    expect(screen.queryByText("适合日常问答、基础分析和常规任务。")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "关闭" })).toBeVisible();
     expect(screen.getByRole("button", { name: "低" })).toBeVisible();
     expect(screen.getByRole("button", { name: "高" })).toBeVisible();
@@ -178,7 +178,7 @@ describe("unified GenerationConfigMenu & ModelSelector", () => {
     expect(screen.queryByRole("button", { name: "极高" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "最高" }));
-    expect(screen.getByText("启用模型最高推理强度，推理更充分但耗时较长。")).toBeVisible();
+    expect(screen.queryByText("启用模型最高推理强度，推理更充分但耗时较长。")).not.toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /^思考强度/ })).toHaveTextContent("最高");
   });
 
@@ -288,11 +288,15 @@ describe("3-state retry configuration resolution", () => {
     expect(resolved.draftInitialConfig.webSearch).toBe(true);
   });
 
-  it("shows mode boundary hint and thinkingRequired explanation in inline layout", async () => {
+  it("disables unavailable Fast mode without a persistent explanation", async () => {
     const user = userEvent.setup();
     render(<MenuHarness layout="inline" thinkingRequired />);
     await user.click(screen.getByRole("button", { name: "生成配置触发器" }));
-    expect(await screen.findByText(/可调用搜索、沙箱、图谱与文件工具/)).toBeInTheDocument();
-    expect(screen.getByText("当前模型要求开启思考，不支持极速模式")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "极速" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "极速" })).toHaveAttribute("title", "此模型不支持极速模式");
+    await user.click(screen.getByRole("radio", { name: "极速" }));
+    expect(screen.getByRole("radio", { name: "智能体" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.queryByText(/可调用搜索、沙箱、图谱与文件工具/)).not.toBeInTheDocument();
+    expect(screen.queryByText("当前模型要求开启思考，不支持极速模式")).not.toBeInTheDocument();
   });
 });

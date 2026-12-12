@@ -178,17 +178,6 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
-    case WM_GETMINMAXINFO: {
-      // 最小客户区按当前显示器 DPI 缩放，保留侧栏与编辑区域。
-      const auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-      const double scale = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
-      RECT minimum = {0, 0, Scale(960, scale), Scale(640, scale)};
-      AdjustWindowRectEx(&minimum, WS_OVERLAPPEDWINDOW, FALSE, 0);
-      auto info = reinterpret_cast<MINMAXINFO*>(lparam);
-      info->ptMinTrackSize.x = minimum.right - minimum.left;
-      info->ptMinTrackSize.y = minimum.bottom - minimum.top;
-      return 0;
-    }
     case WM_DESTROY:
       window_handle_ = nullptr;
       Destroy();

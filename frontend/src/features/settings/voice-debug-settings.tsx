@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Gauge } from "lucide-react";
 import { toast } from '@/lib/notifications';
@@ -10,6 +11,7 @@ import { isVoiceDebugPanelEnabled, VOICE_DEBUG_PANEL_SETTING_KEY, } from "@/lib/
 import type { WorkspaceSetting } from "@/types/settings";
 import { AdvancedSettings } from './settings-primitives';
 export function VoiceDebugSettings() {
+  useUiLocale();
     const { workspaceId } = useAuth();
     const queryClient = useQueryClient();
     const settings = useQuery({ queryKey: workspaceQueryKey(workspaceId, "settings"), queryFn: listSettings });
@@ -28,7 +30,7 @@ export function VoiceDebugSettings() {
     });
     if (settings.isPending) return <LoadingState/>;
     if (settings.error) return <ErrorState message={settings.error.message}/>;
-    return <AdvancedSettings title="高级诊断" description="在对话侧栏查看语音各环节耗时"><Surface className="mt-5 p-5">
+    return <AdvancedSettings title={translateUi("高级诊断", "Diagnostics")} description="在对话侧栏查看语音各环节耗时"><Surface className="mt-5 p-5">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-start gap-3">
             <Gauge className="mt-0.5 size-5 shrink-0 text-primary"/>

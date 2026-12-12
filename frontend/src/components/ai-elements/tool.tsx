@@ -1,5 +1,9 @@
 "use client";
 
+import { useI18n as useUiLocale } from '@/lib/i18n'
+import { tx as translateUi } from '@/lib/i18n'
+
+
 import { Badge } from "@/components/ui/badge";
 import {
   Collapsible,
@@ -50,11 +54,11 @@ export type ToolHeaderProps = {
 const statusLabels: Record<ToolPart["state"], string> = {
   "approval-requested": "待批准",
   "approval-responded": "已响应",
-  "input-available": "进行中",
+  get "input-available"() { return translateUi("进行中", "In progress") },
   "input-streaming": "准备中",
-  "output-available": "完成",
-  "output-denied": "已拒绝",
-  "output-error": "失败",
+  get "output-available"() { return translateUi("完成", "Done") },
+  get "output-denied"() { return translateUi("已拒绝", "Denied") },
+  get "output-error"() { return translateUi("失败", "Failed") },
 };
 
 const statusIcons: Record<ToolPart["state"], ReactNode> = {
@@ -138,9 +142,10 @@ function formatToolJson(value: unknown): string {
 }
 
 function ToolCode({ code }: { code: string }) {
+  useUiLocale();
   if (code.length > TOOL_HIGHLIGHT_MAX_CHARS) {
     return (
-      <ExpandableContent className="tool-code" label="完整内容" lineLimit={24}>
+      <ExpandableContent className="tool-code" label={translateUi("完整内容", "Full content")} lineLimit={24}>
         <pre className="m-0 p-4 font-mono text-xs whitespace-pre-wrap break-words">
           {code}
         </pre>
@@ -148,7 +153,7 @@ function ToolCode({ code }: { code: string }) {
     );
   }
   return (
-    <ExpandableContent className="tool-code" label="完整内容" lineLimit={24}>
+    <ExpandableContent className="tool-code" label={translateUi("完整内容", "Full content")} lineLimit={24}>
       <CodeBlock code={code} language="json" />
     </ExpandableContent>
   );
@@ -157,7 +162,7 @@ function ToolCode({ code }: { code: string }) {
 export const ToolInput = ({ className, input, ...props }: ToolInputProps) => (
   <div className={cn("space-y-2 overflow-hidden", className)} {...props}>
     <h4 className="font-medium text-muted-foreground text-xs uppercase tracking-wide">
-      参数
+      {translateUi("参数", "Parameters")}
     </h4>
     <div className="rounded-md bg-muted/50">
       <ToolCode code={formatToolJson(input)} />
@@ -176,6 +181,7 @@ export const ToolOutput = ({
   errorText,
   ...props
 }: ToolOutputProps) => {
+  useUiLocale();
   if (!(output || errorText)) {
     return null;
   }
@@ -202,7 +208,7 @@ export const ToolOutput = ({
         )}
       >
         {errorText ? (
-          <ExpandableContent className="tool-error" label="错误详情" lineLimit={12}>
+          <ExpandableContent className="tool-error" label={translateUi("错误详情", "Error details")} lineLimit={12}>
             <div>{errorText}</div>
           </ExpandableContent>
         ) : null}

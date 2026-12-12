@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useCallback, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Pencil, Trash2, XCircle } from 'lucide-react'
@@ -69,19 +70,24 @@ const GROUP_LABELS: Array<{ key: PendingGroup; label: string; hint: string }> = 
 ]
 
 const DRAFT_OPERATION_LABELS: Record<string, string> = {
-  CREATE: '新增',
+  get CREATE() {
+  useUiLocale(); return translateUi("新增", "Add") },
   UPDATE: '更新',
   CORRECT: '纠正',
-  CONFIRM: '确认',
-  COMPLETE: '完成',
-  CANCEL: '取消',
+  get CONFIRM() {
+  useUiLocale(); return translateUi("确认", "Confirm") },
+  get COMPLETE() {
+  useUiLocale(); return translateUi("完成", "Done") },
+  get CANCEL() {
+  useUiLocale(); return translateUi("取消", "Cancel") },
   RESCHEDULE: '改期',
   MERGE: '合并',
   SUPERSEDE: '取代',
   RETRACT: '撤回',
   PROMOTE: '提升',
   DEMOTE: '降级',
-  ARCHIVE: '归档',
+  get ARCHIVE() {
+  useUiLocale(); return translateUi("归档", "Archive") },
 }
 
 function sourceLine(
@@ -124,12 +130,13 @@ async function invalidatePendingMemoryQueries(
 }
 
 export function MemoryDraftReview({ draftId, workspaceId }: { draftId: string; workspaceId: string }) {
+  useUiLocale();
   const queryClient = useQueryClient()
   const key = ['native-memory-draft', workspaceId, draftId]
   const draft = useQuery({ queryKey: key, queryFn: ({ signal }) => getMemoryDraft(draftId, { signal, headers: { 'X-Workspace-ID': workspaceId } }), retry: false })
   const refresh = () => void queryClient.invalidateQueries({ queryKey: key, exact: true })
   if (draft.isPending) return <p className="p-3 text-sm" role="status">正在读取记忆变更…</p>
-  if (draft.isError || draft.data.workspace_id !== workspaceId) return <div className="p-3 text-sm" role="alert">无法读取这条记忆变更。 <Button size="sm" variant="ghost" onClick={refresh}>重试</Button></div>
+  if (draft.isError || draft.data.workspace_id !== workspaceId) return <div className="p-3 text-sm" role="alert">无法读取这条记忆变更。 <Button size="sm" variant="ghost" onClick={refresh}>{translateUi("重试", "Retry")}</Button></div>
   if (draft.data.status !== 'PENDING') return <p className="p-3 text-sm" role="status">{draft.data.status === 'COMMITTED' ? '已应用变更' : draft.data.status === 'REJECTED' ? '已拒绝变更' : '已取消变更'}</p>
   return <DraftCard draft={draft.data} sessions={[]} selected={false} onSelect={() => {}} onResolved={refresh} inline />
 }
@@ -153,6 +160,7 @@ function DraftCard({
   onSelectShift?: (shift: boolean) => void
   onResolved?: (id: string) => void
 }) {
+  useUiLocale();
   const queryClient = useQueryClient()
   const [rejectOpen, setRejectOpen] = useState(false)
   const [rejectionReason, setRejectionReason] = useState('')
@@ -214,7 +222,7 @@ function DraftCard({
         <div className="min-w-0 flex-1">
           {inline ? <div className="space-y-2 text-sm [overflow-wrap:anywhere]">
             <p className="font-medium">{DRAFT_OPERATION_LABELS[draft.operation] ?? draft.operation}{draft.title ? ` · ${draft.title}` : ''}</p>
-            {targetId && <p className="whitespace-pre-wrap text-muted-foreground">当前：{before.data?.content || before.data?.title || (before.isPending ? '读取中…' : '不可读取')}</p>}
+            {targetId && <p className="whitespace-pre-wrap text-muted-foreground">当前：{before.data?.content || before.data?.title || (before.isPending ? translateUi("读取中…", "Loading…") : '不可读取')}</p>}
             {draft.operation !== 'ARCHIVE' && <p className="whitespace-pre-wrap">提议：{draft.content || draft.title}</p>}
           </div> : <p className="text-sm leading-6">{sentence}</p>}
           <p className="mt-2 text-xs text-muted-foreground">
@@ -247,7 +255,7 @@ function DraftCard({
       {inline && <Dialog open={approveOpen} onOpenChange={setApproveOpen}>
         <DialogContent>
           <DialogHeader><DialogTitle>应用这条记忆变更？</DialogTitle><DialogDescription>确认后将写入长期记忆。</DialogDescription></DialogHeader>
-          <DialogFooter><Button variant="outline" onClick={() => setApproveOpen(false)}>返回</Button><Button disabled={cardBusy} onClick={() => commit.mutate()}>确认应用</Button></DialogFooter>
+          <DialogFooter><Button variant="outline" onClick={() => setApproveOpen(false)}>{translateUi("返回", "Back")}</Button><Button disabled={cardBusy} onClick={() => commit.mutate()}>确认应用</Button></DialogFooter>
         </DialogContent>
       </Dialog>}
       <Dialog onOpenChange={setRejectOpen} open={rejectOpen}>
@@ -297,6 +305,7 @@ function PendingMemoryCard({
   onResolved?: (id: string) => void
   onCorrect: (text: string) => void
 }) {
+  useUiLocale();
   const queryClient = useQueryClient()
   const [supersedeOpen, setSupersedeOpen] = useState(false)
   const [forgetOpen, setForgetOpen] = useState(false)
@@ -473,7 +482,7 @@ function PendingMemoryCard({
               }
               onClick={() => supersede.mutate()}
             >
-              {supersede.isPending ? '提交中…' : '提交修改'}
+              {supersede.isPending ? '提交中…' : translateUi("提交修改", "Submit changes")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -544,6 +553,7 @@ export function MemoryPendingConfirmationPanel({
   onRequestCorrection?: (text: string) => void
   workspaceId?: string
 }) {
+  useUiLocale();
   const queryClient = useQueryClient()
   const [group, setGroup] = useState<PendingGroup>('drafts')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -703,7 +713,7 @@ export function MemoryPendingConfirmationPanel({
         >
           <label className="flex items-center gap-2.5 text-sm">
             <Checkbox
-              aria-label="全选当前列表"
+              aria-label={translateUi("全选当前列表", "Select all listed")}
               checked={
                 selectedCount > 0 && selectedCount < items.length
                   ? 'indeterminate'
@@ -712,10 +722,10 @@ export function MemoryPendingConfirmationPanel({
               disabled={batchBusy}
               onCheckedChange={(checked) => selectAllVisible(checked === true)}
             />
-            全选当前列表
+            {translateUi("全选当前列表", "Select all listed")}
           </label>
           <span aria-live="polite" className="text-xs text-muted-foreground">
-            已选 {selectedCount} 条
+            {translateUi("已选", "Selected ")} {selectedCount} {translateUi("条", " items")}
           </span>
           {selectedCount ? (
             <Button
@@ -724,7 +734,7 @@ export function MemoryPendingConfirmationPanel({
               size="sm"
               variant="ghost"
             >
-              取消选择
+              {translateUi("取消选择", "Deselect")}
             </Button>
           ) : null}
           <div className="ml-auto flex flex-wrap items-center gap-1.5">

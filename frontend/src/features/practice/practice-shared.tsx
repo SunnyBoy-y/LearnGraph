@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getPracticeLearningReport } from "@/api";
@@ -260,6 +261,7 @@ export function PracticeActivityList({
 }: {
   points: PracticeTrendPoint[];
 }) {
+  useUiLocale();
   const days = [...points].reverse().filter((day) => day.answered > 0);
   return days.length ? (
     <ul className="max-h-64 divide-y overflow-y-auto text-xs">
@@ -269,7 +271,7 @@ export function PracticeActivityList({
             <summary className="cursor-pointer break-words">
               <span className="font-medium">{day.date}</span>
               <span className="ml-2 tabular-nums text-muted-foreground">
-                {day.answered} 题 · {day.minutes} 分钟
+                {day.answered} 题 · {day.minutes} {translateUi("分钟", " minutes")}
               </span>
             </summary>
             <p className="mt-2 pl-3 text-muted-foreground">

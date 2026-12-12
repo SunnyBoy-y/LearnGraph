@@ -1,6 +1,8 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { webActivityLabel } from "@/lib/web-activity";
 import {
   composeAnswerOrdering,
+  isTrailingNonPrimary,
   reconcileArtifacts,
 } from "@/features/chat/response-composer";
 import type { UnknownRecord } from "@/types/common";
@@ -82,6 +84,18 @@ export function isArtifactPart(part: MessagePart): boolean {
 /** Failed generation/publication attempts are process details, not deliverables. */
 export function isFailedArtifactPart(part: MessagePart): boolean {
   return isArtifactPart(part) && part.status === "failed";
+}
+
+export function isEmptyFileArtifactPart(part: MessagePart): boolean {
+  const data = part.data;
+  return (
+    (part.type === "sandbox_artifact" || part.type === "sandbox") &&
+    part.status === "completed" &&
+    typeof data?.file_id === "string" &&
+    data.size_bytes === 0 &&
+    !(typeof data.preview_html === "string" && data.preview_html.trim()) &&
+    !(typeof data.svg_markup === "string" && data.svg_markup.trim())
+  );
 }
 
 /**
@@ -263,7 +277,9 @@ export function partitionMessageParts(parts: MessagePart[]): {
   chainParts: MessagePart[];
   answerParts: MessagePart[];
 } {
-  const { parts: reconciled, entriesByPartId } = reconcileArtifacts(parts);
+  const { parts: reconciled, entriesByPartId } = reconcileArtifacts(
+    parts.filter((part) => !isEmptyFileArtifactPart(part)),
+  );
   const ordered = orderedMessageParts(reconciled);
   const chainParts: MessagePart[] = [];
   const answerParts: MessagePart[] = [];
@@ -316,7 +332,7 @@ export function placeRichResponseParts(parts: MessagePart[]): MessagePart[] {
   const references = new Map<string, MessagePart>();
   for (const part of parts) {
     if (!isArtifactPart(part) || isFailedArtifactPart(part) || part.data?.state === "removed") continue;
-    for (const field of ["block_id", "file_id", "bundle_id"]) {
+    for (const field of ["block_id", "file_id", "bundle_id", "component_id"]) {
       const value = part.data?.[field];
       if (typeof value === "string" && !references.has(`${field}:${value}`)) references.set(`${field}:${value}`, part);
     }
@@ -328,7 +344,7 @@ export function placeRichResponseParts(parts: MessagePart[]): MessagePart[] {
     if (part.type !== "text" || !text || !/\[\[\s*artifact\s*:/i.test(text)) return [{ part, placed: false }];
     const result: { part: MessagePart; placed: boolean }[] = [];
     let offset = 0;
-    for (const match of text.matchAll(/\[\[\s*artifact\s*:\s*(block_id|file_id|bundle_id)\s*:\s*([^|\]\s]+)((?:\s*\|\s*(?:layout|mode)\s*=\s*[a-z_]+)*)\s*\]\]/gi)) {
+    for (const match of text.matchAll(/\[\[\s*artifact\s*:\s*(block_id|file_id|bundle_id|component_id)\s*:\s*([^|\]\s]+)((?:\s*\|\s*(?:layout|mode)\s*=\s*[a-z_]+)*)\s*\]\]/gi)) {
       const block = references.get(`${match[1].toLowerCase()}:${match[2]}`);
       if (!block || moved.has(block.id)) continue;
       const start = match.index!;
@@ -437,11 +453,52 @@ export function isArtifactAnchoringText(
  * Legacy messages (no `kind` marks and no live boundary) keep the old
  * type-based partition so history renders unchanged.
  */
+function deferLeadingInteractiveComponents(answerParts: MessagePart[]): MessagePart[] {
+  const firstTextIndex = answerParts.findIndex(
+    (part) => part.type === "text" && Boolean(part.content?.trim()),
+  );
+  if (firstTextIndex <= 0) return answerParts;
+  let lastTextIndex = firstTextIndex;
+  for (let i = answerParts.length - 1; i > firstTextIndex; i -= 1) {
+    if (answerParts[i].type === "text" && answerParts[i].content?.trim()) {
+      lastTextIndex = i;
+      break;
+    }
+  }
+  const deferred: MessagePart[] = [];
+  const deferredIds = new Set<string>();
+  for (let i = 0; i < firstTextIndex; i += 1) {
+    const part = answerParts[i];
+    if (!isTrailingNonPrimary(part)) continue;
+    const registry = part.data?.artifact_registry as { placement?: string } | undefined;
+    if (registry?.placement === "referenced") continue;
+    const layout = typeof part.data?.layout === "string" ? part.data.layout : "";
+    const displayMode = typeof part.data?.display_mode === "string" ? part.data.display_mode : "";
+    if (layout === "side" || layout === "inline" || displayMode === "inline") continue;
+    deferred.push(part);
+    deferredIds.add(part.id);
+  }
+  if (!deferred.length) return answerParts;
+  const result: MessagePart[] = [];
+  for (let i = 0; i < answerParts.length; i += 1) {
+    const part = answerParts[i];
+    if (!deferredIds.has(part.id)) {
+      result.push(part);
+    }
+    if (i === lastTextIndex) {
+      result.push(...deferred);
+    }
+  }
+  return result;
+}
+
 export function groupPartsForDisplay(
   parts: MessagePart[],
   options?: DisplayGroupOptions,
 ): DisplaySegment[] {
-  const { parts: reconciled, entriesByPartId } = reconcileArtifacts(parts);
+  const { parts: reconciled, entriesByPartId } = reconcileArtifacts(
+    parts.filter((part) => !isEmptyFileArtifactPart(part)),
+  );
   const ordered = placeRichResponseParts(orderedMessageParts(reconciled));
   const ordinalFlow = options?.live || ordered.some(part => part.data?.answer_flow === "ordinal");
   const boundaryIndex = findFinalAnswerBoundaryIndex(ordered, options?.boundary);
@@ -523,7 +580,7 @@ export function groupPartsForDisplay(
   }
 
   const composedAnswer = ordinalFlow
-    ? answerParts
+    ? deferLeadingInteractiveComponents(answerParts)
     : composeAnswerOrdering(answerParts, entriesByPartId);
   composedAnswer.push(...deferredGraphProposals);
   const segments: DisplaySegment[] = [];
@@ -602,10 +659,10 @@ export function currentActivityLabel(
         typeof input?.query === "string"
           ? input.query.trim()
           : "";
-      return query ? `正在搜索 ${query}` : "正在搜索";
+      return query ? `正在搜索 ${query}` : translateUi("正在搜索", "Searching");
     }
     if (toolName) return `正在调用 ${toolName}`;
-    return "正在执行工具";
+    return translateUi("正在执行工具", "Running tool");
   }
 
   // Prefer the latest mid-step plan sentence (round > 0) while waiting between tools.
@@ -640,7 +697,7 @@ export function currentActivityLabel(
       (typeof activeStep.data?.label === "string" &&
         activeStep.data.label.trim()) ||
       activeStep.content?.trim();
-    return title || "正在执行智能体步骤";
+    return title || translateUi("正在执行智能体步骤", "Running agent step");
   }
 
   const activeReasoning = [...ordered]
@@ -653,8 +710,8 @@ export function currentActivityLabel(
     );
   if (activeReasoning) {
     return activeReasoning.type === "reasoning_summary"
-      ? "正在生成推理摘要"
-      : "正在思考";
+      ? translateUi("正在生成推理摘要", "Generating reasoning summary")
+      : translateUi("正在思考", "Thinking");
   }
 
   const activeSandbox = [...ordered]
@@ -669,7 +726,7 @@ export function currentActivityLabel(
       typeof activeSandbox.data?.phase === "string"
         ? activeSandbox.data.phase
         : "";
-    return phase ? `沙箱 · ${phase}` : "正在执行沙箱";
+    return phase ? `沙箱 · ${phase}` : translateUi("正在执行沙箱", "Running sandbox");
   }
 
   return null;
@@ -695,14 +752,14 @@ export function thinkingActivity(parts: MessagePart[]): { label: string; running
     const web = part.data?.web_activity as { operation?: unknown; completion_unconfirmed?: unknown } | undefined;
     if (web?.completion_unconfirmed === true) continue;
     const name = part.data?.tool_name;
-    const label = web?.operation === "search" ? "正在搜索网页"
-      : web?.operation === "fetch" ? "正在读取网页"
+    const label = web?.operation === "search" ? translateUi("正在搜索网页", "Searching the web")
+      : web?.operation === "fetch" ? translateUi("正在读取网页", "Reading web page")
       : typeof name === "string" ? THINKING_TOOL_LABELS.get(name) : undefined;
     if (!label) continue;
     if (part.status === "streaming") return { label, runningTool: true };
     if (part.status === "completed" || part.status === "failed") settledVisibleTool = true;
   }
-  return { label: settledVisibleTool ? "继续思考" : "正在思考", runningTool: false };
+  return { label: settledVisibleTool ? translateUi("继续思考", "Continue reasoning") : translateUi("正在思考", "Thinking"), runningTool: false };
 }
 
 export function formatThinkingDuration(seconds: number): string {
@@ -712,8 +769,8 @@ export function formatThinkingDuration(seconds: number): string {
   const units = [
     { label: "天", seconds: 86_400 },
     { label: "小时", seconds: 3_600 },
-    { label: "分", seconds: 60 },
-    { label: "秒", seconds: 1 },
+    { label: translateUi("分", " points"), seconds: 60 },
+    { label: translateUi("秒", " seconds"), seconds: 1 },
   ] as const;
   let remaining = wholeSeconds;
   const segments: string[] = [];

@@ -173,11 +173,22 @@ describe("document text readers", () => {
     fireEvent.click(screen.getByRole("button", { name: "源码" }));
     expect(document.querySelector("pre")?.textContent).toContain("# Reader heading");
   });
-  it("finishes loading empty HTML without removing iframe isolation", async () => {
+  it("finishes loading empty HTML with the existing explicit empty-state error", async () => {
     render(<HtmlDocumentViewer blob={new Blob([])} filename="empty.html" />);
-    expect(await screen.findByTitle("预览 empty.html")).toHaveAttribute("sandbox", "allow-scripts");
+    expect(await screen.findByRole("alert")).toHaveTextContent("HTML 文件为空，无法预览。");
+    expect(screen.queryByTitle("预览 empty.html")).not.toBeInTheDocument();
     expect(screen.queryByText("正在读取 HTML…")).toBeNull();
     expect(screen.getByText("内联脚本在隔离沙箱中运行；网络已启用，宿主页面访问已禁用")).toBeInTheDocument();
+  });
+
+  it("keeps nonempty HTML in a script-only iframe without host-origin or top-navigation access", async () => {
+    render(<HtmlDocumentViewer blob={new Blob(["<p>Controlled HTML fixture</p>"])} filename="isolated.html" />);
+    const frame = await screen.findByTitle("预览 isolated.html");
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    expect(frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
+    expect(frame.getAttribute("sandbox")).not.toContain("allow-top-navigation");
+    expect(frame).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("hides the inner HTML header when hideHeader is enabled", async () => {

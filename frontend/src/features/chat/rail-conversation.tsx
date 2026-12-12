@@ -1,5 +1,11 @@
-import type { ReactNode, Ref } from "react";
-import { PromptInput, PromptInputTextarea } from "@/components/ai-elements/prompt-input";
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
+import { useCallback, useLayoutEffect, useRef, useState, type ClipboardEventHandler, type ReactNode, type Ref } from "react";
+import {
+  PromptInput,
+  PromptInputButton,
+  PromptInputSubmit,
+  PromptInputTextarea,
+} from "@/components/ai-elements/prompt-input";
 import { ArrowUp, Mic, RefreshCcw, Square } from "lucide-react";
 import { CopyMessageAction } from '@/components/shared/copy-feedback';
 import { Message as AiMessage, MessageAction, MessageContent, MessageActions } from "@/components/ai-elements/message";
@@ -11,9 +17,11 @@ import { ThinkingChain } from "@/components/chat/thinking-chain";
 import { MessageReading } from "@/components/chat/message-reading";
 import { StreamStatsAction, StreamStatsBadge } from "@/components/chat/stream-stats-badge";
 import { DictationBar } from "@/components/chat/dictation-bar";
+import { StickerPicker } from "@/components/chat/sticker-picker";
+import type { Sticker } from "@/api/stickers";
+import { syncComposerTextareaHeight, type ComposerCollapsedMetrics } from "./composer-height";
 import { TurnErrorNotice } from "@/components/chat/turn-error-notice";
-import { Button } from "@/components/ui/button";
-import { InputGroupAddon } from "@/components/ui/input-group";
+import { ChatComposerBody, ChatComposerEnd, ChatComposerStart } from "./composer-input-layout";
 import { useComposerDictation } from "@/hooks/use-composer-dictation";
 import { cn } from "@/lib/utils";
 import { groupPartsForDisplay, isReasoningTextPart, thinkingDurationSeconds, toolCallCount } from "@/features/chat/chat-message-parts";
@@ -56,18 +64,22 @@ function railFailureError(message: Message): StructuredTurnErrorInput | string |
     if (errorPart.content?.trim()) return errorPart.content;
   }
   return message.status === "cancelled"
-    ? "生成已取消，可以重新生成。"
-    : "处理失败，请重试。";
+    ? translateUi("生成已取消，可以重新生成。", "Generation canceled. You can regenerate.")
+    : translateUi("处理失败，请重试。", "Processing failed. Please retry.");
 }
 
 function RailMessageContent({
   message,
   onAction,
   thinkingChainDefaultOpen,
+  interactive = true,
+  renderPartAccessory,
 }: {
   message: Message;
   onAction?: (action: TrustedComponentAction) => void | Promise<void>;
   thinkingChainDefaultOpen: boolean;
+  interactive?: boolean;
+  renderPartAccessory?: (part: MessagePart) => ReactNode;
 }) {
   const parts = railMessageParts(message);
   const displaySegments = groupPartsForDisplay(parts, {
@@ -77,8 +89,9 @@ function RailMessageContent({
   const messageSettled =
     message.status !== "streaming" && message.status !== "pending";
   const renderPart = (part: MessagePart) => (
+    <div className="contents" key={part.id}>
     <ChatStreamPartRenderer
-      interactive={messageSettled}
+      interactive={messageSettled && interactive}
       key={part.id}
       onAction={onAction}
       part={part}
@@ -89,6 +102,8 @@ function RailMessageContent({
         (part.status === "streaming" || part.status === "pending")
       }
     />
+    {renderPartAccessory?.(part)}
+    </div>
   );
   return (
     <div className="right-rail-rich-message__content">
@@ -123,7 +138,7 @@ function RailMessageContent({
       ))}>
         {displaySegments.filter(segment => segment.kind === "parts").map(segment => (
           <div className="message-answer-segment answer-flow" key={`answer-${message.id}`}>
-            <AnswerParts parts={segment.parts} interactive={messageSettled} onAction={onAction} renderPart={renderPart} />
+            <AnswerParts parts={segment.parts} interactive={messageSettled && interactive} onAction={onAction} renderPart={renderPart} />
           </div>
         ))}
       </MessageReading>
@@ -141,6 +156,8 @@ export function RailConversationMessage({
   retryPending = false,
   retryDisabled = false,
   thinkingChainDefaultOpen = false,
+  interactive,
+  renderPartAccessory,
 }: {
   message: Message;
   onAction?: (action: TrustedComponentAction) => void | Promise<void>;
@@ -149,22 +166,25 @@ export function RailConversationMessage({
   retryPending?: boolean;
   retryDisabled?: boolean;
   thinkingChainDefaultOpen?: boolean;
+  interactive?: boolean;
+  renderPartAccessory?: (part: MessagePart) => ReactNode;
 }) {
+  useUiLocale();
   const user = message.role === "user";
   const failureError = !user ? railFailureError(message) : null;
   return (
     <AiMessage from={user ? "user" : "assistant"} data-message-id={message.id}>
       {user && message.parts.length > 0 ? (
         <div className="user-message-parts-stack">
-          <UserMessageParts parts={message.parts} />
+          <UserMessageParts includeStickers parts={message.parts} />
         </div>
       ) : null}
-      {!user || message.content.trim() ? (
+      {!user || (message.content.trim() && message.content !== "[表情]") ? (
         <MessageContent className={user ? undefined : "message-reading-surface w-full gap-1 overflow-visible"} data-message-content>
           {user ? (
             <p className="whitespace-pre-wrap break-words">{message.content}</p>
           ) : (
-            <RailMessageContent message={message} onAction={onAction} thinkingChainDefaultOpen={thinkingChainDefaultOpen} />
+            <RailMessageContent message={message} onAction={onAction} thinkingChainDefaultOpen={thinkingChainDefaultOpen} interactive={interactive} renderPartAccessory={renderPartAccessory} />
           )}
           {failureError ? (
             <TurnErrorNotice
@@ -181,13 +201,13 @@ export function RailConversationMessage({
         <StreamStatsBadge messageId={message.id} showCompleted={false} status={message.status} providerTrace={message.provider_trace} />
         {message.status !== "streaming" && message.status !== "pending" ? (
           <MessageActions className="opacity-60 transition-opacity focus-within:opacity-100 hover:opacity-100 has-[[data-state=open]]:opacity-100">
-            <CopyMessageAction label="复制全文" scope={message.id} text={messageCopyText(message.parts, message.content)} />
+            <CopyMessageAction label={translateUi("复制全文", "Copy full text")} scope={message.id} text={messageCopyText(message.parts, message.content)} />
             {onRetry ? (
               <MessageAction
                 disabled={retryDisabled || retryPending}
-                label="重新生成"
+                label={translateUi("重新生成", "Regenerate")}
                 onClick={() => onRetry(message)}
-                tooltip="重新生成"
+                tooltip={translateUi("重新生成", "Regenerate")}
               >
                 <RefreshCcw className="size-3.5" />
               </MessageAction>
@@ -200,13 +220,14 @@ export function RailConversationMessage({
   );
 }
 
-export function RailConversationComposer({ workspaceId = "", value, onChange, onSubmit, onStop, busy, disabled, inputRef, label, placeholder, sendLabel, stopLabel = "停止生成", controls, scrollButtonHostRef, children }: {
+export function RailConversationComposer({ workspaceId = "", value, onChange, onSubmit, onStop, busy, busyLabel, disabled, inputRef, label, placeholder, sendLabel, stopLabel = translateUi("停止生成", "Stop generation"), controls, startControls, onPaste, scrollButtonHostRef, children, onSelectSticker, hasAttachments = false, className, maxLength }: {
   workspaceId?: string;
   value: string;
   onChange: (value: string) => void;
-  onSubmit: () => void;
-  onStop: () => void;
+  onSubmit: (contentOverride?: string) => void | boolean | Promise<void | boolean>;
+  onStop?: () => void;
   busy: boolean;
+  busyLabel?: string;
   disabled?: boolean;
   inputRef?: Ref<HTMLTextAreaElement>;
   label: string;
@@ -214,22 +235,63 @@ export function RailConversationComposer({ workspaceId = "", value, onChange, on
   sendLabel: string;
   stopLabel?: string;
   controls?: ReactNode;
+  startControls?: ReactNode;
+  onPaste?: ClipboardEventHandler<HTMLTextAreaElement>;
   scrollButtonHostRef?: Ref<HTMLDivElement>;
   children?: ReactNode;
+  onSelectSticker?: (sticker: Sticker) => void;
+  hasAttachments?: boolean;
+  className?: string;
+  maxLength?: number;
 }) {
+  useUiLocale();
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const metrics = useRef<ComposerCollapsedMetrics | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const syncHeight = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const result = syncComposerTextareaHeight(el, el.closest(".chat-composer")?.classList.contains("is-expanded") ?? false, metrics.current);
+    metrics.current = result.collapsedMetrics;
+    setExpanded(result.expanded);
+  }, []);
+  useLayoutEffect(syncHeight, [value, expanded, syncHeight]);
+  useLayoutEffect(() => {
+    const group = textareaRef.current?.closest("[data-slot='input-group']");
+    if (!group) return;
+    let width = group.getBoundingClientRect().width;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = group.getBoundingClientRect().width;
+      if (nextWidth === width) return;
+      width = nextWidth;
+      syncHeight();
+    });
+    observer.observe(group);
+    return () => observer.disconnect();
+  }, [syncHeight]);
+  const insertExpression = (text: string) => {
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? value.length;
+    const end = el?.selectionEnd ?? start;
+    onChange(value.slice(0, start) + text + value.slice(end));
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(start + text.length, start + text.length);
+    });
+  };
   const dictation = useComposerDictation({
     workspaceId,
     draft: value,
     onDraftChange: onChange,
-    onSendRequest: () => {
-      if (!busy && !disabled) onSubmit();
+    onSendRequest: (finalText) => {
+      if (!busy && !disabled) onSubmit(finalText);
     },
     disabled: Boolean(disabled || busy),
     scopeKey: label,
   });
 
   return (
-    <div className="chat-composer-dock rail-chat-composer-dock">
+    <div className={cn("chat-composer-dock rail-chat-composer-dock", className)}>
       {scrollButtonHostRef ? <div className="chat-scroll-button-slot" ref={scrollButtonHostRef} /> : null}
       {children}
       <div className={cn("chat-composer-anchor", dictation.active && "is-dictating")}>
@@ -242,44 +304,54 @@ export function RailConversationComposer({ workspaceId = "", value, onChange, on
             onStop={dictation.stopDictation}
           />
         ) : null}
-        <PromptInput aria-hidden={dictation.active || undefined} className="chat-composer rail-chat-composer" onSubmit={() => { if (!busy && !disabled && value.trim()) onSubmit(); }}>
-          <InputGroupAddon align="inline-start" className="chat-composer__start">
+        <PromptInput aria-hidden={dictation.active || undefined} className={cn("chat-composer rail-chat-composer", expanded && "is-expanded")} onSubmit={() => {
+          if (busy || disabled || (!value.trim() && !hasAttachments)) return false;
+          return onSubmit();
+        }}>
+          <ChatComposerStart>{startControls}</ChatComposerStart>
+          <ChatComposerBody>
+            <PromptInputTextarea
+              aria-label={label}
+              className="chat-composer__textarea rail-chat-composer__textarea"
+              disabled={disabled}
+              maxLength={maxLength}
+              ref={(el) => {
+                textareaRef.current = el;
+                if (typeof inputRef === "function") inputRef(el);
+                else if (inputRef) inputRef.current = el;
+              }}
+              rows={1}
+              value={value}
+              placeholder={placeholder}
+              onChange={(event) => onChange(event.currentTarget.value)}
+              onPaste={onPaste}
+            />
+          </ChatComposerBody>
+          <ChatComposerEnd>
             {controls}
-          </InputGroupAddon>
-          <PromptInputTextarea
-            aria-label={label}
-            className="chat-composer__textarea rail-chat-composer__textarea"
-            disabled={disabled}
-            ref={inputRef}
-            rows={1}
-            value={value}
-            placeholder={placeholder}
-            onChange={(event) => onChange(event.currentTarget.value)}
-          />
-          <InputGroupAddon align="inline-end" className="chat-composer__end">
-            <Button
-              aria-label={dictation.isListening ? "停止语音输入" : "开始语音输入"}
+            {onSelectSticker ? <StickerPicker disabled={disabled || busy} onSelect={onSelectSticker} onInsertText={insertExpression} /> : null}
+            <PromptInputButton
+              aria-label={dictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("开始语音输入", "Start dictation")}
               aria-pressed={dictation.isListening}
               className="chat-composer__microphone"
               disabled={Boolean(disabled || busy)}
               onClick={dictation.toggleDictation}
-              size="icon-sm"
-              title={dictation.isListening ? "停止语音输入" : "语音输入"}
+              title={dictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("语音输入", "Voice input")}
               type="button"
               variant="ghost"
             >
               <Mic className="size-4" />
-            </Button>
-            {busy ? (
-              <Button aria-label={stopLabel} className="chat-composer__submit chat-composer__submit--stop" onClick={onStop} size="icon-sm" type="button" variant="secondary">
+            </PromptInputButton>
+            {busy && onStop ? (
+              <PromptInputButton aria-label={stopLabel} className="chat-composer__submit chat-composer__submit--stop" onClick={onStop} size="icon-sm" type="button" variant="secondary">
                 <Square className="size-3.5" fill="currentColor" strokeWidth={0} />
-              </Button>
+              </PromptInputButton>
             ) : (
-              <Button aria-label={sendLabel} className="chat-composer__submit" disabled={disabled || !value.trim()} size="icon-sm" type="submit">
-                <ArrowUp className="size-4" />
-              </Button>
+              <PromptInputSubmit aria-label={busy ? (busyLabel ?? sendLabel) : sendLabel} className="chat-composer__submit" disabled={busy || disabled || (!value.trim() && !hasAttachments)} status={busy ? "submitted" : "ready"}>
+                {busy ? undefined : <ArrowUp className="size-4" />}
+              </PromptInputSubmit>
             )}
-          </InputGroupAddon>
+          </ChatComposerEnd>
         </PromptInput>
       </div>
     </div>

@@ -1,6 +1,8 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { useState, type FormEvent, useEffect } from "react";
 import {
   ArrowRight,
+  Globe,
   KeyRound,
   LockKeyhole,
   Sparkles,
@@ -16,16 +18,18 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "@/features/auth/auth-context-value";
+import { useI18n } from "@/lib/i18n";
 import { postLoginPath } from "./post-login-redirect";
-import { authErrorMessage, SESSION_EXPIRED_MESSAGE } from "./auth-messages";
+import { authErrorMessage, getSessionExpiredMessage } from "./auth-messages";
 import { ConnectQrCode } from "@/features/mobile/ConnectQrCode";
 import { isNativeApp } from "@/lib/native-bridge";
 import {
-  PASSWORD_RULE_SUMMARY,
+  getPasswordRuleSummary,
   passwordRuleViolations,
 } from "./password-rules";
 
 export function LoginPage() {
+  const { locale, preference, setPreference, tx } = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -38,10 +42,11 @@ export function LoginPage() {
   const [passwordConfirmation, setPasswordConfirmation] = useState("");
   const [registerMode, setRegisterMode] = useState(false);
   const [registrationEnabled, setRegistrationEnabled] = useState(true);
+  const [needsInitialAdminSetup, setNeedsInitialAdminSetup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(() =>
     searchParams.get("reason") === "session_expired"
-      ? SESSION_EXPIRED_MESSAGE
+      ? getSessionExpiredMessage()
       : "",
   );
 
@@ -58,6 +63,11 @@ export function LoginPage() {
       .then((profile) => {
         if (!cancelled) {
           setRegistrationEnabled(profile.registration_enabled);
+          const noAdminYet = profile.admin_setup_required === true;
+          setNeedsInitialAdminSetup(noAdminYet);
+          if (noAdminYet && profile.registration_enabled) {
+            setRegisterMode(true);
+          }
           setDemoLoginEnabled(
             profile.demo_login_enabled && import.meta.env.VITE_ENABLE_DEMO_LOGIN !== "false",
           );
@@ -115,7 +125,7 @@ export function LoginPage() {
     setBusy(true);
     setError("");
     if (password !== passwordConfirmation) {
-      setError("两次输入的密码不一致");
+      setError(tx("两次输入的密码不一致", "Passwords do not match"));
       setBusy(false);
       return;
     }
@@ -146,21 +156,34 @@ export function LoginPage() {
         <KnowledgeGraph compact interactive={false} />
       </div>
       <section className="auth-modal" aria-labelledby="auth-title">
-        <div className="auth-brand">
-          <ProductMark className="brand__mark" />
-          <strong>LearnGraph</strong>
+        <div className="auth-brand justify-between">
+          <div className="flex items-center gap-2.5">
+            <ProductMark className="brand__mark" />
+            <strong>LearnGraph</strong>
+          </div>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded-full border border-border/70 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            onClick={() => setPreference(locale === "en-US" ? "zh-CN" : "en-US")}
+            title={preference === "system" ? tx("当前跟随系统语言，点击切换", "Following system language, click to switch") : tx("切换语言", "Switch language")}
+          >
+            <Globe className="size-3.5" aria-hidden="true" />
+            <span>{locale === "en-US" ? translateUi("中文", "Chinese") : "English"}</span>
+          </button>
         </div>
         {registerMode ? (
           <form onSubmit={submitRegister}>
             <div className="eyebrow">
-              <UserRound aria-hidden="true" /> 创建你的学习空间
+              <UserRound aria-hidden="true" /> {tx("创建你的学习空间", "Create your learning space")}
             </div>
-            <h1 id="auth-title">注册 LearnGraph</h1>
+            <h1 id="auth-title">{tx("注册 LearnGraph", "Sign up for LearnGraph")}</h1>
             <p className="form-intro">
-              注册后会自动创建个人工作区，完成后直接进入学习空间。
+              {needsInitialAdminSetup
+                ? tx("首个成功注册的账户将成为系统管理员。", "The first account registered becomes the system administrator.")
+                : tx("注册后会自动创建个人工作区，完成后直接进入学习空间。", "A personal workspace is created automatically after registration.")}
             </p>
             <div className="field-stack">
-              <Label htmlFor="display-name">显示名称</Label>
+              <Label htmlFor="display-name">{tx("显示名称", "Display name")}</Label>
               <div className="field-with-icon">
                 <UserRound aria-hidden="true" />
                 <Input
@@ -173,7 +196,7 @@ export function LoginPage() {
               </div>
             </div>
             <div className="field-stack">
-              <Label htmlFor="register-username">用户名</Label>
+              <Label htmlFor="register-username">{tx("用户名", "Username")}</Label>
               <div className="field-with-icon">
                 <UserRound aria-hidden="true" />
                 <Input
@@ -187,7 +210,7 @@ export function LoginPage() {
               </div>
             </div>
             <div className="field-stack">
-              <Label htmlFor="register-email">邮箱（可选）</Label>
+              <Label htmlFor="register-email">{tx("邮箱（可选）", "Email (optional)")}</Label>
               <Input
                 autoComplete="email"
                 id="register-email"
@@ -197,7 +220,7 @@ export function LoginPage() {
               />
             </div>
             <div className="field-stack">
-              <Label htmlFor="register-password">密码</Label>
+              <Label htmlFor="register-password">{tx("密码", "Password")}</Label>
               <div className="field-with-icon">
                 <KeyRound aria-hidden="true" />
                 <Input
@@ -212,11 +235,11 @@ export function LoginPage() {
                 />
               </div>
               <p className="form-intro" id="register-password-hint">
-                {PASSWORD_RULE_SUMMARY}
+                {getPasswordRuleSummary()}
               </p>
             </div>
             <div className="field-stack">
-              <Label htmlFor="register-password-confirmation">确认密码</Label>
+              <Label htmlFor="register-password-confirmation">{tx("确认密码", "Confirm password")}</Label>
               <Input
                 autoComplete="new-password"
                 id="register-password-confirmation"
@@ -229,7 +252,7 @@ export function LoginPage() {
             </div>
             {error && <div className="form-error" role="alert">{error}</div>}
             <Button className="auth-submit" disabled={busy} type="submit">
-              {busy ? "正在创建…" : "注册并开始学习"}
+              {busy ? tx("正在创建…", "Creating…") : tx("注册并开始学习", "Sign up and start learning")}
               <ArrowRight aria-hidden="true" />
             </Button>
             <Button
@@ -242,20 +265,20 @@ export function LoginPage() {
               type="button"
               variant="ghost"
             >
-              已有账号？返回登录
+              {tx("已有账号？返回登录", "Already have an account? Sign in")}
             </Button>
           </form>
         ) : (
           <form onSubmit={submitLogin}>
             <div className="eyebrow">
-              <LockKeyhole aria-hidden="true" /> 账号安全登录
+              <LockKeyhole aria-hidden="true" /> {tx("账号安全登录", "Secure sign-in")}
             </div>
-            <h1 id="auth-title">继续学习</h1>
+            <h1 id="auth-title">{tx("继续学习", "Welcome back")}</h1>
             <p className="form-intro">
-              登录会创建可查看、可单独吊销的服务端会话。
+              {tx("登录会创建可查看、可单独吊销的服务端会话。", "Signing in creates a server-side session you can inspect and revoke anytime.")}
             </p>
             <div className="field-stack">
-              <Label htmlFor="username">邮箱或用户名</Label>
+              <Label htmlFor="username">{tx("邮箱或用户名", "Email or username")}</Label>
               <div className="field-with-icon">
                 <UserRound aria-hidden="true" />
                 <Input
@@ -269,7 +292,7 @@ export function LoginPage() {
               </div>
             </div>
             <div className="field-stack">
-              <Label htmlFor="password">密码</Label>
+              <Label htmlFor="password">{tx("密码", "Password")}</Label>
               <div className="field-with-icon">
                 <KeyRound aria-hidden="true" />
                 <Input
@@ -288,7 +311,7 @@ export function LoginPage() {
               </div>
             )}
             <Button className="auth-submit" disabled={busy} type="submit">
-              {busy ? "正在验证…" : "登录"}
+              {busy ? tx("正在验证…", "Signing in…") : tx("登录", "Sign in")}
               <ArrowRight aria-hidden="true" />
             </Button>
             {demoLoginEnabled && (
@@ -300,7 +323,7 @@ export function LoginPage() {
                 variant="outline"
               >
                 <Sparkles />
-                试用 Demo
+                {tx("试用 Demo", "Try Demo")}
               </Button>
             )}
             {registrationEnabled && (
@@ -316,15 +339,15 @@ export function LoginPage() {
                 type="button"
                 variant="outline"
               >
-                创建新账号
+                {tx("创建新账号", "Create an account")}
               </Button>
             )}
-            <p className="login-footnote">本地优先 · API {apiClient.baseUrl}</p>
+            <p className="login-footnote">{tx("本地优先 · API", "Local-first · API")} {apiClient.baseUrl}</p>
           </form>
         )}
         {!isNativeApp() && !registerMode ? (
           <details className="mt-4 border-t pt-3">
-            <summary className="cursor-pointer text-sm text-muted-foreground">连接手机 App</summary>
+            <summary className="cursor-pointer text-sm text-muted-foreground">{tx("连接手机 App", "Connect mobile app")}</summary>
             <div className="mt-3"><ConnectQrCode size={140} /></div>
           </details>
         ) : null}

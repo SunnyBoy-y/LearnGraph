@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n'
 import { useMemo, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, MessageCircle, Network, Plus, SquareCheck, Trash2 } from "lucide-react";
@@ -74,13 +75,14 @@ function HeroArt({ tone }: { tone: "study" | "practice" | "start" }) {
 }
 
 function SessionRows({ items, graphs, base, today }: { items: SessionSummary[]; graphs: Map<string, GraphSummary>; base: string; today: Date }) {
+  useUiLocale();
   return <ul className="study-list">
     {items.map((item, index) => {
       const graphTitle = item.graph_id ? graphs.get(item.graph_id)?.title ?? "图谱会话" : "普通会话";
       const Icon = item.graph_id ? Network : MessageCircle;
       return <li key={item.id}><Link className="study-row study-row--link" to={`${base}/chat/${encodeURIComponent(item.id)}`}>
         <span className="study-icon" data-tone={item.graph_id ? (index % 2 === 0 ? "blue" : "green") : "violet"}><Icon aria-hidden="true" size={17} /></span>
-        <span className="min-w-0 flex-1"><span className="study-row__title" title={item.title}>{item.title || "未命名会话"}</span>
+        <span className="min-w-0 flex-1"><span className="study-row__title" title={item.title}>{item.title || translateUi("未命名会话", "Untitled chat")}</span>
           <span className="study-row__meta">{[graphTitle, shortDate(item.updated_at, today)].filter(Boolean).join(" · ")}</span></span>
         <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
       </Link></li>;
@@ -89,6 +91,7 @@ function SessionRows({ items, graphs, base, today }: { items: SessionSummary[]; 
 }
 
 export function DashboardPage() {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const base = `/w/${workspaceId}`;
   const today = new Date();
@@ -129,18 +132,18 @@ export function DashboardPage() {
   return <PageFrame className="study-home">
     <header className="study-header">
       <div>
-        <p className="study-header__date">{new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(today)}</p>
-        <h1 data-page-title>我的学习空间</h1>
+        <p className="study-header__date">{new Intl.DateTimeFormat(uiLocale(), { month: "long", day: "numeric", weekday: "long" }).format(today)}</p>
+        <h1 data-page-title>{translateUi("我的学习空间", "My learning workspace")}</h1>
         <p className="study-header__meta">{overview}</p>
       </div>
-      <Button asChild size="sm" variant="outline"><Link to={`${base}/goals/new/clarify`}><Plus className="size-4" />创建学习目标</Link></Button>
+      <Button asChild size="sm" variant="outline"><Link to={`${base}/goals/new/clarify`}><Plus className="size-4" />{translateUi("创建学习目标", "Create learning goal")}</Link></Button>
     </header>
 
-    <section aria-label="继续学习" className="study-hero" data-tone={hero?.tone ?? "study"}>
+    <section aria-label={translateUi("继续学习", "Continue learning")} className="study-hero" data-tone={hero?.tone ?? "study"}>
       <HeroArt tone={hero?.tone ?? "study"} />
       <div className="study-hero__content">
         {!hero ? <p role="status" className="text-sm text-muted-foreground">正在查找可以继续的学习…</p> : graphs.isError && hero.tone === "start" ? <>
-          <h2>暂时无法读取学习图谱</h2><Button size="sm" variant="outline" onClick={() => void graphs.refetch()}>重试</Button>
+          <h2>暂时无法读取学习图谱</h2><Button size="sm" variant="outline" onClick={() => void graphs.refetch()}>{translateUi("重试", "Retry")}</Button>
         </> : <>
           <p className="study-hero__label">{hero.label}</p>
           <h2 title={hero.title}>{hero.title}</h2>
@@ -158,13 +161,13 @@ export function DashboardPage() {
       <section aria-labelledby="home-recent" className="study-section">
         <div className="study-section__heading"><h2 id="home-recent">最近学习</h2><Link className="study-text-link" to={`${base}/learning-sessions`}>全部会话<ChevronRight aria-hidden="true" size={14} /></Link></div>
         <div className="study-card study-card--list">
-          {sessions.isPending ? <p className="study-empty" role="status">正在读取会话…</p> : sessions.isError ?
+          {sessions.isPending ? <p className="study-empty" role="status">{translateUi("正在读取会话…", "Loading chats…")}</p> : sessions.isError ?
             <button type="button" className="study-empty study-text-link" onClick={() => void sessions.refetch()}>会话加载失败，重试</button> : recent.length ?
               <SessionRows items={recent.slice(0, 3)} graphs={graphById} base={base} today={today} /> : <p className="study-empty">还没有会话。开始学习后，可以从这里接着聊。</p>}
         </div>
       </section>
       <section aria-labelledby="home-plan" className="study-section">
-        <div className="study-section__heading"><h2 id="home-plan">学习计划</h2><Link className="study-text-link" to={`${base}/learning-plan`}>查看全部<ChevronRight aria-hidden="true" size={14} /></Link></div>
+        <div className="study-section__heading"><h2 id="home-plan">{translateUi("学习计划", "Learning plan")}</h2><Link className="study-text-link" to={`${base}/learning-plan`}>{translateUi("查看全部", "View all")}<ChevronRight aria-hidden="true" size={14} /></Link></div>
         <div className="study-card study-card--list">
           {actions.isPending ? <p className="study-empty" role="status">正在读取计划…</p> : actions.isError ?
             <button type="button" className="study-empty study-text-link" onClick={() => void actions.refetch()}>计划加载失败，重试</button> : tasks.length ?
@@ -195,7 +198,7 @@ export function DashboardPage() {
           >
             {activityExpanded ? "收起统计" : "展开统计"}
           </button>
-          <Link className="study-text-link" to={`${base}/learning-report`}>学习报告<ChevronRight aria-hidden="true" size={14} /></Link>
+          <Link className="study-text-link" to={`${base}/learning-report`}>{translateUi("学习报告", "Learning report")}<ChevronRight aria-hidden="true" size={14} /></Link>
         </div>
       </div>
       <div className="study-card study-activity"><ActivityHeatmap variant={activityExpanded ? "report" : "panel"} /></div>
@@ -204,6 +207,7 @@ export function DashboardPage() {
 }
 
 export function LearningSessionsPage() {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const base = `/w/${workspaceId}`;
   const client = useQueryClient();
@@ -228,11 +232,11 @@ export function LearningSessionsPage() {
     const q = search.trim().toLocaleLowerCase();
     if (!q) return allItems;
     return allItems.filter((item) => {
-      const title = (item.title || "未命名会话").toLocaleLowerCase();
+      const title = (item.title || translateUi("未命名会话", "Untitled chat")).toLocaleLowerCase();
       const graphTitle = (item.graph_id ? graphMap.get(item.graph_id)?.title : "")?.toLocaleLowerCase() ?? "";
       return title.includes(q) || graphTitle.includes(q);
     });
-  }, [allItems, graphMap, search]);
+  }, [allItems, graphMap, search, uiLocale()]);
 
   const visibleIds = useMemo(() => filteredItems.map((item) => item.id), [filteredItems]);
   const selection = useListSelection(visibleIds);
@@ -254,7 +258,7 @@ export function LearningSessionsPage() {
       selection.removeIds(archivedIds);
       void scheduleSessionRefresh(client, workspaceId);
       void sessions.refetch();
-      if (failed === 0) toast.success(archivedIds.length > 1 ? `已归档 ${archivedIds.length} 个会话` : "会话已归档");
+      if (failed === 0) toast.success(archivedIds.length > 1 ? `已归档 ${archivedIds.length} 个会话` : translateUi("会话已归档", "Conversation archived"));
       else if (archivedIds.length > 0) toast.warning(`已归档 ${archivedIds.length} 个会话，${failed} 个失败`);
       else toast.error("归档会话失败");
     },
@@ -302,7 +306,7 @@ export function LearningSessionsPage() {
   const today = new Date();
 
   return <PageFrame className="study-home">
-    <Link className="study-text-link self-start" to={`${base}/home`}><ArrowLeft size={15} />我的学习空间</Link>
+    <Link className="study-text-link self-start" to={`${base}/home`}><ArrowLeft size={15} />{translateUi("我的学习空间", "My learning workspace")}</Link>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h1 data-page-title className="text-2xl font-semibold">全部会话</h1>
       {allItems.length ? (
@@ -313,7 +317,7 @@ export function LearningSessionsPage() {
           variant={selection.multiSelect ? "secondary" : "outline"}
         >
           <SquareCheck className="size-4" />
-          {selection.multiSelect ? "退出多选" : "多选"}
+          {selection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
         </Button>
       ) : null}
     </div>
@@ -329,12 +333,12 @@ export function LearningSessionsPage() {
         {selection.multiSelect ? (
           <label className="flex items-center gap-2 text-sm">
             <Checkbox
-              aria-label="全选当前列表"
+              aria-label={translateUi("全选当前列表", "Select all listed")}
               checked={selection.visibleCheckboxState}
               disabled={busy || !filteredItems.length}
               onCheckedChange={(checked) => selection.toggleVisible(checked === true)}
             />
-            全选当前列表
+            {translateUi("全选当前列表", "Select all listed")}
           </label>
         ) : null}
       </div>
@@ -346,7 +350,7 @@ export function LearningSessionsPage() {
         role="region"
       >
         <span>
-          已选 <strong>{selection.selectedCount}</strong> 个会话
+          {translateUi("已选", "Selected ")} <strong>{selection.selectedCount}</strong> 个会话
           {selection.otherSelectedCount > 0 ? `（另有 ${selection.otherSelectedCount} 个不在当前筛选）` : ""}
         </span>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -357,7 +361,7 @@ export function LearningSessionsPage() {
             variant="outline"
           >
             <Archive className="size-3.5" />
-            批量归档
+            {translateUi("批量归档", "Archive selected")}
           </Button>
           <Button
             disabled={busy}
@@ -366,15 +370,15 @@ export function LearningSessionsPage() {
             variant="destructive"
           >
             <Trash2 className="size-3.5" />
-            批量删除
+            {translateUi("批量删除", "Delete selected")}
           </Button>
           <Button disabled={busy} onClick={selection.clear} size="xs" variant="ghost">
-            取消选择
+            {translateUi("取消选择", "Deselect")}
           </Button>
         </div>
       </div>
     ) : null}
-    {sessions.isPending ? <LoadingState label="正在读取会话…" /> : sessions.isError && !sessions.data ?
+    {sessions.isPending ? <LoadingState label={translateUi("正在读取会话…", "Loading chats…")} /> : sessions.isError && !sessions.data ?
       <ErrorState message={sessions.error.message} onRetry={() => void sessions.refetch()} /> : allItems.length ? (
         filteredItems.length ? (
           <div className="study-card study-card--list">
@@ -382,13 +386,13 @@ export function LearningSessionsPage() {
               {filteredItems.map((item, index) => {
                 const graphTitle = item.graph_id ? graphMap.get(item.graph_id)?.title ?? "图谱会话" : "普通会话";
                 const Icon = item.graph_id ? Network : MessageCircle;
-                const title = item.title || "未命名会话";
+                const title = item.title || translateUi("未命名会话", "Untitled chat");
                 const selected = selection.selectedIds.has(item.id);
                 return (
                   <li className={`flex items-center gap-2 px-3 py-1.5 ${selected ? "bg-primary/5" : ""}`} key={item.id}>
                     {selection.multiSelect ? (
                       <Checkbox
-                        aria-label={`选择会话 ${title}`}
+                        aria-label={translateUi("选择会话 {v0}", "Select conversation {v0}", { v0: String(title) })}
                         disabled={busy}
                         {...selection.checkboxProps(item.id)}
                       />
@@ -417,7 +421,7 @@ export function LearningSessionsPage() {
                           disabled={busy}
                           onClick={() => setDeleteTarget({ kind: "single", session: item })}
                           size="icon-xs"
-                          title="删除会话"
+                          title={translateUi("删除会话", "Delete conversation")}
                           variant="ghost"
                         >
                           <Trash2 className="size-3.5 text-destructive" />
@@ -429,11 +433,11 @@ export function LearningSessionsPage() {
               })}
             </ul>
           </div>
-        ) : <p className="study-empty">没有匹配「{search.trim()}」的会话。</p>
+        ) : <p className="study-empty">{translateUi("没有匹配「", "No files matching “")}{search.trim()}」的会话。</p>
       ) : <p className="study-empty">还没有会话。</p>}
-    {sessions.hasNextPage && <Button variant="outline" className="self-center" disabled={sessions.isFetchingNextPage} onClick={() => void sessions.fetchNextPage()}>{sessions.isFetchNextPageError ? "重试加载" : sessions.isFetchingNextPage ? "正在加载…" : "加载更多会话"}</Button>}
+    {sessions.hasNextPage && <Button variant="outline" className="self-center" disabled={sessions.isFetchingNextPage} onClick={() => void sessions.fetchNextPage()}>{sessions.isFetchNextPageError ? "重试加载" : sessions.isFetchingNextPage ? translateUi("正在加载…", "Loading…") : translateUi("加载更多会话", "Load more chats")}</Button>}
     <DeleteImpactDialog
-      confirmLabel="永久删除"
+      confirmLabel={translateUi("永久删除", "Delete permanently")}
       error={
         (deleteImpact.error instanceof Error ? deleteImpact.error.message : undefined) ??
         (confirmDelete.error instanceof Error ? confirmDelete.error.message : undefined)
@@ -443,8 +447,8 @@ export function LearningSessionsPage() {
       isLoading={deleteImpact.isPending && Boolean(deleteTarget)}
       objectLabel={
         deleteTarget?.kind === "batch"
-          ? `${deleteTarget.sessions.length} 个会话`
-          : deleteTarget?.session.title || "未命名会话"
+          ? translateUi("{v0} 个会话", "{v0} conversations", { v0: String(deleteTarget.sessions.length) })
+          : deleteTarget?.session.title || translateUi("未命名会话", "Untitled chat")
       }
       onConfirm={async () => {
         if (!deleteImpact.data) return;
@@ -454,7 +458,7 @@ export function LearningSessionsPage() {
         if (!open && !confirmDelete.isPending) setDeleteTarget(null);
       }}
       open={Boolean(deleteTarget)}
-      title={deleteTarget?.kind === "batch" ? `永久删除选中的 ${deleteTarget.sessions.length} 个会话？` : undefined}
+      title={deleteTarget?.kind === "batch" ? translateUi("永久删除选中的 {v0} 个会话？", "Permanently delete {v0} selected conversations?", { v0: String(deleteTarget.sessions.length) }) : undefined}
     />
   </PageFrame>;
 }

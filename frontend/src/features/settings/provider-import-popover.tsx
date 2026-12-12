@@ -1,6 +1,7 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, ChevronRight, FileUp, Loader2, RefreshCw, Search, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, FileUp, Loader2, RefreshCw, Search, Sparkles, TerminalSquare, X } from 'lucide-react';
 import { toast } from '@/lib/notifications';
 
 import { commitConfigPreview, getConfigSources, previewConfigSources, type ConfigCandidate, type ConfigPreview, type ConfigSource } from '@/api/provider-automation';
@@ -13,9 +14,9 @@ import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/compone
 import { parseConnectionFile, type FileConnection } from './provider-import-file';
 import './provider-import.css';
 
-type Source = 'ccswitch' | 'cherry' | 'file';
+type Source = 'ccswitch' | 'codex' | 'cherry' | 'file';
 type Connection = ConfigCandidate | FileConnection;
-const sourceLabels: Record<Source, string> = { ccswitch: 'CC Switch', cherry: 'Cherry Studio', file: '配置文件' };
+const sourceLabels: Record<Source, string> = { ccswitch: 'CC Switch', codex: 'Codex', cherry: 'Cherry Studio', file: '配置文件' };
 const sourceMatches = (source: ConfigSource, kind: Source) => kind === 'cherry'
   ? ['cherry', 'cherrystudio', 'cherry-studio'].includes(source.kind)
   : source.kind === kind;
@@ -24,11 +25,12 @@ const unavailableReason = (item: Connection) => 'config' in item ? item.reason
 
 function SourceMark({ source }: { source: Source }) {
   return <span className={`provider-import-mark provider-import-mark--${source}`} aria-hidden="true">
-    {source === 'ccswitch' ? <Sparkles className="size-5" /> : source === 'cherry' ? <span>✿</span> : <FileUp className="size-4" />}
+    {source === 'ccswitch' ? <Sparkles className="size-5" /> : source === 'codex' ? <TerminalSquare className="size-5" /> : source === 'cherry' ? <span>✿</span> : <FileUp className="size-4" />}
   </span>;
 }
 
 export function ImportProviderPopover() {
+  useUiLocale();
   const client = useQueryClient();
   const titleId = useId();
   const descriptionId = useId();
@@ -39,6 +41,7 @@ export function ImportProviderPopover() {
   const [open, setOpen] = useState(false);
   const [source, setSource] = useState<Source | null>(null);
   const [sources, setSources] = useState<ConfigSource[]>([]);
+  const [localSources, setLocalSources] = useState(false);
   const [preview, setPreview] = useState<ConfigPreview | null>(null);
   const [files, setFiles] = useState<FileConnection[]>([]);
   const [fileName, setFileName] = useState('');
@@ -66,7 +69,8 @@ export function ImportProviderPopover() {
       const result = await getConfigSources();
       if (version !== scanVersion.current) return;
       setSources(result.sources);
-      const ids = result.sources.filter(item => item.status === 'available' && (sourceMatches(item, 'ccswitch') || sourceMatches(item, 'cherry'))).map(item => item.id);
+      setLocalSources(result.scope === 'local_desktop');
+      const ids = result.sources.filter(item => item.status === 'available' && (sourceMatches(item, 'ccswitch') || sourceMatches(item, 'codex') || sourceMatches(item, 'cherry'))).map(item => item.id);
       if (ids.length) {
         const next = await previewConfigSources(ids);
         if (version === scanVersion.current) setPreview(next);
@@ -188,19 +192,20 @@ export function ImportProviderPopover() {
         <PopoverClose asChild><Button variant="ghost" size="icon-sm" disabled={commit.isPending} aria-label="关闭导入菜单"><X className="size-4" /></Button></PopoverClose>
       </header>
       {!source ? <div ref={sourcesList} className="provider-import-sources">
-        {(['ccswitch', 'cherry'] as const).map(kind => {
+        {(['ccswitch', 'codex', 'cherry'] as const).map(kind => {
           const count = candidatesFor(kind).length;
           const available = sources.some(item => sourceMatches(item, kind) && item.status === 'available');
           return <button key={kind} type="button" className="provider-import-source" disabled={scanning || busy || !count} onClick={() => chooseSource(kind)}>
             <SourceMark source={kind} /><span className="min-w-0 flex-1"><strong>{sourceLabels[kind]}</strong><span>{scanning ? '正在查找配置…' : count ? `发现 ${count} 项配置` : available ? '未发现可导入配置' : '未连接配置来源，可从文件导入'}</span></span><ChevronRight className="size-4" />
           </button>;
         })}
-        <button type="button" className="provider-import-source provider-import-source--file" disabled={busy} onClick={() => fileInput.current?.click()}><SourceMark source="file" /><span className="flex-1">{readingFile ? '正在读取文件…' : '从配置文件导入'}</span><ChevronRight className="size-4" /></button>
-        <p className="provider-import-source-note">自动发现仅使用已授权给此服务的配置。远程部署时，请选择电脑上导出的 JSON 文件。</p>
+        <button type="button" className="provider-import-source provider-import-source--file" disabled={busy} onClick={() => fileInput.current?.click()}><SourceMark source="file" /><span className="flex-1">{readingFile ? translateUi("正在读取文件…", "Loading files…") : '从配置文件导入'}</span><ChevronRight className="size-4" /></button>
+        <p className="provider-import-source-note">{localSources ? translateUi('本机配置只读扫描，导入前需确认，不会修改原工具配置。','Local configs are read-only. Review before importing; the original tools are not modified.') : '自动发现仅使用已授权给此服务的配置。远程部署时，请选择电脑上导出的 JSON 文件。'}</p>
+        {preview?.warnings.length ? <details className="provider-import-source-note"><summary>{translateUi('未导入的配置','Configs not imported')}</summary>{preview.warnings.slice(0,6).map(note => <p key={note} className="mt-2 break-words">{note}</p>)}</details> : null}
       </div> : <>
         <div className="provider-import-tools">
           <div className="relative"><Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" /><Input ref={searchInput} aria-label="搜索连接" placeholder="搜索名称或地址" className="h-9 pl-9" value={search} onChange={event => setSearch(event.target.value)} /></div>
-          <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-muted-foreground"><label className="flex cursor-pointer items-center gap-2"><Checkbox checked={onlyAvailable} onCheckedChange={checked => setOnlyAvailable(checked === true)} /><span>仅显示可导入</span></label><button type="button" className="hover:text-foreground disabled:opacity-50" disabled={busy || !selectable.length} onClick={() => setSelected(current => allVisibleSelected ? current.filter(id => !selectable.some(item => item.id === id)) : [...new Set([...current, ...selectable.map(item => item.id)])])}>{allVisibleSelected ? '取消全选' : '全选'}</button></div>
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-muted-foreground"><label className="flex cursor-pointer items-center gap-2"><Checkbox checked={onlyAvailable} onCheckedChange={checked => setOnlyAvailable(checked === true)} /><span>仅显示可导入</span></label><button type="button" className="hover:text-foreground disabled:opacity-50" disabled={busy || !selectable.length} onClick={() => setSelected(current => allVisibleSelected ? current.filter(id => !selectable.some(item => item.id === id)) : [...new Set([...current, ...selectable.map(item => item.id)])])}>{allVisibleSelected ? translateUi("取消全选", "Deselect all") : translateUi("全选", "Select all")}</button></div>
         </div>
         <div className="provider-import-list" aria-label="可导入连接" aria-busy={scanning}>
           {scanning ? <p className="provider-import-empty"><Loader2 className="size-4 animate-spin" />正在查找连接…</p> : visible.length ? visible.map(item => {
@@ -217,7 +222,7 @@ export function ImportProviderPopover() {
       {error ? <p role="alert" className="provider-import-error">{error}</p> : null}
       {source && preview?.warnings.length && source !== 'file' ? <p className="provider-import-source-note px-4 pb-3">部分配置未能读取，可改用导出的 JSON 文件。</p> : null}
       <footer className="provider-import-footer">
-        {source ? <><span className="mr-auto text-xs text-muted-foreground" aria-live="polite">已选择 {selected.length} 项</span><Button variant="ghost" size="sm" disabled={busy || !selected.length} onClick={() => setSelected([])}>清空</Button><Button size="sm" disabled={busy || scanning || !selected.length} onClick={() => { setError(''); commit.mutate(); }}>{commit.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}{commit.isPending ? '正在导入…' : `导入 ${selected.length} 项`}</Button></> : <Button variant="ghost" size="sm" className="ml-auto gap-1.5" disabled={scanning || busy} onClick={() => void scan()}><RefreshCw className={`size-3.5 ${scanning ? 'animate-spin' : ''}`} />重新扫描</Button>}
+        {source ? <><span className="mr-auto text-xs text-muted-foreground" aria-live="polite">已选择 {selected.length} {translateUi("项", " items")}</span><Button variant="ghost" size="sm" disabled={busy || !selected.length} onClick={() => setSelected([])}>{translateUi("清空", "Clear")}</Button><Button size="sm" disabled={busy || scanning || !selected.length} onClick={() => { setError(''); commit.mutate(); }}>{commit.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}{commit.isPending ? '正在导入…' : `导入 ${selected.length} 项`}</Button></> : <Button variant="ghost" size="sm" className="ml-auto gap-1.5" disabled={scanning || busy} onClick={() => void scan()}><RefreshCw className={`size-3.5 ${scanning ? 'animate-spin' : ''}`} />重新扫描</Button>}
       </footer>
     </PopoverContent>
   </Popover>;

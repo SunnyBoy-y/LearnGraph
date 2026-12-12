@@ -174,6 +174,7 @@ class PracticeSessionCreateRequest(BaseModel):
     # Free practise can reuse an existing generated batch instead of paying for
     # a new generation.
     generation_batch_id: str | None = None
+    generation_batch_ids: list[str] = Field(default_factory=list, max_length=30)
 
 
 class PracticeAnswerRequest(BaseModel):

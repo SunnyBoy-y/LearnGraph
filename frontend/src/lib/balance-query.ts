@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi } from '@/lib/i18n'
 import {
   executeProviderBalanceQuery,
   saveProviderBalanceQueryResult,
@@ -120,7 +122,7 @@ export const BALANCE_QUERY_PRESETS: BalanceQueryPreset[] = [
   },
   {
     id: "custom",
-    label: "自定义",
+    get label() { return translateUi("自定义", "Custom") },
     script: `({
   request: {
     url: "{{baseUrl}}/",
@@ -215,9 +217,9 @@ export async function persistCustomBalanceResult(
 
 export function relativeTimeLabel(iso: string): string {
   const elapsedMs = Date.now() - new Date(iso).getTime();
-  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return "刚刚";
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return translateUi("刚刚", "Just now");
   const minutes = Math.floor(elapsedMs / 60_000);
-  if (minutes < 1) return "刚刚";
+  if (minutes < 1) return translateUi("刚刚", "Just now");
   if (minutes < 60) return `${minutes} 分钟前`;
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours} 小时前`;
@@ -239,7 +241,7 @@ export function formatBalanceQuerySummary(
 
 export function formatBalanceAmount(value: number): string {
   return Math.abs(value) >= 10_000
-    ? Math.round(value).toLocaleString("zh-CN")
+    ? Math.round(value).toLocaleString(uiLocale())
     : value.toFixed(2);
 }
 

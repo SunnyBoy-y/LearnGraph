@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState } from "react";
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -152,6 +153,7 @@ export function SkillTranslateDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  useUiLocale();
   const [preset, setPreset] = useState<string>(
     () => matchPresetLocale(defaultLocale()) ?? CUSTOM_LOCALE,
   );
@@ -239,7 +241,7 @@ export function SkillTranslateDialog({
               size="sm"
             >
               <Languages className="size-4" />
-              {translate.isPending ? "翻译中…" : "翻译"}
+              {translate.isPending ? translateUi("翻译中…", "Translating…") : translateUi("翻译", "Translate")}
             </Button>
             <Button onClick={applyBrowserLocale} size="sm" variant="ghost">
               使用浏览器语言
@@ -265,6 +267,7 @@ export function SkillTranslateDialog({
 
 /** 市场 tab：ClawHub 公开目录与版本固定安装。 */
 export function MarketPanel({ onInstalled }: { onInstalled?: () => void }) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const [marketQuery, setMarketQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -317,7 +320,7 @@ export function MarketPanel({ onInstalled }: { onInstalled?: () => void }) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <SectionHeading title="ClawHub 市场" description="浏览热门 Skill，或搜索 ClawHub 公开目录 · 安装后需授权" />
         <Button disabled={busy} onClick={() => refreshMarket.mutate()} size="sm" variant="outline">
-          <RefreshCcw className={busy ? "size-4 animate-spin" : "size-4"} />刷新列表
+          <RefreshCcw className={busy ? "size-4 animate-spin" : "size-4"} />{translateUi("刷新列表", "Refresh")}
         </Button>
       </div>
       <div className="relative">
@@ -347,7 +350,7 @@ export function MarketPanel({ onInstalled }: { onInstalled?: () => void }) {
                 {card.installable && !card.version && <Badge variant="outline">安装时获取版本</Badge>}
               </div>
               <div className="mt-auto flex flex-wrap items-center gap-3 pt-4">
-                <Button size="xs" variant="outline" onClick={() => setDetailCard(card)}>查看详情</Button>
+                <Button size="xs" variant="outline" onClick={() => setDetailCard(card)}>{translateUi("查看详情", "View details")}</Button>
                 <Button disabled={installMarket.isPending || !card.installable || busy || marketQuery.trim() !== debouncedQuery} onClick={() => installMarket.mutate(card)} size="xs">
                   <Download className="size-3" />{installMarket.isPending && installMarket.variables?.market_id === card.market_id ? "安装中…" : "安装"}
                 </Button>
@@ -358,12 +361,12 @@ export function MarketPanel({ onInstalled }: { onInstalled?: () => void }) {
         </div> : <p className="py-10 text-center text-sm text-muted-foreground">{debouncedQuery ? "ClawHub 中没有匹配的 Skill，试试其他关键词。" : "当前页暂无条目，可继续翻页或刷新列表。"}</p>}
       </>}
         <div className="flex items-center justify-between gap-2 pt-1">
-          <Button disabled={marketPage <= 1 || busy} onClick={() => setMarketPage((page) => Math.max(1, page - 1))} size="sm" variant="outline"><ChevronLeft className="size-4" />上一页</Button>
-          <span className="text-xs text-muted-foreground">第 {marketPage} 页</span>
+          <Button disabled={marketPage <= 1 || busy} onClick={() => setMarketPage((page) => Math.max(1, page - 1))} size="sm" variant="outline"><ChevronLeft className="size-4" />{translateUi("上一页", "Previous page")}</Button>
+          <span className="text-xs text-muted-foreground">{translateUi("第", "No. ")} {marketPage} {translateUi("页", " page")}</span>
           <Button disabled={!hasNext || busy} onClick={() => {
             if (!debouncedQuery) setCursors((previous) => [...previous.slice(0, marketPage), data?.next_cursor ?? undefined]);
             setMarketPage((page) => page + 1);
-          }} size="sm" variant="outline">下一页<ChevronRight className="size-4" /></Button>
+          }} size="sm" variant="outline">{translateUi("下一页", "Next page")}<ChevronRight className="size-4" /></Button>
         </div>
       <SkillMarketDetailDialog card={detailCard} onClose={() => setDetailCard(null)} installing={installMarket.isPending} onInstall={(detail) => {
         if (detailCard) installMarket.mutate({ ...detailCard, version: detail.version });
@@ -561,6 +564,7 @@ export function LocalProbePanel({ onInstalled, configureOnly = false }: { onInst
 
 /** URL 导入 tab：GitHub / skills.sh 引用，commit 锁定安装（含安装前扫描预览）。 */
 function UrlImportPanel({ onImported }: { onImported?: () => void }) {
+  useUiLocale();
   const [reference, setReference] = useState("");
   const [preview, setPreview] = useState<SkillGitHubPreview | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -630,7 +634,7 @@ function UrlImportPanel({ onImported }: { onImported?: () => void }) {
           size="sm"
           variant="outline"
         >
-          {previewMutation.isPending ? "解析中…" : "预览"}
+          {previewMutation.isPending ? "解析中…" : translateUi("预览", "Preview")}
         </Button>
       </div>
       {preview ? (
@@ -730,7 +734,7 @@ function UrlImportPanel({ onImported }: { onImported?: () => void }) {
               className="mt-2 font-mono text-xs"
               onChange={(event) => setSkillKey(event.currentTarget.value)}
               pattern="[a-z0-9][a-z0-9._-]{1,79}"
-              placeholder="自动"
+              placeholder={translateUi("自动", "Auto")}
               value={skillKey}
             />
           </Label>
@@ -756,6 +760,7 @@ function UrlImportPanel({ onImported }: { onImported?: () => void }) {
 
 /** npx 命令导入 tab：粘贴 `npx skills add …`，服务端等价安装（不执行 npx）。 */
 function NpxImportPanel({ onImported }: { onImported?: () => void }) {
+  useUiLocale();
   const [command, setCommand] = useState("");
   const [result, setResult] = useState<SkillNpxImportResult | null>(null);
 
@@ -821,7 +826,7 @@ function NpxImportPanel({ onImported }: { onImported?: () => void }) {
           ) : null}
           {result.skipped.length ? (
             <div>
-              <p className="font-medium">已跳过</p>
+              <p className="font-medium">{translateUi("已跳过", "Skipped")}</p>
               <ul className="mt-1 space-y-0.5 text-muted-foreground">
                 {result.skipped.map((item) => (
                   <li key={`${item.target}:${item.reason}`}>
@@ -839,6 +844,7 @@ function NpxImportPanel({ onImported }: { onImported?: () => void }) {
 
 /** 压缩包导入 tab：上传 zip，仅提取 UTF-8 文本文件。 */
 function ArchiveImportPanel({ onImported }: { onImported?: () => void }) {
+  useUiLocale();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [fileName, setFileName] = useState("");
   const [fileSize, setFileSize] = useState(0);
@@ -926,7 +932,7 @@ function ArchiveImportPanel({ onImported }: { onImported?: () => void }) {
             className="mt-2 font-mono text-xs"
             onChange={(event) => setSkillKey(event.currentTarget.value)}
             pattern="[a-z0-9][a-z0-9._-]{1,79}"
-            placeholder="自动"
+            placeholder={translateUi("自动", "Auto")}
             value={skillKey}
           />
         </Label>
@@ -935,7 +941,7 @@ function ArchiveImportPanel({ onImported }: { onImported?: () => void }) {
           <Input
             className="mt-2"
             onChange={(event) => setName(event.currentTarget.value)}
-            placeholder="自动"
+            placeholder={translateUi("自动", "Auto")}
             value={name}
           />
         </Label>
@@ -961,6 +967,7 @@ function FileEditorPanel({
   onImported?: () => void;
   onCreatedPackage?: (skill: Skill) => void;
 }) {
+  useUiLocale();
   const [skillKey, setSkillKey] = useState("my-custom-skill");
   const [name, setName] = useState("My custom skill");
   const [extraPath, setExtraPath] = useState("scripts/hello.py");
@@ -1015,7 +1022,7 @@ function FileEditorPanel({
             />
           </Label>
           <Label>
-            显示名称
+            {translateUi("显示名称", "Display name")}
             <Input
               className="mt-2"
               onChange={(event) => setName(event.currentTarget.value)}
@@ -1050,7 +1057,7 @@ function FileEditorPanel({
               />
             </Label>
             <Label>
-              内容
+              {translateUi("内容", "Content")}
               <Textarea
                 className="mt-2 min-h-28 font-mono text-xs"
                 onChange={(event) =>
@@ -1102,7 +1109,7 @@ function FileEditorPanel({
             />
           </Label>
           <Label>
-            名称
+            {translateUi("名称", "Name")}
             <Input
               className="mt-2"
               onChange={(event) => setQuickName(event.currentTarget.value)}
@@ -1127,7 +1134,7 @@ function FileEditorPanel({
             variant="secondary"
           >
             <FilePlus2 className="size-4" />
-            {createMutation.isPending ? "创建中…" : "创建并进入编辑"}
+            {createMutation.isPending ? translateUi("创建中…", "Creating…") : "创建并进入编辑"}
           </Button>
         </div>
       </div>

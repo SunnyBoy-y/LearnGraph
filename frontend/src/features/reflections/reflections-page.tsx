@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
@@ -86,9 +87,9 @@ import "./reflections.css";
 
 const WEEKDAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"];
 const PERIOD_LABELS: Record<ReflectionPeriodType, string> = {
-  daily: "每日",
-  weekly: "每周",
-  monthly: "每月",
+  get daily() { return translateUi("每日", "Daily") },
+  get weekly() { return translateUi("每周", "Weekly") },
+  get monthly() { return translateUi("每月", "Monthly") },
 };
 const REPORT_TITLE_LABELS: Record<ReflectionPeriodType, string> = {
   daily: "我的一天",
@@ -149,7 +150,7 @@ function formatChinesePeriodDate(periodType: ReflectionPeriodType, periodKey: st
   if (periodType === "daily" && /^\d{4}-\d{2}-\d{2}$/.test(periodKey)) {
     const [y, m, d] = periodKey.split("-").map(Number);
     const dt = new Date(y, m - 1, d);
-    const weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
+    const weekdays = [translateUi("星期日", "Sunday"), translateUi("星期一", "Monday"), translateUi("星期二", "Tuesday"), translateUi("星期三", "Wednesday"), translateUi("星期四", "Thursday"), translateUi("星期五", "Friday"), translateUi("星期六", "Saturday")];
     return `${m} 月 ${d} 日 · ${weekdays[dt.getDay()]}`;
   }
   if (periodType === "weekly") {
@@ -169,6 +170,7 @@ function getMonthGridOffset(year: number, month: number): number {
 }
 
 export function ReflectionsPage() {
+  useUiLocale();
   const { workspaceId = "", reportId: routeReportId } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -268,13 +270,11 @@ export function ReflectionsPage() {
     }
   }, [prefsQuery.data]);
 
-  // Default select all pending candidates whenever active report changes
+  // Reset candidate selections whenever active report changes (never default-check)
   const activeReport: ReflectionReportDetail | undefined = reportDetailQuery.data;
   useEffect(() => {
     if (activeReport) {
-      setSelectedCandidateIds(
-        activeReport.candidates.filter((c) => c.status === "pending").map((c) => c.id),
-      );
+      setSelectedCandidateIds([]);
       setNotesDraft(activeReport.manual_notes_text || "");
       setShareDraft(
         activeReport.share_snippet ||
@@ -335,7 +335,7 @@ export function ReflectionsPage() {
       setNotesOpen(false);
       toast.success("已保存补充记录");
     },
-    onError: (err: Error) => toast.error(err.message || "保存失败"),
+    onError: (err: Error) => toast.error(err.message || translateUi("保存失败", "Failed to save")),
   });
 
   const confirmCandidatesMutation = useMutation({
@@ -609,7 +609,7 @@ export function ReflectionsPage() {
                         <ChevronLeft className="h-4 w-4" />
                       </Button>
                       <span className="reflections-cal-month">
-                        {calYear} 年 {calMonth} 月
+                        {calYear} {translateUi("年", " year ")} {calMonth} {translateUi("月", " month ")}
                       </span>
                       <Button
                         size="icon"
@@ -691,7 +691,7 @@ export function ReflectionsPage() {
                       <div className="reflections-recent-meta">
                         <span>{item.period_key}</span>
                         {item.pending_candidate_count > 0 && (
-                          <span>+{item.pending_candidate_count} 待确认</span>
+                          <span>+{item.pending_candidate_count} {translateUi("待确认", "Awaiting confirmation")}</span>
                         )}
                       </div>
                       <div className="reflections-recent-headline">{item.headline}</div>
@@ -699,7 +699,7 @@ export function ReflectionsPage() {
                   ))}
                   {reportsListQuery.data && reportsListQuery.data.length === 0 && (
                     <div className="px-2 py-3 text-center text-xs text-muted-foreground">
-                      暂无{PERIOD_LABELS[periodType]}记录
+                      {translateUi("暂无", "None yet")}{PERIOD_LABELS[periodType]}记录
                     </div>
                   )}
                 </div>
@@ -913,7 +913,7 @@ export function ReflectionsPage() {
                     onClick={() => setShareOpen(true)}
                   >
                     <Share2 className="mr-1 h-3.5 w-3.5" />
-                    分享
+                    {translateUi("分享", "Share")}
                   </Button>
                   <Button
                     size="sm"
@@ -927,7 +927,7 @@ export function ReflectionsPage() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    title="重新生成"
+                    title={translateUi("重新生成", "Regenerate")}
                     disabled={generateMutation.isPending}
                     onClick={() =>
                       generateMutation.mutate({
@@ -939,7 +939,7 @@ export function ReflectionsPage() {
                     }
                   >
                     <RefreshCw className="mr-1 h-3.5 w-3.5" />
-                    重新生成
+                    {translateUi("重新生成", "Regenerate")}
                   </Button>
                 </div>
               </header>
@@ -1207,10 +1207,10 @@ export function ReflectionsPage() {
                                     <span className="reflections-takeaway-title">{prop.title}</span>
                                     <span className={`diary-status-pill is-${prop.status}`}>
                                       {prop.status === "applied"
-                                        ? "已启用"
+                                        ? translateUi("已启用", "Enabled")
                                         : prop.status === "rolled_back"
                                           ? "已回滚"
-                                          : "待确认"}
+                                          : translateUi("待确认", "Awaiting confirmation")}
                                     </span>
                                   </div>
                                   <div className="reflections-takeaway-detail">{prop.summary}</div>
@@ -1263,10 +1263,32 @@ export function ReflectionsPage() {
                       {/* Candidate Memories */}
                       {activeReport.candidates.length > 0 && (
                         <section className="reflections-section">
-                          <h3 className="reflections-section-title">
-                            <Brain className="h-4 w-4" />
-                            发现了 {activeReport.candidates.length} 条候选记忆
-                          </h3>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h3 className="reflections-section-title">
+                              <Brain className="h-4 w-4" />
+                              发现了 {activeReport.candidates.length} 条候选记忆
+                            </h3>
+                            {pendingCandidates.length > 0 && (
+                              <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                                <Checkbox
+                                  aria-label="全选候选记忆"
+                                  checked={
+                                    pendingCandidates.every((c) => selectedCandidateIds.includes(c.id))
+                                      ? true
+                                      : pendingCandidates.some((c) => selectedCandidateIds.includes(c.id))
+                                        ? "indeterminate"
+                                        : false
+                                  }
+                                  onCheckedChange={(val) =>
+                                    setSelectedCandidateIds(
+                                      val === true ? pendingCandidates.map((c) => c.id) : [],
+                                    )
+                                  }
+                                />
+                                {translateUi("全选", "Select all")}
+                              </label>
+                            )}
+                          </div>
                           <div className="reflections-candidate-list">
                             {activeReport.candidates.map((cand) => {
                               const checked = selectedCandidateIds.includes(cand.id);
@@ -1354,7 +1376,7 @@ export function ReflectionsPage() {
                               ) : (
                                 <Check className="mr-1.5 h-4 w-4" />
                               )}
-                              确认 {selectedCandidateIds.length} 条记忆并写入长期记忆
+                              {translateUi("确认", "Confirm")} {selectedCandidateIds.length} 条记忆并写入长期记忆
                             </Button>
                           )}
                         </section>
@@ -1432,9 +1454,9 @@ export function ReflectionsPage() {
                                 className="chat-composer__microphone"
                                 disabled={followupMutation.isPending}
                                 onClick={followupDictation.toggleDictation}
-                                aria-label={followupDictation.isListening ? "停止语音输入" : "开始语音输入"}
+                                aria-label={followupDictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("开始语音输入", "Start dictation")}
                                 aria-pressed={followupDictation.isListening}
-                                title={followupDictation.isListening ? "停止语音输入" : "语音输入"}
+                                title={followupDictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("语音输入", "Voice input")}
                               >
                                 <Mic className="h-4 w-4" />
                               </Button>
@@ -1725,10 +1747,32 @@ export function ReflectionsPage() {
                   <div className="mt-3 space-y-4">
                     {activeReport.candidates.length > 0 && (
                       <div>
-                        <h3 className="reflections-section-title">
-                          <Brain className="h-4 w-4" />
-                          发现了 {activeReport.candidates.length} 条候选记忆
-                        </h3>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="reflections-section-title">
+                            <Brain className="h-4 w-4" />
+                            发现了 {activeReport.candidates.length} 条候选记忆
+                          </h3>
+                          {pendingCandidates.length > 0 && (
+                            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                              <Checkbox
+                                aria-label="全选候选记忆"
+                                checked={
+                                  pendingCandidates.every((c) => selectedCandidateIds.includes(c.id))
+                                    ? true
+                                    : pendingCandidates.some((c) => selectedCandidateIds.includes(c.id))
+                                      ? "indeterminate"
+                                      : false
+                                }
+                                onCheckedChange={(val) =>
+                                  setSelectedCandidateIds(
+                                    val === true ? pendingCandidates.map((c) => c.id) : [],
+                                  )
+                                }
+                              />
+                              {translateUi("全选", "Select all")}
+                            </label>
+                          )}
+                        </div>
                         <div className="reflections-candidate-list">
                           {activeReport.candidates.map((cand) => {
                             const checked = selectedCandidateIds.includes(cand.id);
@@ -1805,7 +1849,7 @@ export function ReflectionsPage() {
                             ) : (
                               <Check className="mr-1.5 h-4 w-4" />
                             )}
-                            确认 {selectedCandidateIds.length} 条记忆并写入长期记忆
+                            {translateUi("确认", "Confirm")} {selectedCandidateIds.length} 条记忆并写入长期记忆
                           </Button>
                         )}
                       </div>
@@ -1897,9 +1941,9 @@ export function ReflectionsPage() {
                         className="chat-composer__microphone"
                         disabled={followupMutation.isPending}
                         onClick={followupDictation.toggleDictation}
-                        aria-label={followupDictation.isListening ? "停止语音输入" : "开始语音输入"}
+                        aria-label={followupDictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("开始语音输入", "Start dictation")}
                         aria-pressed={followupDictation.isListening}
-                        title={followupDictation.isListening ? "停止语音输入" : "语音输入"}
+                        title={followupDictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("语音输入", "Voice input")}
                       >
                         <Mic className="h-4 w-4" />
                       </Button>
@@ -1934,8 +1978,8 @@ export function ReflectionsPage() {
             <div className="reflections-segmented" role="tablist" aria-label="分享渠道">
               {(
                 [
-                  { id: "wechat", label: "微信" },
-                  { id: "feishu", label: "飞书" },
+                  { id: "wechat", label: translateUi("微信", "WeChat") },
+                  { id: "feishu", label: translateUi("飞书", "Feishu") },
                 ] as const
               ).map((ch) => (
                 <button
@@ -1984,7 +2028,7 @@ export function ReflectionsPage() {
               ) : (
                 <Send className="mr-1.5 h-3.5 w-3.5" />
               )}
-              发送到{shareChannel === "wechat" ? "微信" : "飞书"}
+              发送到{shareChannel === "wechat" ? translateUi("微信", "WeChat") : translateUi("飞书", "Feishu")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2123,7 +2167,31 @@ export function ReflectionsPage() {
 
             {/* Excluded Sessions */}
             <div className="flex flex-col gap-2 border-t pt-4">
-              <Label className="text-sm font-medium">排除指定会话</Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-sm font-medium">排除指定会话</Label>
+                {(sessionsQuery.data ?? []).length > 0 && (() => {
+                  const visibleExcluded = (sessionsQuery.data ?? []).slice(0, 15);
+                  const allExcluded = visibleExcluded.every((s) => prefExcludedIds.includes(s.id));
+                  const someExcluded = !allExcluded && visibleExcluded.some((s) => prefExcludedIds.includes(s.id));
+                  return (
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                      <Checkbox
+                        aria-label="全选可排除会话"
+                        checked={allExcluded ? true : someExcluded ? "indeterminate" : false}
+                        onCheckedChange={(val) => {
+                          const visibleIds = visibleExcluded.map((s) => s.id);
+                          setPrefExcludedIds((prev) =>
+                            val === true
+                              ? [...new Set([...prev, ...visibleIds])]
+                              : prev.filter((id) => !visibleIds.includes(id)),
+                          );
+                        }}
+                      />
+                      {translateUi("全选", "Select all")}
+                    </label>
+                  );
+                })()}
+              </div>
               <div className="text-xs text-muted-foreground">
                 勾选的会话不会参与回顾统计、AI 点评或候选记忆提取。
               </div>
@@ -2153,7 +2221,7 @@ export function ReflectionsPage() {
 
           <DialogFooter>
             <Button variant="ghost" onClick={() => setSettingsOpen(false)}>
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button disabled={savePrefsMutation.isPending} onClick={() => savePrefsMutation.mutate()}>
               保存设置

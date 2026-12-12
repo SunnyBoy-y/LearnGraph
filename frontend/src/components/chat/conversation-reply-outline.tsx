@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { jumpToReplyHeading, readReplyOutline, ReplyOutline, sameHeadings } from "./message-reading";
+import { affectsReplyHeadings, jumpToReplyHeading, readReplyOutline, ReplyOutline, sameHeadings } from "./message-reading";
 
 type Headings = ReturnType<typeof readReplyOutline>["headings"];
 const switchMargin = 12;
@@ -30,12 +30,17 @@ export function ConversationReplyOutline({ sessionId }: { sessionId: string }) {
     let nearEnd = false;
     let found: Headings = [];
     let dirty = true;
+    let headingCount = 0;
+    let rows: HTMLElement[] | undefined;
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure(); });
     };
     const updateHeadings = () => { dirty = true; schedule(); };
-    const replyChanges = new MutationObserver(updateHeadings);
-    const rowChanges = new MutationObserver(schedule);
+    const replyChanges = new MutationObserver(records => {
+      if (headingCount === 2 || affectsReplyHeadings(records)) dirty = true;
+      schedule(); // Even prose can move an existing heading vertically.
+    });
+    const rowChanges = new MutationObserver(() => { rows = undefined; schedule(); });
     rowChanges.observe(content, { childList: true });
 
     const measure = () => {
@@ -58,10 +63,23 @@ export function ConversationReplyOutline({ sessionId }: { sessionId: string }) {
       const maxScroll = scroll.scrollHeight - scroll.clientHeight;
       // The last short reply may not reach the reading line before the scroll limit.
       nearEnd = maxScroll > 2 && maxScroll - scroll.scrollTop <= (nearEnd ? 18 : 6);
-      for (const child of content.children) {
-        if (!(child instanceof HTMLElement) || !child.hasAttribute("data-message-mount-id")) continue;
+      // Message mounts are direct children in normal, top-to-bottom column
+      // flow. Find the viewport's first possible row without measuring old
+      // off-screen messages every time a token arrives or the user scrolls.
+      rows ??= Array.from(content.children).filter((child): child is HTMLElement =>
+        child instanceof HTMLElement && child.hasAttribute("data-message-mount-id"));
+      let start = 0;
+      let end = rows.length;
+      while (start < end) {
+        const mid = (start + end) >>> 1;
+        if (rows[mid].getBoundingClientRect().bottom <= top) start = mid + 1;
+        else end = mid;
+      }
+      for (let i = start; i < rows.length; i++) {
+        const child = rows[i];
         const box = child.getBoundingClientRect();
-        if (box.bottom <= top || box.top >= bottom || box.height <= 0) continue;
+        if (box.top >= bottom) break;
+        if (box.height <= 0) continue;
         if (nearEnd) {
           nextRow = child;
           continue;
@@ -79,14 +97,16 @@ export function ConversationReplyOutline({ sessionId }: { sessionId: string }) {
         currentRow = nextRow;
         if (nextRow) replyChanges.observe(nextRow, {
           childList: true, subtree: true, characterData: true, attributes: true,
-          attributeFilter: ["hidden", "aria-hidden", "open"],
+          attributeFilter: ["hidden", "aria-hidden", "open", "data-outline-heading", "class"],
         });
         dirty = true;
       }
       if (dirty) {
         dirty = false;
         const body = currentRow?.querySelector<HTMLElement>(".message-reading__body");
-        const next = body ? readReplyOutline(body).headings : [];
+        const result = body ? readReplyOutline(body) : undefined;
+        headingCount = result?.count ?? 0;
+        const next = result?.headings ?? [];
         found = next;
         setHeadings(previous => sameHeadings(previous, next) ? previous : next);
         if (next.length === 0) setExpanded(false);
@@ -98,7 +118,10 @@ export function ConversationReplyOutline({ sessionId }: { sessionId: string }) {
       setActive(chapter);
     };
 
-    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(updateHeadings);
+    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      if (headingCount === 2) dirty = true;
+      schedule();
+    });
     for (const node of [canvas, scroll, content, toolbar, dock]) if (node) resize?.observe(node);
     scroll.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", updateHeadings);

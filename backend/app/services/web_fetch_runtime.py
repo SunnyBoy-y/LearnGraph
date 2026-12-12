@@ -143,6 +143,24 @@ def web_fetch_runtime_status(
 ) -> WebFetchRuntimeView:
     """Settings plus effective channel status for the Provider 管理 UI."""
     runtime = get_web_fetch_runtime(db, workspace_id)
+    from app.services.desktop_shell import is_native_host
+    if is_native_host(settings):
+        from app.providers.factory import access_allow_all, _web_fetch_policy_domains
+        from app.services.desktop_browser import available_browser
+
+        browser = available_browser()
+        return WebFetchRuntimeView(
+            **runtime,
+            persisted=cached_workspace_setting_value(db, workspace_id, WEB_FETCH_RUNTIME_SETTING_KEY) is not None,
+            global_sandbox_gate=False, egress_enabled=True,
+            allowlist_count=len(_web_fetch_policy_domains(db, workspace_id)),
+            allow_all=access_allow_all(db, workspace_id), image_available=False,
+            sandbox_effective=False, remote_configured=_remote_fetch_configured(db, workspace_id),
+            hosted_configured=False, effective_channel="native", native_effective=True,
+            native_browser_available=browser is not None,
+            native_browser_name=("Microsoft Edge" if "msedge" in browser.name.lower() else
+                                 "Google Chrome" if "chrome" in browser.name.lower() else browser.stem) if browser else None,
+        )
     from app.providers.factory import (
         _qwen_companion_for_workspace,
         _sandbox_fetch_available,

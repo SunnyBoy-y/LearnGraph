@@ -160,4 +160,20 @@ describe("message links", () => {
     await screen.findByRole("button", { name: "预览链接：React 中文官方文档" });
     expect(screen.getByRole("button", { name: "查看引用来源：引用来源" })).toBeInTheDocument();
   });
+
+  it("links a sandbox download to the latest nonempty published file", async () => {
+    const part: MessagePart = {
+      id: "answer", type: "text", status: "completed",
+      content: "[下载 HTML 文件](sandbox:outputs/pelican-bike.html)",
+    };
+    const artifacts: MessagePart[] = [
+      { id: "empty", type: "sandbox_artifact", status: "completed", data: { path: "outputs/pelican-bike.html", file_id: "empty-file", size_bytes: 0 } },
+      { id: "ready", type: "sandbox_artifact", status: "completed", data: { path: "outputs/pelican-bike.html", file_id: "ready-file", size_bytes: 4188 } },
+    ];
+    renderWithProviders(<MessagePartRenderer part={part} siblingParts={[...artifacts, part]} />);
+    const link = await screen.findByRole("link", { name: "下载 HTML 文件" });
+    expect(link).toHaveAttribute("href", "/__sandbox_file__/ready-file/pelican-bike.html");
+    expect(link).toHaveClass("message-file-link");
+    expect(screen.queryByText(/blocked/)).not.toBeInTheDocument();
+  });
 });

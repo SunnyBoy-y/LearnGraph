@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from "react";
 import {
   AlertTriangle,
@@ -31,6 +32,7 @@ export function TurnErrorNotice({
   retryDisabled?: boolean;
   compactPending?: boolean;
 }) {
+  useUiLocale();
   const [showDetails, setShowDetails] = useState(false);
   const classified = classifyTurnError(error);
 
@@ -58,7 +60,7 @@ export function TurnErrorNotice({
                 onClick={onOpenProviderSettings}
               >
                 <Settings className="mr-1 size-3.5" />
-                打开模型配置
+                {translateUi("打开模型配置", "Open model settings")}
               </Button>
             ) : null}
 
@@ -70,7 +72,7 @@ export function TurnErrorNotice({
                 onClick={onCompactAndRetry}
               >
                 <Minimize2 className="mr-1 size-3.5" />
-                {compactPending ? "正在压缩上下文…" : "压缩上下文并重试"}
+                {compactPending ? translateUi("正在压缩上下文…", "Compacting context…") : translateUi("压缩上下文并重试", "Compact context and retry")}
               </Button>
             ) : null}
 
@@ -84,7 +86,7 @@ export function TurnErrorNotice({
                 onClick={onRetry}
               >
                 <RefreshCcw className="mr-1 size-3.5" />
-                重试
+                {translateUi("重试", "Retry")}
               </Button>
             ) : null}
 
@@ -95,7 +97,7 @@ export function TurnErrorNotice({
                 onClick={onOpenProviderSettings}
               >
                 <Settings className="mr-1 size-3.5" />
-                检查模型配置
+                {translateUi("检查模型配置", "Check model settings")}
               </Button>
             ) : null}
 
@@ -110,7 +112,7 @@ export function TurnErrorNotice({
               ) : (
                 <ChevronRight className="size-3.5" />
               )}
-              查看技术详情
+              {translateUi("查看技术详情", "View technical details")}
             </button>
           </div>
 

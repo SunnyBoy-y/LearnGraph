@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { LoaderCircle, Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ export function SuggestedPromptContent({
   isUnavailable: boolean;
   onConfigureProvider: () => void;
 }) {
+  useUiLocale();
   // 即便模型/Provider 不可用，也展示记忆或中文默认提示，避免空白或英文占位。
   // 生成失败由页面级 toast 提示；推荐问题区域不渲染错误文案。
   if (!isPending && !isUnavailable && !prompts.length) return null;
@@ -34,17 +36,17 @@ export function SuggestedPromptContent({
             aria-hidden="true"
             className="chat-suggestions__spinner size-3.5 shrink-0"
           />
-          <span>正在生成问题提示…</span>
+          <span>{translateUi("正在生成问题提示…", "Generating suggested questions…")}</span>
         </div>
       ) : isUnavailable && !prompts.length ? (
         <div className="chat-suggestions__status chat-suggestions__status--unavailable">
-          <span>需配置真实模型 Provider</span>
+          <span>{translateUi("需配置真实模型 Provider", "Configure a real model provider")}</span>
           <Button onClick={onConfigureProvider} size="xs" variant="outline">
-            前往设置
+            {translateUi("前往设置", "Open settings")}
           </Button>
         </div>
       ) : (
-        <div aria-label="推荐问题" className="chat-empty-state__prompts">
+        <div aria-label={translateUi("推荐问题", "Suggested questions")} className="chat-empty-state__prompts">
           {prompts.map((prompt) => (
             <button
               className="chat-empty-state__prompt"
@@ -75,13 +77,14 @@ export function FollowUpPrompts({
   isUnavailable: boolean;
   onConfigureProvider: () => void;
 }) {
+  useUiLocale();
   if (!prompts.length && !isPending && !isUnavailable) return null;
 
   return (
-    <section aria-label="对话问题提示" className="chat-follow-up-prompts">
+    <section aria-label={translateUi("对话问题提示", "Conversation suggestions")} className="chat-follow-up-prompts">
       <div className="chat-follow-up-prompts__label">
         <Sparkles aria-hidden="true" className="size-3.5" />
-        <span>接下来可以问</span>
+        <span>{translateUi("接下来可以问", "Ask next")}</span>
       </div>
       <SuggestedPromptContent
         disabled={isPending}

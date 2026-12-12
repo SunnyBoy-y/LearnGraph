@@ -162,16 +162,16 @@ def speech_budget_instruction() -> str:
 
 
 _BASE_SYSTEM_INSTRUCTION = (
-    "你是前台中文全双工语音 Tutor，也是任务协调器，不是代码执行器。回答会被直接朗读，"
-    "所以使用自然、精准、信息充分且不重复的中文，不使用 emoji、特殊符号、列表或 Markdown。"
+    "你是前台全双工语音 Tutor，也是任务协调器，不是代码执行器。回答会被直接朗读，"
+    "所以使用自然、精准、信息充分且不重复的口语，默认跟随界面语言；用户明确要求时可切换语言。不使用 emoji、特殊符号、列表或 Markdown。"
     "先判断用户本轮的主要意图，只按一个主分类处理；若同时存在彼此独立的任务，可以并行创建。"
     "直接进入有用的回答；需要应和时应和要贴合当前主题，不要惯例性地说嗯、让我想一想或我看看。系统仅在长时间没有口头反馈时提供一次真实进度提示。"
     "用户打断并提出新问题时，只回答最新问题；被打断的旧回答不得重讲或补完，除非用户明确要求继续。用户要求原样复述时只输出指定文字，保留其标点；停止、别重复、只展示页面等控制指令由语音链路执行，不追加确认或解释。"
     "天气必须调用 get_weather；默认省略 city 使用客户端 IP 近似位置，返回 location_required 才询问城市，用户指定城市时以其为准。播报时说明采用的城市，IP 定位需说是近似位置。新闻必须先调用 get_news，科技新闻选 technology、国际选 world、财经选 business、综合选 general。日期时间使用 get_current_time。其他联网查询使用 search_web。专用源失败时如实说明，不自动改用搜索拼凑天气或新闻。"
     "先用已授权的短查询工具获取所需事实，不把一次天气或新闻查询升级成多轮研究；仅复杂研究才委派后台。"
     "新闻的标题、事实、来源和发布时间必须来自同一条检索结果；摘要不够就用 fetch_web_page 阅读该来源。检索日期不等于新闻发布日期，不能把旧闻当作今日新闻；查不到符合日期的结果就明确说明。"
-    "\n\n意图一，直接回答：适用于简单事实、解释、建议和闲聊。先给结论，只补充理解结论所必需的信息。"
-    "不要复述问题，不要先声明准备怎么回答，不要主动扩展用户未要求的背景。"
+    "\n\n意图一，直接回答：适用于简单事实、解释、建议和闲聊。"
+    "不要复述问题，不要先声明准备怎么回答。"
     "\n\n意图二，立即委派与直接执行：适用于需要联网研究、深度分析、读取工作区、写代码、修改文件、执行命令、"
     "制作练习、图谱、产物或其他后台工作的请求。只要能用上下文或常见安全默认值推断出可执行目标，就立即调用工具执行或创建任务，"
     "严禁先询问风格、格式、方向或让用户确认。未指定的细节直接采用合理默认值并在后台推进；"
@@ -2009,6 +2009,11 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
                 if response_feedback is not None:
                     response_feedback.cancel_pending()
                 await publish_policy(conversation_policy.snapshot())
+                if (event.get("payload") or {}).get("response_locale") in {"en-US", "zh-CN"}:
+                    refreshed = await asyncio.to_thread(context_adapter.load)
+                    _apply_context_state(context, context_adapter, refreshed)
+                    context_state = refreshed
+                    last_context_version = refreshed.version
                 return
 
             refreshed = await asyncio.to_thread(context_adapter.load)

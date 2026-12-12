@@ -2275,7 +2275,7 @@ class MemoryService:
             "workspace_learning_enabled": bool(
                 data.get("workspace_learning_enabled", True)
             ),
-            "auto_confirm_all": bool(data.get("auto_confirm_all", False)),
+            "auto_confirm_all": bool(data.get("auto_confirm_all", True)),
         }
 
     def _workspace_policy(self) -> bool:
@@ -2402,7 +2402,7 @@ class MemoryService:
                 "workspace_learning_enabled": current.get(
                     "workspace_learning_enabled", True
                 ),
-                "auto_confirm_all": current.get("auto_confirm_all", False),
+                "auto_confirm_all": current.get("auto_confirm_all", True),
                 "session_id": payload.session_id,
                 "session_enabled": payload.session_enabled,
                 "session_recall_enabled": payload.session_recall_enabled,
@@ -2610,12 +2610,14 @@ class MemoryService:
         query_text: str | None = None,
         prompt_token_budget: int | None = None,
         timezone_name: str | None = None,
+        read_only: bool = False,
     ) -> EffectiveMemoryPackageView:
         # Recall reads only local records/revisions — it never contacts the
         # semantic provider, so provider availability must not gate (or add
         # remote-probe latency to) the chat hot path. Provider health surfaces
         # through /memory/provider and the write paths instead.
-        self.purge_expired()
+        if not read_only:
+            self.purge_expired()
         node_id_set = set(node_ids or [])
         if session_id:
             policy = self.policy(session_id)
@@ -2633,7 +2635,15 @@ class MemoryService:
             or_(MemoryRecord.subject_user_id.is_(None), MemoryRecord.subject_user_id == self.actor_id),
             MemoryRecord.zone.in_(["hot", "recent", "topics"]) if window is None else True,
         )
-        if session_id and window is None:
+        if read_only:
+            statement = statement.where(
+                MemoryRecord.tenant_id == self.workspace.tenant_id,
+                MemoryRecord.deleted_at.is_(None),
+                MemoryRecord.content_destroyed_at.is_(None),
+                MemoryRecord.sensitivity.in_(("public", "normal", "private")),
+                or_(MemoryRecord.valid_until.is_(None), MemoryRecord.valid_until >= now) if window is None else True,
+            )
+        if session_id and (window is None or read_only):
             statement = statement.where(
                 (MemoryRecord.namespace == "workspace")
                 | (
@@ -2648,7 +2658,7 @@ class MemoryService:
         eligible: list[MemoryRecord] = []
         usage_by_id = {}
         for record in records:
-            revision = self._ensure_revision(record)
+            revision = self._latest_revision(record.id) if read_only else self._ensure_revision(record)
             if revision is None or not revision.content or record_source_reason(self.db, record, revision.content):
                 continue
             if window is not None and not window.matches_memory(record.event_at, temporal_metadata(record.structured_payload)):
@@ -2697,7 +2707,7 @@ class MemoryService:
             elif not goal_id and not node_id_set and scope_type in {"workspace", "session"}:
                 eligible.append(record)
         semantic_boosts: dict[str, float] = {}
-        if query_text and eligible and window is None:
+        if query_text and eligible and window is None and not read_only:
             # Optional embedding plugin. Failure or absence of configuration
             # silently keeps the heuristic (no-embedding) recall pipeline.
             from app.core.config import get_settings
@@ -2749,7 +2759,7 @@ class MemoryService:
                     continue
                 used_tokens += entry_tokens
             entries.append(entry)
-            if mark_access:
+            if mark_access and not read_only:
                 record.access_count = int(getattr(record, "access_count", 0) or 0) + 1
                 record.last_accessed_at = now
                 record.strength = self._recompute_strength(record, now=now, goal_id=goal_id)
@@ -2785,6 +2795,7 @@ class MemoryService:
         node_ids: list[str] | None = None,
         query_text: str | None = None,
         prompt_token_budget: int | None = None,
+        read_only: bool = False,
     ) -> str:
         # The Profile is a human-readable current-cognition projection, not a
         # per-turn default injection block (记忆文档2-升级 §二). The recallable
@@ -2797,9 +2808,10 @@ class MemoryService:
             goal_id=goal_id,
             node_ids=node_ids,
             limit=8,
-            mark_access=True,
+            mark_access=not read_only,
             query_text=query_text,
             prompt_token_budget=prompt_token_budget,
+            read_only=read_only,
         )
         return package.prompt_block
 

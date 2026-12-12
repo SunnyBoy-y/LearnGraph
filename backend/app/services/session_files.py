@@ -23,6 +23,7 @@ from app.domain.models import (
     SessionWorkspaceEntry,
 )
 from app.services.chat_attachment_policy import is_image_attachment
+from app.services.session_file_scope import resolve_session_file_scope
 
 
 def _entry_origin(*, relation: str | None, source: str | None) -> str:
@@ -50,8 +51,10 @@ def collect_session_files(
     *,
     workspace_id: str,
     session_id: str,
+    settings=None,
+    include_native: bool = True,
 ) -> list[dict[str, Any]]:
-    """Merge every durable file tied to a chat session into one ordered list.
+    """Merge durable project/family files into one ordered list.
 
     Sources:
     1. ``FileReference`` rows targeting messages of this session (user @
@@ -61,11 +64,15 @@ def collect_session_files(
        agent writes) — previously invisible to ``list_session_files`` because
        they do not create a ``FileReference``.
 
+    All sources use the same inherited project/family scope, including entries
+    written before directory sharing was enabled.
+
     Entries are deduplicated by ``file_id`` (workspace entries without a
     ``FileRecord`` are keyed by path). Ordering is by creation time ascending,
     matching the Agent tool's historical ordering.
     """
 
+    scope = resolve_session_file_scope(db, workspace_id, session_id)
     entries: dict[str, dict[str, Any]] = {}
 
     # 1) Message-linked files (user attachments / chat context / selections).
@@ -76,7 +83,8 @@ def collect_session_files(
         .where(
             FileReference.workspace_id == workspace_id,
             FileReference.target_type == "message",
-            Message.session_id == session_id,
+            Message.session_id.in_(scope.session_ids),
+            Message.workspace_id == workspace_id,
             FileRecord.workspace_id == workspace_id,
         )
         .order_by(Message.created_at)
@@ -112,7 +120,8 @@ def collect_session_files(
         .join(ImageGenerationTask, ImageGenerationTask.file_id == FileRecord.id)
         .where(
             ImageGenerationTask.workspace_id == workspace_id,
-            ImageGenerationTask.session_id == session_id,
+            ImageGenerationTask.session_id.in_(scope.session_ids),
+            FileRecord.workspace_id == workspace_id,
             ImageGenerationTask.status == "completed",
         )
         .order_by(ImageGenerationTask.created_at)
@@ -143,9 +152,13 @@ def collect_session_files(
     workspace_rows = db.execute(
         select(SessionWorkspaceEntry).where(
             SessionWorkspaceEntry.workspace_id == workspace_id,
-            SessionWorkspaceEntry.chat_session_id == session_id,
-        )
+            SessionWorkspaceEntry.chat_session_id.in_(scope.session_ids),
+        ).order_by(SessionWorkspaceEntry.updated_at.desc(), SessionWorkspaceEntry.id.desc())
     ).scalars().all()
+    by_path = {}
+    for entry in workspace_rows:
+        by_path.setdefault((entry.owner_user_id, entry.path), entry)
+    workspace_rows = list(by_path.values())
     entry_file_ids = list(dict.fromkeys(entry.file_id for entry in workspace_rows if entry.file_id))
     entry_files_by_id = (
         {
@@ -219,6 +232,14 @@ def collect_session_files(
             ),
         }
 
+    from app.core.config import get_settings
+    from app.services.desktop_projects import directory_files, session_project_root
+    root = session_project_root(db, settings or get_settings(), workspace_id, session_id) if include_native else None
+    if root is not None:
+        # The folder is authoritative: reflect files changed outside the app.
+        entries = {key: item for key, item in entries.items() if not item.get("path")}
+        for item in directory_files(root):
+            entries[f"path:{item['path']}"] = item
     return sorted(entries.values(), key=lambda item: item["created_at"] or "")
 
 
@@ -229,7 +250,8 @@ def has_session_file(
     session_id: str,
     file_id: str,
 ) -> bool:
-    """Fast O(1) membership check for whether ``file_id`` belongs to ``session_id``."""
+    """Check membership in the session's project/family file directory."""
+    scope = resolve_session_file_scope(db, workspace_id, session_id)
     if (
         db.scalar(
             select(FileReference.id)
@@ -239,7 +261,7 @@ def has_session_file(
                 FileReference.target_type == "message",
                 FileReference.file_id == file_id,
                 Message.workspace_id == workspace_id,
-                Message.session_id == session_id,
+                Message.session_id.in_(scope.session_ids),
             )
             .limit(1)
         )
@@ -251,7 +273,7 @@ def has_session_file(
             select(ImageGenerationTask.id)
             .where(
                 ImageGenerationTask.workspace_id == workspace_id,
-                ImageGenerationTask.session_id == session_id,
+                ImageGenerationTask.session_id.in_(scope.session_ids),
                 ImageGenerationTask.file_id == file_id,
                 ImageGenerationTask.status == "completed",
             )
@@ -265,7 +287,7 @@ def has_session_file(
             select(SessionWorkspaceEntry.id)
             .where(
                 SessionWorkspaceEntry.workspace_id == workspace_id,
-                SessionWorkspaceEntry.chat_session_id == session_id,
+                SessionWorkspaceEntry.chat_session_id.in_(scope.session_ids),
                 SessionWorkspaceEntry.file_id == file_id,
             )
             .limit(1)

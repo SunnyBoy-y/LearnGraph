@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, Monitor, Moon, Sun } from "lucide-react";
@@ -37,6 +38,7 @@ export function ThemeModePicker({ label, value, options, disabled, onChange }: {
 export function ColorThemePicker({ label, value, options, customColor, disabled, onChange }: {
   label: string; value: SettingValue; options: Control["options"]; customColor: string; disabled: boolean; onChange: (value: SettingValue) => void;
 }) {
+  useUiLocale();
   const id = useId();
   const errorId = useId();
   const normalizedCustom = HEX_COLOR_RE.test(customColor) ? customColor.toLowerCase() : DEFAULT_APPEARANCE.customColor;
@@ -71,21 +73,22 @@ export function ColorThemePicker({ label, value, options, customColor, disabled,
       </label>;
     })}</div>
     <div className="appearance-custom flex-wrap">
-      <input type="color" aria-label="拾取自定义主题色" value={HEX_COLOR_RE.test(customDraft) ? customDraft : normalizedCustom}
+      <input type="color" aria-label={translateUi("拾取自定义主题色", "Pick custom accent color")} value={HEX_COLOR_RE.test(customDraft) ? customDraft : normalizedCustom}
         onChange={(event) => { setCustomDraft(event.target.value); setCustomError(false); }} />
-      <Input aria-label="自定义主题色 HEX" aria-invalid={customError} aria-describedby={customError ? errorId : undefined}
+      <Input aria-label={translateUi("自定义主题色 HEX", "Custom accent color HEX")} aria-invalid={customError} aria-describedby={customError ? errorId : undefined}
         value={customDraft} maxLength={7}
         onChange={(event) => { setCustomDraft(event.target.value); setCustomError(false); }}
         onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); saveCustom(); } }} />
-      <Button type="button" variant="outline" size="sm" onClick={saveCustom}>应用颜色</Button>
+      <Button type="button" variant="outline" size="sm" onClick={saveCustom}>{translateUi("应用颜色", "Apply color")}</Button>
     </div>
-    {customError && <p id={errorId} role="alert" className="mt-1.5 text-xs text-destructive">请输入六位十六进制颜色，例如 #2563eb。</p>}
+    {customError && <p id={errorId} role="alert" className="mt-1.5 text-xs text-destructive">{translateUi("请输入六位十六进制颜色，例如 #2563eb。", "Enter a 6-digit hex color, such as #2563eb.")}</p>}
   </fieldset>;
 }
 
 function ControlRow({ control, suggestion, disabled, onApply }: {
   control: Control; suggestion: unknown; disabled: boolean; onApply: (value: SettingValue, revision: string) => void;
 }) {
+  useUiLocale();
   const id = useId();
   const [draft, setDraft] = useState<{ value: string; revision: string }>();
   const saved = String(control.value ?? "");
@@ -99,7 +102,7 @@ function ControlRow({ control, suggestion, disabled, onApply }: {
     ? suggestion.toLowerCase() : undefined;
   const suggested = control.options.find((option) => option.value === suggestion)?.label ??
     (hexSuggestion ? `自定义（${hexSuggestion}）` : undefined) ??
-    (control.component === "switch" && typeof suggestion === "boolean" ? suggestion ? "开启" : "关闭" : undefined);
+    (control.component === "switch" && typeof suggestion === "boolean" ? suggestion ? "开启" : translateUi("关闭", "Close") : undefined);
   return <div className="min-w-0 space-y-2 border-t border-border py-3">
     {control.component === "theme_picker" ? <ThemeModePicker label={control.label} value={control.value} options={control.options} disabled={disabled} onChange={apply} />
       : control.component === "color_theme_picker" ? <ColorThemePicker label={control.label} value={control.value} options={control.options}
@@ -148,12 +151,13 @@ function ControlRow({ control, suggestion, disabled, onApply }: {
     {manual && <div className="flex flex-wrap items-center justify-end gap-2">
       {conflicted && <><span className="text-xs text-muted-foreground">设置已更新，请重新编辑。</span><Button type="button" size="xs" variant="outline" onClick={() => setDraft(undefined)}>使用最新值</Button></>}
       <Button type="button" size="xs" disabled={disabled || conflicted || unavailableModel || (value === saved && !control.budget_disabled) || (control.component === "number_input" && !/^\d+(?:\.\d+)?$/.test(value))}
-        onClick={() => onApply(value, draft?.revision ?? control.revision)}>应用</Button>
+        onClick={() => onApply(value, draft?.revision ?? control.revision)}>{translateUi("应用", "Apply")}</Button>
     </div>}
   </div>;
 }
 
 export function NativeSettingsPanel({ workspaceId, keys, suggestions }: { workspaceId: string; keys: string[]; suggestions: Record<string, unknown> }) {
+  useUiLocale();
   const client = useQueryClient();
   const key = workspaceQueryKey(workspaceId, "native-settings");
   const settingsKey = workspaceQueryKey(workspaceId, "settings");
@@ -192,7 +196,7 @@ export function NativeSettingsPanel({ workspaceId, keys, suggestions }: { worksp
     onError: () => client.invalidateQueries({ queryKey: key }),
   });
   if (controls.isPending) return <p className="p-3 text-sm" role="status">正在读取设置…</p>;
-  if (controls.isError) return <div className="p-3 text-sm" role="alert">设置读取失败。 <Button type="button" variant="outline" size="xs" onClick={() => void controls.refetch()}>重试</Button></div>;
+  if (controls.isError) return <div className="p-3 text-sm" role="alert">设置读取失败。 <Button type="button" variant="outline" size="xs" onClick={() => void controls.refetch()}>{translateUi("重试", "Retry")}</Button></div>;
   const available = controls.data.filter((item): item is Control => item.available);
   const categories = [...new Set(available.map((item) => item.category))];
   const visible = keys.length ? keys : available.filter((item) => item.category === category).map((item) => item.key);
@@ -206,7 +210,7 @@ export function NativeSettingsPanel({ workspaceId, keys, suggestions }: { worksp
         : <p key={id} className="border-t py-3 text-muted-foreground">此设置已不可用。</p>;
     })}
     {visible.length > 0 && !available.some((item) => item.editable) && <p className="py-2 text-xs text-muted-foreground">仅工作区管理员可修改。</p>}
-    {save.isPending && <p role="status" className="py-1 text-xs text-muted-foreground">正在保存…</p>}
+    {save.isPending && <p role="status" className="py-1 text-xs text-muted-foreground">{translateUi("正在保存…", "Saving…")}</p>}
     {save.isError && <p role="alert" className="py-1 text-xs text-destructive">{save.error.message}</p>}
   </div>;
 }

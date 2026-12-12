@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useQuery } from "@tanstack/react-query";
 import {
   Download,
@@ -28,11 +29,11 @@ import { toast } from "@/lib/notifications";
 import type { SessionFile } from "@/types/files";
 
 const ORIGIN_LABELS: Record<string, string> = {
-  user_attachment: "用户附件",
-  generated_image: "生成的图",
-  external_download: "外部下载",
-  agent_workspace_file: "Agent 写入",
-  session_workspace: "会话工作区",
+  get user_attachment() { return translateUi("用户附件", "User attachment") },
+  get generated_image() { return translateUi("生成的图", "Generated image") },
+  get external_download() { return translateUi("外部下载", "External download") },
+  get agent_workspace_file() { return translateUi("Agent 写入", "Agent-created file") },
+  get session_workspace() { return translateUi("会话工作区", "Conversation workspace") },
 };
 
 type BadgeVariant = "link" | "default" | "secondary" | "destructive" | "outline" | "ghost";
@@ -63,15 +64,15 @@ function fileKindLabel(file: SessionFile): {
 } {
   const name = file.filename.toLowerCase();
   const mime = (file.mime_type ?? "").toLowerCase();
-  if (mime.startsWith("image/")) return { Icon: ImageIcon, label: "图片" };
-  if (mime.startsWith("video/")) return { Icon: Video, label: "视频" };
+  if (mime.startsWith("image/")) return { Icon: ImageIcon, label: translateUi("图片", "Images") };
+  if (mime.startsWith("video/")) return { Icon: Video, label: translateUi("视频", "Video") };
   if (["xls", "xlsx", "csv", "tsv"].some((ext) => name.endsWith(ext)))
-    return { Icon: FileSpreadsheet, label: "表格" };
+    return { Icon: FileSpreadsheet, label: translateUi("表格", "Spreadsheet") };
   if (["zip", "rar", "7z", "tar", "gz"].some((ext) => name.endsWith(ext)))
     return { Icon: FileArchive, label: "压缩包" };
   if (["pdf", "doc", "docx", "md", "txt", "rtf"].some((ext) => name.endsWith(ext)))
-    return { Icon: FileText, label: "文档" };
-  return { Icon: FileText, label: "文件" };
+    return { Icon: FileText, label: translateUi("文档", "Document") };
+  return { Icon: FileText, label: translateUi("文件", "File") };
 }
 
 function SessionFileThumb({ file }: { file: SessionFile }) {
@@ -113,6 +114,7 @@ export function SessionFilesList({
   workspaceId: string;
   sessionId?: string;
 }) {
+  useUiLocale();
   const navigate = useNavigate();
   const enabled = Boolean(sessionId && sessionId !== "new");
   const files = useQuery({
@@ -181,7 +183,7 @@ export function SessionFilesList({
       }
       if (ok === downloadableSelected.length) toast.success(`已触发下载 ${ok} 个文件`);
       else if (ok > 0) toast.warning(`已触发下载 ${ok} 个文件，${downloadableSelected.length - ok} 个失败`);
-      else toast.error("批量下载失败");
+      else toast.error(translateUi("批量下载失败", "Bulk download failed"));
     } finally {
       setDownloadingBatch(false);
     }
@@ -191,51 +193,51 @@ export function SessionFilesList({
     return (
       <div className="grid place-items-center px-4 py-10 text-center text-xs text-muted-foreground">
         <FolderOpen className="mb-2 size-5 opacity-60" />
-        当前没有可展示的会话文件。
+        {translateUi("当前没有可展示的会话文件。", "No conversation files to display.")}
       </div>
     );
   }
 
   return (
     <div
-      aria-label="会话文件"
+      aria-label={translateUi("会话文件", "Chat files")}
       className="chat-session-files h-full min-h-0 overflow-y-auto"
     >
       {files.isPending ? (
         <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
           <LoaderCircle className="size-3.5 animate-spin" />
-          加载中…
+          {translateUi("加载中…", "Loading…")}
         </div>
       ) : files.isError ? (
         <p className="px-4 py-8 text-center text-xs text-destructive" role="alert">
-          会话文件加载失败
+          {translateUi("会话文件加载失败", "Failed to load conversation files")}
         </p>
       ) : list.length === 0 ? (
         <div className="px-4 py-8 text-center text-xs text-muted-foreground">
           <ImageIcon className="mx-auto mb-2 size-5 opacity-60" />
-          当前会话还没有关联文件。
+          {translateUi("当前会话还没有关联文件。", "No files linked to this conversation yet.")}
           <br />
           <span className="opacity-70">
-            引用资料、生成图片或让 Agent 下载文件后会显示在这里。
+            {translateUi("引用资料、生成图片或让 Agent 下载文件后会显示在这里。", "Referenced sources, generated images and files downloaded by the agent appear here.")}
           </span>
         </div>
       ) : (
         <div className="space-y-2 p-2">
           <div className="flex items-center gap-1.5">
             <ClearableSearchInput
-              aria-label="搜索会话文件"
+              aria-label={translateUi("搜索会话文件", "Search conversation files")}
               containerClassName="min-w-0 flex-1"
               inputClassName="h-7 text-xs"
               onChange={setSearch}
-              placeholder="搜索文件名或路径…"
+              placeholder={translateUi("搜索文件名或路径…", "Search filenames or paths…")}
               value={search}
             />
             <Button
-              aria-label={selection.multiSelect ? "退出多选" : "多选会话文件"}
+              aria-label={selection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选会话文件", "Select conversation files")}
               aria-pressed={selection.multiSelect}
               onClick={selection.toggleMultiSelect}
               size="icon-xs"
-              title={selection.multiSelect ? "退出多选 (Esc)" : "多选"}
+              title={selection.multiSelect ? translateUi("退出多选 (Esc)", "Exit selection (Esc)") : translateUi("多选", "Select multiple")}
               type="button"
               variant={selection.multiSelect ? "secondary" : "ghost"}
             >
@@ -245,21 +247,21 @@ export function SessionFilesList({
 
           {selection.multiSelect && filteredList.length > 0 ? (
             <div
-              aria-label="会话文件批量操作"
+              aria-label={translateUi("会话文件批量操作", "Bulk file actions")}
               className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-muted/30 px-2 py-1.5 text-[11px]"
               role="region"
             >
               <label className="flex items-center gap-1.5">
                 <Checkbox
-                  aria-label="全选当前文件"
+                  aria-label={translateUi("全选当前文件", "Select all current files")}
                   checked={selection.visibleCheckboxState}
                   disabled={downloadingBatch}
                   onCheckedChange={(checked) => selection.toggleVisible(checked === true)}
                 />
-                全选
+                {translateUi("全选", "Select all")}
               </label>
               <span className="tabular-nums text-muted-foreground">
-                已选 {selection.selectedCount}
+                {translateUi("已选", "Selected ")} {selection.selectedCount}
               </span>
               <div className="ml-auto flex items-center gap-1">
                 <Button
@@ -270,11 +272,11 @@ export function SessionFilesList({
                   variant="outline"
                 >
                   <Download className="size-3" />
-                  下载{downloadableSelected.length ? ` (${downloadableSelected.length})` : ""}
+                  {translateUi("下载", "Download")}{downloadableSelected.length ? ` (${downloadableSelected.length})` : ""}
                 </Button>
                 {selection.selectedCount > 0 ? (
                   <Button disabled={downloadingBatch} onClick={selection.clear} size="xs" type="button" variant="ghost">
-                    清空
+                    {translateUi("清空", "Clear")}
                   </Button>
                 ) : null}
               </div>
@@ -283,7 +285,7 @@ export function SessionFilesList({
 
           {!filteredList.length ? (
             <p className="py-6 text-center text-xs text-muted-foreground">
-              没有匹配「{search.trim()}」的文件。
+              {translateUi("没有匹配「", "No files matching “")}{search.trim()}{translateUi("」的文件。", "”.")}
             </p>
           ) : (
             <ul className="grid gap-1">
@@ -316,7 +318,7 @@ export function SessionFilesList({
                       }}
                       role="button"
                       tabIndex={0}
-                      title={selection.multiSelect ? `勾选 ${file.filename}` : `预览 ${file.filename}`}
+                      title={selection.multiSelect ? `勾选 ${file.filename}` : translateUi("预览 {v0}", "Preview {v0}", { v0: String(file.filename) })}
                     >
                       {selection.multiSelect ? (
                         <span onClick={(event) => event.stopPropagation()}>
@@ -413,11 +415,12 @@ function SessionFilePreviewDialog({
   file: SessionFile | null;
   onOpenChange: (open: boolean) => void;
 }) {
+  useUiLocale();
   return (
     <FilePreviewDialog
       fileId={file?.file_id ?? undefined}
       fileSize={file?.size_bytes}
-      filename={file?.filename ?? "文件预览"}
+      filename={file?.filename ?? translateUi("文件预览", "File preview")}
       mimeType={file?.mime_type}
       open={Boolean(file)}
       onOpenChange={onOpenChange}

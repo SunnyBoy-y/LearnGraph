@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import type { MemoryProfileIntentResult } from '@/types/memory'
 
 /** Latest server-emitted memory Agent execution, scoped to the workspace. */
@@ -81,7 +82,7 @@ export function startMemoryProcess(input: {
     modelId: input.modelId,
     status: 'running',
     startedAt,
-    steps: [step('prepare', 'request', '正在连接记忆 Agent', 'running')],
+    steps: [step('prepare', 'request', translateUi("正在连接记忆 Agent", "Connecting to memory agent"), 'running')],
   })
   notify()
   return id
@@ -132,7 +133,7 @@ export function completeMemoryProcess(
     modelId: result.model_id ?? current.modelId,
     result,
     steps: [...current.steps, step(
-      'result', 'result', '记忆 Agent 处理结果', 'completed',
+      'result', 'result', translateUi("记忆 Agent 处理结果", "Memory agent result"), 'completed',
       `提交 ${result.auto_committed} 条，待确认 ${Math.max(0, result.drafts_created - result.auto_committed)} 条`
         + (result.message ? `。${result.message}` : ''),
     )],
@@ -152,7 +153,7 @@ export function failMemoryProcess(workspaceId: string, id: string, error: string
           return { ...item, status: 'failed', detail: error, completedAt: timestamp }
         }
         if (item.id === 'result') {
-          return { ...item, status: 'failed', detail: '本次记忆更新未完成', completedAt: timestamp }
+          return { ...item, status: 'failed', detail: translateUi("本次记忆更新未完成", "Memory update incomplete"), completedAt: timestamp }
         }
         return item
       }),

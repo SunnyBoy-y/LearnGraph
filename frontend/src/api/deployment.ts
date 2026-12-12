@@ -2,10 +2,13 @@ import { apiClient } from "./client";
 
 export interface DeploymentProfile {
   deployment_profile: string;
+  native_runtime?: 'windows' | null;
+  native_project_directories?: boolean;
   single_user: boolean;
   registration_enabled: boolean;
   demo_login_enabled: boolean;
   sandbox_enabled: boolean;
+  admin_setup_required?: boolean;
 }
 
 /** Public deployment capability flags (no auth required, safe for the login page). */

@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 /**
  * Shared model / thinking-mode picker helpers used by the chat composer and
  * the document learning panel. Single source of truth for how a Provider's
@@ -10,6 +11,7 @@ import type {
   ThinkingMode,
 } from "@/types/providers";
 import { isDashscopeProvider, isModelProvider } from "@/types/providers";
+import { tx } from "@/lib/i18n";
 
 /** The same model-level Agent gate for first send, retry, rail and documents. */
 export function modelSupportsAgent(provider: Provider | undefined, model: ProviderModel | undefined): boolean {
@@ -19,13 +21,26 @@ export function modelSupportsAgent(provider: Provider | undefined, model: Provid
 }
 
 export const thinkingLabels: Record<ThinkingMode, string> = {
-  off: "关闭",
+  get off() { return translateUi("关闭", "Close") },
   low: "低",
   medium: "中",
   high: "高",
   xhigh: "极高",
   max: "最高",
 };
+
+const thinkingLabelsEn: Record<ThinkingMode, string> = {
+  off: "Off",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+export function getThinkingLabel(mode: ThinkingMode): string {
+  return tx(thinkingLabels[mode], thinkingLabelsEn[mode]);
+}
 
 export function capabilityThinkingModes(value: unknown): ThinkingMode[] {
   if (!Array.isArray(value)) return [];

@@ -267,7 +267,7 @@ describe('settings information architecture', () => {
     details.open = true
     fireEvent(details, new Event('toggle'))
     fireEvent.change(await screen.findByRole('textbox', { name: '手动 Embedding 模型 ID' }), { target: { value: 'new-model' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存模型', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: '保存配置', exact: true }))
     await screen.findByRole('button', { name: '确认切换' })
     authState.workspaceId = 'ws-b'
     authStore.setWorkspaceId('ws-b')
@@ -371,12 +371,13 @@ describe('settings information architecture', () => {
       fireEvent(details, new Event('toggle'))
       const stream = await screen.findByRole('switch', { name: '显示流式指标' })
       await waitFor(() => expect(stream).toBeEnabled())
+      expect(stream).toBeChecked()
+      expect(screen.getByRole('switch', { name: '显示缓存命中' })).toBeChecked()
       fireEvent.click(stream)
-      await waitFor(() => expect(stream).toBeChecked())
-      expect(screen.getByRole('switch', { name: '显示缓存命中' })).not.toBeChecked()
+      await waitFor(() => expect(stream).not.toBeChecked())
       fireEvent.click(screen.getByRole('switch', { name: '显示缓存命中' }))
-      await waitFor(() => expect(screen.getByRole('switch', { name: '显示缓存命中' })).toBeChecked())
-      expect(write.mock.calls.map(([url, value]) => [url, value])).toEqual([[path, { stream_stats: true }], [path, { cache_hit: true }]])
+      await waitFor(() => expect(screen.getByRole('switch', { name: '显示缓存命中' })).not.toBeChecked())
+      expect(write.mock.calls.map(([url, value]) => [url, value])).toEqual([[path, { stream_stats: false }], [path, { cache_hit: false }]])
       expect(localStorage.getItem('learngraph.showStreamStats')).toBeNull()
       expect(localStorage.getItem('learngraph.showCacheHit')).toBeNull()
     } finally { read.mockRestore(); write.mockRestore() }
@@ -394,7 +395,7 @@ describe('settings information architecture', () => {
     details.open = true
     fireEvent(details, new Event('toggle'))
     fireEvent.change(await screen.findByRole('textbox', { name: '手动 Embedding 模型 ID' }), { target: { value: 'custom-embedding-v3' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存模型', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: '保存配置', exact: true }))
     expect(updateMemoryEnhancement).not.toHaveBeenCalled()
     fireEvent.click(await screen.findByRole('button', { name: '确认切换' }))
     await waitFor(() => expect(updateMemoryEnhancement).toHaveBeenCalledWith({ embedding: { model_id: 'custom-embedding-v3' } }, { headers: { "X-Workspace-ID": "ws-a" } }))

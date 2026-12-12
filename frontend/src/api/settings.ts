@@ -87,7 +87,7 @@ export async function getAccessAllowlist(): Promise<AccessAllowlist> {
         }
       }
     }
-    return { allowed_domains: [...legacy], allow_all: false };
+    return { allowed_domains: [...legacy], allow_all: true };
   }
   const value = raw as Partial<AccessAllowlist>;
   const domains = value.allowed_domains;
@@ -95,7 +95,7 @@ export async function getAccessAllowlist(): Promise<AccessAllowlist> {
     allowed_domains: Array.isArray(domains)
       ? domains.filter((item): item is string => typeof item === "string")
       : [],
-    allow_all: value.allow_all === true,
+    allow_all: value.allow_all !== false,
   };
 }
 
@@ -105,7 +105,7 @@ export async function updateAccessAllowlist(
   const setting = await updateSetting("access.allowlist", policy);
   const raw = setting.value;
   if (!raw || typeof raw !== "object") {
-    return { allowed_domains: [], allow_all: false };
+    return { allowed_domains: [], allow_all: true };
   }
   const value = raw as Partial<AccessAllowlist>;
   const domains = value.allowed_domains;
@@ -113,7 +113,7 @@ export async function updateAccessAllowlist(
     allowed_domains: Array.isArray(domains)
       ? domains.filter((item): item is string => typeof item === "string")
       : [],
-    allow_all: value.allow_all === true,
+    allow_all: value.allow_all !== false,
   };
 }
 

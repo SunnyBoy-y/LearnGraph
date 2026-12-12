@@ -22,16 +22,27 @@ from app.domain.models import (
 from app.providers.remote.sandbox import validate_agent_workspace_path
 from app.providers.storage_factory import object_storage_provider
 from app.repositories.audit import AuditRepository
+from app.services.session_file_scope import resolve_session_file_scope
 
 
 class BlobStore:
     """Workspace-scoped content-addressed storage on top of ObjectStorage."""
 
-    def __init__(self, db: Session, workspace_id: str, settings: Settings) -> None:
+    def __init__(self, db: Session, workspace_id: str, settings: Settings, *, defer_storage=False) -> None:
         self.db = db
         self.workspace_id = workspace_id
         self.settings = settings
-        self.storage = object_storage_provider(db, workspace_id, settings)
+        self._storage = None if defer_storage else object_storage_provider(db, workspace_id, settings)
+
+    @property
+    def storage(self):
+        if self._storage is None:
+            self._storage=object_storage_provider(self.db,self.workspace_id,self.settings)
+        return self._storage
+
+    @storage.setter
+    def storage(self,value):
+        self._storage=value
 
     def put_bytes(
         self,
@@ -181,7 +192,7 @@ class BlobStore:
 
 
 class SessionWorkspaceService:
-    """Session-scoped logical workspace paths over content blobs."""
+    """Project/family-scoped logical workspace paths over content blobs."""
 
     def __init__(
         self,
@@ -189,26 +200,33 @@ class SessionWorkspaceService:
         workspace_id: str,
         actor_id: str,
         settings: Settings,
+        *,
+        defer_storage: bool = False,
     ) -> None:
         self.db = db
         self.workspace_id = workspace_id
         self.actor_id = actor_id
         self.settings = settings
-        self.blobs = BlobStore(db, workspace_id, settings)
+        self.blobs = BlobStore(db, workspace_id, settings, defer_storage=defer_storage)
         self.audit = AuditRepository(db, workspace_id)
 
-    def list_entries(self, chat_session_id: str) -> list[SessionWorkspaceEntry]:
-        return list(
-            self.db.scalars(
-                select(SessionWorkspaceEntry)
-                .where(
-                    SessionWorkspaceEntry.workspace_id == self.workspace_id,
-                    SessionWorkspaceEntry.owner_user_id == self.actor_id,
-                    SessionWorkspaceEntry.chat_session_id == chat_session_id,
-                )
-                .order_by(SessionWorkspaceEntry.path)
-            ).all()
+    def _entry_query(self, chat_session_id: str):
+        scope = resolve_session_file_scope(self.db, self.workspace_id, chat_session_id)
+        return (
+            select(SessionWorkspaceEntry).where(
+                SessionWorkspaceEntry.workspace_id == self.workspace_id,
+                SessionWorkspaceEntry.owner_user_id == self.actor_id,
+                SessionWorkspaceEntry.chat_session_id.in_(scope.session_ids),
+            ).order_by(SessionWorkspaceEntry.updated_at.desc(), SessionWorkspaceEntry.id.desc())
         )
+
+    def list_entries(self, chat_session_id: str) -> list[SessionWorkspaceEntry]:
+        # Older isolated directories may contain the same path. Expose the
+        # newest version consistently to reads, writes, previews and tools.
+        by_path: dict[str, SessionWorkspaceEntry] = {}
+        for entry in self.db.scalars(self._entry_query(chat_session_id)).all():
+            by_path.setdefault(entry.path, entry)
+        return [by_path[path] for path in sorted(by_path)]
 
     def put_bytes(
         self,
@@ -222,10 +240,14 @@ class SessionWorkspaceService:
         mime_type: str | None = None,
         publish_file: bool = False,
         commit: bool = True,
+        materialize_native: bool = True,
     ) -> dict[str, Any]:
         safe_path = validate_agent_workspace_path(path)
         if role not in {"input", "work", "output"}:
             raise AppError(422, "invalid_workspace_role", "Workspace role must be input, work, or output")
+        from app.services.desktop_projects import write_session_file
+        if materialize_native:
+            write_session_file(self.db, self.settings, self.workspace_id, chat_session_id, safe_path, data)
         guessed, _ = mimetypes.guess_type(safe_path)
         mime = mime_type or guessed or "application/octet-stream"
         blob = self.blobs.put_bytes(data, mime_type=mime)
@@ -245,10 +267,7 @@ class SessionWorkspaceService:
                 role = "output"
 
         entry = self.db.scalar(
-            select(SessionWorkspaceEntry).where(
-                SessionWorkspaceEntry.workspace_id == self.workspace_id,
-                SessionWorkspaceEntry.owner_user_id == self.actor_id,
-                SessionWorkspaceEntry.chat_session_id == chat_session_id,
+            self._entry_query(chat_session_id).where(
                 SessionWorkspaceEntry.path == safe_path,
             )
         )
@@ -300,10 +319,7 @@ class SessionWorkspaceService:
     def get_entry(self, chat_session_id: str, path: str) -> SessionWorkspaceEntry:
         safe_path = validate_agent_workspace_path(path)
         entry = self.db.scalar(
-            select(SessionWorkspaceEntry).where(
-                SessionWorkspaceEntry.workspace_id == self.workspace_id,
-                SessionWorkspaceEntry.owner_user_id == self.actor_id,
-                SessionWorkspaceEntry.chat_session_id == chat_session_id,
+            self._entry_query(chat_session_id).where(
                 SessionWorkspaceEntry.path == safe_path,
             )
         )
@@ -312,6 +328,15 @@ class SessionWorkspaceService:
         return entry
 
     def materialize_bytes(self, chat_session_id: str, path: str) -> bytes:
+        from app.services.desktop_projects import local_file, session_project_root
+        root = session_project_root(self.db, self.settings, self.workspace_id, chat_session_id)
+        if root is not None:
+            target = local_file(root, path)
+            if not target.is_file():
+                raise AppError(404, "session_workspace_entry_not_found", "Project file was not found")
+            if target.stat().st_size > self.settings.max_document_parse_bytes:
+                raise AppError(413, "document_parse_limit", "Project file exceeds the read limit")
+            return target.read_bytes()
         entry = self.get_entry(chat_session_id, path)
         return self.blobs.read_bytes(entry.blob_sha256)
 
@@ -324,6 +349,8 @@ class SessionWorkspaceService:
         role: str = "input",
         source: str = "chat_attachment",
         sandbox_session_id: str | None = None,
+        materialize_native: bool = True,
+        exact_path: bool = False,
     ) -> dict[str, Any]:
         """Register an existing FileRecord under the session workspace tree.
 
@@ -373,13 +400,8 @@ class SessionWorkspaceService:
 
         # Prefer an existing entry already bound to this file_id so re-attaches
         # are idempotent; otherwise choose a stable inputs/ path.
-        entry = self.db.scalar(
-            select(SessionWorkspaceEntry).where(
-                SessionWorkspaceEntry.workspace_id == self.workspace_id,
-                SessionWorkspaceEntry.owner_user_id == self.actor_id,
-                SessionWorkspaceEntry.chat_session_id == chat_session_id,
-                SessionWorkspaceEntry.file_id == file_id,
-            )
+        entry = None if exact_path else self.db.scalar(
+            self._entry_query(chat_session_id).where(SessionWorkspaceEntry.file_id == file_id)
         )
         if entry is not None:
             safe_path = entry.path
@@ -387,14 +409,13 @@ class SessionWorkspaceService:
             preferred = path or f"inputs/{name}"
             safe_path = validate_agent_workspace_path(preferred)
             occupied = self.db.scalar(
-                select(SessionWorkspaceEntry).where(
-                    SessionWorkspaceEntry.workspace_id == self.workspace_id,
-                    SessionWorkspaceEntry.owner_user_id == self.actor_id,
-                    SessionWorkspaceEntry.chat_session_id == chat_session_id,
+                self._entry_query(chat_session_id).where(
                     SessionWorkspaceEntry.path == safe_path,
                 )
             )
             if occupied is not None and occupied.file_id != file_id:
+                if exact_path:
+                    raise AppError(409, "native_attachment_conflict", "The attachment path is already registered to another file")
                 stem = PurePosixPath(safe_path).stem
                 suffix = PurePosixPath(safe_path).suffix
                 safe_path = validate_agent_workspace_path(
@@ -429,6 +450,10 @@ class SessionWorkspaceService:
             entry.mime_type = mime
             entry.source = source
             entry.updated_at = utc_now()
+        from app.services.desktop_projects import session_project_root, write_session_file
+        if materialize_native and session_project_root(self.db, self.settings, self.workspace_id, chat_session_id) is not None:
+            data = self.blobs.storage.read_bytes(file.object_key, limit_bytes=self.settings.max_upload_bytes)
+            write_session_file(self.db, self.settings, self.workspace_id, chat_session_id, safe_path, data)
         self.db.flush()
         self.audit.record(
             actor_id=self.actor_id,
@@ -490,7 +515,10 @@ class SessionWorkspaceService:
 
     def delete_entry(self, chat_session_id: str, path: str) -> None:
         entry = self.get_entry(chat_session_id, path)
-        self.db.delete(entry)
+        for version in self.db.scalars(
+            self._entry_query(chat_session_id).where(SessionWorkspaceEntry.path == entry.path)
+        ).all():
+            self.db.delete(version)
         self.audit.record(
             actor_id=self.actor_id,
             action="sandbox.workspace.entry_deleted",

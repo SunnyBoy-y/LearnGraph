@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useContext, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Check, ChevronDown, Info, Loader2, MapPin, Search, X } from 'lucide-react';
 import { apiClient } from '@/api/client';
@@ -34,7 +35,7 @@ function useLocationPreferences() {
     if (preferences?.allow_device === false) clearDeviceLocation(scope);
   }, [preferences?.allow_device, scope]);
   async function save(changes: Partial<LocationPreferences>, signal?: AbortSignal) {
-    if (!scope || scope !== locationScope()) throw new Error('位置设置已取消。');
+    if (!scope || scope !== locationScope()) throw new Error(translateUi("位置设置已取消。", "Location settings canceled."));
     const saved = await apiClient.patch<Preference<LocationPreferences>, Partial<LocationPreferences>>(path, changes, { headers: query.scope.headers, signal });
     query.accept(saved);
     if (!saved.value.allow_device) clearDeviceLocation(scope);
@@ -45,6 +46,7 @@ function useLocationPreferences() {
 function CityForm({ initial, disabled, label, onSelect }: {
   initial?: CitySelection; disabled?: boolean; label: string; onSelect: (value: CitySelection) => void;
 }) {
+  useUiLocale();
   const id = useId();
   const [city, setCity] = useState(initial?.city ?? '');
   const [country, setCountry] = useState(initial?.country_code ?? '');
@@ -54,8 +56,8 @@ function CityForm({ initial, disabled, label, onSelect }: {
     if (value && !disabled) onSelect(value);
   }
   return <form className="flex flex-wrap items-end gap-2" onSubmit={submit}>
-    <label className="min-w-36 flex-1 space-y-1" htmlFor={`${id}-city`}>城市<Input id={`${id}-city`} maxLength={120} value={city} placeholder="例如：杭州" onChange={event => setCity(event.target.value)} /></label>
-    <label className="w-36 space-y-1" htmlFor={`${id}-country`}>国家代码（可选）<Input id={`${id}-country`} maxLength={2} value={country} placeholder="例如：CN" onChange={event => setCountry(event.target.value)} /></label>
+    <label className="min-w-36 flex-1 space-y-1" htmlFor={`${id}-city`}>城市<Input id={`${id}-city`} maxLength={120} value={city} placeholder={translateUi("例如：杭州", "For example: London")} onChange={event => setCity(event.target.value)} /></label>
+    <label className="w-36 space-y-1" htmlFor={`${id}-country`}>{translateUi("国家代码（可选）", "Country code (optional)")}<Input id={`${id}-country`} maxLength={2} value={country} placeholder={translateUi("例如：CN", "For example: GB")} onChange={event => setCountry(event.target.value)} /></label>
     <Button type="submit" size="sm" disabled={disabled || !value}>{label}</Button>
   </form>;
 }
@@ -73,6 +75,7 @@ function CitySearchBox({
   autoFocus?: boolean;
   onSelect: (value: CitySelection) => Promise<boolean>;
 }) {
+  useUiLocale();
   const listboxId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -128,7 +131,7 @@ function CitySearchBox({
       } catch (err) {
         if (controller.signal.aborted) return;
         setResults([]);
-        setSearchError(err instanceof Error ? err.message : '城市搜索暂时不可用，请稍后重试。');
+        setSearchError(err instanceof Error ? err.message : translateUi("城市搜索暂时不可用，请稍后重试。", "City search is unavailable. Please try again later."));
         setOpen(true);
       } finally {
         if (!controller.signal.aborted) setSearching(false);
@@ -175,14 +178,14 @@ function CitySearchBox({
           ref={inputRef}
           type="text"
           role="combobox"
-          aria-label="搜索城市"
+          aria-label={translateUi("搜索城市", "Search cities")}
           aria-expanded={open}
           aria-controls={listboxId}
           aria-autocomplete="list"
           disabled={disabled}
           maxLength={120}
           value={query}
-          placeholder="搜索城市，例如：杭州、北京、Tokyo"
+          placeholder={translateUi("搜索城市，例如：杭州、北京、Tokyo", "Search a city, such as London, New York or Tokyo")}
           className="pl-9 pr-9"
           onFocus={() => { if (dirty && (results.length > 0 || searchError)) setOpen(true); }}
           onKeyDown={handleKeyDown}
@@ -197,7 +200,7 @@ function CitySearchBox({
         ) : query ? (
           <button
             type="button"
-            aria-label="清空搜索"
+            aria-label={translateUi("清空搜索", "Clear search")}
             disabled={disabled}
             className="absolute right-2.5 top-1/2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground"
             onClick={() => {
@@ -217,15 +220,15 @@ function CitySearchBox({
         <div
           id={listboxId}
           role="listbox"
-          aria-label="城市搜索结果"
+          aria-label={translateUi("城市搜索结果", "City search results")}
           className="mt-1.5 overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-sm"
         >
           {searching ? (
-            <p className="px-3 py-2.5 text-xs text-muted-foreground">正在搜索城市…</p>
+            <p className="px-3 py-2.5 text-xs text-muted-foreground">{translateUi("正在搜索城市…", "Searching cities…")}</p>
           ) : searchError ? (
             <p role="alert" className="px-3 py-2.5 text-xs text-destructive">{searchError}</p>
           ) : results.length === 0 ? (
-            <p className="px-3 py-2.5 text-xs text-muted-foreground">未找到匹配的城市，请尝试输入其他名称。</p>
+            <p className="px-3 py-2.5 text-xs text-muted-foreground">{translateUi("未找到匹配的城市，请尝试输入其他名称。", "No matching cities. Try another name.")}</p>
           ) : (
             results.map((candidate, index) => {
               const isSelected = selected?.city === candidate.city && (selected.country_code ?? null) === (candidate.country_code ?? null);
@@ -256,12 +259,13 @@ function CitySearchBox({
       ) : null}
     </div>
     <p className="mt-1.5 text-xs text-muted-foreground">
-      {selected ? `当前默认城市：${formatCitySelection(selected)}` : '输入城市名并从候选结果中选择，将自动填充国家代码并保存。'}
+      {selected ? `当前默认城市：${formatCitySelection(selected)}` : translateUi("输入城市名并从候选结果中选择，将自动填充国家代码并保存。", "Enter a city and select a result to fill the country code and save.")}
     </p>
   </div>;
 }
 
 export function LocationSettings() {
+  useUiLocale();
   const { scope, headers, preferences: prefs, save, error, reload } = useLocationPreferences();
   const idPrefix = useId();
   const [message, setMessage] = useState('');
@@ -289,7 +293,7 @@ export function LocationSettings() {
       return true;
     } catch (err) {
       setFailed(true);
-      setMessage(err instanceof Error ? err.message : '无法保存位置设置，请重试。');
+      setMessage(err instanceof Error ? err.message : translateUi("无法保存位置设置，请重试。", "Unable to save location settings. Please retry."));
       return false;
     } finally {
       setOptimistic({});
@@ -309,56 +313,56 @@ export function LocationSettings() {
     }
     setSelectingManual(false);
     if (prefs?.manual) {
-      void update({ manual: null }, '已切换为自动识别。');
+      void update({ manual: null }, translateUi("已切换为自动识别。", "Switched to automatic detection."));
     }
   }
 
   return <SettingsSection
-    title="位置服务"
+    title={translateUi("位置服务", "Location services")}
     icon={<MapPin className="size-4 text-muted-foreground" aria-hidden="true" />}
-    description="为天气查询及其他需要位置的功能提供位置信息。"
+    description={translateUi("为天气查询及其他需要位置的功能提供位置信息。", "Provide location for weather and other location-based features.")}
     divided
-    ariaLabel="位置服务"
+    ariaLabel={translateUi("位置服务", "Location services")}
   >
     {prefs ? <>
       <SettingRow
-        title="大致位置"
-        description="通过网络 IP 自动识别所在城市"
+        title={translateUi("大致位置", "Approximate location")}
+        description={translateUi("通过网络 IP 自动识别所在城市", "Detect your city using your IP address")}
         htmlFor={`${idPrefix}-allow-ip`}
       >
         <Switch
           id={`${idPrefix}-allow-ip`}
-          aria-label="大致位置"
+          aria-label={translateUi("大致位置", "Approximate location")}
           checked={allowIp}
           disabled={busy}
-          onCheckedChange={checked => void update({ allow_ip: checked }, '已更新大致位置设置。')}
+          onCheckedChange={checked => void update({ allow_ip: checked }, translateUi("已更新大致位置设置。", "Approximate location settings updated."))}
         />
       </SettingRow>
       <SettingRow
-        title="设备定位"
-        description="允许在需要时手动请求设备位置"
+        title={translateUi("设备定位", "Device location")}
+        description={translateUi("允许在需要时手动请求设备位置", "Allow requesting device location when needed")}
         htmlFor={`${idPrefix}-allow-device`}
       >
         <Switch
           id={`${idPrefix}-allow-device`}
-          aria-label="设备定位"
+          aria-label={translateUi("设备定位", "Device location")}
           checked={allowDevice}
           disabled={busy}
-          onCheckedChange={checked => void update({ allow_device: checked }, '已更新设备定位设置。')}
+          onCheckedChange={checked => void update({ allow_device: checked }, translateUi("已更新设备定位设置。", "Device location settings updated."))}
         />
       </SettingRow>
       <SettingRow
-        title="默认位置"
-        description={prefs.manual ? `未指定查询地点时使用 ${formatCitySelection(prefs.manual)}` : '未指定查询地点时使用的位置'}
+        title={translateUi("默认位置", "Default location")}
+        description={prefs.manual ? `未指定查询地点时使用 ${formatCitySelection(prefs.manual)}` : translateUi("未指定查询地点时使用的位置", "Used when no location is specified")}
         controlClassName="settings-row__control--compact"
       >
         <Select value={defaultMode} disabled={busy} onValueChange={handleDefaultModeChange}>
-          <SelectTrigger aria-label="默认位置">
+          <SelectTrigger aria-label={translateUi("默认位置", "Default location")}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">
-            <SelectItem value="auto">自动识别</SelectItem>
-            <SelectItem value="manual">指定城市</SelectItem>
+            <SelectItem value="auto">{translateUi("自动识别", "Detect automatically")}</SelectItem>
+            <SelectItem value="manual">{translateUi("指定城市", "Selected city")}</SelectItem>
           </SelectContent>
         </Select>
       </SettingRow>
@@ -371,23 +375,23 @@ export function LocationSettings() {
           onSelect={manual => update({ manual }, `已保存默认城市：${formatCitySelection(manual)}。`)}
         />
       ) : null}
-    </> : <p className="py-3 text-sm text-muted-foreground" role={error ? 'alert' : 'status'}>{error ? <>无法读取位置设置。<Button size="sm" variant="ghost" onClick={() => void reload()}>重试</Button></> : '正在读取位置设置…'}</p>}
+    </> : <p className="py-3 text-sm text-muted-foreground" role={error ? 'alert' : 'status'}>{error ? <>{translateUi("无法读取位置设置。", "Unable to load location settings.")}<Button size="sm" variant="ghost" onClick={() => void reload()}>{translateUi("重试", "Retry")}</Button></> : translateUi("正在读取位置设置…", "Loading location settings…")}</p>}
     {(busy || message) && (
       <p className={`pb-2 text-xs ${failed ? 'text-destructive' : 'text-muted-foreground'}`} role={failed ? 'alert' : 'status'}>
-        {busy ? '正在保存位置设置…' : message}
+        {busy ? translateUi("正在保存位置设置…", "Saving location settings…") : message}
       </p>
     )}
     <details className="settings-row-divider group pt-1">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
         <span className="inline-flex items-center gap-1.5">
           <Info className="size-3.5 shrink-0" aria-hidden="true" />
-          位置隐私与数据使用
+          {translateUi("位置隐私与数据使用", "Location privacy & data use")}
         </span>
         <ChevronDown className="size-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
       </summary>
       <div className="space-y-1 pb-1 text-xs leading-5 text-muted-foreground">
-        <p>设置保存在服务器，仅适用于此账号在本设备上的使用。设备定位仅在点击时请求，浏览器最多保留五分钟内的大致坐标。</p>
-        <p>大致位置根据网络 IP 估算城市，代理或 VPN 可能造成偏差。查询天气时会向 Open-Meteo 提交城市名或大致坐标。</p>
+        <p>{translateUi("设置保存在服务器，仅适用于此账号在本设备上的使用。设备定位仅在点击时请求，浏览器最多保留五分钟内的大致坐标。", "Settings are stored on the server for this account on this device. Device location is requested only when clicked. Approximate coordinates are retained in the browser for up to five minutes.")}</p>
+        <p>{translateUi("大致位置根据网络 IP 估算城市，代理或 VPN 可能造成偏差。查询天气时会向 Open-Meteo 提交城市名或大致坐标。", "Approximate location estimates your city from your IP address and may be affected by proxies or VPNs. Weather queries send the city name or approximate coordinates to Open-Meteo.")}</p>
       </div>
     </details>
   </SettingsSection>;
@@ -400,6 +404,7 @@ export function LocationControls({ sessionId, purpose, onForecast, onBusyChange,
   onBusyChange?: (busy: boolean) => void;
   onDone?: () => void;
 }) {
+  useUiLocale();
   const { scope, preferences: prefs, save, error, reload } = useLocationPreferences();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -427,7 +432,7 @@ export function LocationControls({ sessionId, purpose, onForecast, onBusyChange,
         try {
           await requestDeviceLocation(scope, signal);
         } catch (error) {
-          const reason = error instanceof Error ? error.message : '暂时无法使用设备定位。';
+          const reason = error instanceof Error ? error.message : translateUi("暂时无法使用设备定位。", "Device location is unavailable.");
           if (purpose !== 'weather' || (!prefs.allow_ip && !prefs.manual)) throw error;
           fallback = reason;
         }
@@ -451,18 +456,18 @@ export function LocationControls({ sessionId, purpose, onForecast, onBusyChange,
           if (!isActive()) return;
           setSelectingCity(false);
           setFailed(true);
-          setMessage(`天气已更新，但默认城市保存失败：${error instanceof Error ? error.message : '请重试。'}`);
+          setMessage(`天气已更新，但默认城市保存失败：${error instanceof Error ? error.message : translateUi("请重试。", "Please retry.")}`);
           return;
         }
       }
       if (!isActive()) return;
       setSelectingCity(false);
-      setMessage(fallback ? `${fallback} 已使用备用位置查询。` : purpose === 'weather' ? '天气已更新。' : mode === 'device' && prefs?.manual ? '已取得设备位置。后续提问仍会优先使用默认城市，可在设置中切换为自动识别。' : '位置已更新，可以继续提问。');
+      setMessage(fallback ? `${fallback} 已使用备用位置查询。` : purpose === 'weather' ? translateUi("天气已更新。", "Weather updated.") : mode === 'device' && prefs?.manual ? translateUi("已取得设备位置。后续提问仍会优先使用默认城市，可在设置中切换为自动识别。", "Device location received. Future questions still use the default city unless you switch to automatic detection in settings.") : translateUi("位置已更新，可以继续提问。", "Location updated. You can continue asking questions."));
       if (!fallback && purpose === 'weather') onDone?.();
     } catch (error) {
       if (isActive()) {
         setFailed(true);
-        const detail = error instanceof Error ? error.message : '暂时无法取得位置，请重试。';
+        const detail = error instanceof Error ? error.message : translateUi("暂时无法取得位置，请重试。", "Unable to get your location. Please retry.");
         setMessage(fallback ? `${fallback}（备用位置不可用：${detail}）` : detail);
       }
     } finally {
@@ -474,12 +479,12 @@ export function LocationControls({ sessionId, purpose, onForecast, onBusyChange,
   }
   return <div className="space-y-2 px-3 pb-3 text-sm">
     <div className="flex flex-wrap gap-2">
-      {prefs?.allow_device && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run('device')}><MapPin aria-hidden="true" />使用设备定位</Button>}
-      <Button type="button" size="sm" variant="outline" disabled={busy} aria-expanded={selectingCity} onClick={() => setSelectingCity(value => !value)}>手动选择城市</Button>
-      {purpose === 'weather' && (prefs?.manual || prefs?.allow_ip) && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void run('current')}>{prefs.manual ? `查询${prefs.manual.city}天气` : '按大致位置查询'}</Button>}
+      {prefs?.allow_device && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run('device')}><MapPin aria-hidden="true" />{translateUi("使用设备定位", "Use device location")}</Button>}
+      <Button type="button" size="sm" variant="outline" disabled={busy} aria-expanded={selectingCity} onClick={() => setSelectingCity(value => !value)}>{translateUi("手动选择城市", "Choose city manually")}</Button>
+      {purpose === 'weather' && (prefs?.manual || prefs?.allow_ip) && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void run('current')}>{prefs.manual ? `查询${prefs.manual.city}天气` : translateUi("按大致位置查询", "Use approximate location")}</Button>}
     </div>
-    {!prefs && <p className="text-xs text-muted-foreground" role={error ? 'alert' : 'status'}>{error ? <>无法读取位置设置。<Button size="sm" variant="ghost" onClick={() => void reload()}>重试</Button></> : '正在读取位置设置…'}</p>}
-    {selectingCity && <CityForm initial={prefs?.manual ?? undefined} disabled={busy} label={purpose === 'weather' ? '查询天气并设为默认' : '保存当前位置'} onSelect={manual => void run('manual', manual)} />}
-    {(busy || message) && <p role={failed ? 'alert' : 'status'} className="text-xs text-muted-foreground">{busy ? (purpose === 'weather' ? '正在查询位置和天气…' : '正在获取位置…') : message}</p>}
+    {!prefs && <p className="text-xs text-muted-foreground" role={error ? 'alert' : 'status'}>{error ? <>{translateUi("无法读取位置设置。", "Unable to load location settings.")}<Button size="sm" variant="ghost" onClick={() => void reload()}>{translateUi("重试", "Retry")}</Button></> : translateUi("正在读取位置设置…", "Loading location settings…")}</p>}
+    {selectingCity && <CityForm initial={prefs?.manual ?? undefined} disabled={busy} label={purpose === 'weather' ? translateUi("查询天气并设为默认", "Check weather and set as default") : translateUi("保存当前位置", "Save current location")} onSelect={manual => void run('manual', manual)} />}
+    {(busy || message) && <p role={failed ? 'alert' : 'status'} className="text-xs text-muted-foreground">{busy ? (purpose === 'weather' ? translateUi("正在查询位置和天气…", "Checking location and weather…") : translateUi("正在获取位置…", "Getting location…")) : message}</p>}
   </div>;
 }

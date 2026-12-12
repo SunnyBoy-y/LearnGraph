@@ -67,14 +67,37 @@ function setup() {
 }
 
 describe('real chat composer safety', () => {
+  it('submits rapid repeated Enter once and exposes stop after the message is sent', async () => {
+    const view = setup()
+    await waitFor(() => expect(view.input()).not.toBeDisabled())
+    fireEvent.change(view.input(), { target: { value: '只发送一次' } })
+    for (let i = 0; i < 8; i++) fireEvent.keyDown(view.input(), { key: 'Enter' })
+    const sending = document.querySelector('.chat-composer__submit')!
+    expect(sending).toBeDisabled()
+    expect(sending).toHaveAttribute('aria-busy', 'true')
+    expect(sending.querySelector('[data-slot="spinner"]')).not.toBeNull()
+    await waitFor(() => expect(getSessionStream(view.a)?.messageId).toBeTruthy())
+    const stop = await screen.findByRole('button', { name: '中断回答' })
+    await waitFor(() => expect(stop).toBeEnabled())
+    expect(stop.querySelector('svg.lucide-square')).not.toBeNull()
+    expect(view.send).toHaveBeenCalledTimes(1)
+    expect(view.input()).toHaveValue('')
+    expect(screen.queryByRole('region', { name: '待发送队列' })).toBeNull()
+  })
   it('starts /goal in the current session without sending an ordinary chat message', async () => {
     const view = setup()
     await screen.findByText('极速')
     await view.submit('/goal --rounds 8 整理研究资料')
-    expect(await screen.findByRole('region', { name: '长程任务' })).toHaveTextContent('0/8 轮')
+    const goalBar = await screen.findByRole('region', { name: '长程任务' })
+    expect(goalBar).toHaveTextContent('排队中的目标')
+    expect(goalBar.parentElement).toHaveClass('chat-composer-anchor')
+    const composer = goalBar.parentElement?.querySelector('.chat-composer')
+    expect(composer?.parentElement).toBe(goalBar.parentElement)
+    expect(goalBar.compareDocumentPosition(composer!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(view.post).toHaveBeenCalledWith(`/sessions/${view.a}/goal`, expect.objectContaining({
-      objective: '整理研究资料', max_rounds: 8, provider_id: 'provider-1', model_id: 'model-1',
+      objective: '整理研究资料', provider_id: 'provider-1', model_id: 'model-1',
     }))
+    expect(view.post.mock.calls.find(([path]) => path.endsWith('/goal'))?.[1]).not.toHaveProperty('max_rounds')
     expect(view.send).not.toHaveBeenCalled()
     expect(view.input()).toHaveValue('')
   })
@@ -171,9 +194,33 @@ describe('real chat composer safety', () => {
     fireEvent.paste(view.input(), { clipboardData: { getData: () => 'A'.repeat(10001) } })
     fireEvent.click(screen.getByRole('button', { name: '会话B' }))
     fireEvent.paste(view.input(), { clipboardData: { getData: () => 'B'.repeat(10001) } })
-    fireEvent.click(screen.getByRole('button', { name: '移除', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: '移除粘贴的文本', exact: true }))
     expect(readComposerField(`test-workspace:${view.b}`, 'longPaste', null)).toBeNull()
     expect(readComposerField(`test-workspace:${view.a}`, 'longPaste', null)).toBe('A'.repeat(10001))
+  })
+
+  it('places long pasted text alongside uploaded attachments and restores the full text at the selection', async () => {
+    const view = setup()
+    await waitFor(() => expect(view.input()).not.toBeDisabled())
+    const text = '好，我建议我们就正式开始。\n'.repeat(800)
+    fireEvent.change(view.input(), { target: { value: '前后' } })
+    view.input().setSelectionRange(1, 1)
+    fireEvent.change(screen.getByLabelText('Upload files'), {
+      target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] },
+    })
+    fireEvent.paste(view.input(), { clipboardData: { getData: () => text } })
+    const row = screen.getByLabelText('待发送附件')
+    expect(row.parentElement).toHaveClass('chat-attachment-row')
+    expect(within(row).getByRole('button', { name: '预览附件 notes.txt' })).toBeInTheDocument()
+    expect(within(row).getByText(/好，我建议我们就正式开始/)).toBeInTheDocument()
+    expect(view.input()).toHaveValue('前后')
+    expect(view.post.mock.calls.some(([path]) => path.startsWith('/files'))).toBe(false)
+    fireEvent.click(within(row).getByRole('button', { name: '在文本框中显示', exact: true }))
+    await waitFor(() => expect(view.input()).toHaveValue(`前${text}后`))
+    await waitFor(() => expect(view.input()).toHaveFocus())
+    expect(screen.queryByRole('button', { name: '移除粘贴的文本' })).toBeNull()
+    expect(within(row).getByRole('button', { name: '预览附件 notes.txt' })).toBeInTheDocument()
+    expect(readComposerField(`test-workspace:${view.a}`, 'longPaste', null)).toBeNull()
   })
 
   it('keeps a new project draft when navigating away and back', async () => {

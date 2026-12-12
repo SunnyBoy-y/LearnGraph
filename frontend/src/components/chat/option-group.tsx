@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { CheckCircle2, XCircle } from "lucide-react";
 
@@ -47,7 +48,7 @@ export function OptionGroup({
   optionStates,
   options,
   storageKey,
-  submitLabel = "提交答案",
+  submitLabel = translateUi("提交答案", "Submit answer"),
   title,
   value,
 }: {
@@ -73,6 +74,7 @@ export function OptionGroup({
   /** Initial selection only. Remount (key) to restore a different draft. */
   value?: string[];
 }) {
+  useUiLocale();
   const instanceId = useId();
   const optionMap = useMemo(
     () => new Map(options.map((option) => [option.id, option])),
@@ -242,6 +244,16 @@ export function OptionGroup({
           </RadioGroup>
         ) : (
           <div className="option-group__choices">
+            {!disabled && options.length > 0 ? (
+              <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+                <Checkbox
+                  checked={options.every(option => selectedValues.includes(option.id)) ||
+                    (options.some(option => selectedValues.includes(option.id)) ? "indeterminate" : false)}
+                  onCheckedChange={checked => update(checked === true ? options.map(option => option.id) : [])}
+                />
+                {translateUi("全选", "Select all")}
+              </label>
+            ) : null}
             {options.map((option) => {
               const selected = selectedValues.includes(option.id);
               const verdict = optionStates?.[option.id];
@@ -293,13 +305,13 @@ export function OptionGroup({
         )
       ) : (
         <p className="option-group__empty">
-          服务端没有返回可选项，可填写自定义答案或跳过。
+          {translateUi("服务端没有返回可选项，可填写自定义答案或跳过。", "No options were returned. Enter a custom answer or skip.")}
         </p>
       )}
 
       {allowCustom ? (
         <Input
-          aria-label="自定义答案"
+          aria-label={translateUi("自定义答案", "Custom answer")}
           className="option-group__custom"
           disabled={disabled}
           onChange={(event) => {
@@ -309,7 +321,7 @@ export function OptionGroup({
             persist(selectedValues, nextCustom, false);
             onChange?.(buildSubmission(selectedValues, nextCustom));
           }}
-          placeholder="输入其他答案"
+          placeholder={translateUi("输入其他答案", "Enter another answer")}
           value={customValue}
         />
       ) : null}
@@ -329,7 +341,7 @@ export function OptionGroup({
               type="button"
               variant="ghost"
             >
-              跳过
+              {translateUi("跳过", "Skip")}
             </Button>
           ) : null}
           <Button
@@ -350,7 +362,7 @@ export function OptionGroup({
           <span>
             {selectedValues.length || customValue.trim()
               ? `已提交选择：${buildSubmission(selectedValues).labels.join("、")}`
-              : "已跳过该问题"}
+              : translateUi("已跳过该问题", "Question skipped")}
           </span>
         </p>
       ) : null}

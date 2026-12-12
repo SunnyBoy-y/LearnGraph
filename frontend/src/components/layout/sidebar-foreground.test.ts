@@ -48,7 +48,8 @@ describe('neutral sidebar palette', () => {
   })
 
   it('emphasizes section labels and preserves session selection styling', () => {
-    expect(declarations(sidebarCss, '.sidebar-nav .sidebar-section__toggle')['font-weight']).toBe('600')
+    expect(declarations(sidebarCss, '.sidebar-nav .sidebar-section__toggle')['font-weight']).toBe('700')
+    expect(declarations(sidebarCss, '.sidebar-nav:not(.is-mobile) .sidebar-section__toggle')).not.toHaveProperty('font-weight')
     expect(declarations(sidebarCss, '.sidebar-nav .sidebar-project__session.is-active'))
       .toMatchObject({ background: 'color-mix(in srgb, var(--foreground) 8%, var(--sidebar))', color: 'var(--sidebar-accent-foreground)' })
   })

@@ -8,6 +8,7 @@ from html.parser import HTMLParser
 import io
 import logging
 import mimetypes
+import os
 from pathlib import Path
 import re
 import shutil
@@ -36,7 +37,7 @@ _TTS_INTENT_RE = re.compile(
     r"转成?语音|读给我听|念给我听|tts\s*回复|用\s*tts|voice\s*reply|reply\s*(?:with|in|by)\s*(?:voice|audio))",
     re.IGNORECASE,
 )
-_HTML_FENCE_RE = re.compile(r"```(?:html|htm)\s*\n(.*?)```", re.IGNORECASE | re.DOTALL)
+_HTML_FENCE_RE = re.compile(r"```(?:html|htm|svg)\s*\n(.*?)```", re.IGNORECASE | re.DOTALL)
 _FULL_HTML_DOC_RE = re.compile(r"(<!doctype\s+html\b.*?</html>|<html\b.*?</html>)", re.IGNORECASE | re.DOTALL)
 
 
@@ -49,8 +50,8 @@ def infer_im_media_kind(filename: str = "", mime_type: str | None = None) -> str
     """Classify a workspace file into image / audio / video / file for IM delivery."""
     mime = (mime_type or "").split(";", 1)[0].strip().casefold()
     ext = Path(filename or "").suffix.casefold()
-    # Vector graphics (SVG) are rejected by Feishu/WeChat raster image upload APIs;
-    # deliver them as file attachments while keeping the original SVG artifact intact.
+    # SVG bytes are not a raster upload. The outbound preparation step converts
+    # auto/image delivery to PNG; explicit file delivery keeps the source intact.
     if mime == "image/svg+xml" or ext == ".svg":
         return "file"
     if mime.startswith("image/"):
@@ -185,9 +186,28 @@ def normalize_tencent_silk(content: bytes) -> bytes | None:
     return None
 
 
+def silk_duration_ms(content: bytes) -> int:
+    """Read the length-prefixed 20 ms SILK frames without decoding audio."""
+    normalized = normalize_tencent_silk(content)
+    if normalized is None:
+        return 0
+    offset = len(_TENCENT_SILK_HEADER)
+    frames = 0
+    while offset + 2 <= len(normalized):
+        size = int.from_bytes(normalized[offset:offset + 2], "little", signed=True)
+        offset += 2
+        if size == -1:
+            return frames * 20 if offset == len(normalized) else 0
+        if size < 0 or offset + size > len(normalized):
+            return 0
+        offset += size
+        frames += 1
+    return frames * 20 if offset == len(normalized) else 0
+
+
 def encode_pcm_to_silk(pcm_bytes: bytes, *, sample_rate: int = 24_000) -> bytes | None:
     """Encode 16-bit mono PCM bytes into Tencent/WeChat SILK v3 bytes."""
-    if not pcm_bytes:
+    if not pcm_bytes or len(pcm_bytes) % 2 or sample_rate not in {8_000, 12_000, 16_000, 24_000}:
         return None
     try:
         import pysilk
@@ -196,7 +216,8 @@ def encode_pcm_to_silk(pcm_bytes: bytes, *, sample_rate: int = 24_000) -> bytes 
         return None
     try:
         silk_bytes = pysilk.encode(pcm_bytes, data_rate=sample_rate, sample_rate=sample_rate)
-        return normalize_tencent_silk(silk_bytes) or silk_bytes
+        normalized = normalize_tencent_silk(silk_bytes)
+        return normalized if normalized and silk_duration_ms(normalized) else None
     except Exception:
         logger.warning("SILK encoding failed (sample_rate=%s)", sample_rate, exc_info=True)
         return None
@@ -230,7 +251,8 @@ def convert_audio_to_silk(
         return None
     normalized_silk = normalize_tencent_silk(content)
     if normalized_silk is not None:
-        return normalized_silk, 0
+        duration = silk_duration_ms(normalized_silk)
+        return (normalized_silk, duration) if duration else None
 
     normalized_src = src_ext.casefold() if src_ext else ".wav"
     if not normalized_src.startswith("."):
@@ -264,7 +286,7 @@ def convert_audio_to_silk(
                     frames = wf.readframes(wf.getnframes())
             except Exception:
                 return None
-        if channels != 1 or sampwidth != 2:
+        if channels != 1 or sampwidth != 2 or rate != sample_rate:
             return None
 
     silk_bytes = encode_pcm_to_silk(frames, sample_rate=rate)
@@ -436,14 +458,16 @@ def synthesize_tts_audio(
 
     wav_bytes, duration_ms = _pcm16_to_wav(pcm_bytes, sample_rate=sample_rate, channels=1)
     if prefer_silk:
-        if sample_rate != 24_000:
+        if sample_rate == 24_000:
+            silk_bytes = encode_pcm_to_silk(pcm_bytes, sample_rate=24_000)
+            if silk_bytes:
+                return silk_bytes, "reply.silk", "audio/silk", silk_duration_ms(silk_bytes) or duration_ms
+        else:
             resampled = convert_audio_to_silk(wav_bytes, src_ext=".wav", sample_rate=24_000)
             if resampled is not None:
                 silk_bytes, resampled_ms = resampled
                 return silk_bytes, "reply.silk", "audio/silk", resampled_ms or duration_ms
-        silk_bytes = encode_pcm_to_silk(pcm_bytes, sample_rate=sample_rate)
-        if silk_bytes:
-            return silk_bytes, "reply.silk", "audio/silk", duration_ms
+        raise AppError(422, "wechat_voice_encoding_failed", "微信原生语音编码失败，请检查 pysilk 和 ffmpeg；未降级为音频文件")
 
     if prefer_opus:
         opus_bytes = convert_audio_with_ffmpeg(wav_bytes, src_ext=".wav", dst_ext=".ogg", sample_rate=16_000)
@@ -594,47 +618,36 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, 
 
 
 def _render_html_via_browser(html: str, *, width: int = 960) -> bytes | None:
+    # Model-authored previews run offline with scripts disabled, including SVG
+    # onload handlers, redirects, CSS URL fetches and local file references.
+    policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'none'; base-uri 'none'; form-action 'none'"
+    html = (f'<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{policy}">'
+            '<style>body{margin:0;padding:24px;background:white;color:#0f172a;font:18px sans-serif;overflow-wrap:anywhere}'
+            'svg,img{max-width:100%;height:auto}table{border-collapse:collapse;width:100%}td,th{border:1px solid #cbd5e1;padding:8px}'
+            'pre{white-space:pre-wrap}</style>' + html)
     try:
         from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            candidates = [shutil.which(name) for name in ("chromium", "chromium-browser", "google-chrome", "msedge")]
+            for folder in (os.environ.get("PROGRAMFILES(X86)"), os.environ.get("PROGRAMFILES"), os.environ.get("LOCALAPPDATA")):
+                if folder:
+                    candidates.extend(str(Path(folder) / rel) for rel in ("Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe"))
+            executable = next((path for path in candidates if path and Path(path).is_file()), None)
+            browser = p.chromium.launch(headless=True, executable_path=executable, args=["--disable-dev-shm-usage"])
             try:
-                page = browser.new_page(viewport={"width": width, "height": 720}, device_scale_factor=2)
-                page.set_content(html, wait_until="load")
-                return page.screenshot(full_page=True, type="png")
+                page = browser.new_page(viewport={"width": width, "height": 720}, device_scale_factor=2, java_script_enabled=False, service_workers="block")
+                page.route("**/*", lambda route: route.abort())
+                page.set_content(html, wait_until="load", timeout=15000)
+                height = page.locator("body").bounding_box()["height"]
+                if height > 12000:
+                    raise ValueError("IM visual exceeds maximum image height")
+                return page.screenshot(full_page=True, type="png", timeout=15000)
             finally:
                 browser.close()
     except Exception:
         pass
 
-    for binary in ("chromium", "chromium-browser", "google-chrome", "msedge"):
-        exe = shutil.which(binary)
-        if not exe:
-            continue
-        with tempfile.TemporaryDirectory() as tmp:
-            html_path = Path(tmp) / "page.html"
-            png_path = Path(tmp) / "page.png"
-            html_path.write_text(html, encoding="utf-8")
-            try:
-                proc = subprocess.run(
-                    [
-                        exe,
-                        "--headless",
-                        "--disable-gpu",
-                        "--no-sandbox",
-                        f"--window-size={width},1080",
-                        f"--screenshot={png_path}",
-                        html_path.as_uri(),
-                    ],
-                    capture_output=True,
-                    timeout=20,
-                    check=False,
-                )
-                if proc.returncode == 0 and png_path.exists() and png_path.stat().st_size > 0:
-                    return png_path.read_bytes()
-            except Exception:
-                continue
     return None
 
 
@@ -733,4 +746,6 @@ def render_html_to_png(html: str, *, width: int = 960) -> bytes:
     browser_png = _render_html_via_browser(html, width=width)
     if browser_png:
         return browser_png
+    if re.search(r"<(?:svg|canvas)\b", html, re.I):
+        raise AppError(503, "im_visual_renderer_unavailable", "图形渲染需要安装 Chromium/Edge 浏览器")
     return _render_html_via_pillow(html, width=min(width, 920))

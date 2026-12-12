@@ -1,3 +1,5 @@
+import { useI18n as useUiLocale } from '@/lib/i18n'
+import { tx as translateUi } from '@/lib/i18n'
 import { useState } from "react";
 import {
   AlertCircle,
@@ -21,10 +23,10 @@ import "./document-scan-progress.css";
 
 const STATUS_LABEL: Record<DocumentScanState["status"], string> = {
   running: "扫描中",
-  paused: "已暂停",
-  completed: "已完成",
-  cancelled: "已取消",
-  incomplete: "未完整覆盖",
+  get paused() { return translateUi("已暂停", "Paused") },
+  get completed() { return translateUi("已完成", "Completed") },
+  get cancelled() { return translateUi("已取消", "Canceled") },
+  get incomplete() { return translateUi("未完整覆盖", "Incomplete coverage") },
 };
 
 export function DocumentScanProgress({
@@ -32,6 +34,7 @@ export function DocumentScanProgress({
 }: {
   initialScan: DocumentScanState;
 }) {
+  useUiLocale();
   const snapshot = JSON.stringify(initialScan);
   const [actionResult, setActionResult] = useState<{ snapshot: string; scan: DocumentScanState }>();
   const scan = actionResult?.snapshot === snapshot ? actionResult.scan : initialScan;
@@ -75,8 +78,8 @@ export function DocumentScanProgress({
             <button
               type="button"
               className="doc-scan-icon-btn"
-              title="暂停扫描"
-              aria-label="暂停扫描"
+              title={translateUi("暂停扫描", "Pause scan")}
+              aria-label={translateUi("暂停扫描", "Pause scan")}
               disabled={busy}
               onClick={() => handleAction("pause")}
             >
@@ -87,8 +90,8 @@ export function DocumentScanProgress({
             <button
               type="button"
               className="doc-scan-icon-btn"
-              title="继续扫描"
-              aria-label="继续扫描"
+              title={translateUi("继续扫描", "Resume scan")}
+              aria-label={translateUi("继续扫描", "Resume scan")}
               disabled={busy}
               onClick={() => handleAction("resume")}
             >
@@ -99,8 +102,8 @@ export function DocumentScanProgress({
             <button
               type="button"
               className="doc-scan-icon-btn"
-              title="取消扫描"
-              aria-label="取消扫描"
+              title={translateUi("取消扫描", "Cancel scan")}
+              aria-label={translateUi("取消扫描", "Cancel scan")}
               disabled={busy}
               onClick={() => handleAction("cancel")}
             >
@@ -113,7 +116,7 @@ export function DocumentScanProgress({
       <div className="doc-scan-metrics">
         <span className="doc-scan-percent">{pct}%</span>
         <span className="doc-scan-counts">
-          {scan.covered_chunks} / {scan.total_chunks} 分块 · {scan.completed_batches} / {scan.total_batches} 批次
+          {scan.covered_chunks} / {scan.total_chunks} {translateUi("分块 ·", "Chunks · ")} {scan.completed_batches} / {scan.total_batches} {translateUi("批次", "Batch")}
         </span>
       </div>
 
@@ -148,9 +151,9 @@ export function DocumentScanProgress({
                   <a
                     href={cite}
                     className="doc-scan-cite-link"
-                    title="跳转至原文"
+                    title={translateUi("跳转至原文", "Go to source")}
                   >
-                    <span>原文</span>
+                    <span>{translateUi("原文", "Original text")}</span>
                     <ExternalLink size={11} />
                   </a>
                 ) : (

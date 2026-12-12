@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   useCallback,
   useEffect,
@@ -279,6 +281,7 @@ function ImageParticleField({ active }: { active: boolean }) {
 }
 
 function ChatImagePart({ part }: { part: MessagePart }) {
+  useUiLocale();
   const data = part.data;
   const directSource = safeImageSource(
     data?.preview_url ?? data?.src ?? data?.url,
@@ -305,7 +308,7 @@ function ChatImagePart({ part }: { part: MessagePart }) {
       ? `${width} / ${height}`
       : measuredAspect || declaredAspect || (source ? undefined : "4 / 3");
   const title =
-    typeof data?.title === "string" ? data.title : "正在生成图片";
+    typeof data?.title === "string" ? data.title : translateUi("正在生成图片", "Generating image");
   const alt = typeof data?.alt === "string" ? data.alt : title;
   const isWorking =
     (part.status === "pending" ||
@@ -319,14 +322,14 @@ function ChatImagePart({ part }: { part: MessagePart }) {
   const showParticles = isWorking && !failed && !source;
 
   const stateLabel = downloadFailed
-    ? "图片预览加载失败"
+    ? translateUi("图片预览加载失败", "Failed to load image preview")
     : part.status === "failed"
-      ? "图片生成失败"
+      ? translateUi("图片生成失败", "Image generation failed")
       : done
-        ? "图片已生成"
+        ? translateUi("图片已生成", "Image generated")
         : source
-          ? "正在优化预览"
-          : "正在创建图片";
+          ? translateUi("正在优化预览", "Optimizing preview")
+          : translateUi("正在创建图片", "Creating image");
   const imageKey = useMemo(
     () => `${fileId || directSource}-${revision}`,
     [directSource, fileId, revision],
@@ -382,9 +385,9 @@ function ChatImagePart({ part }: { part: MessagePart }) {
       anchor.remove();
       if (revoke) window.setTimeout(() => URL.revokeObjectURL(href), 2_000);
     } catch {
-      toast.error("图片下载失败");
+      toast.error(translateUi("图片下载失败", "Image download failed"));
     }
-  }, [downloadName, fileId, source]);
+  }, [downloadName, fileId, source, uiLocale()]);
 
   const interactive = done && !failed;
   // Failed states, or partial-preview polishing, keep a compact status chip.
@@ -402,7 +405,7 @@ function ChatImagePart({ part }: { part: MessagePart }) {
       {source ? (
         interactive ? (
           <button
-            aria-label="放大查看图片"
+            aria-label={translateUi("放大查看图片", "Enlarge image")}
             className="chat-generated-image__zoom"
             onClick={() => setLightboxOpen(true)}
             type="button"
@@ -456,17 +459,17 @@ function ChatImagePart({ part }: { part: MessagePart }) {
       {interactive ? (
         <div className="chat-generated-image__actions">
           <button
-            aria-label="放大查看"
+            aria-label={translateUi("放大查看", "Enlarge")}
             onClick={() => setLightboxOpen(true)}
-            title="放大查看"
+            title={translateUi("放大查看", "Enlarge")}
             type="button"
           >
             <Maximize2 className="size-3.5" />
           </button>
           <button
-            aria-label="下载图片"
+            aria-label={translateUi("下载图片", "Download image")}
             onClick={() => void handleDownload()}
-            title="下载图片"
+            title={translateUi("下载图片", "Download image")}
             type="button"
           >
             <Download className="size-3.5" />
@@ -478,11 +481,11 @@ function ChatImagePart({ part }: { part: MessagePart }) {
           actions={
             <button onClick={() => void handleDownload()} type="button">
               <Download className="size-4" />
-              下载图片
+              {translateUi("下载图片", "Download image")}
             </button>
           }
           alt={alt}
-          dialogTitle="查看生成的图片"
+          dialogTitle={translateUi("查看生成的图片", "View generated image")}
           onOpenChange={setLightboxOpen}
           open={lightboxOpen}
           src={source}

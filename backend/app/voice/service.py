@@ -342,21 +342,25 @@ class VoiceSessionService:
         *,
         low_latency_mode: bool | None = None,
         web_search_enabled: bool | None = None,
+        response_locale: str | None = None,
     ) -> VoiceSession:
         session = self.get_session(voice_session_id, write=True)
         next_low_latency = session.low_latency_mode if low_latency_mode is None else low_latency_mode
         next_web_search = session.web_search_enabled if web_search_enabled is None else web_search_enabled
-        if session.low_latency_mode == next_low_latency and session.web_search_enabled == next_web_search:
+        locale_changed = response_locale is not None and response_locale != (session.context_snapshot or {}).get("response_locale")
+        if session.low_latency_mode == next_low_latency and session.web_search_enabled == next_web_search and not locale_changed:
             return session
         row = self.db.get(VoiceSessionRecord, voice_session_id)
         row.context_snapshot = {
             **(row.context_snapshot or {}),
             "low_latency_mode": next_low_latency,
             "web_search_enabled": next_web_search,
+            **({"response_locale": response_locale} if locale_changed else {}),
         }
         self.db.commit()
         self.envelope(voice_session_id, "context.updated", {
             "reason": "voice_preferences",
+            **({"response_locale": response_locale} if locale_changed else {}),
             "low_latency_mode": next_low_latency,
             "web_search_enabled": next_web_search,
             "applies_to": "next_turn",
@@ -379,6 +383,7 @@ class VoiceSessionService:
         # Dataclass snapshots include ``created_at``; normalize to transport
         # safe JSON before writing the JSON column.
         environment = (row.context_snapshot or {}).get("client_environment")
+        response_locale = (row.context_snapshot or {}).get("response_locale")
         low_latency_mode = (row.context_snapshot or {}).get("low_latency_mode") is True
         web_search_enabled = (row.context_snapshot or {}).get("web_search_enabled", True) is not False
         row.context_snapshot = json.loads(json.dumps(snapshot or {}, default=str, ensure_ascii=False))
@@ -389,6 +394,8 @@ class VoiceSessionService:
         }
         if environment is not None:
             row.context_snapshot = {**row.context_snapshot, "client_environment": environment}
+        if response_locale is not None:
+            row.context_snapshot = {**row.context_snapshot, "response_locale": response_locale}
         row.session_epoch += 1
         self.db.commit()
         effective = self.get_session(voice_session_id)

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ListChecks, Milestone, Search } from 'lucide-react'
@@ -120,6 +121,7 @@ function EpisodeCard({ episode }: { episode: MemoryEpisode }) {
 }
 
 export function MemoryTaskEpisodePanel() {
+  useUiLocale();
   const [taskId, setTaskId] = useState('')
   const [submittedId, setSubmittedId] = useState('')
 
@@ -181,15 +183,15 @@ export function MemoryTaskEpisodePanel() {
             {taskData.current_stage ? <Badge variant="secondary">{taskData.current_stage}</Badge> : null}
           </div>
           <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-            <TaskField label="目标" value={taskData.goal} />
-            <TaskField label="下一步" value={taskData.next_action} />
+            <TaskField label={translateUi("目标", "Goal")} value={taskData.goal} />
+            <TaskField label={translateUi("下一步", "Next")} value={taskData.next_action} />
           </dl>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="rounded-xl border bg-muted/20 p-4">
               <TaskListBlock
                 emptyHint="尚无已完成步骤"
                 items={taskData.completed ?? []}
-                title="已完成"
+                title={translateUi("已完成", "Completed")}
               />
             </div>
             <div className="rounded-xl border bg-muted/20 p-4">

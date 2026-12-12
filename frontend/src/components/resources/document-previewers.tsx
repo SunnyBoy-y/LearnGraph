@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   memo,
   useEffect,
@@ -35,6 +36,8 @@ import type { HeightMode } from "@/lib/artifact-frame-size";
 import { SandboxedHtmlFrame } from "./sandboxed-html-frame";
 import { useDocumentText } from "./use-document-text";
 import { bindPdfTextDrag } from "./pdf-text-selection";
+import { PdfInkLayer } from "./pdf-ink-layer";
+import type { PdfInkController } from "./pdf-ink";
 import { LazyStreamdown } from "@/components/ai-elements/lazy-streamdown";
 import { readDocumentBytes, readDocumentText } from "@/lib/document-text";
 import { delimitedTextSeparator } from "@/lib/file-preview";
@@ -197,6 +200,7 @@ export interface PdfDocumentViewerProps {
   thumbnailHost?: HTMLElement | null;
   onThumbnailSelect?: (page: number) => void;
   onTextSelection?: TextSelectionHandler;
+  ink?: PdfInkController;
 }
 
 
@@ -298,7 +302,9 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
   thumbnailHost,
   onThumbnailSelect,
   onTextSelection,
+  ink,
 }: PdfDocumentViewerProps) {
+  useUiLocale();
   const onDocumentRef = useRef(onDocument);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -403,23 +409,23 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
       setPassword("");
       request.submit(password);
     }}>
-      <label htmlFor={passwordInputId} className="text-sm font-medium">此 PDF 需要打开密码</label>
-      <Input id={passwordInputId} aria-label="PDF 打开密码" autoComplete="off" autoFocus className="h-9" onChange={(event) => setPassword(event.target.value)} type="password" value={password} />
-      {passwordRequest.incorrect ? <p className="text-sm text-destructive" role="alert">密码不正确，请重试。</p> : null}
-      <Button disabled={!password} type="submit">打开 PDF</Button>
+      <label htmlFor={passwordInputId} className="text-sm font-medium">{translateUi("此 PDF 需要打开密码", "This PDF requires a password")}</label>
+      <Input id={passwordInputId} aria-label={translateUi("PDF 打开密码", "PDF password")} autoComplete="off" autoFocus className="h-9" onChange={(event) => setPassword(event.target.value)} type="password" value={password} />
+      {passwordRequest.incorrect ? <p className="text-sm text-destructive" role="alert">{translateUi("密码不正确，请重试。", "Incorrect password. Please retry.")}</p> : null}
+      <Button disabled={!password} type="submit">{translateUi("打开 PDF", "Open PDF")}</Button>
     </form>
   );
   if (loadError) return <ViewerState error>{loadError}</ViewerState>;
-  if (!pdf) return <ViewerState>正在读取 PDF 原始文件...</ViewerState>;
+  if (!pdf) return <ViewerState>{translateUi("正在读取 PDF 原始文件...", "Loading original PDF…")}</ViewerState>;
 
   const page = Math.min(pdf.numPages, Math.max(1, pageNumber));
   if (continuous) {
     return <>
       <ContinuousPdfPages pdf={pdf} pageNumber={page} scale={scale} fitToWidth={fitToWidth}
         onEffectiveScaleChange={onEffectiveScaleChange} theme={theme} highlightsByPage={highlightsByPage}
-        jumpTo={jumpTo} onVisiblePageChange={onVisiblePageChange} onTextSelection={onTextSelection} />
+        jumpTo={jumpTo} onVisiblePageChange={onVisiblePageChange} onTextSelection={onTextSelection} ink={ink} />
       {thumbnailHost && onThumbnailSelect ? createPortal(
-        <nav aria-label="PDF 页面缩略图" className="grid grid-cols-2 gap-2 py-2">
+        <nav aria-label={translateUi("PDF 页面缩略图", "PDF page thumbnails")} className="grid grid-cols-2 gap-2 py-2">
           {Array.from({ length: pdf.numPages }, (_, index) => (
             <PdfThumbnail key={index} pdf={pdf} page={index + 1} current={index + 1 === page} onSelect={onThumbnailSelect} />
           ))}
@@ -429,7 +435,7 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
   }
   return (
     <div className="document-pdf-surface" data-theme={theme}>
-      <PdfPage pdf={pdf} pageNumber={page} scale={scale} highlights={highlightsByPage?.[page] ?? highlights} jumpTo={jumpTo} onTextSelection={onTextSelection} />
+      <PdfPage pdf={pdf} pageNumber={page} scale={scale} highlights={highlightsByPage?.[page] ?? highlights} jumpTo={jumpTo} onTextSelection={onTextSelection} ink={ink} />
     </div>
   );
 });
@@ -485,13 +491,15 @@ const PdfThumbnail = memo(function PdfThumbnail({ pdf, page, current, onSelect }
   </button>;
 });
 
-function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveScaleChange, theme, highlightsByPage, jumpTo, onVisiblePageChange, onTextSelection }: Pick<PdfDocumentViewerProps, "pageNumber" | "scale" | "fitToWidth" | "onEffectiveScaleChange" | "theme" | "highlightsByPage" | "jumpTo" | "onVisiblePageChange" | "onTextSelection"> & { pdf: PDFDocumentProxy }) {
+function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveScaleChange, theme, highlightsByPage, jumpTo, onVisiblePageChange, onTextSelection, ink }: Pick<PdfDocumentViewerProps, "pageNumber" | "scale" | "fitToWidth" | "onEffectiveScaleChange" | "theme" | "highlightsByPage" | "jumpTo" | "onVisiblePageChange" | "onTextSelection" | "ink"> & { pdf: PDFDocumentProxy }) {
+  useUiLocale();
   const surface = useRef<HTMLDivElement>(null);
   const [heights, setHeights] = useState<Record<number, number>>({});
   const [naturalWidth, setNaturalWidth] = useState<number>(0);
   const [surfaceWidth, setSurfaceWidth] = useState<number>(0);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(720);
+  const pan = useRef<{ pointer: number; x: number; y: number; left: number; top: number } | undefined>(undefined);
   const [internalJump, setInternalJump] = useState<{ page: number }>();
   const lastInternalJump = useRef<typeof internalJump>(undefined);
   const visiblePage = useRef(pageNumber);
@@ -579,8 +587,33 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
   const first = Math.max(1, pageAt(scrollTop) - 1);
   const last = Math.min(pdf.numPages, pageAt(scrollTop + height) + 1);
   return (
-    <div ref={surface} className="document-pdf-surface document-pdf-surface--continuous" data-theme={theme}
-      tabIndex={0} aria-label="PDF 阅读区" onScroll={(event) => {
+    <div ref={surface} className="document-pdf-surface document-pdf-surface--continuous" data-theme={theme} data-tool={ink?.tool}
+      onPointerDownCapture={event => {
+        if (ink?.tool !== "hand" || event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const element = event.currentTarget;
+        element.focus({ preventScroll: true });
+        element.setPointerCapture(event.pointerId);
+        pan.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, left: element.scrollLeft, top: element.scrollTop };
+        element.dataset.panning = "true";
+      }}
+      onPointerMove={event => {
+        const current = pan.current;
+        if (!current || current.pointer !== event.pointerId) return;
+        event.preventDefault();
+        event.currentTarget.scrollLeft = current.left + current.x - event.clientX;
+        event.currentTarget.scrollTop = current.top + current.y - event.clientY;
+      }}
+      onPointerUp={event => {
+        if (pan.current?.pointer !== event.pointerId) return;
+        pan.current = undefined;
+        delete event.currentTarget.dataset.panning;
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+      }}
+      onLostPointerCapture={event => { pan.current = undefined; delete event.currentTarget.dataset.panning; }}
+      onPointerCancel={event => { pan.current = undefined; delete event.currentTarget.dataset.panning; }}
+      tabIndex={0} aria-label={translateUi("PDF 阅读区", "PDF reader")} onScroll={(event) => {
         const top = event.currentTarget.scrollTop;
         const page = pageAt(top + Math.min(48, height / 4));
         if (page !== visiblePage.current) {
@@ -597,7 +630,7 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
           const page = first + index;
           return (
             <div key={page} className="absolute inset-x-0" style={{ top: offsets[page - 1] }}>
-              <PdfPage pdf={pdf} pageNumber={page} scale={effectiveScale} highlights={highlightsByPage?.[page]} onPageSize={onPageSize} onTextSelection={onTextSelection} onFollowLink={followLink} />
+              <PdfPage pdf={pdf} pageNumber={page} scale={effectiveScale} highlights={highlightsByPage?.[page]} onPageSize={onPageSize} onTextSelection={onTextSelection} onFollowLink={followLink} ink={ink} />
             </div>
           );
         })}
@@ -606,7 +639,7 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
   );
 }
 
-const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jumpTo, onTextSelection, onPageSize, onFollowLink }: {
+const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jumpTo, onTextSelection, onPageSize, onFollowLink, ink }: {
   pdf: PDFDocumentProxy;
   pageNumber: number;
   scale: number;
@@ -615,7 +648,9 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
   onTextSelection?: TextSelectionHandler;
   onPageSize?: (page: number, height: number) => void;
   onFollowLink?: (page: number) => void;
+  ink?: PdfInkController;
 }) {
+  useUiLocale();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
@@ -840,8 +875,9 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
           {jumpTo ? <div data-pdf-jump className="absolute" style={{ left: (jumpTo.rect?.x ?? 0) * 100 + "%", top: (jumpTo.rect?.y ?? 0) * 100 + "%" }} /> : null}
         </div>
         <div className="document-pdf-text-layer" ref={textLayerRef} />
+        {ink && !rendering && !pageError ? <PdfInkLayer key={`${ink.tool}:${scale}`} ink={ink} page={pageNumber} scale={scale} /> : null}
         {onFollowLink && !rendering && links.map(({ id, destination, rect }) => (
-          <button key={id} type="button" aria-label="跳转到文内引用" title="跳转到文内引用"
+          <button key={id} type="button" aria-label={translateUi("跳转到文内引用", "Go to document reference")} title={translateUi("跳转到文内引用", "Go to document reference")}
             className="absolute z-[2] cursor-pointer hover:bg-primary/10 focus-visible:outline focus-visible:outline-primary"
             style={{ left: rect.x * 100 + "%", top: rect.y * 100 + "%", width: rect.width * 100 + "%", height: rect.height * 100 + "%" }}
             onClick={() => void resolvePdfPage(pdf, destination).then((page) => {
@@ -851,7 +887,7 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
         {rendering && !pageError ? (
           <div className="document-pdf-loading" role="status">
             <LoaderCircle className="size-4 animate-spin" />
-            <span>正在渲染第 {pageNumber} 页</span>
+            <span>{translateUi("正在渲染第", "Rendering page ")} {pageNumber} {translateUi("页", " page")}</span>
           </div>
         ) : null}
       </div>
@@ -896,6 +932,7 @@ function sanitizeWordOutput(...roots: HTMLElement[]) {
 
 
 export function WordDocumentViewer({ blob, onEmbeddedImage, onTextSelection }: WordDocumentViewerProps) {
+  useUiLocale();
   const bodyRef = useRef<HTMLDivElement>(null);
   const stylesRef = useRef<HTMLDivElement>(null);
   const renderGenerationRef = useRef(0);
@@ -1014,7 +1051,7 @@ export function WordDocumentViewer({ blob, onEmbeddedImage, onTextSelection }: W
         onMouseUp={(event) => reportSelection(event.currentTarget, onTextSelection)}
         ref={bodyRef}
       />
-      {loading ? <ViewerState>正在本地渲染 Word 原始文件...</ViewerState> : null}
+      {loading ? <ViewerState>{translateUi("正在本地渲染 Word 原始文件...", "Rendering original Word file locally…")}</ViewerState> : null}
       {error ? <ViewerState error>{error}</ViewerState> : null}
     </div>
   );
@@ -1026,6 +1063,7 @@ const PPT_MIN_ZOOM = 0.5;
 const PPT_MAX_ZOOM = 3;
 
 export function PowerPointViewer({ blob, onEmbeddedImage, onTextSelection }: PowerPointViewerProps) {
+  useUiLocale();
   const containerRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const pendingAnchor = useRef<{ slide: Element; x: number; y: number; fractionX: number; fractionY: number } | null>(null);
@@ -1137,14 +1175,14 @@ export function PowerPointViewer({ blob, onEmbeddedImage, onTextSelection }: Pow
   return (
     <div className="document-ppt-viewer">
       {!loading && !error ? (
-        <div className="file-preview-toolbar document-ppt-toolbar" role="group" aria-label="幻灯片缩放" title="Ctrl / ⌘ + 滚轮缩放">
-          <Button aria-label="缩小幻灯片" disabled={zoom <= PPT_MIN_ZOOM} onClick={() => changeZoom(1 / 1.2)} size="icon-sm" variant="ghost"><Minus /></Button>
-          <span className="min-w-10 text-center text-xs tabular-nums" aria-label="当前缩放">{Math.round(zoom * 100)}%</span>
-          <Button aria-label="放大幻灯片" disabled={zoom >= PPT_MAX_ZOOM} onClick={() => changeZoom(1.2)} size="icon-sm" variant="ghost"><Plus /></Button>
-          <Button aria-pressed={zoom === 1} onClick={() => changeZoom(1 / zoom)} size="xs" variant={zoom === 1 ? "secondary" : "ghost"}>适应宽度</Button>
+        <div className="file-preview-toolbar document-ppt-toolbar" role="group" aria-label={translateUi("幻灯片缩放", "Slide zoom")} title={translateUi("Ctrl / ⌘ + 滚轮缩放", "Ctrl / ⌘ + scroll to zoom")}>
+          <Button aria-label={translateUi("缩小幻灯片", "Zoom out slide")} disabled={zoom <= PPT_MIN_ZOOM} onClick={() => changeZoom(1 / 1.2)} size="icon-sm" variant="ghost"><Minus /></Button>
+          <span className="min-w-10 text-center text-xs tabular-nums" aria-label={translateUi("当前缩放", "Current zoom")}>{Math.round(zoom * 100)}%</span>
+          <Button aria-label={translateUi("放大幻灯片", "Zoom in slide")} disabled={zoom >= PPT_MAX_ZOOM} onClick={() => changeZoom(1.2)} size="icon-sm" variant="ghost"><Plus /></Button>
+          <Button aria-pressed={zoom === 1} onClick={() => changeZoom(1 / zoom)} size="xs" variant={zoom === 1 ? "secondary" : "ghost"}>{translateUi("适应宽度", "Fit width")}</Button>
         </div>
       ) : null}
-      <div className="document-ppt-surface" tabIndex={0} aria-label="幻灯片阅读区" ref={surfaceRef}>
+      <div className="document-ppt-surface" tabIndex={0} aria-label={translateUi("幻灯片阅读区", "Slide viewer")} ref={surfaceRef}>
         <div
           className="document-ppt-preview"
           onClickCapture={handleClick}
@@ -1152,7 +1190,7 @@ export function PowerPointViewer({ blob, onEmbeddedImage, onTextSelection }: Pow
           ref={containerRef}
           style={{ "--ppt-scale": width * zoom / PPT_RENDER_WIDTH } as React.CSSProperties}
         />
-        {loading ? <ViewerState>正在本地渲染 PowerPoint 原始文件...</ViewerState> : null}
+        {loading ? <ViewerState>{translateUi("正在本地渲染 PowerPoint 原始文件...", "Rendering original PowerPoint file locally…")}</ViewerState> : null}
         {error ? <ViewerState error>{error}</ViewerState> : null}
       </div>
     </div>
@@ -1277,6 +1315,7 @@ export function ExcelWorkbookViewer({
   rowsPerPage = 80,
   columnsPerPage = 32,
 }: ExcelWorkbookViewerProps) {
+  useUiLocale();
   const [workbook, setWorkbook] = useState<Workbook | null>(null);
   const [activeSheet, setActiveSheet] = useState("");
   const [rowPage, setRowPage] = useState(0);
@@ -1400,14 +1439,14 @@ export function ExcelWorkbookViewer({
   }, [firstColumn, firstRow, lastColumn, lastRow, worksheet]);
 
   if (error) return <ViewerState error>{error}</ViewerState>;
-  if (!workbook) return <ViewerState>正在读取 Excel 原始文件...</ViewerState>;
+  if (!workbook) return <ViewerState>{translateUi("正在读取 Excel 原始文件...", "Loading original Excel file…")}</ViewerState>;
   if (!worksheet || !activeSheet) {
-    return <ViewerState error>工作簿中没有可读取的工作表</ViewerState>;
+    return <ViewerState error>{translateUi("工作簿中没有可读取的工作表", "No readable worksheets in this workbook")}</ViewerState>;
   }
 
   return (
     <div className="document-excel-viewer">
-      <div className="document-excel-tabs" role="tablist" aria-label="工作表">
+      <div className="document-excel-tabs" role="tablist" aria-label={translateUi("工作表", "Worksheet")}>
         {visibleSheetNames.map((sheetName) => (
           <button
             aria-selected={sheetName === activeSheet}
@@ -1431,22 +1470,22 @@ export function ExcelWorkbookViewer({
       <div className="document-excel-pagination">
         <div>
           <Button
-            aria-label="上一组行"
+            aria-label={translateUi("上一组行", "Previous rows")}
             disabled={rowPage <= 0}
             onClick={() => setRowPage((current) => Math.max(0, current - 1))}
             size="icon-xs"
-            title="上一组行"
+            title={translateUi("上一组行", "Previous rows")}
             variant="ghost"
           >
             <ChevronLeft />
           </Button>
-          <span>行 {firstRow}-{lastRow} / {range.bottom}</span>
+          <span>{translateUi("行", " rows")} {firstRow}-{lastRow} / {range.bottom}</span>
           <Button
-            aria-label="下一组行"
+            aria-label={translateUi("下一组行", "Next rows")}
             disabled={rowPage >= rowPageCount - 1}
             onClick={() => setRowPage((current) => Math.min(rowPageCount - 1, current + 1))}
             size="icon-xs"
-            title="下一组行"
+            title={translateUi("下一组行", "Next rows")}
             variant="ghost"
           >
             <ChevronRight />
@@ -1454,24 +1493,24 @@ export function ExcelWorkbookViewer({
         </div>
         <div>
           <Button
-            aria-label="上一组列"
+            aria-label={translateUi("上一组列", "Previous columns")}
             disabled={columnPage <= 0}
             onClick={() => setColumnPage((current) => Math.max(0, current - 1))}
             size="icon-xs"
-            title="上一组列"
+            title={translateUi("上一组列", "Previous columns")}
             variant="ghost"
           >
             <ChevronLeft />
           </Button>
-          <span>列 {columnName(firstColumn)}-{columnName(lastColumn)} / {columnName(range.right)}</span>
+          <span>{translateUi("列", " columns")} {columnName(firstColumn)}-{columnName(lastColumn)} / {columnName(range.right)}</span>
           <Button
-            aria-label="下一组列"
+            aria-label={translateUi("下一组列", "Next columns")}
             disabled={columnPage >= columnPageCount - 1}
             onClick={() =>
               setColumnPage((current) => Math.min(columnPageCount - 1, current + 1))
             }
             size="icon-xs"
-            title="下一组列"
+            title={translateUi("下一组列", "Next columns")}
             variant="ghost"
           >
             <ChevronRight />
@@ -1483,7 +1522,7 @@ export function ExcelWorkbookViewer({
         <table>
           <thead>
             <tr>
-              <th aria-label="行号" className="document-excel-corner" />
+              <th aria-label={translateUi("行号", "Row number")} className="document-excel-corner" />
               {columns.map((column) => (
                 <th key={column} scope="col">{columnName(column)}</th>
               ))}
@@ -1558,6 +1597,7 @@ export function BlobImage({
   interactive?: boolean;
   isSvg?: boolean;
 }) {
+  useUiLocale();
   const [source, setSource] = useState("");
   const [zoomOpen, setZoomOpen] = useState(false);
   const [decodeError, setDecodeError] = useState(false);
@@ -1571,12 +1611,12 @@ export function BlobImage({
     return () => URL.revokeObjectURL(objectUrl);
   }, [blob, url]);
 
-  if (!source) return <ViewerState>正在读取图片原始文件...</ViewerState>;
+  if (!source) return <ViewerState>{translateUi("正在读取图片原始文件...", "Loading original image…")}</ViewerState>;
   if (interactive) {
     const svg = isSvg || blob?.type === "image/svg+xml" || /\.svgz?$/i.test(alt);
     return <InlineImageViewer alt={alt} isSvg={svg} src={source} />;
   }
-  if (decodeError) return <ViewerState error>当前浏览器无法解码此图片格式，请下载后查看。</ViewerState>;
+  if (decodeError) return <ViewerState error>{translateUi("当前浏览器无法解码此图片格式，请下载后查看。", "This browser cannot decode this image format. Download it to view.")}</ViewerState>;
   const image = (
     <img
       alt={alt}
@@ -1598,7 +1638,7 @@ export function BlobImage({
         {image}
         <span aria-hidden="true" className="document-blob-image__zoom-hint">
           <ZoomIn className="size-3.5" />
-          点击放大
+          {translateUi("点击放大", "Click to enlarge")}
         </span>
       </button>
       <ImageLightbox
@@ -1615,6 +1655,7 @@ export function BlobImage({
 
 /** RTF reuses the same isolated HTML surface after local document conversion. */
 export function RtfDocumentViewer({ blob, filename }: { blob: Blob; filename: string }) {
+  useUiLocale();
   const [result, setResult] = useState<{ blob: Blob; html?: string; error?: string }>();
   const [mode, setMode] = useState<"preview" | "source">("preview");
   useEffect(() => {
@@ -1638,14 +1679,14 @@ export function RtfDocumentViewer({ blob, filename }: { blob: Blob; filename: st
   const current = result?.blob === blob ? result : undefined;
   return (
     <div className="flex min-h-[36rem] flex-col">
-      <div className="flex gap-2 border-b p-2" aria-label="RTF 查看模式">
-        <Button aria-pressed={mode === "preview"} onClick={() => setMode("preview")} size="sm" variant="ghost">阅读</Button>
-        <Button aria-pressed={mode === "source"} onClick={() => setMode("source")} size="sm" variant="ghost">源码</Button>
+      <div className="flex gap-2 border-b p-2" aria-label={translateUi("RTF 查看模式", "RTF view mode")}>
+        <Button aria-pressed={mode === "preview"} onClick={() => setMode("preview")} size="sm" variant="ghost">{translateUi("阅读", "Read")}</Button>
+        <Button aria-pressed={mode === "source"} onClick={() => setMode("source")} size="sm" variant="ghost">{translateUi("源码", "Source code")}</Button>
       </div>
       {mode === "source" ? <TextDocumentViewer blob={blob} filename={filename} /> : !current ? (
-        <ViewerState>正在读取 RTF 原始文件…</ViewerState>
+        <ViewerState>{translateUi("正在读取 RTF 原始文件…", "Loading original RTF…")}</ViewerState>
       ) : current.error ? <ViewerState error>{current.error}</ViewerState> : (
-        <SandboxedHtmlFrame html={current.html ?? ""} title={`预览 ${filename}`} className="min-h-[36rem] w-full flex-1 border-0 bg-white p-4" />
+        <SandboxedHtmlFrame html={current.html ?? ""} title={translateUi("预览 {v0}", "Preview {v0}", { v0: String(filename) })} className="min-h-[36rem] w-full flex-1 border-0 bg-white p-4" />
       )}
     </div>
   );
@@ -1672,6 +1713,7 @@ export function HtmlDocumentViewer({
   maxHeight?: number;
   expanded?: boolean;
 }) {
+  useUiLocale();
   const [mode, setMode] = useState<"preview" | "source">("preview");
   const [viewScale, setViewScale] = useState<"fit" | "original">("fit");
   const [fullscreen, setFullscreen] = useState(false);
@@ -1692,7 +1734,7 @@ export function HtmlDocumentViewer({
   }, [fullscreen]);
 
   const showCompact = compactHeader || fullscreen;
-  const viewScaleLabel = viewScale === "fit" ? "适应宽度" : "原始尺寸";
+  const viewScaleLabel = viewScale === "fit" ? translateUi("适应宽度", "Fit width") : translateUi("原始尺寸", "Original size");
 
   return (
     <div
@@ -1718,7 +1760,7 @@ export function HtmlDocumentViewer({
                   {filename}
                 </span>
               ) : null}
-              <div className="flex items-center gap-1" role="group" aria-label="HTML 查看模式">
+              <div className="flex items-center gap-1" role="group" aria-label={translateUi("HTML 查看模式", "HTML view mode")}>
                 <button
                   aria-pressed={mode === "preview"}
                   className={`rounded-md px-2 py-1 text-xs transition-colors ${
@@ -1729,7 +1771,7 @@ export function HtmlDocumentViewer({
                   onClick={() => setMode("preview")}
                   type="button"
                 >
-                  预览
+                  {translateUi("预览", "Preview")}
                 </button>
                 <button
                   aria-pressed={mode === "source"}
@@ -1741,7 +1783,7 @@ export function HtmlDocumentViewer({
                   onClick={() => setMode("source")}
                   type="button"
                 >
-                  源码
+                  {translateUi("源码", "Source code")}
                 </button>
               </div>
             </div>
@@ -1760,15 +1802,15 @@ export function HtmlDocumentViewer({
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-36">
                     <DropdownMenuItem onSelect={() => setViewScale("fit")}>
-                      <span className="flex-1">适应宽度</span>
-                      {viewScale === "fit" ? <span aria-label="已选">✓</span> : null}
+                      <span className="flex-1">{translateUi("适应宽度", "Fit width")}</span>
+                      {viewScale === "fit" ? <span aria-label={translateUi("已选", "Selected ")}>✓</span> : null}
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => setViewScale("original")}>
-                      <span className="flex-1">原始尺寸</span>
-                      {viewScale === "original" ? <span aria-label="已选">✓</span> : null}
+                      <span className="flex-1">{translateUi("原始尺寸", "Original size")}</span>
+                      {viewScale === "original" ? <span aria-label={translateUi("已选", "Selected ")}>✓</span> : null}
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => setFullscreen((current) => !current)}>
-                      <span className="flex-1">{fullscreen ? "退出全屏" : "全屏查看"}</span>
+                      <span className="flex-1">{fullscreen ? translateUi("退出全屏", "Exit fullscreen") : translateUi("全屏查看", "View fullscreen")}</span>
                       {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
@@ -1776,7 +1818,7 @@ export function HtmlDocumentViewer({
               ) : null}
               {fullscreen ? (
                 <Button
-                  aria-label="退出全屏"
+                  aria-label={translateUi("退出全屏", "Exit fullscreen")}
                   onClick={() => setFullscreen(false)}
                   size="icon-xs"
                   type="button"
@@ -1789,7 +1831,7 @@ export function HtmlDocumentViewer({
           </div>
         ) : (
           <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-2 border-b bg-background/95 p-2 backdrop-blur">
-            <div className="flex rounded-lg border p-0.5" role="group" aria-label="HTML 查看模式">
+            <div className="flex rounded-lg border p-0.5" role="group" aria-label={translateUi("HTML 查看模式", "HTML view mode")}>
               <button
                 aria-pressed={mode === "preview"}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
@@ -1800,7 +1842,7 @@ export function HtmlDocumentViewer({
                 onClick={() => setMode("preview")}
                 type="button"
               >
-                预览
+                {translateUi("预览", "Preview")}
               </button>
               <button
                 aria-pressed={mode === "source"}
@@ -1812,14 +1854,14 @@ export function HtmlDocumentViewer({
                 onClick={() => setMode("source")}
                 type="button"
               >
-                源码
+                {translateUi("源码", "Source code")}
               </button>
             </div>
             <span className="truncate text-xs text-muted-foreground" title={filename}>
               {filename}
             </span>
             <span className="text-[10px] text-muted-foreground">
-              内联脚本在隔离沙箱中运行；网络已启用，宿主页面访问已禁用
+              {translateUi("内联脚本在隔离沙箱中运行；网络已启用，宿主页面访问已禁用", "Inline scripts run in an isolated sandbox with network access but no access to the host page")}
             </span>
           </div>
         )
@@ -1830,15 +1872,18 @@ export function HtmlDocumentViewer({
         </p>
       ) : null}
       {!error && loading ? (
-        <ViewerState>正在读取 HTML…</ViewerState>
+        <ViewerState>{translateUi("正在读取 HTML…", "Loading HTML…")}</ViewerState>
       ) : null}
-      {!loading && !error && missingResources.length ? <p className="border-b px-4 py-2 text-xs text-muted-foreground" role="status">此 HTML 引用了未随文件提供的资源：{missingResources.slice(0, 3).join("、")}。请将资源内联，或通过完整网页产物打开。</p> : null}
+      {!loading && !error && missingResources.length ? <p className="border-b px-4 py-2 text-xs text-muted-foreground" role="status">{translateUi("此 HTML 引用了未随文件提供的资源：", "This HTML references missing resources: ")}{missingResources.slice(0, 3).join("、")}{translateUi("。请将资源内联，或通过完整网页产物打开。", ". Inline the resources or open the complete web artifact.")}</p> : null}
       {mode === "source" && !loading && !error ? (
         <pre className="m-0 min-h-0 flex-1 overflow-auto bg-muted/20 p-4 text-xs leading-5 text-foreground">
           <code>{sourceText}</code>
         </pre>
       ) : null}
-      {mode === "preview" && !loading && !error ? (
+      {mode === "preview" && !loading && !error && !sourceText.trim() ? (
+        <p className="document-viewer-error p-4" role="alert">{translateUi("HTML 文件为空，无法预览。", "The HTML file is empty and cannot be previewed.")}</p>
+      ) : null}
+      {mode === "preview" && !loading && !error && sourceText.trim() ? (
         <div
           className={
             viewScale === "original"
@@ -1865,7 +1910,7 @@ export function HtmlDocumentViewer({
             initialHeight={initialHeight}
             maxHeight={maxHeight}
             network
-            title={`预览 ${filename}`}
+            title={translateUi("预览 {v0}", "Preview {v0}", { v0: String(filename) })}
             wrapperClassName={
               viewScale === "original"
                 ? "flex min-h-full min-w-[max(100%,960px)] flex-1 flex-col"
@@ -1886,6 +1931,7 @@ export function TextDocumentViewer({
   blob: Blob;
   filename: string;
 }) {
+  useUiLocale();
   const { text, error, loading } = useDocumentText(blob);
   const [mode, setMode] = useState<"preview" | "source">("preview");
   const markdown = /\.(md|markdown|mdx)$/i.test(filename);
@@ -1897,14 +1943,14 @@ export function TextDocumentViewer({
       </p>
     );
   }
-  if (loading) return <ViewerState>正在读取 {filename}…</ViewerState>;
-  if (!text) return <p className="p-6 text-sm text-muted-foreground">此文件为空。</p>;
+  if (loading) return <ViewerState>{translateUi("正在读取", "Loading ")} {filename}…</ViewerState>;
+  if (!text) return <p className="p-6 text-sm text-muted-foreground">{translateUi("此文件为空。", "This file is empty.")}</p>;
   return (
     <div>
       {markdown ? (
-        <div className="flex gap-2 border-b p-2" aria-label="Markdown 查看模式">
-          <Button aria-pressed={mode === "preview"} onClick={() => setMode("preview")} size="sm" variant="ghost">阅读</Button>
-          <Button aria-pressed={mode === "source"} onClick={() => setMode("source")} size="sm" variant="ghost">源码</Button>
+        <div className="flex gap-2 border-b p-2" aria-label={translateUi("Markdown 查看模式", "Markdown view mode")}>
+          <Button aria-pressed={mode === "preview"} onClick={() => setMode("preview")} size="sm" variant="ghost">{translateUi("阅读", "Read")}</Button>
+          <Button aria-pressed={mode === "source"} onClick={() => setMode("source")} size="sm" variant="ghost">{translateUi("源码", "Source code")}</Button>
         </div>
       ) : null}
       {markdown && mode === "preview" ? (

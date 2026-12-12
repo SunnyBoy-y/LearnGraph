@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useSettingsDirty } from '@/lib/settings-dirty';
 import { listSettings, updateSetting } from "@/api";
 import { ErrorState, LoadingState } from '@/components/shared/page-elements';
@@ -32,7 +33,7 @@ function useVoiceInputSettings() {
                 ...(current ?? []).filter((item) => item.key !== setting.key),
                 setting,
             ]);
-            toast.success("语音转写整理设置已更新");
+            toast.success(translateUi("语音转写整理设置已更新", "Dictation cleanup settings updated"));
         },
     });
     const saveAsrLanguage = useMutation({
@@ -44,7 +45,7 @@ function useVoiceInputSettings() {
                 ...(current ?? []).filter((item) => item.key !== setting.key),
                 setting,
             ]);
-            toast.success("语音识别语言已更新");
+            toast.success(translateUi("语音识别语言已更新", "Speech recognition language updated"));
         },
     });
     const saveAsrVadMode = useMutation({
@@ -56,7 +57,7 @@ function useVoiceInputSettings() {
                 ...(current ?? []).filter((item) => item.key !== setting.key),
                 setting,
             ]);
-            toast.success("VAD 分工模式已更新");
+            toast.success(translateUi("VAD 分工模式已更新", "VAD mode updated"));
         },
     });
     const saveAsrVadAdaptive = useMutation({
@@ -68,7 +69,7 @@ function useVoiceInputSettings() {
                 ...(current ?? []).filter((item) => item.key !== setting.key),
                 setting,
             ]);
-            toast.success("自适应底噪基线设置已更新");
+            toast.success(translateUi("自适应底噪基线设置已更新", "Adaptive noise baseline settings updated"));
         },
     });
     const saveAsrHotwords = useMutation({
@@ -80,7 +81,7 @@ function useVoiceInputSettings() {
                 ...(current ?? []).filter((item) => item.key !== setting.key),
                 setting,
             ]);
-            toast.success("ASR 热词表已更新");
+            toast.success(translateUi("ASR 热词表已更新", "ASR vocabulary updated"));
         },
     });
     const dictationCleanupEnabled = isChatDictationCleanupEnabled(settings.data);
@@ -97,48 +98,49 @@ export function VoiceInputSettings() {
     return <VoiceInputSettingsForm key={workspaceId}/>;
 }
 function VoiceInputSettingsForm() {
+  useUiLocale();
     const { settings, dictationCleanupEnabled, saveDictationCleanup, asrLanguage, saveAsrLanguage, asrVadMode, saveAsrVadMode, asrVadAdaptive, saveAsrVadAdaptive, asrHotwords, saveAsrHotwords, setHotwordDraft, hotwordDraft } = useVoiceInputSettings();
     if (settings.isPending)
         return <LoadingState />;
     const readError = settings.error;
     if (readError)
         return <ErrorState message={readError.message}/>;
-    return (<SettingsSection title="语音输入与端点检测" description=""><SettingRow title="语音转写智能整理" description="转录时用模型去除语气词并修正错字；每段语音会产生少量模型调用"><Switch aria-label="语音转写智能整理" checked={dictationCleanupEnabled} disabled={saveDictationCleanup.isPending} onCheckedChange={(enabled) => saveDictationCleanup.mutate(enabled)}/></SettingRow><div className="rounded-xl border p-4">
+    return (<SettingsSection title={translateUi("语音输入与端点检测", "Voice input & endpoint detection")} description=""><SettingRow title={translateUi("语音转写智能整理", "Dictation cleanup")} description={translateUi("转录时用模型去除语气词并修正错字；每段语音会产生少量模型调用", "Use a model to remove filler words and correct transcription errors. Each segment uses a small model call")}><Switch aria-label={translateUi("语音转写智能整理", "Dictation cleanup")} checked={dictationCleanupEnabled} disabled={saveDictationCleanup.isPending} onCheckedChange={(enabled) => saveDictationCleanup.mutate(enabled)}/></SettingRow><div className="rounded-xl border p-4">
             <div className="flex items-center gap-3">
               <Mic className="size-5 shrink-0 text-primary"/>
               <div className="min-w-0">
-                <p className="text-sm font-medium">语音输入（ASR）</p>
+                <p className="text-sm font-medium">{translateUi("语音输入（ASR）", "Voice input (ASR)")}</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  麦克风听写的语言选择、热词表与本机/云端 VAD 分工
+                  {translateUi("麦克风听写的语言选择、热词表与本机/云端 VAD 分工", "Dictation language, vocabulary and local/cloud VAD settings")}
                 </p>
               </div>
             </div>
             <div className="mt-3 grid gap-3 pl-8">
-              <SettingRow title="识别语言" description="显式选择语言提升单语识别率；自动模式支持中英混说"><Select disabled={saveAsrLanguage.isPending} value={asrLanguage} onValueChange={(value) => saveAsrLanguage.mutate(value)}>
+              <SettingRow title={translateUi("识别语言", "Recognition language")} description={translateUi("显式选择语言提升单语识别率；自动模式支持中英混说", "Choose a language for better monolingual recognition. Auto supports mixed Chinese and English")}><Select disabled={saveAsrLanguage.isPending} value={asrLanguage} onValueChange={(value) => saveAsrLanguage.mutate(value)}>
                   <SelectTrigger className="w-36" aria-label="ASR 识别语言">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="auto">自动（混说）</SelectItem>
-                    <SelectItem value="zh-CN">中文</SelectItem>
-                    <SelectItem value="en-US">英文</SelectItem>
+                    <SelectItem value="auto">{translateUi("自动（混说）", "Auto (mixed languages)")}</SelectItem>
+                    <SelectItem value="zh-CN">{translateUi("中文", "Chinese")}</SelectItem>
+                    <SelectItem value="en-US">{translateUi("英文", "English")}</SelectItem>
                   </SelectContent>
                 </Select></SettingRow>
-              <SettingRow title="本机/云端 VAD 分工" description="本机优先让实时模型也走分段上传省计费；云端仅调试用"><Select disabled={saveAsrVadMode.isPending} value={asrVadMode} onValueChange={(value) => saveAsrVadMode.mutate(value)}>
-                  <SelectTrigger className="w-36" aria-label="VAD 分工模式">
+              <SettingRow title={translateUi("本机/云端 VAD 分工", "Local/cloud VAD")} description={translateUi("本机优先让实时模型也走分段上传省计费；云端仅调试用", "Local-first uses segment uploads to reduce realtime costs. Cloud mode is for debugging")}><Select disabled={saveAsrVadMode.isPending} value={asrVadMode} onValueChange={(value) => saveAsrVadMode.mutate(value)}>
+                  <SelectTrigger className="w-36" aria-label={translateUi("VAD 分工模式", "VAD mode")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="auto">自动</SelectItem>
-                    <SelectItem value="local_only">本机优先</SelectItem>
-                    <SelectItem value="cloud_only">云端</SelectItem>
+                    <SelectItem value="auto">{translateUi("自动", "Auto")}</SelectItem>
+                    <SelectItem value="local_only">{translateUi("本机优先", "Local first")}</SelectItem>
+                    <SelectItem value="cloud_only">{translateUi("云端", "Cloud")}</SelectItem>
                   </SelectContent>
                 </Select></SettingRow>
-              <AdvancedSettings title="高级语音处理"><SettingRow title="自适应底噪基线" description="学习环境底噪动态调整切段阈值，减少噪声被切成段"><Switch aria-label="自适应底噪基线" checked={asrVadAdaptive} disabled={saveAsrVadAdaptive.isPending} onCheckedChange={(enabled) => saveAsrVadAdaptive.mutate(enabled)}/></SettingRow></AdvancedSettings>
+              <AdvancedSettings title="高级语音处理"><SettingRow title="自适应底噪基线" description={translateUi("学习环境底噪动态调整切段阈值，减少噪声被切成段", "Adapt segmentation thresholds to ambient noise to reduce false segments")}><Switch aria-label="自适应底噪基线" checked={asrVadAdaptive} disabled={saveAsrVadAdaptive.isPending} onCheckedChange={(enabled) => saveAsrVadAdaptive.mutate(enabled)}/></SettingRow></AdvancedSettings>
               <div className="grid gap-1">
-                <p className="text-sm">热词表</p>
+                <p className="text-sm">{translateUi("热词表", "Vocabulary")}</p>
                 <p className="text-xs text-muted-foreground">
-                  术语/人名/代码标识符；paraformer-realtime-v2 原生支持，其他模型可能忽略
+                  {translateUi("术语/人名/代码标识符；paraformer-realtime-v2 原生支持，其他模型可能忽略", "Terms, names and code identifiers. Supported natively by paraformer-realtime-v2; other models may ignore them")}
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {asrHotwords.map((hotword, index) => (<span className="inline-flex items-center gap-1 rounded-full border bg-muted px-2 py-0.5 text-xs" key={`${hotword.text}-${index}`}>
@@ -147,7 +149,7 @@ function VoiceInputSettingsForm() {
                         ×
                       </button>
                     </span>))}
-                  <Input disabled={saveAsrHotwords.isPending} aria-label="新增 ASR 热词" className="h-7 w-44 px-2 text-xs" onChange={(event) => setHotwordDraft(event.target.value)} onKeyDown={(event) => {
+                  <Input disabled={saveAsrHotwords.isPending} aria-label={translateUi("新增 ASR 热词", "Add ASR vocabulary")} className="h-7 w-44 px-2 text-xs" onChange={(event) => setHotwordDraft(event.target.value)} onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || saveAsrHotwords.isPending) return;
             if (event.key !== "Enter")
                 return;
@@ -159,7 +161,7 @@ function VoiceInputSettingsForm() {
                 return;
             }
             saveAsrHotwords.mutate([...asrHotwords, { text }], { onSuccess: () => setHotwordDraft("") });
-        }} placeholder="输入热词后回车" value={hotwordDraft}/>
+        }} placeholder={translateUi("输入热词后回车", "Enter a term and press Enter")} value={hotwordDraft}/>
                 </div>
               </div>
             </div>
