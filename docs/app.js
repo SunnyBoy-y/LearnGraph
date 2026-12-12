@@ -10,29 +10,56 @@
   const toast = document.querySelector("[data-toast]");
   let toastTimer;
 
-  sections.forEach((section) => {
-    const link = document.createElement("a");
-    link.href = `#${section.id}`;
-    link.textContent = section.dataset.title || section.querySelector("h2, h1")?.textContent || section.id;
-    toc?.appendChild(link);
+  const en = document.documentElement.lang === 'en';
+  const main = document.querySelector('main');
+  const crumb = document.createElement('div');
+  const pages = document.createElement('nav');
+  pages.className = 'pagination';
+  crumb.className = 'crumb';
+  main.prepend(crumb);
+  main.append(pages);
+  document.querySelector('.search-trigger').setAttribute('aria-label', en ? 'Search' : '搜索');
+  sections.forEach(section => {
+    section.querySelectorAll('h3').forEach((title,i) => { title.id ||= `${section.id}-${i+1}`; });
   });
-
-  const tocLinks = [...document.querySelectorAll("[data-toc] a")];
-  const setActiveSection = (id) => {
-    primaryLinks.forEach((link) => link.classList.toggle("is-active", link.hash === `#${id}`));
-    tocLinks.forEach((link) => link.classList.toggle("is-active", link.hash === `#${id}`));
-  };
-
-  const observer = new IntersectionObserver(
-    (entries) => {
-      const visible = entries
-        .filter((entry) => entry.isIntersecting)
-        .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
-      if (visible) setActiveSection(visible.target.id);
-    },
-    { rootMargin: "-18% 0px -68% 0px", threshold: [0, 0.1, 0.3] }
-  );
-  sections.forEach((section) => observer.observe(section));
+  function navigate() {
+    const target = document.getElementById(location.hash.slice(1));
+    const section = target?.closest('.doc-section') || sections[0];
+    const link = primaryLinks.find(a => a.hash === `#${section.id}`);
+    sections.forEach(item => item.hidden = item !== section);
+    primaryLinks.forEach(item => item.classList.toggle('is-active',item === link));
+    crumb.textContent = `${link.parentElement.querySelector('p').textContent}  /  ${link.textContent}`;
+    document.title = `${link.textContent} · LearnGraph Docs`;
+    document.querySelector('.language').href = (en ? 'guide.html' : '?lang=en') +
+      (en || ['desktop','deployment','android','learning-workflow','workspace','voice','subapps'].includes(section.id) ? link.hash : '#overview');
+    toc.replaceChildren();
+    const headings = [section, ...section.querySelectorAll('h3')];
+    for (const node of headings) {
+      const item = document.createElement('a');
+      item.href = `#${node.id}`;
+      item.textContent = node === section ? link.textContent : node.textContent;
+      item.classList.toggle('is-active',node === (target || section));
+      toc.append(item);
+    }
+    document.querySelector('.toc-top').href = link.hash;
+    pages.replaceChildren();
+    for (const delta of [-1,1]) {
+      const next = primaryLinks[primaryLinks.indexOf(link) + delta];
+      if (!next) continue;
+      const item = document.createElement('a');
+      item.href = next.hash;
+      item.rel = delta < 0 ? 'prev' : 'next';
+      const label = document.createElement('small');
+      label.textContent = delta < 0 ? (en ? '← Previous' : '← 上一章') : (en ? 'Next →' : '下一章 →');
+      item.append(label,next.textContent);
+      pages.append(item);
+    }
+    link.scrollIntoView({block:'nearest',behavior:'instant'});
+    if (target && target !== section && section.contains(target)) target.scrollIntoView({behavior:'instant'});
+    else window.scrollTo({top:0,behavior:'instant'});
+  }
+  window.addEventListener('hashchange', navigate);
+  navigate();
 
   menuToggle?.addEventListener("click", () => {
     const isOpen = sidebar?.classList.toggle("is-open");
@@ -80,7 +107,7 @@
     if (!searchResults) return;
     const normalized = query.trim().toLocaleLowerCase();
     if (!normalized) {
-      searchResults.innerHTML = '<p class="search-hint">输入关键词以搜索本文档章节</p>';
+      searchResults.innerHTML = `<p class="search-hint">${en ? 'Type to search chapters' : '输入关键词以搜索本文档章节'}</p>`;
       return;
     }
     const hits = searchIndex
@@ -94,7 +121,7 @@
       })
       .slice(0, 9);
     if (!hits.length) {
-      searchResults.innerHTML = '<p class="search-empty">没有找到匹配章节</p>';
+      searchResults.innerHTML = `<p class="search-empty">${en ? 'No matching chapters' : '没有找到匹配章节'}</p>`;
       return;
     }
     searchResults.innerHTML = hits
@@ -122,6 +149,9 @@
 
   document.querySelectorAll("[data-open-search]").forEach((button) => button.addEventListener("click", openSearch));
   document.querySelectorAll("[data-close-search]").forEach((button) => button.addEventListener("click", closeSearch));
+  searchInput?.addEventListener('keydown', event => {
+    if (event.key === 'Enter') searchResults.querySelector('a')?.click();
+  });
   searchInput?.addEventListener("input", (event) => renderSearch(event.target.value));
   document.addEventListener("keydown", (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === "k") {
@@ -147,11 +177,11 @@
       const code = button.closest(".code-block")?.querySelector("code")?.textContent || "";
       try {
         await navigator.clipboard.writeText(code);
-        button.textContent = "已复制";
-        showToast("已复制到剪贴板");
-        setTimeout(() => (button.textContent = "复制"), 1500);
+        button.textContent = en ? 'Copied' : '已复制';
+        showToast(en ? 'Copied to clipboard' : '已复制到剪贴板');
+        setTimeout(() => (button.textContent = en ? 'Copy' : '复制'), 1500);
       } catch {
-        showToast("复制失败，请手动选择");
+        showToast(en ? 'Select the text to copy it manually.' : '复制失败，请手动选择');
       }
     });
   });

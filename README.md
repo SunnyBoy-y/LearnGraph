@@ -5,9 +5,9 @@
 <h1 align="center">LearnGraph</h1>
 
 <p align="center">
-  <strong>An open-source, self-hosted AI learning workspace that turns any goal into an interactive knowledge graph, sandboxed hands-on labs, and a full-duplex voice tutor.</strong><br>
+  <strong>An open-source AI learning workspace that turns any goal into an interactive knowledge graph, sandboxed hands-on labs, and a full-duplex voice tutor.</strong><br>
   <span>Knowledge Graph · Intellectual UI · Bidirectional Sub-Apps · Docker Sandbox · Full-Duplex Voice</span><br>
-  <span>Web + Android · Self-Hosted</span>
+  <span>Windows Desktop (EXE) · Self-Hosted Server (Docker) · Android Client (APK)</span>
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white">
   <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white">
-  <a href="https://sunnyboy-y.github.io/LearnGraph/"><img alt="Developer Docs" src="https://img.shields.io/badge/docs-developer_guide-08745C"></a>
+  <a href="https://sunnyboy-y.github.io/LearnGraph/guide.html"><img alt="Developer Docs" src="https://img.shields.io/badge/docs-developer_guide-08745C"></a>
   <a href="https://github.com/SunnyBoy-y/LearnGraph/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/SunnyBoy-y/LearnGraph?color=0969DA"></a>
   <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-2EA44F"></a>
 </p>
@@ -27,12 +27,21 @@
   <a href="#-core-capabilities">Features</a> ·
   <a href="#-architecture">Architecture</a> ·
   <a href="#-development--checks">Development</a> ·
-  <a href="https://sunnyboy-y.github.io/LearnGraph/">Docs</a>
+  <a href="https://sunnyboy-y.github.io/LearnGraph/?lang=en">Website</a> ·
+  <a href="https://sunnyboy-y.github.io/LearnGraph/guide.html?lang=en">Docs</a>
 </p>
 
 <p align="center">
   <strong>English</strong> · <a href="./README_zh.md">简体中文</a>
 </p>
+
+## Which version should I use?
+
+| Version | Best for | How it works |
+| --- | --- | --- |
+| **Windows desktop (EXE)** | **Best for one person on one PC** | Study directly from files on your computer. No server setup required. |
+| **Self-hosted server (Docker)** | Multiple users | Deploy once on a server. Each person signs in with their own account. |
+| **Android client (APK)** | Mobile access | Connect to an existing LearnGraph server running in Docker. The APK does not run on its own. |
 
 ## 🖼 Screenshots
 
@@ -81,7 +90,15 @@
 
 ## 🚀 Quick Start
 
-### Docker Compose (Recommended)
+### Windows desktop (EXE) — recommended for personal use
+
+Run the Windows EXE and select a local file, such as your lecture notes. Try asking: “Explain the second section with examples, then quiz me with three questions.” You can skip the Docker steps below.
+
+### Android client (APK)
+
+Install the APK, enter the address of your Docker-hosted LearnGraph server, and sign in. Use an address your phone can reach, not `127.0.0.1`, which points to the phone itself.
+
+### Docker Compose — self-hosting for multiple users
 
 With [Docker](https://www.docker.com/) installed:
 
@@ -124,7 +141,7 @@ By default, the frontend runs at `http://127.0.0.1:5173`, the API at `http://127
 | ✨ **Intellectual UI & Stream SVG** | Auto-formats answers with streaming mindmaps, flowcharts, and icons, plus progressive **Stream SVG** rendering so diagrams appear stroke by stroke without waiting. |
 | 🤖 **Learning Agent & Multi-Tab Sidebar** | Explains concepts, designs exercises, runs code, and manages multiple learning files and chat sessions with a browser-style tabbed sidebar. |
 | 🧩 **Interactive Labs & Sub-Apps** | Generates interactive study guides, simulations, mini-apps, and quizzes from graph nodes; user actions inside sub-apps feed back to the Agent. |
-| 🛡 **Isolated Code Sandbox** | Executes Agent code and file tasks inside an isolated Docker sandbox (`sandboxd`) with network disabled by default and explicit egress authorization. |
+| 🛡 **Isolated Code Sandbox** | In Docker deployments, runs Agent code and file tasks inside an isolated Docker sandbox (`sandboxd`) with network disabled by default and explicit egress authorization. |
 | 🧠 **Long-Term Memory** | Records traceable learning events and sources, retrieves relevant context per task, and supports memory governance. |
 | 🔎 **Paper Reader & Research Library** | Built-in **Paper Reader** for side-by-side breakdown and Q&A, uploaded media/doc parsing, web search with citations, and OpenAlex / arXiv BibTeX export. |
 | 🎙 **Full-Duplex Voice** | Talk and interrupt in real time with sentence-level captions. Voice and text share sessions, memory, and learning evidence; playback can use browser TTS or a cloud engine. |
@@ -157,7 +174,7 @@ Application state defaults to SQLite (WAL) and can be migrated to PostgreSQL. Se
 | [`sandboxd/`](./sandboxd) | Isolated Docker sandbox daemon with controlled network egress |
 | [`docs/`](./docs) | Feature and architecture documentation |
 
-Further reading: [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/), [Web Research](docs/web-tool-supplements.md), [Paper Search & Library](docs/paper-search-and-library.md), [Long-Horizon Goals](docs/chat-goals.md), and [Scheduled Tasks](docs/skill-mcp-schedules-verification.md#定时任务).
+Further reading: [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/guide.html), [Web Research](docs/web-tool-supplements.md), [Paper Search & Library](docs/paper-search-and-library.md), [Long-Horizon Goals](docs/chat-goals.md), and [Scheduled Tasks](docs/skill-mcp-schedules-verification.md#定时任务).
 
 ## 🧪 Development & Checks
 
@@ -174,7 +191,7 @@ Further reading: [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/), [We
 
 ## 🤝 Contributing
 
-Issues and Pull Requests are welcome! See the [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/) for technical details.
+Issues and Pull Requests are welcome! See the [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/guide.html#architecture) for technical details.
 
 ## 📄 License
 

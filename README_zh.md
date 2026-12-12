@@ -7,7 +7,7 @@
 <p align="center">
   <strong>从一个目标出发，和 AI 一起学习、实践与成长。</strong><br>
   <span>知识图谱 · Intellectual UI · 双向交互子应用 · 隔离沙箱 · 全双工语音</span><br>
-  <span>Web + Android · Self-hosted</span>
+  <span>Windows 桌面版（EXE）· Docker 自托管版 · Android 客户端（APK）</span>
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white">
   <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white">
-  <a href="https://sunnyboy-y.github.io/LearnGraph/"><img alt="Developer Docs" src="https://img.shields.io/badge/docs-developer_guide-08745C"></a>
+  <a href="https://sunnyboy-y.github.io/LearnGraph/guide.html"><img alt="Developer Docs" src="https://img.shields.io/badge/docs-developer_guide-08745C"></a>
   <a href="https://github.com/SunnyBoy-y/LearnGraph/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/SunnyBoy-y/LearnGraph?color=0969DA"></a>
   <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-2EA44F"></a>
 </p>
@@ -27,12 +27,21 @@
   <a href="#-核心功能">核心功能</a> ·
   <a href="#-技术架构">技术架构</a> ·
   <a href="#-开发与检查">开发与检查</a> ·
-  <a href="https://sunnyboy-y.github.io/LearnGraph/">开发者文档</a>
+  <a href="https://sunnyboy-y.github.io/LearnGraph/">产品首页</a> ·
+  <a href="https://sunnyboy-y.github.io/LearnGraph/guide.html">开发者文档</a>
 </p>
 
 <p align="center">
   <a href="./README.md">English</a> · <strong>简体中文</strong>
 </p>
+
+## 选择适合你的运行方式
+
+| 版本 | 适用场景 | 使用方式 |
+| --- | --- | --- |
+| **Windows 桌面版（EXE）** | **个人单机首选** | 直接用电脑上的本地文件学习，无需自行部署服务器。 |
+| **Docker 自托管版** | 服务器部署、多人使用 | 在服务器上部署一套服务，每位用户使用独立账号登录。 |
+| **Android 客户端（APK）** | 手机访问已有服务 | 需连接通过 Docker 部署的 LearnGraph 服务，不能独立运行。 |
 
 ## 🖼 产品截图
 
@@ -81,7 +90,15 @@
 
 ## 🚀 快速开始
 
-### Docker Compose（推荐）
+### Windows 桌面运行模式（EXE）｜个人单机首选
+
+运行 Windows 桌面版 EXE，选取电脑上的一份课程讲义，试着问：「请用例子讲解第二节，再出三道题检查我是否理解。」使用桌面版可以跳过下方的 Docker 部署步骤。
+
+### Android 客户端（APK）
+
+安装 APK 后，填写通过 Docker 部署的 LearnGraph 服务地址，使用自己的账号登录。请使用手机能访问的服务器地址，不要填 `127.0.0.1`，它在手机上指向手机本身。
+
+### Docker Compose 自托管部署｜适合多人使用
 
 安装 [Docker](https://www.docker.com/) 后执行：
 
@@ -124,7 +141,7 @@ npm run dev           # 后续启动
 | ✨ **Intellectual UI 与 Stream SVG** | 对话内容自动排版，流式渲染思维导图与流程图；支持 **Stream SVG** 边生成边绘制，不用干等整图完成。 |
 | 🤖 **学习 Agent 与多标签侧边栏** | 结合资料、工具和记忆讲解知识、设计练习、执行代码；支持浏览器式多标签侧边栏管理多个学习文件与会话。 |
 | 🧩 **交互式学习与子应用** | 从图谱节点生成教材、互动实验、小剧场和闯关测评；交互组件和子应用中的操作可反馈给 Agent。 |
-| 🛡 **隔离沙箱** | Agent 在 Docker 沙箱（`sandboxd`）中执行代码和处理文件；默认断网，联网需经过授权。 |
+| 🛡 **隔离沙箱** | 在 Docker 自托管版中，Agent 在 Docker 沙箱（`sandboxd`）中执行代码和处理文件；默认断网，联网需经过授权。 |
 | 🧠 **长期记忆** | 学习过程和来源形成可追溯记录，按当前任务检索并装配到上下文；支持记忆治理。 |
 | 🔎 **论文阅读器与资料研究** | 内置**论文阅读器**边读边拆解，支持上传文档/媒体解析、联网引用，以及 OpenAlex / arXiv 检索与 BibTeX 导出。 |
 | 🎙 **全双工语音** | 边说边听、随时打断，支持句级同步字幕。语音和文字共用会话、记忆与学习证据；播报可选择浏览器合成或云端引擎。 |
@@ -157,7 +174,7 @@ Web: React + TypeScript              Android: Kotlin + Compose + GeckoView
 | [`sandboxd/`](./sandboxd) | 沙箱控制服务 |
 | [`docs/`](./docs) | 功能与开发文档 |
 
-沙箱默认隔离网络，外部资源和工具调用遵循授权范围。更多细节见 [开发者文档](https://sunnyboy-y.github.io/LearnGraph/)、[联网研究](docs/web-tool-supplements.md)、[论文检索](docs/paper-search-and-library.md)、[长程任务](docs/chat-goals.md)和[定时任务](docs/skill-mcp-schedules-verification.md#定时任务)。
+沙箱默认隔离网络，外部资源和工具调用遵循授权范围。更多细节见 [开发者文档](https://sunnyboy-y.github.io/LearnGraph/guide.html)、[联网研究](docs/web-tool-supplements.md)、[论文检索](docs/paper-search-and-library.md)、[长程任务](docs/chat-goals.md)和[定时任务](docs/skill-mcp-schedules-verification.md#定时任务)。
 
 ## 🧪 开发与检查
 
@@ -174,7 +191,7 @@ Web: React + TypeScript              Android: Kotlin + Compose + GeckoView
 
 ## 🤝 参与贡献
 
-欢迎提交 [Issue](https://github.com/SunnyBoy-y/LearnGraph/issues) 或 Pull Request。技术细节见[开发者文档](https://sunnyboy-y.github.io/LearnGraph/)。
+欢迎提交 [Issue](https://github.com/SunnyBoy-y/LearnGraph/issues) 或 Pull Request。技术细节见[开发者文档](https://sunnyboy-y.github.io/LearnGraph/guide.html#architecture)。
 
 ## 📄 License
 

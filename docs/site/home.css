@@ -1,0 +1,200 @@
+@font-face {
+  font-family:Geist; src:url(geist.woff2) format('woff2'); font-weight:100 900; font-display:swap;
+}
+:root {
+  --paper:#fafaf4; --ink:#112f29; --dim:#50605a; --line:#cdd5cb;
+  --green:#075945; --accent:#f15828; --rust:#a73713;
+  --mono:'SFMono-Regular',Consolas,monospace;
+  scroll-padding-top:96px; scroll-behavior:smooth;
+}
+* {box-sizing:border-box}
+body {margin:0; background:var(--paper); color:var(--ink); font:16px/1.65 Geist,'PingFang SC','Microsoft YaHei',sans-serif; overflow-wrap:anywhere}
+button,a {font:inherit; color:inherit; text-decoration:none; cursor:pointer; transition:background .18s,color .18s,border-color .18s}
+button {background:none; border:0; padding:0}
+a:hover,button:hover {color:var(--rust)}
+:focus-visible {outline:3px solid #d54c1f; outline-offset:4px}
+[hidden] {display:none!important}
+svg {width:19px; height:19px; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; fill:none; flex:none}
+.symbols {position:absolute; width:0; height:0}
+.wrap {width:min(89%,1230px); margin-inline:auto}
+h1,h2,h3,p,figure {margin:0}
+p,figcaption {color:var(--dim)}
+header {position:sticky; top:0; z-index:10; background:var(--paper); border-bottom:1px solid var(--line)}
+.bar,.brand,nav,.tools,.tools>*,.actions,.button,footer .wrap,.switches,.switches button,.legend,.excerpt,.answers {display:flex; align-items:center}
+.bar,footer .wrap {justify-content:space-between; gap:20px; min-height:76px}
+.brand {gap:9px; font-size:24px; letter-spacing:-.055em; font-weight:720}
+nav {gap:clamp(24px,3.1vw,48px); font-size:14px; font-weight:550}
+.tools {gap:24px; font-size:14px; font-weight:570}
+.tools>* {gap:7px; min-height:38px}
+.github {border:1px solid var(--line); padding:6px 13px; border-radius:6px}
+.github svg:last-child {width:13px}
+#menu {display:none}
+
+/* Field guide cover */
+.intro {display:grid; grid-template-columns:45% minmax(0,1fr); align-items:center; padding:clamp(38px,5.4vw,76px) 0 clamp(56px,6vw,96px)}
+.copy {position:relative; z-index:1}
+.badge,.kicker,.legend {font:600 12px/1.5 var(--mono); letter-spacing:.07em; text-transform:uppercase}
+.badge {display:inline-flex; gap:10px; align-items:center; color:var(--green)}
+.badge i {width:9px; height:9px; border-radius:50%; background:var(--accent)}
+.badge b {border-left:1px solid #afbdaf; padding-left:10px; font-weight:normal}
+h1 {font-size:clamp(47px,5.55vw,77px); font-weight:760; line-height:1.19; letter-spacing:-.045em; margin:24px 0}
+h1 em {position:relative; font-style:normal; color:var(--green); white-space:nowrap}
+h1 em:after {content:''; position:absolute; height:.14em; background:var(--accent); bottom:-.065em; left:1%; width:101%; clip-path:polygon(0 65%,28% 32%,69% 15%,100% 28%,99% 58%,52% 52%,1% 100%)}
+:lang(en) h1 {font-size:clamp(42px,5.45vw,75px); line-height:1.05; letter-spacing:-.066em; font-weight:660}
+.copy p {max-width:min(24em,95%); font-size:clamp(16px,1.3vw,18px); line-height:1.9; text-wrap:pretty}
+.actions {gap:14px; margin-top:32px}
+.button {display:inline-flex; justify-content:center; gap:12px; border:1px solid #a9b8ab; padding:13px 21px; border-radius:6px; font-size:15px; font-weight:600; line-height:1.5}
+.button:hover,.github:hover {background:#ebeee5; color:var(--green); border-color:var(--green)}
+.primary {background:var(--ink); border-color:var(--ink); color:white}
+.primary:hover {background:var(--green); color:white}
+.primary svg {color:#ffc47e}
+
+/* Waypoints are HTML buttons positioned on the canvas contour projection. */
+.atlas {min-width:0; position:relative}
+.terrain {position:relative; margin:-3% -4% 0}
+#land {display:block; width:100%; height:auto}
+.waypoints button {position:absolute; transform:translate(-50%,-50%); width:44px; height:44px; display:grid; place-items:center; border-radius:50%}
+.waypoints i {display:grid; place-items:center; background:var(--paper); width:19px; height:19px; border:2px solid var(--ink); border-radius:50%}
+.waypoints i:after {content:''; width:7px; height:7px; border-radius:50%; background:var(--ink)}
+.waypoints span {position:absolute; white-space:nowrap; color:var(--ink); background:var(--paper); font-size:13px; line-height:1.3; font-weight:600; padding:5px 9px; border:1px solid var(--ink); border-radius:4px; box-shadow:2px 2px 0 var(--ink)}
+[data-stop='0'] span {top:84%}
+[data-stop='1'] span,[data-stop='2'] span {bottom:84%}
+.waypoints button:hover span,.waypoints button[aria-pressed=true] span {background:var(--ink); color:white; box-shadow:2px 2px 0 var(--accent)}
+.waypoints button[aria-pressed=true] i {background:var(--accent); border:3px solid white; width:23px; height:23px; box-shadow:0 0 0 1px var(--ink)}
+.waypoints button[aria-pressed=true] i:after {background:white}
+.waypoints .done span:before {content:'✓ '; color:#92d9ac}
+.lesson {margin:0 2%; border-top:1px solid #93a79a; padding-top:13px; min-height:126px}
+.legend {justify-content:space-between; color:var(--green)}
+.legend:before {content:''; width:7px; height:7px; border:2px solid var(--accent); border-radius:50%; margin-right:9px}
+#step {margin-left:auto; color:var(--dim)}
+.excerpt {margin-top:12px; gap:18px; justify-content:space-between}
+.excerpt p {color:var(--ink); line-height:1.68; text-wrap:pretty}
+.advance,.answers button,#reset {border:1px solid var(--ink); font-size:14px; padding:8px 13px; font-weight:600; white-space:nowrap; border-radius:5px}
+.advance:hover,.answers button:hover,#reset:hover {background:#edf0e8; color:var(--ink)}
+.quiz {flex-wrap:wrap; gap:10px}
+.quiz p {flex:1 0 min(100%,200px)}
+.answers {gap:6px}
+.answers [data-mark=right] {background:#d4eacf; color:var(--green)}
+.answers [data-mark=wrong] {color:var(--rust); border-color:var(--rust)}
+#result {font-size:14px; flex:1 0 65%}
+#result:empty {display:none}
+#reset {padding:3px 0; border:0; color:var(--green)}
+
+/* Section dividers and product plates */
+.block,.showcase {border-top:1px solid var(--line); padding:44px 0 90px}
+.kicker {display:flex; align-items:center; gap:10px; color:var(--green); margin-bottom:13px}
+.kicker:before {content:''; display:inline-block; width:21px; height:2px; background:var(--accent)}
+h2 {font-size:clamp(30px,3.15vw,44px); line-height:1.25; font-weight:660; letter-spacing:-.045em}
+.showcase {display:grid; grid-template-columns:1fr auto; align-items:end}
+.showcase .kicker,figure {grid-column:1/-1}
+.switches {gap:clamp(14px,2.3vw,32px)}
+.switches button {color:var(--dim); gap:7px; font-size:15px; padding:10px 0; border-bottom:2px solid transparent}
+.switches [aria-pressed=true],.switches button:hover {color:var(--ink); border-color:var(--accent)}
+.switches [aria-pressed=true] {font-weight:620}
+figure {margin-top:32px}
+#zoom {display:block; position:relative; width:100%; padding:clamp(10px,3vw,42px); background:#e2e8dc; border-radius:8px; cursor:zoom-in}
+#shot {display:block; width:100%; aspect-ratio:1.59; object-fit:contain; background:#f8f8f8; border:1px solid #b9c6b9; border-radius:6px; box-shadow:0 7px 20px #102f2912}
+#zoom svg {position:absolute; top:14px; right:14px; background:var(--ink); color:white; width:36px; height:36px; padding:9px; border-radius:4px}
+figcaption {font-size:15px; margin-top:16px}
+dialog {padding:0; border:0; border-radius:8px; max-width:96vw; max-height:92vh}
+dialog::backdrop {background:#0b221ed9}
+dialog div {overflow:auto; max-height:90vh}
+dialog img {width:min(1600px,94vw); min-width:920px; display:block}
+dialog button {position:fixed; right:3vw; top:6vh; font-size:26px; width:44px; background:var(--ink); color:white; border-radius:50%}
+body:has(dialog[open]) {overflow:hidden}
+.tiles {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin-top:42px}
+article {position:relative; display:flex; flex-direction:column; align-items:flex-start; padding:0 clamp(20px,3vw,44px); border-left:1px solid var(--line)}
+article:first-child {padding-left:0; border:0}
+article:last-child {padding-right:0}
+article h3 {font-size:25px; letter-spacing:-.035em; font-weight:620; margin-bottom:9px}
+article p {line-height:1.85; margin-bottom:22px; max-width:22em}
+article a {margin-top:auto; font-size:15px; font-weight:560}
+.wave,.stack,.lab {height:78px; width:130px; display:flex; align-items:center; margin-bottom:18px; position:relative; color:var(--green)}
+.wave {gap:3px; transform:scaleY(.62)}
+.wave i {width:3px; background:var(--green)}
+.wave i:nth-child(3n+1) {background:var(--accent)}
+.lab {flex-direction:column; align-items:flex-start; justify-content:center; gap:10px}
+.lab b {font:italic 30px Georgia; position:absolute; left:0}
+.lab i {height:1px; background:var(--green); width:60px; margin-left:55px}
+.lab i:after {content:''; display:block; margin:-3px 0 0 10px; background:var(--accent); width:8px; height:8px; border-radius:50%}
+.lab i:nth-child(3) {transform:scaleX(-1)}
+.stack i {position:absolute; left:13px; width:54px; height:54px; transform:translateY(12px) scaleY(.53) rotate(45deg); background:var(--green); border:2px solid var(--green)}
+.stack i+i {margin-top:-22px; background:var(--accent)}
+.stack i:last-child {margin-top:-44px; background:var(--paper)}
+.modes article>svg {width:32px; height:32px; color:var(--green); margin:0 0 24px}
+.modes small {position:absolute; top:6px; left:48px; color:var(--rust); font-weight:570}
+.modes b {font:14px var(--mono); margin-left:4px}
+.modes .button {padding:11px 16px}
+.faq {display:grid; grid-template-columns:1fr 1.7fr; gap:32px}
+details {border-bottom:1px solid var(--line)}
+summary {cursor:pointer; display:flex; justify-content:space-between; gap:15px; padding:20px 0; font-size:18px; font-weight:580}
+summary:after {content:'+'; color:var(--green)}
+details[open] summary:after {content:'−'}
+details p {padding-bottom:20px}
+details a {color:var(--green); text-decoration:underline}
+footer {border-top:1px solid var(--line)}
+footer .wrap {flex-wrap:wrap; padding:32px 0; font-size:14px}
+footer .brand {margin-right:auto; font-size:20px}
+@media(max-width:1060px) {
+  .wrap {width:92%}
+  .intro {grid-template-columns:44% minmax(0,1fr)}
+  .lesson {margin:0; min-height:148px}
+  .excerpt {font-size:15px}
+  .button {padding:12px 16px; gap:9px}
+  .tools {gap:14px}
+  .switches button {font-size:14px}
+  .showcase {display:block}
+  .switches {margin-top:20px}
+  .waypoints span {font-size:12px; padding:4px 7px}
+  [data-stop='2'] span {left:82%; top:22%; bottom:auto}
+  .terrain {margin-right:-3%}
+}
+@media(max-width:800px) {
+  .wrap {width:89%}
+  .bar {min-height:62px; gap:6px}
+  .brand {font-size:20px; gap:6px}
+  .brand img {width:30px}
+  .github {padding:0; border:0}
+  .github span,.github svg:last-child {display:none}
+  #menu {display:flex}
+  nav {display:none; position:absolute; top:100%; left:0; width:100%; background:var(--paper); padding:12px 6%; border-bottom:1px solid var(--line)}
+  nav.open {display:grid; gap:0}
+  nav a {padding:10px}
+  .intro {grid-template-columns:minmax(0,1fr); max-width:590px; padding:44px 0 46px; gap:26px}
+  h1,:lang(en) h1 {font-size:clamp(39px,10vw,64px); margin:15px 0 18px}
+  .copy p {max-width:31em; line-height:1.8}
+  .actions {margin-top:22px}
+  .terrain {margin:0 -4%}
+  .lesson {min-height:128px}
+  .tiles,.faq {grid-template-columns:minmax(0,1fr); gap:0}
+  article,article:first-child {padding:24px 0 28px; border:0}
+  article+article {border-top:1px solid var(--line)}
+  article p {max-width:none; margin-bottom:16px}
+  .tiles {margin-top:12px}
+  .modes small {top:30px}
+  .block,.showcase {padding:34px 0 50px}
+  .faq {gap:10px}
+  .switches {justify-content:space-between; gap:8px}
+  figure {margin-top:18px}
+  #zoom svg {width:28px; height:28px; padding:6px}
+}
+@media(max-width:540px) {
+  .actions {gap:10px}
+  .actions .button {font-size:14px; padding:11px 13px; gap:7px}
+  .switches button {flex-direction:column; font-size:13px; gap:4px}
+  .waypoints span {font-size:11px; padding:3px 5px}
+  .waypoints button {width:38px; height:38px}
+  .waypoints i {width:15px; height:15px}
+  .waypoints button[aria-pressed=true] i {width:19px; height:19px}
+  [data-stop='2'] span {left:77%; top:21%}
+  .lesson {min-height:148px}
+  .excerpt {flex-wrap:wrap; gap:10px}
+  .excerpt p {flex-basis:100%}
+  .legend,.badge {font-size:11px}
+  .copy p {font-size:15px}
+  footer .brand {width:100%}
+}
+@media(prefers-reduced-motion:reduce) {
+  :root {scroll-behavior:auto}
+  * {transition:none!important}
+}
