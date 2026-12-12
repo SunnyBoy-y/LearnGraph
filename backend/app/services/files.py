@@ -44,7 +44,7 @@ from app.domain.schemas.files import (
 from app.domain.schemas.workflow import DeleteImpact, ImpactItem
 from app.providers.storage_factory import object_storage_provider
 from app.providers.factory import transcription_provider_for_workspace
-from app.providers.ports.transcription import TranscriptionResult
+from app.providers.ports.transcription import TranscriptionResult, transcription_timeline_trace
 from app.providers.remote.transcription import TranscriptionProviderError
 from app.repositories.audit import AuditRepository
 from app.repositories.domain import (
@@ -444,6 +444,7 @@ class FileService:
                 "request_id": result.request_id,
                 "latency_ms": latency_ms,
                 "usage": result.usage,
+                **transcription_timeline_trace(result),
             }
             usage = billing.record_usage(
                 quote,
@@ -719,6 +720,7 @@ class FileService:
             "task_id": task_id,
             "latency_ms": latency_ms,
             "usage": result.usage,
+            **transcription_timeline_trace(result),
         }
         usage = billing.record_usage(
             quote,
@@ -745,6 +747,10 @@ class FileService:
 
     def add_reference(self, file_id: str, payload: FileReferenceCreate) -> FileReference:
         reference = self.reference_service.add(file_id, payload)
+        if reference.target_type == "project" and self.settings.deployment_profile == "personal_desktop":
+            from app.services.desktop_projects import import_project_file
+            import_project_file(self.db, self.settings, self.workspace_id, reference.target_id,
+                                self.content_record(file_id), self.storage)
         self.audit.record(
             actor_id=self.actor_id,
             action="file.reference_created",
@@ -779,7 +785,7 @@ class FileService:
         self.db.refresh(reference)
         return reference
 
-    async def upload(self, upload: UploadFile, *, source: str = "upload") -> FileRecord:
+    async def upload(self, upload: UploadFile, *, source: str = "upload", commit: bool = True) -> FileRecord:
         original_name = upload.filename or "upload.bin"
 
         # Executables, scripts and disk images are rejected before a single byte
@@ -829,6 +835,7 @@ class FileService:
             content_type=upload.content_type or "application/octet-stream",
             stored=stored,
             source=source,
+            commit=commit,
         )
 
     def _finalize_stored_upload(
@@ -838,6 +845,7 @@ class FileService:
         content_type: str,
         stored: Any,
         source: str = "upload",
+        commit: bool = True,
     ) -> FileRecord:
         # Dedup: identical name + hash → return the first copy only.
         existing_same = self.db.scalar(
@@ -859,8 +867,11 @@ class FileService:
                     "reason": "same_name_and_hash",
                 },
             )
-            self.db.commit()
-            self.db.refresh(existing_same)
+            if commit:
+                self.db.commit()
+                self.db.refresh(existing_same)
+            else:
+                self.db.flush()
             return existing_same
 
         resolved_name = self._unique_original_name(
@@ -879,7 +890,10 @@ class FileService:
                 )
             )
             if raced is not None:
-                self.db.commit()
+                if commit:
+                    self.db.commit()
+                else:
+                    self.db.flush()
                 return raced
             resolved_name = Path(original_name).name[:255]
 
@@ -922,8 +936,11 @@ class FileService:
                 "original_name": record.original_name,
             },
         )
-        self.db.commit()
-        self.db.refresh(record)
+        if commit:
+            self.db.commit()
+            self.db.refresh(record)
+        else:
+            self.db.flush()
         return record
 
     def _chunk_uploads_root(self) -> Path:

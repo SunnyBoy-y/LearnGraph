@@ -219,6 +219,12 @@ class AgentToolRuntime:
         from app.services import desktop_shell
         if desktop_shell.enabled(self):
             definitions.append(desktop_shell.definition())
+            from app.services.desktop_commands import definition as native_command_definition
+            definitions.append(native_command_definition())
+            from app.services.desktop_files import definitions as native_file_definitions
+            definitions.extend(native_file_definitions())
+            from app.services.desktop_artifacts import definition as native_delivery_definition
+            definitions.append(native_delivery_definition())
         # Result recovery also applies to large non-sandbox tool results and
         # requires no code-execution permission.
         definitions.extend(d for d in SandboxAgentWorkspaceService.agent_tool_definitions()
@@ -259,7 +265,7 @@ class AgentToolRuntime:
         # Durable session files (attachments + generated images) are always
         # addressable in Agent mode; without these tools the model cannot see
         # or reference an image from an earlier turn.
-        definitions.extend(self._session_file_tool_definitions())
+        definitions.extend(self._session_file_tool_definitions(native=desktop_shell.is_native_host(self.settings)))
         from app.services.document_harness_tools import document_harness_tool_definitions
 
         definitions.extend(document_harness_tool_definitions())
@@ -324,9 +330,10 @@ class AgentToolRuntime:
             from app.services.browser_page_read import BROWSER_READ_TOOL
             definitions.append(BROWSER_READ_TOOL)
             definitions.extend(self.sandbox.agent_tool_definitions())
+        if (self.sandbox is not None and self.sandbox_authorized) or desktop_shell.enabled(self):
             from app.services.skill_script_runtime import skill_script_tool_definition
             if any(item.has_scripts for item in getattr(self.extensions, "_authorized_packages", lambda: [])()):
-                definitions.append(skill_script_tool_definition())
+                definitions.append(skill_script_tool_definition(native=desktop_shell.enabled(self)))
         if (
             self._fetch_available
             or callable(getattr(self.search_provider, "fetch", None))
@@ -2757,7 +2764,7 @@ class AgentToolRuntime:
         }
 
     @staticmethod
-    def _session_file_tool_definitions() -> list[dict[str, Any]]:
+    def _session_file_tool_definitions(*,native=False) -> list[dict[str, Any]]:
         return [
             {
                 "type": "function",
@@ -2806,8 +2813,10 @@ class AgentToolRuntime:
                         "generate_image.source_file_ids so the original pixels "
                         "are preserved. UTF-8 text files return their decoded "
                         "content. Binary or oversized files (and target="
-                        "'workspace') are materialized into the session workspace "
-                        "inputs/ tree for sandbox tools."
+                        "'workspace') are materialized into "
+                        + ("the current Windows project or terminal workspace inputs/ tree with an active desktop owner. Use desktop_list_files / "
+                           "desktop_read_file, or desktop_shell_exec with PowerShell/CMD after native approval. No Docker."
+                           if native else "the session workspace inputs/ tree for sandbox tools.")
                     ),
                     "parameters": {
                         "type": "object",
@@ -2825,7 +2834,7 @@ class AgentToolRuntime:
                                     "conversation (images become visible model "
                                     "input). workspace: materialize the raw file "
                                     "into the session workspace inputs/ for "
-                                    "sandbox_list_files / sandbox_exec processing."
+                                    + ("native Windows desktop tools." if native else "sandbox_list_files / sandbox_exec processing.")
                                 ),
                             },
                         },
@@ -3354,8 +3363,25 @@ class AgentToolRuntime:
         try:
             arguments = self._parse_arguments(function.get("arguments"), tool_name=name)
             from app.services import desktop_shell
+            from app.services import desktop_commands
+            if assistant_version_id and name in {desktop_shell.TOOL, desktop_commands.TOOL}:
+                from app.domain.models import MessageControl, MessageVersion
+
+                db = self.extensions.db
+                control = db.get(MessageControl, assistant_version_id, populate_existing=True)
+                version = db.get(MessageVersion, assistant_version_id, populate_existing=True)
+                if (control and control.cancel_requested) or version is None or version.status in {"cancelled", "failed"}:
+                    return json.dumps({"error": "desktop_turn_cancelled"}), {"status": "cancelled"}, []
             if name == desktop_shell.TOOL:
                 return desktop_shell.execute(self, arguments, turn_id=source_message_id)
+            if name == desktop_commands.TOOL:
+                return desktop_commands.execute(self, arguments, turn_id=source_message_id)
+            from app.services import desktop_files
+            if name in {desktop_files.LIST_TOOL, desktop_files.READ_TOOL}:
+                return desktop_files.execute(self, name, arguments, session_id=chat_session_id, turn_id=source_message_id)
+            from app.services import desktop_artifacts
+            if name == desktop_artifacts.TOOL:
+                return desktop_artifacts.execute(self, arguments, session_id=chat_session_id, turn_id=source_message_id)
             from app.services.learning_resource_tools import RESOURCE_TOOL_NAMES, execute_resource_tool
             if name in RESOURCE_TOOL_NAMES:
                 result = execute_resource_tool(
@@ -3802,7 +3828,9 @@ class AgentToolRuntime:
                     raise AppError(403, "agent_tool_not_authorized", "MCP content requires durable authorization")
                 kind = "resource" if name == "lg_mcp_read_resource" else "prompt"
                 identifier = arguments.get("uri" if kind == "resource" else "name", "")
-                result = invoke_content(self.extensions, server.id, kind, identifier, arguments.get("arguments"))
+                from app.services.desktop_mcp import agent_turn
+                with agent_turn(self.extensions, source_message_id):
+                    result = invoke_content(self.extensions, server.id, kind, identifier, arguments.get("arguments"))
                 return self._success(self.extensions._invocation_data(result), {"extension_invocation_id": result.id}, [])
             if name == "lg_channel_task":
                 command = getattr(self, "_channel_task_command", None)
@@ -3816,7 +3844,7 @@ class AgentToolRuntime:
                 return execute_schedule_tool(self, arguments, chat_session_id=chat_session_id)
             if name == "lg_skill_run_script":
                 from app.services.skill_script_runtime import run_skill_script
-                return run_skill_script(self, arguments, chat_session_id=chat_session_id)
+                return run_skill_script(self, arguments, chat_session_id=chat_session_id, turn_id=source_message_id)
             if name.startswith("sandbox_"):
                 if name == "sandbox_read_result":
                     from app.services.tool_results import ToolResultStore
@@ -3910,7 +3938,9 @@ class AgentToolRuntime:
             )
             if mcp_challenge is not None:
                 return mcp_challenge
-            result = self.extensions.invoke_agent_function(name, arguments)
+            from app.services.desktop_mcp import agent_turn
+            with agent_turn(self.extensions, source_message_id):
+                result = self.extensions.invoke_agent_function(name, arguments)
             from app.services.web_tool_policy import mcp_web_result
             mapped_web = mcp_web_result(self, name, result, effective_mcp_domains)
             if mapped_web is not None:
@@ -8409,6 +8439,23 @@ class AgentToolRuntime:
                 "The file exceeds the readable size limit for this tool",
                 {"file_id": file.id, "max_bytes": limit_bytes},
             )
+        from app.services import desktop_shell,desktop_file_io
+        if desktop_shell.is_native_host(self.settings):
+            if file.workspace_id!=self.workspace_id:
+                raise AppError(404,'file_unavailable','The attachment is outside this workspace')
+            active_owner=desktop_shell.enabled(self)
+            from app.providers.storage_factory import native_reader_source
+            source=native_reader_source(self.extensions.db,self.workspace_id,self.settings,file.object_key)
+            expected,size=file.sha256,file.size_bytes
+            import hashlib
+            self.extensions.db.commit()
+            _,data=desktop_file_io.request({'action':'stored_bytes','source':source,
+                'limit_bytes':min(limit_bytes,desktop_file_io.MAX_FILE_BYTES)})
+            if active_owner and not desktop_shell.enabled(self):
+                raise AppError(403,'native_files_unavailable','The desktop login changed while reading the attachment')
+            if len(data)!=size or hashlib.sha256(data).hexdigest()!=expected:
+                raise AppError(409,'native_attachment_changed','Stored attachment bytes changed during reading')
+            return data
         storage = object_storage_provider(
             self.extensions.db, self.workspace_id, self.settings or get_settings()
         )
@@ -8434,6 +8481,9 @@ class AgentToolRuntime:
                 "The file is not available in object storage",
                 {"file_id": file.id, "storage_status": file.storage_status},
             )
+        from app.services import desktop_shell,desktop_attachments
+        if desktop_shell.is_native_host(self.settings):
+            return desktop_attachments.materialize(self,chat_session_id,file)
         if self.sandbox is not None and self.sandbox_authorized:
             views = self.sandbox.seed_chat_attachments(
                 chat_session_id=chat_session_id,
@@ -8474,6 +8524,22 @@ class AgentToolRuntime:
             else chat_session_id
         )
         self._require_workspace_session(target_session_id)
+        from app.services import desktop_shell, desktop_files
+        if desktop_shell.enabled(self):
+            listing = desktop_files.list_directory(self, target_session_id, limit=SESSION_FILE_LIST_MAX)
+            from app.services.session_files import collect_session_files
+            managed = collect_session_files(self.extensions.db, workspace_id=self.workspace_id,
+                session_id=target_session_id, settings=self.settings, include_native=False)
+            managed_paths = {item.get('path') for item in managed if item.get('path')}
+            all_files = managed[-SESSION_FILE_LIST_MAX:] + [item for item in listing['entries'] if item['path'] not in managed_paths]
+            visible = all_files[:SESSION_FILE_LIST_MAX]
+            return self._success({**listing, 'session_id': target_session_id,
+                'platform':'windows_native','files':visible,'count':len(visible),
+                'truncated':len(managed)>SESSION_FILE_LIST_MAX or len(all_files)>len(visible) or listing['has_more'] or listing['scan_truncated'],
+                'hint': 'entries is the shallow native directory; files also includes attachments and published snapshots with durable file_id. '
+                        'Use read_session_file(file_id=...) for registered files, desktop_list_files(path=...) for directories, '
+                        'desktop_read_file(path=...) for live text, and desktop_publish_file(path=...) to deliver a native file snapshot.'},
+                {'tool': 'list_session_files', 'platform': 'windows_native'}, [])
         cross_session = target_session_id != chat_session_id
         db = self.extensions.db
 
@@ -8486,6 +8552,8 @@ class AgentToolRuntime:
             db,
             workspace_id=self.workspace_id,
             session_id=target_session_id,
+            settings=self.settings,
+            include_native=not desktop_shell.is_native_host(self.settings),
         )
         truncated = len(listed) > SESSION_FILE_LIST_MAX
         if truncated:
@@ -8531,6 +8599,7 @@ class AgentToolRuntime:
         chat_session_id: str,
         model_supports_image_input: bool,
     ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+        from app.services.desktop_attachments import processing_note
         file_id_raw = arguments.get("file_id")
         if not isinstance(file_id_raw, str) or not file_id_raw.strip():
             raise AppError(422, "invalid_tool_arguments", "file_id is required")
@@ -8560,11 +8629,12 @@ class AgentToolRuntime:
                 {
                     **base_result,
                     "workspace_path": view.get("path"),
-                    "note": (
+                    "note": processing_note(view,(
                         "File materialized into the session workspace. Use "
                         "sandbox_list_files / sandbox_exec to process it "
                         "(sandbox_read_file only decodes UTF-8 text)."
-                    ),
+                    )),
+                    **({'runtime_mode':view['runtime_mode']} if view.get('runtime_mode') else {}),
                 },
                 {
                     "tool": "read_session_file",
@@ -8587,11 +8657,11 @@ class AgentToolRuntime:
                         **base_result,
                         "image_attached": False,
                         "workspace_path": view.get("path"),
-                        "note": (
+                        "note": processing_note(view,(
                             "This image format cannot be passed as direct image "
                             "input; it was materialized into the session workspace "
                             "instead. Use sandbox_exec to convert or inspect it."
-                        ),
+                        )),
                     },
                     {
                         "tool": "read_session_file",
@@ -8607,10 +8677,10 @@ class AgentToolRuntime:
                         **base_result,
                         "image_attached": False,
                         "workspace_path": view.get("path"),
-                        "note": (
+                        "note": processing_note(view,(
                             "Image exceeds the direct model input limit; it was "
                             "materialized into the session workspace instead."
-                        ),
+                        )),
                     },
                     {
                         "tool": "read_session_file",
@@ -8639,7 +8709,7 @@ class AgentToolRuntime:
                             "can still pass this file_id in "
                             "generate_image.source_file_ids to edit it, or call "
                             "read_session_file with target='workspace' to process "
-                            "it with sandbox tools."
+                            "it with the tools available in this deployment."
                         ),
                     },
                     {
@@ -8711,11 +8781,12 @@ class AgentToolRuntime:
             {
                 **base_result,
                 "workspace_path": view.get("path"),
-                "note": (
+                "note": processing_note(view,(
                     "The file is binary or too large to inline; it was "
                     "materialized into the session workspace. Use "
                     "sandbox_list_files / sandbox_exec to process it."
-                ),
+                )),
+                **({'runtime_mode':view['runtime_mode']} if view.get('runtime_mode') else {}),
             },
             {
                 "tool": "read_session_file",

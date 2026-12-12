@@ -14,6 +14,8 @@ from app.domain.models import SubAppInteractionEvent, utc_now
 from app.core.migrations.native_billing import apply_native_billing_migration
 from app.core.migrations.scheduled_automation import apply_scheduled_automation
 from app.core.migrations.session_browser import apply_session_browser
+from app.core.migrations.file_library import apply_file_library
+from app.core.migrations.chat_goal_checkpoint import apply_chat_goal_checkpoint
 
 
 @dataclass(frozen=True, slots=True)
@@ -587,6 +589,34 @@ def _channel_tasks(connection: Connection) -> None:
         table.create(connection, checkfirst=True)
 
 
+def _sandbox_job_worker_leases(connection: Connection) -> None:
+    from app.domain.models import SandboxJob
+
+    table = SandboxJob.__table__
+    columns = {column["name"] for column in inspect(connection).get_columns(table.name)}
+    for name in ("claim_token", "worker_lease_until"):
+        if name not in columns:
+            ddl = str(CreateColumn(table.c[name]).compile(dialect=connection.dialect))
+            name_sql = connection.dialect.identifier_preparer.quote(table.name)
+            connection.exec_driver_sql(f"ALTER TABLE {name_sql} ADD COLUMN {ddl}")
+
+
+def _reconcile_channel_tasks_and_worker_leases(connection: Connection) -> None:
+    _channel_tasks(connection)
+    _sandbox_job_worker_leases(connection)
+
+
+def _project_local_directories(connection: Connection) -> None:
+    from app.domain.models import Project
+
+    if "local_path" not in {col["name"] for col in inspect(connection).get_columns("projects")}:
+        ddl = str(CreateColumn(Project.__table__.c.local_path).compile(dialect=connection.dialect))
+        connection.exec_driver_sql(f'ALTER TABLE "projects" ADD COLUMN {ddl}')
+    for index in Project.__table__.indexes:
+        if index.name == "ix_projects_local_path":
+            index.create(connection, checkfirst=True)
+
+
 MIGRATIONS = (
     SchemaMigration("0001_memory_foundation", "Create event-store FTS projection", _memory_foundation),
     SchemaMigration(
@@ -726,6 +756,22 @@ MIGRATIONS = (
     SchemaMigration(
         "v1.26.0", "Scoped channel tasks, idempotent controls and delivery fencing", _channel_tasks,
     ),
+    SchemaMigration(
+        "v1.27.0", "Virtual resource library folders and file placement",
+        apply_file_library,
+    ),
+    SchemaMigration(
+        "v1.28.0", "Reconcile scoped channel tasks and fenced sandbox worker leases",
+        _reconcile_channel_tasks_and_worker_leases,
+    ),
+    SchemaMigration(
+        "v1.29.0", "Bind desktop projects to persistent local directories",
+        _project_local_directories,
+    ),
+    SchemaMigration(
+        "v1.30.0", "Durable chat goal verification checkpoints and progress audit",
+        apply_chat_goal_checkpoint,
+    ),
 )
 
 # Two previously shipped images used v1.21.0 for unrelated migrations.
@@ -757,6 +803,13 @@ def apply_schema_migrations(connection: Connection) -> None:
         prior = rows.get(migration.revision)
         if prior is not None:
             if prior != migration.checksum:
+                # Parallel local work reused v1.26.0. Keep the shipped channel
+                # ledger intact; v1.28.0 idempotently installs both schemas.
+                legacy_worker_checksum = hashlib.sha256(
+                    b"v1.26.0\0Fenced sandbox job claims and renewable worker leases"
+                ).hexdigest()
+                if migration.revision == "v1.26.0" and prior == legacy_worker_checksum:
+                    continue
                 raise RuntimeError(
                     f"Schema migration checksum mismatch: {migration.revision}"
                 )

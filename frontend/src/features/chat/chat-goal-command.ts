@@ -1,9 +1,10 @@
+import { tx as translateUi } from '@/lib/i18n'
 import type { ChatGoalAction } from '@/api/chat-goals'
 
 export type GoalCommand =
   | { type: 'status' }
   | { type: 'control'; action: ChatGoalAction }
-  | { type: 'start'; objective: string; maxRounds?: number }
+  | { type: 'start'; objective: string }
   | { type: 'invalid'; reason: string }
 
 export function parseGoalCommand(text: string): GoalCommand | null {
@@ -15,15 +16,14 @@ export function parseGoalCommand(text: string): GoalCommand | null {
   if (action === 'pause' || action === 'resume' || action === 'clear') {
     return { type: 'control', action }
   }
-  let maxRounds: number | undefined
+  // Ignore the retired budget option in saved commands.
   if (/^--rounds(?=\s|$)/.test(objective)) {
-    const budget = /^--rounds\s+(\d{1,2})\s+([\s\S]+)$/.exec(objective)
-    if (!budget || Number(budget[1]) < 1 || Number(budget[1]) > 20) {
-      return { type: 'invalid', reason: '轮次须在 1–20 之间，格式：/goal --rounds 8 任务目标' }
+    const legacy = /^--rounds\s+\d+\s+([\s\S]+)$/.exec(objective)
+    if (!legacy || !legacy[1].trim()) {
+      return { type: 'invalid', reason: translateUi("轮次限制已取消，请使用：/goal 任务目标", "Turn limits were removed. Use: /goal objective") }
     }
-    maxRounds = Number(budget[1])
-    objective = budget[2].trim()
+    objective = legacy[1].trim()
   }
-  if (Array.from(objective).length > 4000) return { type: 'invalid', reason: '长程任务目标最多 4000 字。' }
-  return { type: 'start', objective, maxRounds }
+  if (Array.from(objective).length > 4000) return { type: 'invalid', reason: translateUi("长程任务目标最多 4000 字。", "The task objective cannot exceed 4,000 characters.") }
+  return { type: 'start', objective }
 }

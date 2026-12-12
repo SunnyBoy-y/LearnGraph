@@ -17,9 +17,21 @@ constexpr UINT_PTR kOpeningTimer = 0x4c47;
 constexpr UINT kOpeningTimeoutMs = 60000;
 
 bool DesktopLaunchUrl(const std::wstring& value) {
-  const std::wstring prefix = L"http://127.0.0.1:18762/__desktop/start/";
-  if (value.size() != prefix.size() + 43 || value.compare(0, prefix.size(), prefix) != 0) return false;
-  for (wchar_t ch : value.substr(prefix.size())) {
+  const std::wstring authority = L"http://127.0.0.1:";
+  if (value.compare(0, authority.size(), authority) != 0) return false;
+  const size_t slash = value.find(L'/', authority.size());
+  if (slash == std::wstring::npos) return false;
+  const auto port_text = value.substr(authority.size(), slash - authority.size());
+  if (port_text.empty() || port_text.size() > 5 || port_text.front() == L'0') return false;
+  unsigned int port = 0;
+  for (wchar_t ch : port_text) {
+    if (ch < L'0' || ch > L'9') return false;
+    port = port * 10 + static_cast<unsigned int>(ch - L'0');
+  }
+  if (!port || port > 65535) return false;
+  const std::wstring path = L"/__desktop/start/";
+  if (value.compare(slash, path.size(), path) != 0 || value.size() != slash + path.size() + 43) return false;
+  for (wchar_t ch : value.substr(slash + path.size())) {
     if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
           (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'_')) return false;
   }
@@ -33,12 +45,16 @@ void OpenLocalTerminal(HWND owner) {
   PWSTR data = nullptr;
   std::filesystem::path work;
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &data))) {
-    work = std::filesystem::path(data) / L"LearnGraphDesktop";
+    work = std::filesystem::path(data) / L"LearnGraphDesktop" / L"terminal-workspace";
     CoTaskMemFree(data);
   }
   std::error_code error;
-  const wchar_t* cwd = !work.empty() && std::filesystem::is_directory(work, error)
-      ? work.c_str() : nullptr;
+  if (!work.empty()) std::filesystem::create_directories(work, error);
+  if (work.empty() || error || !std::filesystem::is_directory(work, error)) {
+    MessageBoxW(owner, L"无法创建本机终端工作目录。", L"LearnGraph", MB_OK | MB_ICONERROR);
+    return;
+  }
+  const wchar_t* cwd = work.c_str();
   const auto powershell = std::filesystem::path(system) / L"WindowsPowerShell" / L"v1.0" / L"powershell.exe";
   const auto command = std::filesystem::path(system) / L"cmd.exe";
   auto result = ShellExecuteW(owner, L"open", powershell.c_str(), L"-NoLogo -NoProfile", cwd, SW_SHOWNORMAL);
@@ -66,6 +82,16 @@ FlutterWindow::~FlutterWindow() { OnDestroy(); }
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) return false;
+  HMENU menu = GetSystemMenu(GetHandle(), FALSE);
+  if (menu) {
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, IDM_CONNECTION, L"返回桌面首页(&H)");
+    AppendMenuW(menu, MF_STRING, IDM_BACK, L"后退(&B)");
+    AppendMenuW(menu, MF_STRING, IDM_FORWARD, L"前进(&F)");
+    AppendMenuW(menu, MF_STRING, IDM_RELOAD, L"刷新工作区(&R)");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, IDM_TERMINAL, L"打开本机终端(&T)");
+  }
   RECT frame = GetClientArea();
   flutter_controller_ = std::make_unique<flutter::FlutterViewController>(frame.right, frame.bottom, project_);
   if (!flutter_controller_->engine() || !flutter_controller_->view()) return false;
@@ -83,6 +109,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::HandleMethod(const flutter::MethodCall<Value>& call, std::unique_ptr<Result> result) {
+  if (call.method_name() == "closeWorkspace") {
+    ReturnToConnection("workspace_closed", "本地服务已停止。", false);
+    result->Success();
+    return;
+  }
   if (call.method_name() != "openWorkspace") {
     result->NotImplemented();
     return;
@@ -174,8 +205,9 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LP
     if (opening_) ReturnToConnection("workspace_timeout", "打开本地工作区超时，请重试。", false);
     return 0;
   }
-  if (message == WM_COMMAND && !lparam) {
-    switch (LOWORD(wparam)) {
+  if ((message == WM_COMMAND && !lparam) || message == WM_SYSCOMMAND) {
+    const UINT command = message == WM_SYSCOMMAND ? (wparam & 0xfff0) : LOWORD(wparam);
+    switch (command) {
       case IDM_CONNECTION: ReturnToConnection("workspace_cancelled", "已返回连接页。", true); return 0;
       case IDM_BACK: if (workspace_) workspace_->GoBack(); return 0;
       case IDM_FORWARD: if (workspace_) workspace_->GoForward(); return 0;

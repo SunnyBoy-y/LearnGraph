@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, BookOpen, Brain, ChevronDown, ChevronUp, History } from "lucide-react";
@@ -55,6 +56,7 @@ export function MemoryPolicyCard({
   sessionId: string;
   intent?: MemoryPolicyIntent;
 }) {
+  useUiLocale();
   const { workspaceId, effectivePermissions } = useAuth();
   const client = useQueryClient();
   const key = workspaceQueryKey(workspaceId, "memory-policy", sessionId);
@@ -106,7 +108,7 @@ export function MemoryPolicyCard({
         <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-xs text-destructive">
           <span>{policy.error.message}</span>
           <Button size="xs" variant="outline" type="button" onClick={() => void policy.refetch()}>
-            重试
+            {translateUi("重试", "Retry")}
           </Button>
         </div>
       </StreamSettingsCard>
@@ -157,7 +159,7 @@ export function MemoryPolicyCard({
     let footerStatus = "确认后生效";
     let footerTone: "muted" | "success" | "warning" = "muted";
     if (save.isPending) {
-      footerStatus = "正在保存…";
+      footerStatus = translateUi("正在保存…", "Saving…");
     } else if (savedNotice) {
       footerStatus = `已保存 · ${summary.text}`;
       footerTone = summary.tone;
@@ -172,7 +174,7 @@ export function MemoryPolicyCard({
     }
 
     const primaryLabel = save.isPending
-      ? "保存中…"
+      ? translateUi("保存中…", "Saving…")
       : desired
         ? "启用记忆"
         : "关闭记忆";
@@ -336,7 +338,7 @@ export function MemoryPolicyCard({
   let matrixStatus = summary.text;
   let matrixTone: "muted" | "success" | "warning" = summary.tone;
   if (save.isPending) {
-    matrixStatus = "正在保存…";
+    matrixStatus = translateUi("正在保存…", "Saving…");
     matrixTone = "muted";
   } else if (matrixChanges.length > 0) {
     matrixStatus = `有 ${matrixChanges.length} 项未保存更改`;
@@ -372,7 +374,7 @@ export function MemoryPolicyCard({
         }
       />
 
-      <StreamSettingsMatrix columns={["工作区", "当前会话"]}>
+      <StreamSettingsMatrix columns={[translateUi("工作区", "Workspace"), translateUi("当前会话", "Current conversation")]}>
         <StreamSettingsMatrixRow
           icon={Brain}
           title="启用记忆"
@@ -380,7 +382,7 @@ export function MemoryPolicyCard({
         >
           <StreamSettingsSwitchCell
             ariaLabel="工作区 启用记忆"
-            columnLabel="工作区"
+            columnLabel={translateUi("工作区", "Workspace")}
             checked={workspaceEnabled}
             disabled={!canManage || save.isPending}
             disabledReason={workspaceDisabledReason}
@@ -388,7 +390,7 @@ export function MemoryPolicyCard({
           />
           <StreamSettingsSwitchCell
             ariaLabel="当前会话 启用记忆"
-            columnLabel="当前会话"
+            columnLabel={translateUi("当前会话", "Current conversation")}
             checked={sessionEnabled}
             disabled={!canWrite || !workspaceEnabled || save.isPending}
             disabledReason={sessionEnableReason}
@@ -403,7 +405,7 @@ export function MemoryPolicyCard({
         >
           <StreamSettingsSwitchCell
             ariaLabel="工作区 召回记忆"
-            columnLabel="工作区"
+            columnLabel={translateUi("工作区", "Workspace")}
             checked={workspaceRecall}
             disabled={!canManage || !workspaceEnabled || save.isPending}
             disabledReason={workspaceSubReason}
@@ -411,7 +413,7 @@ export function MemoryPolicyCard({
           />
           <StreamSettingsSwitchCell
             ariaLabel="当前会话 召回记忆"
-            columnLabel="当前会话"
+            columnLabel={translateUi("当前会话", "Current conversation")}
             checked={valueOf("session_recall_enabled")}
             disabled={!canWrite || !workspaceEnabled || !workspaceRecall || !sessionEnabled || save.isPending}
             disabledReason={sessionRecallReason}
@@ -421,12 +423,12 @@ export function MemoryPolicyCard({
 
         <StreamSettingsMatrixRow
           icon={BookOpen}
-          title="学习记忆"
+          title={translateUi("学习记忆", "Learning memory")}
           description="从当前对话积累新记忆"
         >
           <StreamSettingsSwitchCell
             ariaLabel="工作区 学习记忆"
-            columnLabel="工作区"
+            columnLabel={translateUi("工作区", "Workspace")}
             checked={workspaceLearning}
             disabled={!canManage || !workspaceEnabled || save.isPending}
             disabledReason={workspaceSubReason}
@@ -434,7 +436,7 @@ export function MemoryPolicyCard({
           />
           <StreamSettingsSwitchCell
             ariaLabel="当前会话 学习记忆"
-            columnLabel="当前会话"
+            columnLabel={translateUi("当前会话", "Current conversation")}
             checked={valueOf("session_learning_enabled")}
             disabled={!canWrite || !workspaceEnabled || !workspaceLearning || !sessionEnabled || save.isPending}
             disabledReason={sessionLearningReason}
@@ -449,7 +451,7 @@ export function MemoryPolicyCard({
         errorMessage={save.isError ? save.error.message : undefined}
         onRetry={save.isError ? retrySave : undefined}
         retryDisabled={save.isPending}
-        primaryLabel={save.isPending ? "保存中…" : "保存设置"}
+        primaryLabel={save.isPending ? translateUi("保存中…", "Saving…") : "保存设置"}
         primaryDisabled={!matrixChanges.length || save.isPending}
         onPrimaryClick={submitMatrix}
       />

@@ -1,4 +1,7 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi } from '@/lib/i18n'
 import type { ReactNode } from "react";
+import { useI18n } from '@/lib/i18n';
 import {
   ChevronDown,
   Cloud,
@@ -56,12 +59,12 @@ export interface WeatherData {
 }
 
 const LOCATION_SOURCE_LABELS: Record<string, string> = {
-  ip: "IP 估算",
-  client_ip: "IP 估算",
-  browser: "浏览器大致定位",
-  android: "Android 大致定位",
-  manual: "手动选择城市",
-  user_city: "指定城市",
+  get ip() { return translateUi("IP 估算", "IP estimate") },
+  get client_ip() { return translateUi("IP 估算", "IP estimate") },
+  get browser() { return translateUi("浏览器大致定位", "Approximate browser location") },
+  get android() { return translateUi("Android 大致定位", "Approximate Android location") },
+  get manual() { return translateUi("手动选择城市", "Choose city manually") },
+  get user_city() { return translateUi("指定城市", "Selected city") },
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -81,17 +84,17 @@ function asFiniteNumber(value: unknown): number | null {
 export function wmoConditionLabel(code: number | null): string {
   if (code == null || !Number.isFinite(code)) return "";
   const value = Math.round(code);
-  if (value === 0) return "晴";
-  if (value === 1) return "大部晴";
-  if (value === 2) return "多云";
-  if (value === 3) return "阴";
-  if (value === 45 || value === 48) return "雾";
-  if (value >= 51 && value <= 57) return "毛毛雨";
-  if (value >= 61 && value <= 67) return "雨";
-  if (value >= 71 && value <= 77) return "雪";
-  if (value >= 80 && value <= 82) return "阵雨";
-  if (value === 85 || value === 86) return "阵雪";
-  if (value >= 95 && value <= 99) return "雷雨";
+  if (value === 0) return translateUi("晴", "Clear");
+  if (value === 1) return translateUi("大部晴", "Mostly clear");
+  if (value === 2) return translateUi("多云", "Partly cloudy");
+  if (value === 3) return translateUi("阴", "Overcast");
+  if (value === 45 || value === 48) return translateUi("雾", "Fog");
+  if (value >= 51 && value <= 57) return translateUi("毛毛雨", "Drizzle");
+  if (value >= 61 && value <= 67) return translateUi("雨", "Rain");
+  if (value >= 71 && value <= 77) return translateUi("雪", "Snow");
+  if (value >= 80 && value <= 82) return translateUi("阵雨", "Rain showers");
+  if (value === 85 || value === 86) return translateUi("阵雪", "Snow showers");
+  if (value >= 95 && value <= 99) return translateUi("雷雨", "Thunderstorms");
   return "";
 }
 
@@ -276,14 +279,14 @@ function formatUpdatedClock(fetchedAt: string | null, timezone: string | null): 
   const dt = new Date(fetchedAt);
   if (!Number.isFinite(dt.getTime())) return "";
   try {
-    return new Intl.DateTimeFormat("zh-CN", {
+    return new Intl.DateTimeFormat(uiLocale(), {
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
       ...(timezone ? { timeZone: timezone } : {}),
     }).format(dt);
   } catch {
-    return new Intl.DateTimeFormat("zh-CN", {
+    return new Intl.DateTimeFormat(uiLocale(), {
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
@@ -331,20 +334,23 @@ function formatForecastDayLabel(
         Number(anchorMatch[3]),
       );
       const diffDays = Math.round((dayUtc - anchorUtc) / 86_400_000);
-      if (diffDays === 0) return "今天";
-      if (diffDays === 1) return "明天";
+      if (diffDays === 0) return translateUi("今天", "Today");
+      if (diffDays === 1) return translateUi("明天", "Tomorrow");
     }
   } else if (index === 0) {
-    return "今天";
+    return translateUi("今天", "Today");
   }
   const weekday = new Date(dayUtc).getUTCDay();
+  if (uiLocale() === 'en-US') {
+    return new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' }).format(new Date(dayUtc));
+  }
   return WEEKDAY_ZH[weekday] ?? isoDay;
 }
 
 function forecastHeading(count: number): string {
-  if (count <= 1) return "今日预报";
-  if (count === 3) return "未来三天";
-  return `未来 ${count} 天`;
+  if (count <= 1) return translateUi("今日预报", "Today's forecast");
+  if (count === 3) return translateUi("未来三天", "Next three days");
+  return translateUi("未来 {v0} 天", "Next {v0} days", { v0: String(count) });
 }
 
 function tempBarGradient(low: number, high: number): string {
@@ -435,16 +441,22 @@ export function WeatherCard({
   onToggleLocation,
   locationEditor,
   actions,
-  ariaLabel = "天气预报",
+  ariaLabel = translateUi("天气预报", "Weather forecast"),
 }: WeatherCardProps) {
-  const weather = normalizeWeatherData(data);
+  const { isEn } = useI18n();
+  const normalized = normalizeWeatherData(data);
+  const weather = normalized && isEn ? {
+    ...normalized,
+    current: { ...normalized.current, condition: wmoConditionLabel(normalized.current.weather_code) || normalized.current.condition },
+    daily: normalized.daily.map(day => ({ ...day, condition: wmoConditionLabel(day.weather_code) || day.condition })),
+  } : normalized;
 
   if (loading && !weather) {
     return (
       <section aria-label={ariaLabel} className="lg-weather" aria-busy="true">
         <div className="lg-weather__top">
           <div className="lg-weather__skeleton-bar" style={{ width: 88 }} />
-          <span className="lg-weather__badge">正在查询…</span>
+          <span className="lg-weather__badge">{translateUi("正在查询…", "Checking…")}</span>
         </div>
         <div className="lg-weather__skeleton-temp" />
         <div className="lg-weather__skeleton-bar" style={{ width: "65%" }} />
@@ -458,28 +470,28 @@ export function WeatherCard({
         <div className="lg-weather__top">
           <span className="lg-weather__city-static">
             <MapPin aria-hidden="true" className="size-4" />
-            <span>当地天气</span>
+            <span>{translateUi("当地天气", "Local weather")}</span>
           </span>
-          <span className="lg-weather__badge">需要位置</span>
+          <span className="lg-weather__badge">{translateUi("需要位置", "Location needed")}</span>
         </div>
         <p className="lg-weather__summary" role={error ? "alert" : "status"}>
-          {error || "尚未取得可用位置，请使用设备定位或手动选择城市。"}
+          {error || translateUi("尚未取得可用位置，请使用设备定位或手动选择城市。", "No location available. Use device location or choose a city.")}
         </p>
         {locationEditor ? <div className="lg-weather__editor-controls">{locationEditor}</div> : null}
       </section>
     );
   }
 
-  const cityLabel = weather.city || "当地天气";
+  const cityLabel = weather.city || translateUi("当地天气", "Local weather");
   const sourceLabel =
     weather.location_source && Object.hasOwn(LOCATION_SOURCE_LABELS, weather.location_source)
       ? LOCATION_SOURCE_LABELS[weather.location_source]
       : null;
   const updatedClock = formatUpdatedClock(weather.fetched_at, weather.timezone);
-  const footerLeft = [weather.provider, updatedClock ? `${updatedClock} 更新` : ""]
+  const footerLeft = [weather.provider, updatedClock ? translateUi("{v0} 更新", "Updated {v0}", { v0: String(updatedClock) }) : ""]
     .filter(Boolean)
     .join(" · ");
-  const statusBadge = loading ? "更新中…" : interactive ? "实时天气" : "历史快照";
+  const statusBadge = loading ? translateUi("更新中…", "Updating…") : interactive ? translateUi("实时天气", "Live weather") : translateUi("历史快照", "Historical snapshot");
 
   const days = weather.daily;
   const lows = days.map((d) => d.low_c).filter((v): v is number => v != null);
@@ -497,9 +509,9 @@ export function WeatherCard({
           <button
             type="button"
             className="lg-weather__city-btn"
-            aria-label="修改位置"
+            aria-label={translateUi("修改位置", "Change location")}
             aria-expanded={editingLocation}
-            title={sourceLabel ? `修改位置（当前：${sourceLabel}）` : "修改位置"}
+            title={sourceLabel ? `修改位置（当前：${sourceLabel}）` : translateUi("修改位置", "Change location")}
             onClick={onToggleLocation}
           >
             <MapPin aria-hidden="true" className="size-4 shrink-0" />
@@ -535,7 +547,7 @@ export function WeatherCard({
                 ) : null}
                 {weather.current.apparent_temperature_c != null ? (
                   <span className="lg-weather__feels">
-                    体感 {formatTemp(weather.current.apparent_temperature_c)}
+                    {translateUi("体感", "Feels like")} {formatTemp(weather.current.apparent_temperature_c)}
                   </span>
                 ) : null}
               </div>
@@ -568,14 +580,14 @@ export function WeatherCard({
           {weather.current.humidity_pct != null ? (
             <span className="lg-weather__metric">
               <Droplets aria-hidden="true" className="lg-weather__metric-icon size-3.5" />
-              <span className="lg-weather__metric-label">湿度</span>
+              <span className="lg-weather__metric-label">{translateUi("湿度", "Humidity")}</span>
               <span>{Math.round(weather.current.humidity_pct)}%</span>
             </span>
           ) : null}
           {weather.current.wind_speed_kmh != null ? (
             <span className="lg-weather__metric">
               <Wind aria-hidden="true" className="lg-weather__metric-icon size-3.5" />
-              <span className="lg-weather__metric-label">风速</span>
+              <span className="lg-weather__metric-label">{translateUi("风速", "Wind speed")}</span>
               <span>
                 {weather.current.wind_speed_kmh} {weather.current.wind_unit}
               </span>
@@ -590,7 +602,7 @@ export function WeatherCard({
         <div className="lg-weather__editor">
           {sourceLabel ? (
             <div className="lg-weather__editor-meta">
-              <span>当前来源：{sourceLabel}</span>
+              <span>{translateUi("当前来源：", "Current source: ")}{sourceLabel}</span>
             </div>
           ) : null}
           <div className="lg-weather__editor-controls">{locationEditor}</div>
@@ -643,11 +655,11 @@ export function WeatherCard({
           <span>
             {footerLeft || (sourceLabel ? `位置来源：${sourceLabel}` : "")}
             {footerLeft && sourceLabel ? (
-              <span className="sr-only"> · 位置来源：{sourceLabel}</span>
+              <span className="sr-only"> {translateUi("· 位置来源：", "· Location source: ")}{sourceLabel}</span>
             ) : null}
           </span>
           {weather.precipitation_probability_pct != null ? (
-            <span>降雨概率 {Math.round(weather.precipitation_probability_pct)}%</span>
+            <span>{translateUi("降雨概率", "Chance of rain")} {Math.round(weather.precipitation_probability_pct)}%</span>
           ) : null}
         </footer>
       )}

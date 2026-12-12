@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
@@ -29,6 +30,7 @@ export function PracticeReportTab({
 }: {
   overview?: PracticeOverview;
 }) {
+  useUiLocale();
   const { workspaceId = "" } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -123,7 +125,7 @@ export function PracticeReportTab({
             <p className="border-t pt-3 text-xs text-muted-foreground">
               全局知识点状态（不随时间范围变化）：已巩固{" "}
               {data.consolidated_node_count} 个 · 需关注{" "}
-              {data.attention_node_count} 个
+              {data.attention_node_count} {translateUi("个", " items")}
             </p>
           </Surface>
           {hasTrend ? (

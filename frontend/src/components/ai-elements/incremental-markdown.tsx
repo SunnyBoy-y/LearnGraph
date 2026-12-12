@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { createElement, useMemo, useRef, type ReactNode } from "react";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
@@ -278,6 +279,7 @@ function CodeBlockPlain({
   appendChunk?: string;
   appendRevision?: number;
 }) {
+  useUiLocale();
   const cacheRef = useRef<{
     sourceLength: number;
     rows: ReactNode[];
@@ -336,7 +338,7 @@ function CodeBlockPlain({
     );
   }
   return (
-    <ExpandableContent className="incremental-code-block" label="代码" lineLimit={24}>
+    <ExpandableContent className="incremental-code-block" label={translateUi("代码", "Code")} lineLimit={24}>
       {codeBlock}
     </ExpandableContent>
   );

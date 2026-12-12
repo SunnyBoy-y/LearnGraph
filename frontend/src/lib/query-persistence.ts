@@ -90,9 +90,9 @@ function isPersistableQuery(
     return false;
   }
   const namespace = query.queryKey[0];
-  // Live stream overlays belong only to this runtime. Durable history already
-  // has its own cache; replaying temporary ids after a reload duplicates turns.
-  if (query.queryKey[2] === "live-chat-messages") return false;
+  // Live stream overlays and paper-search UI belong only to this runtime.
+  // Durable history has its own cache; temporary drafts must not reach disk.
+  if (query.queryKey[2] === "live-chat-messages" || query.queryKey[2] === "paper-search-ui") return false;
   if (namespace !== "workspace" && namespace !== "identity") return false;
   if (namespace === "workspace" && query.queryKey[1] !== scope.workspaceId) {
     return false;
@@ -188,7 +188,7 @@ function readEnvelope(
           return false;
         }
         const namespace = query.queryKey[0];
-        if (query.queryKey[2] === "live-chat-messages") return false;
+        if (query.queryKey[2] === "live-chat-messages" || query.queryKey[2] === "paper-search-ui") return false;
         if (
           query.queryKey.some(
             (part) =>
@@ -281,6 +281,7 @@ export function startPersistedQueryCache(queryClient: QueryClient): () => void {
   };
 
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+    if (event.query.queryKey[2] === "paper-search-ui") return;
     if (
       event.type === "added" ||
       event.type === "updated"

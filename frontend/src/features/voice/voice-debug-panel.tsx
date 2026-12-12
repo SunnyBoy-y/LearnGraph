@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useSyncExternalStore } from "react";
 import { AudioLines, ChevronRight, Ellipsis, Gauge, Info, Mic, Volume2 } from "lucide-react";
 
@@ -57,6 +58,7 @@ function Waterfall({ stages }: { stages: NonNullable<Dashboard["focus"]>["stages
 }
 
 function LatencyTrend({ trend }: { trend: Dashboard["trend"] }) {
+  useUiLocale();
   const max = Math.max(...trend.map(({ ms }) => ms));
   const points = trend.map(({ id, ms }, index) => ({ id, ms, x: trend.length === 1 ? 120 : 5 + (index * 230) / (trend.length - 1), y: 64 - 56 * ms / (max || 1) }));
   const latest = points[points.length - 1];
@@ -65,21 +67,22 @@ function LatencyTrend({ trend }: { trend: Dashboard["trend"] }) {
     <section aria-label="延迟趋势" className="grid gap-1.5 border-t border-border/60 pt-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2">
         <h3 className="font-medium">延迟趋势</h3>
-        <span className="text-[11px] text-muted-foreground">最近 {trend.length} 个有效语音回合</span>
+        <span className="text-[11px] text-muted-foreground">{translateUi("最近", "Recent")} {trend.length} 个有效语音回合</span>
       </div>
       <svg aria-label={points.map(({ id, ms }) => `第 ${id} 轮：${ms} ms`).join("；")} className="block h-20 w-full min-w-0 overflow-hidden" preserveAspectRatio="none" role="img" viewBox="0 0 240 70">
         <path d="M0 8H240 M0 36H240 M0 64H240" fill="none" stroke="var(--border)" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
         <polyline fill="none" points={points.map(({ x, y }) => `${x},${y}`).join(" ")} stroke="var(--chart-1)" strokeLinejoin="round" strokeWidth="2" vectorEffect="non-scaling-stroke" />
-        {points.map(({ id, ms, x, y }) => <circle cx={x} cy={y} fill="var(--chart-1)" key={id} r={id === latest.id ? 3.5 : 2.5}><title>第 {id} 轮：{ms} ms</title></circle>)}
+        {points.map(({ id, ms, x, y }) => <circle cx={x} cy={y} fill="var(--chart-1)" key={id} r={id === latest.id ? 3.5 : 2.5}><title>{translateUi("第", "No. ")} {id} 轮：{ms} ms</title></circle>)}
       </svg>
       <div className="flex flex-wrap justify-between gap-x-2 text-[11px] tabular-nums text-muted-foreground">
-        <span>峰值 {max} ms</span><span>最近 {latest.ms} ms</span>
+        <span>峰值 {max} ms</span><span>{translateUi("最近", "Recent")} {latest.ms} ms</span>
       </div>
     </section>
   );
 }
 
 function Diagnostics({ latency, turn, noise, voice }: { latency: VoiceLatencyState; turn: VoiceLatencyTurn | null; noise: NoiseStatus; voice: VoiceSessionSnapshot }) {
+  useUiLocale();
   const { realtimeDelivery: delivery } = voice;
   const held = voiceLatencyHeldCount(latency);
   const speechMs = voiceLatencySpeechMs(turn);
@@ -88,16 +91,20 @@ function Diagnostics({ latency, turn, noise, voice }: { latency: VoiceLatencySta
   return (
     <details className="group min-w-0">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />高级诊断
+        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />{translateUi("高级诊断", "Diagnostics")}
       </summary>
       <div className="grid min-w-0 gap-3 pt-2 pl-5 leading-relaxed break-words text-muted-foreground">
+        {['connected', 'connecting', 'reconnecting'].includes(voice.transport) ? <div aria-label="语音运行状态" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+          <span className="flex items-center gap-1"><Mic aria-hidden="true" className="size-3.5 shrink-0" />麦克风降噪：{noiseLabel(noise)}</span>
+          <span className="flex items-center gap-1"><Volume2 aria-hidden="true" className="size-3.5 shrink-0" />{voice.playbackBlocked ? "播放受阻" : voice.audioSource === "assistant" || voice.state === "speaking" ? "正在播放" : "未播放"}</span>
+        </div> : null}
         <p>{metricHelp} 带服务端回合身份的事件按该身份归位；不带身份的实时事件仅关联当前活跃轮次。</p>
         <section aria-label="降噪诊断">
           <h3 className="font-medium text-foreground">降噪线程</h3>
           <p>{noise.cores === null ? "核心数未知" : `浏览器报告 ${noise.cores} 个逻辑核心`} · {noise.execution === "worker" ? "音频线程 + DSP Worker" : "单路音频独立线程"}</p>
           {noise.calibration && <p>预检 P95 {noise.calibration.p95Ms.toFixed(2)} ms / 帧 · 10 ms 音频帧</p>}
           {noise.mode === "rnnoise" && noise.calibration?.model === "lightweight" && <p>轻量 RNNoise · {noise.calibration.simd ? "SIMD 已启用" : "标量运算"}</p>}
-          {noise.mode === "rnnoise" && <p>已处理 {noise.processedFrames} 帧 · 重分帧缓冲 {noise.bufferMs} ms（另有模型延迟）</p>}
+          {noise.mode === "rnnoise" && <p>{translateUi("已处理", "Processed ")} {noise.processedFrames} 帧 · 重分帧缓冲 {noise.bufferMs} ms（另有模型延迟）</p>}
           {noise.mode === "rnnoise" && noise.browserNsEnabled === true && <p>叠加使用浏览器内置降噪</p>}
           {noise.reason && <p>{noise.mode === "rnnoise" ? "处理备注" : "回退原因"}：{noise.reason}</p>}
         </section>
@@ -111,7 +118,7 @@ function Diagnostics({ latency, turn, noise, voice }: { latency: VoiceLatencySta
         {(held > 0 || latency.dropped > 0) && <p>事件队列：待归位 {held} · 丢弃无主事件 {latency.dropped}</p>}
         {turn && (
           <section aria-label="回合诊断" className="min-w-0">
-            <h3 className="font-medium text-foreground">第 {turn.id} 轮 · {turn.kind === "text" ? "打字" : "语音"}</h3>
+            <h3 className="font-medium text-foreground">{translateUi("第", "No. ")} {turn.id} 轮 · {turn.kind === "text" ? "打字" : "语音"}</h3>
             <p>服务端回合：{shortTurnId(turn.turnId) ?? "未知"}{speechMs !== null && ` · 说话 ${speechMs} ms`}</p>
             <ul>
               {VOICE_LATENCY_STAGES.map(({ stage, label }) => {
@@ -130,6 +137,7 @@ function Diagnostics({ latency, turn, noise, voice }: { latency: VoiceLatencySta
 }
 
 export function VoiceLatencyRail({ workspaceId, sessionId }: { workspaceId: string; sessionId?: string }) {
+  useUiLocale();
   const latency = useVoiceLatency();
   const noise = useVoiceNoiseStatus();
   const voice = useSyncExternalStore(voiceSessionController.subscribe, voiceSessionController.getSnapshot, voiceSessionController.getSnapshot);
@@ -140,7 +148,7 @@ export function VoiceLatencyRail({ workspaceId, sessionId }: { workspaceId: stri
   const ended = ownsCall && Boolean(voice.latencyCallEnded);
   const connected = transport === "connected";
   const active = connected || transport === "connecting" || transport === "reconnecting";
-  const status = connected ? "通话中" : transport === "connecting" ? "接通中" : transport === "reconnecting" ? "重连中" : transport === "error" ? "连接异常" : ended ? "通话结束" : "未连接";
+  const status = connected ? "通话中" : transport === "connecting" ? "接通中" : transport === "reconnecting" ? translateUi("重连中", "Reconnecting") : transport === "error" ? translateUi("连接异常", "Connection error") : ended ? "通话结束" : translateUi("未连接", "Disconnected");
   const canClear = ownsCall && Boolean(latestTurn || latency.dropped || voiceLatencyHeldCount(latency));
   const primary = focus?.total ?? focus?.fallback;
   const primaryLabel = focus?.total ? focus.turn.kind === "voice" ? "端到端延迟" : "文字发送 → 播放开始信号" : "识别落定 → 播放开始信号";
@@ -148,7 +156,7 @@ export function VoiceLatencyRail({ workspaceId, sessionId }: { workspaceId: stri
   return (
     <div aria-label="语音延迟监控" className="flex h-full min-h-0 min-w-0 flex-col gap-4 overflow-x-hidden overflow-y-auto px-3 py-2 text-xs sm:px-4">
       <div className="flex flex-wrap items-center justify-between gap-x-2">
-        <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold"><Gauge aria-hidden="true" className="size-4 shrink-0" />语音延迟</h2>
+        <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold"><Gauge aria-hidden="true" className="size-4 shrink-0" />{translateUi("语音延迟", "Voice latency")}</h2>
         <div className="flex min-w-0 items-center gap-1">
           <span className="flex items-center gap-1.5 text-muted-foreground" role="status">
             <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${connected ? "bg-emerald-500" : transport === "error" ? "bg-destructive" : "bg-muted-foreground/70"}`} />{status}
@@ -174,11 +182,11 @@ export function VoiceLatencyRail({ workspaceId, sessionId }: { workspaceId: stri
                   <TooltipContent className="max-w-[min(18rem,calc(100vw-1rem))]" sideOffset={4}>{metricHelp}</TooltipContent>
                 </Tooltip></TooltipProvider>
               </div>
-              <span>第 {focus.turn.id} 轮 · {focus.turn.kind === "text" ? "打字" : "语音"}</span>
+              <span>{translateUi("第", "No. ")} {focus.turn.id} 轮 · {focus.turn.kind === "text" ? "打字" : "语音"}</span>
             </div>
             {primary && <p aria-label={primaryLabel} className="text-3xl leading-tight font-semibold tabular-nums break-words">{primary.ms} <span className="text-xs font-medium text-muted-foreground">ms</span></p>}
             {focus.total && focus.turn.kind === "voice" && <p className="text-[11px] text-muted-foreground">说完 → 播放开始信号</p>}
-            {active && latestTurn && latestTurn.id !== focus.turn.id && latency.current?.id === latestTurn.id && <p className="text-[11px] text-muted-foreground">第 {latestTurn.id} 轮正在采集</p>}
+            {active && latestTurn && latestTurn.id !== focus.turn.id && latency.current?.id === latestTurn.id && <p className="text-[11px] text-muted-foreground">{translateUi("第", "No. ")} {latestTurn.id} 轮正在采集</p>}
           </section>
           {focus.stages.length > 0 && <Waterfall stages={focus.stages} />}
           {trend.length > 0 && <LatencyTrend trend={trend} />}
@@ -191,13 +199,9 @@ export function VoiceLatencyRail({ workspaceId, sessionId }: { workspaceId: stri
         </div>
       )}
 
-      {active && <div aria-label="语音运行状态" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-        <span className="flex items-center gap-1"><Mic aria-hidden="true" className="size-3.5 shrink-0" />麦克风降噪：{noiseLabel(noise)}</span>
-        {connected && <span className="flex items-center gap-1"><Volume2 aria-hidden="true" className="size-3.5 shrink-0" />{voice.playbackBlocked ? "播放受阻" : voice.audioSource === "assistant" || voice.state === "speaking" ? "正在播放" : "未播放"}</span>}
-      </div>}
       {ownsCall ? <Diagnostics latency={latency} noise={noise} turn={latestTurn} voice={voice} /> : (
         <details className="group">
-          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"><ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />高级诊断</summary>
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"><ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />{translateUi("高级诊断", "Diagnostics")}</summary>
           <p className="pt-2 pl-5 leading-relaxed text-muted-foreground">{metricHelp}</p>
         </details>
       )}

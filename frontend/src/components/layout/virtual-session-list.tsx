@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { Profiler, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { recordSessionListMetric } from '@/lib/session-list-performance'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
@@ -172,6 +173,7 @@ export function VirtualSessionList<T extends { key: string }>({ rows, renderRow,
 export function SessionPageSentinel({ scope, navigator, direction = 'next' }: {
   scope: SessionScope; navigator: SessionNavigator; direction?: 'next' | 'previous'
 }) {
+  useUiLocale();
   const element = useRef<HTMLDivElement>(null)
   const { activate, load } = navigator
   const lastAutomatic = useRef<number | null>(null)
@@ -207,9 +209,9 @@ export function SessionPageSentinel({ scope, navigator, direction = 'next' }: {
   const pending = !state || state.isPending || state.isFetching
   if (direction === 'previous' && !hasMore && !failed) return null
   return <div ref={element} className="sidebar-page-sentinel" aria-live="polite" aria-busy={pending}>
-    {failed ? <button type="button" onClick={() => void navigator.load(scope, direction, true)}>加载失败，点击重试</button>
-      : pending ? <span role="status">加载中…</span>
-      : hasMore ? <button type="button" onClick={() => void load(scope, direction)}>{direction === 'previous' ? '加载较新的会话' : scope.ungrouped ? '展开更多最近会话' : '加载更多'}</button>
-      : state?.data?.pages.every(page => page.items.length === 0) ? <span>暂无会话</span> : null}
+    {failed ? <button type="button" onClick={() => void navigator.load(scope, direction, true)}>{translateUi("加载失败，点击重试", "Failed to load. Click to retry")}</button>
+      : pending ? <span role="status">{translateUi("加载中…", "Loading…")}</span>
+      : hasMore ? <button type="button" onClick={() => void load(scope, direction)}>{direction === 'previous' ? translateUi("加载较新的会话", "Load newer conversations") : scope.ungrouped ? translateUi("展开更多最近会话", "Show more recent conversations") : translateUi("加载更多", "Load more")}</button>
+      : state?.data?.pages.every(page => page.items.length === 0) ? <span>{translateUi("暂无会话", "No conversations yet")}</span> : null}
   </div>
 }

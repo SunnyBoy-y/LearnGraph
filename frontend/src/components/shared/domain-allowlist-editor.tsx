@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useSettingsDirty } from '@/lib/settings-dirty';
 import { useId, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -41,6 +42,7 @@ export function DomainAllowlistEditor({
   emptyLabel: string;
   placeholder: string;
 }) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const policy = useQuery({ queryKey, queryFn: getPolicy });
   const [draft, setDraft] = useState("");
@@ -87,7 +89,7 @@ export function DomainAllowlistEditor({
       <div className="flex items-center justify-between gap-3 text-sm text-destructive">
         <span>{policy.error.message || "工作区白名单读取失败"}</span>
         <Button onClick={() => void policy.refetch()} size="sm" variant="outline">
-          重试
+          {translateUi("重试", "Retry")}
         </Button>
       </div>
     );
@@ -106,7 +108,7 @@ export function DomainAllowlistEditor({
         />
         <Button disabled={update.isPending || !draft.trim()} type="submit" variant="outline">
           <Plus className="size-4" />
-          添加
+          {translateUi("添加", "Add")}
         </Button>
       </form>
       {domains.length ? (
@@ -198,6 +200,7 @@ export function FetchDomainAllowlistEditor() {
  * 出站共用一层。白名单内域名一律不拦截；「全放行」开关则不拦截全部公网域名。
  */
 export function UnifiedAllowlistEditor() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const policy = useQuery({
     queryKey: accessAllowlistQueryKey,
@@ -220,7 +223,7 @@ export function UnifiedAllowlistEditor() {
       <div className="flex items-center justify-between gap-3 text-sm text-destructive">
         <span>{policy.error.message || "白名单读取失败"}</span>
         <Button onClick={() => void policy.refetch()} size="sm" variant="outline">
-          重试
+          {translateUi("重试", "Retry")}
         </Button>
       </div>
     );
@@ -263,6 +266,7 @@ export function UnifiedAllowlistEditor() {
 
 /** 沙箱联网开关：工作区级，仅公网，默认关闭（沙箱完全断网）。 */
 export function SandboxEgressSwitch() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const policy = useQuery({
     queryKey: sandboxEgressQueryKey,
@@ -285,7 +289,7 @@ export function SandboxEgressSwitch() {
       <div className="flex items-center justify-between gap-3 text-sm text-destructive">
         <span>{policy.error.message || "沙箱联网设置读取失败"}</span>
         <Button onClick={() => void policy.refetch()} size="sm" variant="outline">
-          重试
+          {translateUi("重试", "Retry")}
         </Button>
       </div>
     );
@@ -324,6 +328,7 @@ function DomainListEditor({
   placeholder: string;
   emptyLabel: string;
 }) {
+  useUiLocale();
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
@@ -354,7 +359,7 @@ function DomainListEditor({
         />
         <Button disabled={disabled || !draft.trim()} type="submit" variant="outline">
           <Plus className="size-4" />
-          添加
+          {translateUi("添加", "Add")}
         </Button>
       </form>
       {domains.length ? (

@@ -324,6 +324,7 @@ class SuggestedPromptView(BaseModel):
 
 
 class SuggestedPromptGenerateRequest(BaseModel):
+    response_locale: Literal["zh-CN", "en-US"] | None = None
     count: int = Field(default=3, ge=2, le=3)
     anchor_message_id: str | None = Field(default=None, min_length=1, max_length=36)
     anchor_message_version_id: str | None = Field(
@@ -468,6 +469,7 @@ class ConversationReference(BaseModel):
 
 
 class MessageCreateRequest(BaseModel):
+    response_locale: Literal["zh-CN", "en-US"] | None = None
     client_location: LocationRequest | None = Field(default=None, exclude=True)
     content: str = Field(min_length=1, max_length=50_000)
     sticker_ids: list[str] = Field(default_factory=list, max_length=4)
@@ -527,6 +529,7 @@ class MessageCreateRequest(BaseModel):
 
 
 class MessageRetryRequest(BaseModel):
+    response_locale: Literal["zh-CN", "en-US"] | None = None
     client_location: LocationRequest | None = Field(default=None, exclude=True)
     require_stream_svg: bool | None = None
     provider_id: str | None = Field(default=None, min_length=1, max_length=36)

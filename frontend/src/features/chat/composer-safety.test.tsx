@@ -88,10 +88,16 @@ describe('real chat composer safety', () => {
     const view = setup()
     await screen.findByText('极速')
     await view.submit('/goal --rounds 8 整理研究资料')
-    expect(await screen.findByRole('region', { name: '长程任务' })).toHaveTextContent('0/8 轮')
+    const goalBar = await screen.findByRole('region', { name: '长程任务' })
+    expect(goalBar).toHaveTextContent('排队中的目标')
+    expect(goalBar.parentElement).toHaveClass('chat-composer-anchor')
+    const composer = goalBar.parentElement?.querySelector('.chat-composer')
+    expect(composer?.parentElement).toBe(goalBar.parentElement)
+    expect(goalBar.compareDocumentPosition(composer!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(view.post).toHaveBeenCalledWith(`/sessions/${view.a}/goal`, expect.objectContaining({
-      objective: '整理研究资料', max_rounds: 8, provider_id: 'provider-1', model_id: 'model-1',
+      objective: '整理研究资料', provider_id: 'provider-1', model_id: 'model-1',
     }))
+    expect(view.post.mock.calls.find(([path]) => path.endsWith('/goal'))?.[1]).not.toHaveProperty('max_rounds')
     expect(view.send).not.toHaveBeenCalled()
     expect(view.input()).toHaveValue('')
   })

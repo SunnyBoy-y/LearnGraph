@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { useState, type FormEvent, useEffect } from "react";
 import {
   ArrowRight,
@@ -167,7 +168,7 @@ export function LoginPage() {
             title={preference === "system" ? tx("当前跟随系统语言，点击切换", "Following system language, click to switch") : tx("切换语言", "Switch language")}
           >
             <Globe className="size-3.5" aria-hidden="true" />
-            <span>{locale === "en-US" ? "中文" : "English"}</span>
+            <span>{locale === "en-US" ? translateUi("中文", "Chinese") : "English"}</span>
           </button>
         </div>
         {registerMode ? (

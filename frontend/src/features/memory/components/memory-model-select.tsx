@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n'
 import { useMemo } from 'react'
 
 import {
@@ -34,6 +35,7 @@ export function MemoryModelSelect({
   disabled?: boolean
   onChange: (patch: MemoryEnhancementUpdateRequest) => void
 }) {
+  useUiLocale();
   const { choices, providers } = useFeatureModelChoices()
   const providerId = config?.provider_id ?? ''
   const modelId = config?.model_id ?? ''
@@ -42,7 +44,7 @@ export function MemoryModelSelect({
     : featureModelValue(providerId || null, modelId || null)
   const options = useMemo(
     () => [
-      { value: FEATURE_MODEL_DEFAULT, label: '未配置' },
+      { value: FEATURE_MODEL_DEFAULT, label: translateUi("未配置", "Not configured") },
       { value: FEATURE_MODEL_FOLLOW_CONVERSATION, label: '跟随对话模型' },
       // 已保存但 discovery 不再列出的模型必须继续可见，否则打开弹窗会显示
       // 「未配置」，与后端实际解析到的模型不符。
@@ -53,7 +55,7 @@ export function MemoryModelSelect({
         providers.find((item) => item.id === providerId)?.display_name,
       ).map((choice) => ({ value: choice.value, label: choice.label })),
     ],
-    [choices, modelId, providerId, providers],
+    [choices, modelId, providerId, providers, uiLocale()],
   )
 
   return (
@@ -71,7 +73,7 @@ export function MemoryModelSelect({
         onChange({ extraction: patch, summarization: patch })
       }}
       options={options}
-      placeholder="未配置"
+      placeholder={translateUi("未配置", "Not configured")}
       value={value}
     />
   )

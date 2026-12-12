@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowLeft, CheckCircle2, Layers, Plus } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -24,6 +25,7 @@ import { GraphNodeLink } from "./practice-shared";
 import { formatDateTime, formatDay, percent } from "./practice-format";
 
 export function PracticeReportPage() {
+  useUiLocale();
   const { workspaceId: routeWorkspaceId = "", practiceSessionId = "" } = useParams();
   const auth = useAuth();
   const workspaceId = auth.workspaceId ?? routeWorkspaceId;
@@ -90,7 +92,7 @@ export function PracticeReportPage() {
           </Button>
         }
         description={`${formatDateTime(session.completed_at ?? session.created_at)} · ${
-          session.title || "练习"
+          session.title || translateUi("练习", "Practice")
         }`}
         eyebrow="Session report"
         title="本次练习完成"

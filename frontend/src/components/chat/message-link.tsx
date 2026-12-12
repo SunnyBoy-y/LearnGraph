@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   Children, isValidElement, useEffect, useRef, useState,
   type ComponentProps, type ReactNode,
@@ -45,6 +46,7 @@ type MessageLinkProps = ComponentProps<"a"> & {
 export function MessageLink({
   href, children, className, node: _node, faviconUrl, variant = "inline", ...props
 }: MessageLinkProps) {
+  useUiLocale();
   const inRouter = useInRouterContext();
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -74,7 +76,7 @@ export function MessageLink({
           document.body.appendChild(anchor);
           anchor.click();
           anchor.remove();
-        }).catch(() => toast.error("文件下载失败"));
+        }).catch(() => toast.error(translateUi("文件下载失败", "File download failed")));
       }}>{label}</a>;
     }
     const isConversationLink = /^\/w\/[^/]+\/chat\/[^/?#]+(?:[?#]|$)/.test(internal);
@@ -125,7 +127,7 @@ export function MessageLink({
       clearTimeout(copyTimer.current);
       copyTimer.current = setTimeout(() => setCopied(false), 1800);
     } catch {
-      toast.error("复制失败，请选择链接后手动复制");
+      toast.error(translateUi("复制失败，请选择链接后手动复制", "Copy failed. Select the link and copy it manually"));
     }
   };
 
@@ -150,7 +152,7 @@ export function MessageLink({
           </a>
           <PopoverTrigger asChild>
             <button type="button" className="message-link-preview-button"
-              aria-label={`预览链接：${name}`} title="预览链接"
+              aria-label={`预览链接：${name}`} title={translateUi("预览链接", "Preview link")}
               onPointerDown={() => clearTimeout(timer.current)}
               onClick={(event) => {
                 event.preventDefault();
@@ -162,7 +164,7 @@ export function MessageLink({
           </PopoverTrigger>
         </span>
       </PopoverAnchor>
-      <PopoverContent ref={contentRef} className="message-link-preview" aria-label="链接预览"
+      <PopoverContent ref={contentRef} className="message-link-preview" aria-label={translateUi("链接预览", "Link preview")}
         side="top" align="start" sideOffset={8} collisionPadding={16}
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
@@ -179,10 +181,10 @@ export function MessageLink({
           <ArrowUpRight aria-hidden="true" />
         </a>
         <button type="button" className="message-link-copy" onClick={() => void copy()}
-          aria-label={copied ? "已复制链接" : "复制链接"} title={copied ? "已复制" : "复制链接"}>
+          aria-label={copied ? translateUi("已复制链接", "Link copied") : translateUi("复制链接", "Copy link")} title={copied ? translateUi("已复制", "Copied") : translateUi("复制链接", "Copy link")}>
           {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
         </button>
-        <span className="sr-only" role="status">{copied ? "链接已复制" : ""}</span>
+        <span className="sr-only" role="status">{copied ? translateUi("链接已复制", "Link copied") : ""}</span>
       </PopoverContent>
     </Popover>
   );

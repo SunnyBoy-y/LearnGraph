@@ -1,0 +1,181 @@
+"""Desktop release checks; never invoke the Docker updater or auto-run an EXE."""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import time
+from types import SimpleNamespace as NS
+from urllib.parse import urlsplit
+
+import httpx
+from packaging.version import InvalidVersion, Version
+
+from app.core.errors import AppError
+from app.services import desktop_shell
+
+REPOSITORY = 'SunnyBoy-y/LearnGraph'
+CHECK_INTERVAL = 20 * 60
+_lock = threading.Lock()
+
+
+def _path(context, settings):
+    runtime = NS(settings=settings, workspace_id=context.workspace_id, actor_id=context.principal.user_id,
+                 extensions=NS(principal=context.principal))
+    if not desktop_shell.enabled(runtime):
+        raise AppError(403, 'desktop_update_unavailable', '只有本机桌面工作区可以管理桌面更新')
+    return desktop_shell._login[1].parent / 'desktop-updates.json'
+
+
+def _read(path):
+    if path.resolve() != path:
+        raise AppError(409, 'desktop_update_redirected', '桌面更新配置目录已被重定向')
+    data = {}
+    if path.is_file():
+        try:
+            with path.open('rb') as f:
+                raw = f.read(32769)
+            data = json.loads(raw) if len(raw) <= 32768 else {}
+        except (OSError, ValueError):
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data['channel'] = data.get('channel') if data.get('channel') in {'stable', 'prerelease'} else 'stable'
+    data['auto_check'] = data.get('auto_check') is True
+    return data
+
+
+def _save(path, data):
+    if path.resolve() != path:
+        raise AppError(409, 'desktop_update_redirected', '桌面更新配置目录已被重定向')
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                         prefix='.desktop-update-', suffix='.tmp', delete=False) as f:
+            temporary = Path(f.name)
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _release_url(value, *, download=False):
+    if not isinstance(value, str) or len(value) > 2048:
+        return None
+    parsed = urlsplit(value)
+    prefix = f'/{REPOSITORY}/releases/' + ('download/' if download else 'tag/')
+    if (parsed.scheme == 'https' and parsed.netloc == 'github.com' and parsed.path.startswith(prefix)
+            and not parsed.query and not parsed.fragment):
+        return value
+    return None
+
+
+def choose_release(releases, current, channel):
+    try:
+        installed = Version(current.lstrip('v'))
+    except InvalidVersion:
+        return None
+    choices = []
+    for release in releases if isinstance(releases, list) else []:
+        if not isinstance(release, dict) or release.get('draft'):
+            continue
+        tag = release.get('tag_name')
+        if not isinstance(tag, str) or len(tag) > 128:
+            continue
+        try:
+            version = Version(tag.lstrip('v'))
+        except InvalidVersion:
+            continue
+        prerelease = release.get('prerelease') is True or version.is_prerelease or version.is_devrelease
+        if channel == 'stable' and prerelease or version <= installed:
+            continue
+        page = _release_url(release.get('html_url'))
+        if not page:
+            continue
+        assets = release.get('assets')
+        download = None
+        for asset in assets if isinstance(assets, list) else []:
+            if not isinstance(asset, dict):
+                continue
+            name = str(asset.get('name') or '').lower()
+            if ('learngraph' in name and ('setup' in name or 'installer' in name)
+                    and ('x64' in name or 'amd64' in name) and name.endswith('.exe')
+                    and 'arm64' not in name and isinstance(asset.get('size'), int) and asset['size'] > 0):
+                download = _release_url(asset.get('browser_download_url'), download=True)
+                if download:
+                    break
+        if not download:
+            continue
+        choices.append((version, {'version': str(version), 'tag': tag, 'url': page, 'download_url': download,
+            'notes': str(release.get('body') or '')[:4000], 'published_at': release.get('published_at'),
+            'prerelease': prerelease}))
+    return max(choices, key=lambda item: item[0])[1] if choices else None
+
+
+def fetch_releases():
+    with httpx.Client(timeout=15, follow_redirects=False, headers={'Accept': 'application/vnd.github+json',
+            'User-Agent': 'LearnGraph-Desktop-Update-Check'}) as client:
+        with client.stream('GET', f'https://api.github.com/repos/{REPOSITORY}/releases', params={'per_page': 30}) as response:
+            response.raise_for_status()
+            chunks, size = [], 0
+            for chunk in response.iter_bytes():
+                size += len(chunk)
+                if size > 2 * 1024 * 1024:
+                    raise ValueError('Release response too large')
+                chunks.append(chunk)
+    return json.loads(b''.join(chunks))
+
+
+def _view(data, settings):
+    latest = data.get('latest')
+    try:
+        valid = (isinstance(latest, dict) and Version(latest['version']) > Version(settings.app_version.lstrip('v'))
+                 and _release_url(latest.get('url')) and _release_url(latest.get('download_url'), download=True))
+    except (InvalidVersion, KeyError, TypeError):
+        valid = False
+    latest = latest if valid else None
+    return {'enabled': True, 'runtime_mode': 'desktop', 'current': {'version': settings.app_version},
+            'repository': REPOSITORY, 'channel': data['channel'], 'auto_check': data['auto_check'],
+            'manual_download': True, 'auto_install': False, 'has_update': bool(latest),
+            'latest': latest, 'checked_at': data.get('checked_at'), 'check_error': data.get('check_error'),
+            'message': 'Windows安装包更新；不会调用Docker更新器。下载后由用户确认安装。', 'jobs': []}
+
+
+def status(context, settings, *, check=False):
+    path = _path(context, settings)
+    if not _lock.acquire(blocking=False):
+        return _view(_read(path), settings)
+    try:
+        data = _read(path)
+        try:
+            due = time.time() - float(data.get('last_attempt', 0)) >= CHECK_INTERVAL
+        except (ValueError, TypeError):
+            due = True
+        if check or data['auto_check'] and due:
+            data['last_attempt'] = time.time()
+            try:
+                data['latest'] = choose_release(fetch_releases(), settings.app_version, data['channel'])
+                data['checked_at'] = datetime.now(timezone.utc).isoformat()
+                data['check_error'] = None
+            except (httpx.HTTPError, ValueError, TypeError):
+                data['check_error'] = '暂时无法读取GitHub桌面版本；保留当前版本，可稍后重试。'
+            _save(path, data)
+        return _view(data, settings)
+    finally:
+        _lock.release()
+
+
+def set_policy(context, settings, channel, auto_check):
+    path = _path(context, settings)
+    with _lock:
+        data = _read(path)
+        if data['channel'] != channel:
+            data.pop('latest', None)
+            data.pop('checked_at', None)
+            data.pop('last_attempt', None)
+            data.pop('check_error', None)
+        data.update(channel=channel, auto_check=auto_check)
+        _save(path, data)
+        return _view(data, settings)

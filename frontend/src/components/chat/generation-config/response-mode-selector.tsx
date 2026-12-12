@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -6,6 +7,7 @@ import { responseModeLabel } from "@/lib/generation-config";
 import type { ResponseMode } from "@/lib/session-composer-prefs";
 import { cn } from "@/lib/utils";
 import { CONFIG_MENU_ROW, keepMenuOpen } from "./floating-menu";
+import { ModeCapabilities } from "./mode-capabilities";
 
 export interface ResponseModeSelectorProps {
   value: ResponseMode;
@@ -18,12 +20,6 @@ export interface ResponseModeSelectorProps {
   variant?: "menu" | "inline";
 }
 
-const RESPONSE_MODE_HINT: Record<ResponseMode, string> = {
-  fast: "直接快速回答，不调用联网搜索、沙箱或大文件分段读取。",
-  thinking: "先深度推理再回答，不调用外部工具或沙箱。",
-  agentic: "可调用搜索、沙箱、图谱与文件工具完成复杂任务。",
-};
-
 export function ResponseModeSelector({
   value,
   onChange,
@@ -33,7 +29,10 @@ export function ResponseModeSelector({
   keepOpenOnSelect = true,
   variant = "menu",
 }: ResponseModeSelectorProps) {
+  useUiLocale();
   const showThinkingOnlyOption = !supportsAgent && hasThinkingModes;
+  const fastDisabledReason = thinkingRequired ? translateUi("此模型不支持极速模式", "Fast mode is unavailable for this model") : undefined;
+  const agentDisabledReason = !supportsAgent ? translateUi("此模型不支持工具调用", "This model does not support tools") : undefined;
 
   if (variant === "inline") {
     const options: Array<{ mode: ResponseMode; disabled: boolean }> = [
@@ -47,7 +46,7 @@ export function ResponseModeSelector({
       <div className="space-y-1.5" data-slot="response-mode-selector">
         <div
           role="radiogroup"
-          aria-label="响应模式"
+          aria-label={translateUi("响应模式", "Response mode")}
           className="grid gap-1 rounded-lg bg-muted/60 p-1"
           style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
         >
@@ -60,6 +59,7 @@ export function ResponseModeSelector({
                 role="radio"
                 aria-checked={active}
                 disabled={disabled}
+                title={mode === "fast" ? fastDisabledReason : mode === "agentic" ? agentDisabledReason : undefined}
                 onPointerDown={(event) => event.stopPropagation()}
                 onClick={() => onChange(mode)}
                 className={cn(
@@ -75,19 +75,7 @@ export function ResponseModeSelector({
             );
           })}
         </div>
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
-          {RESPONSE_MODE_HINT[value]}
-        </p>
-        {!supportsAgent ? (
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            当前模型不支持智能体工具
-          </p>
-        ) : null}
-        {thinkingRequired ? (
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            当前模型要求开启思考，不支持极速模式
-          </p>
-        ) : null}
+        <div className="flex justify-end px-1 py-0.5"><ModeCapabilities mode={value} supportsAgent={supportsAgent} /></div>
       </div>
     );
   }
@@ -102,9 +90,10 @@ export function ResponseModeSelector({
           className={CONFIG_MENU_ROW}
           value="fast"
           disabled={thinkingRequired}
+          title={fastDisabledReason}
           onSelect={keepOpenOnSelect ? keepMenuOpen : undefined}
         >
-          极速
+          <span>{translateUi("极速", "Fast")}</span><ModeCapabilities mode="fast" supportsAgent={supportsAgent} decorative />
         </DropdownMenuRadioItem>
         {showThinkingOnlyOption ? (
           <DropdownMenuRadioItem
@@ -112,31 +101,19 @@ export function ResponseModeSelector({
             value="thinking"
             onSelect={keepOpenOnSelect ? keepMenuOpen : undefined}
           >
-            思考
+            <span>{translateUi("思考", "Think")}</span><ModeCapabilities mode="thinking" supportsAgent={supportsAgent} decorative />
           </DropdownMenuRadioItem>
         ) : null}
         <DropdownMenuRadioItem
           className={CONFIG_MENU_ROW}
           value="agentic"
           disabled={!supportsAgent}
+          title={agentDisabledReason}
           onSelect={keepOpenOnSelect ? keepMenuOpen : undefined}
         >
-          智能体
+          <span>{translateUi("智能体", "Agent")}</span><ModeCapabilities mode="agentic" supportsAgent={supportsAgent} decorative />
         </DropdownMenuRadioItem>
       </DropdownMenuRadioGroup>
-      <p className="px-2.5 py-1 text-[11px] leading-relaxed text-muted-foreground">
-        {RESPONSE_MODE_HINT[value]}
-      </p>
-      {!supportsAgent ? (
-        <p className="px-2.5 py-1 text-[11px] leading-relaxed text-muted-foreground">
-          当前模型不支持智能体工具
-        </p>
-      ) : null}
-      {thinkingRequired ? (
-        <p className="px-2.5 py-1 text-[11px] leading-relaxed text-muted-foreground">
-          当前模型要求开启思考，不支持极速模式
-        </p>
-      ) : null}
     </div>
   );
 }

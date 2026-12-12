@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { useSyncExternalStore } from 'react'
 import {
   Brain,
@@ -27,9 +28,9 @@ function stepIcon(step: MemoryProcessStep) {
 }
 
 function statusLabel(process: MemoryProcess) {
-  if (process.status === 'running') return '执行中'
+  if (process.status === 'running') return translateUi("执行中", "Running")
   if (process.status === 'failed') return '未完成'
-  return '已完成'
+  return translateUi("已完成", "Completed")
 }
 
 function elapsed(process: MemoryProcess) {

@@ -77,7 +77,7 @@ class _SendImMessageArgs(BaseModel):
     voice_text: str | None = Field(
         default=None,
         max_length=3000,
-        description="Optional text to synthesize with the workspace TTS provider and send as a voice/audio message.",
+        description="Optional text to synthesize with workspace TTS. WeChat attempts native SILK voice and fails explicitly on encoding errors, without sending a file instead. API acceptance does not confirm device delivery/playback.",
     )
     html_content: str | None = Field(
         default=None,

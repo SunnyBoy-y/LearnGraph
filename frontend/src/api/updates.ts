@@ -13,10 +13,14 @@ export interface UpdateJob {
 }
 
 export interface UpdateStatus {
+  runtime_mode?: 'desktop' | 'docker' | 'source'
+  channel?: 'stable' | 'prerelease'
+  auto_check?: boolean
+  manual_download?: boolean
   enabled: boolean
   current: { version: string; image?: string; compatibility?: string | null }
   repository?: string
-  latest?: { version: string; notes: string; url: string; published_at: string }
+  latest?: { version: string; notes: string; url: string; published_at: string; download_url?: string; prerelease?: boolean }
   has_update?: boolean
   auto_install?: boolean
   checked_at?: string | null
@@ -27,7 +31,8 @@ export interface UpdateStatus {
 }
 
 export const getUpdateStatus = () => apiClient.get<UpdateStatus>('/updates/status')
-export const getAppVersion = () => apiClient.get<{ version: string; runtime_mode?: 'docker' | 'source' }>('/version', { auth: false, workspace: false })
+export const getAppVersion = () => apiClient.get<{ version: string; runtime_mode?: 'desktop' | 'docker' | 'source' }>('/version', { auth: false, workspace: false })
+export const setDesktopUpdatePolicy = (channel: 'stable' | 'prerelease', auto_check: boolean) => apiClient.post<UpdateStatus>('/updates/desktop-policy', { channel, auto_check })
 export const checkUpdates = () => apiClient.post<UpdateStatus>('/updates/check', {})
 export const setUpdatePolicy = (auto_install: boolean) => apiClient.post('/updates/policy', { auto_install })
 export const startUpdate = (target: { version: string } | { rollback_id: string }) =>

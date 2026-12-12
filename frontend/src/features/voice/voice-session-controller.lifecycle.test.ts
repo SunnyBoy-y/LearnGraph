@@ -102,6 +102,21 @@ beforeEach(async () => {
 afterEach(() => { controller?.disconnect(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('voice connection ownership', () => {
+  it('announces a pending call before microphone acquisition and releases activity on disconnect', async () => {
+    const { hasOtherAudioPlayback } = await import('@/lib/audio-playback-activity');
+    const pending = deferred<typeof caps>();
+    voice.getVoiceCapabilities.mockReturnValueOnce(pending.promise);
+    expect(hasOtherAudioPlayback()).toBe(false);
+    const connecting = controller.connect();
+    expect(hasOtherAudioPlayback()).toBe(true);
+    expect(getUserMedia).not.toHaveBeenCalled();
+    controller.disconnect();
+    expect(hasOtherAudioPlayback()).toBe(false);
+    pending.resolve(caps);
+    await connecting;
+    expect(hasOtherAudioPlayback()).toBe(false);
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
   it('prefers advertised WSS without allocating a peer or fetching ICE, and keeps typed turns', async () => {
     vi.stubGlobal('AudioContext', class { close = vi.fn().mockResolvedValue(undefined); });
     vi.stubGlobal('Audio', class {

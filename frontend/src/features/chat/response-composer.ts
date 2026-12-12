@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import type { MessagePart } from "@/types/sessions";
 import { normalizeHeightMode, type HeightMode } from "@/lib/artifact-frame-size";
 
@@ -253,7 +254,7 @@ function buildEntry(
     stringField(data, "title")?.trim() ||
     (path ? path.split("/").pop() ?? "" : "") ||
     part.content?.trim() ||
-    "产物";
+    translateUi("产物", "Artifact");
 
   let svgMarkup = existingSvgMarkup;
   let isStaticSvgCard = false;

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo } from 'react'
 import { FileClock, RotateCcw } from 'lucide-react'
 
@@ -39,6 +40,7 @@ export function MemoryTrashDialog({
   onRestore: (id: string) => void
   onRestoreMany?: (ids: string[]) => Promise<void> | void
 }) {
+  useUiLocale();
   const recoverableIds = useMemo(
     () => items.filter((item) => item.restore_available).map((item) => item.id),
     [items],
@@ -96,7 +98,7 @@ export function MemoryTrashDialog({
                 </label>
                 {selectedRecoverableIds.length > 0 ? (
                   <span className="tabular-nums text-muted-foreground">
-                    已选 {selectedRecoverableIds.length} 条
+                    {translateUi("已选", "Selected ")} {selectedRecoverableIds.length} {translateUi("条", " items")}
                   </span>
                 ) : null}
                 <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -122,7 +124,7 @@ export function MemoryTrashDialog({
                   </Button>
                   {selectedRecoverableIds.length > 0 ? (
                     <Button disabled={busy} onClick={selection.clear} size="xs" type="button" variant="ghost">
-                      取消选择
+                      {translateUi("取消选择", "Deselect")}
                     </Button>
                   ) : null}
                 </div>
@@ -147,7 +149,7 @@ export function MemoryTrashDialog({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-sm font-semibold">{item.title}</p>
-                        <Badge variant="secondary">{item.state === 'destroyed' ? '已销毁' : '已删除'}</Badge>
+                        <Badge variant="secondary">{item.state === 'destroyed' ? '已销毁' : translateUi("已删除", "Deleted")}</Badge>
                       </div>
                       <p className="mt-1 text-xs text-muted-foreground">
                         {item.restore_available
@@ -161,7 +163,7 @@ export function MemoryTrashDialog({
                       size="sm"
                       variant="outline"
                     >
-                      <RotateCcw className="size-4" />恢复
+                      <RotateCcw className="size-4" />{translateUi("恢复", "Restore")}
                     </Button>
                   </div>
                 )

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, Compass, FlaskConical, Lightbulb, RotateCw } from "lucide-react";
 
@@ -25,6 +26,7 @@ export function NewChatSuggestions({
   onSelect: (content: string) => void;
   mode?: "question" | "goal";
 }) {
+  useUiLocale();
   const listRef = useRef<HTMLDivElement | null>(null);
   const [stableListMinHeight, setStableListMinHeight] = useState<number | undefined>(undefined);
   const visiblePrompts = prompts.slice(0, 3);
@@ -58,21 +60,21 @@ export function NewChatSuggestions({
 
   if (!prompts.length) return null;
   const goal = mode === "goal";
-  const listLabel = goal ? "推荐学习目标" : "推荐问题";
+  const listLabel = goal ? translateUi("推荐学习目标", "Suggested learning goals") : translateUi("推荐问题", "Suggested questions");
 
   return (
     <section
       aria-busy={pending}
       aria-hidden={hidden || undefined}
-      aria-label={goal ? listLabel : "新对话推荐"}
+      aria-label={goal ? listLabel : translateUi("新对话推荐", "New chat suggestions")}
       className={hidden ? "new-chat-suggestions is-hidden" : "new-chat-suggestions"}
       inert={hidden || undefined}
     >
       <div className="new-chat-suggestions__header">
-        <span className="new-chat-suggestions__title">{goal ? "试着设定一个目标" : "试着问问"}</span>
+        <span className="new-chat-suggestions__title">{goal ? translateUi("试着设定一个目标", "Try setting a goal") : translateUi("试着问问", "Try asking")}</span>
         {onRefresh ? (
           <button
-            aria-label={`换一组${listLabel}`}
+            aria-label={translateUi("换一组{v0}", "Refresh {v0}", { v0: String(listLabel) })}
             className="new-chat-suggestions__refresh"
             disabled={disabled || pending || Boolean(refreshHint)}
             onClick={onRefresh}
@@ -80,19 +82,19 @@ export function NewChatSuggestions({
             type="button"
           >
             <RotateCw aria-hidden="true" className={pending ? "animate-spin" : undefined} />
-            {refreshHint ?? "换一组"}
+            {refreshHint ?? translateUi("换一组", "Refresh")}
           </button>
         ) : null}
       </div>
       <div
-        aria-label="推荐问题"
+        aria-label={translateUi("推荐问题", "Suggested questions")}
         aria-live="polite"
         className="new-chat-suggestions__list"
         ref={listRef}
         style={stableListMinHeight ? { minHeight: `${stableListMinHeight}px` } : undefined}
       >
         {pending && !prompts.length ? (
-          <div aria-label="正在生成推荐问题" role="status" className="new-chat-suggestions__loading" data-motion="lockstep">
+          <div aria-label={translateUi("正在生成推荐问题", "Generating suggested questions")} role="status" className="new-chat-suggestions__loading" data-motion="lockstep">
             {promptIcons.map((_, index) => <div className="new-chat-suggestions__skeleton" key={index} />)}
           </div>
         ) : visiblePrompts.map((prompt, index) => {

@@ -183,6 +183,7 @@ export interface SuggestedPrompt {
 }
 
 export interface SuggestedPromptRequest {
+  response_locale?: 'zh-CN' | 'en-US'
   anchor_message_id: string | null
   anchor_message_version_id?: string | null
   provider_id?: string
@@ -220,6 +221,7 @@ export interface DocumentSelectionContext {
 }
 
 export interface MessageCreateRequest {
+  response_locale?: 'zh-CN' | 'en-US'
   content: string
   require_stream_svg?: boolean
   sticker_ids?: string[]
@@ -257,6 +259,7 @@ export interface MessageCreateRequest {
 }
 
 export interface MessageRetryRequest {
+  response_locale?: 'zh-CN' | 'en-US'
   require_stream_svg?: boolean
   provider_id?: string
   model_id?: string

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, XCircle } from "lucide-react";
 import { TaskStatusIcon } from "@/components/shared/task-status-icon";
@@ -47,6 +48,7 @@ export function VoiceTaskCanvas({
   onControlExecution,
   busyTaskIds,
 }: VoiceTaskCanvasProps) {
+  useUiLocale();
   const [now, setNow] = useState(() => Date.now());
   const [openTaskIds, setOpenTaskIds] = useState<Set<string>>(() => new Set());
   // Manual preference and the temporary voice reveal have separate ownership.
@@ -149,7 +151,7 @@ export function VoiceTaskCanvas({
                 ) : null}
                 {task.sources.length ? (
                   <div className="mt-3 text-xs text-muted-foreground">
-                    来源：{task.sources.slice(0, 8).map((source, index) => <span key={source.id}>
+                    {translateUi("来源：", "Source: ")}{task.sources.slice(0, 8).map((source, index) => <span key={source.id}>
                       {index ? "、" : ""}{source.url ? <a className="underline" href={source.url} target="_blank" rel="noreferrer">{voiceTaskSourceLabel(source)}</a> : voiceTaskSourceLabel(source)}
                     </span>)}
                   </div>
@@ -210,7 +212,7 @@ export function VoiceTaskCanvas({
                       type="button"
                       variant="outline"
                     >
-                      拒绝
+                      {translateUi("拒绝", "Deny")}
                     </Button>
                   ) : null}
                   {onApprove ? (
@@ -233,7 +235,7 @@ export function VoiceTaskCanvas({
               ) : null}
               {(voiceTaskIsActive(task) || task.status === "paused") && onCancel ? (
                 <Button onClick={() => onCancel(task.taskId)} size="sm" type="button" variant="outline">
-                  停止
+                  {translateUi("停止", "Stop")}
                 </Button>
               ) : null}
             </div>

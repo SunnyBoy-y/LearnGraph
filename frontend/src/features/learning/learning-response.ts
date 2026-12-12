@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { z } from 'zod'
 import type { Attempt, Enrollment, LearningPageData } from './node-learning-api'
 
@@ -43,6 +44,6 @@ function checked<T>(schema: z.ZodType, value: unknown, label: string): T {
   if (!parsed.success) throw new Error(`${label}返回的数据格式不完整，请重新读取；若仍失败，请联系管理员检查该内容。`)
   return parsed.data as T
 }
-export const validateLearningPage = (value: unknown): LearningPageData => checked(page, value, '学习包')
-export const validateEnrollment = (value: unknown): Enrollment => checked(enrollment, value, '学习进度')
-export const validateAttempt = (value: unknown): Attempt => checked(attempt, value, '测评')
+export const validateLearningPage = (value: unknown): LearningPageData => checked(page, value, translateUi("学习包", "Learning package"))
+export const validateEnrollment = (value: unknown): Enrollment => checked(enrollment, value, translateUi("学习进度", "Learning progress"))
+export const validateAttempt = (value: unknown): Attempt => checked(attempt, value, translateUi("测评", "Assessment"))

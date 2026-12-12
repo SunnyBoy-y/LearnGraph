@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo } from "react";
 
 import {
@@ -5,7 +6,6 @@ import {
   thinkingEffortStops,
   thinkingStopIndex,
 } from "@/components/chat/thinking-slider";
-import { thinkingModeDescription } from "@/lib/generation-config";
 import type { ResponseMode, ThinkingMode } from "@/lib/session-composer-prefs";
 import { cn } from "@/lib/utils";
 
@@ -31,6 +31,7 @@ export function ReasoningSelector({
   showTitle = true,
   className,
 }: ReasoningSelectorProps) {
+  useUiLocale();
   const nonOffModes = useMemo(
     () => thinkingModes.filter((mode) => mode !== "off"),
     [thinkingModes],
@@ -49,22 +50,18 @@ export function ReasoningSelector({
     [responseMode, thinkingMode, stops],
   );
 
-  const activeMode =
-    (stops[activeIndex]?.thinking as ThinkingMode | undefined) ?? "off";
   const isDisabled = disabled || (responseMode === "fast" && !thinkingRequired);
 
   if (!stops.length) {
     return (
       <div
-        className={cn("space-y-1", className)}
+        className={cn("flex items-center justify-between gap-2", className)}
         data-slot="reasoning-selector"
       >
         {showTitle ? (
-          <p className="text-xs font-medium text-foreground">思考强度</p>
+          <p className="text-xs font-medium text-foreground">{translateUi("思考强度", "Thinking effort")}</p>
         ) : null}
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
-          当前模型未声明思考强度配置，将按服务商默认执行。
-        </p>
+        <span className="text-xs text-muted-foreground" title={translateUi("使用服务商默认配置", "Uses provider defaults")}>{translateUi("默认", "Default")}</span>
       </div>
     );
   }
@@ -75,7 +72,7 @@ export function ReasoningSelector({
       data-slot="reasoning-selector"
     >
       {showTitle ? (
-        <p className="text-xs font-medium text-foreground">思考强度</p>
+        <p className="text-xs font-medium text-foreground">{translateUi("思考强度", "Thinking effort")}</p>
       ) : null}
       <ThinkingSlider
         stops={stops}
@@ -86,11 +83,6 @@ export function ReasoningSelector({
           if (stop) onChange(stop.thinking as ThinkingMode);
         }}
       />
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
-        {isDisabled
-          ? "极速模式下思考已关闭，切换响应模式后可调整思考强度。"
-          : thinkingModeDescription(activeMode)}
-      </p>
     </div>
   );
 }

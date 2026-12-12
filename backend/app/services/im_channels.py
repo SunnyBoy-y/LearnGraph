@@ -9,7 +9,7 @@ import threading
 import time
 from datetime import timedelta, timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -33,7 +33,9 @@ from app.domain.schemas.chat import MessageCreateRequest, SessionCreateRequest
 from app.services.authorization import AuthorizationService
 from app.services.durable_queue import DurableQueue
 from app.services import im_channel_task_adapter as task_adapter
-from app.services.im_commands import is_deterministic_command
+from app.services.im_commands import is_deterministic_command, is_read_only_command, is_reply_stop_command, parse_task_command
+from app.services.im_reply_control import IMReplyStopped, queue_stopped_card, raise_if_stopped
+from app.services.im_receipts import send_text_with_quote_cache
 
 
 _INBOUND_QUIET_WINDOW = timedelta(seconds=8)
@@ -88,6 +90,11 @@ def wechat_connection_for_user(db: Session, *, user_id: str, workspace_id: str) 
 
 
 def decrypt_feishu_credentials(settings: Settings, cfg: IMChannelConfig) -> tuple[str, str]:
+    secret, domain, _actions = decrypt_feishu_credentials_with_actions(settings, cfg)
+    return secret, domain
+
+
+def decrypt_feishu_credentials_with_actions(settings: Settings, cfg: IMChannelConfig) -> tuple[str, str, bool]:
     from app.services.provider_secrets import decrypt_secret_fields
 
     raw = decrypt_secret_fields(
@@ -102,10 +109,10 @@ def decrypt_feishu_credentials(settings: Settings, cfg: IMChannelConfig) -> tupl
             payload = json.loads(raw)
             if isinstance(payload, dict) and isinstance(payload.get("app_secret"), str):
                 domain = "lark" if payload.get("domain") == "lark" else "feishu"
-                return payload["app_secret"], domain
+                return payload["app_secret"], domain, payload.get("card_actions_enabled") is True
         except ValueError:
             pass
-    return raw, "feishu"
+    return raw, "feishu", False
 
 
 def decrypt_feishu_secret(settings: Settings, cfg: IMChannelConfig) -> str:
@@ -113,9 +120,12 @@ def decrypt_feishu_secret(settings: Settings, cfg: IMChannelConfig) -> str:
     return app_secret
 
 
-def encode_feishu_secret_payload(app_secret: str, domain: str = "feishu") -> str:
-    if domain == "lark":
-        return json.dumps({"app_secret": app_secret, "domain": "lark"}, ensure_ascii=False)
+def encode_feishu_secret_payload(app_secret: str, domain: str = "feishu", *, card_actions_enabled: bool = False) -> str:
+    if domain == "lark" or card_actions_enabled:
+        payload = {"app_secret": app_secret, "domain": domain}
+        if card_actions_enabled:
+            payload["card_actions_enabled"] = True
+        return json.dumps(payload, ensure_ascii=False)
     return app_secret
 
 
@@ -183,7 +193,8 @@ _PLACEHOLDER_TTL_SECONDS = 1800.0
 _FEISHU_PLACEHOLDER_PREFIX = "feishu_placeholder:"
 
 
-def _store_feishu_placeholder(row_id: str, message_id: str, *, db: Session | None = None) -> None:
+def _store_feishu_placeholder(row_id: str, message_id: str, *, db: Session | None = None,
+                              action_token: str | None = None) -> None:
     now = time.monotonic()
     if len(_FEISHU_PLACEHOLDERS) >= 512:
         expired = [k for k, (_mid, ts) in _FEISHU_PLACEHOLDERS.items() if now - ts > _PLACEHOLDER_TTL_SECONDS]
@@ -204,6 +215,24 @@ def _store_feishu_placeholder(row_id: str, message_id: str, *, db: Session | Non
                 ctx_row.context_token = json.dumps(envelope)
             else:
                 ctx_row.context_token = value
+            if action_token:
+                from app.services.im_card_actions import bind_card_message
+
+                bind_card_message(db, row_id, action_token, message_id)
+            try:
+                with db.begin_nested():
+                    inbound = db.get(IMInbound, row_id)
+                    binding = db.get(IMBinding, inbound.binding_id) if inbound is not None else None
+                    if (inbound is not None and binding is not None
+                        and inbound.connection == binding.connection and inbound.workspace_id == binding.workspace_id):
+                        from app.services.im_feishu import WAITING_CARD_TEXT
+
+                        route = task_adapter.row_route(db, inbound, binding)
+                        conv = task_adapter.conversation_for_route(db, binding, route)
+                        cache_quote_message(db, connection=inbound.connection, message_id=message_id,
+                            sender="assistant", text=WAITING_CARD_TEXT, chat_id=conv.id)
+            except Exception:
+                pass
             db.commit()
         except Exception:
             db.rollback()
@@ -235,6 +264,25 @@ def _pop_feishu_placeholder(row_id: str, *, db: Session | None = None) -> str | 
         except Exception:
             db.rollback()
     return mid
+
+
+def _get_feishu_placeholder(row_id: str, *, db: Session) -> str | None:
+    ctx_row = db.get(IMMessageContext, row_id)
+    if ctx_row:
+        raw = ctx_row.context_token
+        if raw.startswith(_FEISHU_PLACEHOLDER_PREFIX):
+            return raw[len(_FEISHU_PLACEHOLDER_PREFIX):].strip() or None
+        if raw.lstrip().startswith("{"):
+            try:
+                stored = json.loads(raw).get("placeholder_id")
+                if isinstance(stored, str) and stored.strip():
+                    return stored.strip()
+            except (ValueError, AttributeError):
+                pass
+    entry = _FEISHU_PLACEHOLDERS.get(row_id)
+    if entry and time.monotonic() - entry[1] <= _PLACEHOLDER_TTL_SECONDS:
+        return entry[0]
+    return None
 
 
 def _send_ephemeral_notice(
@@ -304,9 +352,10 @@ def cache_quote_message(
     text: str,
     media: list[dict] | None = None,
     chat_id: str | None = None,
-) -> None:
+    create_only: bool = False,
+) -> bool:
     if not connection or not message_id:
-        return
+        return False
     now = utc_now()
     text_exp = now + timedelta(days=_QUOTE_TEXT_TTL_DAYS)
     media_exp = now + timedelta(days=_QUOTE_MEDIA_TTL_DAYS)
@@ -320,6 +369,17 @@ def cache_quote_message(
                 )
             )
             if existing is not None:
+                if create_only:
+                    return False
+                if existing.chat_id is not None and chat_id != existing.chat_id:
+                    return False
+                if existing.sender and sender and existing.sender != sender:
+                    return False
+                if existing.chat_id is None and chat_id:
+                    if not text and not media_json:
+                        return False
+                    # Legacy unscoped data is not permission to adopt its old text or attachments.
+                    existing.text, existing.media_json = "", ""
                 existing.sender = sender or existing.sender
                 existing.chat_id = chat_id or existing.chat_id
                 if text:
@@ -342,8 +402,9 @@ def cache_quote_message(
                     )
                 )
             db.flush()
+        return True
     except Exception:
-        pass
+        return False
 
 
 def restore_quote_from_cache(
@@ -509,7 +570,8 @@ def intake(
     if not is_bind and text.strip():
         tts_requested, clean_text = detect_tts_request(text)
     merged_media: list[dict] = list(media) if isinstance(media, list) else []
-    if not is_bind and ref_message_id:
+    quoted_source = None
+    if not is_bind and ref_message_id and not is_reply_stop_command(own_text):
         q_text, q_media = restore_quote_from_cache(db, connection=connection, ref_message_id=ref_message_id, scope_id=conv.id)
         if not q_text and not q_media and connection.startswith("feishu:"):
             try:
@@ -529,6 +591,11 @@ def intake(
                         q_media = detail.get("media") or []
             except Exception:
                 pass
+        if q_text:
+            from app.services.im_quote_context import source_for_quote
+
+            quoted_source = source_for_quote(db, binding=binding, conversation=conv,
+                native_id=ref_message_id, text=q_text)
         if q_text and "[引用消息:" not in clean_text:
             clean_text = f"[引用历史消息: {q_text[:1500]}]\n{clean_text}".strip()
         if q_media:
@@ -566,6 +633,7 @@ def intake(
             db.add(IMMessageContext(inbound_id=row.id, context_token=context_token))
         if not is_bind:
             from app.services.channel_hub import record_inbound_channel_message
+            from app.services.im_quote_context import inbound_quote_preview
 
             record_inbound_channel_message(
                 db,
@@ -574,7 +642,14 @@ def intake(
                 external_message_id=message_id,
                 text=clean_text,
                 media_parts=merged_media or None,
+                reply_to_message_id=quoted_source.id if quoted_source else None,
+                reply_to_preview=inbound_quote_preview(ref_message_id) if quoted_source else None,
             )
+        if not is_bind and is_reply_stop_command(own_text):
+            from app.core.config import get_settings
+
+            _process_reply_stop(db, get_settings(), row)
+            return
         DurableQueue(db).enqueue(workspace_id=row.workspace_id, kind="im.process", payload={"id": row.id},
                                  dedupe_key=f"im.process:{row.id}", commit=False,
                                  available_at=row.created_at + _INBOUND_QUIET_WINDOW if _can_batch_inbound(row) else None)
@@ -950,6 +1025,9 @@ def _answer(
                                             MessageSubmission.session_id == session_id, MessageSubmission.idempotency_key_hash == digest(key))
     submission = db.scalar(query)
     if not submission:
+        from app.services.im_quote_context import quoted_context_for_inbound
+
+        service._im_quote_context = quoted_context_for_inbound(db, row=row, binding=binding)
         content = (prompt_text if prompt_text is not None else row.text) or "请解析并解答我发送的内容。"
         model_prov = getattr(service, "model_provider", None)
         search_prov = getattr(service, "search_provider", None)
@@ -968,16 +1046,37 @@ def _answer(
             req_kwargs["model_id"] = binding.preferred_model_id
         if binding.preferred_provider_id:
             req_kwargs["provider_id"] = binding.preferred_provider_id
-        for _ in service.create_stream(
+        raise_if_stopped(db, row.id)
+        stream = service.create_stream(
             session_id,
             MessageCreateRequest(**req_kwargs),
             idempotency_key=key,
-        ):
-            pass
+        )
+        try:
+            for _ in stream:
+                try:
+                    raise_if_stopped(db, row.id)
+                except IMReplyStopped:
+                    current = db.scalar(query.execution_options(populate_existing=True))
+                    if current is not None:
+                        try:
+                            service.cancel_message(session_id, current.assistant_message_id)
+                        except AppError as exc:
+                            if exc.code != "message_not_running":
+                                raise
+                    raise
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
         submission = db.scalar(query.execution_options(populate_existing=True))
+    if submission and submission.status == "cancelled":
+        raise IMReplyStopped()
     if submission and submission.status == "completed":
-        answer = db.get(Message, submission.assistant_message_id)
-        if answer and answer.content.strip():
+        from app.services.channel_rich_content import completed_reply_text
+
+        reply_text = completed_reply_text(db, submission)
+        if reply_text.strip():
             if bound_agent_id:
                 try:
                     from app.services.living_agent_runtime import record_living_agent_event
@@ -993,7 +1092,7 @@ def _answer(
                     )
                 except Exception:
                     pass
-            return answer.content
+            return reply_text
     if submission and submission.status in {"interrupted", "streaming"}:
         # Let the existing chat recovery job finish before we publish a result.
         return None
@@ -1064,14 +1163,21 @@ def _build_outbound_media(
 
     if row.tts_requested and cleaned_text:
         is_wechat = row.connection.startswith("wechat:")
-        tts_result = synthesize_tts_audio(
-            db,
-            ctx,
-            settings,
-            text=cleaned_text,
-            prefer_opus=not is_wechat,
-            prefer_silk=is_wechat,
-        )
+        try:
+            tts_result = synthesize_tts_audio(
+                db,
+                ctx,
+                settings,
+                text=cleaned_text,
+                prefer_opus=not is_wechat,
+                prefer_silk=is_wechat,
+            )
+        except AppError as exc:
+            if exc.code != "wechat_voice_encoding_failed":
+                raise
+            return f"{cleaned_text}\n\n[原生语音未发送：{exc.message}]", outbound_media
+        if tts_result is None:
+            cleaned_text += "\n\n[语音未发送：语音合成服务不可用或未生成音频，请检查 TTS 配置]"
         if tts_result is not None:
             audio_bytes, audio_name, audio_mime, duration_ms = tts_result
             audio_rec = store_im_bytes(
@@ -1242,11 +1348,73 @@ def _handle_model_command(db: Session, binding: IMBinding, text: str) -> str | N
     return f"已切换模型为：{mid}（{pname}）。后续消息将使用该模型回答。"
 
 
+def _finish_stopped_reply(db: Session, row: IMInbound) -> bool:
+    db.execute(update(IMInbound).where(IMInbound.id == row.id, IMInbound.status == "queued")
+        .values(status="cancelled", text="", authored_text="", media_json="")
+        .execution_options(synchronize_session=False))
+    db.refresh(row)
+    queue_stopped_card(db, row, phase="worker")
+    db.commit()
+    return True
+
+
+def _queue_reply(db: Session, row: IMInbound, binding: IMBinding, conv, text: str,
+                 outbound_media: list[dict], *, partial_guard=None) -> bool:
+    db.flush()
+    changed = db.execute(update(IMInbound).where(IMInbound.id == row.id, IMInbound.status == "queued")
+        .values(status="processed", text="", authored_text="", media_json="")
+        .execution_options(synchronize_session=False)).rowcount
+    db.refresh(row)
+    if not changed:
+        return _finish_stopped_reply(db, row) if row.status == "cancelled" else True
+    outbound_payload = {"partial_guard": partial_guard} if partial_guard else outbound_media
+    db.add(IMOutbound(id=row.id, workspace_id=row.workspace_id, text=text,
+        media_json=json.dumps(outbound_payload, ensure_ascii=False) if outbound_payload else ""))
+    from app.services.channel_hub import create_outbound_channel_message
+
+    submission = db.scalar(select(MessageSubmission).where(
+        MessageSubmission.workspace_id == row.workspace_id,
+        MessageSubmission.session_id == binding.session_id,
+        MessageSubmission.idempotency_key_hash == digest(f"im:{row.id}"),
+        MessageSubmission.status == "completed",
+    )) if binding.session_id and not partial_guard else None
+    create_outbound_channel_message(db, binding=binding, conversation=conv,
+        text="阶段结果等待回传。" if partial_guard else text, media_parts=outbound_media,
+        external_message_id=f"im_outbound:{row.id}", source_kind="channel_chat",
+        source_session_id=binding.session_id if submission else conv.default_session_id,
+        source_message_id=submission.assistant_message_id if submission else None,
+        source_message_version_id=submission.message_version_id if submission else None, sender_role="assistant",
+        idempotency_key=f"im_outbound:{row.id}", initial_status="pending")
+    DurableQueue(db).enqueue(workspace_id=row.workspace_id, kind="im.send", payload={"id": row.id},
+        dedupe_key=f"im.send:{row.id}", commit=False)
+    db.commit()
+    return True
+
+
+def _process_reply_stop(db: Session, settings: Settings, row: IMInbound) -> bool:
+    from app.services.im_reply_control import request_reply_stop
+
+    target = _target(db, row)
+    if target is None:
+        row.status, row.text, row.authored_text, row.media_json = "cancelled", "", "", ""
+        db.commit()
+        return True
+    binding, _ = target
+    route = task_adapter.row_route(db, row, binding)
+    conv = task_adapter.conversation_for_route(db, binding, route)
+    text = request_reply_stop(db, control=row, binding=binding, conversation=conv)
+    return _queue_reply(db, row, binding, conv, text, [])
+
+
 def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: bool = False) -> bool | float:
     """Return True when done, False if blocked by older work, or seconds until the batch closes."""
     row = db.get(IMInbound, row_id)
+    if row and row.status == "cancelled":
+        return _finish_stopped_reply(db, row)
     if not row or row.status != "queued":
         return True
+    if is_reply_stop_command(task_adapter.authored(row)):
+        return _process_reply_stop(db, settings, row)
     target = _target(db, row)
     if not target:
         row.status, row.text, row.media_json = "cancelled", "", ""
@@ -1257,7 +1425,7 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
     older = db.scalar(select(IMInbound.id).where(IMInbound.binding_id == row.binding_id, IMInbound.status == "queued",
                        ("im.process:" + IMInbound.id).in_(pending_ids),
                        (IMInbound.created_at < row.created_at) | ((IMInbound.created_at == row.created_at) & (IMInbound.id < row.id))).limit(1))
-    if older:
+    if older and not (not (row.media_json or "").strip() and is_read_only_command(task_adapter.authored(row))):
         return False
     binding, ctx = target
     route = task_adapter.row_route(db, row, binding)
@@ -1313,6 +1481,9 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
                 if remaining > 0:
                     return remaining
         if batch:
+            from app.services.im_quote_context import merge_quote_batches
+
+            merge_quote_batches(db, root=row, following=batch, binding=binding, conversation=conv)
             merged_texts = [row.text.strip()] if row.text.strip() else []
             merged_authored = [task_adapter.authored(row)]
             merged_media: list[dict] = []
@@ -1345,21 +1516,31 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
 
     task_reply = None
     if not row.text and not has_media:
-        from app.services.im_commands import WELCOME_COMMAND_SUMMARY
+        from app.services.im_commands import GROUP_COMMAND_HELP, WELCOME_COMMAND_SUMMARY
 
-        text = WELCOME_COMMAND_SUMMARY
+        text = GROUP_COMMAND_HELP if group else WELCOME_COMMAND_SUMMARY
         outbound_media: list[dict] = []
-    elif group and not has_media and is_deterministic_command(task_adapter.authored(row)):
-        text, outbound_media = "账号、模型和私聊会话设置仅可在私聊中操作。", []
-    elif not has_media and (cmd_result := dispatch_im_command(db, binding, task_adapter.authored(row))) is not None:
+    elif not has_media and (task_command := parse_task_command(task_adapter.authored(row))) is not None:
+        from app.services.channel_task_runner import dispatch_task_command
+
+        origin = task_adapter.make_scope(db, row, binding, conv, route)
+        text = dispatch_task_command(db, origin=origin, event_id=row.message_id, command=task_command).text
+        outbound_media = []
+    elif not has_media and (cmd_result := dispatch_im_command(
+        db, binding, task_adapter.authored(row), current_inbound_id=row.id, group=group
+    )) is not None:
         text = cmd_result.reply
         outbound_media = []
     else:
         wechat_thinking_timer: threading.Timer | None = None
+        wechat_thinking_done = threading.Event()
         prompt, file_ids, origin = row.text, [], None
         try:
+            # Conversation routing must not hold a write lock across remote media work.
+            db.commit()
             if has_media:
                 prompt, file_ids = _prepare_inbound_media(db, settings, row, binding, ctx)
+            raise_if_stopped(db, row.id)
             if settings is not None:
                 from app.services.channel_task_runner import may_route, route_channel_request
                 if group or file_ids or may_route(task_adapter.authored(row)):
@@ -1369,7 +1550,10 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
                 attachments = [{"id": f.id, "name": f.original_name} for fid in file_ids
                                if (f := db.get(FileRecord, fid)) is not None and f.workspace_id == row.workspace_id]
                 task_reply = route_channel_request(db, origin=origin, event_id=row.message_id, text=task_adapter.authored(row), attachments=attachments)
-            if settings is not None and task_reply is None and not group:
+            # Publish verified scope before platform feedback and model I/O so intake can stop it.
+            db.commit()
+            raise_if_stopped(db, row.id)
+            if settings is not None and task_reply is None:
                 if row.connection.startswith("wechat:"):
                     try:
                         cfg = wechat_config_for_user(db, user_id=binding.user_id, workspace_id=binding.workspace_id)
@@ -1382,12 +1566,14 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
                                 thinking_nonce = f"thinking-{row.id}"
 
                                 def _send_delayed_wechat_thinking() -> None:
+                                    if wechat_thinking_done.is_set():
+                                        return
                                     try:
                                         from app.services.im_wechat import send_text as send_wechat_text
 
                                         send_wechat_text(
                                             sender_id,
-                                            "⏳ 正在思考中，请稍候…",
+                                            "已收到，这条消息还在处理中。完成后会发回这里。",
                                             thinking_nonce,
                                             bot_token=bot_token,
                                             base_url=base_url,
@@ -1396,30 +1582,42 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
                                     except Exception:
                                         pass
 
-                                wechat_thinking_timer = threading.Timer(8.0, _send_delayed_wechat_thinking)
-                                wechat_thinking_timer.daemon = True
-                                wechat_thinking_timer.start()
+                                timer = threading.Timer(8.0, _send_delayed_wechat_thinking)
+                                timer.daemon = True
+                                timer.start()
+                                wechat_thinking_timer = timer
                     except Exception:
                         pass
                 else:
                     try:
                         cfg = feishu_config_for_user(db, user_id=binding.user_id, workspace_id=binding.workspace_id)
-                        if cfg is not None and f"feishu:{cfg.app_id}" == row.connection:
+                        if cfg is not None and f"feishu:{cfg.app_id}" == row.connection and not _get_feishu_placeholder(row.id, db=db):
                             from app.services.im_feishu import send_thinking_card
 
-                            app_secret, domain = decrypt_feishu_credentials(settings, cfg)
+                            app_secret, domain, actions_enabled = decrypt_feishu_credentials_with_actions(settings, cfg)
+                            action_value = None
+                            if actions_enabled:
+                                from app.services.im_card_actions import prepare_stop_action
+
+                                action_value = prepare_stop_action(db, row=row, binding=binding,
+                                    conversation=conv, app_secret=app_secret)
+                                db.commit()
+                                raise_if_stopped(db, row.id)
                             reply_ctx = _parse_feishu_reply_context(db, row.id, binding.sender)
                             mid = send_thinking_card(
                                 reply_ctx["receive_id"],
                                 row.id,
+                                receive_id_type=reply_ctx["receive_id_type"],
+                                reply_message_id=reply_ctx["reply_message_id"] or None,
+                                reply_in_thread=bool(route["thread_id"]),
                                 app_id=cfg.app_id,
                                 app_secret=app_secret,
                                 domain=domain,
-                                receive_id_type=reply_ctx["receive_id_type"],
-                                reply_message_id=reply_ctx["reply_message_id"] or None,
+                                **({"action_value": action_value} if action_value else {}),
                             )
                             if mid:
-                                _store_feishu_placeholder(row.id, mid, db=db)
+                                _store_feishu_placeholder(row.id, mid, db=db,
+                                    **({"action_token": action_value["lg_token"] if action_value else ""} if actions_enabled else {}))
                     except Exception:
                         pass
             if task_reply is not None:
@@ -1433,6 +1631,8 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
                 text = _answer(db, settings, row, binding, ctx, prompt_text=prompt, file_ids=file_ids)
             else:
                 text = _answer(db, settings, row, binding, ctx)
+        except IMReplyStopped:
+            return _finish_stopped_reply(db, row)
         except AppError as exc:
             if exc.status_code in {408, 429, 500, 502, 503, 504}:
                 raise
@@ -1442,9 +1642,16 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
             else:
                 text = "当前无法处理这条消息，请在 LearnGraph 检查会话或模型配置。"
         finally:
+            wechat_thinking_done.set()
             if wechat_thinking_timer is not None:
                 wechat_thinking_timer.cancel()
+                # A send already in flight must finish before the final reply is queued.
+                wechat_thinking_timer.join()
         outbound_media = []
+    try:
+        raise_if_stopped(db, row.id)
+    except IMReplyStopped:
+        return _finish_stopped_reply(db, row)
     if text is None:
         if (utc_now() - row.created_at.replace(tzinfo=timezone.utc)) < timedelta(minutes=20):
             return False
@@ -1459,36 +1666,10 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
             encoded[:24000].decode("utf-8", errors="ignore")
             + f"\n\n（内容过长已截断，完整内容请在 LearnGraph 网页端「{channel_session_title}」会话中查看。）"
         )
-    row.status, row.text, row.authored_text, row.media_json = "processed", "", "", ""
     partial_guard = None
     if getattr(task_reply, "status", None) == "partial":
         partial_guard = {"task_id": task_reply.task_id, "version": getattr(task_reply, "version", None)}
-    outbound_payload = {"partial_guard": partial_guard} if partial_guard else outbound_media
-    db.add(IMOutbound(
-        id=row.id,
-        workspace_id=row.workspace_id,
-        text=text,
-        media_json=json.dumps(outbound_payload, ensure_ascii=False) if outbound_payload else "",
-    ))
-    from app.services.channel_hub import create_outbound_channel_message
-
-    create_outbound_channel_message(
-        db,
-        binding=binding,
-        conversation=conv,
-        text="阶段结果等待回传。" if partial_guard else text,
-        media_parts=outbound_media,
-        external_message_id=f"im_outbound:{row.id}",
-        source_kind="channel_chat",
-        source_session_id=conv.default_session_id,
-        sender_role="assistant",
-        idempotency_key=f"im_outbound:{row.id}",
-        initial_status="pending",
-    )
-    DurableQueue(db).enqueue(workspace_id=row.workspace_id, kind="im.send", payload={"id": row.id},
-                             dedupe_key=f"im.send:{row.id}", commit=False)
-    db.commit()
-    return True
+    return _queue_reply(db, row, binding, conv, text, outbound_media, partial_guard=partial_guard)
 
 
 def _deliver_media_items(
@@ -1578,6 +1759,27 @@ def _deliver_media_items(
     return last_receipt
 
 
+def _claim_delivery(db: Session, outbound: IMOutbound, row: IMInbound) -> bool:
+    stopped = select(IMInbound.id).where(IMInbound.id == row.id, IMInbound.status == "cancelled").exists()
+    changed = db.execute(update(IMOutbound).where(
+        IMOutbound.id == outbound.id, IMOutbound.status.in_(("queued", "sending")), ~stopped,
+    ).values(status="sending", first_attempt_at=outbound.first_attempt_at or utc_now())
+        .execution_options(synchronize_session=False)).rowcount
+    db.refresh(outbound)
+    if changed:
+        return True
+    db.refresh(row)
+    if row.status == "cancelled":
+        from app.services.channel_hub import update_outbound_delivery_status
+
+        outbound.status, outbound.text, outbound.media_json = "cancelled", "", ""
+        update_outbound_delivery_status(db, external_message_id=f"im_outbound:{row.id}",
+            workspace_id=row.workspace_id, status="failed", error_code="im_reply_stopped",
+            error_message="用户已请求停止这条普通回复，未发送。")
+    db.commit()
+    return False
+
+
 def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
     from app.core.config import get_settings
     from app.services.im_feishu import send_text as send_feishu_text
@@ -1589,6 +1791,7 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
     resolved_settings = settings or get_settings()
     target = _target(db, row)
     media_items: list[dict] = []
+    media_receipt = None
     partial_guard = None
     if outbound.media_json:
         try:
@@ -1641,11 +1844,11 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
             bot_token, base_url, _ilink_user_id = decrypt_wechat_credentials(resolved_settings, cfg)
             msg_ctx = db.get(IMMessageContext, row.id)
             context_token = msg_ctx.context_token if msg_ctx else ""
-            outbound.status = "sending"
-            outbound.first_attempt_at = outbound.first_attempt_at or utc_now()
+            if not _claim_delivery(db, outbound, row):
+                return
             from app.services.channel_hub import update_outbound_delivery_status
 
-            update_outbound_delivery_status(
+            ledger_message = update_outbound_delivery_status(
                 db,
                 external_message_id=f"im_outbound:{row.id}",
                 workspace_id=row.workspace_id,
@@ -1659,12 +1862,12 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                     "context_token": context_token,
                 }
                 if outbound.text.strip():
-                    outbound.receipt = send_wechat_text(
-                        target[0].sender,
-                        outbound.text,
-                        row.id,
-                        **wechat_kwargs,
-                    )
+                    quote_route = task_adapter.row_route(db, row, target[0])
+                    quote_conv = task_adapter.conversation_for_route(db, target[0], quote_route)
+                    outbound.receipt = send_text_with_quote_cache(db, binding=target[0],
+                        conversation=quote_conv, route=quote_route, text=outbound.text, nonce=row.id,
+                        transport=send_wechat_text, transport_kwargs=wechat_kwargs,
+                        channel_message_id=ledger_message.id if ledger_message else None)
                 if media_items:
                     media_receipt = _deliver_media_items(
                         db,
@@ -1691,12 +1894,11 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                     state_row.last_error = "微信登录态已失效，请重新扫码登录。"
                 elif exc.code != "wechat_context_missing":
                     try:
-                        send_wechat_text(
-                            target[0].sender,
-                            "回复或附件发送失败（可能超出平台限制），请在 LearnGraph 网页端查看完整内容。",
-                            f"fail-{row.id}",
-                            **wechat_kwargs,
-                        )
+                        quote_route = task_adapter.row_route(db, row, target[0])
+                        quote_conv = task_adapter.conversation_for_route(db, target[0], quote_route)
+                        send_text_with_quote_cache(db, binding=target[0], conversation=quote_conv,
+                            route=quote_route, text="回复或附件发送失败（可能超出平台限制），请在 LearnGraph 网页端查看完整内容。",
+                            nonce=f"fail-{row.id}", transport=send_wechat_text, transport_kwargs=wechat_kwargs)
                     except Exception:
                         pass
                 outbound.status, outbound.text, outbound.media_json = "failed", "", ""
@@ -1728,11 +1930,11 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
             }
             if domain == "lark":
                 send_kwargs["domain"] = "lark"
-        outbound.status = "sending"
-        outbound.first_attempt_at = outbound.first_attempt_at or utc_now()
+        if not _claim_delivery(db, outbound, row):
+            return
         from app.services.channel_hub import update_outbound_delivery_status
 
-        update_outbound_delivery_status(
+        ledger_message = update_outbound_delivery_status(
             db,
             external_message_id=f"im_outbound:{row.id}",
             workspace_id=row.workspace_id,
@@ -1741,7 +1943,7 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
         db.commit()
         placeholder_id: str | None = None
         try:
-            placeholder_id = _pop_feishu_placeholder(row.id, db=db)
+            placeholder_id = _get_feishu_placeholder(row.id, db=db)
             reply_ctx = _parse_feishu_reply_context(db, row.id, target[0].sender)
             target_receive_id = reply_ctx["receive_id"]
             media_feishu_kwargs = dict(send_kwargs)
@@ -1756,16 +1958,20 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                         feishu_call_kwargs["reply_in_thread"] = True
                 if placeholder_id:
                     feishu_call_kwargs["placeholder_id"] = placeholder_id
-                outbound.receipt = send_feishu_text(
-                    target_receive_id,
-                    outbound.text,
-                    row.id,
-                    **feishu_call_kwargs,
-                )
+                quote_route = task_adapter.row_route(db, row, target[0])
+                quote_conv = task_adapter.conversation_for_route(db, target[0], quote_route)
+                outbound.receipt = send_text_with_quote_cache(db, binding=target[0],
+                    conversation=quote_conv, route=quote_route, text=outbound.text, nonce=row.id,
+                    transport=send_feishu_text, transport_kwargs=feishu_call_kwargs,
+                    channel_message_id=ledger_message.id if ledger_message else None)
             elif placeholder_id:
                 from app.services.im_feishu import update_card_message
 
-                update_card_message(placeholder_id, "已处理完成。", preformatted=True, **send_kwargs)
+                if update_card_message(placeholder_id, "已处理完成。", preformatted=True, **send_kwargs):
+                    quote_route = task_adapter.row_route(db, row, target[0])
+                    quote_conv = task_adapter.conversation_for_route(db, target[0], quote_route)
+                    cache_quote_message(db, connection=row.connection, message_id=placeholder_id,
+                        sender="assistant", text="已处理完成。", chat_id=quote_conv.id)
             if media_items:
                 media_receipt = _deliver_media_items(
                     db,
@@ -1784,16 +1990,15 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
             if exc.status_code in {429, 503}:
                 raise
             try:
-                send_feishu_text(
-                    target_receive_id,
-                    "回复或附件发送失败（可能超出飞书平台限制），请在 LearnGraph 网页端查看完整内容。",
-                    f"fail-{row.id}",
-                    placeholder_id=placeholder_id,
-                    receive_id_type=reply_ctx["receive_id_type"],
-                    reply_message_id=reply_ctx["reply_message_id"] or None,
-                    reply_in_thread=bool(task_adapter.row_route(db, row, target[0])["thread_id"]),
-                    **send_kwargs,
-                )
+                quote_route = task_adapter.row_route(db, row, target[0])
+                quote_conv = task_adapter.conversation_for_route(db, target[0], quote_route)
+                send_text_with_quote_cache(db, binding=target[0], conversation=quote_conv,
+                    route=quote_route, text="回复或附件发送失败（可能超出飞书平台限制），请在 LearnGraph 网页端查看完整内容。",
+                    nonce=f"fail-{row.id}", transport=send_feishu_text, transport_kwargs={
+                        "placeholder_id": placeholder_id, "receive_id_type": reply_ctx["receive_id_type"],
+                        "reply_message_id": reply_ctx["reply_message_id"] or None,
+                        "reply_in_thread": bool(quote_route["thread_id"]), **send_kwargs,
+                    })
             except Exception:
                 pass
             outbound.status, outbound.text, outbound.media_json = "failed", "", ""
@@ -1806,7 +2011,10 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
                 error_message=exc.message,
             )
         else:
-            if outbound.receipt:
+            if media_receipt and outbound.receipt and not db.scalar(select(IMQuoteCache.id).where(
+                IMQuoteCache.connection == row.connection, IMQuoteCache.message_id == outbound.receipt,
+                IMQuoteCache.sender == "assistant",
+            )):
                 conv = task_adapter.conversation_for_route(db, target[0], task_adapter.row_route(db, row, target[0]))
                 cache_quote_message(
                     db,
@@ -1831,6 +2039,8 @@ def deliver(db: Session, row_id: str, settings: Settings | None = None) -> None:
             ChannelMessage.external_message_id == f"im_outbound:{row.id}", ChannelMessage.direction == "outbound"))
         if entry is not None:
             entry.text = partial_text
+    if row.connection.startswith("feishu:") and outbound.status in {"sent", "failed", "cancelled", "uncertain"}:
+        _pop_feishu_placeholder(row.id, db=db)
     db.commit()
 
 
@@ -1888,6 +2098,12 @@ def _resolve_proactive_target(
             "session_expired": session_expired,
             "has_context_token": bool(context_token),
             "supported_types": list(SUPPORTED_IM_MEDIA_TYPES),
+            "voice_delivery": {
+                "mode": "native_silk_attempt",
+                "file_fallback": False,
+                "confirmation": "api_acceptance_only",
+                "note": "原生语音使用 iLink voice_item 尝试发送；接口接受不代表手机端已收到或可播放。若需音频文件请显式指定 kind=file。",
+            },
             "_cfg": cfg,
             "_binding": binding,
             "_context_token": context_token,
@@ -1972,6 +2188,7 @@ def proactive_send_im(
     source_kind: str = "agent_session",
     source_session_id: str | None = None,
     source_message_id: str | None = None,
+    source_message_version_id: str | None = None,
     source_title: str | None = None,
     sender_role: str = "assistant",
     sender_agent_identity_id: str | None = None,
@@ -2129,41 +2346,55 @@ def proactive_send_im(
 
         provider_media = list(base_media_items)
         if clean_voice_text:
-            tts_result = synthesize_tts_audio(
-                db,
-                ctx,
-                settings,
-                text=clean_voice_text,
-                prefer_opus=(provider == "feishu"),
-                prefer_silk=(provider == "wechat"),
-            )
-            if tts_result is None:
-                if normalized_channel != "all" and not (clean_text or provider_media):
-                    raise AppError(422, "tts_unavailable", "当前工作区未配置可用的语音合成（TTS）服务，无法发送语音")
-            else:
-                audio_bytes, audio_name, audio_mime, duration_ms = tts_result
-                audio_rec = store_im_bytes(
+            try:
+                tts_result = synthesize_tts_audio(
                     db,
                     ctx,
                     settings,
-                    filename=audio_name,
-                    content=audio_bytes,
-                    mime_type=audio_mime,
-                    source="im:proactive_tts",
+                    text=clean_voice_text,
+                    prefer_opus=(provider == "feishu"),
+                    prefer_silk=(provider == "wechat"),
                 )
-                provider_media.append({
-                    "kind": "audio",
-                    "file_id": audio_rec.id,
-                    "filename": audio_rec.original_name,
-                    "mime_type": audio_rec.mime_type,
-                    "duration_ms": duration_ms,
-                })
+                if tts_result is None:
+                    raise AppError(422, "tts_unavailable", "语音合成服务不可用或未生成音频，请检查 TTS 配置；本次未发送")
+            except AppError as exc:
+                if normalized_channel != "all":
+                    raise
+                any_failed = True
+                results[provider] = {"sent": False, "error_code": exc.code, "error_message": exc.message}
+                continue
+            audio_bytes, audio_name, audio_mime, duration_ms = tts_result
+            audio_rec = store_im_bytes(
+                db,
+                ctx,
+                settings,
+                filename=audio_name,
+                content=audio_bytes,
+                mime_type=audio_mime,
+                source="im:proactive_tts",
+            )
+            provider_media.append({
+                "kind": "audio",
+                "file_id": audio_rec.id,
+                "filename": audio_rec.original_name,
+                "mime_type": audio_rec.mime_type,
+                "duration_ms": duration_ms,
+            })
 
         row_nonce = f"{nonce_base}-{provider[:2]}"
         last_receipt: str | None = None
         if existing_channel_message_id:
+            from app.domain.im_models import ChannelConversation, ChannelMessage
+
+            existing_message = db.get(ChannelMessage, existing_channel_message_id)
+            existing_conversation = db.get(ChannelConversation, existing_message.conversation_id) if existing_message else None
+            if (existing_conversation is None or existing_conversation.workspace_id != binding.workspace_id
+                or existing_conversation.user_id != binding.user_id
+                or existing_conversation.connection != binding.connection
+                or existing_conversation.external_conversation_id != binding.sender):
+                raise AppError(409, "im_quote_origin_changed", "原消息会话已变化，未发送。")
             ledger_msg_id = existing_channel_message_id
-            ledger_conv_id = None
+            ledger_conv_id = existing_conversation.id
             update_outbound_delivery_status(
                 db,
                 channel_message_id=ledger_msg_id,
@@ -2181,6 +2412,7 @@ def proactive_send_im(
                 source_kind=source_kind,
                 source_session_id=source_session_id,
                 source_message_id=source_message_id,
+                source_message_version_id=source_message_version_id,
                 source_title=source_title,
                 sender_role=sender_role,
                 sender_agent_identity_id=sender_agent_identity_id,
@@ -2192,6 +2424,11 @@ def proactive_send_im(
             ledger_conv_id = ledger_msg.conversation_id
             db.commit()
 
+        from app.domain.im_models import ChannelConversation
+
+        quote_conv = db.get(ChannelConversation, ledger_conv_id)
+        quote_route = {"receive_id": binding.sender, "receive_id_type": "peer" if provider == "wechat" else "open_id",
+                       "thread_id": "", "reply_message_id": ""}
         text_ok = False
         part_outcomes: list[tuple[int, str, str | None, str | None]] = []
         first_part_error: AppError | None = None
@@ -2205,7 +2442,9 @@ def proactive_send_im(
                     "context_token": target["_context_token"],
                 }
                 if clean_text:
-                    last_receipt = send_wechat_text(binding.sender, clean_text, row_nonce, **wechat_kwargs)
+                    last_receipt = send_text_with_quote_cache(db, binding=binding, conversation=quote_conv,
+                        route=quote_route, text=clean_text, nonce=row_nonce,
+                        transport=send_wechat_text, transport_kwargs=wechat_kwargs, channel_message_id=ledger_msg_id)
                     text_ok = True
                 if provider_media:
                     for idx, item in enumerate(provider_media):
@@ -2235,7 +2474,9 @@ def proactive_send_im(
                     app_secret, domain = decrypt_feishu_credentials(settings, cfg)
                     feishu_kwargs = {"app_id": cfg.app_id, "app_secret": app_secret, "domain": domain}
                 if clean_text:
-                    last_receipt = send_feishu_text(binding.sender, clean_text, row_nonce, **feishu_kwargs)
+                    last_receipt = send_text_with_quote_cache(db, binding=binding, conversation=quote_conv,
+                        route=quote_route, text=clean_text, nonce=row_nonce,
+                        transport=send_feishu_text, transport_kwargs=feishu_kwargs, channel_message_id=ledger_msg_id)
                     text_ok = True
                 if provider_media:
                     for idx, item in enumerate(provider_media):
@@ -2315,6 +2556,7 @@ def proactive_send_im(
             results[provider] = {
                 "sent": final_status != "failed",
                 "delivery_status": final_status,
+                "delivery_confirmation": "api_acceptance_only",
                 "receipt": last_receipt,
                 "channel_message_id": ledger_msg_id,
                 "conversation_id": ledger_conv_id,

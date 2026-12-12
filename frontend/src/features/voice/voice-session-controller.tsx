@@ -1,4 +1,5 @@
 import { initialVoiceEnvironment, resolveVoiceEnvironment } from "./voice-client-environment";
+import { setAudioPlaybackActive } from "@/lib/audio-playback-activity";
 import {
   createContext,
   useContext,
@@ -8,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { apiClient, ApiError } from "@/api/client";
+import { getLocale, useI18n } from "@/lib/i18n";
 import { createUuid } from "@/lib/uuid";
 import { loadIceServers } from "./voice-ice";
 import { authStore } from "@/api/auth-store";
@@ -314,6 +316,7 @@ const defaultRealtimeDelivery: VoiceRealtimeDeliveryStats = {
 };
 const defaultSnapshot: VoiceSessionSnapshot = { foregroundActivity: "idle", activityTurnId: null, workspaceId: "", sessionId: "", transport: "idle", state: "closed", thinkingLimit: "high", transcript: [], tasks: [], error: null, modelId: null, providerId: null, sessionIdRemote: null, signalingUrl: null, muted: false, interimUserText: "", streamingAssistantText: "", audioLevel: 0, audioSource: "idle", lastEventSeq: 0, sessionEpoch: 0, realtimeDelivery: defaultRealtimeDelivery, effectiveModelId: null, modelPin: null, degradedStages: [], degradedNotice: null, pipelineNotice: null, textFallback: false, icePath: null, playbackBlocked: false, agentCapabilities: [], capabilitiesLoaded: false, capabilitiesError: null, voiceProviderReady: null, voiceProviderReason: null, busyTaskIds: [] };
 let snapshot: VoiceSessionSnapshot = { ...defaultSnapshot };
+const voicePlaybackActivity = {};
 const sessionCache = new Map<string, VoiceSessionSnapshot>();
 const listeners = new Set<() => void>();
 let abortController: AbortController | null = null;
@@ -1600,6 +1603,7 @@ export function ingestVoiceRtviMessage(raw: string): void {
 function emit() { for (const listener of listeners) listener(); }
 function update(patch: Partial<VoiceSessionSnapshot>) {
   snapshot = { ...snapshot, ...patch };
+  setAudioPlaybackActive(voicePlaybackActivity, ["connecting", "connected", "reconnecting"].includes(snapshot.transport));
   if (patch.lastEventSeq !== undefined && snapshot.sessionId) {
     try { localStorage.setItem(`learngraph.voice.cursor.${snapshot.sessionId}`, JSON.stringify({ seq: snapshot.lastEventSeq, epoch: snapshot.sessionEpoch })); } catch { /* optional */ }
   }
@@ -2116,7 +2120,7 @@ export const voiceSessionController = {
       // Reconnect the existing durable voice session so its event cursor and
       // unfinished turn survive WebRTC renegotiation.  A fresh session is only
       // created for the first connection.
-      const createSession = () => apiClient.post<{ id?: string; session_id?: string; sessionId?: string; low_latency_mode?: boolean; runtime_ready?: boolean; signaling_url?: string | null; websocket_url?: string | null; reason?: string; session_epoch?: number; tasks?: Array<Record<string, unknown>>; results?: Array<Record<string, unknown>> }>(path, { session_id: snapshot.sessionId, thinking_limit: snapshot.thinkingLimit, low_latency_mode: pendingInitialLowLatencyMode, model_id: snapshot.modelId, provider_id: snapshot.providerId, after_event_seq: snapshot.lastEventSeq, last_event_seq: snapshot.lastEventSeq, client_environment: initialVoiceEnvironment() }, { signal: connectionController.signal });
+      const createSession = () => apiClient.post<{ id?: string; session_id?: string; sessionId?: string; low_latency_mode?: boolean; runtime_ready?: boolean; signaling_url?: string | null; websocket_url?: string | null; reason?: string; session_epoch?: number; tasks?: Array<Record<string, unknown>>; results?: Array<Record<string, unknown>> }>(path, { session_id: snapshot.sessionId, response_locale: getLocale(), thinking_limit: snapshot.thinkingLimit, low_latency_mode: pendingInitialLowLatencyMode, model_id: snapshot.modelId, provider_id: snapshot.providerId, after_event_seq: snapshot.lastEventSeq, last_event_seq: snapshot.lastEventSeq, client_environment: initialVoiceEnvironment() }, { signal: connectionController.signal });
       let result;
       if (snapshot.sessionIdRemote) {
         try {
@@ -2842,8 +2846,13 @@ export function VoiceSessionProvider({ children }: { children: ReactNode }) {
   return <VoiceSessionContext.Provider value={voiceSessionController}>{children}</VoiceSessionContext.Provider>;
 }
 export function useVoiceSession(workspaceId?: string, sessionId?: string, modelId?: string | null, providerId?: string | null) {
+  const { locale } = useI18n();
   const controller = useContext(VoiceSessionContext);
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+  useEffect(() => {
+    if (!state.sessionIdRemote || state.transport !== "connected") return;
+    void apiClient.patch(`/voice/sessions/${state.sessionIdRemote}/preferences`, { response_locale: locale }).catch(() => undefined);
+  }, [locale, state.sessionIdRemote, state.transport]);
   useEffect(() => { if (workspaceId && sessionId) controller.open(workspaceId, sessionId, modelId, providerId); }, [controller, sessionId, workspaceId, modelId, providerId]);
   return useMemo(() => ({ ...state, connect: controller.connect, disconnect: controller.disconnect, interrupt: controller.interrupt, setThinkingLimit: controller.setThinkingLimit, setLowLatencyMode: controller.setLowLatencyMode, setMuted: controller.setMuted, appendTranscript: controller.appendTranscript, upsertTask: controller.upsertTask, sendText: controller.sendText, retryText: controller.retryText, sendTurn: controller.sendTurn, startTask: controller.startTask, cancelTask: controller.cancelTask, approveTask: controller.approveTask, retryApproval: controller.retryApproval, retryPlayback: controller.retryPlayback }), [controller, state]);
 }

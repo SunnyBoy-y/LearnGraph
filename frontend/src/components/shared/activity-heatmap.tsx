@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -73,6 +75,7 @@ export function ActivityHeatmap({
 }: {
   variant?: "rail" | "panel" | "report";
 }) {
+  useUiLocale();
   const { workspaceId } = useAuth();
   const actions = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "actions"),
@@ -310,7 +313,7 @@ export function ActivityHeatmap({
       }}
       type="button"
     >
-      {daySessions.isError ? '活动加载失败，点击重试' : daySessions.isFetching ? '加载中…' : dayExpanded && daySessions.hasNextPage ? '加载更多活动' : dayExpanded && daySessions.hasPreviousPage ? '加载较新的活动' : dayExpanded ? '收起活动' : `显示更多活动（还有 ${hiddenCount} 条）`}
+      {daySessions.isError ? '活动加载失败，点击重试' : daySessions.isFetching ? translateUi("加载中…", "Loading…") : dayExpanded && daySessions.hasNextPage ? '加载更多活动' : dayExpanded && daySessions.hasPreviousPage ? '加载较新的活动' : dayExpanded ? '收起活动' : `显示更多活动（还有 ${hiddenCount} 条）`}
     </button>
   ) : null;
   const [selectedYear, selectedMonth, selectedDay] = selectedKey
@@ -403,7 +406,7 @@ export function ActivityHeatmap({
     return (
       <div className="activity-heatmap-panel">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          {!days.isPending && !days.isError && !actions.isPending && !actions.isError ? <span><strong className="mr-1 text-base font-semibold tabular-nums text-foreground">{totalCount.toLocaleString("zh-CN")}</strong>次活动 · 过去一年</span> :
+          {!days.isPending && !days.isError && !actions.isPending && !actions.isError ? <span><strong className="mr-1 text-base font-semibold tabular-nums text-foreground">{totalCount.toLocaleString(uiLocale())}</strong>次活动 · 过去一年</span> :
             <span>{days.isError || actions.isError ? "学习活动统计暂不完整" : "正在读取学习活动…"}</span>}
           {!days.isPending && !days.isError && !actions.isPending && !actions.isError && <span>连续活跃 {streak} 天</span>}
         </div>

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.core.database import retry_sqlite_locked
+from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.security import Principal
 from app.domain.models import (
@@ -53,11 +54,13 @@ class WorkflowService:
     MAX_MASTERY_STARS = 15
     PREREQUISITE_MIN_STARS = 1
 
-    def __init__(self, db: Session, workspace: Workspace, principal: Principal) -> None:
+    def __init__(self, db: Session, workspace: Workspace, principal: Principal, settings: Settings | None = None) -> None:
         self.db = db
         self.workspace = workspace
         self.workspace_id = workspace.id
         self.actor_id = principal.user_id
+        self.principal = principal
+        self.settings = settings or get_settings()
         self.authz = AuthorizationService(db, principal)
         self.audit = AuditRepository(db, workspace.id)
 
@@ -118,8 +121,10 @@ class WorkflowService:
 
     def create_project(self, payload: ProjectCreate) -> Project:
         self._check_binding(payload.primary_goal_id, payload.primary_graph_id)
-        item = Project(workspace_id=self.workspace_id, last_activity_at=now(), **payload.model_dump())
+        item = Project(workspace_id=self.workspace_id, last_activity_at=now(), **payload.model_dump(exclude={"local_path"}))
         self.db.add(item); self.db.flush()
+        from app.services.desktop_projects import prepare_directory
+        prepare_directory(self.db, self.settings, self.workspace_id, self.principal, item, payload.local_path)
         self.audit.record(actor_id=self.actor_id, action="project.create", resource_type="project", resource_id=item.id)
         self.db.commit(); self.db.refresh(item)
         return item
@@ -165,6 +170,8 @@ class WorkflowService:
                                       last_activity_at=now())
                     self.db.add(project)
                     self.db.flush()
+                    from app.services.desktop_projects import prepare_directory
+                    prepare_directory(self.db, self.settings, self.workspace_id, self.principal, project, None)
                     self.audit.record(actor_id=self.actor_id, action="project.create", resource_type="project",
                                       resource_id=project.id, details={"graph_id": graph.id, "origin": "graph_folder"})
             if project.status == "archived":

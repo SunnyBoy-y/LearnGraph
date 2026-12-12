@@ -76,6 +76,7 @@ def build_agent_tool_runtime(
         workspace=context.workspace,
         principal=context.principal,
     )
+    from app.services import desktop_shell
     sandbox = (
         SandboxAgentWorkspaceService(
             db,
@@ -85,7 +86,8 @@ def build_agent_tool_runtime(
             workspace=context.workspace,
             principal=context.principal,
         )
-        if sandbox_authorized and settings.sandbox_agent_enabled
+        if (not desktop_shell.is_native_host(settings)
+            and sandbox_authorized and settings.sandbox_agent_enabled)
         else None
     )
     runtime = AgentToolRuntime(
@@ -131,6 +133,7 @@ def build_agent_tool_worker_runtime(
     tenant_id: str,
     permissions: frozenset[str],
     settings: Settings,
+    session_id: str = "agent-tool-worker",
     external_web_search_enabled: bool = True,
     search_route: str = "auto",
 ) -> AgentToolRuntime:
@@ -160,7 +163,7 @@ def build_agent_tool_worker_runtime(
         user_id=user.id,
         username=user.username,
         tenant_id=user.tenant_id,
-        session_id="agent-tool-worker",
+        session_id=session_id,
         display_name=user.display_name or user.username,
         is_system_admin=user.is_system_admin,
         must_change_password=user.must_change_password,
@@ -439,6 +442,7 @@ def build_chat_service(
                 tenant_id=context.principal.tenant_id,
                 permissions=context.permissions,
                 settings=settings,
+                session_id=getattr(context.principal, "session_id", "agent-tool-worker"),
                 **runtime_kwargs,
             )
         ),

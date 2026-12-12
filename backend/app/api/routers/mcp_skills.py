@@ -18,6 +18,7 @@ from app.domain.schemas.extensions import (
     McpMarketTranslateResponse,
     MCPCapabilitySnapshotView,
     MCPInvokeRequest,
+    MCPNativeLaunchSpecRequest,
     MCPOAuthBeginRequest,
     MCPOAuthBeginView,
     MCPOAuthClientRegisterRequest,
@@ -148,7 +149,10 @@ def list_mcp_servers(
 ) -> list[MCPServerView]:
     """列出工作区 MCP Server。无请求体，输出已登记 Server 的安全元数据，不返回密钥。"""
     manager = service(db, context, settings)
-    return [server_view(item, manager) for item in manager.list_servers()]
+    servers = manager.list_servers()
+    from app.services.desktop_mcp import metadata_batch
+    with metadata_batch(manager, servers):
+        return [server_view(item, manager) for item in servers]
 
 
 @router.post(
@@ -188,6 +192,26 @@ def update_mcp_server(
 ) -> MCPServerView:
     manager = service(db, context, settings)
     return server_view(manager.update_server(server_id, payload), manager)
+
+
+@router.post('/mcp/servers/{server_id}/native-launch-spec', response_model=MCPServerView)
+def register_native_launch_spec(
+    server_id: str, payload: MCPNativeLaunchSpecRequest, db: DB,
+    context: CurrentWorkspace, settings: AppSettings,
+) -> MCPServerView:
+    """Register encrypted, inert Windows configuration; never launch at registration."""
+    from app.services import desktop_mcp
+    manager = service(db, context, settings)
+    environment = payload.environment
+    if environment is None:
+        previous = manager._require_stdio_server(server_id)
+        # Omitting secrets preserves them; an explicit empty object clears them.
+        environment_values = desktop_mcp._read(manager, previous)['environment'] if previous.launch_spec_hash and not previous.runner_image_digest else {}
+    else:
+        environment_values = {key: value.get_secret_value() for key, value in environment.items()}
+    server = desktop_mcp.register(manager, server_id, command=payload.command, cwd=payload.cwd,
+                                  environment=environment_values)
+    return server_view(server, manager)
 
 
 @router.post(
@@ -966,7 +990,7 @@ def run_skill_script(
     context: CurrentWorkspace,
     settings: AppSettings,
 ) -> SkillSandboxRunResponse:
-    """Trial-run a package script in Docker sandbox only (D-080). Never uses host subprocess."""
+    """Run original package bytes in the deployment's explicitly selected runtime."""
     # Same boundary as sandbox agent file/command APIs.
     context.require_permission("workspace.manage")
     manager = SkillSandboxRunService(

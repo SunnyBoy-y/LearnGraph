@@ -45,10 +45,18 @@ export interface PreviewPauseController {
   suspend(reason: PreviewPauseReason): void;
   /** Release one reason; playback resumes only when no channel is left. */
   release(reason: PreviewPauseReason): void;
+  /** Discard one media element's pending resume without releasing any channel. */
+  forgetMediaResume(media: HTMLMediaElement): void;
   destroy(): void;
 }
 
 const CONTROLLERS = new Set<PreviewPauseController>();
+
+/** An explicit stop must also clear a containing preview's saved resume. */
+export function stopPreviewMedia(media: HTMLMediaElement): void {
+  CONTROLLERS.forEach(controller => controller.forgetMediaResume(media));
+  media.pause();
+}
 const GLOBAL_EVENT = "learngraph:preview-global-control";
 let globalPaused = false;
 const globalListeners = new Set<() => void>();
@@ -299,6 +307,7 @@ export function createPreviewPauseController(
     toggle: () => (reasons.has("manual") ? resume() : pause()),
     suspend,
     release,
+    forgetMediaResume: (media) => { activeMedia.delete(media); },
     destroy: () => {
       if (destroyed) return;
       destroyed = true;

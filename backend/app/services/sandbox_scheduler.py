@@ -15,10 +15,11 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from typing import Any, Callable
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -55,6 +56,43 @@ RETRYABLE_CODES = {"sandbox_backend_unavailable"}
 
 MAX_JOB_ATTEMPTS = 5
 SCHEDULE_BATCH = 8
+CLAIM_WAIT_SECONDS = 30
+WORKER_LEASE_SECONDS = 90
+WORKER_HEARTBEAT_SECONDS = 15
+
+
+class JobOwnershipLost(RuntimeError):
+    """A superseded worker must not execute tools or commit an outcome."""
+
+
+def _task_matches_job(task, job) -> bool:
+    return bool(task is not None and task.workspace_id == job.workspace_id
+        and task.owner_user_id == job.owner_user_id and task.chat_session_id == job.chat_session_id
+        and task.latest_job_id in (None, getattr(job, "id", None)))
+
+
+@contextmanager
+def _worker_heartbeat(job_id: str, token: str, settings: Settings):
+    from app.core.database import SessionLocal
+
+    stop = threading.Event()
+
+    def renew():
+        while not stop.wait(WORKER_HEARTBEAT_SECONDS):
+            try:
+                with SessionLocal() as db:
+                    if not SandboxSchedulerService(db, settings)._renew_worker_lease(job_id, token):
+                        return
+            except Exception:
+                logger.exception("sandbox worker lease renewal failed for %s", job_id)
+
+    thread = threading.Thread(target=renew, name="sandbox-worker-lease", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=1)
 
 # Module-level executor so queued jobs run concurrently without blocking the
 # scheduler tick; each worker uses its own DB session.
@@ -338,6 +376,31 @@ class SandboxSchedulerService:
     def __init__(self, db: Session, settings: Settings) -> None:
         self.db = db
         self.settings = settings
+        self._claim_token: str | None = None
+
+    def _renew_worker_lease(self, job_id: str, token: str) -> bool:
+        now = utc_now()
+        changed = self.db.execute(update(SandboxJob).where(
+            SandboxJob.id == job_id, SandboxJob.claim_token == token,
+            SandboxJob.status.in_(("STARTING", "RUNNING")),
+            SandboxJob.worker_lease_until > now,
+        ).values(worker_lease_until=now + timedelta(seconds=WORKER_LEASE_SECONDS))
+            .execution_options(synchronize_session=False))
+        self.db.commit()
+        return changed.rowcount == 1
+
+    def _lock_owned_job(self, job: SandboxJob) -> None:
+        token = getattr(self, "_claim_token", None)
+        if token is None:
+            return
+        changed = self.db.execute(update(SandboxJob).where(
+            SandboxJob.id == job.id, SandboxJob.claim_token == token,
+            SandboxJob.worker_lease_until > utc_now(),
+            SandboxJob.status.in_(("STARTING", "RUNNING")),
+        ).values(claim_token=token).execution_options(synchronize_session=False))
+        if changed.rowcount != 1:
+            self.db.rollback()
+            raise JobOwnershipLost("Sandbox worker no longer owns this execution")
 
     # ── submission ─────────────────────────────────────────────────────
 
@@ -352,6 +415,7 @@ class SandboxSchedulerService:
         workload_class: str = "default",
         idempotency_key: str | None = None,
         deadline_seconds: int | None = None,
+        commit: bool = True,
     ) -> SandboxJob:
         key_hash = (
             hashlib.sha256(idempotency_key.encode()).hexdigest()
@@ -393,8 +457,11 @@ class SandboxSchedulerService:
             deadline_at=None if kind == "subagent" else now + timedelta(seconds=deadline),
         )
         self.db.add(job)
-        self.db.commit()
-        self.db.refresh(job)
+        if commit:
+            self.db.commit()
+            self.db.refresh(job)
+        else:
+            self.db.flush()
         return job
 
     def get_job(self, job_id: str, *, workspace_id: str, owner_user_id: str) -> SandboxJob:
@@ -476,54 +543,83 @@ class SandboxSchedulerService:
     # ── scheduling tick ────────────────────────────────────────────────
 
     def _recover_stale_starting_jobs(self, now) -> int:
-        """Return abandoned CAS claims to the queue.
-
-        A process crash or a worker exception before ``_run_job`` starts can
-        leave a job in STARTING with no ``started_at``.  Do not reclaim it
-        immediately because the worker may still be between the CAS commit and
-        its first database write; thirty seconds is long beyond that handoff.
-        """
-        cutoff = now - timedelta(seconds=30)
-        stale_jobs = list(
-            self.db.scalars(
-                select(SandboxJob).where(
-                    SandboxJob.status == "STARTING",
-                    SandboxJob.started_at.is_(None),
-                    SandboxJob.available_at <= cutoff,
-                )
-            ).all()
+        """Recover expired claims and crashed subagents, never a live worker."""
+        abandoned = or_(
+            SandboxJob.worker_lease_until <= now,
+            and_(SandboxJob.worker_lease_until.is_(None), or_(
+                and_(SandboxJob.status == "STARTING",
+                     SandboxJob.available_at <= now - timedelta(seconds=CLAIM_WAIT_SECONDS)),
+                and_(SandboxJob.status == "RUNNING",
+                     SandboxJob.updated_at <= now - timedelta(seconds=WORKER_LEASE_SECONDS)),
+            )),
         )
-        if not stale_jobs:
-            return 0
-
+        stale_jobs = list(self.db.scalars(select(SandboxJob).where(
+            or_(SandboxJob.status == "STARTING", and_(
+                SandboxJob.kind == "subagent", SandboxJob.status == "RUNNING")),
+            abandoned,
+        )).all())
         recovered = 0
-        terminal_task_statuses = {
-            "SUCCEEDED",
-            "PARTIAL",
-            "FAILED",
-            "TIMED_OUT",
-            "CANCELLED",
-            "STALE",
-            "INTERRUPTED",
-        }
         for job in stale_jobs:
-            job.status = "QUEUED"
-            job.reason = "stale_starting_recovered"
-            job.available_at = now
+            previous_status = job.status
+            claimed = self.db.execute(update(SandboxJob).where(
+                SandboxJob.id == job.id, SandboxJob.status == previous_status,
+                SandboxJob.claim_token == job.claim_token, abandoned,
+            ).values(claim_token=None, worker_lease_until=None).execution_options(synchronize_session=False))
+            if claimed.rowcount != 1:
+                self.db.rollback()
+                continue
+            self.db.refresh(job)
             payload = job.payload_json if isinstance(job.payload_json, dict) else {}
             task_id = payload.get("task_id")
             task = self.db.get(SandboxAgentTask, task_id) if isinstance(task_id, str) else None
-            if task is not None and task.status not in terminal_task_statuses:
-                task.status = "QUEUED"
-                task.status_reason = "stale_starting_recovered"
-                append_agent_event(
-                    self.db,
-                    task,
-                    "retry_scheduled",
-                    {"job_id": job.id, "reason": "stale_starting_recovered"},
-                )
+            mismatched_task = task is not None and not _task_matches_job(task, job)
+            if mismatched_task:
+                task = None
+            spec = (task.spec_json or {}) if task else {}
+            checkpoint = payload.get("_resume_checkpoint") or {}
+            status, reason = "QUEUED", "stale_starting_recovered" if previous_status == "STARTING" else "worker_lease_expired"
+            if mismatched_task:
+                status, reason = "FAILED", "invalid_job"
+            elif job.cancel_requested or (task and task.status == "CANCELLED"):
+                status, reason = "CANCELLED", "cancelled_by_user"
+            elif task and task.status not in {"QUEUED", "STARTING", "RUNNING", "PAUSED"}:
+                status, reason = task.status, "task_already_finished"
+            elif spec.get("pause_requested") or spec.get("voice_pause_requested") or (task and task.status == "PAUSED"):
+                status, reason = "PAUSED", "pause_requested"
+            elif checkpoint.get("inflight_call_id"):
+                status, reason = "PARTIAL", "UncertainToolExecution"
+            elif previous_status == "RUNNING" and job.attempt >= MAX_JOB_ATTEMPTS:
+                status, reason = "FAILED", "max_attempts_reached"
+            job.status, job.reason = status, reason
+            job.available_at = now
+            job.finished_at = None if status in {"QUEUED", "PAUSED"} else now
+            if previous_status == "STARTING":
+                job.attempt = max(0, job.attempt - 1)
+            if status == "QUEUED":
+                job.started_at = None
+            if task is not None:
+                task.status, task.status_reason, task.finished_at = status, reason, job.finished_at
+                if checkpoint.get("inflight_call_id"):
+                    task.deliverables_json = {**(task.deliverables_json or {}), "_checkpoint": checkpoint}
+                child_id = spec.get("agent_session_id")
+                if child_id:
+                    from app.domain.models import ChatSession, Message
+                    from app.services.chat import InterruptedStreamRecovery, _terminalize_orphaned_message
+                    recovery = InterruptedStreamRecovery()
+                    for message in self.db.scalars(select(Message).where(
+                            Message.session_id == child_id, Message.role == "assistant",
+                            Message.status.in_(("pending", "streaming")))):
+                        _terminalize_orphaned_message(self.db, message, recovery)
+                    if status == "PAUSED" and spec.get("takeover_requested"):
+                        child = self.db.get(ChatSession, child_id)
+                        if child and child.workspace_id == task.workspace_id:
+                            binding = dict((child.context_capsule or {}).get("managed_agent") or {})
+                            binding["controller"] = "user"
+                            child.context_capsule = {**(child.context_capsule or {}), "managed_agent": binding}
+                append_agent_event(self.db, task, "retry_scheduled" if status == "QUEUED" else status.lower(),
+                    {"job_id": job.id, "reason": reason, "status": status.lower()})
+            self.db.commit()
             recovered += 1
-        self.db.commit()
         return recovered
 
     def _sync_expired_subagent_tasks(self, now) -> int:
@@ -551,7 +647,7 @@ class SandboxSchedulerService:
             payload = job.payload_json if isinstance(job.payload_json, dict) else {}
             task_id = payload.get("task_id")
             task = self.db.get(SandboxAgentTask, task_id) if isinstance(task_id, str) else None
-            if task is None or task.status in terminal_task_statuses:
+            if not _task_matches_job(task, job) or task.status in terminal_task_statuses:
                 continue
             task.status = "TIMED_OUT"
             task.status_reason = "queue_deadline"
@@ -620,17 +716,20 @@ class SandboxSchedulerService:
         )
         executor = _get_executor(self.settings.sandbox_scheduler_workers)
         for job in candidates:
+            token = secrets.token_hex(24)
             claimed = self.db.execute(
                 update(SandboxJob)
                 .where(SandboxJob.id == job.id, SandboxJob.status == "QUEUED")
-                .values(status="STARTING", attempt=SandboxJob.attempt + 1, available_at=now)
+                .values(status="STARTING", attempt=SandboxJob.attempt + 1, available_at=now,
+                        started_at=None, claim_token=token,
+                        worker_lease_until=now + timedelta(seconds=CLAIM_WAIT_SECONDS))
             )
             if claimed.rowcount != 1:
                 self.db.rollback()
                 continue
             self.db.commit()
             counters["claimed"] += 1
-            executor.submit(self._run_job_isolated, job.id)
+            executor.submit(self._run_job_isolated, job.id, token)
         return counters
 
     def reconcile_commands(self) -> int:
@@ -670,6 +769,7 @@ class SandboxSchedulerService:
         self.db.execute(update(SandboxJob).where(
             SandboxJob.kind=='agent_command',SandboxJob.status.in_(('RUNNING','STARTING')),
             SandboxJob.available_at<cutoff,
+            or_(SandboxJob.worker_lease_until.is_(None), SandboxJob.worker_lease_until <= utc_now()),
             ~select(SandboxAgentCommand.id).where(SandboxAgentCommand.job_id==SandboxJob.id).exists()
         ).values(status='QUEUED',started_at=None,available_at=utc_now(),reason='claim_recovered'))
         self.db.commit()
@@ -696,7 +796,7 @@ class SandboxSchedulerService:
         self.db.commit()
         return count
 
-    def _run_job_isolated(self, job_id: str) -> None:
+    def _run_job_isolated(self, job_id: str, claim_token: str) -> None:
         """Worker-thread entry: run one claimed job with its own DB session.
 
         Uses a fresh ``SandboxSchedulerService`` bound to the worker session so
@@ -706,14 +806,37 @@ class SandboxSchedulerService:
 
         try:
             with SessionLocal() as db:
+                run_token = secrets.token_hex(24)
+                claimed = db.execute(update(SandboxJob).where(
+                    SandboxJob.id == job_id, SandboxJob.status == "STARTING",
+                    SandboxJob.claim_token == claim_token, SandboxJob.worker_lease_until > utc_now(),
+                ).values(claim_token=run_token,
+                         worker_lease_until=utc_now() + timedelta(seconds=WORKER_LEASE_SECONDS)))
+                db.commit()
+                if claimed.rowcount != 1:
+                    return
                 job = db.get(SandboxJob, job_id)
                 if job is None:
                     return
                 worker = SandboxSchedulerService(db, self.settings)
-                try:
-                    worker._run_job(job)
-                except Exception as exc:  # noqa: BLE001 - bounded worker failure
-                    worker._recover_worker_failure(job, exc)
+                worker._claim_token = run_token
+                with _worker_heartbeat(job_id, run_token, self.settings):
+                    try:
+                        worker._run_job(job)
+                    except JobOwnershipLost:
+                        db.rollback()
+                    except Exception as exc:  # noqa: BLE001 - bounded worker failure
+                        db.rollback()
+                        try:
+                            worker._recover_worker_failure(job, exc)
+                        except JobOwnershipLost:
+                            db.rollback()
+                    finally:
+                        db.execute(update(SandboxJob).where(
+                            SandboxJob.id == job_id, SandboxJob.claim_token == run_token,
+                            SandboxJob.status.notin_(("STARTING", "RUNNING")),
+                        ).values(claim_token=None, worker_lease_until=None))
+                        db.commit()
         except Exception:  # noqa: BLE001 - recovery must not escape the worker
             logger.exception("sandbox scheduler worker failed for job %s", job_id)
 
@@ -726,6 +849,7 @@ class SandboxSchedulerService:
         ``QUEUED``.  Retry boundedly while the job still has attempts left;
         otherwise persist a terminal failure for both the job and its task.
         """
+        self._lock_owned_job(job)
         logger.exception("sandbox scheduler worker failed for job %s", job.id)
         if job.status in {"SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED"}:
             return
@@ -739,6 +863,8 @@ class SandboxSchedulerService:
         task_id = payload.get("task_id")
         if isinstance(task_id, str) and task_id:
             task = self.db.get(SandboxAgentTask, task_id)
+            if not _task_matches_job(task, job):
+                task = None
 
         if retry:
             job.status = "QUEUED"
@@ -806,9 +932,13 @@ class SandboxSchedulerService:
         """
         if isinstance(job, SandboxJob):
             self.db.refresh(job)
-        if job.cancel_requested or getattr(job, "status", None) == "CANCELLED":
+        if getattr(job, "status", None) == "CANCELLED":
+            return "failed"
+        if job.cancel_requested:
             self._finish(job, "CANCELLED", "cancelled_by_user")
             return "failed"
+        if isinstance(job, SandboxJob) and job.status != "STARTING":
+            return "skipped"
         if job.attempt > MAX_JOB_ATTEMPTS:
             self._finish(job, "FAILED", "max_attempts_reached")
             return "failed"
@@ -868,6 +998,9 @@ class SandboxSchedulerService:
                     return "failed"
             self._execute_job(job)
             return "started"
+        except JobOwnershipLost:
+            self.db.rollback()
+            return "lost_ownership"
         except AppError as exc:
             if exc.code in CAPACITY_CODES:
                 job.status = "QUEUED"
@@ -968,7 +1101,8 @@ class SandboxSchedulerService:
         self, *, workspace_id: str | None = None, owner_user_id: str | None = None,
         chat_session_id: str | None = None, exclude_job_id: str | None = None,
     ) -> int:
-        conditions = [SandboxJob.kind == "subagent", SandboxJob.status.in_(("STARTING", "RUNNING"))]
+        # Claims waiting in the executor must not reserve each other's quota.
+        conditions = [SandboxJob.kind == "subagent", SandboxJob.status == "RUNNING"]
         if exclude_job_id is not None:
             conditions.append(SandboxJob.id != exclude_job_id)
         if workspace_id is not None:
@@ -1003,29 +1137,41 @@ class SandboxSchedulerService:
         """Run one claimed sub-agent job through the durable executor."""
         from app.services.sandbox_agent_executor import execute_subagent_job
 
+        self._lock_owned_job(job)
         payload = job.payload_json or {}
         task_id = payload.get("task_id")
         if not isinstance(task_id, str) or not task_id:
             self._finish(job, "FAILED", "invalid_job", "subagent payload missing task_id")
             return
         task = self.db.get(SandboxAgentTask, task_id)
-        if (
-            task is None
-            or task.workspace_id != job.workspace_id
-            or task.owner_user_id != job.owner_user_id
-            or task.chat_session_id != job.chat_session_id
-        ):
+        if not _task_matches_job(task, job):
             self._finish(job, "FAILED", "invalid_job", "subagent task not found")
             return
+        if getattr(self, "_claim_token", None):
+            from app.domain.models import User, Workspace
+            # Serialize admission across all of this user's/workspace's jobs on
+            # PostgreSQL too; SQLite is already serialized by the claim write.
+            self.db.execute(select(User.id).where(User.id == job.owner_user_id).with_for_update())
+            self.db.execute(select(Workspace.id).where(Workspace.id == job.workspace_id).with_for_update())
         quota_reason = self._subagent_quota_exceeded(job)
         if quota_reason:
             job.status = "QUEUED"
             job.reason = quota_reason
+            job.attempt = max(0, int(job.attempt or 0) - 1)
             job.available_at = utc_now() + timedelta(seconds=5)
             self.db.commit()
             return
-        job.status = "RUNNING"
-        job.started_at = utc_now()
+        if isinstance(job, SandboxJob):
+            claimed = self.db.execute(update(SandboxJob).where(
+                SandboxJob.id == job.id, SandboxJob.status == "STARTING",
+                SandboxJob.cancel_requested.is_(False),
+            ).values(status="RUNNING", started_at=utc_now()))
+            if claimed.rowcount != 1:
+                self.db.rollback()
+                return
+            self.db.refresh(job)
+        else:
+            job.status, job.started_at = "RUNNING", utc_now()
         task.status = "RUNNING"
         task.latest_job_id = job.id
         task.started_at = utc_now()
@@ -1033,8 +1179,12 @@ class SandboxSchedulerService:
 
         def _emit(event_type: str, event_payload: dict[str, Any]) -> None:
             try:
+                self._lock_owned_job(job)
                 append_agent_event(self.db, task, event_type, event_payload)
                 self.db.commit()
+            except JobOwnershipLost:
+                self.db.rollback()
+                raise
             except Exception:  # noqa: BLE001 - event persistence must not kill the run
                 self.db.rollback()
                 logger.exception("failed to persist sub-agent event %s", event_type)
@@ -1042,6 +1192,7 @@ class SandboxSchedulerService:
         claimed_attempt = job.attempt
 
         def _save_checkpoint(checkpoint: dict[str, Any]) -> None:
+            self._lock_owned_job(job)
             payload = {**dict(job.payload_json or {}), "_resume_checkpoint": checkpoint}
             changed = self.db.execute(update(SandboxJob).where(
                 SandboxJob.id == job.id, SandboxJob.status == "RUNNING",
@@ -1058,8 +1209,12 @@ class SandboxSchedulerService:
         retry = outcome.status == "RETRYING" and job.attempt < MAX_JOB_ATTEMPTS
         status = "QUEUED" if retry else ("FAILED" if outcome.status == "RETRYING" else outcome.status)
         # Cancellation/revision may have arrived while the model was disconnected.
+        self._lock_owned_job(job)
         self.db.refresh(job)
         self.db.refresh(task)
+        if not _task_matches_job(task, job):
+            self._finish(job, "CANCELLED", "superseded_job")
+            return
         if job.cancel_requested or job.status == "CANCELLED" or task.status == "CANCELLED":
             retry, status = False, "CANCELLED"
         task.status = status
@@ -1114,6 +1269,7 @@ class SandboxSchedulerService:
         self._finish(job, status, outcome.error_class, outcome.error_message)
 
     def _execute_agent_command(self, job: SandboxJob) -> None:
+        self._lock_owned_job(job)
         from app.domain.schemas.sandbox import SandboxAgentCommandRequest
         from app.services.sandbox import SandboxAgentWorkspaceService
 
@@ -1170,6 +1326,7 @@ class SandboxSchedulerService:
         error_class: str | None,
         error_message: str | None = None,
     ) -> None:
+        self._lock_owned_job(job)
         job.status = status
         job.reason = error_class
         job.error_class = error_class
@@ -1180,7 +1337,7 @@ class SandboxSchedulerService:
         if job.kind == "subagent" and status in {"FAILED", "CANCELLED"}:
             task_id = (job.payload_json or {}).get("task_id")
             task = self.db.get(SandboxAgentTask, task_id) if task_id else None
-            if task is not None and task.status in {"QUEUED", "STARTING", "RUNNING", "PAUSED"}:
+            if _task_matches_job(task, job) and task.status in {"QUEUED", "STARTING", "RUNNING", "PAUSED"}:
                 task.status, task.status_reason = status, error_class
                 task.finished_at = job.finished_at
                 append_agent_event(self.db, task, status.lower(), {

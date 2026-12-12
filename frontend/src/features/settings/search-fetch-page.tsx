@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useSettingsDirty } from '@/lib/settings-dirty';
 import { AdvancedSettings, SettingsSection } from './settings-primitives';
 import { useEffect, useMemo, useState, type FormEvent } from "react";
@@ -71,11 +72,11 @@ const FETCH_CHANNEL_LABELS: Record<WebFetchChannel, string> = {
 };
 
 const STATUS_FILTERS: Array<{ value: string; label: string }> = [
-  { value: "", label: "全部" },
-  { value: "pending", label: "待审批" },
-  { value: "approved", label: "已允许" },
-  { value: "denied", label: "已拒绝" },
-  { value: "expired", label: "已过期" },
+  { value: "", get label() { return translateUi("全部", "All") } },
+  { value: "pending", get label() { return translateUi("待审批", "Awaiting approval") } },
+  { value: "approved", get label() { return translateUi("已允许", "Allowed") } },
+  { value: "denied", get label() { return translateUi("已拒绝", "Denied") } },
+  { value: "expired", get label() { return translateUi("已过期", "Expired") } },
   { value: "consumed", label: "已消费" },
 ];
 
@@ -93,11 +94,12 @@ function DecisionButtons({
   onDecide: (decision: EgressAuthorizationDecision) => void;
   busy: boolean;
 }) {
+  useUiLocale();
   if (request.status !== "pending") return null;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Button disabled={busy} onClick={() => onDecide("allow_once")} size="sm" variant="outline">
-        允许一次
+        {translateUi("允许一次", "Allow once")}
       </Button>
       <Button
         disabled={busy}
@@ -106,10 +108,10 @@ function DecisionButtons({
         title="写入工作区出站允许列表"
         variant="outline"
       >
-        总是允许
+        {translateUi("总是允许", "Always allow")}
       </Button>
       <Button disabled={busy} onClick={() => onDecide("deny")} size="sm" variant="outline">
-        拒绝
+        {translateUi("拒绝", "Deny")}
       </Button>
     </div>
   );
@@ -117,6 +119,7 @@ function DecisionButtons({
 
 /** 网页抓取通道设置（工作区级：沙箱开关 + 通道优先级）。 */
 function FetchChannelSettings() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({
     queryKey: ["fetch-authorization-settings"],
@@ -248,7 +251,7 @@ function FetchChannelSettings() {
           status={data?.effective_channel ? "healthy" : "failed"}
         />
         <Button disabled={!dirty || save.isPending} onClick={() => save.mutate({ sandbox_enabled: sandboxEnabled, priority })} size="sm">
-          {save.isPending ? "保存中…" : "保存设置"}
+          {save.isPending ? translateUi("保存中…", "Saving…") : "保存设置"}
         </Button>
       </div>
     </div>
@@ -257,6 +260,7 @@ function FetchChannelSettings() {
 
 /** 出站审批：待审批队列 + 新建请求 + 历史记录。 */
 function EgressApprovalQueue() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const { workspaceId = "" } = useParams();
   const [statusFilter, setStatusFilter] = useState("");
@@ -354,10 +358,10 @@ function EgressApprovalQueue() {
       await invalidate();
       const label =
         decision === "allow_once"
-          ? "允许一次"
+          ? translateUi("允许一次", "Allow once")
           : decision === "allow_always"
-            ? "总是允许"
-            : "拒绝";
+            ? translateUi("总是允许", "Always allow")
+            : translateUi("拒绝", "Deny");
       const failed = selectedPending.length - okIds.length;
       if (failed === 0) toast.success(`已${label} ${okIds.length} 条出站请求`);
       else if (okIds.length > 0) toast.warning(`已${label} ${okIds.length} 条，${failed} 条失败`);
@@ -415,7 +419,7 @@ function EgressApprovalQueue() {
                 variant={selection.multiSelect ? "secondary" : "outline"}
               >
                 <SquareCheck className="size-4" />
-                {selection.multiSelect ? "退出多选" : "多选"}
+                {selection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
               </Button>
             ) : null}
           </div>
@@ -449,7 +453,7 @@ function EgressApprovalQueue() {
               全选本页待审批
             </label>
             <span className="tabular-nums text-muted-foreground">
-              已选 {selection.selectedCount} 条
+              {translateUi("已选", "Selected ")} {selection.selectedCount} {translateUi("条", " items")}
             </span>
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
               <Button
@@ -459,7 +463,7 @@ function EgressApprovalQueue() {
                 type="button"
                 variant="outline"
               >
-                允许一次
+                {translateUi("允许一次", "Allow once")}
               </Button>
               <Button
                 disabled={batchBusy || !selectedPending.length}
@@ -475,7 +479,7 @@ function EgressApprovalQueue() {
                 type="button"
                 variant="outline"
               >
-                总是允许
+                {translateUi("总是允许", "Always allow")}
               </Button>
               <Button
                 disabled={batchBusy || !selectedPending.length}
@@ -521,7 +525,7 @@ function EgressApprovalQueue() {
                     ) : null}
                     <code className="text-sm font-semibold">{request.hostname}</code>
                     <StatePill status={request.status} />
-                    {request.allow_always && <Badge variant="outline">总是允许</Badge>}
+                    {request.allow_always && <Badge variant="outline">{translateUi("总是允许", "Always allow")}</Badge>}
                     {request.decided_by === "system:allowlist" && <Badge variant="outline">白名单自动放行</Badge>}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -560,7 +564,7 @@ function EgressApprovalQueue() {
       <div className="flex justify-end">
         <Button disabled={approvals.isFetching} onClick={() => void approvals.refetch()} size="sm" variant="ghost">
           <RefreshCcw className="size-4" />
-          刷新
+          {translateUi("刷新", "Refresh")}
         </Button>
       </div>
       {dialog}
@@ -570,6 +574,7 @@ function EgressApprovalQueue() {
 
 /** 我的个人白名单：聊天授权卡片「以后都允许」写入的域名（仅当前用户）。 */
 function PersonalFetchAllowlist() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const { workspaceId = "" } = useParams();
   const queryKey = [
@@ -603,7 +608,7 @@ function PersonalFetchAllowlist() {
       <div className="flex items-center justify-between gap-3 text-sm text-destructive">
         <span>{policy.error.message || "个人白名单读取失败"}</span>
         <Button onClick={() => void policy.refetch()} size="sm" variant="outline">
-          重试
+          {translateUi("重试", "Retry")}
         </Button>
       </div>
     );
@@ -641,27 +646,28 @@ function PersonalFetchAllowlist() {
 }
 
 const FETCH_STATUS_FILTERS: Array<{ value: string; label: string }> = [
-  { value: "", label: "全部" },
-  { value: "pending", label: "待审批" },
-  { value: "approved", label: "已允许" },
-  { value: "denied", label: "已拒绝" },
+  { value: "", get label() { return translateUi("全部", "All") } },
+  { value: "pending", get label() { return translateUi("待审批", "Awaiting approval") } },
+  { value: "approved", get label() { return translateUi("已允许", "Allowed") } },
+  { value: "denied", get label() { return translateUi("已拒绝", "Denied") } },
 ];
 
 const FETCH_STATUS_LABELS: Record<string, string> = {
-  pending: "待审批",
-  approved: "已允许",
-  denied: "已拒绝",
+  get pending() { return translateUi("待审批", "Awaiting approval") },
+  get approved() { return translateUi("已允许", "Allowed") },
+  get denied() { return translateUi("已拒绝", "Denied") },
 };
 
 function decisionLabel(decision: string | null): string | null {
-  if (decision === "allow_once") return "允许一次";
+  if (decision === "allow_once") return translateUi("允许一次", "Allow once");
   if (decision === "allow_always") return "已入个人白名单";
-  if (decision === "deny") return "已拒绝";
+  if (decision === "deny") return translateUi("已拒绝", "Denied");
   return null;
 }
 
 /** 网页抓取审批记录：聊天内授权卡片的持久化历史（fetch_authorization_requests）。 */
 function FetchApprovalHistory() {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -806,7 +812,7 @@ function FetchApprovalHistory() {
           variant="ghost"
         >
           <RefreshCcw className="size-4" />
-          刷新
+          {translateUi("刷新", "Refresh")}
         </Button>
       </div>
     </Surface>
@@ -815,6 +821,7 @@ function FetchApprovalHistory() {
 
 /** 前端沙箱联网审计：MagicCard / HTML 预览沙箱的免审批网络直连记录。 */
 function SandboxNetAuditHistory() {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const queryPrefix = workspaceResourcePrefix(workspaceId, "sandbox-net-audit");
   const audit = useQuery({
@@ -860,7 +867,7 @@ function SandboxNetAuditHistory() {
                         ? "已拦截"
                         : status != null
                           ? status < 400
-                            ? "成功"
+                            ? translateUi("成功", "Succeeded")
                             : status < 500
                               ? `错误 ${status}`
                               : `失败 ${status}`
@@ -877,7 +884,7 @@ function SandboxNetAuditHistory() {
                   <span>时间：{formatTime(entry.created_at)}</span>
                   {size ? <span>大小：{size}</span> : null}
                   {entry.outcome === "denied" && typeof details.reason === "string" ? (
-                    <span>原因：{details.reason}</span>
+                    <span>{translateUi("原因：", "Reason: ")}{details.reason}</span>
                   ) : null}
                 </div>
               </li>
@@ -893,7 +900,7 @@ function SandboxNetAuditHistory() {
           variant="ghost"
         >
           <RefreshCcw className="size-4" />
-          刷新
+          {translateUi("刷新", "Refresh")}
         </Button>
       </div>
     </Surface>
@@ -905,6 +912,7 @@ function SandboxNetAuditHistory() {
  * 网页抓取通道 + 出站审批。替代原「访问与审批」「Egress 审批」「搜索与研究」。
  */
 function BrowserProfilesSection() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const profilesQuery = useQuery({
     queryKey: ["browser-profiles"],
@@ -964,7 +972,7 @@ function BrowserProfilesSection() {
       invalidate();
       toast.success("Profile 已删除");
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "删除失败"),
+    onError: (err) => toast.error(err instanceof Error ? err.message : translateUi("删除失败", "Failed to delete")),
   });
 
   const items = profilesQuery.data?.items ?? [];
@@ -1011,7 +1019,7 @@ function BrowserProfilesSection() {
           onClick={() => createMutation.mutate()}
         >
           <Plus className="mr-1.5 h-3.5 w-3.5" />
-          {createMutation.isPending ? "创建中…" : "创建 Profile"}
+          {createMutation.isPending ? translateUi("创建中…", "Creating…") : "创建 Profile"}
         </Button>
       </div>
       {profilesQuery.isPending ? (
@@ -1054,7 +1062,7 @@ function BrowserProfilesSection() {
                       disabled={revokeMutation.isPending}
                       onClick={() => revokeMutation.mutate(item.id)}
                     >
-                      撤销
+                      {translateUi("撤销", "Undo")}
                     </Button>
                   ) : null}
                   <Button
@@ -1063,7 +1071,7 @@ function BrowserProfilesSection() {
                     disabled={deleteMutation.isPending}
                     onClick={() => deleteMutation.mutate(item.id)}
                   >
-                    删除
+                    {translateUi("删除", "Delete")}
                   </Button>
                 </div>
               </div>
@@ -1076,7 +1084,7 @@ function BrowserProfilesSection() {
                     onChange={(e) => setEditingStateText(e.target.value)}
                   />
                   <div className="flex justify-end gap-2">
-                    <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>取消</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>{translateUi("取消", "Cancel")}</Button>
                     <Button
                       size="sm"
                       disabled={!editingStateText.trim() || updateStateMutation.isPending}
@@ -1096,6 +1104,7 @@ function BrowserProfilesSection() {
 }
 
 export function SearchFetchPage() {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const egressPrefix = workspaceResourcePrefix(workspaceId, "egress-approvals");
   const pending = useQuery({
@@ -1121,7 +1130,7 @@ export function SearchFetchPage() {
           <StatePill
             label={
               pending.isLoading
-                ? "读取中…"
+                ? translateUi("读取中…", "Loading…")
                 : pendingItems.length
                   ? `${pendingItems.length} 条待审批`
                   : "无待审批"

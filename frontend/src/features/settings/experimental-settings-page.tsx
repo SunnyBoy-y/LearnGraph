@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { updateSetting } from '@/api/settings'
 import { FlaskConical } from 'lucide-react'
@@ -12,6 +13,7 @@ import { SettingRow, SettingsSection } from './settings-primitives'
 import { useExperimentalFeatures } from './use-experimental-features'
 
 export function ExperimentalSettingsPage() {
+  useUiLocale();
   const { workspaceId } = useAuth()
   const queryClient = useQueryClient()
   const { settings, livingAgentEnabled } = useExperimentalFeatures()
@@ -31,7 +33,7 @@ export function ExperimentalSettingsPage() {
   })
 
   return <PageFrame>
-    <PageIntro title="实验性功能" />
+    <PageIntro title={translateUi("实验性功能", "Experimental")} />
     <p className="mb-4 flex items-center gap-2 rounded-lg bg-muted px-3 py-2.5 text-sm text-muted-foreground">
       <FlaskConical aria-hidden className="size-4 shrink-0" />
       实验性功能，还不完善。

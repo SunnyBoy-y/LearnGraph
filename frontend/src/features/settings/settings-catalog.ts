@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 /** Audited against the existing forms and API payloads. Metadata never changes persistence keys. */
 export type SettingScope = 'workspace' | 'session' | 'account' | 'device' | 'organization' | 'deployment'
 export type SettingsCategory = 'general' | 'conversation' | 'memory' | 'voice' | 'models' | 'tools' | 'experimental' | 'workspace' | 'account' | 'data' | 'about'
@@ -27,8 +28,8 @@ export const settingsCatalog: SettingMetadata[] = [
   entry('stickers.pipeline', '视觉模型自动分析表情配字、情绪与适用场景', 'conversation', '表情包', 'account', '对话与学习', '/stickers/pipeline'),
   entry('ui.preferences', '显示模式与主题配色', 'general', '外观', 'workspace', '工作区设置', 'ui.preferences.theme / colorTheme / customColor'),
   ...['base_style', 'warmth', 'enthusiasm', 'headings_and_lists', 'emoji', 'verbosity'].map((key, i) =>
-    entry(`response-style.${key}`, ['基础风格', '温和体贴', '热情洋溢', '标题和列表', '表情符号', '回答详细度'][i],
-      'general', '回答风格', 'workspace', '个性化', `chat.response_style.${key}`, 'explicit')),
+    entry(`response-style.${key}`, [translateUi("基础风格", "Base style"), '温和体贴', '热情洋溢', '标题和列表', '表情符号', '回答详细度'][i],
+      'general', translateUi("回答风格", "Response style"), 'workspace', '个性化', `chat.response_style.${key}`, 'explicit')),
   entry('chat.default_response_mode', '默认响应模式', 'conversation', '默认行为', 'workspace', '工作区设置'),
   entry('chat.suggested_prompts', '生成下一步问题提示', 'conversation', '默认行为', 'workspace', '工作区设置'),
   entry('chat.thinking_chain_default', '思考过程默认显示状态', 'conversation', '默认行为', 'workspace', '工作区设置'),
@@ -65,7 +66,7 @@ export const settingsCatalog: SettingMetadata[] = [
     ['chat.auto_title_model', '生成标题模型'], ['chat.suggested_prompts_model', '生成下一步问题提示模型'],
     ['chat.dictation_cleanup_model', '语音转写整理模型'], ['practice.exercise_model', '练习出题与判分模型'],
     ['learning.package_model', '教学包生成模型'],
-  ].map(([key, title]) => entry(key, title, 'models', '任务模型分配', 'workspace', '工作区设置 → 功能模型')),
+  ].map(([key, title]) => entry(key, title, 'models', translateUi("任务模型分配", "Task models"), 'workspace', '工作区设置 → 功能模型')),
   entry('memory.model', '记忆整理与会话摘要模型', 'models', '任务模型分配', 'workspace', '工作区设置 / 记忆弹窗', '/memory/enhancement: extraction + summarization provider_id, model_id, follow_conversation'),
   entry('embedding.model', 'Embedding Provider、已发现模型与手动模型 ID', 'models', '任务模型分配', 'workspace', '工作区设置 / 记忆高级设置', '/memory/enhancement: embedding.provider_id, embedding.model_id', 'immediate', '切换已有索引模型前确认；索引管理链接到记忆与检索'),
   entry('voice-asr-binding', '实时语音识别的专用服务与模型绑定', 'models', '服务连接 → 语音转写', 'workspace', '模型与服务', 'models.functional_defaults.realtime_transcription', 'explicit'),

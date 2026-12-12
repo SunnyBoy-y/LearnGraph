@@ -1,12 +1,14 @@
 param(
   [string]$Flutter = 'flutter',
   [switch]$PayloadOnly,
-  [switch]$ReuseFrontend
+  [switch]$ReuseFrontend,
+  [string]$FrontendDirectory = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $frontend = Join-Path $root 'frontend'
 $backend = Join-Path $root 'backend'
+$ui = if ($FrontendDirectory) { [IO.Path]::GetFullPath($FrontendDirectory) } else { Join-Path $frontend 'dist' }
 
 function Run([string]$Executable, [string[]]$Argv) {
     & $Executable @Argv
@@ -15,25 +17,29 @@ function Run([string]$Executable, [string[]]$Argv) {
 function Copy-Tree([string]$Source, [string]$Target, [string[]]$Extra = @()) {
     & robocopy.exe $Source $Target /E /XJ /R:2 /W:1 /NFL /NDL /NP @Extra | Out-Host
     if ($LASTEXITCODE -ge 8) { throw "Cannot copy $Source" }
+    $global:LASTEXITCODE = 0
 }
 $stage = Join-Path $PSScriptRoot ('build\standalone-' + [guid]::NewGuid().ToString('N'))
+if (!$ReuseFrontend -and !$FrontendDirectory) { $ui = Join-Path $stage 'frontend-build\dist' }
 $hostRoot = Join-Path $stage 'desktop-host'
 $pythonRoot = Join-Path $hostRoot 'python'
 New-Item -ItemType Directory -Path $hostRoot | Out-Null
 if (!$ReuseFrontend) {
-    Push-Location $frontend
+    $frontendBuild = Join-Path $stage 'frontend-build'
+    Copy-Tree $frontend $frontendBuild @('/XD', 'node_modules', 'dist', '.git', '/XF', '.env.local', '.env.desktop.local')
+    Push-Location $frontendBuild
     try {
         # Override a local Vite .env so API calls remain same-origin.
         $oldApiBase = $env:VITE_API_BASE_URL
         $env:VITE_API_BASE_URL = '/api/v1'
         Run 'npm.cmd' @('ci', '--no-audit', '--no-fund')
-        Run 'npm.cmd' @('run', 'build', '--', '--mode', 'desktop')
+        Run 'npm.cmd' @('run', 'build', '--', '--mode', 'desktop', '--outDir', $ui)
     } finally {
         $env:VITE_API_BASE_URL = $oldApiBase
         Pop-Location
     }
 }
-if (!(Test-Path (Join-Path $frontend 'dist\index.html'))) { throw 'Frontend build missing' }
+if (!(Test-Path (Join-Path $ui 'index.html'))) { throw 'Frontend build missing' }
 if (!$PayloadOnly) {
     Push-Location $PSScriptRoot
     try {
@@ -58,12 +64,17 @@ try {
                '--target', (Join-Path $pythonRoot 'Lib\site-packages'), '--require-hashes', '-r', $req)
 } finally { Pop-Location }
 Copy-Tree (Join-Path $backend 'app') (Join-Path $hostRoot 'app') @('/XD', '__pycache__')
+# Reuse the bounded MCP protocol without copying container scripts or images.
+$protocolRoot = Join-Path $hostRoot 'sandbox'
+New-Item -ItemType Directory -Path $protocolRoot | Out-Null
+Copy-Item -LiteralPath (Join-Path $backend 'sandbox\mcp_session.py') -Destination $protocolRoot
 # These directories are replaced as a unit on release updates. Precompile hot imports
 # so a clean install does not have to build their caches while the workspace opens.
 $libs = Join-Path $pythonRoot 'Lib\site-packages'
 $hot = @((Join-Path $hostRoot 'app')) + (@('sqlalchemy','fastapi','uvicorn','starlette','pydantic','anyio','alembic','httpx','httpcore') | ForEach-Object { Join-Path $libs $_ } | Where-Object { Test-Path -LiteralPath $_ })
 Run (Join-Path $pythonRoot 'python.exe') (@('-I','-m','compileall','-q','-j','4','--invalidation-mode','unchecked-hash','-s',$hostRoot) + $hot)
-Copy-Tree (Join-Path $frontend 'dist') (Join-Path $hostRoot 'ui')
+Copy-Tree $ui (Join-Path $hostRoot 'ui')
+if (!$ReuseFrontend) { Remove-Item -LiteralPath $frontendBuild -Recurse -Force }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'host\desktop_host.py'), (Join-Path $root 'VERSION') -Destination $hostRoot
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $stage
 Write-Output $stage

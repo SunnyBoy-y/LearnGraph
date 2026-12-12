@@ -307,6 +307,28 @@ def test_profile_schema_requires_overview_sources_and_dimensions() -> None:
     assert "dimensions" in props
     dim_items = props["dimensions"]["items"]
     assert dim_items["required"] == ["key", "title", "paragraphs"]
+    assert "enum" not in dim_items["properties"]["key"]
+    assert "不套固定模板" in dim_items["properties"]["title"]["description"]
+
+
+def test_profile_marks_previous_topic_template_stale_without_losing_prose(db: Session) -> None:
+    from app.core.config import Settings
+    from app.services.memory_profile import MemoryProfileService, _atom_fingerprint
+
+    db.add(m.MemoryProfileSnapshot(
+        workspace_id=WORKSPACE, owner_subject_id=ACTOR, version=1, status="ready",
+        prompt_version="memory-profile-v3", source_fingerprint=_atom_fingerprint([]),
+        markdown="上一版摘要仍可阅读。",
+        structured_sections=[{"kind": "overview", "heading": "概览", "paragraphs": [
+            {"id": "overview", "text": "上一版摘要仍可阅读。", "atom_ids": []},
+        ]}],
+    ))
+    db.commit()
+    service = MemoryProfileService(db, db.get(m.Workspace, WORKSPACE), ACTOR, Settings())
+    view = service.get_profile()
+    assert view.status == "stale"
+    assert view.stale_reason == "summary_format_updated"
+    assert view.overview == "上一版摘要仍可阅读。"
 
 
 def test_profile_view_renders_overview_and_dimensions(db: Session) -> None:
@@ -665,11 +687,13 @@ def test_large_memory_refresh_generates_verified_report_and_retries_immediately(
             assert estimate_tokens(prompt) > 12_000
             assert '"id": "A1"' in prompt and "report-159" not in prompt
             assert "当前时间：" in prompt and "不得写成当前/未来安排" in prompt
+            assert "不得套用固定模板或预设分类表" in prompt
+            assert "long_term_direction/learning_style" not in prompt
             return OpenAICompatibleChatProvider._validate_structured_result({
                 "overview": f"你倾向于通过例子与练习理解概念（{selected_ref}）。",
                 "overview_atom_ids": [selected_ref],
                 "dimensions": [{
-                    "key": "learning_style", "title": "学习方式",
+                    "key": "examples_and_practice", "title": "例子与练习",
                     # Prose length and citation count are editorial targets,
                     # not structural errors that should discard a valid report.
                     "paragraphs": [{"text": "你喜欢先看具体例子，再通过练习理解概念。" * 20, "atom_ids": [selected_ref] * 14}],
@@ -687,6 +711,8 @@ def test_large_memory_refresh_generates_verified_report_and_retries_immediately(
     assert view.status == "ready" and view.version == 2
     assert view.overview == "你倾向于通过例子与练习理解概念。"
     assert len(view.dimensions) == 1 and view.source_count == 160
+    assert view.dimensions[0].key == "examples_and_practice"
+    assert view.dimensions[0].title == "例子与练习"
     assert model.generate_json.call_count == 2 and billing.record_usage.call_count == 2
     snapshot = db.get(m.MemoryProfileSnapshot, view.id)
     assert snapshot.claim_atom_map["overview"] == ["report-159"]

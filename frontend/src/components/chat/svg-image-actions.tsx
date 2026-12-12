@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { Copy, Download } from "lucide-react";
 
@@ -38,18 +39,18 @@ export async function downloadSvgImageBlob(blob: Blob, filename: string) {
 
 async function copyImage(source: string) {
   if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
-    toast.error("当前浏览器不支持复制图片，请改用下载 PNG");
+    toast.error(translateUi("当前浏览器不支持复制图片，请改用下载 PNG", "This browser cannot copy images. Download the PNG instead"));
     return;
   }
   const png = svgToPng(source);
   try {
     // Start the clipboard write during the gesture, before PNG encoding finishes.
     await navigator.clipboard.write([new ClipboardItem({ [PNG]: png })]);
-    toast.success("图片已复制");
+    toast.success(translateUi("图片已复制", "Image copied"));
   } catch {
     // Permission denial may reject before the clipboard reads the image promise.
     void png.catch(() => {});
-    toast.error("未能复制图片，请允许剪贴板访问或改用下载 PNG");
+    toast.error(translateUi("未能复制图片，请允许剪贴板访问或改用下载 PNG", "Unable to copy image. Allow clipboard access or download the PNG"));
   }
 }
 
@@ -64,7 +65,7 @@ export function svgImageActions({ source, title, filename, downloadOriginal, dow
     try {
       await downloadOriginal();
     } catch {
-      toast.error("SVG 下载失败，请重试");
+      toast.error(translateUi("SVG 下载失败，请重试", "SVG download failed. Please retry"));
     }
   };
   const png = async () => {
@@ -72,17 +73,17 @@ export function svgImageActions({ source, title, filename, downloadOriginal, dow
       const blob = await svgToPng(source);
       await downloadSvgImageBlob(blob, `${filename.replace(/\.svgz?$/i, "")}.png`);
     } catch {
-      toast.error("PNG 下载失败，请重试或下载 SVG");
+      toast.error(translateUi("PNG 下载失败，请重试或下载 SVG", "PNG download failed. Retry or download the SVG"));
     }
   };
   return {
-    copy: { id: "copy-image", label: "复制图片", ariaLabel: `复制图片 ${title}`, icon: <Copy />, onSelect: () => void copyImage(source) },
+    copy: { id: "copy-image", label: translateUi("复制图片", "Copy image"), ariaLabel: `复制图片 ${title}`, icon: <Copy />, onSelect: () => void copyImage(source) },
     download: {
-      id: "download", label: "下载", ariaLabel: `下载 ${title}`, disabled: downloading,
+      id: "download", label: translateUi("下载", "Download"), ariaLabel: `下载 ${title}`, disabled: downloading,
       icon: <Download />,
       children: [
-        { id: "download-svg", label: "下载 SVG", onSelect: () => void original() },
-        { id: "download-png", label: "下载 PNG", onSelect: () => void png() },
+        { id: "download-svg", label: translateUi("下载 SVG", "Download SVG"), onSelect: () => void original() },
+        { id: "download-png", label: translateUi("下载 PNG", "Download PNG"), onSelect: () => void png() },
       ],
     },
   };

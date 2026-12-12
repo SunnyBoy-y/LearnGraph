@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { History, Info, MoreHorizontal, Pencil, RotateCcw, Trash2 } from 'lucide-react'
@@ -90,6 +91,7 @@ export function MemoryAllList({
   onRestoreRevision: (item: MemoryEntry, revision: number) => void
   onUpdate: (id: string, payload: Parameters<typeof updateMemory>[1]) => Promise<void>
 }) {
+  useUiLocale();
   const [category, setCategory] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
@@ -222,7 +224,7 @@ export function MemoryAllList({
             size="sm"
             variant={category === null ? 'default' : 'outline'}
           >
-            全部
+            {translateUi("全部", "All")}
             <span className="ml-1.5 font-mono text-[10px] tabular-nums">{groupCount}</span>
           </Button>
           {options.map((label) => (
@@ -267,14 +269,14 @@ export function MemoryAllList({
             全选当前分类
           </label>
           <span aria-live="polite" className="text-xs text-muted-foreground">
-            已选 {selected.length} 条
+            {translateUi("已选", "Selected ")} {selected.length} {translateUi("条", " items")}
           </span>
           {selected.length > visibleSelected ? (
             <span className="text-xs text-muted-foreground">
-              （另有 {selected.length - visibleSelected} 条不在本页）
+              {translateUi("（另有", " (plus ")} {selected.length - visibleSelected} 条不在本页）
             </span>
           ) : null}
-          {selected.length ? <Button disabled={busy} onClick={clearSelection} size="sm" variant="ghost">取消选择</Button> : null}
+          {selected.length ? <Button disabled={busy} onClick={clearSelection} size="sm" variant="ghost">{translateUi("取消选择", "Deselect")}</Button> : null}
           <Button className="ml-auto" disabled={busy || !selected.length} onClick={() => setDeleteTarget(selected)} size="sm" variant="destructive">
             <Trash2 className="size-3.5" />{busy ? '处理中…' : '删除所选'}
           </Button>
@@ -345,8 +347,8 @@ export function MemoryAllList({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
-            <Button disabled={busy} onClick={() => void confirmDelete()} variant="destructive">{busy ? '删除中…' : '确认删除'}</Button>
+            <AlertDialogCancel disabled={busy}>{translateUi("取消", "Cancel")}</AlertDialogCancel>
+            <Button disabled={busy} onClick={() => void confirmDelete()} variant="destructive">{busy ? '删除中…' : translateUi("确认删除", "Confirm deletion")}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -377,6 +379,7 @@ function MemoryListRow({
   onRestoreRevision: (revision: number) => void
   onUpdate: (payload: Parameters<typeof updateMemory>[1]) => Promise<void>
 }) {
+  useUiLocale();
   const [revisionOpen, setRevisionOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const readOnly = item.view_source === 'event'
@@ -401,7 +404,7 @@ function MemoryListRow({
           {sourceCount ? (
             <>
               <span className="text-border">·</span>
-              <span>{sourceCount} 个来源</span>
+              <span>{sourceCount} {translateUi("个来源", " sources")}</span>
             </>
           ) : null}
           {updated ? (
@@ -447,7 +450,7 @@ function MemoryListRow({
               onSelect={() => setDeleteOpen(true)}
               variant="destructive"
             >
-              <Trash2 className="size-3.5" />删除
+              <Trash2 className="size-3.5" />{translateUi("删除", "Delete")}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -486,9 +489,9 @@ function MemoryListRow({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel>
             <AlertDialogAction disabled={busy} onClick={onDelete} variant="destructive">
-              确认删除
+              {translateUi("确认删除", "Confirm deletion")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -544,11 +547,12 @@ function RevisionRow({
   revision: MemoryRevision
   onRestore: (revision: number) => void
 }) {
+  useUiLocale();
   return (
     <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center">
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
-          <p className="font-mono text-xs">版本 {revision.revision}</p>
+          <p className="font-mono text-xs">{translateUi("版本", "Version")} {revision.revision}</p>
           <Badge variant="outline">{revision.operation}</Badge>
           {revision.is_active ? <Badge>当前</Badge> : null}
         </div>
@@ -582,6 +586,7 @@ function EditMemoryDialog({
   workspaceId: string
   onUpdate: (payload: Parameters<typeof updateMemory>[1]) => Promise<void>
 }) {
+  useUiLocale();
   const [open, setOpen] = useState(false)
   const detail = useQuery({
     queryKey: workspaceQueryKey(workspaceId, 'memory', 'detail', item.id),
@@ -628,7 +633,7 @@ function EditMemoryDialog({
     <Dialog onOpenChange={setOpen} open={open}>
       <DialogTrigger asChild>
         <Button size="xs" variant="ghost">
-          <Pencil className="size-3" />编辑
+          <Pencil className="size-3" />{translateUi("编辑", "Edit")}
         </Button>
       </DialogTrigger>
       <DialogContent>
@@ -654,7 +659,7 @@ function EditMemoryDialog({
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor={`memory-content-${item.id}`}>内容</Label>
+                <Label htmlFor={`memory-content-${item.id}`}>{translateUi("内容", "Content")}</Label>
                 <Textarea
                   className="min-h-48 font-mono text-xs"
                   id={`memory-content-${item.id}`}
@@ -690,7 +695,7 @@ function EditMemoryDialog({
           )}
           <DialogFooter>
             <Button disabled={busy || detail.isPending || !title.trim() || !content.trim()} type="submit">
-              保存
+              {translateUi("保存", "Save")}
             </Button>
           </DialogFooter>
         </form>

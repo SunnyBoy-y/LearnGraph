@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { LoadingState, ErrorState } from '@/components/shared/page-elements';
 import { useSettingsDirty } from '@/lib/settings-dirty';
 import { useEffect, useMemo, useState } from "react";
@@ -78,13 +79,14 @@ function parseStunText(value: string): string[] {
 }
 
 function statusBadge(status: string, enabled: boolean) {
-  if (!enabled) return <Badge variant="secondary">已停用</Badge>;
+  if (!enabled) return <Badge variant="secondary">{translateUi("已停用", "Disabled")}</Badge>;
   if (status === "error") return <Badge variant="destructive">异常</Badge>;
   if (status === "configured") return <Badge>已配置</Badge>;
-  return <Badge variant="secondary">未配置</Badge>;
+  return <Badge variant="secondary">{translateUi("未配置", "Not configured")}</Badge>;
 }
 
 export function VoiceRelayPage() {
+  useUiLocale();
   const queryClient = useQueryClient();
   const currentUser = useQuery({ queryKey: ["auth-me"], queryFn: getCurrentUser });
   const isAdmin = Boolean(currentUser.data?.is_system_admin);
@@ -244,7 +246,7 @@ export function VoiceRelayPage() {
   if (!currentUser.isLoading && !isAdmin) {
     return (
       <div className="space-y-2">
-        <h2 className="text-lg font-medium">语音中继</h2>
+        <h2 className="text-lg font-medium">{translateUi("语音中继", "Voice relay")}</h2>
         <p className="text-xs text-muted-foreground">
           仅终端管理员（系统管理员）可配置全系统通用的语音中继。
         </p>
@@ -260,7 +262,7 @@ export function VoiceRelayPage() {
       <div className="space-y-2">
         <div className="flex items-center gap-2">
           <ServerCog className="h-4 w-4" />
-          <h2 className="text-lg font-medium">语音中继</h2>
+          <h2 className="text-lg font-medium">{translateUi("语音中继", "Voice relay")}</h2>
           {data ? statusBadge(data.status, data.enabled) : null}
         </div>
         <p className="text-sm text-muted-foreground">
@@ -568,7 +570,7 @@ export function VoiceRelayPage() {
               >
                 <span className="break-all font-mono">{probe.url}</span>
                 <span className={probe.ok ? "text-emerald-600" : "text-destructive"}>
-                  {probe.ok ? `可用 ${probe.elapsed_ms}ms` : probe.detail || "不可用"}
+                  {probe.ok ? `可用 ${probe.elapsed_ms}ms` : probe.detail || translateUi("不可用", "Unavailable")}
                 </span>
               </div>
             ))}

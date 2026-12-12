@@ -1,9 +1,10 @@
+import { tx as translateUi } from '@/lib/i18n'
 import type { BillingCurrency } from "@/types/usage";
 
 export function nativeMoney(amount: string | number | null | undefined, currency: BillingCurrency | null | undefined): string {
-  if (amount === null || amount === undefined || !currency) return currency ? "金额待核实 " + currency : "金额待核实";
+  if (amount === null || amount === undefined || !currency) return currency ? "金额待核实 " + currency : translateUi("金额待核实", "Amount unverified");
   const value = String(amount);
-  if (!/^\d+(?:\.\d+)?$/.test(value)) return "金额待核实";
+  if (!/^\d+(?:\.\d+)?$/.test(value)) return translateUi("金额待核实", "Amount unverified");
   const [whole, fraction = ""] = value.split(".");
   // Round the decimal string directly so large amounts and half-cent ties stay exact.
   const cents = (BigInt(whole + fraction.padEnd(2, "0").slice(0, 2)) + (fraction[2] >= "5" ? 1n : 0n))

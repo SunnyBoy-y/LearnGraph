@@ -1,0 +1,195 @@
+.create-project-dialog[data-slot="dialog-content"] {
+  width: min(620px, calc(100vw - 32px));
+  max-width: 620px;
+  padding: 24px;
+  gap: 22px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--popover);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 12%), 0 2px 8px rgb(0 0 0 / 4%);
+  letter-spacing: 0;
+}
+
+.create-project-dialog .create-project-dialog__header {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding-right: 30px;
+}
+
+.create-project-dialog__header-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary) 8%, var(--popover));
+  color: var(--primary);
+}
+
+.create-project-dialog__header-icon svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.7;
+}
+
+.create-project-dialog [data-slot="dialog-title"] {
+  min-width: 0;
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.create-project-dialog > [data-slot="dialog-close"] {
+  top: 22px;
+  right: 20px;
+  color: var(--muted-foreground);
+}
+
+.create-project-dialog .create-project-dialog__form {
+  gap: 18px;
+}
+
+.create-project-dialog__source,
+.create-project-dialog__name {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.create-project-dialog__source > label,
+.create-project-dialog__field-label > label {
+  width: fit-content;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 550;
+}
+
+.create-project-dialog__field-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.create-project-dialog__field-label > span {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.create-project-dialog__directory {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 48px;
+  gap: 10px;
+  padding: 4px 6px 4px 12px;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  background: var(--background);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.create-project-dialog__directory:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 12%, transparent);
+}
+
+.create-project-dialog__drive-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  stroke-width: 1.6;
+}
+
+.create-project-dialog .create-project-dialog__directory input {
+  min-width: 0;
+  height: 36px;
+  flex: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  font-size: 14px;
+  text-align: left;
+}
+
+.create-project-dialog__directory button {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 6px;
+}
+
+.create-project-dialog .create-project-dialog__name input {
+  min-width: 0;
+  height: 42px;
+  border-radius: 8px;
+  background: var(--background);
+  font-size: 14px;
+}
+
+.create-project-dialog .create-project-dialog__footer {
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-end;
+  gap: 10px;
+  margin: 0;
+  padding: 16px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+
+.create-project-dialog .create-project-dialog__cancel,
+.create-project-dialog .create-project-dialog__submit {
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.create-project-dialog .create-project-dialog__cancel {
+  min-width: 76px;
+  color: var(--muted-foreground);
+}
+
+.create-project-dialog .create-project-dialog__submit {
+  min-width: 116px;
+  gap: 7px;
+  font-weight: 550;
+}
+
+@media (max-width: 520px) {
+  .create-project-dialog[data-slot="dialog-content"] {
+    padding: 20px;
+    gap: 20px;
+    border-radius: 12px;
+  }
+
+  .create-project-dialog [data-slot="dialog-title"] {
+    font-size: 18px;
+    line-height: 24px;
+  }
+
+  .create-project-dialog > [data-slot="dialog-close"] {
+    top: 18px;
+    right: 16px;
+  }
+
+  .create-project-dialog .create-project-dialog__footer {
+    gap: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .create-project-dialog__directory {
+    transition: none;
+  }
+}

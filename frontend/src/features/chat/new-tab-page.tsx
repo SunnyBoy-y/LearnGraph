@@ -1,3 +1,4 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
 import { useQuery } from '@tanstack/react-query'
 import {
   Archive,
@@ -401,7 +402,7 @@ export function NewTabPage({
     }
 
     return entries.sort((a, b) => b.timestamp - a.timestamp)
-  }, [artifactsQuery.data, debouncedQuery, filesQuery.data, graphsQuery.data, mainSessionId, onSelectTab, openTabs, searchApiQuery.data?.items, sessionsQuery.data, voiceEnabled, workspaceId])
+  }, [artifactsQuery.data, debouncedQuery, filesQuery.data, graphsQuery.data, mainSessionId, onSelectTab, openTabs, searchApiQuery.data?.items, sessionsQuery.data, voiceEnabled, workspaceId, uiLocale()])
 
   const normalizedQuery = query.trim().toLowerCase()
   const baseEntries = useMemo(() => {
@@ -436,10 +437,10 @@ export function NewTabPage({
       list = list.filter(item => (item.fileCategory ?? 'other') === fileCategory)
     }
     if (sortOrder === 'name') {
-      return [...list].sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'))
+      return [...list].sort((a, b) => a.title.localeCompare(b.title, uiLocale()))
     }
     return list
-  }, [baseEntries, fileCategory, sortOrder, viewMode])
+  }, [baseEntries, fileCategory, sortOrder, viewMode, uiLocale()])
 
   const recentEntries = filteredEntries.slice(0, viewMode === 'home' && !normalizedQuery ? 6 : 30)
   const showSearchOrCategory = Boolean(normalizedQuery) || viewMode !== 'home'

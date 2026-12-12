@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useId, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient, ApiError } from "@/api/client";
@@ -14,15 +15,16 @@ import { Textarea } from "@/components/ui/textarea";
 type Value = string | number | boolean | string[] | null;
 type Action = "submit" | "approve" | "edit" | "reject";
 type Field = { key: string; kind: string; label: string; required?: boolean; default?: Value; minimum?: number; maximum?: number; max_length?: number; options?: { value: string; label: string }[] };
-type Result = { status: string; revision?: number; result?: { action: Action; note: string; values: Record<string, Value> }; resumed?: boolean; used?: number; total?: number; summary?: string; unit?: "percent"; stage?: string };
+type Result = { status: string; revision?: number; result?: { action: Action; note: string; values: Record<string, Value> }; resumed?: boolean; used?: number; total?: number | null; summary?: string; unit?: "percent"; stage?: string };
 type Media = { file_id: string; kind: "image" | "audio" | "video" };
 const control = "h-8 w-full min-w-0 rounded-lg border border-input bg-background px-2.5 text-sm";
-const labels = { submit: "提交", approve: "确认", edit: "提交修改", reject: "驳回" };
-const states: Record<string, string> = { queued: "排队中", running: "执行中", pausing: "暂停中", clearing: "清除中", paused: "已暂停", blocked: "等待处理", completed: "已完成", succeeded: "已完成", failed: "执行失败", cancelled: "已取消", budget_exhausted: "已达到轮次上限", unavailable: "任务已不可用" };
+const labels = { submit: "提交", get approve() { return translateUi("确认", "Confirm") }, get edit() { return translateUi("提交修改", "Submit changes") }, reject: "驳回" };
+const states: Record<string, string> = { get queued() { return translateUi("排队中", "Queued") }, get running() { return translateUi("执行中", "Running") }, pausing: "暂停中", clearing: "清除中", get paused() { return translateUi("已暂停", "Paused") }, get blocked() { return translateUi("等待处理", "Waiting") }, get completed() { return translateUi("已完成", "Completed") }, get succeeded() { return translateUi("已完成", "Completed") }, get failed() { return translateUi("执行失败", "Execution failed") }, get cancelled() { return translateUi("已取消", "Canceled") }, get budget_exhausted() { return translateUi("已达到轮次上限", "Turn limit reached") }, get unavailable() { return translateUi("任务已不可用", "Task unavailable") } };
 const active = new Set(["queued", "running", "pausing", "clearing", "paused", "blocked"]);
 const text = (value: unknown) => typeof value === "string" ? value : "";
 
 function FieldControl({ field, value, set }: { field: Field; value: Value; set: (value: Value) => void }) {
+  useUiLocale();
   const id = useId();
   const title = <>{field.label}{field.required ? " *" : ""}</>;
   const options = field.options ?? [];
@@ -45,7 +47,7 @@ function FieldControl({ field, value, set }: { field: Field; value: Value; set: 
           checked={selectedCount === options.length || (selectedCount > 0 ? "indeterminate" : false)}
           onCheckedChange={checked => set(checked === true ? options.map(option => option.value) : [])}
         />
-        <span>全选</span>
+        <span>{translateUi("全选", "Select all")}</span>
       </label>}
       <div className="space-y-1.5">
         {options.map(option => <label key={option.value} className="flex cursor-pointer items-center gap-2">
@@ -76,6 +78,7 @@ function FieldControl({ field, value, set }: { field: Field; value: Value; set: 
 }
 
 export function InteractiveCard({ partId, workspaceId, resource }: { partId: string; workspaceId: string; resource: Record<string, unknown> }) {
+  useUiLocale();
   const fields = (Array.isArray(resource.fields) ? resource.fields : []) as Field[];
   const review = resource.kind === "review";
   const progress = resource.kind === "progress";
@@ -113,34 +116,35 @@ export function InteractiveCard({ partId, workspaceId, resource }: { partId: str
   return <div className="space-y-2 px-3 pb-3 text-sm">
     <h4 className="font-medium break-words">{text(resource.title)}</h4>
     {text(resource.description) && <p className="whitespace-pre-wrap break-words text-muted-foreground">{text(resource.description)}</p>}
-    {query.isError ? <div role="alert">无法加载卡片状态。 <Button type="button" size="sm" variant="ghost" onClick={() => void query.refetch()}>重试</Button></div>
-      : !data ? <p role="status" className="text-muted-foreground">正在加载…</p>
-      : progress ? <div role="status" className="space-y-1.5"><p>{states[data.status] ?? data.status}{data.total ? data.unit === "percent" ? ` · ${data.used}%` : ` · ${data.used}/${data.total} 轮` : ""}</p>{data.total ? <Progress className="h-1.5 w-full" aria-label={data.unit === "percent" ? "任务完成百分比" : "已用轮次"} value={Math.min(100, Math.round(((data.used ?? 0) / Math.max(1, data.total)) * 100))} /> : null}{data.summary && <p className="whitespace-pre-wrap break-words text-muted-foreground">{data.summary}</p>}</div>
+    {query.isError ? <div role="alert">{translateUi("无法加载卡片状态。", "Unable to load card state.")} <Button type="button" size="sm" variant="ghost" onClick={() => void query.refetch()}>{translateUi("重试", "Retry")}</Button></div>
+      : !data ? <p role="status" className="text-muted-foreground">{translateUi("正在加载…", "Loading…")}</p>
+      : progress ? <div role="status" className="space-y-1.5"><p>{states[data.status] ?? data.status}{data.total ? data.unit === "percent" ? ` · ${data.used}%` : ` · ${data.used}/${data.total} 轮` : data.used != null ? ` · 已推进 ${data.used} 轮` : ""}</p>{data.total ? <Progress className="h-1.5 w-full" aria-label={data.unit === "percent" ? translateUi("任务完成百分比", "Task completion percentage") : translateUi("已用轮次", "Turns used")} value={Math.min(100, Math.round(((data.used ?? 0) / Math.max(1, data.total)) * 100))} /> : null}{data.summary && <p className="whitespace-pre-wrap break-words text-muted-foreground">{data.summary}</p>}</div>
       : data.result ? <div role="status" className="space-y-1 border-t pt-2"><p>已{labels[data.result.action]}{data.resumed ? " · 后续任务已入队" : ""}</p>
         {fields.map(field => { const value = data.result?.values[field.key]; return value == null ? null : <p key={field.key} className="break-words">{field.label}：{Array.isArray(value) ? value.map(v => field.options?.find(o => o.value === v)?.label ?? v).join("、") : typeof value === "boolean" ? value ? "是" : "否" : field.options?.find(o => o.value === value)?.label ?? value}</p>; })}
         {data.result.note && <p className="whitespace-pre-wrap break-words">{data.result.note}</p>}</div>
-      : data.status === "waiting" ? <p role="status">正在保存任务检查点…</p>
-      : data.status !== "pending" ? <p>此卡片现在不可操作。</p>
+      : data.status === "waiting" ? <p role="status">{translateUi("正在保存任务检查点…", "Saving task checkpoint…")}</p>
+      : data.status !== "pending" ? <p>{translateUi("此卡片现在不可操作。", "This card is not actionable right now.")}</p>
       : <form onSubmit={submit} noValidate={mode === "reject"} className="space-y-3 border-t pt-3">
-        {review && <div className="flex flex-wrap gap-2">{mode ? <Button type="button" size="sm" variant="ghost" onClick={() => { setMode(null); setNote(""); setValues(Object.fromEntries(fields.map(field => [field.key, field.default ?? null]))); }}>返回审核</Button> : <><Button type="button" size="sm" variant="outline" onClick={() => setMode("edit")}>修改</Button><Button type="button" size="sm" variant="outline" onClick={() => setMode("reject")}>驳回</Button></>}</div>}
+        {review && <div className="flex flex-wrap gap-2">{mode ? <Button type="button" size="sm" variant="ghost" onClick={() => { setMode(null); setNote(""); setValues(Object.fromEntries(fields.map(field => [field.key, field.default ?? null]))); }}>{translateUi("返回审核", "Back to review")}</Button> : <><Button type="button" size="sm" variant="outline" onClick={() => setMode("edit")}>修改</Button><Button type="button" size="sm" variant="outline" onClick={() => setMode("reject")}>驳回</Button></>}</div>}
         {(!review || mode === "edit") && fields.map(field => <FieldControl key={field.key} field={field} value={values[field.key]} set={value => setValues(previous => ({...previous, [field.key]: value}))} />)}
         {review && !mode && fields.map(field => values[field.key] == null ? null : <p key={field.key} className="break-words">{field.label}：{Array.isArray(values[field.key]) ? (values[field.key] as string[]).map(value => field.options?.find(o => o.value === value)?.label ?? value).join("、") : typeof values[field.key] === "boolean" ? values[field.key] ? "是" : "否" : field.options?.find(o => o.value === values[field.key])?.label ?? values[field.key]}</p>)}
-        {mode && <div className="space-y-1"><label htmlFor={editingId}>{mode === "edit" ? "修改说明" : "驳回理由（可选）"}</label><Textarea id={editingId} maxLength={1600} required={mode === "edit" && fields.length === 0} value={note} onChange={event => setNote(event.target.value)} /></div>}
-        <Button type="submit" size="sm" disabled={mutation.isPending}>{mutation.isPending ? "正在提交…" : labels[mode ?? (review ? "approve" : "submit")]}</Button>
+        {mode && <div className="space-y-1"><label htmlFor={editingId}>{mode === "edit" ? translateUi("修改说明", "Change notes") : translateUi("驳回理由（可选）", "Reason for rejection (optional)")}</label><Textarea id={editingId} maxLength={1600} required={mode === "edit" && fields.length === 0} value={note} onChange={event => setNote(event.target.value)} /></div>}
+        <Button type="submit" size="sm" disabled={mutation.isPending}>{mutation.isPending ? translateUi("正在提交…", "Submitting…") : labels[mode ?? (review ? "approve" : "submit")]}</Button>
       </form>}
-    {mutation.isError && !data?.result && <p role="alert" className="text-destructive">{mutation.error instanceof ApiError ? mutation.error.message : "提交失败，请重试。"}</p>}
+    {mutation.isError && !data?.result && <p role="alert" className="text-destructive">{mutation.error instanceof ApiError ? mutation.error.message : translateUi("提交失败，请重试。", "Submission failed. Please retry.")}</p>}
   </div>;
 }
 
 function MediaItem({ item, workspaceId }: { item: Media; workspaceId: string }) {
+  useUiLocale();
   const media = useQuery({ queryKey: ["native-card-media", workspaceId, item.file_id], queryFn: async ({signal}) => {
     const [file, url] = await Promise.all([getFile(item.file_id, {signal}), fileStreamUrl(item.file_id, {signal, playable: item.kind === "audio"})]);
     if (!file.mime_type.startsWith(`${item.kind}/`)) throw new Error("Unexpected media type");
     return { name: file.original_name, url };
   }, retry: false, gcTime: 0 });
   const [failed, setFailed] = useState(false);
-  if (media.isError || failed) return <p role="alert">媒体不可用。 <Button type="button" size="sm" variant="ghost" onClick={() => { setFailed(false); void media.refetch(); }}>重试</Button></p>;
-  if (!media.data) return <p role="status">正在载入媒体…</p>;
+  if (media.isError || failed) return <p role="alert">{translateUi("媒体不可用。", "Media unavailable.")} <Button type="button" size="sm" variant="ghost" onClick={() => { setFailed(false); void media.refetch(); }}>{translateUi("重试", "Retry")}</Button></p>;
+  if (!media.data) return <p role="status">{translateUi("正在载入媒体…", "Loading media…")}</p>;
   const { name, url } = media.data;
   return <figure className="space-y-1 border-t pt-2">
     <figcaption className="break-words text-muted-foreground">{name}</figcaption>

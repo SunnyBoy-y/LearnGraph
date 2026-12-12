@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Circle, Database, LoaderCircle, RefreshCcw, ShieldCheck } from 'lucide-react'
@@ -15,14 +16,16 @@ import { DatabaseConfigurationSheet } from './database-configuration-sheet'
 import type { PrimaryDatabaseCheck, PrimaryDatabaseMigration } from '@/types/migrations'
 
 const labels: Record<string, string> = {
-  QUEUED: '等待执行', BACKING_UP: '备份主业务库', VERIFYING_BACKUP: '验证备份与恢复', BACKUP_VERIFIED: '备份验证通过',
+  get QUEUED() {
+  useUiLocale(); return translateUi("等待执行", "Waiting to run") }, BACKING_UP: '备份主业务库', VERIFYING_BACKUP: '验证备份与恢复', BACKUP_VERIFIED: '备份验证通过',
   STARTING_AGENT: '启动数据库迁移服务', AGENT_READY: '数据库迁移服务已就绪',
   PULLING_IMAGE: '拉取 PostgreSQL 镜像', STARTING_POSTGRESQL: '启动 PostgreSQL', TARGET_RUNNING: 'PostgreSQL 已就绪',
   PREPARING_TARGET: '准备目标结构', SNAPSHOTTING: '创建一致性快照', COPYING: '复制全量数据', VERIFYING_DATA: '逐表核对数据',
   BASELINE_VERIFIED: '全量数据一致', VERIFYING_TARGET: '检查目标兼容与持久性', CATCHING_UP: '同步新增事务',
   READY_TO_ACTIVATE: '全部检查通过，等待切换', ACTIVATING: '协调事务并切换主库', COMPLETED: '迁移成功',
   RESUMING: '继续迁移任务',
-  FAILED: '迁移受阻，尚未切换', CANCELLED: '已取消', RECOVERING: '正在恢复切换状态',
+  FAILED: '迁移受阻，尚未切换', get CANCELLED() {
+  useUiLocale(); return translateUi("已取消", "Canceled") }, RECOVERING: '正在恢复切换状态',
 }
 const checkLabels: Record<string, string> = {
   source_integrity: 'SQLite 完整性与外键', source_wal: 'WAL 在线快照能力', source_catalogue: '所有主业务表均有映射', source_columns: '主业务字段映射完整', json_capture: '事务增量捕获能力',
@@ -51,6 +54,7 @@ function CounterProgress({ label, current = 0, total = 0 }: { label: string; cur
 }
 
 export function PrimaryDatabaseMigrationPanel() {
+  useUiLocale();
   const { isSystemAdmin, userId } = useAuth()
   const queryClient = useQueryClient()
   const key = ['primary-database-migration', userId]
@@ -129,7 +133,7 @@ export function PrimaryDatabaseMigrationPanel() {
       {!!job.backup_pages_total && !job.backup_verified && <CounterProgress label="备份页数" current={job.backup_pages_copied} total={job.backup_pages_total} />}
       {!!job.tables_total && <CounterProgress label="全量复制表数" current={job.tables_copied} total={job.tables_total} />}
       {!!job.tables_total && <CounterProgress label="内容校验表数" current={job.tables_verified} total={job.tables_total} />}
-      <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-muted-foreground">{job.rows_copied !== undefined && <span>已复制 {job.rows_copied.toLocaleString()} 行</span>}{job.backup_bytes !== undefined && <span>备份 {(job.backup_bytes / 1048576).toFixed(1)} MiB</span>}{job.pending_transactions !== undefined && <span>待同步 {job.pending_transactions} 个事务</span>}{job.current_table && !complete && <span>当前表 {job.current_table}</span>}</div>
+      <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-muted-foreground">{job.rows_copied !== undefined && <span>{translateUi("已复制", "Copied")} {job.rows_copied.toLocaleString()} {translateUi("行", " rows")}</span>}{job.backup_bytes !== undefined && <span>备份 {(job.backup_bytes / 1048576).toFixed(1)} MiB</span>}{job.pending_transactions !== undefined && <span>待同步 {job.pending_transactions} 个事务</span>}{job.current_table && !complete && <span>当前表 {job.current_table}</span>}</div>
       {job.state === 'ACTIVATING' && <p className="text-sm text-muted-foreground">等待现有事务结束，服务继续运行，不会强制中断请求。</p>}
       {job.image_progress?.layers && <details><summary className="cursor-pointer text-sm">Docker 镜像拉取进度</summary><ul className="mt-2 space-y-1 text-xs text-muted-foreground">{Object.entries(job.image_progress.layers).map(([id, layer]) => <li key={id}>{id} · {layer.status}{layer.total ? ` · ${Math.round((layer.current ?? 0) / layer.total * 100)}%` : ''}</li>)}</ul></details>}
       {job.error && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{job.state === 'RECOVERING' ? '切换状态需要恢复，系统禁止回退 SQLite。' : '检查未通过，尚未更改主库指向。'} {job.error}</p>}

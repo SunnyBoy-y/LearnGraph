@@ -3,6 +3,7 @@ import type {
   VoiceSessionState,
   VoiceTransportState,
 } from "./voice-session-controller";
+import { tx } from "@/lib/i18n";
 
 /**
  * The one human-readable sentence describing what a live call is doing.
@@ -15,7 +16,17 @@ export function voiceStatusText(
   transport: VoiceTransportState,
   state: VoiceSessionState,
   error?: string | null,
+  compact = false,
 ): string {
+  if (compact) {
+    if (transport === "connecting") return tx("连接中…", "Connecting…");
+    if (transport === "reconnecting") return tx("正在重连…", "Reconnecting…");
+    if (transport === "error") return error || tx("语音连接失败", "Voice connection failed");
+    if (state === "speaking") return tx("回答中", "Speaking");
+    if (state === "thinking") return tx("思考中", "Thinking");
+    if (state === "listening") return tx("聆听中", "Listening");
+    return transport === "connected" ? tx("已连接", "Connected") : tx("未连接", "Disconnected");
+  }
   if (transport === "connecting") return "正在接通语音导师…";
   if (transport === "reconnecting") return "语音连接中断，正在重连…";
   if (transport === "error") return error || "语音连接失败";

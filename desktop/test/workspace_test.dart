@@ -9,12 +9,17 @@ const valid = 'http://127.0.0.1:18762/__desktop/start/'
 void main() {
   test('accepts a well-formed local startup ticket', () {
     expect(parseDesktopLaunchLine(jsonEncode({'url': valid})), Uri.parse(valid));
+    final dynamicPort = valid.replaceFirst(':18762', ':49152');
+    expect(parseDesktopLaunchLine(jsonEncode({'url': dynamicPort})), Uri.parse(dynamicPort));
   });
 
   test('ignores status output, external URLs and malformed tickets', () {
     for (final url in [
       'https://127.0.0.1:18762/__desktop/start/a',
-      'http://127.0.0.1:18000/__desktop/start/a',
+      valid.replaceFirst(':18762', ':0'),
+      valid.replaceFirst(':18762', ':65536'),
+      valid.replaceFirst(':18762', ':018762'),
+      valid.replaceFirst(':18762', ''),
       valid.replaceFirst('127.0.0.1', 'example.org'),
       valid.replaceFirst('127.0.0.1', 'user@127.0.0.1'),
       'relative/path',

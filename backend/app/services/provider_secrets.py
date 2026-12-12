@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from app.core.config import Settings
 from app.core.secret_store import SecretStoreUnavailable, secret_store_from_settings
 from app.core.security import SecretCipher
-from app.domain.models import ProviderSecret
+if TYPE_CHECKING:
+    from app.domain.models import ProviderSecret
 
 
 PROVIDER_SECRET_ALGORITHM = "fernet_sha256_v1"

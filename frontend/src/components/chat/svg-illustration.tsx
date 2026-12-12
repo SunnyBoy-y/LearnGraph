@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { createElement, useMemo, useState, type ReactNode } from "react";
 import { Code2, Eye, ImageIcon, Maximize2 } from "lucide-react";
 
@@ -31,6 +32,7 @@ export function SvgIllustration({
   displayMode?: RichContentDisplayMode;
   variant?: "fallback" | "node";
 }) {
+  useUiLocale();
   const tree = useMemo(() => parseIllustrationSvg(svg), [svg]);
   const metrics = useMemo(
     () => (tree ? extractSvgMetricsFromTree(tree.attrs.viewBox, [tree]) : null),
@@ -43,9 +45,9 @@ export function SvgIllustration({
     [svg, tree],
   );
   const aspectRatio = parseViewBoxAspectRatio(tree?.attrs.viewBox);
-  const title = (label || alt || "SVG 图形").trim() || "SVG 图形";
+  const title = (label || alt || translateUi("SVG 图形", "SVG graphic")).trim() || translateUi("SVG 图形", "SVG graphic");
   const figureLabel = variant === "fallback" ? `${alt}（SVG 示意图）` : title;
-  const svgAriaLabel = alt || label || "SVG 示意图";
+  const svgAriaLabel = alt || label || translateUi("SVG 示意图", "SVG illustration");
   if (!tree) return null;
   const name = title.replace(/[\\/:*?"<>|]+/g, "_").trim() || "artifact";
   const filename = /\.svg$/i.test(name) ? name : `${name}.svg`;
@@ -54,7 +56,7 @@ export function SvgIllustration({
     downloadOriginal: () => downloadSvgImageBlob(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }), filename),
   });
   const actions: ContentAction[] = [
-    { id: "source", label: showSource ? "预览" : "源码", ariaLabel: showSource ? `预览 ${title}` : `查看源码 ${title}`, icon: showSource ? <Eye /> : <Code2 />, onSelect: () => setShowSource((prev) => !prev) },
+    { id: "source", label: showSource ? translateUi("预览", "Preview") : translateUi("源码", "Source code"), ariaLabel: showSource ? translateUi("预览 {v0}", "Preview {v0}", { v0: String(title) }) : `查看源码 ${title}`, icon: showSource ? <Eye /> : <Code2 />, onSelect: () => setShowSource((prev) => !prev) },
     { id: "fullscreen", label: "全屏", ariaLabel: `全屏查看 ${title}`, icon: <Maximize2 />, onSelect: () => setLightboxOpen(true) },
     copy,
     download,

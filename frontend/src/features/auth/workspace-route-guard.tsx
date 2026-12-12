@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Navigate, useLocation, useParams } from "react-router-dom";
@@ -5,7 +6,8 @@ import { Navigate, useLocation, useParams } from "react-router-dom";
 import { useAuth } from "./auth-context-value";
 
 export function RouteLoading() {
-  return <main aria-live="polite" className="grid min-h-svh place-items-center bg-background"><div className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />正在载入工作区…</div></main>
+  useUiLocale();
+  return <main aria-live="polite" className="grid min-h-svh place-items-center bg-background"><div className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />{translateUi("正在载入工作区…", "Loading workspace…")}</div></main>
 }
 
 /**

@@ -21,6 +21,7 @@ LARK_BASE = "https://open.larksuite.com/open-apis"
 FEISHU_ACCOUNTS_URL = "https://accounts.feishu.cn"
 LARK_ACCOUNTS_URL = "https://accounts.larksuite.com"
 MAX_MESSAGE_FILE_BYTES = 30 * 1024 * 1024
+WAITING_CARD_TEXT = "已收到，正在处理。完成后会更新这条消息。"
 REGISTRATION_PATH = "/oauth/v1/app/registration"
 
 
@@ -134,6 +135,9 @@ def send_text(
     reply_in_thread: bool = False,
     force_card: bool = False,
 ) -> str:
+    from app.services.im_receipts import record_text_receipt, start_text_delivery
+
+    start_text_delivery("feishu", sender, nonce)
     api_base = open_api_base(domain)
     stripped = format_feishu_text(text)
     if not stripped:
@@ -155,6 +159,7 @@ def send_text(
             preformatted=True,
         ):
             last_receipt = placeholder_id
+            record_text_receipt("feishu", sender, nonce, placeholder_id, chunks[0], replace_existing=True)
             start_idx = 1
             if start_idx >= len(chunks):
                 return last_receipt
@@ -189,12 +194,25 @@ def send_text(
                         },
                     )
                 receipt = _result(reply).get("data", {}).get("message_id")
-                if not receipt:
+                if not isinstance(receipt, str) or not receipt.strip():
                     raise AppError(503, "feishu_receipt_unknown", "Feishu did not return a message receipt")
                 last_receipt = receipt
+                record_text_receipt("feishu", sender, nonce, receipt, chunk)
             return last_receipt
     except (httpx.TransportError, ValueError) as exc:
         raise AppError(503, "feishu_unavailable", "Feishu is unavailable") from exc
+
+
+def build_waiting_card(action_value: dict | None = None) -> dict:
+    card = {"config": {"wide_screen_mode": True},
+            "elements": [{"tag": "markdown", "content": WAITING_CARD_TEXT}]}
+    if action_value:
+        card["elements"].extend([
+            {"tag": "action", "actions": [{"tag": "button", "type": "default",
+                "text": {"tag": "plain_text", "content": "停止回答"}, "value": action_value}]},
+            {"tag": "note", "elements": [{"tag": "plain_text", "content": "也可发送“停止回答”。"}]},
+        ])
+    return card
 
 
 def send_thinking_card(
@@ -206,12 +224,11 @@ def send_thinking_card(
     domain: str = "feishu",
     receive_id_type: str = "open_id",
     reply_message_id: str | None = None,
+    reply_in_thread: bool = False,
+    action_value: dict | None = None,
 ) -> str | None:
     api_base = open_api_base(domain)
-    card = {
-        "config": {"wide_screen_mode": True},
-        "elements": [{"tag": "markdown", "content": "⏳ 正在思考中…"}],
-    }
+    card = build_waiting_card(action_value)
     try:
         with httpx.Client(timeout=5, follow_redirects=False) as client:
             tenant_token = _tenant_token(client, api_base, app_id=app_id, app_secret=app_secret)
@@ -222,6 +239,7 @@ def send_thinking_card(
                     json={
                         "msg_type": "interactive",
                         "uuid": f"thinking-{nonce}",
+                        **({"reply_in_thread": True} if reply_in_thread else {}),
                         "content": json.dumps(card, ensure_ascii=False),
                     },
                 )
@@ -1159,7 +1177,17 @@ def run_listener(app_id: str, app_secret: str, *, domain: str = "feishu") -> Non
         except Exception:
             pass
 
-    handler = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(on_message).build()
+    def on_card_action(data):
+        from app.core.config import get_settings
+        from app.services.im_card_actions import execute_card_callback
+        from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTriggerResponse
+
+        result = execute_card_callback(SessionLocal, get_settings(), connection, data)
+        return P2CardActionTriggerResponse(result)
+
+    handler = (lark.EventDispatcherHandler.builder("", "")
+               .register_p2_im_message_receive_v1(on_message)
+               .register_p2_card_action_trigger(on_card_action).build())
     client_kwargs: dict = {"event_handler": handler, "log_level": lark.LogLevel.WARNING}
     if domain == "lark":
         client_kwargs["domain"] = lark.LARK_DOMAIN

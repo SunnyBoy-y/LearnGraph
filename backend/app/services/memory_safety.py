@@ -16,6 +16,7 @@ from app.core.errors import AppError
 from app.domain.models import MemoryEvidence, MemoryRecord, MemoryRevision, Message
 from app.services.memory_sensitive_filter import SensitiveDataFilter
 from app.services.memory_usage import classify_memory, evidence_has_preference, is_durable_presentation_request
+from app.services.chat_goal_origin import is_goal_continuation, message_turn_origin
 
 
 def _normalized(text: str) -> str:
@@ -155,6 +156,12 @@ def profile_source_reason(db: Session, workspace_id: str, evidence_ids: list[str
     for evidence in rows:
         if evidence.deleted_at or not evidence.profile_eligible or evidence.authorship != "user":
             return "untrusted_user_evidence"
+        if evidence.message_id:
+            message = batch.messages.get((workspace_id, evidence.message_id)) if batch is not None else db.scalar(select(Message).where(
+                Message.id == evidence.message_id, Message.workspace_id == workspace_id,
+            ).execution_options(populate_existing=True))
+            if message is not None and is_goal_continuation(message_turn_origin(message)):
+                return "untrusted_user_evidence"
     if not require_verbatim:
         return None
     if not any(
@@ -185,7 +192,9 @@ def extraction_source_reason(
             message = batch.messages.get((workspace_id, evidence.message_id)) if batch is not None else db.scalar(select(Message).where(
                 Message.id == evidence.message_id, Message.workspace_id == workspace_id,
             ).execution_options(populate_existing=True))
-            if message is None or message.role != "user" or message.status != "completed" or (session_id and message.session_id != session_id):
+            if (message is None or message.role != "user" or message.status != "completed"
+                    or is_goal_continuation(message_turn_origin(message))
+                    or (session_id and message.session_id != session_id)):
                 return "invalid_source_message"
             digest = hashlib.sha256((message.content or "").strip().encode("utf-8")).hexdigest()
             if digest != evidence.content_hash:
@@ -259,7 +268,8 @@ def record_preference_verified(db: Session, record: MemoryRecord, content: str, 
         source = evidence.excerpt
         if evidence.message_id:
             message = batch.messages.get((record.workspace_id, evidence.message_id)) if batch is not None else db.get(Message, evidence.message_id)
-            if message is None or message.workspace_id != record.workspace_id or message.role != "user":
+            if (message is None or message.workspace_id != record.workspace_id or message.role != "user"
+                    or is_goal_continuation(message_turn_origin(message))):
                 continue
             source = message.content or ""
         assertions = direct_user_assertions(source or "")

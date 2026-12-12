@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   useCallback,
   useEffect,
@@ -60,6 +61,7 @@ function midpointOf(a: Point, b: Point): Point {
  * 双击缩放/还原与底部悬浮工具条，适用于 PNG/JPG/WebP/GIF/AVIF/SVG 等多格式。
  */
 export function InlineImageViewer({ alt, isSvg = false, src }: InlineImageViewerProps) {
+  useUiLocale();
   const imageRef = useRef<HTMLImageElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const percentRef = useRef<HTMLSpanElement | null>(null);
@@ -376,7 +378,7 @@ export function InlineImageViewer({ alt, isSvg = false, src }: InlineImageViewer
   if (decodeError) {
     return (
       <div className="inline-image-viewer inline-image-viewer--error" role="alert">
-        当前浏览器无法解码此图片格式，请下载后查看。
+        {translateUi("当前浏览器无法解码此图片格式，请下载后查看。", "This browser cannot decode this image format. Download it to view.")}
       </div>
     );
   }
@@ -426,12 +428,12 @@ export function InlineImageViewer({ alt, isSvg = false, src }: InlineImageViewer
           />
         </div>
 
-        <div aria-label="图片缩放工具" className="inline-image-viewer__toolbar" role="toolbar">
+        <div aria-label={translateUi("图片缩放工具", "Image zoom tools")} className="inline-image-viewer__toolbar" role="toolbar">
           <button
-            aria-label="缩小图片"
+            aria-label={translateUi("缩小图片", "Zoom out image")}
             disabled={!zoomsOut}
             onClick={() => zoomAround(1 / ZOOM_FACTOR)}
-            title="缩小（滚轮下滚 / 双指捏合）"
+            title={translateUi("缩小（滚轮下滚 / 双指捏合）", "Zoom out (scroll down / pinch)")}
             type="button"
           >
             <ZoomOut className="size-3.5" />
@@ -444,39 +446,39 @@ export function InlineImageViewer({ alt, isSvg = false, src }: InlineImageViewer
             {Math.round(scale * 100)}%
           </span>
           <button
-            aria-label="放大图片"
+            aria-label={translateUi("放大图片", "Zoom in image")}
             disabled={!zoomsIn}
             onClick={() => zoomAround(ZOOM_FACTOR)}
-            title="放大（滚轮上滚 / 双指张开）"
+            title={translateUi("放大（滚轮上滚 / 双指张开）", "Zoom in (scroll up / spread fingers)")}
             type="button"
           >
             <ZoomIn className="size-3.5" />
           </button>
           <button
-            aria-label="重置缩放"
+            aria-label={translateUi("重置缩放", "Reset zoom")}
             disabled={!hasTransform}
             onClick={reset}
-            title="适应窗口（双击也可还原）"
+            title={translateUi("适应窗口（双击也可还原）", "Fit window (or double-click to reset)")}
             type="button"
           >
             <RotateCcw className="size-3.5" />
-            适应
+            {translateUi("适应", "Fit")}
           </button>
           {showNativeScaleAction && nativeScale != null ? (
             <button
-              aria-label="原始比例"
+              aria-label={translateUi("原始比例", "Original scale")}
               disabled={Math.abs(scale - nativeScale) < 0.02}
               onClick={() => apply(nativeScale, { x: 0, y: 0 })}
-              title="按原始尺寸查看（1:1）"
+              title={translateUi("按原始尺寸查看（1:1）", "View at original size (1:1)")}
               type="button"
             >
               1:1
             </button>
           ) : null}
           <button
-            aria-label="全屏查看"
+            aria-label={translateUi("全屏查看", "View fullscreen")}
             onClick={() => setLightboxOpen(true)}
-            title="全屏查看"
+            title={translateUi("全屏查看", "View fullscreen")}
             type="button"
           >
             <Maximize2 className="size-3.5" />

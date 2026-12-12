@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 export type TurnErrorKind =
   | "auth"
   | "rate_limit"
@@ -171,7 +172,7 @@ export function classifyTurnError(
   const rawDetail = [
     statusCode ? `HTTP ${statusCode}` : null,
     code,
-    message || "模型请求未能完成",
+    message || translateUi("模型请求未能完成", "Model request incomplete"),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -182,8 +183,8 @@ export function classifyTurnError(
     case "auth":
       return {
         kind,
-        title: "模型服务鉴权失败",
-        guidance: "API 密钥无效、已过期或无当前模型访问权限，请检查模型配置后重试。",
+        title: translateUi("模型服务鉴权失败", "Model authentication failed"),
+        guidance: translateUi("API 密钥无效、已过期或无当前模型访问权限，请检查模型配置后重试。", "The API key is invalid, expired or lacks access to this model. Check model settings and retry."),
         rawDetail,
         statusCode,
         code,
@@ -193,8 +194,8 @@ export function classifyTurnError(
     case "rate_limit":
       return {
         kind,
-        title: "模型服务触发限流或配额不足",
-        guidance: "当前提供商请求频率达到上限或额度不足，建议稍后重试或切换其他模型。",
+        title: translateUi("模型服务触发限流或配额不足", "Model rate limit or quota exceeded"),
+        guidance: translateUi("当前提供商请求频率达到上限或额度不足，建议稍后重试或切换其他模型。", "The provider's rate limit or quota has been reached. Retry later or switch models."),
         rawDetail,
         statusCode,
         code,
@@ -204,8 +205,8 @@ export function classifyTurnError(
     case "context_limit":
       return {
         kind,
-        title: "上下文长度超出模型上限",
-        guidance: "当前对话历史与工具输出已超过所选模型的最大上下文窗口，可先压缩上下文再重试。",
+        title: translateUi("上下文长度超出模型上限", "Context exceeds model limit"),
+        guidance: translateUi("当前对话历史与工具输出已超过所选模型的最大上下文窗口，可先压缩上下文再重试。", "Conversation history and tool output exceed the model's context window. Compact context and retry."),
         rawDetail,
         statusCode,
         code,
@@ -215,8 +216,8 @@ export function classifyTurnError(
     case "timeout":
       return {
         kind,
-        title: "模型服务响应超时",
-        guidance: "上游推理或工具调用耗时过长导致连接超时，可直接重试或切换更快模型。",
+        title: translateUi("模型服务响应超时", "Model response timed out"),
+        guidance: translateUi("上游推理或工具调用耗时过长导致连接超时，可直接重试或切换更快模型。", "Upstream reasoning or tool calls took too long. Retry or use a faster model."),
         rawDetail,
         statusCode,
         code,
@@ -226,8 +227,8 @@ export function classifyTurnError(
     case "server":
       return {
         kind,
-        title: "上游模型服务暂时异常",
-        guidance: "模型提供商服务端返回 5xx 错误，通常是短暂波动，稍后重试即可恢复。",
+        title: translateUi("上游模型服务暂时异常", "Upstream model service unavailable"),
+        guidance: translateUi("模型提供商服务端返回 5xx 错误，通常是短暂波动，稍后重试即可恢复。", "The model provider returned a 5xx error. This is usually temporary; try again later."),
         rawDetail,
         statusCode,
         code,
@@ -237,8 +238,8 @@ export function classifyTurnError(
     case "connection":
       return {
         kind,
-        title: "网络连接中断",
-        guidance: "与服务端或模型提供商的流式连接意外断开，请确认网络畅通后重试。",
+        title: translateUi("网络连接中断", "Network connection interrupted"),
+        guidance: translateUi("与服务端或模型提供商的流式连接意外断开，请确认网络畅通后重试。", "The stream connection to the server or model provider was interrupted. Check your connection and retry."),
         rawDetail,
         statusCode,
         code,
@@ -248,8 +249,8 @@ export function classifyTurnError(
     case "bad_request":
       return {
         kind,
-        title: "请求参数被模型服务拒绝",
-        guidance: "所选模型可能不支持当前参数、附件类型或配置项，可切换模型或在设置中核对接口。",
+        title: translateUi("请求参数被模型服务拒绝", "Model service rejected request parameters"),
+        guidance: translateUi("所选模型可能不支持当前参数、附件类型或配置项，可切换模型或在设置中核对接口。", "This model may not support the parameters, attachment types or settings. Switch models or check the API configuration."),
         rawDetail,
         statusCode,
         code,
@@ -259,8 +260,8 @@ export function classifyTurnError(
     default:
       return {
         kind: "unknown",
-        title: "本次回答未能完成",
-        guidance: "生成过程中发生未分类错误，可展开技术详情排查或直接重试。",
+        title: translateUi("本次回答未能完成", "This response could not be completed"),
+        guidance: translateUi("生成过程中发生未分类错误，可展开技术详情排查或直接重试。", "An unclassified error occurred during generation. View technical details or retry."),
         rawDetail,
         statusCode,
         code,

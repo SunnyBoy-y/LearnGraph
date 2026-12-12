@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 export const STOP_TERMINAL_STATUSES = ['completed', 'cancelled', 'failed', 'interrupted'] as const
 export type StopState = { phase: 'idle' | 'requesting' | 'unconfirmed'; messageId?: string; detail?: string }
 
@@ -18,5 +19,5 @@ export async function requestConfirmedStop<T extends { status: string }>(options
     } catch { /* The next bounded authoritative read may still succeed. */ }
     if (requestError) break
   }
-  throw requestError instanceof Error ? requestError : new Error('停止尚未得到服务端确认；任务可能仍在运行。')
+  throw requestError instanceof Error ? requestError : new Error(translateUi("停止尚未得到服务端确认；任务可能仍在运行。", "The server has not confirmed the stop request. The task may still be running."))
 }

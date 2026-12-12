@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from "react";
 import { ChevronDown, ChevronRight, LoaderCircle, RefreshCw } from "lucide-react";
 
@@ -14,6 +15,7 @@ export function RetryDetailsBlock({
   attempts: readonly ProviderRetryAttempt[];
   isActive: boolean;
 }) {
+  useUiLocale();
   const [expanded, setExpanded] = useState(false);
 
   if (!attempts.length) return null;
@@ -70,17 +72,17 @@ export function RetryDetailsBlock({
                 className="flex flex-col gap-0.5 rounded bg-background/60 px-2 py-1"
               >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium text-foreground/80">
-                  <span>第 {attempt.attemptNo} 次尝试</span>
+                  <span>{translateUi("第", "No. ")} {attempt.attemptNo} {translateUi("次尝试", " attempts")}</span>
                   <span>·</span>
                   <span>{formatRetryCategory(attempt.errorCategory)}</span>
                   {waitText ? (
                     <>
                       <span>·</span>
-                      <span>退避 {waitText}</span>
+                      <span>{translateUi("退避", "Backoff")} {waitText}</span>
                     </>
                   ) : null}
                   {attempt.phase === "exhausted" ? (
-                    <span className="text-destructive">（已达重试上限）</span>
+                    <span className="text-destructive">{translateUi("（已达重试上限）", "(Retry limit reached)")}</span>
                   ) : null}
                 </div>
                 {attempt.errorMessage ? (

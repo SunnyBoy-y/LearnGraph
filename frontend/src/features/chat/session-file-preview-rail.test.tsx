@@ -10,6 +10,7 @@ import { SessionFilePreviewRail } from "./right-rail-panels";
 import { sessionFilePath } from "@/lib/session-files";
 
 vi.mock("@/api", () => ({ listSessionFiles: vi.fn() }));
+vi.mock('@/api/deployment',()=>({fetchDeploymentProfile:vi.fn(async()=>({deployment_profile:'self_hosted_team'}))}));
 vi.mock("@/api/files", () => ({ readWorkspaceFile: vi.fn(), downloadFile: vi.fn(), fileStreamUrl: vi.fn(), listSessionArchive: vi.fn(), readSessionArchiveEntry: vi.fn() }));
 vi.mock("@/components/resources/file-preview-content", () => ({
   FilePreviewContent: ({ filename, fileId }: { filename: string; fileId: string }) => <div data-testid="file-preview" data-file-id={fileId}>{filename} 内容</div>,

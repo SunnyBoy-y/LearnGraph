@@ -51,6 +51,8 @@ def collect_session_files(
     *,
     workspace_id: str,
     session_id: str,
+    settings=None,
+    include_native: bool = True,
 ) -> list[dict[str, Any]]:
     """Merge durable project/family files into one ordered list.
 
@@ -230,6 +232,14 @@ def collect_session_files(
             ),
         }
 
+    from app.core.config import get_settings
+    from app.services.desktop_projects import directory_files, session_project_root
+    root = session_project_root(db, settings or get_settings(), workspace_id, session_id) if include_native else None
+    if root is not None:
+        # The folder is authoritative: reflect files changed outside the app.
+        entries = {key: item for key, item in entries.items() if not item.get("path")}
+        for item in directory_files(root):
+            entries[f"path:{item['path']}"] = item
     return sorted(entries.values(), key=lambda item: item["created_at"] or "")
 
 

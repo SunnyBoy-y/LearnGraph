@@ -25,6 +25,7 @@ _ACTIONS = {
 _login: tuple[str, Path] | None = None
 _approval = threading.Lock()
 _prompted: deque[tuple[str, str, str]] = deque(maxlen=256)
+_MAX_CONFIRMATION_BYTES = 256 * 1024
 
 
 def register_login(session_id: str, profile: Path) -> None:
@@ -33,14 +34,32 @@ def register_login(session_id: str, profile: Path) -> None:
         _login = (session_id, profile.resolve() / "terminal-workspace")
 
 
+def is_native_host(settings) -> bool:
+    return bool(_login and os.name == 'nt' and getattr(settings, 'deployment_profile', None) == 'personal_desktop')
+
+
 def enabled(runtime) -> bool:
     principal = getattr(getattr(runtime, "extensions", None), "principal", None)
-    return bool(
+    allowed = bool(
         _login and os.name == "nt"
         and runtime.workspace_id == "admin-workspace" and runtime.actor_id == "bootstrap-admin"
         and getattr(principal, "session_id", None) == _login[0]
         and getattr(getattr(runtime, "settings", None), "deployment_profile", None) == "personal_desktop"
     )
+    if not allowed:
+        return False
+    db = getattr(runtime.extensions, "db", None)
+    if db is not None:
+        from datetime import timezone
+        from app.domain.models import AuthSession, utc_now
+        session = db.get(AuthSession, principal.session_id, populate_existing=True)
+        if session is None or session.user_id != runtime.actor_id or session.revoked_at is not None:
+            return False
+        expires = session.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        return expires > utc_now()
+    return True
 
 
 def definition():
@@ -48,20 +67,18 @@ def definition():
         "name": TOOL,
         "description": "Ask the Windows desktop owner to approve ONE predefined local terminal action. "
         "PowerShell preferred; CMD only if unavailable. No arbitrary scripts, network, paths or command text. "
-        "Working directory is a dedicated terminal workspace. Do not retry a declined or timed-out request.",
+        "Working directory is the current project's folder, or the terminal workspace outside projects. "
+        "Do not retry a declined or timed-out request.",
         "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": list(_ACTIONS)}},
                        "required": ["action"], "additionalProperties": False},
     }}
 
 
 def _command(action: str, system_directory: Path, *, cmd_only: bool = False):
-    ps = system_directory / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    if not cmd_only and ps.is_file():
-        return ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " + _ACTIONS[action][0]]
-    cmd = system_directory / "cmd.exe"
-    if cmd.is_file():
-        return cmd, ["/D", "/Q", "/U", "/C", _ACTIONS[action][1]]
-    raise OSError("Windows shell unavailable")
+    from app.services.desktop_commands import shell_command
+    ps = system_directory / "WindowsPowerShell/v1.0/powershell.exe"
+    use_cmd = cmd_only or not ps.is_file()
+    return shell_command(_ACTIONS[action][int(use_cmd)], 'cmd' if use_cmd else 'powershell', system_directory)
 
 
 def _system_directory() -> Path:
@@ -87,13 +104,28 @@ def _native_prompt(shell: Path, cwd: Path, command: str, *, timeout_ms: int = 30
     return box(None, prompt, "LearnGraph · 本机命令确认", 0x00010000 | 0x100 | 0x30 | 4, 0, timeout_ms) == 6
 
 
+def _read_confirmation_request(stream):
+    raw = stream.read(_MAX_CONFIRMATION_BYTES + 1)
+    if len(raw) > _MAX_CONFIRMATION_BYTES:
+        raise ValueError("Confirmation request is too large")
+    payload = json.loads(raw.decode("utf-8"))
+    if (not isinstance(payload, list) or len(payload) != 4
+            or any(not isinstance(value, str) or not value or "\0" in value for value in payload[:3])
+            or type(payload[3]) is not int or not 1 <= payload[3] <= 30_000):
+        raise ValueError("Invalid confirmation request")
+    return Path(payload[0]), Path(payload[1]), payload[2], payload[3]
+
+
 def _approve(shell: Path, cwd: Path, command: str, *, timeout_ms: int = 30_000) -> bool:
     # Native message timers may pause on a locked or non-input desktop. Run the
     # dialog in a disposable GUI helper and enforce the deadline in this process.
     try:
+        payload = json.dumps([str(shell), str(cwd), command, timeout_ms], ensure_ascii=False).encode("utf-8")
+        if len(payload) > _MAX_CONFIRMATION_BYTES:
+            return False
         result = subprocess.run(
             [sys.executable, "-I", str(Path(__file__).resolve()), "--confirm-once"],
-            input=json.dumps([str(shell), str(cwd), command, timeout_ms]).encode("utf-8"),
+            input=payload,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=(timeout_ms / 1000) + 1.0,
             creationflags=subprocess.CREATE_NO_WINDOW,
@@ -108,35 +140,26 @@ class _ShellLaunchFailed(OSError):
     pass
 
 
-def _run(shell: Path, arguments: list[str], cwd: Path) -> str:
-    is_cmd = shell.name.lower() == "cmd.exe"
-    # No inherited app secrets or model-provided environment/paths.
-    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "TEMP", "TMP") if k in os.environ}
+def _run(shell: Path, arguments: list[str], cwd: Path, *, cwd_info=None, cancel_check=None) -> str:
+    from app.core.errors import AppError
+    from app.services.desktop_commands import run_command
     try:
-        child = subprocess.Popen([str(shell), *arguments], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=False,
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
-    except OSError as exc:
-        raise _ShellLaunchFailed("Could not start Windows shell") from exc
-    with child as proc:
-        timer = threading.Timer(8, proc.kill)
-        timer.start()
-        try:
-            assert proc.stdout is not None
-            raw = proc.stdout.read(16385)
-            truncated = len(raw) > 16384
-            if truncated:
-                proc.kill()
-            proc.wait(timeout=2)
-            if not truncated and proc.returncode:
-                raise OSError("Command failed or timed out")
-            lines = raw[:16384].decode("utf-16-le" if is_cmd else "utf-8", errors="replace").strip().splitlines()
-            return "\n".join(lines[:40]) + ("\n…" if truncated or len(lines) > 40 else "")
-        finally:
-            timer.cancel()
+        result = run_command(shell, arguments, cwd, 8, output_limit=16384,
+                             cwd_info=cwd_info, cancel_check=cancel_check)
+    except AppError as error:
+        if error.code == 'desktop_shell_launch_failed':
+            raise _ShellLaunchFailed(error.message) from error
+        raise
+    if result['timed_out'] or not result['truncated'] and result['exit_code'] != 0:
+        raise OSError('Command failed or timed out')
+    lines = result['output'].splitlines()
+    return '\n'.join(lines[:40]) + ('\n…' if result['truncated'] or len(lines) > 40 else '')
 
 
 def execute(runtime, arguments, *, turn_id: str | None):
+    from app.core.errors import AppError
+    from app.services import desktop_preparation
+
     if not enabled(runtime) or _login is None:
         return runtime._failure("desktop_shell_unavailable", "This action is only available in the signed-in local desktop session.")
     if not isinstance(arguments, dict) or set(arguments) != {"action"} or not isinstance(arguments["action"], str) or arguments["action"] not in _ACTIONS:
@@ -150,16 +173,16 @@ def execute(runtime, arguments, *, turn_id: str | None):
         if key in _prompted:
             return runtime._failure("desktop_shell_already_requested", "This action has already been requested for this turn.")
         _prompted.append(key)
-        cwd = _login[1]
+        session_id = getattr(runtime, "_result_session_id", None)
+        prepared = desktop_preparation.directory(runtime, session_id)
+        cwd = Path(prepared['absolute_path'])
         shell, args = _command(arguments["action"], _system_directory())
         if not _approve(shell, cwd, args[-1]) or not enabled(runtime):
             return runtime._failure("desktop_shell_declined", "Command not run (declined or timed out). Do not retry.")
-        cwd.mkdir(exist_ok=True)
-        # Never follow a preexisting redirected workspace into a different directory.
-        if cwd.resolve() != cwd:
-            return runtime._failure("desktop_shell_redirected", "Local workspace is redirected; command not run.")
+        prepared = desktop_preparation.directory(runtime, session_id, initial=prepared, create=True)
         try:
-            output = _run(shell, args, cwd)
+            output = _run(shell, args, cwd, cwd_info=desktop_preparation.launch_proof(prepared),
+                          cancel_check=lambda: not enabled(runtime))
         except _ShellLaunchFailed:
             if shell.name.lower() == "cmd.exe":
                 raise
@@ -168,9 +191,16 @@ def execute(runtime, arguments, *, turn_id: str | None):
             shell, args = _command(arguments["action"], _system_directory(), cmd_only=True)
             if not _approve(shell, cwd, args[-1]) or not enabled(runtime):
                 return runtime._failure("desktop_shell_declined", "CMD fallback was not approved.")
-            output = _run(shell, args, cwd)
+            prepared = desktop_preparation.directory(runtime, session_id, initial=prepared, create=True)
+            output = _run(shell, args, cwd, cwd_info=desktop_preparation.launch_proof(prepared),
+                          cancel_check=lambda: not enabled(runtime))
+        if not enabled(runtime):
+            return runtime._failure('desktop_command_canceled','The native owner session changed during execution.')
         return runtime._success({"action": arguments["action"], "shell": shell.name, "cwd": str(cwd),
                                  "output": output}, {"tool": TOOL}, [])
+    except AppError as exc:
+        code = 'desktop_shell_redirected' if exc.code in {'project_directory_missing','native_path_redirected'} else exc.code
+        return runtime._failure(code, exc.message)
     except (OSError, subprocess.SubprocessError):
         return runtime._failure("desktop_shell_failed", "Local terminal unavailable or command failed.")
     finally:
@@ -179,6 +209,9 @@ def execute(runtime, arguments, *, turn_id: str | None):
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--confirm-once"]:
-    executable, directory, command, limit = json.loads(sys.stdin.buffer.read(8192))
-    approved = _native_prompt(Path(executable), Path(directory), command, timeout_ms=limit)
+    try:
+        executable, directory, command, limit = _read_confirmation_request(sys.stdin.buffer)
+    except (OSError, ValueError, UnicodeError):
+        raise SystemExit(1)
+    approved = _native_prompt(executable, directory, command, timeout_ms=limit)
     raise SystemExit(17 if approved else 1)

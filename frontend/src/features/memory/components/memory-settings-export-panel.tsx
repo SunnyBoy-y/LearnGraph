@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { currentWorkspaceQueryKey } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, RefreshCw, ShieldCheck } from 'lucide-react';
@@ -9,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import type { MemoryEnhancement } from '@/types/memory';
 import type { MemoryArchitectureStatus } from '@/types/memory-events';
 export function MemorySettingsExportPanel() {
+  useUiLocale();
     const queryClient = useQueryClient();
     const enhancement = useQuery({ queryKey: currentWorkspaceQueryKey('memory-enhancement'), queryFn: getMemoryEnhancement });
     const architecture = useQuery<MemoryArchitectureStatus>({
@@ -67,7 +69,7 @@ export function MemorySettingsExportPanel() {
                 <Badge variant="outline">活跃记忆 {enhancementData.active_memories}</Badge>
                 <Badge variant="outline">已索引 {enhancementData.indexed_memories}</Badge>
                 <Badge variant={enhancementData.embedding.enabled ? 'default' : 'secondary'}>
-                  Embedding {enhancementData.embedding.enabled ? '开启' : '关闭'}
+                  Embedding {enhancementData.embedding.enabled ? '开启' : translateUi("关闭", "Close")}
                 </Badge>
               </div>
               <p className="text-xs text-muted-foreground">模型选择统一在模型与服务的任务模型分配中维护。</p>

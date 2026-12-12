@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Box, Code2, Download, LoaderCircle, Sparkles } from "lucide-react";
 import { ContentTextDialog, downloadContentSource } from "@/components/chat/content-source";
@@ -27,6 +28,7 @@ import {
 } from "@/lib/subapp-bridge";
 import type { SubappChannel } from "@/lib/subapp-bridge";
 import { createSandboxRuntimeBridge } from "@/lib/sandbox-runtime-bridge";
+import { useMessageHistory } from "./message-history-context";
 import type { SandboxRuntimeBridge } from "@/lib/sandbox-runtime-bridge";
 
 type MagicCardData = {
@@ -70,10 +72,8 @@ function asRecord(value: unknown): MagicCardData {
 
 /** Reasons persisted by the backend for cards without an executable preview. */
 const CARD_REASON_TEXT: Record<string, string> = {
-  isolated_browser_renderer_not_configured:
-    "这张卡片没有随消息保存可执行的隔离预览内容，无法重新运行。",
-  magic_card_preview_required:
-    "这张卡片没有随消息保存可执行的隔离预览内容，无法重新运行。",
+  get isolated_browser_renderer_not_configured() { return translateUi("这张卡片没有随消息保存可执行的隔离预览内容，无法重新运行。", "No executable isolated preview was saved with this card. It cannot be run again.") },
+  get magic_card_preview_required() { return translateUi("这张卡片没有随消息保存可执行的隔离预览内容，无法重新运行。", "No executable isolated preview was saved with this card. It cannot be run again.") },
 };
 const EMPTY_STREAM_PATCHES: StreamHtmlPatchOp[] = [];
 
@@ -84,6 +84,7 @@ function MagicCardFallback({
   title: string;
   reason: string;
 }) {
+  useUiLocale();
   return (
     <section
       aria-live="polite"
@@ -93,7 +94,7 @@ function MagicCardFallback({
       <div className="magic-card__heading">
         <AlertTriangle className="size-4" />
         <div>
-          <strong>卡片渲染失败</strong>
+          <strong>{translateUi("卡片渲染失败", "Failed to render card")}</strong>
           <span>{title}</span>
         </div>
         <Badge variant="secondary">fallback</Badge>
@@ -130,13 +131,15 @@ export function MagicCardHost({
   displayMode?: "inline" | "artifact";
   onContentSize?: (size: { height: number; contentWidth?: number }) => void;
 }) {
+  useUiLocale();
+  const history = useMessageHistory();
   const card = useMemo(() => asRecord(data), [data]);
   const contentFirst = !hideHeader && !fillContainer && !fitArtifact;
   const title =
     (typeof card.title === "string" && card.title) ||
     (typeof card.fallback_text === "string" && card.fallback_text) ||
     (typeof card.card_id === "string" && card.card_id) ||
-    "交互卡片";
+    translateUi("交互卡片", "Interactive card");
   const framePolicy = useMemo(
     () => resolveArtifactFramePolicy(data, { defaultMode: "auto", minContentHeight: fillContainer || hideHeader ? undefined : 1 }),
     [data, fillContainer, hideHeader],
@@ -160,7 +163,7 @@ export function MagicCardHost({
   const canRenderRemote =
     originVerified && /^https:\/\//i.test(artifactUrl.trim());
   const [failed, setFailed] = useState(false);
-  const [failureReason, setFailureReason] = useState("卡片运行时不可用。");
+  const [failureReason, setFailureReason] = useState(translateUi("卡片运行时不可用。", "Card runtime unavailable."));
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const lastHeartbeatRef = useRef(Date.now());
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -170,7 +173,7 @@ export function MagicCardHost({
   // user → component.event → AI → renderer.state → render loop instead of the
   // static card host below. Absent the marker, the existing card paths are
   // untouched.
-  const subappTrigger = useMemo(() => subappSessionTrigger(data), [data]);
+  const subappTrigger = useMemo(() => history ? null : subappSessionTrigger(data), [data, history]);
   const isIncomingStreamingHtml =
     !subappTrigger &&
     !canRenderRemote &&
@@ -283,10 +286,10 @@ export function MagicCardHost({
   const capabilities = data.capabilities as { pause?: boolean; fullscreen?: boolean; source?: boolean; download?: boolean } | undefined;
   const inlineActions: ContentAction[] = [];
   if (canShowSource && capabilities?.source !== false) {
-    inlineActions.push({ id: "source", label: "源码", icon: <Code2 />, onSelect: () => setSourceOpen(true) });
+    inlineActions.push({ id: "source", label: translateUi("源码", "Source code"), icon: <Code2 />, onSelect: () => setSourceOpen(true) });
   }
   if (canShowSource && capabilities?.download !== false) {
-    inlineActions.push({ id: "download", label: "下载", icon: <Download />, onSelect: () => downloadContentSource(previewHtml, title, "html") });
+    inlineActions.push({ id: "download", label: translateUi("下载", "Download"), icon: <Download />, onSelect: () => downloadContentSource(previewHtml, title, "html") });
   }
   const canPause = !contentFirst || (Boolean(previewHtml || bundlePreviewUrl) && (Boolean(subappTrigger) || !canRenderRemote) && (
     capabilities?.pause === true ||
@@ -467,7 +470,7 @@ export function MagicCardHost({
   // net.fetch (approval-free networking) between the sandbox shim and the
   // backend. Mounted for every non-subapp preview (srcDoc or bundle URL).
   const runtimePreviewActive =
-    !subappTrigger && Boolean(previewHtml || bundlePreviewUrl || usePersistentStream);
+    !history && !subappTrigger && Boolean(previewHtml || bundlePreviewUrl || usePersistentStream);
   useEffect(() => {
     if (!runtimePreviewActive) return;
     const bridge = createSandboxRuntimeBridge(runtimeIframeRef.current, {
@@ -579,7 +582,7 @@ export function MagicCardHost({
 
   useEffect(() => {
     setFailed(false);
-    setFailureReason("卡片运行时不可用。");
+    setFailureReason(translateUi("卡片运行时不可用。", "Card runtime unavailable."));
     lastHeartbeatRef.current = Date.now();
   }, [artifactUrl, previewHtml, originVerified]);
 
@@ -618,7 +621,7 @@ export function MagicCardHost({
               ? String(
                   (payload as { params: { message: string } }).params.message,
                 )
-              : "卡片内部运行异常";
+              : translateUi("卡片内部运行异常", "Card runtime error");
         setFailureReason(message);
         setFailed(true);
       }
@@ -631,7 +634,7 @@ export function MagicCardHost({
         return;
       }
       if (Date.now() - lastHeartbeatRef.current > 20_000) {
-        setFailureReason("卡片长时间无响应，已自动隔离。");
+        setFailureReason(translateUi("卡片长时间无响应，已自动隔离。", "The card stopped responding and was isolated automatically."));
         setFailed(true);
       }
     }, 5_000);
@@ -648,7 +651,7 @@ export function MagicCardHost({
         <Sparkles className="size-4 shrink-0" />
         <div>
           <strong>{title}</strong>
-          <span>双向交互子应用</span>
+          <span>{translateUi("双向交互子应用", "Interactive sub-application")}</span>
         </div>
         <Badge variant="secondary">subapp</Badge>
       </div>
@@ -682,24 +685,24 @@ export function MagicCardHost({
               title={`${title} 子应用`}
             />
           </FullscreenPreview>
-        ) : bundleLoading && contentFirst ? inlineLoading("正在加载子应用预览…") : bundleLoading ? (
+        ) : bundleLoading && contentFirst ? inlineLoading(translateUi("正在加载子应用预览…", "Loading sub-application preview…")) : bundleLoading ? (
           <>
             {subappHeader ? <div className="magic-card__header-bar">{subappHeader}</div> : null}
             <div className="magic-card__loading flex items-center gap-2 p-4 text-sm text-muted-foreground" role="status">
               <LoaderCircle className="size-4 animate-spin" />
-              <span>正在加载子应用预览…</span>
+              <span>{translateUi("正在加载子应用预览…", "Loading sub-application preview…")}</span>
             </div>
           </>
         ) : (
           <MagicCardFallback
-            reason="子应用尚未准备好，没有可加载的交互式页面内容。"
+            reason={translateUi("子应用尚未准备好，没有可加载的交互式页面内容。", "The sub-application is not ready. No interactive page is available.")}
             title={title}
           />
         )}
         {sourceDialog}
         {consentRequest ? (
-          <div className="magic-card__consent" role="region" aria-label="Agent 协同模式授权">
-            <p>AI建议采用Agent协同模式，是否开启？</p>
+          <div className="magic-card__consent" role="region" aria-label={translateUi("Agent 协同模式授权", "Agent collaboration permission")}>
+            <p>{translateUi("AI建议采用Agent协同模式，是否开启？", "AI suggests enabling agent collaboration. Allow it?")}</p>
             <div className="magic-card__consent-actions">
               <Button
                 disabled={consentPending}
@@ -708,7 +711,7 @@ export function MagicCardHost({
                 variant="default"
                 onClick={() => void handleConsentDecision('allow_session')}
               >
-                允许本次
+                {translateUi("允许本次", "Allow this time")}
               </Button>
               <Button
                 disabled={consentPending}
@@ -717,7 +720,7 @@ export function MagicCardHost({
                 variant="secondary"
                 onClick={() => void handleConsentDecision('allow_app')}
               >
-                加入白名单
+                {translateUi("加入白名单", "Add to allowlist")}
               </Button>
               <Button
                 disabled={consentPending}
@@ -726,7 +729,7 @@ export function MagicCardHost({
                 variant="secondary"
                 onClick={() => void handleConsentDecision('allow_global')}
               >
-                全局允许
+                {translateUi("全局允许", "Always allow")}
               </Button>
               <Button
                 disabled={consentPending}
@@ -735,26 +738,26 @@ export function MagicCardHost({
                 variant="ghost"
                 onClick={() => void handleConsentDecision('deny')}
               >
-                暂不开启
+                {translateUi("暂不开启", "Not now")}
               </Button>
             </div>
           </div>
         ) : null}
         {agentStatus === 'processing' || agentStatus === 'queued' ? (
           <p className="magic-card__agent-status" role="status">
-            AI 正在处理子应用事件…
+            {translateUi("AI 正在处理子应用事件…", "AI is processing the sub-application event…")}
           </p>
         ) : null}
         {agentStatus === 'failed' ? (
           <div className="magic-card__agent-error" role="alert">
-            <span>{agentError || '子应用 Agent 处理失败。'}</span>
+            <span>{agentError || translateUi("子应用 Agent 处理失败。", "The sub-application agent failed.")}</span>
             <Button
               size="sm"
               type="button"
               variant="outline"
               onClick={() => void subappChannelRef.current?.retryAgentTask()}
             >
-              重试
+              {translateUi("重试", "Retry")}
             </Button>
           </div>
         ) : null}
@@ -809,7 +812,7 @@ export function MagicCardHost({
             allow=""
             className={frameClass}
             onError={() => {
-              setFailureReason("卡片 iframe 加载失败。");
+              setFailureReason(translateUi("卡片 iframe 加载失败。", "Failed to load the card iframe."));
               setFailed(true);
             }}
             ref={iframeRef}
@@ -910,10 +913,10 @@ export function MagicCardHost({
             />
             <span>
               {streamLifecycle === "error"
-                ? "流式生成已中断，保留当前已渲染内容"
+                ? translateUi("流式生成已中断，保留当前已渲染内容", "Generation interrupted. Rendered content was kept")
                 : streamLifecycle === "commit"
-                  ? "正在初始化交互…"
-                  : "正在流式构建界面…"}
+                  ? translateUi("正在初始化交互…", "Initializing interaction…")
+                  : translateUi("正在流式构建界面…", "Building interface…")}
             </span>
           </div>
         ) : null}
@@ -933,14 +936,14 @@ export function MagicCardHost({
               style={frameStyle}
             >
               <Box className="size-5 opacity-70" />
-              <span>3D 交互场景已按需休眠，进入视口后自动启动</span>
+              <span>{translateUi("3D 交互场景已按需休眠，进入视口后自动启动", "The 3D scene is idle and will start when visible")}</span>
               <Button
                 size="sm"
                 type="button"
                 variant="outline"
                 onClick={() => setHeavy3DActivated(true)}
               >
-                立即启动 3D 场景
+                {translateUi("立即启动 3D 场景", "Start 3D scene now")}
               </Button>
             </div>
           ) : (
@@ -962,7 +965,7 @@ export function MagicCardHost({
   }
 
   if (bundleLoading && !previewHtml) {
-    if (contentFirst) return inlineLoading("正在加载沙箱预览…");
+    if (contentFirst) return inlineLoading(translateUi("正在加载沙箱预览…", "Loading sandbox preview…"));
     return (
       <section aria-label={title} className={sectionClass} data-display-mode={displayMode} data-height-mode={framePolicy.mode}>
         {!hideHeader && !contentFirst ? (
@@ -977,20 +980,20 @@ export function MagicCardHost({
         ) : null}
         <div className="magic-card__loading flex items-center gap-2 p-4 text-sm text-muted-foreground" role="status">
           <LoaderCircle className="size-4 animate-spin" />
-          <span>正在加载沙箱预览…</span>
+          <span>{translateUi("正在加载沙箱预览…", "Loading sandbox preview…")}</span>
         </div>
       </section>
     );
   }
 
   if (card.status === "building") {
-    return <MagicCardFallback reason="卡片仍在构建，尚未产出可运行内容。" title={title} />;
+    return <MagicCardFallback reason={translateUi("卡片仍在构建，尚未产出可运行内容。", "The card is still being built. No runnable content is available yet.")} title={title} />;
   }
 
   const mappedReason =
     (typeof card.reason === "string" ? CARD_REASON_TEXT[card.reason] : "") ||
     (typeof card.fallback_text === "string" ? card.fallback_text.trim() : "") ||
-    "这张卡片没有随消息保存可执行的隔离预览内容，无法重新运行。";
+    translateUi("这张卡片没有随消息保存可执行的隔离预览内容，无法重新运行。", "No executable isolated preview was saved with this card. It cannot be run again.");
   return <MagicCardFallback reason={mappedReason} title={title} />;
 }
 

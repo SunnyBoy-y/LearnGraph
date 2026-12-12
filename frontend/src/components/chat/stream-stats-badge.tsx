@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 /**
  * Live/terminal stream metrics indicator and details popover:
  * 首字延迟 (first-token latency), token/s, 输出 Token, and 缓存命中率.
@@ -243,6 +244,7 @@ export function StreamStatsAction({
   providerTrace,
   wrapInActions = false,
 }: StreamStatsActionProps) {
+  useUiLocale();
   const [enabled] = useShowStreamStats();
   const [showCacheHit] = useShowCacheHit();
   const [open, setOpen] = useState(false);
@@ -306,9 +308,9 @@ export function StreamStatsAction({
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <MessageAction
-          aria-label="生成详情"
+          aria-label={translateUi("生成详情", "Generation details")}
           className="data-[state=open]:bg-muted data-[state=open]:text-foreground"
-          label="生成详情"
+          label={translateUi("生成详情", "Generation details")}
           onClick={(event) => {
             cancelTimers();
             if (open && !pinnedRef.current) {
@@ -338,7 +340,7 @@ export function StreamStatsAction({
       </PopoverTrigger>
       <PopoverContent
         align="start"
-        aria-label="生成详情"
+        aria-label={translateUi("生成详情", "Generation details")}
         className="message-stream-popover"
         collisionPadding={12}
         onCloseAutoFocus={(event) => event.preventDefault()}
@@ -349,19 +351,19 @@ export function StreamStatsAction({
         sideOffset={6}
       >
         <div className="message-stream-popover__header">
-          <span className="message-stream-popover__title">生成详情</span>
-          <span className="message-stream-popover__subtitle">本次回复</span>
+          <span className="message-stream-popover__title">{translateUi("生成详情", "Generation details")}</span>
+          <span className="message-stream-popover__subtitle">{translateUi("本次回复", "This response")}</span>
         </div>
         <div className="message-stream-popover__hero">
           <div className="message-stream-popover__metric">
-            <span className="message-stream-popover__metric-label">首字延迟</span>
+            <span className="message-stream-popover__metric-label">{translateUi("首字延迟", "Time to first token")}</span>
             <div className="message-stream-popover__metric-value">
               <strong>{latency.value}</strong>
               {latency.unit ? <span>{latency.unit}</span> : null}
             </div>
           </div>
           <div className="message-stream-popover__metric">
-            <span className="message-stream-popover__metric-label">生成速度</span>
+            <span className="message-stream-popover__metric-label">{translateUi("生成速度", "Generation speed")}</span>
             <div className="message-stream-popover__metric-value">
               <strong>{speed.value}</strong>
               {speed.unit ? <span>{speed.unit}</span> : null}
@@ -373,7 +375,7 @@ export function StreamStatsAction({
             {metrics.totalTokens !== undefined ? (
               <div className="message-stream-popover__row">
                 <span className="message-stream-popover__row-label">
-                  输出 Token
+                  {translateUi("输出 Token", "Output tokens")}
                 </span>
                 <span className="message-stream-popover__row-value">
                   {Math.round(metrics.totalTokens).toLocaleString("en-US")}
@@ -387,7 +389,7 @@ export function StreamStatsAction({
               >
                 <div className="message-stream-popover__row">
                   <span className="message-stream-popover__row-label">
-                    缓存命中率
+                    {translateUi("缓存命中率", "Cache hit rate")}
                   </span>
                   <span className="message-stream-popover__row-value">
                     {metrics.cacheHitPercent}%
@@ -426,6 +428,7 @@ export function StreamStatsBadge({
   providerTrace,
   showCompleted = true,
 }: StreamStatsBadgeProps) {
+  useUiLocale();
   const [enabled] = useShowStreamStats();
   const [, setTick] = useState(0);
 
@@ -465,7 +468,7 @@ export function StreamStatsBadge({
     return (
       <div
         aria-busy="true"
-        aria-label="正在生成回答"
+        aria-label={translateUi("正在生成回答", "Generating response")}
         aria-live="polite"
         className="message-stream-stats message-stream-stats--loading"
         role="status"

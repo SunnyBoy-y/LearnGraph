@@ -9,8 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
-from app.domain.im_models import ChannelConversation, ChannelDeliveryRecord, ChannelMessage, IMBinding, IMInbound, IMMessageContext
-from app.domain.models import ChatSession
+from app.domain.im_models import ChannelConversation, ChannelDeliveryRecord, ChannelMessage, IMBinding, IMInbound, IMMessageContext, IMQuoteCache
+from app.domain.models import ChatSession, utc_now
 
 if TYPE_CHECKING:
     from app.services.channel_tasks import ChannelTaskScope
@@ -72,6 +72,16 @@ def verify_group_parent(db, binding, route, envelope):
         .where(ChannelConversation.workspace_id == binding.workspace_id, ChannelConversation.user_id == binding.user_id,
                ChannelConversation.connection == binding.connection, ChannelConversation.external_conversation_id.in_(conditions),
                ChannelMessage.direction == "outbound", ChannelDeliveryRecord.platform_receipt == parent))
+    if row is None:
+        # A server-accepted fragment or waiting card is also one of our own messages.
+        row = db.scalar(select(ChannelConversation.external_conversation_id)
+            .join(IMQuoteCache, IMQuoteCache.chat_id == ChannelConversation.id)
+            .where(ChannelConversation.workspace_id == binding.workspace_id,
+                   ChannelConversation.user_id == binding.user_id,
+                   ChannelConversation.connection == binding.connection,
+                   ChannelConversation.external_conversation_id.in_(conditions),
+                   IMQuoteCache.connection == binding.connection, IMQuoteCache.message_id == parent,
+                   IMQuoteCache.sender == "assistant", IMQuoteCache.text_expires_at > utc_now()))
     if row and row != conditions[0]:
         envelope["scope_thread_id"] = ""
     return bool(row)
@@ -130,6 +140,7 @@ def send_task_update(db: Session, *, origin: ChannelTaskScope, text: str, nonce:
     from app.core.config import get_settings
     from app.services import im_channels as im
     from app.services.authorization import AuthorizationService
+    from app.services.im_receipts import send_text_with_quote_cache
 
     destination = origin.destination or {}
     row = db.get(IMInbound, destination.get("inbound_id") or "")
@@ -166,7 +177,9 @@ def send_task_update(db: Session, *, origin: ChannelTaskScope, text: str, nonce:
         if cfg is None or not token or not token.context_token:
             raise AppError(409, "wechat_context_missing", "原微信消息缺少回复凭据。")
         bot, base, _ = im.decrypt_wechat_credentials(settings, cfg)
-        receipt = send_text(route["receive_id"], text, key, bot_token=bot, base_url=base, context_token=token.context_token)
+        receipt = send_text_with_quote_cache(db, binding=binding, conversation=conv, route=route,
+            text=text, nonce=key, transport=send_text,
+            transport_kwargs={"bot_token": bot, "base_url": base, "context_token": token.context_token})
     else:
         from app.services.im_feishu import send_text
         cfg = im.feishu_config_for_user(db, user_id=origin.owner_id, workspace_id=origin.workspace_id)
@@ -174,9 +187,11 @@ def send_task_update(db: Session, *, origin: ChannelTaskScope, text: str, nonce:
         if cfg is not None:
             secret, domain = im.decrypt_feishu_credentials(settings, cfg)
             kwargs = {"app_id": cfg.app_id, "app_secret": secret, "domain": domain}
-        receipt = send_text(route["receive_id"], text, key, receive_id_type=route["receive_id_type"],
-                            reply_message_id=route["reply_message_id"] or None, reply_in_thread=bool(route["thread_id"]),
-                            force_card=True, **kwargs)
+        receipt = send_text_with_quote_cache(db, binding=binding, conversation=conv, route=route,
+            text=text, nonce=key, transport=send_text, transport_kwargs={
+                "receive_id_type": route["receive_id_type"], "reply_message_id": route["reply_message_id"] or None,
+                "reply_in_thread": bool(route["thread_id"]), "force_card": True, **kwargs,
+            })
     if not receipt:
         raise AppError(503, "channel_task_receipt_missing", "平台尚未确认接收结果。")
     from app.services.channel_hub import create_outbound_channel_message
@@ -184,8 +199,6 @@ def send_task_update(db: Session, *, origin: ChannelTaskScope, text: str, nonce:
         external_message_id="channel_task:" + key, source_kind="channel_task", source_session_id=origin.session_id,
         idempotency_key=key, initial_status="accepted")
     record.platform_receipt = receipt
-    im.cache_quote_message(db, connection=row.connection, message_id=receipt, sender="assistant",
-                           text=text, chat_id=conv.id)
     db.flush()
     return receipt
 

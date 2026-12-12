@@ -1,7 +1,9 @@
+import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n'
 import { useFileStreamUrl } from "@/hooks/use-file-stream-url";
 import { ContextMenuProvider, useContextMenu } from "@/components/shared/context-menu";
 import type { ContextTarget } from "@/components/shared/context-actions";
 import { downloadFile as readDownloadFile, renameFile } from "@/api/files";
+import { listLibraryFolders, moveLibraryFiles } from "@/api/file-library";
 import { Pencil } from "lucide-react";
 import {
   useCallback,
@@ -52,6 +54,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Sparkles,
+  FolderInput,
 } from "lucide-react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from '@/lib/notifications';
@@ -82,7 +85,7 @@ import { DeleteImpactDialog } from "@/components/shared/delete-impact-dialog";
 import { ResearchDomainAllowlistEditor } from "@/components/shared/domain-allowlist-editor";
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { applyRangeSelection, useEscapeKey, useListSelection } from "@/lib/list-selection";
-import { downloadViaNative, nativeDownloadSupported, saveBlobViaNative, toAbsoluteApiUrl } from "@/lib/native-download";
+import { downloadViaNative, nativeDownloadSupported, nativeLargeDownloadSupported, NATIVE_EXPORT_MAX_BYTES, saveBlobViaNative, toAbsoluteApiUrl } from "@/lib/native-download";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import { resolveFilePreviewKind } from "@/lib/file-preview";
 import {
@@ -127,9 +130,11 @@ import { FileSessionPicker } from "./file-session-picker";
 import { FileGraphLinks } from "./file-graph-links";
 import { FileWorkspace, type FileWorkspaceView } from "./file-workspace";
 import { notifyLibraryBatch, runLibraryBatch, type LibraryBatchItem } from "./library-batch";
+import { LibraryFolders, LIBRARY_FILE_DRAG_TYPE, MoveLibraryFilesDialog, libraryChildFolders } from "./library-folders";
+import { LibraryAiDialog } from "./library-ai-dialog";
+import { LocalVocabularyButton } from "./local-vocabulary-dialog";
 import "./file-library.css";
 
-const LIBRARY_FILE_DRAG_TYPE = "application/x-learngraph-library-files";
 const MIN_LIST_WIDTH = 220;
 const COLLAPSE_LIST_THRESHOLD = 150;
 const MAX_LIST_WIDTH = 560;
@@ -161,10 +166,10 @@ type IndexStatus = "indexed" | "pending" | "attachment" | "processing" | "failed
 type FileFilter = "all" | IndexStatus;
 
 const indexStatuses: Record<IndexStatus, { label: string; description: string; color: string }> = {
-  indexed: { label: "可问答", description: "已建立知识索引，可以被 Agent 检索。", color: "text-emerald-700 dark:text-emerald-400" },
-  attachment: { label: "仅附件", description: "文件已保存，但不进入知识检索范围。", color: "text-muted-foreground" },
-  pending: { label: "未建索引", description: "尚未建立知识索引，可按需建立。", color: "text-amber-700 dark:text-amber-400" },
-  processing: { label: "解析中", description: "已排队或正在提取内容、建立索引。", color: "text-blue-700 dark:text-blue-400" },
+  indexed: { get label() { return translateUi("可问答", "Ready for questions") }, get description() { return translateUi("已建立知识索引，可以被 Agent 检索。", "Indexed and available for agent retrieval.") }, color: "text-emerald-700 dark:text-emerald-400" },
+  attachment: { get label() { return translateUi("仅附件", "Attachment only") }, get description() { return translateUi("文件已保存，但不进入知识检索范围。", "Saved, but not included in knowledge retrieval.") }, color: "text-muted-foreground" },
+  pending: { get label() { return translateUi("未建索引", "Not indexed") }, get description() { return translateUi("尚未建立知识索引，可按需建立。", "Not indexed yet. Build an index when needed.") }, color: "text-amber-700 dark:text-amber-400" },
+  processing: { get label() { return translateUi("解析中", "Parsing") }, get description() { return translateUi("已排队或正在提取内容、建立索引。", "Queued or extracting content and building an index.") }, color: "text-blue-700 dark:text-blue-400" },
   failed: { label: "解析失败", description: "请查看失败原因，或重新解析文件。", color: "text-destructive" },
   unavailable: { label: "缺少解析器", description: "当前环境缺少此格式所需的解析器。", color: "text-amber-700 dark:text-amber-400" },
 };
@@ -175,7 +180,7 @@ const secondaryFilters: IndexStatus[] = ["pending", "processing", "failed", "una
 const statusFilterMenu: FileFilter[] = [...primaryFilters, ...secondaryFilters];
 const originFilters = [
   { value: "all", label: "全部文件", icon: null },
-  { value: "learning", label: "学习资料", icon: BookOpen },
+  { value: "learning", get label() { return translateUi("学习资料", "Learning sources") }, icon: BookOpen },
   { value: "conversation", label: "会话附件", icon: Paperclip },
   { value: "generated", label: "生成文件", icon: Box },
 ] as const;
@@ -232,10 +237,10 @@ function fileType(file: Pick<FileRecord, "original_name" | "mime_type">) {
     xlsx: "Excel",
   };
   if (extension && extensionLabels[extension]) return extensionLabels[extension];
-  if (file.mime_type.startsWith("image/")) return "图片";
-  if (file.mime_type.startsWith("audio/")) return "音频";
-  if (file.mime_type.startsWith("video/")) return "视频";
-  return extension ? extension.toUpperCase() : "文件";
+  if (file.mime_type.startsWith("image/")) return translateUi("图片", "Images");
+  if (file.mime_type.startsWith("audio/")) return translateUi("音频", "Audio");
+  if (file.mime_type.startsWith("video/")) return translateUi("视频", "Video");
+  return extension ? extension.toUpperCase() : translateUi("文件", "File");
 }
 
 /**
@@ -284,7 +289,7 @@ function IndexStatusButton({ status, onClick }: { status: IndexStatus; onClick: 
 function formatUploadTime(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
+  return new Intl.DateTimeFormat(uiLocale(), {
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -294,7 +299,7 @@ function formatUploadTime(value: string) {
 
 function parserModeLabel(mode: FileParserCapability["mode"]) {
   if (mode === "built_in") return "内置";
-  if (mode === "optional") return "可选";
+  if (mode === "optional") return translateUi("可选", "Optional");
   return "隔离处理";
 }
 
@@ -348,6 +353,7 @@ async function saveLibraryZip(blob: Blob) {
 }
 
 function LibraryBatchProgress({ title, items, onDismiss }: { title: string; items: LibraryBatchItem[]; onDismiss: () => void }) {
+  useUiLocale();
   if (!items.length) return null;
   const finished = items.filter(({ phase }) => phase === "done" || phase === "failed").length;
   const failed = items.filter(({ phase }) => phase === "failed").length;
@@ -359,7 +365,7 @@ function LibraryBatchProgress({ title, items, onDismiss }: { title: string; item
       <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">
         {items.map((item) => <li key={item.id} className="break-all">{item.name} · <span className={item.phase === "failed" ? "text-destructive" : "text-muted-foreground"}>{item.detail}</span></li>)}
       </ul>
-      {finished === items.length ? <Button size="xs" variant="ghost" onClick={onDismiss}>收起{title}结果</Button> : null}
+      {finished === items.length ? <Button size="xs" variant="ghost" onClick={onDismiss}>{translateUi("收起", "Collapse")}{title}结果</Button> : null}
     </details>
   );
 }
@@ -449,6 +455,7 @@ export function SourcesPage() {
 }
 
 function SourcesPageContent() {
+  useUiLocale();
   const contextMenu = useContextMenu();
   const { workspaceId = "" } = useParams();
   const { pathname, search } = useLocation();
@@ -459,6 +466,7 @@ function SourcesPageContent() {
   const [policyOpen, setPolicyOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
   const [params, setParams] = useSearchParams();
+  const paperSearchOpen = params.get("papers") === "search";
   const readOption = <T extends string,>(key: string, values: readonly T[], fallback: T): T =>
     values.find((value) => value === params.get(key)) ?? fallback;
   const fileFilter = readOption("status", [...primaryFilters, ...secondaryFilters], "all");
@@ -466,6 +474,7 @@ function SourcesPageContent() {
   const originFilter = readOption("origin", originFilters.map(({ value }) => value), "all");
   const fileSort = readOption("sort", fileSorts.map(([value]) => value), "recent");
   const fileSearch = params.get("q") ?? "";
+  const folderFilter = params.get("folder") ?? "";
   // Keep in-progress IME text in the input until the composition commits.
   const [fileSearchDraft, setFileSearchDraft] = useState<string | null>(null);
   const fileSearchComposing = useRef(false);
@@ -519,6 +528,8 @@ function SourcesPageContent() {
   const longPressCleanupRef = useRef<(() => void) | undefined>(undefined);
   const [infoId, setInfoId] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ file: FileRecord; name: string } | null>(null);
+  const [moveTargets, setMoveTargets] = useState<FileRecord[]>([]);
+  const [aiTargets, setAiTargets] = useState<{ files: FileRecord[]; renameOnly?: boolean } | null>(null);
   const [chatFileIds, setChatFileIds] = useState<string[]>([]);
   const [chatOpen, setChatOpen] = useState(false);
   const [workspaceView, setWorkspaceView] = useState<FileWorkspaceView>("preview");
@@ -615,6 +626,13 @@ function SourcesPageContent() {
   // 全局拖入检测：鼠标松开前显示整页“拖入文件”遮罩
   const [dropActive, setDropActive] = useState(false);
   const files = useQuery({ queryKey: workspaceQueryKey(workspaceId, "files"), queryFn: () => listFiles() });
+  const libraryFolders = useQuery({ queryKey: workspaceQueryKey(workspaceId, "library-folders"), queryFn: listLibraryFolders });
+  const refreshLibrary = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") }),
+      queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "library-folders") }),
+    ]);
+  };
   const parserCapabilities = useQuery({
     queryKey: ["file-parser-capabilities"],
     queryFn: listFileParserCapabilities,
@@ -631,15 +649,20 @@ function SourcesPageContent() {
   const uploadInFlight = useRef(false);
   const upload = useMutation({
     mutationFn: async (items: File[]) => {
+      let stored = false;
       const batch = items.map((file, index) => ({ file, id: String(index), name: file.name }));
       const result = await runLibraryBatch(batch, 3, async ({ file }, report) => {
-        await uploadFile(file, {
+        const record = await uploadFile(file, {
           source: "library_upload",
           onProgress: ({ percent }) => report(percent > 0 && percent < 100 ? `上传中 ${percent}%` : "上传中"),
         });
+        stored = true;
+        if (folderFilter && folderFilter !== "unfiled" && libraryFolders.data?.some(folder => folder.id === folderFilter)) {
+          await moveLibraryFiles([record.id], folderFilter);
+        }
       }, setUploadItems, "已存储");
-      if (result.completed) await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
-      notifyLibraryBatch(result, "已存储", "上传失败");
+      if (stored) await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
+      notifyLibraryBatch(result, "已存储", translateUi("上传失败", "Upload failed"));
     },
     onSettled: () => { uploadInFlight.current = false; },
   });
@@ -681,10 +704,10 @@ function SourcesPageContent() {
       const { BlobReader, BlobWriter, ZipWriter } = await import("@zip.js/zip.js");
       const archive = new ZipWriter(new BlobWriter("application/zip"));
       const usedNames = new Set<string>();
-      let remaining = MAX_LIBRARY_ZIP_BYTES;
+      let remaining = nativeLargeDownloadSupported() ? NATIVE_EXPORT_MAX_BYTES - 16 * 1024 * 1024 : MAX_LIBRARY_ZIP_BYTES;
       const result = await runLibraryBatch(selected.map((file) => ({ id: file.id, name: file.original_name, size: file.size_bytes })), 1, async ({ id, name, size }, report) => {
         if (size > remaining) throw new Error("超过剩余打包容量，请单独下载此文件。");
-        report("正在读取文件");
+        report(translateUi("正在读取文件", "Reading file"));
         let blob: Blob;
         try {
           blob = await readDownloadFile(id, {}, remaining);
@@ -694,7 +717,7 @@ function SourcesPageContent() {
           }
           throw error;
         }
-        const base = name.replace(/[\\/\\\\]/g, "_").replace(/^\.+$/, "_") || "文件";
+        const base = name.replace(/[\\/\\\\]/g, "_").replace(/^\.+$/, "_") || translateUi("文件", "File");
         let entry = base;
         for (let suffix = 2; usedNames.has(entry.toLowerCase()); suffix++) entry = `${suffix}-${base}`;
         await archive.add(entry, new BlobReader(blob), { level: 0 });
@@ -729,7 +752,7 @@ function SourcesPageContent() {
     mutationFn: async (filesToParse: FileRecord[]) => {
       const targets = filesToParse.map((file) => ({ id: file.id, name: file.original_name }));
       return runLibraryBatch(targets, 4, async ({ id }, report) => {
-        report("解析中");
+        report(translateUi("解析中", "Parsing"));
         await pollParseJob(await parseFile(id));
       }, setIndexItems, "已完成索引");
     },
@@ -1079,6 +1102,7 @@ function SourcesPageContent() {
     const search = fileSearch.trim().toLocaleLowerCase();
     const matches: FileRecord[] = [];
     for (const file of libraryRecords ?? []) {
+      if (folderFilter === "unfiled" ? Boolean(file.folder_id) : folderFilter && file.folder_id !== folderFilter) continue;
       if (originFilter !== "all" && fileOrigin(file) !== originFilter) continue;
       const status = indexStatus(file);
       counts.all++;
@@ -1089,9 +1113,13 @@ function SourcesPageContent() {
       matches.push(file);
     }
     return { counts, filteredFiles: matches.sort((a, b) => compareFiles(a, b, fileSort)) };
-  }, [libraryRecords, originFilter, fileSearch, fileFilter, typeFilter, fileSort, indexStatus]);
+  }, [libraryRecords, folderFilter, originFilter, fileSearch, fileFilter, typeFilter, fileSort, indexStatus]);
   const selectedFiles = useMemo(() => (libraryRecords ?? []).filter((file) => selectedFileIds.has(file.id)), [libraryRecords, selectedFileIds]);
   const storageBytes = useMemo(() => (libraryRecords ?? []).reduce((sum, file) => sum + file.size_bytes, 0), [libraryRecords]);
+  const visibleFolders = useMemo(() => libraryChildFolders(libraryFolders.data ?? [], folderFilter)
+    .filter(folder => !fileSearch.trim() || folder.path.toLocaleLowerCase().includes(fileSearch.trim().toLocaleLowerCase()))
+    .sort((a, b) => fileNameCollator.compare(a.path, b.path) * (fileSort === "name-desc" ? -1 : 1)),
+  [libraryFolders.data, folderFilter, fileSearch, fileSort]);
 
   if (files.isPending)
     return (
@@ -1112,13 +1140,15 @@ function SourcesPageContent() {
     Boolean(fileSearch.trim());
   const resetLibraryFilters = () =>
     updateParams({ status: "", type: "", origin: "", q: "", page: "1" });
+  const totalEntries = visibleFolders.length + filteredFiles.length;
   const totalPages = Math.max(
     1,
-    Math.ceil(filteredFiles.length / pageSize),
+    Math.ceil(totalEntries / pageSize),
   );
   const safePage = Math.min(filePage, totalPages);
   const pageStart = (safePage - 1) * pageSize;
-  const pagedFiles = filteredFiles.slice(pageStart, pageStart + pageSize);
+  const pagedFolders = visibleFolders.slice(pageStart, pageStart + pageSize);
+  const pagedFiles = filteredFiles.slice(Math.max(0, pageStart - visibleFolders.length), Math.max(0, pageStart + pageSize - visibleFolders.length));
   const pageFileIds = pagedFiles.map((file) => file.id);
   const selectedOnPageCount = pageFileIds.filter((id) =>
     selectedFileIds.has(id),
@@ -1171,19 +1201,23 @@ function SourcesPageContent() {
       if (!preview && selectedFileIds.has(file.id) && selectedFiles.length > 1) return [
         { id: "ask", label: "联合提问", icon: <Sparkles />, run: () => openFileChat(selectedFiles) },
         { id: "attach", label: "添加到会话", icon: <Paperclip />, run: () => pickSession(selectedFiles) },
+        { id: "move", label: "移动到目录", icon: <FolderInput />, disabled: libraryFolders.isPending || libraryFolders.isError, run: () => setMoveTargets(selectedFiles) },
+        { id: "organize", label: "AI 整理", icon: <Sparkles />, run: () => setAiTargets({ files: selectedFiles }) },
         { id: "download", label: "批量下载", icon: <Download />, disabled: download.isPending || batchDownload.isPending, run: () => openBatchDownload(selectedFiles) },
         { id: "index", label: "批量建索引", icon: <RefreshCcw />, disabled: indexBusy || !selectedToIndex.length, run: () => batchParse.mutate(selectedToIndex) },
         { id: "retry", label: "批量重新解析", icon: <RefreshCcw />, disabled: indexBusy || !selectedToRetry.length, run: () => batchParse.mutate(selectedToRetry) },
-        { id: "delete", label: "批量删除", icon: <Trash2 />, destructive: true,
+        { id: "delete", label: translateUi("批量删除", "Delete selected"), icon: <Trash2 />, destructive: true,
           disabled: removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some(item => activeFileIds.has(item.id)), run: () => setBatchDeleteOpen(true) },
       ];
       return [
-        { id: "preview", label: preview ? "完整阅读" : "预览", icon: <Maximize2 />, run: () => preview ? openDocument(file.id) : (setWorkspaceView("preview"), updateParams({ preview: file.id }, true)) },
+        { id: "preview", label: preview ? translateUi("完整阅读", "Read full document") : translateUi("预览", "Preview"), icon: <Maximize2 />, run: () => preview ? openDocument(file.id) : (setWorkspaceView("preview"), updateParams({ preview: file.id }, true)) },
         { id: "ask", label: "围绕此文件提问", icon: <Sparkles />, run: () => openFileChat([file]) },
         { id: "attach", label: "添加到会话", icon: <Paperclip />, run: () => pickSession([file]) },
         ...(!preview ? [{ id: "select", label: "选择多个文件", icon: <SquareCheck />, run: () => { setMultiSelect(true); toggleFileSelected(file.id, true, false); } }] : []),
-        { id: "download", label: "下载文件", icon: <Download />, disabled: download.isPending || batchDownload.isPending, run: () => download.mutate(file) },
-        { id: "rename", label: "重命名", icon: <Pencil />, run: () => setRenameTarget({ file, name: file.original_name }) },
+        { id: "download", label: translateUi("下载文件", "Download file"), icon: <Download />, disabled: download.isPending || batchDownload.isPending, run: () => download.mutate(file) },
+        { id: "rename", label: translateUi("重命名", "Rename"), icon: <Pencil />, run: () => setRenameTarget({ file, name: file.original_name }) },
+        { id: "ai-rename", label: "AI 重命名", icon: <Sparkles />, run: () => setAiTargets({ files: [file], renameOnly: true }) },
+        { id: "move", label: "移动到目录", icon: <FolderInput />, disabled: libraryFolders.isPending || libraryFolders.isError, run: () => setMoveTargets([file]) },
         { id: "details", label: "文件信息", icon: <Info />, run: () => setInfoId(file.id) },
         ...(canIndex(file) ? [{ id: "index", label: indexStatus(file) === "failed" ? "重新解析" : "建立索引", icon: <RefreshCcw />, disabled: indexBusy, run: () => parse.mutate(file.id) }] : []),
         { id: "diagnostic", label: "解析与引用诊断", icon: <Search />, run: () => setDiagnosticFile(file) },
@@ -1193,7 +1227,7 @@ function SourcesPageContent() {
   });
   const quickActions = (file: FileRecord) => (
     <div className="file-library-quick-actions" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-      <Button aria-label={`提问 ${file.original_name}`} className="file-library-quick-ask" title="提问" onClick={() => openFileChat([file])} size="icon-sm" variant="ghost"><Sparkles className="size-4" /></Button>
+      <Button aria-label={`提问 ${file.original_name}`} className="file-library-quick-ask" title={translateUi("提问", "Ask")} onClick={() => openFileChat([file])} size="icon-sm" variant="ghost"><Sparkles className="size-4" /></Button>
       <Button {...contextMenu.trigger(fileTarget(file))} aria-label={`打开 ${file.original_name} 的更多操作`} size="icon-sm" variant="ghost"><MoreHorizontal className="size-4" /></Button>
     </div>
   );
@@ -1203,7 +1237,7 @@ function SourcesPageContent() {
       draggable: true,
       onDragStart: (event: React.DragEvent<HTMLElement>) => {
         window.clearTimeout(previewTimer.current);
-        event.dataTransfer.effectAllowed = "copy";
+        event.dataTransfer.effectAllowed = "copyMove";
         event.dataTransfer.setData(LIBRARY_FILE_DRAG_TYPE, JSON.stringify(selectedFileIds.has(file.id) ? selectedFiles.map((item) => item.id) : [file.id]));
       },
       "data-context-target": (contextBind as { "data-context-target"?: string })["data-context-target"],
@@ -1398,10 +1432,13 @@ function SourcesPageContent() {
             资料库
           </h1>
         </div>
+        <div className="flex shrink-0 items-center gap-2">
+        <Button className="h-8 sm:h-9" variant="outline" disabled={!selectedFiles.length && !filteredFiles.length} onClick={() => setAiTargets({ files: selectedFiles.length ? selectedFiles : filteredFiles })} size="sm"><Sparkles className="size-4" />AI 整理</Button>
         <Button className="h-8 shrink-0 sm:h-9" disabled={upload.isPending} onClick={chooseFiles} size="sm">
           {upload.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <UploadCloud className="size-4" />}
           {upload.isPending ? "上传中…" : "上传资料"}
         </Button>
+        </div>
       </header>
 
       <Input
@@ -1442,10 +1479,16 @@ function SourcesPageContent() {
               ))}
             </nav>
 
+            <LibraryFolders
+              folders={libraryFolders.data ?? []} files={files.data} current={folderFilter}
+              onNavigate={id => updateParams({ folder: id, page: "1" })} onChanged={refreshLibrary}
+              loading={libraryFolders.isPending} error={libraryFolders.error} onRetry={() => void libraryFolders.refetch()}
+            >{renderFolder => <>
+
             {/* 搜索 + 合并后的统一筛选菜单（索引状态 + 文件类型） */}
             <div className="file-library-toolbar">
               <ClearableSearchInput
-                aria-label="搜索资料"
+                aria-label={translateUi("搜索资料", "Search sources")}
                 containerClassName="min-w-0 flex-1"
                 inputClassName="h-9"
                 onChange={(value) => {
@@ -1461,6 +1504,11 @@ function SourcesPageContent() {
                 placeholder="搜索文件名"
                 value={fileSearchDraft ?? fileSearch}
               />
+              <Button aria-label={translateUi("论文检索与渠道", "Paper search and channels")} title={translateUi("论文检索与渠道", "Paper search and channels")}
+                className="h-9 shrink-0 gap-1.5" type="button" variant="outline" onClick={() => updateParams({ papers: "search" })}>
+                <BookOpen className="size-4" />{translateUi("论文", "Papers")}
+              </Button>
+              <LocalVocabularyButton workspaceId={workspaceId} files={files.data} />
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -1481,9 +1529,9 @@ function SourcesPageContent() {
                   <DropdownMenuLabel>索引状态</DropdownMenuLabel>
                   {statusFilterMenu.map((filter) => (
                     <DropdownMenuItem key={filter} onSelect={() => setFileFilter(filter)}>
-                      <span className="flex-1">{filter === "all" ? "全部" : indexStatuses[filter].label}</span>
+                      <span className="flex-1">{filter === "all" ? translateUi("全部", "All") : indexStatuses[filter].label}</span>
                       <span className="text-xs tabular-nums text-muted-foreground">{counts[filter]}</span>
-                      {fileFilter === filter ? <span aria-label="已选" className="ml-1">✓</span> : null}
+                      {fileFilter === filter ? <span aria-label={translateUi("已选", "Selected ")} className="ml-1">✓</span> : null}
                     </DropdownMenuItem>
                   ))}
                   <DropdownMenuSeparator />
@@ -1491,7 +1539,7 @@ function SourcesPageContent() {
                   {fileCategories.map(([value, label]) => (
                     <DropdownMenuItem key={value} onSelect={() => setTypeFilter(value)}>
                       <span className="flex-1">{label}</span>
-                      {typeFilter === value ? <span aria-label="已选" className="ml-1">✓</span> : null}
+                      {typeFilter === value ? <span aria-label={translateUi("已选", "Selected ")} className="ml-1">✓</span> : null}
                     </DropdownMenuItem>
                   ))}
                   {activeFilterCount > 0 ? (
@@ -1511,7 +1559,8 @@ function SourcesPageContent() {
               <span aria-label={`共 ${filteredFiles.length} 个文件，占用 ${bytes(storageBytes)}`} className="file-library-stats min-w-0 truncate">
                 <HardDrive aria-hidden="true" className="size-3.5 shrink-0" />
                 <span className="truncate">
-                  {filteredFiles.length} 个文件
+                  {filteredFiles.length} {translateUi("个文件", " files")}
+                  {visibleFolders.length > 0 && <span className="file-library-stats-folders"> · {visibleFolders.length} 个文件夹</span>}
                   <span className="file-library-stats-size hidden sm:inline"> · {bytes(storageBytes)}</span>
                 </span>
               </span>
@@ -1533,7 +1582,7 @@ function SourcesPageContent() {
                     {fileSorts.map(([value, label]) => (
                       <DropdownMenuItem key={value} onSelect={() => setFileSort(value)}>
                         <span className="flex-1">{label}</span>
-                        {fileSort === value ? <span aria-label="已选">✓</span> : null}
+                        {fileSort === value ? <span aria-label={translateUi("已选", "Selected ")}>✓</span> : null}
                       </DropdownMenuItem>
                     ))}
                   </DropdownMenuContent>
@@ -1568,7 +1617,7 @@ function SourcesPageContent() {
                   variant={multiSelect ? "secondary" : "ghost"}
                 >
                   <SquareCheck className="size-3.5" />
-                  {multiSelect ? "退出多选" : "多选"}
+                  {multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
                 </Button>
               </div>
             </div>
@@ -1616,7 +1665,7 @@ function SourcesPageContent() {
                       </label>
                     ) : null}
                     <span aria-live="polite" className="text-xs font-medium tabular-nums text-muted-foreground">
-                      已选 {selectedFiles.length} 项
+                      {translateUi("已选", "Selected ")} {selectedFiles.length} {translateUi("项", " items")}
                       {otherPageSelectedCount > 0 ? `（本页 ${selectedOnPageCount} 项，其他页 ${otherPageSelectedCount} 项）` : ""}
                     </span>
                     {filteredFiles.length > pageFileIds.length ? (
@@ -1632,13 +1681,15 @@ function SourcesPageContent() {
                     ) : null}
                   </div>
                   <Button onClick={exitFileMultiSelect} size="xs" variant="ghost">
-                    完成
+                    {translateUi("完成", "Done")}
                   </Button>
                 </div>
                 {selectedFiles.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
                     <Button onClick={() => openFileChat(selectedFiles)} size="xs"><Sparkles className="size-3.5" /> 联合提问</Button>
                     <Button onClick={() => pickSession(selectedFiles)} size="xs" variant="outline"><Paperclip className="size-3.5" /> 添加到会话</Button>
+                    <Button disabled={libraryFolders.isPending || libraryFolders.isError} onClick={() => setMoveTargets(selectedFiles)} size="xs" variant="outline"><FolderInput className="size-3.5" />移动到目录</Button>
+                    <Button onClick={() => setAiTargets({ files: selectedFiles })} size="xs" variant="outline"><Sparkles className="size-3.5" />AI 整理所选</Button>
                     <Button disabled={download.isPending || batchDownload.isPending} onClick={() => openBatchDownload(selectedFiles)} size="xs" variant="outline">
                       {batchDownload.isPending ? <LoaderCircle className="size-3.5 animate-spin" /> : <Download className="size-3.5" />} 批量下载
                     </Button>
@@ -1649,10 +1700,10 @@ function SourcesPageContent() {
                       <RefreshCcw className={batchParse.isPending ? "size-3.5 animate-spin" : "size-3.5"} /> 批量重新解析{selectedToRetry.length ? ` (${selectedToRetry.length})` : ""}
                     </Button>
                     <Button disabled={removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some((file) => activeFileIds.has(file.id))} onClick={() => setBatchDeleteOpen(true)} size="xs" variant="destructive">
-                      <Trash2 className="size-3.5" /> 批量删除
+                      <Trash2 className="size-3.5" /> {translateUi("批量删除", "Delete selected")}
                     </Button>
-                    {batchFileIds.length > MAX_BATCH_DELETE_FILES ? <span className="text-xs text-muted-foreground">每次最多删除 {MAX_BATCH_DELETE_FILES} 个文件</span> : null}
-                    <Button onClick={() => setSelectedFileIds(new Set())} size="xs" variant="ghost">取消选择</Button>
+                    {batchFileIds.length > MAX_BATCH_DELETE_FILES ? <span className="text-xs text-muted-foreground">每次最多删除 {MAX_BATCH_DELETE_FILES} {translateUi("个文件", " files")}</span> : null}
+                    <Button onClick={() => setSelectedFileIds(new Set())} size="xs" variant="ghost">{translateUi("取消选择", "Deselect")}</Button>
                   </div>
                 ) : null}
               </div>
@@ -1661,8 +1712,9 @@ function SourcesPageContent() {
             <LibraryBatchProgress title="上传" items={uploadItems} onDismiss={() => setUploadItems([])} />
             <LibraryBatchProgress title="批量索引" items={indexItems} onDismiss={() => setIndexItems([])} />
             <div ref={listTop} className="scroll-mt-3">
-              {pagedFiles.length > 0 && (viewMode === "grid" ? (
+              {totalEntries > 0 && (viewMode === "grid" ? (
                 <div className="file-library-grid grid gap-2.5">
+                  {pagedFolders.map(folder => renderFolder(folder, "grid", multiSelect))}
                   {pagedFiles.map((file) => {
                     const isSelected = selectedFileIds.has(file.id);
                     const isActive = inspectedId === file.id;
@@ -1676,6 +1728,7 @@ function SourcesPageContent() {
                         <button type="button" aria-label={`查看 ${file.original_name}`} aria-pressed={multiSelect ? isSelected : isActive} className="file-library-thumbnail block w-full rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey)}><FileThumbnail file={file} /></button>
                         <button type="button" aria-pressed={multiSelect ? isSelected : isActive} className="file-library-name file-library-card-name line-clamp-2 min-h-9 min-w-0 px-1 pt-1.5 text-left text-sm leading-5 font-medium hover:underline" title={file.original_name} onClick={(event) => activateFile(file, event.currentTarget, event.shiftKey, event.detail, event.ctrlKey || event.metaKey)}>{file.original_name}</button>
                         <p className="file-library-card-meta truncate px-1 text-xs text-muted-foreground">{uploadExtension(file.original_name).slice(1).toUpperCase() || fileType(file)} · {bytes(file.size_bytes)}</p>
+                        {!folderFilter && <p className="truncate px-1 text-xs text-muted-foreground" title={libraryFolders.data?.find(folder => folder.id === file.folder_id)?.path}>{libraryFolders.data?.find(folder => folder.id === file.folder_id)?.path ?? "未归类"}</p>}
                         {quickActions(file)}
                       </article>
                     );
@@ -1686,16 +1739,17 @@ function SourcesPageContent() {
                   <table className="file-library-table w-full table-fixed text-left text-sm">
                     <thead className="bg-muted/35 text-xs text-muted-foreground">
                       <tr>
-                        {multiSelect ? <th className="w-11 rounded-tl-lg px-3 py-2.5" scope="col"><span className="sr-only">选择</span></th> : null}
+                        {multiSelect ? <th className="w-11 rounded-tl-lg px-3 py-2.5" scope="col"><span className="sr-only">{translateUi("选择", "Select")}</span></th> : null}
                         <th data-file-col="name" className={`${multiSelect ? "px-2" : "rounded-tl-lg pl-4 pr-2"} py-2.5 font-medium`} scope="col">文件名称</th>
-                        <th className="w-22 px-2 py-2.5 font-medium" scope="col">类型</th>
-                        <th className="w-22 px-2 py-2.5 font-medium" scope="col">大小</th>
+                        <th className="w-22 px-2 py-2.5 font-medium" scope="col">{translateUi("类型", "Type")}</th>
+                        <th className="w-22 px-2 py-2.5 font-medium" scope="col">{translateUi("大小", "Size")}</th>
                         <th className="w-24 px-2 py-2.5 font-medium" scope="col">索引状态</th>
                         <th className="w-30 px-2 py-2.5 font-medium" scope="col">上传时间</th>
-                        <th className="w-18 rounded-tr-lg" scope="col"><span className="sr-only">更多操作</span></th>
+                        <th className="w-18 rounded-tr-lg" scope="col"><span className="sr-only">{translateUi("更多操作", "More actions")}</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y">
+                      {pagedFolders.map(folder => renderFolder(folder, "list", multiSelect))}
                       {pagedFiles.map((file) => {
                         const isSelected = selectedFileIds.has(file.id);
                         const isActive = inspectedId === file.id;
@@ -1726,7 +1780,7 @@ function SourcesPageContent() {
                                 <FileIcon file={file} />
                                 <span className="min-w-0 flex-1">
                                   <span className="file-library-name block truncate text-sm leading-5">{file.original_name}</span>
-                                  <span className="file-library-row-submeta">{shortExt} · {bytes(file.size_bytes)}</span>
+                                  <span className="file-library-row-submeta">{shortExt} · {bytes(file.size_bytes)}{!folderFilter ? ` · ${libraryFolders.data?.find(folder => folder.id === file.folder_id)?.path ?? "未归类"}` : ""}</span>
                                 </span>
                               </button>
                             </td>
@@ -1744,7 +1798,7 @@ function SourcesPageContent() {
                   </table>
                 </div>
               ))}
-              {!files.data.length ? (
+              {!totalEntries && !files.data.length && !libraryFolders.data?.length ? (
                 <div className="grid min-h-48 place-items-center p-6 text-center">
                   <div>
                     <Archive className="mx-auto size-7 text-muted-foreground" />
@@ -1754,12 +1808,12 @@ function SourcesPageContent() {
                     </p>
                   </div>
                 </div>
-              ) : !filteredFiles.length ? (
+              ) : !totalEntries ? (
                 <div className="grid min-h-48 place-items-center p-6 text-center">
                   <div>
                     <Search className="mx-auto size-7 text-muted-foreground" />
-                    <p className="mt-2 text-sm font-medium">没有符合条件的资料</p>
-                    <p className="mt-1 text-xs text-muted-foreground">
+                    <p className="mt-2 text-sm font-medium">{folderFilter && !hasActiveFilters ? "此目录暂无文件" : "没有符合条件的资料"}</p>
+                    {hasActiveFilters && <><p className="mt-1 text-xs text-muted-foreground">
                       调整状态筛选或文件名后重试。
                     </p>
                     <Button
@@ -1770,12 +1824,13 @@ function SourcesPageContent() {
                     >
                       清除筛选
                     </Button>
+                    </>}
                   </div>
                 </div>
               ) : (
                 <div className="mt-3 pb-4">
                   <Pagination
-                    page={safePage} pageSize={pageSize} total={filteredFiles.length} sizes={FILE_PAGE_SIZES}
+                    page={safePage} pageSize={pageSize} total={totalEntries} sizes={FILE_PAGE_SIZES}
                     onPageChange={(page) => {
                       scrollAfterChange.current = true;
                       updateParams({ page: String(page), pageSize: String(pageSize) });
@@ -1788,6 +1843,7 @@ function SourcesPageContent() {
                 </div>
               )}
             </div>
+            </>}</LibraryFolders>
 
             {sources.data?.length ? (
               <div className="mt-4 pb-6">
@@ -1817,7 +1873,7 @@ function SourcesPageContent() {
             aria-valuemax={MAX_LIST_WIDTH}
             aria-valuemin={MIN_LIST_WIDTH}
             aria-valuenow={Math.round(listWidth)}
-            aria-valuetext={`${Math.round(listWidth)} 像素`}
+            aria-valuetext={translateUi("{v0} 像素", "{v0} pixels", { v0: String(Math.round(listWidth)) })}
             className="file-library-resizer file-library-resizer--list"
             onDoubleClick={() => handleListWidthChange(DEFAULT_LIST_WIDTH)}
             onKeyDown={onListResizeKeyDown}
@@ -1879,7 +1935,7 @@ function SourcesPageContent() {
             <DialogTitle>批量下载</DialogTitle>
             <DialogDescription>每个 ZIP 最多打包 18 MB 的资料。也可以逐个下载文件。</DialogDescription>
           </DialogHeader>
-          <ul className="max-h-[45dvh] space-y-2 overflow-y-auto" aria-label="下载文件">
+          <ul className="max-h-[45dvh] space-y-2 overflow-y-auto" aria-label={translateUi("下载文件", "Download file")}>
             {downloadTargets.map((file, index) => {
               const item = downloadItems[index];
               return <li key={file.id} className="flex items-center gap-2">
@@ -1891,9 +1947,9 @@ function SourcesPageContent() {
               </li>;
             })}
           </ul>
-          {batchDownload.isPending ? <p role="status" className="text-sm">正在打包，已处理 {downloadItems.filter(({ phase }) => phase === "done" || phase === "failed").length}/{downloadTargets.length} 项</p> : null}
+          {batchDownload.isPending ? <p role="status" className="text-sm">正在打包，已处理 {downloadItems.filter(({ phase }) => phase === "done" || phase === "failed").length}/{downloadTargets.length} {translateUi("项", " items")}</p> : null}
           <DialogFooter>
-            <Button variant="outline" disabled={batchDownload.isPending} onClick={() => setDownloadOpen(false)}>关闭</Button>
+            <Button variant="outline" disabled={batchDownload.isPending} onClick={() => setDownloadOpen(false)}>{translateUi("关闭", "Close")}</Button>
             {batchDownload.data ? <Button onClick={() => void saveLibraryZip(batchDownload.data!)}>保存 ZIP</Button> : (
               <Button disabled={batchDownload.isPending} onClick={() => batchDownload.mutate(downloadTargets)}>打包 ZIP</Button>
             )}
@@ -1968,7 +2024,7 @@ function SourcesPageContent() {
                   await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
                   toast.success(`已上传并添加 ${uploadedIds.length} 个文件`);
                 } catch (error) {
-                  toast.error(error instanceof Error ? `上传失败：${error.message}` : "上传失败");
+                  toast.error(error instanceof Error ? `上传失败：${error.message}` : translateUi("上传失败", "Upload failed"));
                 } finally {
                   setUploadingChatFile(false);
                 }
@@ -1993,12 +2049,14 @@ function SourcesPageContent() {
         </DialogContent>
       </Dialog>
 
+      {!!moveTargets.length && <MoveLibraryFilesDialog files={moveTargets} folders={libraryFolders.data ?? []} onClose={() => setMoveTargets([])} onChanged={refreshLibrary} />}
+      {aiTargets && <LibraryAiDialog files={aiTargets.files} folders={libraryFolders.data ?? []} renameOnly={aiTargets.renameOnly} onClose={() => setAiTargets(null)} onChanged={refreshLibrary} />}
       {renameTarget && <Dialog open onOpenChange={(open) => { if (!open && !rename.isPending) setRenameTarget(null); }}>
         <DialogContent>
           <DialogHeader><DialogTitle>重命名文件</DialogTitle><DialogDescription>修改文件名，保留原有扩展名。</DialogDescription></DialogHeader>
           <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (renameTarget.name.trim() && !rename.isPending) rename.mutate(renameTarget); }}>
             <Input aria-label="文件名称" autoFocus maxLength={255} value={renameTarget.name} onChange={(event) => setRenameTarget({ ...renameTarget, name: event.target.value })} />
-            <Button type="submit" disabled={rename.isPending || !renameTarget.name.trim() || renameTarget.name.trim() === renameTarget.file.original_name}>保存</Button>
+            <Button type="submit" disabled={rename.isPending || !renameTarget.name.trim() || renameTarget.name.trim() === renameTarget.file.original_name}>{translateUi("保存", "Save")}</Button>
           </form>
         </DialogContent>
       </Dialog>}
@@ -2017,7 +2075,7 @@ function SourcesPageContent() {
               <dt>文件来源</dt><dd>{originFilters.find(({ value }) => value === fileOrigin(infoFile))?.label ?? "其他来源"}</dd>
               {infoFile.source_session_id ? (
                 <>
-                  <dt>来源会话</dt>
+                  <dt>{translateUi("来源会话", "Source conversation")}</dt>
                   <dd className="file-library-name">
                     <button className="underline-offset-4 hover:underline" onClick={() => navigate(`../chat/${encodeURIComponent(infoFile.source_session_id!)}`)} type="button">{infoFile.source_session_title || "查看会话"} ›</button>
                   </dd>
@@ -2048,7 +2106,7 @@ function SourcesPageContent() {
         impact={deleteImpact.data}
         isConfirming={remove.isPending}
         isLoading={deleteImpact.isPending && Boolean(deleteTarget)}
-        objectLabel={deleteTarget?.original_name ?? "文件"}
+        objectLabel={deleteTarget?.original_name ?? translateUi("文件", "File")}
         onConfirm={() => {
           if (!deleteTarget || !deleteImpact.data) return;
           remove.mutate({
@@ -2153,6 +2211,14 @@ function SourcesPageContent() {
             : undefined
         }
       />
+      <Dialog open={paperSearchOpen} onOpenChange={open => updateParams({ papers: open ? "search" : "" }, true)}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-4xl"
+          onPointerDownOutside={event => event.preventDefault()}>
+          <DialogHeader><DialogTitle>{translateUi("论文检索与渠道", "Paper search and channels")}</DialogTitle>
+            <DialogDescription className="sr-only">{translateUi("论文检索条件、已保存渠道和结果", "Paper search filters, saved channels and results")}</DialogDescription></DialogHeader>
+          {paperSearchOpen ? <PaperSearchPanel key={workspaceId} workspaceId={workspaceId} embedded /> : null}
+        </DialogContent>
+      </Dialog>
       <Dialog onOpenChange={setSupportOpen} open={supportOpen}>
         <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
@@ -2250,6 +2316,7 @@ function WebSourcesSection({
   onInspect: (source: SourceRecord) => void;
   onRequestDelete: (source: SourceRecord) => void;
 }) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -2323,7 +2390,7 @@ function WebSourcesSection({
           variant={selection.multiSelect ? "secondary" : "outline"}
         >
           <SquareCheck className="size-4" />
-          {selection.multiSelect ? "退出多选" : "多选"}
+          {selection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
         </Button>
       </div>
 
@@ -2360,7 +2427,7 @@ function WebSourcesSection({
                 type="button"
                 variant="link"
               >
-                {allFilteredSelected ? "取消全选" : `全选筛选结果 (${filtered.length})`}
+                {allFilteredSelected ? translateUi("取消全选", "Deselect all") : `全选筛选结果 (${filtered.length})`}
               </Button>
             ) : null}
           </>
@@ -2374,7 +2441,7 @@ function WebSourcesSection({
           role="region"
         >
           <span className="font-medium tabular-nums">
-            已选 {selection.selectedCount} 条
+            {translateUi("已选", "Selected ")} {selection.selectedCount} {translateUi("条", " items")}
             {selection.otherSelectedCount > 0
               ? `（本页 ${selection.selectedVisibleCount} 条，其他页 ${selection.otherSelectedCount} 条）`
               : ""}
@@ -2396,10 +2463,10 @@ function WebSourcesSection({
               variant="destructive"
             >
               <Trash2 className="size-3.5" />
-              {batchDelete.isPending ? "删除中…" : "批量删除"}
+              {batchDelete.isPending ? "删除中…" : translateUi("批量删除", "Delete selected")}
             </Button>
             <Button disabled={batchDelete.isPending} onClick={selection.clear} size="xs" type="button" variant="ghost">
-              取消选择
+              {translateUi("取消选择", "Deselect")}
             </Button>
           </div>
         </div>
@@ -2407,7 +2474,7 @@ function WebSourcesSection({
 
       {!filtered.length ? (
         <p className="py-8 text-center text-sm text-muted-foreground">
-          没有匹配「{search.trim()}」的网页资料。
+          {translateUi("没有匹配「", "No files matching “")}{search.trim()}」的网页资料。
         </p>
       ) : (
         <div className="mt-4 divide-y">
@@ -2480,6 +2547,7 @@ function WebSourcesSection({
 }
 
 export function SearchPage() {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<SearchResponse | null>(null);
@@ -2557,7 +2625,7 @@ export function SearchPage() {
             ) : (
               <Search className="size-4" />
             )}
-            搜索
+            {translateUi("搜索", "Search")}
           </Button>
           <Button
             disabled={fetchUrl.isPending || !query.trim().startsWith("http")}
@@ -2601,7 +2669,7 @@ export function SearchPage() {
               updateFetchPolicy.mutate({ ...fetchPolicy, allowed_domains: [...fetchPolicy.allowed_domains, domain] }, { onSuccess: () => setDomainInput("") });
             }}
             variant="outline"
-          >添加</Button>
+          >{translateUi("添加", "Add")}</Button>
         </div>
         {fetchPolicy.allowed_domains.length ? (
           <div className="flex flex-wrap gap-2">
@@ -2668,7 +2736,7 @@ export function SearchPage() {
               <div className="flex shrink-0 gap-2">
                 <Button asChild size="sm" variant="outline">
                   <a href={item.url} rel="noreferrer" target="_blank">
-                    打开
+                    {translateUi("打开", "Open")}
                   </a>
                 </Button>
                 <Button
@@ -2676,7 +2744,7 @@ export function SearchPage() {
                   onClick={() => save.mutate(item)}
                   size="sm"
                 >
-                  {save.isPending ? "保存中…" : "保存到资料库"}
+                  {save.isPending ? translateUi("保存中…", "Saving…") : "保存到资料库"}
                 </Button>
               </div>
             </article>

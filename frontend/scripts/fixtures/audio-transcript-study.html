@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LearnGraph Blind Listening Preview</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      const { audioStudyFile, audioStudyTranscript, audioStudyProvider, audioStudyTimedTranscript } = await import('/src/test/fixtures/audio-study.ts');
+      const params = new URLSearchParams(location.search);
+      const nativeFetch = window.fetch.bind(window);
+      const secondFile = { ...audioStudyFile, id: 'audio-second', original_name: 'Second listening.wav' };
+      const records = [audioStudyFile, secondFile];
+      let reads = 0;
+      document.documentElement.dataset.transcriptionReads = '0';
+      document.documentElement.dataset.transcriptionWrites = '0';
+      document.documentElement.dataset.otherWrites = '0';
+      window.fetch = async (input, init) => {
+        const request = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const url = new URL(request, location.href);
+        if (!url.pathname.startsWith('/api/')) return nativeFetch(input, init);
+        const method = init?.method || (input instanceof Request ? input.method : 'GET');
+        if (!['GET', 'HEAD'].includes(method)) {
+          const counter = url.pathname.endsWith('/transcriptions') ? 'transcriptionWrites' : 'otherWrites';
+          document.documentElement.dataset[counter] = String(Number(document.documentElement.dataset[counter]) + 1);
+          return Response.json({ error: { code: 'preview_read_only', message: 'Read-only fixture' } }, { status: 409 });
+        }
+        if (url.pathname.endsWith('/stream-ticket')) return Response.json({ ticket: 'synthetic-preview' });
+        if (url.pathname.endsWith('/transcriptions')) {
+          reads++;
+          document.documentElement.dataset.transcriptionReads = String(reads);
+          if (params.get('status') === 'load-error' && reads === 1) return Response.json({ error: { code: 'fixture_read_failure', message: 'Temporary read failure' } }, { status: 500 });
+          if (params.get('status') === 'empty') return Response.json([]);
+          const fileId = url.pathname.split('/').at(-2);
+          let record = fileId === secondFile.id
+            ? { ...audioStudyTranscript, id: 'second-transcript', file_id: secondFile.id, transcript: 'The train leaves at ten.', ...(params.has('timed') ? { provider_trace: { transcript_timeline: { version: 1, source: 'provider', segments: [{ start: 1, end: 3, text: 'The train leaves at ten.' }] } } } : {}) }
+            : params.has('timed') ? audioStudyTimedTranscript : audioStudyTranscript;
+          if (params.has('badTimeline')) record = { ...record, provider_trace: { transcript_timeline: { version: 2, source: 'unknown', segments: [] } } };
+          if (params.has('badRange')) record = { ...record, provider_trace: { transcript_timeline: { version: 1, source: 'provider', segments: [{ start: 8, end: 99, text: 'Out of range fixture.' }] } } };
+          if (params.get('status') === 'failed') return Response.json([{ ...record, status: 'failed', transcript: '', error_message: 'Preview provider unavailable' }]);
+          if (params.get('status') === 'queued' && reads === 1) return Response.json([{ ...record, status: 'queued', transcript: '' }]);
+          return Response.json([record]);
+        }
+        if (url.pathname.endsWith('/files')) return Response.json(records);
+        if (url.pathname.endsWith('/providers')) return Response.json(params.get('provider') === 'missing' ? [] : [{ ...audioStudyProvider, capabilities: params.get('provider') === 'realtime' ? { default_transcription_model_id: 'gpt-4o-realtime-preview' } : audioStudyProvider.capabilities }]);
+        if (url.pathname.endsWith('/sandbox/agent/readiness')) return Response.json({ available: false });
+        const file = records.find(item => url.pathname.endsWith(`/files/${item.id}`));
+        if (file) return Response.json(file);
+        return Response.json([]);
+      };
+      await import('./audio-transcript-study.tsx');
+    </script>
+  </body>
+</html>

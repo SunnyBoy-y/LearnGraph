@@ -1,5 +1,8 @@
 "use client";
 
+import { tx as translateUi } from '@/lib/i18n'
+
+
 import { Button } from "@/components/ui/button";
 import {
   ButtonGroup,
@@ -392,17 +395,17 @@ export const MessageResponse = memo(
               <button
                 className="absolute top-4 right-4 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                 onClick={onClose}
-                title="关闭"
+                title={translateUi("关闭", "Close")}
                 type="button"
               >
                 ×
               </button>
               <div className="flex flex-col gap-2">
                 <div className="flex items-center gap-2 font-semibold text-lg">
-                  <span>打开外部链接？</span>
+                  <span>{translateUi("打开外部链接？", "Open external link?")}</span>
                 </div>
                 <p className="text-muted-foreground text-sm">
-                  你即将访问外部网站。
+                  {translateUi("你即将访问外部网站。", "You are about to visit an external website.")}
                 </p>
               </div>
               <div
@@ -421,7 +424,7 @@ export const MessageResponse = memo(
                   }}
                   type="button"
                 >
-                  复制链接
+                  {translateUi("复制链接", "Copy link")}
                 </button>
                 <button
                   className="flex flex-1 items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 font-medium text-primary-foreground text-sm transition-colors hover:bg-primary/90"
@@ -431,7 +434,7 @@ export const MessageResponse = memo(
                   }}
                   type="button"
                 >
-                  打开链接
+                  {translateUi("打开链接", "Open link")}
                 </button>
               </div>
             </div>
@@ -447,11 +450,11 @@ export const MessageResponse = memo(
         )}
         linkSafety={resolvedLinkSafety}
         translations={{
-          openExternalLink: "打开外部链接？",
-          externalLinkWarning: "你即将访问外部网站。",
-          copyLink: "复制链接",
-          openLink: "打开链接",
-          close: "关闭",
+          openExternalLink: translateUi("打开外部链接？", "Open external link?"),
+          externalLinkWarning: translateUi("你即将访问外部网站。", "You are about to visit an external website."),
+          copyLink: translateUi("复制链接", "Copy link"),
+          openLink: translateUi("打开链接", "Open link"),
+          close: translateUi("关闭", "Close"),
           ...translations,
         }}
         {...props}

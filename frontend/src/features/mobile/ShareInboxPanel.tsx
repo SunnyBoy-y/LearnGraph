@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 /**
  * 分享收件箱处理面板（APK 内）：
  *
@@ -65,6 +66,7 @@ function titleFromText(text: string): string {
 }
 
 export function ShareInboxPanel() {
+  useUiLocale();
   const { workspaceId = '' } = useParams()
   const { workspaceId: activeWorkspaceId } = useAuth()
   const navigate = useNavigate()
@@ -307,11 +309,11 @@ export function ShareInboxPanel() {
                   variant="ghost"
                 >
                   <Trash2 className="size-3.5" />
-                  清空
+                  {translateUi("清空", "Clear")}
                 </Button>
               )}
               <Button
-                aria-label="关闭"
+                aria-label={translateUi("关闭", "Close")}
                 className="h-7 px-2"
                 onClick={() => setOpen(false)}
                 variant="ghost"
@@ -448,6 +450,7 @@ function GoalPicker({
   onCancel: () => void
   onPick: (goalId: string) => void
 }) {
+  useUiLocale();
   const [value, setValue] = useState('')
   return (
     <div className="flex items-center gap-1.5">
@@ -469,10 +472,10 @@ function GoalPicker({
         onClick={() => value && onPick(value)}
         size="sm"
       >
-        确定
+        {translateUi("确定", "Confirm")}
       </Button>
       <Button className="h-7 px-2 text-xs" onClick={onCancel} size="sm" variant="ghost">
-        取消
+        {translateUi("取消", "Cancel")}
       </Button>
     </div>
   )

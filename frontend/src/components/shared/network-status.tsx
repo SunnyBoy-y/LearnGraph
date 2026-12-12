@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { CloudUpload, RefreshCw, WifiOff } from 'lucide-react'
 
 import { useNetworkQuality } from '@/lib/network-quality'
@@ -5,6 +6,7 @@ import { offlineOutbox, useOfflineOutbox } from '@/lib/offline-outbox'
 
 /** Persistent global state; surfaces offline and pending outbox sync. */
 export function NetworkStatus() {
+  useUiLocale();
   const { tier } = useNetworkQuality()
   const outbox = useOfflineOutbox()
   const hasOutbox = outbox.pendingCount > 0 || outbox.failedCount > 0
@@ -40,7 +42,7 @@ export function NetworkStatus() {
               onClick={() => offlineOutbox.retryAll()}
             >
               <RefreshCw size={12} aria-hidden="true" />
-              重试
+              {translateUi("重试", "Retry")}
             </button>
             <button
               type="button"

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   PromptInputActionMenu,
@@ -10,6 +11,7 @@ const triggerGap = 4;
 const menuHeightLimit = 470;
 
 export function ComposerActionMenu({ children }: { children: ReactNode }) {
+  useUiLocale();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [space, setSpace] = useState({ above: 0, below: 0 });
@@ -46,10 +48,10 @@ export function ComposerActionMenu({ children }: { children: ReactNode }) {
   return (
     <PromptInputActionMenu onOpenChange={setOpen} open={open}>
       <PromptInputActionMenuTrigger
-        aria-label="打开对话功能菜单"
+        aria-label={translateUi("打开对话功能菜单", "Open conversation actions")}
         className="chat-composer__add"
         ref={triggerRef}
-        tooltip="打开功能菜单"
+        tooltip={translateUi("打开功能菜单", "Open actions")}
       />
       <PromptInputActionMenuContent
         className="chat-plus-menu"

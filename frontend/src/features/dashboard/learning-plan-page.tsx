@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArrowLeft, ArrowUpRight, CalendarDays, CalendarPlus, Check, ChevronDown, ChevronRight, CircleCheck, Ellipsis, Network, Plus, RotateCcw, SquareCheck, UserRound } from "lucide-react";
@@ -20,11 +22,11 @@ import "./learning-plan.css";
 const tabs = [
   { id: "current", label: "当前任务" },
   { id: "history", label: "历史任务" },
-  { id: "archived", label: "已归档" },
+  { id: "archived", get label() { return translateUi("已归档", "Archived") } },
 ] as const;
 type Tab = (typeof tabs)[number]["id"];
 const sections = [
-  { id: "today", label: "今天" },
+  { id: "today", get label() { return translateUi("今天", "Today") } },
   { id: "next", label: "接下来" },
   { id: "unscheduled", label: "未安排日期" },
 ] as const;
@@ -53,11 +55,11 @@ function taskDate(value: string, now: Date, isCurrent: boolean) {
   const date = new Date(value);
   if (!Number.isFinite(+date)) return "";
   if (isCurrent && dateKey(date) === dateKey(now) && (date.getHours() || date.getMinutes())) {
-    return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+    return new Intl.DateTimeFormat(uiLocale(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
   }
   const tomorrow = new Date(now);
   tomorrow.setDate(tomorrow.getDate() + 1);
-  return isCurrent && dateKey(date) === dateKey(tomorrow) ? "明天" : shortDate(value, now);
+  return isCurrent && dateKey(date) === dateKey(tomorrow) ? translateUi("明天", "Tomorrow") : shortDate(value, now);
 }
 
 function taskTitle(item: ActionItem) {
@@ -114,6 +116,7 @@ export function LearningPlanPage() {
 }
 
 function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnEntry: boolean }) {
+  useUiLocale();
   const base = `/w/${workspaceId}`;
   const client = useQueryClient();
   const actionsKey = workspaceQueryKey(workspaceId, "actions");
@@ -230,7 +233,7 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
       else if (updated.length > 0) toast.warning(`已${label} ${updated.length} 项任务，${failed} 项失败`);
       else toast.error(`批量${label}失败`);
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "批量操作失败"),
+    onError: (error) => toast.error(error instanceof Error ? error.message : translateUi("批量操作失败", "Bulk operation failed")),
   });
   const busy = update.isPending || batchUpdate.isPending;
 
@@ -257,7 +260,7 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
         <div className="learning-plan__editor-options">
           <label className="learning-plan__picker"><CalendarDays size={15} aria-hidden="true" />
             <select aria-label="任务日期" value={draft.dateChoice} disabled={create.isPending} onChange={(event) => setDraft({ ...draft, dateChoice: event.target.value as DateChoice, date: draft.date || (draft.section === "next" ? tomorrow : today) })}>
-              <option value="today">今天</option><option value="tomorrow">明天</option><option value="custom">选择日期</option><option value="none">不设日期</option>
+              <option value="today">{translateUi("今天", "Today")}</option><option value="tomorrow">{translateUi("明天", "Tomorrow")}</option><option value="custom">选择日期</option><option value="none">不设日期</option>
             </select><ChevronDown size={12} aria-hidden="true" />
           </label>
           {draft.dateChoice === "custom" && <input className="learning-plan__date-input" type="date" aria-label="自定义任务日期" min={today} required value={draft.date} disabled={create.isPending} onChange={(event) => setDraft({ ...draft, date: event.target.value })} />}
@@ -269,7 +272,7 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
           </label>
         </div>
         <div className="learning-plan__editor-buttons">
-          <Button size="sm" type="button" variant="ghost" disabled={create.isPending} onClick={closeEditor}>取消</Button>
+          <Button size="sm" type="button" variant="ghost" disabled={create.isPending} onClick={closeEditor}>{translateUi("取消", "Cancel")}</Button>
           <Button size="sm" type="submit" disabled={!draft.title.trim() || !valid || create.isPending}>{create.isPending ? "正在添加…" : "添加任务"}</Button>
         </div>
       </div>
@@ -307,7 +310,7 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
             <span className="learning-plan__task-title learning-plan__truncate" title={title}>{title}</span>
             {active && <span className="learning-plan__meta learning-plan__truncate">{item.graph_id && path ? <Link to={path} title={graphTitle}>{graphTitle}</Link> : graphTitle}{item.status === "in_progress" && " · 进行中"}</span>}
           </div>
-          {completed && <span className="learning-plan__meta learning-plan__completed"><Check size={13} aria-hidden="true" /><span>已完成</span></span>}
+          {completed && <span className="learning-plan__meta learning-plan__completed"><Check size={13} aria-hidden="true" /><span>{translateUi("已完成", "Completed")}</span></span>}
           <span className="learning-plan__date">{date && shownDate && <time dateTime={date}>{shownDate}</time>}</span>
           <div className="learning-plan__row-actions">
             {variant === "archived" && (
@@ -325,10 +328,10 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
             )}
             {!active && actionable && !editing && (item.roadmap_id ? path && <Link className="learning-plan__icon-button" to={path} aria-label={rescheduleLabel} title="前往计划重新安排"><CalendarPlus size={16} aria-hidden="true" /></Link> : <button type="button" className="learning-plan__icon-button" aria-label={rescheduleLabel} title="重新安排" disabled={busy} onClick={beginReschedule}><CalendarPlus size={16} aria-hidden="true" /></button>)}
             {actionable && <DropdownMenu modal={false}>
-              <DropdownMenuTrigger className="learning-plan__icon-button" aria-label={`更多操作：${title}`} title="更多操作" disabled={busy}><Ellipsis size={17} aria-hidden="true" /></DropdownMenuTrigger>
+              <DropdownMenuTrigger className="learning-plan__icon-button" aria-label={`更多操作：${title}`} title={translateUi("更多操作", "More actions")} disabled={busy}><Ellipsis size={17} aria-hidden="true" /></DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 {active && (item.roadmap_id ? path && <DropdownMenuItem asChild><Link to={path}><CalendarPlus aria-hidden="true" />重新安排</Link></DropdownMenuItem> : <DropdownMenuItem onSelect={beginReschedule}><CalendarPlus aria-hidden="true" />重新安排</DropdownMenuItem>)}
-                <DropdownMenuItem onSelect={() => update.mutate({ id: item.id, changes: { status: "archived" } })}><Archive aria-hidden="true" />归档</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => update.mutate({ id: item.id, changes: { status: "archived" } })}><Archive aria-hidden="true" />{translateUi("归档", "Archive")}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>}
           </div>
@@ -340,8 +343,8 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
         if (!busy && editing.date >= today && Number.isFinite(+due)) update.mutate({ id: item.id, changes: { due_at: due.toISOString() } });
       }}>
         <input autoFocus className="learning-plan__date-input" type="date" aria-label={`重新安排日期：${title}`} min={today} required disabled={busy} value={editing.date} onChange={(event) => setReschedule({ id: item.id, date: event.target.value })} />
-        <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => setReschedule(null)}>取消</Button>
-        <Button size="sm" type="submit" disabled={busy}>保存</Button>
+        <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => setReschedule(null)}>{translateUi("取消", "Cancel")}</Button>
+        <Button size="sm" type="submit" disabled={busy}>{translateUi("保存", "Save")}</Button>
       </form>}
     </li>;
   }
@@ -355,14 +358,14 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
   const reschedulableSelected = selectedPlanItems.filter((item) => item.status !== "archived" && item.status !== "completed" && !item.roadmap_id);
 
   return <PageFrame className="learning-plan">
-    <Link to={`${base}/home`} className="learning-plan__back"><ArrowLeft size={15} aria-hidden="true" />我的学习空间</Link>
+    <Link to={`${base}/home`} className="learning-plan__back"><ArrowLeft size={15} aria-hidden="true" />{translateUi("我的学习空间", "My learning workspace")}</Link>
     <header className="learning-plan__header">
       <div className="flex flex-wrap items-center gap-3">
-        <h1 data-page-title>学习计划</h1>
+        <h1 data-page-title>{translateUi("学习计划", "Learning plan")}</h1>
         <nav aria-label="学习视图切换" className="inline-flex items-center gap-1 rounded-lg bg-muted/60 p-0.5 text-xs">
-          <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`${base}/graphs`}>知识图谱</Link>
-          <span aria-current="page" className="rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs">学习计划</span>
-          <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`${base}/capabilities`}>能力成长</Link>
+          <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`${base}/graphs`}>{translateUi("知识图谱", "Knowledge graph")}</Link>
+          <span aria-current="page" className="rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs">{translateUi("学习计划", "Learning plan")}</span>
+          <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`${base}/capabilities`}>{translateUi("能力成长", "Learning growth")}</Link>
         </nav>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -376,7 +379,7 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
             variant={selection.multiSelect ? "secondary" : "outline"}
           >
             <SquareCheck size={15} aria-hidden="true" />
-            {selection.multiSelect ? "退出多选" : "多选"}
+            {selection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
           </Button>
         ) : null}
         <Button ref={newTaskButton} size="sm" variant="outline" type="button" disabled={!actions.data || create.isPending} onClick={() => startEditor()}><Plus size={15} aria-hidden="true" />新建任务</Button>
@@ -390,15 +393,15 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
       >
         <label className="flex items-center gap-2 text-sm">
           <Checkbox
-            aria-label="全选当前列表"
+            aria-label={translateUi("全选当前列表", "Select all listed")}
             checked={selection.visibleCheckboxState}
             disabled={busy}
             onCheckedChange={(checked) => selection.toggleVisible(checked === true)}
           />
-          全选当前列表
+          {translateUi("全选当前列表", "Select all listed")}
         </label>
         <span className="tabular-nums text-muted-foreground">
-          已选 {selection.selectedCount} 项
+          {translateUi("已选", "Selected ")} {selection.selectedCount} {translateUi("项", " items")}
           {selection.otherSelectedCount > 0 ? `（另有 ${selection.otherSelectedCount} 项在其他标签或筛选）` : ""}
         </span>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -406,7 +409,7 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
             <>
               <Button
                 disabled={busy || !completableSelected.length}
-                onClick={() => batchUpdate.mutate({ targets: completableSelected, changes: { status: "completed" }, label: "完成" })}
+                onClick={() => batchUpdate.mutate({ targets: completableSelected, changes: { status: "completed" }, label: translateUi("完成", "Done") })}
                 size="xs"
                 type="button"
                 variant="outline"
@@ -447,19 +450,19 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
               ) : null}
               <Button
                 disabled={busy || !archivableSelected.length}
-                onClick={() => batchUpdate.mutate({ targets: archivableSelected, changes: { status: "archived" }, label: "归档" })}
+                onClick={() => batchUpdate.mutate({ targets: archivableSelected, changes: { status: "archived" }, label: translateUi("归档", "Archive") })}
                 size="xs"
                 type="button"
                 variant="outline"
               >
                 <Archive className="size-3.5" />
-                批量归档
+                {translateUi("批量归档", "Archive selected")}
               </Button>
             </>
           ) : (
             <Button
               disabled={busy || !restorableSelected.length}
-              onClick={() => batchUpdate.mutate({ targets: restorableSelected, changes: { status: "pending" }, label: "恢复" })}
+              onClick={() => batchUpdate.mutate({ targets: restorableSelected, changes: { status: "pending" }, label: translateUi("恢复", "Restore") })}
               size="xs"
               type="button"
               variant="outline"
@@ -470,7 +473,7 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
           )}
           {selection.selectedCount > 0 ? (
             <Button disabled={busy} onClick={selection.clear} size="xs" type="button" variant="ghost">
-              取消选择
+              {translateUi("取消选择", "Deselect")}
             </Button>
           ) : null}
         </div>

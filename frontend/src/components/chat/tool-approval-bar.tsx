@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useState } from "react";
 import {
   ChevronLeft,
@@ -21,21 +22,21 @@ function kindMeta(kind: PendingApprovalItem["kind"]) {
   switch (kind) {
     case "sandbox_delete":
       return {
-        badge: "删除工作区文件",
+        badge: translateUi("删除工作区文件", "Delete workspace files"),
         icon: Trash2,
-        hint: "授权仅供下一次匹配这些路径的删除命令使用，使用后立即失效；不会影响宿主机文件。",
+        hint: translateUi("授权仅供下一次匹配这些路径的删除命令使用，使用后立即失效；不会影响宿主机文件。", "Permission applies only to the next deletion matching these paths and expires after use. Host files are unaffected."),
       };
     case "egress":
       return {
-        badge: "网络出站审批",
+        badge: translateUi("网络出站审批", "Network egress approval"),
         icon: Globe,
-        hint: "仅按精确主机名放行公网访问；内网、环回与元数据地址仍会被出网代理拦截。",
+        hint: translateUi("仅按精确主机名放行公网访问；内网、环回与元数据地址仍会被出网代理拦截。", "Only exact public hostnames are allowed. Private, loopback and metadata addresses remain blocked."),
       };
     case "fetch":
       return {
-        badge: "网页读取授权",
+        badge: translateUi("网页读取授权", "Web reading permission"),
         icon: ShieldAlert,
-        hint: "仅放行应用层网页/论文抓取操作；如走沙箱容器，网络出站仍独立受 Egress 审批约束。",
+        hint: translateUi("仅放行应用层网页/论文抓取操作；如走沙箱容器，网络出站仍独立受 Egress 审批约束。", "Authorizes application-level web/paper fetching only. Sandbox traffic still requires separate egress approval."),
       };
   }
 }
@@ -47,6 +48,7 @@ export function ToolApprovalBar({
   items: readonly PendingApprovalItem[];
   onResolved: (id: string, outcome: "approved" | "denied") => void;
 }) {
+  useUiLocale();
   const [activeIndex, setActiveIndex] = useState(0);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -74,7 +76,7 @@ export function ToolApprovalBar({
   ) => {
     if (!allow) {
       onResolved(item.id, "denied");
-      toast.info("已拒绝删除沙箱工作区文件");
+      toast.info(translateUi("已拒绝删除沙箱工作区文件", "Sandbox file deletion denied"));
       return;
     }
     setBusyId(item.id);
@@ -90,11 +92,11 @@ export function ToolApprovalBar({
           reason: "user_confirmed_single_use_in_chat",
         });
       }
-      toast.success("已授权下一次匹配的删除命令，使用后立即失效");
+      toast.success(translateUi("已授权下一次匹配的删除命令，使用后立即失效", "The next matching deletion command is authorized. Permission expires after use"));
       onResolved(item.id, "approved");
       notifyRefresh();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "删除授权失败");
+      toast.error(error instanceof Error ? error.message : translateUi("删除授权失败", "Deletion authorization failed"));
     } finally {
       setBusyId(null);
     }
@@ -117,7 +119,7 @@ export function ToolApprovalBar({
           new CustomEvent("learngraph:compose", {
             detail: {
               content: isAcquisition
-                ? `已批准${item.toolLabel || "外部下载工具"}访问主机 ${item.hostname}。请使用与刚才完全相同的参数继续该下载。`
+                ? `已批准${item.toolLabel || translateUi("外部下载工具", "External download tool")}访问主机 ${item.hostname}。请使用与刚才完全相同的参数继续该下载。`
                 : `已批准沙箱访问主机 ${item.hostname}。请继续执行刚才需要该主机的命令。`,
               autoSend: true,
             },
@@ -134,7 +136,7 @@ export function ToolApprovalBar({
       onResolved(item.id, decision === "deny" ? "denied" : "approved");
       notifyRefresh();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "出网审批失败");
+      toast.error(error instanceof Error ? error.message : translateUi("出网审批失败", "Egress approval failed"));
     } finally {
       setBusyId(null);
     }
@@ -152,10 +154,10 @@ export function ToolApprovalBar({
       } else if (decision !== "deny" && item.requestedUrl) {
         const toolHint =
           item.toolName === "read_paper"
-            ? "read_paper（沿用上一轮的 provider 和 paper_id）读取论文原文"
+            ? translateUi("read_paper（沿用上一轮的 provider 和 paper_id）读取论文原文", "Read the paper with read_paper using the previous provider and paper_id")
             : item.toolName === "browser_read_page"
-              ? "browser_read_page 获取网页内容"
-              : "fetch_web_page 获取网页内容";
+              ? translateUi("browser_read_page 获取网页内容", "Read the page with browser_read_page")
+              : translateUi("fetch_web_page 获取网页内容", "Read the page with fetch_web_page");
         window.dispatchEvent(
           new CustomEvent("learngraph:compose", {
             detail: {
@@ -167,15 +169,15 @@ export function ToolApprovalBar({
       }
       toast.success(
         decision === "allow_always"
-          ? "已加入网页抓取白名单"
+          ? translateUi("已加入网页抓取白名单", "Added to web-fetch allowlist")
           : decision === "allow_once"
-            ? "已允许本次抓取"
-            : "已拒绝网页抓取",
+            ? translateUi("已允许本次抓取", "Allowed this fetch")
+            : translateUi("已拒绝网页抓取", "Web fetch denied"),
       );
       onResolved(item.id, decision === "deny" ? "denied" : "approved");
       notifyRefresh();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "网页抓取授权失败");
+      toast.error(error instanceof Error ? error.message : translateUi("网页抓取授权失败", "Web-fetch authorization failed"));
     } finally {
       setBusyId(null);
     }
@@ -212,7 +214,7 @@ export function ToolApprovalBar({
 
   return (
     <section
-      aria-label="待处理工具审批"
+      aria-label={translateUi("待处理工具审批", "Pending tool approvals")}
       className="mb-2 rounded-2xl border border-amber-400/50 bg-amber-50/80 px-4 py-3 text-sm shadow-sm dark:border-amber-500/40 dark:bg-amber-950/30"
       data-tool-approval-bar="true"
       data-approval-kind={current.kind}
@@ -224,14 +226,14 @@ export function ToolApprovalBar({
           <span className="font-semibold text-foreground">{meta.badge}</span>
           {items.length > 1 ? (
             <span className="rounded-full bg-amber-200/70 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-amber-900/60 dark:text-amber-200">
-              待审批 {Math.min(activeIndex, items.length - 1) + 1} / {items.length}
+              {translateUi("待审批", "Awaiting approval")} {Math.min(activeIndex, items.length - 1) + 1} / {items.length}
             </span>
           ) : null}
         </div>
         {items.length > 1 ? (
           <div className="flex items-center gap-1">
             <Button
-              aria-label="上一条审批"
+              aria-label={translateUi("上一条审批", "Previous approval")}
               disabled={activeIndex <= 0 || isBusy}
               onClick={() => setActiveIndex((idx) => Math.max(0, idx - 1))}
               size="icon-xs"
@@ -240,7 +242,7 @@ export function ToolApprovalBar({
               <ChevronLeft className="size-3.5" />
             </Button>
             <Button
-              aria-label="下一条审批"
+              aria-label={translateUi("下一条审批", "Next approval")}
               disabled={activeIndex >= items.length - 1 || isBusy}
               onClick={() =>
                 setActiveIndex((idx) => Math.min(items.length - 1, idx + 1))
@@ -267,7 +269,7 @@ export function ToolApprovalBar({
           </ul>
         ) : (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-background/70 px-2.5 py-1.5 font-mono text-[11px] text-foreground">
-            <span>目标主机：{current.hostname}</span>
+            <span>{translateUi("目标主机：", "Target host: ")}{current.hostname}</span>
             {current.requestedUrl ? (
               <span className="truncate text-muted-foreground">
                 {current.requestedUrl}
@@ -288,7 +290,7 @@ export function ToolApprovalBar({
                 onClick={() => void handleSandboxDelete(current, true)}
                 size="xs"
               >
-                {isBusy ? "授权中…" : "允许本次"}
+                {isBusy ? translateUi("授权中…", "Authorizing…") : translateUi("允许本次", "Allow this time")}
               </Button>
               <Button
                 disabled={isBusy}
@@ -296,7 +298,7 @@ export function ToolApprovalBar({
                 size="xs"
                 variant="outline"
               >
-                拒绝
+                {translateUi("拒绝", "Deny")}
               </Button>
             </>
           ) : current.kind === "egress" ? (
@@ -306,7 +308,7 @@ export function ToolApprovalBar({
                 onClick={() => void handleEgress(current, "allow_once")}
                 size="xs"
               >
-                {isBusy ? "处理中…" : "允许本次"}
+                {isBusy ? "处理中…" : translateUi("允许本次", "Allow this time")}
               </Button>
               <Button
                 disabled={isBusy}
@@ -314,7 +316,7 @@ export function ToolApprovalBar({
                 size="xs"
                 variant="outline"
               >
-                始终允许该域名
+                {translateUi("始终允许该域名", "Always allow this domain")}
               </Button>
               <Button
                 disabled={isBusy}
@@ -322,7 +324,7 @@ export function ToolApprovalBar({
                 size="xs"
                 variant="ghost"
               >
-                拒绝
+                {translateUi("拒绝", "Deny")}
               </Button>
             </>
           ) : (
@@ -332,7 +334,7 @@ export function ToolApprovalBar({
                 onClick={() => void handleFetch(current, "allow_once")}
                 size="xs"
               >
-                {isBusy ? "处理中…" : "允许本次"}
+                {isBusy ? "处理中…" : translateUi("允许本次", "Allow this time")}
               </Button>
               <Button
                 disabled={isBusy}
@@ -340,7 +342,7 @@ export function ToolApprovalBar({
                 size="xs"
                 variant="outline"
               >
-                始终允许该域名
+                {translateUi("始终允许该域名", "Always allow this domain")}
               </Button>
               <Button
                 disabled={isBusy}
@@ -348,7 +350,7 @@ export function ToolApprovalBar({
                 size="xs"
                 variant="ghost"
               >
-                拒绝
+                {translateUi("拒绝", "Deny")}
               </Button>
             </>
           )}
@@ -361,7 +363,7 @@ export function ToolApprovalBar({
             size="xs"
             variant="ghost"
           >
-            全部拒绝 ({items.length})
+            {translateUi("全部拒绝 (", "Deny all (")}{items.length})
           </Button>
         ) : null}
       </div>

@@ -60,6 +60,51 @@ describe("query persistence", () => {
     ).toBeUndefined();
   });
 
+  it("keeps paper search drafts and response snapshots out of browser storage", () => {
+    const source = new QueryClient();
+    const stop = startPersistedQueryCache(source);
+    const key = ["workspace", "workspace-cache", "paper-search-ui", "user-cache"];
+    source.setQueryData(key, { query: "private research draft", cards: {}, response: { results: [] } });
+    source.setQueryData(["workspace", "workspace-cache", "files"], []);
+    vi.advanceTimersByTime(700);
+    stop();
+    expect(Object.values(localStorage).join(" ")).not.toContain("private research draft");
+    const restored = new QueryClient();
+    hydratePersistedQueryCache(restored);
+    expect(restored.getQueryData(key)).toBeUndefined();
+    expect(restored.getQueryData(["workspace", "workspace-cache", "files"])).toEqual([]);
+  });
+
+  it("does not schedule browser-storage writes for private paper search typing", () => {
+    const source = new QueryClient();
+    const write = vi.spyOn(Storage.prototype, "setItem");
+    const stop = startPersistedQueryCache(source);
+    const key = ["workspace", "workspace-cache", "paper-search-ui", "user-cache"];
+    source.setQueryData(key, { query: "first draft" });
+    vi.advanceTimersByTime(700);
+    source.setQueryData(key, { query: "revised draft" });
+    vi.advanceTimersByTime(700);
+    stop();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("rejects an injected old paper-search snapshot during hydration", () => {
+    const source = new QueryClient();
+    const stop = startPersistedQueryCache(source);
+    source.setQueryData(["workspace", "workspace-cache", "files"], []);
+    vi.advanceTimersByTime(700);
+    stop();
+    const storageKey = Object.keys(localStorage).find(key => key.startsWith("learngraph:query-cache:v1:"))!;
+    const saved = JSON.parse(localStorage.getItem(storageKey)!);
+    const key = ["workspace", "workspace-cache", "paper-search-ui", "user-cache"];
+    saved.state.queries.push({ ...saved.state.queries[0], queryKey: key, queryHash: JSON.stringify(key), state: { ...saved.state.queries[0].state, data: { query: "must not return" } } });
+    localStorage.setItem(storageKey, JSON.stringify(saved));
+    const restored = new QueryClient();
+    hydratePersistedQueryCache(restored);
+    expect(restored.getQueryData(key)).toBeUndefined();
+    expect(restored.getQueryData(["workspace", "workspace-cache", "files"])).toEqual([]);
+  });
+
   it("persists durable history without reviving live stream overlays", () => {
     const source = new QueryClient();
     const stop = startPersistedQueryCache(source);

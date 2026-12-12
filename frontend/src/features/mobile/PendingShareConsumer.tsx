@@ -8,13 +8,14 @@
  */
 
 import { useEffect, useRef } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { toast } from '@/lib/notifications'
+import { createUuid } from '@/lib/uuid'
 
 import { uploadFile } from '@/api/files'
 import { useAuth } from '@/features/auth/auth-context-value'
 import {
-  clearInbox,
+  clearInboxItem,
   dataUrlToFile,
   getInboxFileDataUrl,
   getInboxItems,
@@ -22,6 +23,15 @@ import {
 import type { FileRecord } from '@/types/files'
 
 export const PREFILL_COMPOSER_EVENT = 'learngraph:prefill-composer'
+export const PREFILL_COMPOSER_READY_EVENT = 'learngraph:share-composer-ready'
+export const PREFILL_COMPOSER_APPLIED_EVENT = 'learngraph:share-composer-applied'
+export const SHARE_INBOX_EVENT = 'learngraph:share-inbox'
+
+export interface SharedComposerPayload {
+  deliveryId: string
+  text: string
+  files: FileRecord[]
+}
 
 function extFromMime(mime: string): string {
   const map: Record<string, string> = {
@@ -40,58 +50,101 @@ export function PendingShareConsumer() {
   const { workspaceId = '' } = useParams()
   const { workspaceId: activeWorkspaceId } = useAuth()
   const navigate = useNavigate()
+  const navigateRef = useRef(navigate)
+  navigateRef.current = navigate
+  const location = useLocation()
   const wid = workspaceId || activeWorkspaceId
-  const consumedRef = useRef(false)
+  const pathnameRef = useRef(location.pathname)
+  const retryRef = useRef<(() => void) | null>(null)
+  const busyRef = useRef(false)
+  const requestedRef = useRef(false)
+  const pendingRef = useRef<{ payload: SharedComposerPayload; ids: string[]; path: string } | null>(null)
 
   useEffect(() => {
-    if (consumedRef.current || !wid) return
-    consumedRef.current = true
-    void getInboxItems().then(async (items) => {
-      if (!items.length) return
+    pathnameRef.current = location.pathname
+    retryRef.current?.()
+  }, [location.pathname])
 
-      // 先读取全部文件 data URL，再清空收件箱（清空会删除缓存文件）
-      const textParts: string[] = []
-      const fileEntries: Array<{ name: string; mime: string; dataUrl: string }> = []
-      for (const item of items) {
-        if (item.kind === 'text') {
-          if (item.text.trim()) textParts.push(item.text.trim())
-          continue
-        }
-        const dataUrl = await getInboxFileDataUrl(item.id)
-        if (dataUrl) {
-          fileEntries.push({
-            name:
-              item.name ||
-              `share-${Date.now()}.${extFromMime(item.mime || '')}`,
-            mime: item.mime || 'application/octet-stream',
-            dataUrl,
-          })
-        }
+  useEffect(() => {
+    if (!wid) return
+    let active = true
+    const bridgeState = window as Window & { __lgShareConsumerReady?: boolean }
+    bridgeState.__lgShareConsumerReady = true
+    const path = `/w/${wid}/chat/new`
+    const deliver = () => {
+      const pending = pendingRef.current
+      if (active && pending?.path === path && pathnameRef.current === path) {
+        window.dispatchEvent(new CustomEvent(PREFILL_COMPOSER_EVENT, { detail: pending.payload }))
       }
-      clearInbox()
-
-      const files: FileRecord[] = []
-      for (const entry of fileEntries) {
-        const file = dataUrlToFile(entry.dataUrl, entry.name, entry.mime)
-        try {
-          const record = await uploadFile(file)
-          files.push(record)
-        } catch {
-          toast.error(`「${entry.name}」上传失败`)
+    }
+    retryRef.current = deliver
+    const consume = async () => {
+      requestedRef.current = true
+      if (busyRef.current || pendingRef.current) return
+      busyRef.current = true
+      requestedRef.current = false
+      try {
+        const items = await getInboxItems()
+        const textParts: string[] = []
+        const files: FileRecord[] = []
+        const ids: string[] = []
+        for (const item of items) {
+          if (!active) return
+          if (item.kind === 'text') {
+            if (item.text.trim()) { textParts.push(item.text.trim()); ids.push(item.id) }
+            continue
+          }
+          const name = item.name || `share-${item.id}.${extFromMime(item.mime || '')}`
+          try {
+            const dataUrl = await getInboxFileDataUrl(item.id)
+            if (!dataUrl) throw new Error('Shared file is unavailable')
+            const record = await uploadFile(dataUrlToFile(dataUrl, name, item.mime || 'application/octet-stream'))
+            if (!active) return
+            files.push(record)
+            ids.push(item.id)
+          } catch {
+            if (active) toast.error(`「${name}」上传失败，已保留分享，请联网后重新打开应用重试`)
+          }
         }
+        if (!active || !ids.length) return
+        pendingRef.current = { path, ids, payload: { deliveryId: createUuid(), text: textParts.join('\n'), files } }
+        navigateRef.current(path, { replace: true })
+        deliver()
+      } finally {
+        busyRef.current = false
+        if (!pendingRef.current && requestedRef.current) window.dispatchEvent(new Event(SHARE_INBOX_EVENT))
       }
-
-      if (!textParts.length && !files.length) return
-      navigate(`/w/${wid}/chat/new`, { replace: true })
-      window.setTimeout(() => {
-        window.dispatchEvent(
-          new CustomEvent(PREFILL_COMPOSER_EVENT, {
-            detail: { text: textParts.join('\n'), files },
-          }),
-        )
-      }, 250)
-    })
-  }, [navigate, wid])
+    }
+    const wake = () => { if (document.visibilityState !== 'hidden') void consume() }
+    const applied = (event: Event) => {
+      const pending = pendingRef.current
+      if (!pending || (event as CustomEvent<string>).detail !== pending.payload.deliveryId) return
+      pending.ids.forEach(clearInboxItem)
+      pendingRef.current = null
+      if (requestedRef.current) void consume()
+    }
+    window.addEventListener(SHARE_INBOX_EVENT, wake)
+    window.addEventListener('focus', wake)
+    window.addEventListener('online', wake)
+    document.addEventListener('visibilitychange', wake)
+    window.addEventListener(PREFILL_COMPOSER_READY_EVENT, deliver)
+    window.addEventListener(PREFILL_COMPOSER_APPLIED_EVENT, applied)
+    const timer = window.setInterval(deliver, 250)
+    void consume()
+    return () => {
+      active = false
+      pendingRef.current = null
+      bridgeState.__lgShareConsumerReady = false
+      retryRef.current = null
+      window.clearInterval(timer)
+      window.removeEventListener(SHARE_INBOX_EVENT, wake)
+      window.removeEventListener('focus', wake)
+      window.removeEventListener('online', wake)
+      document.removeEventListener('visibilitychange', wake)
+      window.removeEventListener(PREFILL_COMPOSER_READY_EVENT, deliver)
+      window.removeEventListener(PREFILL_COMPOSER_APPLIED_EVENT, applied)
+    }
+  }, [wid])
 
   return null
 }

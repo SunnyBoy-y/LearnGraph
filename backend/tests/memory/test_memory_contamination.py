@@ -120,6 +120,7 @@ def test_valid_id_and_real_quote_cannot_support_fabricated_claim(env):
     ("deleted", "untrusted_user_evidence"), ("assistant", "untrusted_user_evidence"),
     ("ineligible", "untrusted_user_evidence"), ("edited", "source_content_changed"),
     ("message_role", "invalid_source_message"), ("foreign_session", "invalid_source_message"),
+    ("goal_continuation", "invalid_source_message"),
 ])
 def test_sources_revalidated_before_admission(env, mutation, reason):
     db, service, evidence = env
@@ -134,6 +135,8 @@ def test_sources_revalidated_before_admission(env, mutation, reason):
         db.get(Message, "m").content = "我喜欢冗长讲解。"
     elif mutation == "message_role":
         db.get(Message, "m").role = "assistant"
+    elif mutation == "goal_continuation":
+        db.get(Message, "m").provider_trace = {"turn_origin": {"kind": "goal_continuation", "goal_id": "goal", "round": 2}}
     else:
         db.get(Message, "m").session_id = "other"
     db.commit()
@@ -145,6 +148,40 @@ def test_sources_revalidated_before_admission(env, mutation, reason):
 def test_mixed_unknown_evidence_is_not_silently_dropped(env):
     db, _, _ = env
     assert extraction_source_reason(db, "w", ["e", "forged"], content="用户喜欢简洁讲解。", source_quote="我喜欢简洁讲解。") == "unknown_user_evidence"
+
+
+def test_automatic_goal_turn_cannot_create_user_evidence_or_reenter_profile(env):
+    from app.services.memory_enhancement import _new_messages_since, _user_evidence_for_messages
+    from app.services.memory_safety import profile_source_reason, record_preference_verified
+
+    db, service, evidence = env
+    draft = service.create_draft(proposal())
+    record = db.get(MemoryRecord, draft.result_memory_id)
+    content = db.scalar(select(MemoryRevision.content).where(MemoryRevision.memory_id == record.id,
+                                                           MemoryRevision.revision == record.revision))
+    message = db.get(Message, "m")
+    message.provider_trace = {"turn_origin": {"kind": "goal_continuation", "goal_id": "goal", "round": 2}}
+    db.commit()
+    assert _new_messages_since(db, "w", "s", None) == []
+    assert _user_evidence_for_messages(db, "w", [message]) == {}
+    assert profile_source_reason(db, "w", [evidence.id], content, require_verbatim=False) == "untrusted_user_evidence"
+    assert not record_preference_verified(db, record, content)
+    assert not service.effective_memory_package(query_text="简洁讲解").effective_memories
+
+
+def test_extraction_cursor_can_follow_an_excluded_goal_continuation(env):
+    from types import SimpleNamespace
+    from app.services.memory_enhancement import _new_messages_since
+
+    db, _, _ = env
+    automatic = db.get(Message, "m")
+    automatic.provider_trace = {"turn_origin": {"kind": "goal_continuation", "goal_id": "goal", "round": 2}}
+    human = Message(id="human-after-goal", workspace_id="w", session_id="s", role="user", status="completed",
+                    content="我喜欢用图解。", created_at=automatic.created_at + timedelta(seconds=1))
+    db.add(human)
+    db.commit()
+    state = SimpleNamespace(last_message_id=automatic.id, last_message_at=automatic.created_at)
+    assert [item.id for item in _new_messages_since(db, "w", "s", state)] == [human.id]
 
 
 def test_partial_quote_cannot_remove_negation(env):

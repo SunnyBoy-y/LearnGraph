@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from "react";
 import { ChevronDown, ChevronUp, Sparkles } from "lucide-react";
 
@@ -15,20 +16,21 @@ export function GraphTypeFilter({ counts, value, onChange }: {
   value: NodeTypeId | "all";
   onChange: (type: NodeTypeId | "all") => void;
 }) {
+  useUiLocale();
   const [expanded, setExpanded] = useState(false);
   return <div className="graph-legend--floating">
     <button type="button" className="graph-legend graph-legend--collapsed" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-      节点筛选{value === "all" ? "" : ` · ${NODE_TYPE_PROFILES[value].label}`}
+      {translateUi("节点筛选", "Filter nodes")}{value === "all" ? "" : ` · ${NODE_TYPE_PROFILES[value].label}`}
     </button>
-    {expanded && <section className="graph-legend graph-legend__group" aria-label="节点类型筛选">
+    {expanded && <section className="graph-legend graph-legend__group" aria-label={translateUi("节点类型筛选", "Filter node types")}>
       <ul>{NODE_TYPE_ORDER.filter(id => (counts.get(id) ?? 0) > 0).map(id => {
         const { icon: Icon, label, tone } = NODE_TYPE_PROFILES[id];
         return <li key={id}><button type="button" className="flex w-full items-center gap-2 rounded px-1 py-1 text-left hover:bg-muted aria-pressed:bg-muted" aria-pressed={value === id} onClick={() => onChange(value === id ? "all" : id)}>
           <span className={`graph-legend__type is-${tone}`}><Icon aria-hidden="true" /></span>{label}<em>{counts.get(id)}</em>
         </button></li>;
       })}</ul>
-      {value !== "all" && <button type="button" className="graph-legend__foot" onClick={() => onChange("all")}>重置类型筛选</button>}
+      {value !== "all" && <button type="button" className="graph-legend__foot" onClick={() => onChange("all")}>{translateUi("重置类型筛选", "Reset type filter")}</button>}
     </section>}
   </div>;
 }
@@ -54,6 +56,7 @@ export function GraphLegend({
   className?: string;
   defaultCollapsed?: boolean;
 }) {
+  useUiLocale();
   const [collapsed, setCollapsed] = useState(() => {
     try {
       const preference = window.localStorage.getItem(LEGEND_COLLAPSED_KEY);
@@ -82,11 +85,11 @@ export function GraphLegend({
           aria-expanded={false}
           className="graph-legend graph-legend--collapsed"
           onClick={toggle}
-          title="展开图例"
+          title={translateUi("展开图例", "Expand legend")}
           type="button"
         >
           <ChevronDown className="size-3.5" />
-          图例
+          {translateUi("图例", "Legend")}
         </button>
       </div>
     );
@@ -94,21 +97,21 @@ export function GraphLegend({
 
   return (
     <div className={className}>
-      <section aria-label="图谱图例" className="graph-legend">
+      <section aria-label={translateUi("图谱图例", "Graph legend")} className="graph-legend">
         <header className="graph-legend__head">
-          <span>图例</span>
+          <span>{translateUi("图例", "Legend")}</span>
           <button
             aria-expanded
-            aria-label="收起图例"
+            aria-label={translateUi("收起图例", "Collapse legend")}
             onClick={toggle}
-            title="收起图例"
+            title={translateUi("收起图例", "Collapse legend")}
             type="button"
           >
             <ChevronUp className="size-3.5" />
           </button>
         </header>
         <div className="graph-legend__group">
-          <p>节点类型</p>
+          <p>{translateUi("节点类型", "Node type")}</p>
           <ul>
             {NODE_TYPE_ORDER.map((id) => {
               const profile = NODE_TYPE_PROFILES[id];
@@ -135,7 +138,7 @@ export function GraphLegend({
           </ul>
         </div>
         <div className="graph-legend__group">
-          <p>学习状态</p>
+          <p>{translateUi("学习状态", "Learning status")}</p>
           <ul>
             {NODE_STATUS_ORDER.map((id) => {
               const profile = NODE_STATUS_PROFILES[id];
@@ -164,7 +167,7 @@ export function GraphLegend({
           </ul>
         </div>
         <div className="graph-legend__group">
-          <p>标记</p>
+          <p>{translateUi("标记", "Marks")}</p>
           <ul>
             <li
               className={pageCount ? undefined : "is-absent"}
@@ -177,7 +180,7 @@ export function GraphLegend({
               <span className="graph-legend__page" aria-hidden="true">
                 <Sparkles />
               </span>
-              已生成交互页
+              {translateUi("已生成交互页", "Interactive page ready")}
               {pageCount ? <em>{pageCount}</em> : null}
             </li>
           </ul>

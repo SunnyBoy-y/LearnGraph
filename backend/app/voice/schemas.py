@@ -163,6 +163,7 @@ from app.providers.realtime_information import ClientEnvironment
 
 
 class VoiceSessionCreateRequest(BaseModel):
+    response_locale: Literal["zh-CN", "en-US"] | None = None
     low_latency_mode: bool | None = Field(default=None, strict=True)
     web_search_enabled: bool | None = Field(default=None, strict=True)
     client_environment: ClientEnvironment | None = None
@@ -186,11 +187,14 @@ class VoiceSessionCreateRequest(BaseModel):
         return self
 
 class VoiceSessionPreferencesRequest(BaseModel):
+    response_locale: Literal["zh-CN", "en-US"] | None = None
     low_latency_mode: bool | None = Field(default=None, strict=True)
     web_search_enabled: bool | None = Field(default=None, strict=True)
 
     @model_validator(mode="after")
     def validate_fields(self) -> "VoiceSessionPreferencesRequest":
+        if "response_locale" in self.model_fields_set and self.response_locale is None:
+            raise ValueError("response_locale must be a supported locale")
         if "low_latency_mode" in self.model_fields_set and self.low_latency_mode is None:
             raise ValueError("low_latency_mode must be a boolean")
         if "web_search_enabled" in self.model_fields_set and self.web_search_enabled is None:

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,10 +19,11 @@ export function formatCountdown(seconds:number) {
   return `${days ? `${days}天 `:""}${hours ? `${hours}小时 `:""}${minutes ? `${minutes}分 `:""}${rest}秒后触发`;
 }
 export function TriggerCountdown({task}:{task:ScheduledTask}) {
+  useUiLocale();
   const [now,setNow]=useState(Date.now());
   useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer);},[]);
   if (task.remaining_executions===0)return <span>次数已用完</span>;
-  if (!task.enabled)return <span>已暂停</span>;
+  if (!task.enabled)return <span>{translateUi("已暂停", "Paused")}</span>;
   if (task.trigger_type && task.trigger_type!=="time")return <span>{task.trigger_type==="webhook" ? "等待 Webhook" : "等待事件满足条件"}</span>;
   if (!task.next_run_at)return <span>未安排触发</span>;
   return <span className="tabular-nums">{formatCountdown(Math.max(0,Math.ceil((parseUtcDate(task.next_run_at).getTime()-now)/1000)))}</span>;
@@ -32,6 +34,7 @@ export function inputOnly(task:ScheduledTaskInput):ScheduledTaskInput {
 }
 function localDate(value?:string|null){if(!value)return "";const d=parseUtcDate(value);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}
 export function ScheduleFields({form,onChange,eventTypes,conditionPaths}:{form:ScheduledTaskInput;onChange:(form:ScheduledTaskInput)=>void;eventTypes:string[];conditionPaths:string[]}) {
+  useUiLocale();
   const trigger=form.trigger_type ?? "time",mode=form.schedule_mode ?? "cron";
   const field=(key:keyof ScheduledTaskInput,value:unknown)=>onChange({...form,[key]:value});
   const [onceInput,setOnceInput]=useState<"delay"|"date">(form.run_at ? "date":"delay");
@@ -44,7 +47,7 @@ export function ScheduleFields({form,onChange,eventTypes,conditionPaths}:{form:S
   return <>
     <div className="space-y-2"><Label htmlFor="schedule-trigger">触发条件</Label><select id="schedule-trigger" className={selectClass} value={trigger} onChange={e=>field("trigger_type",e.target.value as TriggerKind)}><option value="time">按时间</option><option value="event">特定事件</option><option value="condition">事件 + 条件</option><option value="webhook">外部 Webhook</option></select></div>
     {trigger==="time" ? <>
-      <div className="space-y-2"><Label htmlFor="schedule-mode">执行模式</Label><select id="schedule-mode" className={selectClass} value={mode} onChange={e=>onChange({...form,schedule_mode:e.target.value as ScheduleMode,run_at:null,delay_seconds:e.target.value==="once" ? 600:null,remaining_executions:e.target.value==="once" ? 1:null,interval_seconds:form.interval_seconds ?? 3600})}><option value="once">一次性</option><option value="interval">固定间隔</option><option value="daily">每天</option><option value="weekly">每周</option><option value="cron">高级自定义时间（Cron）</option></select></div>
+      <div className="space-y-2"><Label htmlFor="schedule-mode">执行模式</Label><select id="schedule-mode" className={selectClass} value={mode} onChange={e=>onChange({...form,schedule_mode:e.target.value as ScheduleMode,run_at:null,delay_seconds:e.target.value==="once" ? 600:null,remaining_executions:e.target.value==="once" ? 1:null,interval_seconds:form.interval_seconds ?? 3600})}><option value="once">一次性</option><option value="interval">固定间隔</option><option value="daily">每天</option><option value="weekly">{translateUi("每周", "Weekly")}</option><option value="cron">高级自定义时间（Cron）</option></select></div>
       {mode==="once" ? <div className="space-y-3"><div className="flex gap-2"><Button type="button" size="sm" variant={onceInput==="delay" ? "secondary":"outline"} onClick={()=>{setOnceInput("delay");onChange({...form,run_at:null,delay_seconds:600});}}>多久后</Button><Button type="button" size="sm" variant={onceInput==="date" ? "secondary":"outline"} onClick={()=>{setOnceInput("date");field("delay_seconds",null);}}>指定时间</Button></div>{onceInput==="delay" ? <div className="space-y-2"><Label htmlFor="schedule-delay">延迟（秒）</Label><Input id="schedule-delay" type="number" min={1} max={31536000} value={form.delay_seconds ?? 600} onChange={e=>onChange({...form,delay_seconds:Number(e.target.value),run_at:null})}/></div> : <div className="space-y-2"><Label htmlFor="schedule-date">本地日期时间</Label><Input id="schedule-date" required type="datetime-local" value={localDate(form.run_at)} onChange={e=>{if(e.target.value)onChange({...form,run_at:new Date(e.target.value).toISOString(),delay_seconds:null});}}/></div>}</div> : null}
       {mode==="interval" ? <div className="space-y-2"><Label htmlFor="schedule-interval">每隔多少秒</Label><Input id="schedule-interval" required type="number" min={10} max={31536000} value={form.interval_seconds ?? 3600} onChange={e=>field("interval_seconds",Number(e.target.value))}/></div> : null}
       {mode==="daily" || mode==="weekly" ? <div className="space-y-2"><Label htmlFor="schedule-time">触发时间</Label><Input id="schedule-time" required type="time" value={form.time_of_day ?? "09:00"} onChange={e=>field("time_of_day",e.target.value)}/></div> : null}

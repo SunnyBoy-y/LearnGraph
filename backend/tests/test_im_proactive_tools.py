@@ -151,6 +151,8 @@ class TestImProactiveTools(unittest.TestCase):
         status1 = get_proactive_im_status(self.db, self.settings, workspace_id="ws-1", user_id="u-1")
         self.assertFalse(status1["channels"]["wechat"]["can_send"])
         self.assertEqual(status1["channels"]["wechat"]["reason"], "wechat_context_missing")
+        self.assertFalse(status1["channels"]["wechat"]["voice_delivery"]["file_fallback"])
+        self.assertEqual(status1["channels"]["wechat"]["voice_delivery"]["confirmation"], "api_acceptance_only")
 
         self._setup_feishu()
         status2 = get_proactive_im_status(self.db, self.settings, workspace_id="ws-1", user_id="u-1")
@@ -240,6 +242,31 @@ class TestImProactiveTools(unittest.TestCase):
         self.assertEqual(err.exception.code, "wechat_session_expired")
         self.db.refresh(state)
         self.assertTrue(state.session_expired)
+
+    def test_proactive_tts_failure_cannot_succeed_by_sending_text_only(self):
+        self._setup_wechat(context_token="ctx-ready")
+        with patch("app.services.im_media.synthesize_tts_audio", return_value=None), patch("app.services.im_wechat.send_text") as send:
+            with self.assertRaises(AppError) as error:
+                proactive_send_im(self.db, self.settings, self.ctx, channel="wechat", text="caption", voice_text="hello")
+        self.assertEqual(error.exception.code, "tts_unavailable")
+        send.assert_not_called()
+
+    def test_proactive_native_voice_failure_does_not_block_other_channel(self):
+        self._setup_wechat(context_token="ctx-ready")
+        self._setup_feishu()
+        with (
+            patch("app.services.im_media.synthesize_tts_audio", side_effect=[
+                AppError(422, "wechat_voice_encoding_failed", "SILK unavailable"),
+                (b"OggSvoice", "reply.ogg", "audio/ogg", 1000),
+            ]),
+            patch("app.services.im_feishu.send_audio", return_value="feishu-voice") as send,
+        ):
+            result = proactive_send_im(self.db, self.settings, self.ctx, channel="all", voice_text="hello")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["channels"]["wechat"]["error_code"], "wechat_voice_encoding_failed")
+        self.assertTrue(result["channels"]["feishu"]["sent"])
+        send.assert_called_once()
 
     def test_im_tools_execute_with_sandbox_paths_and_runtime_definitions(self):
         self._setup_feishu()

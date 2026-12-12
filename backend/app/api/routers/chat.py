@@ -29,9 +29,10 @@ from fastapi import (
 )
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.deps import AppSettings, CurrentWorkspace, DB, WorkspaceContext
+from app.api.deps import AppSettings, CurrentWorkspace, DB, WorkspaceContext, authenticate_principal, bearer, workspace_context
 from app.core.admission import (
     AdmissionTicket,
     acquire_agent_stream_slot,
@@ -1447,6 +1448,7 @@ def list_session_files(
     db: DB,
     context: CurrentWorkspace,
     settings: AppSettings,
+    include_native: bool = True,
 ) -> list[SessionFileView]:
     """List every durable file tied to the session (unified file-area view).
 
@@ -1465,31 +1467,83 @@ def list_session_files(
             db,
             workspace_id=context.workspace_id,
             session_id=session_id,
+            settings=settings,
+            include_native=include_native,
         )
     ]
 
 
+@router.get('/{session_id}/files/native-directory')
+def native_directory(session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+                     path: str = '', show_hidden: bool = False, offset: Annotated[int, Query(ge=0,le=100000)] = 0):
+    from types import SimpleNamespace as NS
+    from app.services.desktop_files import list_directory
+    require_session_access(session_id,'read',db,context)
+    runtime=NS(settings=settings,workspace_id=context.workspace_id,actor_id=context.principal.user_id,
+               extensions=NS(db=db,principal=context.principal))
+    return list_directory(runtime,session_id,path,show_hidden=show_hidden,offset=offset)
+
+
+@router.post('/{session_id}/files/native-directory/open')
+def open_native_directory(session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+                          path: Annotated[str, Body(embed=True, max_length=1024)] = ''):
+    from types import SimpleNamespace as NS
+    from app.services.desktop_files import open_directory
+    require_session_access(session_id, 'read', db, context)
+    runtime = NS(settings=settings, workspace_id=context.workspace_id, actor_id=context.principal.user_id,
+                 extensions=NS(db=db, principal=context.principal))
+    return open_directory(runtime, session_id, path)
+
+
 @router.get("/{session_id}/files/workspace-content")
 def session_workspace_content(
-    session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+    session_id: str, request: Request, db: DB, context: CurrentWorkspace, settings: AppSettings,
     path: Annotated[str, Query(min_length=1, max_length=1024)],
     download: bool = False,
 ) -> Response:
-    from itertools import chain
-    from app.services.session_file_content import session_file_object, attachment_headers
+    from app.services.session_file_content import session_file_object, range_response
 
     require_session_access(session_id, "read", db, context)
     item = session_file_object(db, context, settings, session_id, path=path)
-    if not download:
-        limit = 5 * 1024 * 1024 if item.name.lower().endswith(".svg") else 16 * 1024 * 1024
-        if item.size > limit:
-            raise AppError(413, "file_preview_limit", "文件超过在线预览限制，请下载后查看。")
-        data = b"".join(item.chunks(0, item.size))
-        return Response(data, media_type="application/octet-stream", headers=attachment_headers(item.name))
-    stream = item.chunks(0, item.size)
-    first = next(stream, b"")
-    return StreamingResponse(chain((first,), stream), media_type="application/octet-stream",
-                             headers={**attachment_headers(item.name), "Content-Length": str(item.size)})
+    limit=None if download else (5*1024*1024 if item.name.lower().endswith('.svg') else 16*1024*1024)
+    return range_response(request,item,preview_limit=limit,media_type='application/octet-stream')
+
+
+@router.get('/{session_id}/files/workspace-stream-ticket')
+def session_workspace_stream_ticket(
+    session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    path: Annotated[str, Query(min_length=1,max_length=1024)],
+) -> dict:
+    from app.services.file_stream_tickets import issue_file_stream_ticket
+    from app.services.session_file_content import session_file_object,workspace_stream_key
+    require_session_access(session_id,'read',db,context)
+    if credentials is None: raise AppError(401,'unauthorized','A bearer token is required')
+    item=session_file_object(db,context,settings,session_id,path=path)
+    # The public path is canonical; a ticket never authorizes another path/revision.
+    canonical=item.key if item.weak_revision else path
+    key=workspace_stream_key(session_id,canonical,item.revision)
+    return {'ticket':issue_file_stream_ticket(settings,key,context.workspace_id,credentials.credentials,purpose='workspace-stream-v1'),
+            'path':canonical,'revision':item.revision,'size_bytes':item.size,'filename':item.name}
+
+
+@router.get('/{session_id}/files/workspace-stream')
+def session_workspace_stream(
+    session_id: str, request: Request, db: DB, settings: AppSettings,
+    path: Annotated[str, Query(min_length=1,max_length=1024)],
+    revision: Annotated[str, Query(min_length=1,max_length=128)],
+    ticket: Annotated[str, Query(min_length=1,max_length=4096)],
+) -> Response:
+    from app.services.file_stream_tickets import read_file_stream_ticket
+    from app.services.session_file_content import session_file_object,workspace_stream_key,range_response
+    value=read_file_stream_ticket(settings,workspace_stream_key(session_id,path,revision),ticket,purpose='workspace-stream-v1')
+    principal=authenticate_principal(HTTPAuthorizationCredentials(scheme='Bearer',credentials=value['bearer']),db,update_last_seen=False)
+    context=workspace_context(request,value['workspace'],principal,db)
+    require_session_access(session_id,'read',db,context)
+    item=session_file_object(db,context,settings,session_id,path=path)
+    if item.revision!=revision:
+        raise AppError(409,'session_file_changed','文件内容或目录已变化，请刷新预览。')
+    return range_response(request,item)
 
 
 @router.get("/{session_id}/files/archive")

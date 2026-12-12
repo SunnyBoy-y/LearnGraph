@@ -1,10 +1,11 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { haptic } from "@/lib/native-bridge";
 
 /** Product order; each consumer supplies the current model's supported subset. */
 export const THINKING_STOPS = [
-  { label: "极速", thinking: "off", responseMode: "fast" },
+  { get label() { return translateUi("极速", "Fast") }, thinking: "off", responseMode: "fast" },
   { label: "低", thinking: "low", responseMode: "agentic" },
   { label: "中", thinking: "medium", responseMode: "agentic" },
   { label: "高", thinking: "high", responseMode: "agentic" },
@@ -28,7 +29,7 @@ export function thinkingEffortStops(modes: readonly string[], thinkingRequired =
     .filter((stop) => stop.thinking === "off" ? !thinkingRequired : modes.includes(stop.thinking))
     .map((stop) => ({
       thinking: stop.thinking,
-      label: stop.thinking === "off" ? "关闭" : stop.label,
+      label: stop.thinking === "off" ? translateUi("关闭", "Close") : stop.label,
     }));
 }
 
@@ -43,6 +44,7 @@ export function ThinkingSlider({ value, onChange, disabled, stops = THINKING_STO
   disabled?: boolean;
   stops?: readonly { label: string; thinking: string }[];
 }) {
+  useUiLocale();
   const trackRef = useRef<HTMLDivElement | null>(null);
   const lastIndexRef = useRef(value);
   const draggingRef = useRef(false);
@@ -75,7 +77,7 @@ export function ThinkingSlider({ value, onChange, disabled, stops = THINKING_STO
   return (
     <div className="thinking-slider">
       <div
-        aria-label="思考强度" aria-disabled={inactive} aria-valuemax={max} aria-valuemin={0}
+        aria-label={translateUi("思考强度", "Thinking effort")} aria-disabled={inactive} aria-valuemax={max} aria-valuemin={0}
         aria-valuenow={current} aria-valuetext={stops[current]?.label}
         className="thinking-slider__track" role="slider" tabIndex={inactive ? -1 : 0} ref={trackRef}
         onPointerDown={handlePointerDown}

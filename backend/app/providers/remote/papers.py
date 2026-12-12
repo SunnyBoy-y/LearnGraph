@@ -236,8 +236,9 @@ class PaperSearchProvider:
                 if not rows:
                     raise AppError(404, "paper_not_found", "未找到该论文")
                 paper = rows[0]
-            # arXiv can resolve an unversioned id to its current version.
-            if re.sub(r"v\d+$", "", paper.paper_id) != re.sub(r"v\d+$", "", identifier):
+            # Only an unversioned arXiv request may resolve to the current version.
+            resolved_id = re.sub(r"v\d+$", "", paper.paper_id) if reference.provider == "arxiv" and not re.search(r"v\d+$", identifier) else paper.paper_id
+            if resolved_id != identifier:
                 raise ValueError("provider returned another paper")
             return paper
         except (ValueError, TypeError, KeyError, ElementTree.ParseError) as exc:

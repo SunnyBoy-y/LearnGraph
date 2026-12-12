@@ -1,74 +1,24 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { currentWorkspaceQueryKey } from '@/lib/query-keys';
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useContentHighlights } from '@/hooks/use-content-highlights'
 import { cn } from '@/lib/utils'
 import { memoryParagraphKey, memoryReportContent } from '../memory-motion'
-import {
-  Clock3,
-  Compass,
-  Lightbulb,
-  MonitorSmartphone,
-  Pencil,
-  Sparkles,
-  Target,
-  Trash2,
-  TrendingUp,
-} from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+import { Pencil, Sparkles, Trash2 } from 'lucide-react'
 
-import { getMemoryPolicy, listContextManifests } from '@/api'
+import { getMemoryPolicy } from '@/api'
 import { MessageResponse } from '@/components/ai-elements/message'
 import { EmptyState } from '@/components/shared/page-elements'
 import { Button } from '@/components/ui/button'
 import type { MemoryProfile, MemoryProfileDimension } from '@/types/memory'
-import { buildMemoryReportSections, memoryRefreshFailure, memoryUpdatedHint } from '../memory-display'
+import { buildMemoryReportSections, memoryRefreshFailure } from '../memory-display'
 import { workspaceRecallEnabled } from '../memory-policy-state'
 
 export type MemoryReportSelection = { text: string; atomIds: string[] }
 
-const SECTION_ICONS: Record<string, LucideIcon> = {
-  'stage-review': Clock3,
-  direction: Compass,
-  'how-you-learn': Lightbulb,
-  strengths: Sparkles,
-  growth: Target,
-  environment: MonitorSmartphone,
-  'recent-state': TrendingUp,
-}
-
 const PARAGRAPH_CLASS =
-  'selection:bg-primary/20 text-[15px] leading-7 text-foreground/88'
-
-const SECTION_GAP_CLASS = 'border-t pt-9'
-
-/**
- * “记忆最近怎样帮助了你”：只统计真实写入的 Context Manifest 回执。
- * 任何一条数字都能在高级诊断里逐条核对；取不到真实数据时整块不渲染。
- */
-function useMemoryUsageSummary() {
-  const receipts = useQuery({
-    queryKey: ['memory-context-manifests', ''],
-    queryFn: () => listContextManifests({}),
-    retry: false,
-    staleTime: 60_000,
-  })
-
-  return useMemo(() => {
-    const rows = receipts.data
-    if (!rows?.length) return null
-    const since = Date.now() - 7 * 24 * 60 * 60 * 1000
-    const recent = rows.filter((row) => {
-      const timestamp = new Date(row.created_at).getTime()
-      return Number.isFinite(timestamp) && timestamp >= since && row.injected_ids.length > 0
-    })
-    if (!recent.length) return null
-    return {
-      conversations: recent.length,
-      injected: recent.reduce((total, row) => total + row.injected_ids.length, 0),
-    }
-  }, [receipts.data])
-}
+  'whitespace-pre-line break-words selection:bg-primary/20 text-base leading-[1.85] text-foreground'
 
 function ReportBodyParagraphs({ dimensions, changed }: { dimensions: MemoryProfileDimension[]; changed: ReadonlySet<string> }) {
   return (
@@ -113,6 +63,7 @@ export function MemoryReport({
   onRequestComposer: () => void
   onSelectionChange: (selection: MemoryReportSelection | null) => void
 }) {
+  useUiLocale();
   const documentRef = useRef<HTMLDivElement>(null)
   const selectionCallback = useRef(onSelectionChange)
   // 只有报告正文自己发起的选区才会被自动收起：这样从「待确认」跳回报告页、
@@ -145,11 +96,14 @@ export function MemoryReport({
     retry: false,
     staleTime: 60_000,
   })
-  const usage = useMemoryUsageSummary()
 
   const sections = useMemo(
-    () => buildMemoryReportSections(profile?.dimensions ?? []),
-    [profile?.dimensions],
+    () => buildMemoryReportSections(profile?.dimensions.length ? profile.dimensions : (
+      profile?.structured_sections
+        .filter((section) => !(profile.overview && section.heading === '概览'))
+        .map((section) => ({ key: section.heading, title: section.heading, paragraphs: section.paragraphs })) ?? []
+    )),
+    [profile?.dimensions, profile?.structured_sections, profile?.overview],
   )
   const reportContent = useMemo(() => memoryReportContent(profile), [profile])
   const changed = useContentHighlights(
@@ -159,7 +113,6 @@ export function MemoryReport({
     1100,
     true,
   )
-  const updatedHint = memoryUpdatedHint(profile?.generated_at ?? profile?.updated_at ?? null)
   const failure = memoryRefreshFailure(profile?.stale_reason)
   const hasReportContent = Boolean(
     sections.length || profile?.overview || profile?.structured_sections.length || profile?.markdown,
@@ -217,44 +170,19 @@ export function MemoryReport({
   }
 
   const recallEnabled = workspaceRecallEnabled(policy.data)
-  const rawTimestamp = profile?.generated_at ?? profile?.updated_at ?? null
-  const exactUpdatedAt = useMemo(() => {
-    if (!rawTimestamp) return null
-    const date = new Date(rawTimestamp)
-    if (Number.isNaN(date.getTime())) return null
-    return date.toLocaleString('zh-CN', { hour12: false })
-  }, [rawTimestamp])
-  const displayUpdatedTime = updatedHint ?? (exactUpdatedAt ? `最后更新 ${exactUpdatedAt}` : null)
+  const overviewAtomIds = profile?.structured_sections
+    .find((section) => section.heading === '概览')?.paragraphs.flatMap((paragraph) => paragraph.atom_ids) ?? []
 
   return (
-    <section className="surface flex flex-col overflow-hidden p-0 shadow-sm">
-      <header className="border-b px-6 py-5 sm:px-10">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-primary">
-            <Sparkles className="size-3.5" />
-            AI Mentor Report
-          </div>
-          {recallEnabled === false ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-50/70 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-              <span className="size-1.5 rounded-full bg-amber-500" />
-              记忆已暂停
-            </span>
-          ) : null}
-        </div>
-        <h2 className="mt-1.5 text-xl font-semibold tracking-tight sm:text-2xl">
-          AI 导师学习报告
-        </h2>
-        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <span>{historicalReport ? `此版报告基于 ${profile?.source_count ?? 0} 条记忆` : `基于 ${profile?.source_count ?? 0} 条当前有效记忆`}</span>
-          {displayUpdatedTime ? (
-            <>
-              <span className="text-border">·</span>
-              <span title={exactUpdatedAt ? `最后更新 ${exactUpdatedAt}` : undefined}>
-                {displayUpdatedTime}
-              </span>
-            </>
-          ) : null}
-        </div>
+    <section className="flex min-w-0 flex-col" aria-label="记忆摘要正文">
+      <header className="mb-5 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+        <span>{historicalReport ? `此版报告基于 ${profile?.source_count ?? 0} 条记忆` : `基于 ${profile?.source_count ?? 0} 条当前有效记忆`}</span>
+        {recallEnabled === false ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-50/70 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+            <span className="size-1.5 rounded-full bg-amber-500" />
+            记忆已暂停
+          </span>
+        ) : null}
       </header>
 
       {reportRefreshing || profile?.status === 'stale' || profile?.status === 'failed' ? (
@@ -281,20 +209,20 @@ export function MemoryReport({
             size="xs"
             variant="outline"
           >
-            {reportRefreshing ? '更新中…' : '立即刷新'}
+            {reportRefreshing ? translateUi("更新中…", "Updating…") : '立即刷新'}
           </Button>
         </div>
       ) : profile?.status === 'atomic_snapshot' ? (
         <div className="flex items-start gap-2 border-b border-primary/15 bg-primary/[0.04] px-6 py-2.5 text-xs leading-5 text-muted-foreground sm:px-10">
           <Sparkles className="mt-0.5 size-3.5 shrink-0 text-primary" />
           <span>
-            当前为原子快照：还没有配置记忆摘要模型，先把每条记忆清晰列出。配置提取/摘要模型后，点击右上角刷新即可生成正式报告。
+            当前为原子快照：还没有配置记忆摘要模型，先把每条记忆清晰列出。配置提取/摘要模型后，可在右上角菜单中刷新摘要。
           </span>
         </div>
       ) : null}
 
-      <div className="px-6 py-6 sm:px-10 sm:py-7">
-        <div className="w-full max-w-[800px]" onMouseUp={captureSelection} ref={documentRef}>
+      <div className="py-1">
+        <div className="relative w-full" onMouseUp={captureSelection} ref={documentRef}>
           <div className="relative">
             {selection && anchor ? (
               <div
@@ -335,67 +263,32 @@ export function MemoryReport({
               {sections.length || profile?.overview ? (
                 <article>
                   {profile?.overview ? (
-                    <section className="rounded-2xl bg-muted/30 px-5 py-5 sm:px-6 sm:py-6">
-                      <h3 className="text-[15px] font-semibold tracking-tight text-muted-foreground">
-                        AI 导师眼中的你
+                    <section>
+                      <h3 className="text-lg font-semibold">
+                        概览
                       </h3>
-                      <blockquote className={cn('mt-3 border-l-2 border-primary/35 pl-4 text-[16px] leading-8 text-foreground/90', changed.has('overview') && 'memory-content-updated')}>
+                      <p data-memory-atom-ids={overviewAtomIds.join(',')} className={cn(PARAGRAPH_CLASS, 'mt-1.5', changed.has('overview') && 'memory-content-updated')}>
                         {profile.overview}
-                      </blockquote>
+                      </p>
                     </section>
                   ) : null}
 
-                  <div className={profile?.overview ? 'mt-9 space-y-9' : 'space-y-9'}>
-                    {sections.map((section, index) => {
-                      const Icon = SECTION_ICONS[section.id]
-                      return (
-                        <section
-                          className={index === 0 && !profile?.overview ? undefined : SECTION_GAP_CLASS}
-                          key={section.id}
-                        >
-                          <div className="flex items-center gap-2">
-                            {Icon ? <Icon className="size-4 text-muted-foreground" /> : null}
-                            <h3 className="text-[17px] font-semibold tracking-tight">
-                              {section.title}
-                            </h3>
-                          </div>
-                          <div className="mt-3">
-                            <ReportBodyParagraphs dimensions={section.dimensions} changed={changed} />
-                          </div>
-                        </section>
-                      )
-                    })}
+                  <div className={profile?.overview ? 'mt-7 space-y-7' : 'space-y-7'}>
+                    {sections.map((section) => (
+                      <section key={section.id}>
+                        <h3 className="text-lg font-semibold">
+                          {section.title}
+                        </h3>
+                        <div className="mt-1.5">
+                          <ReportBodyParagraphs dimensions={section.dimensions} changed={changed} />
+                        </div>
+                      </section>
+                    ))}
                   </div>
-                </article>
-              ) : profile?.structured_sections.length ? (
-                <article
-                  className="space-y-9"
-                >
-                  {profile.structured_sections.map((section, sectionIndex) => (
-                    <section
-                      className={sectionIndex ? SECTION_GAP_CLASS : undefined}
-                      key={`${section.heading}-${sectionIndex}`}
-                    >
-                      <h3 className="text-[17px] font-semibold tracking-tight">
-                        {section.heading}
-                      </h3>
-                      <div className="mt-3 space-y-3.5">
-                        {section.paragraphs.map((paragraph, paragraphIndex) => (
-                          <p
-                            className={cn(PARAGRAPH_CLASS, changed.has(memoryParagraphKey(section.heading, paragraph, paragraphIndex)) && 'memory-content-updated')}
-                            data-memory-atom-ids={paragraph.atom_ids.join(',')}
-                            key={memoryParagraphKey(section.heading, paragraph, paragraphIndex)}
-                          >
-                            {paragraph.text}
-                          </p>
-                        ))}
-                      </div>
-                    </section>
-                  ))}
                 </article>
               ) : profile?.markdown ? (
                 <div className={changed.has('markdown') ? 'memory-content-updated' : undefined}>
-                  <MessageResponse className="text-[15px] leading-7 text-foreground/88">
+                  <MessageResponse className="text-base leading-[1.85] text-foreground">
                     {profile.markdown}
                   </MessageResponse>
                 </div>
@@ -431,18 +324,6 @@ export function MemoryReport({
                 </div>
               )}
 
-            {usage ? (
-              <section className="mt-9 border-t pt-7">
-                <h3 className="text-[15px] font-semibold tracking-tight">记忆最近怎样帮助了你</h3>
-                <p className="mt-3 text-sm leading-7 text-muted-foreground">
-                  最近 7 天，记忆参与了 {usage.conversations} 次回答，累计注入 {usage.injected}{' '}
-                  条记忆条目。
-                </p>
-                <p className="mt-1.5 text-xs text-muted-foreground">
-                  逐条回执可在右上角 ··· → 高级诊断中核对。
-                </p>
-              </section>
-            ) : null}
           </div>
         </div>
       </div>

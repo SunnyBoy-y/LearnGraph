@@ -17,6 +17,13 @@ MAX_DB_BYTES = 64_000_000
 MAX_CANDIDATES = 200
 
 
+class NativeConfigSource(dict):
+    """A host-created capability, never reconstructed from HTTP or env JSON."""
+    def __init__(self, root: Path, **values):
+        super().__init__(values)
+        self.root = root.resolve()
+
+
 def canonical_url(value: str) -> str:
     try:
         parsed = urlsplit(value.strip())
@@ -61,9 +68,9 @@ def configured_sources(workspace_id: str) -> list[dict]:
     return result
 
 
-def source_path(source: dict) -> Path:
-    root = Path(os.environ.get('LEARNGRAPH_PROVIDER_IMPORT_ROOT', '/run/learngraph/provider-import')).resolve()
-    raw = source.get('path')
+def source_path(source: dict, field: str = 'path') -> Path:
+    root = source.root if isinstance(source, NativeConfigSource) else Path(os.environ.get('LEARNGRAPH_PROVIDER_IMPORT_ROOT', '/run/learngraph/provider-import')).resolve()
+    raw = source.get(field)
     if not isinstance(raw, str) or not raw or Path(raw).is_absolute():
         raise ValueError('来源路径必须为授权根目录内的相对路径')
     candidate = root / raw
@@ -117,6 +124,8 @@ def _candidate(item: dict, app: str, index: int) -> dict:
         provider.get('experimental_bearer_token') or auth.get('OPENAI_API_KEY') or
         env.get('OPENAI_API_KEY') or settings.get('apiKey')
     )
+    if not key and isinstance(auth.get('tokens'), dict):
+        raise ValueError('检测到ChatGPT订阅登录态；请在LearnGraph单独授权，避免共享刷新令牌影响原工具登录')
     if not isinstance(key, str) or not key.strip() or key.strip().upper() in {'PROXY_MANAGED', 'PLACEHOLDER', 'YOUR_API_KEY', 'DUMMY'}:
         raise ValueError('未找到可导入的API Key（登录态或代理占位凭据不会作为Key导入）')
     key = key.strip()
@@ -135,7 +144,9 @@ def _candidate(item: dict, app: str, index: int) -> dict:
                     env.get('ANTHROPIC_DEFAULT_HAIKU_MODEL'), env.get('ANTHROPIC_DEFAULT_SONNET_MODEL'),
                     env.get('ANTHROPIC_DEFAULT_OPUS_MODEL')]
     models = list(dict.fromkeys(v.strip() for v in model_values if isinstance(v, str) and 0 < len(v.strip()) <= 160))
-    return dict(native_id=f"{index}:{item.get('id') or ''}", name=str(item.get('name') or item.get('label') or f'导入连接 {index + 1}')[:140],
+    default_name = f'Codex ({selected})' if app == 'codex' and isinstance(selected,str) and selected else f'导入连接 {index + 1}'
+    name = next((value.strip() for value in (item.get('name'),item.get('label'),provider.get('name')) if isinstance(value,str) and value.strip()),default_name)
+    return dict(native_id=f"{index}:{item.get('id') or ''}", name=name[:140],
                 provider_type=provider_type, base_url=canonical_url(url), api_key=key, model_ids=models)
 
 
@@ -170,7 +181,7 @@ def read_source(source: dict) -> tuple[list[dict], list[str], str]:
     size = path.stat().st_size
     warnings = []
     if source['kind'] == 'codex' and path.suffix.lower() == '.toml':
-        auth_path = source_path({**source, 'path': source['auth_path']}) if source.get('auth_path') else None
+        auth_path = source_path(source, 'auth_path') if source.get('auth_path') else None
         paths = [path] + ([auth_path] if auth_path else [])
         before = [(p.stat().st_ino, p.stat().st_size, p.stat().st_mtime_ns) for p in paths]
         parts = []
@@ -225,6 +236,9 @@ def read_source(source: dict) -> tuple[list[dict], list[str], str]:
             document = json.loads(content.decode('utf-8-sig'))
         except (ValueError, UnicodeError):
             raise ValueError('配置不是有效UTF-8 JSON') from None
+        if isinstance(source, NativeConfigSource) and source['kind'] == 'codex':
+            document = {'auth': document, 'config': {'model_provider': 'openai', 'model_providers': {
+                'openai': {'base_url': 'https://api.openai.com/v1', 'wire_api': 'responses'}}}}
         candidates, warnings = parse_document(document, source['kind'])
     # Only a one-way revision goes into the preview table, never the plaintext.
     revision = hashlib.sha256(json.dumps(candidates, ensure_ascii=False, sort_keys=True).encode()).hexdigest()

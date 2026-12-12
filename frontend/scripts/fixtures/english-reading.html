@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>LearnGraph English Reading Preview</title></head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      const { englishReadingFile, englishReadingRevision, englishReadingChunks, englishReadingPassages } = await import('/src/test/fixtures/english-reading.ts');
+      const { documentPreviewProviders, documentPreviewModels } = await import('/src/test/fixtures/document-model.ts');
+      const params = new URLSearchParams(location.search);
+      const handoff = params.has('practiceHandoff');
+      const localVocabulary = params.has('localVocabulary');
+      const compareVocabulary = params.has('compareVocabulary');
+      const clozeStudy = params.has('clozeStudy');
+      const vocabularyCapacity = params.has('vocabularyCapacity');
+      const graph = { id: 'english-graph', title: 'English reading', nodes: [
+        { id: 'english-node', label: 'Contextual vocabulary' }, { id: 'english-sentence', label: 'Sentence structure' },
+      ], edges: [] };
+      const practiceCalls = { links: [], generations: [], sessions: [] };
+      window.sourcePracticeCalls = practiceCalls;
+      if (handoff || params.has('spellingRecall') || params.has('exportVocabulary')) {
+        const { readerVocabularyNotes } = await import('/src/test/fixtures/reader-vocabulary.ts');
+        const key = 'lg:pdf-marks:["local","preview","english-reading"]';
+        if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(params.has('spellingRecall') || params.has('exportVocabulary') ? readerVocabularyNotes : [readerVocabularyNotes[0]]));
+      }
+      const nativeFetch = window.fetch.bind(window);
+      function authoredPdf(passages) {
+      const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>'];
+      const escape = text => text.replace(/[\\()]/g, '\\$&');
+      for (let index = 0; index < 2; index++) {
+        const stream = `BT /F1 18 Tf 40 330 Td (English reading - page ${index + 1}) Tj ET\nBT /F1 13 Tf 40 270 Td (${escape(passages[index])}) Tj ET`;
+        objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 400] /Resources << /Font << /F1 7 0 R >> >> /Contents ${4 + index * 2} 0 R >>`, `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+      }
+      objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+      let pdf = '%PDF-1.4\n';
+      const offsets = [0];
+      objects.forEach((object, index) => { offsets.push(pdf.length); pdf += `${index + 1} 0 obj\n${object}\nendobj\n`; });
+      const xref = pdf.length;
+      pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+      return new TextEncoder().encode(pdf);
+      }
+      const bytes = authoredPdf(englishReadingPassages);
+      const comparisonPassages = ['The bank was quiet; both river banks were green.', 'The sign reads BANK.'];
+      const comparisonBytes = compareVocabulary ? authoredPdf(comparisonPassages) : bytes;
+      const indexed = !params.has('unindexed');
+      const primaryRevisionId = compareVocabulary ? 'comparison-financial-revision' : clozeStudy ? 'cloze-reading-revision' : englishReadingRevision.id;
+      const primaryChunkPrefix = compareVocabulary ? 'comparison-financial-chunk' : clozeStudy ? 'cloze-reading-chunk' : 'english-reading-chunk';
+      const secondaryRevisionId = compareVocabulary ? 'comparison-river-revision' : 'second-reading-revision';
+      const secondaryChunkPrefix = compareVocabulary ? 'comparison-river-chunk' : 'second-reading-chunk';
+      const file = { ...englishReadingFile, ...(compareVocabulary ? { id: 'comparison-financial', original_name: 'Financial reading.pdf' } : clozeStudy ? { id: 'cloze-reading', original_name: 'Context cloze.pdf' } : {}), size_bytes: bytes.length, parse_status: indexed ? 'indexed' : 'pending', ...(params.has('staleLocalSource') ? { sha256: 'changed-source-fixture' } : {}) };
+      const secondFile = { ...file, id: compareVocabulary ? 'comparison-river' : 'english-reading-second', original_name: compareVocabulary ? 'River reading.pdf' : 'Second reading.pdf', size_bytes: comparisonBytes.length,
+        ...(compareVocabulary ? { sha256: params.has('staleLocalSource') ? 'changed-comparison-source' : 'comparison-source-fixture' } : {}) };
+      if (clozeStudy) {
+        const { readerVocabularyNotes } = await import('/src/test/fixtures/reader-vocabulary.ts');
+        const key = 'lg:pdf-marks:' + JSON.stringify(['local', 'preview', file.id]);
+        if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(readerVocabularyNotes.map((mark, index) => ({ ...mark, vocabulary: { ...mark.vocabulary, source_title: file.original_name, document_revision_id: primaryRevisionId, chunk_id: `${primaryChunkPrefix}-${index + 1}` } }))));
+      }
+      if (localVocabulary) {
+        const { readerVocabularyNotes } = await import('/src/test/fixtures/reader-vocabulary.ts');
+        const seeds = [
+          [file.id, { ...readerVocabularyNotes[0], ...(compareVocabulary ? { vocabulary: { ...readerVocabularyNotes[0].vocabulary, source_title: file.original_name, document_revision_id: primaryRevisionId, chunk_id: 'comparison-financial-chunk-1' } } : {}) }],
+          [secondFile.id, { ...readerVocabularyNotes[1], id: readerVocabularyNotes[0].id,
+            ...(compareVocabulary ? { text: 'bank', page: 1, note: '本句指河岸。' } : {}),
+            vocabulary: { ...readerVocabularyNotes[1].vocabulary, ...(compareVocabulary ? { context: comparisonPassages[0] } : {}), source_title: secondFile.original_name, document_revision_id: secondaryRevisionId, chunk_id: `${secondaryChunkPrefix}-${compareVocabulary ? 1 : 2}` } }],
+        ];
+        for (const [fileId, mark] of seeds) {
+          const key = 'lg:pdf-marks:' + JSON.stringify(['local', 'preview', fileId]);
+          const extras = compareVocabulary && fileId === secondFile.id ? [
+            { ...mark, id: 'capital-bank', page: 2, text: 'BANK', note: '招牌上的大写词。', vocabulary: { ...mark.vocabulary, context: comparisonPassages[1], chunk_id: `${secondaryChunkPrefix}-2` } },
+            { ...mark, id: 'plural-banks', text: 'banks', note: '复数选区，单独保留。' },
+          ] : [];
+          if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify([mark, ...extras]));
+        }
+      }
+      const capacityFiles = vocabularyCapacity ? Array.from({ length: 60 }, (_, index) => ({ ...file, id: `vocabulary-capacity-${index}`, original_name: `Capacity ${String(index + 1).padStart(2, '0')}.pdf`, sha256: `capacity-fixture-${index}` })) : [];
+      if (vocabularyCapacity) {
+        for (const [fileIndex, record] of capacityFiles.entries()) {
+          const key = 'lg:pdf-marks:' + JSON.stringify(['local', 'preview', record.id]);
+          if (localStorage.getItem(key)) continue;
+          const marks = Array.from({ length: 25 }, (_, noteIndex) => {
+            const text = `term-${fileIndex}-${noteIndex}`;
+            return { id: `capacity-note-${fileIndex}-${noteIndex}`, kind: 'note', page: 1, text, note: `A personal meaning for ${text}.`, rects: [{ x: 0.1, y: 0.05 + noteIndex * 0.02, width: 0.2, height: 0.015 }],
+              vocabulary: { version: 1, context: `An authored capacity context for ${text}. ` + 'The learner keeps the original context and personal meaning separate. '.repeat(10), source_title: record.original_name, document_revision_id: `capacity-revision-${fileIndex}`, chunk_id: `capacity-chunk-${fileIndex}-${noteIndex}` } };
+          });
+          localStorage.setItem(key, JSON.stringify(marks));
+        }
+      }
+      const session = { id: 'english-reading-session', workspace_id: 'preview', title: 'Reading preview', status: 'active', created_at: file.created_at, updated_at: file.created_at, memory_enabled: false, current_node_id: null };
+      const messages = [];
+      document.documentElement.dataset.readingSessionCreates = '0';
+      document.documentElement.dataset.readingModelRequests = '0';
+      window.fetch = async (input, init) => {
+        const request = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const url = new URL(request, location.href);
+        if (!url.pathname.startsWith('/api/')) return nativeFetch(input, init);
+        const method = init?.method || (input instanceof Request ? input.method : 'GET');
+        const body = init?.body && typeof init.body === 'string' ? JSON.parse(init.body) : {};
+        if (handoff && method === 'POST' && /\/graphs\/[^/]+\/nodes\/[^/]+\/resources$/.test(url.pathname)) {
+          practiceCalls.links.push(body);
+          return params.has('linkFailure') ? Response.json({ error: { code: 'fixture_link_failed', message: '模拟关联失败，笔记保持不变' } }, { status: 409 }) : Response.json({ id: 'linked-source', ...body });
+        }
+        if (handoff && method === 'POST' && url.pathname.endsWith('/exercises/generate')) {
+          practiceCalls.generations.push(body);
+          if (params.has('generationFailure')) return Response.json({ error: { code: 'fixture_generation_failed', message: '模拟生成失败' } }, { status: 409 });
+          return Response.json(Array.from({ length: body.count }, (_, index) => ({ id: `${body.node_id}-${index}`, node_id: body.node_id, generation_batch_id: `fixture-batch-${body.node_id}` })));
+        }
+        if (handoff && method === 'POST' && url.pathname.endsWith('/practice/sessions')) {
+          practiceCalls.sessions.push(body);
+          return Response.json({ session: { id: 'fixture-practice-session' } });
+        }
+        if (url.pathname.endsWith('/messages/stream')) {
+          document.documentElement.dataset.readingModelRequests = String(Number(document.documentElement.dataset.readingModelRequests) + 1);
+          document.documentElement.dataset.lastReadingRequest = JSON.stringify(body);
+          const baseMessage = { workspace_id: 'preview', session_id: session.id, parent_message_id: null, version: 1, status: 'completed', provider_trace: {}, created_at: file.created_at };
+          messages.push({ ...baseMessage, id: 'preview-question', role: 'user', content: body.content, parts: [{ id: 'preview-question-text', type: 'text', status: 'completed', content: body.content }] }, {
+            ...baseMessage, id: 'preview-answer', role: 'assistant', content: '预览返回（非模型答复）。', parts: [{ id: 'preview-answer-text', type: 'text', status: 'completed', content: '预览返回（非模型答复）。' }],
+          });
+          return new Response(`event: message.completed\ndata: ${JSON.stringify({ type: 'message.completed', message_id: 'preview-answer' })}\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        if (method === 'POST' && url.pathname.endsWith('/sessions')) {
+          document.documentElement.dataset.readingSessionCreates = String(Number(document.documentElement.dataset.readingSessionCreates) + 1);
+          return Response.json(session);
+        }
+        if (url.pathname.endsWith('/reading-state')) return Response.json({ state: { last_location: {}, visited_locations: [] } });
+        if (!['GET', 'HEAD'].includes(method)) return Response.json({ error: { code: 'preview_read_only', message: 'Isolated preview' } }, { status: 409 });
+        if (url.pathname.endsWith('/content')) {
+          const contentBytes = localVocabulary && url.pathname.includes(`/${secondFile.id}/`) ? comparisonBytes : bytes;
+          const range = new Headers(init?.headers).get('range');
+          const match = range?.match(/^bytes=(\d+)-(\d*)$/);
+          const start = match ? Number(match[1]) : 0;
+          const end = match?.[2] ? Math.min(Number(match[2]), contentBytes.length - 1) : contentBytes.length - 1;
+          return new Response(contentBytes.slice(start, end + 1), { status: match ? 206 : 200, headers: { 'Content-Type': 'application/pdf', 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes', ...(match ? { 'Content-Range': `bytes ${start}-${end}/${contentBytes.length}` } : {}) } });
+        }
+        if (url.pathname.endsWith('/reading-summary')) return Response.json({ state: { last_location: {}, visited_locations: [] } });
+        if (url.pathname.endsWith('/files')) return Response.json(params.has('missingSource') ? [] : vocabularyCapacity ? capacityFiles : localVocabulary ? [file, secondFile] : handoff ? [file, { ...file, id: 'second-reference', original_name: 'Another reference.txt', mime_type: 'text/plain' }] : [file]);
+        if (handoff && url.pathname.endsWith('/graphs')) return Response.json([graph]);
+        if (handoff && url.pathname.endsWith('/graphs/english-graph')) return Response.json(graph);
+        if (handoff && url.pathname.endsWith('/mastery')) return Response.json(graph.nodes.map(node => ({ node_id: node.id, label: node.label, graph_id: graph.id, mastery_stars: 0, retrieval_state: 'unverified', evidence_state: 'none', attention_state: 'normal', accepted_evidence_count: 0 })));
+        if (url.pathname.endsWith('/chunks')) {
+          const secondary = localVocabulary && url.pathname.includes(`/${secondFile.id}/`);
+          return Response.json(indexed ? englishReadingChunks.map((chunk, index) => secondary
+            ? { ...chunk, ...(compareVocabulary ? { content: comparisonPassages[index] } : {}), id: `${secondaryChunkPrefix}-${index + 1}`, file_id: secondFile.id, document_revision_id: secondaryRevisionId }
+            : { ...chunk, id: `${primaryChunkPrefix}-${index + 1}`, file_id: file.id, document_revision_id: primaryRevisionId }) : []);
+        }
+        if (url.pathname.endsWith('/document-revisions')) return Response.json(indexed ? [{ ...englishReadingRevision, id: primaryRevisionId, file_id: file.id, size_bytes: bytes.length, ...(localVocabulary && url.pathname.includes(`/${secondFile.id}/`) ? { id: secondaryRevisionId, file_id: secondFile.id, size_bytes: comparisonBytes.length, ...(compareVocabulary ? { source_sha256: 'comparison-source-fixture' } : {}) } : {}) }] : []);
+        if (url.pathname.endsWith('/providers')) return Response.json(params.has('noProviders') ? [] : documentPreviewProviders);
+        if (url.pathname.includes('/providers/') && url.pathname.endsWith('/models')) {
+          const provider = documentPreviewProviders.find(item => url.pathname.includes(item.id));
+          return Response.json({ provider_id: provider.id, status: 'ok', models: documentPreviewModels(provider) });
+        }
+        if (url.pathname.endsWith('/messages')) return Response.json({ items: messages, has_more: false, next_before_id: null });
+        if (url.pathname.endsWith(`/sessions/${session.id}`)) return Response.json(session);
+        if (url.pathname.endsWith('/sandbox/agent/readiness')) return Response.json({ available: true });
+        if (url.pathname.endsWith(`/files/${file.id}`)) return Response.json(file);
+        if (localVocabulary && url.pathname.endsWith(`/files/${secondFile.id}`)) return Response.json(secondFile);
+        return Response.json([]);
+      };
+      await import('./english-reading.tsx');
+    </script>
+  </body>
+</html>

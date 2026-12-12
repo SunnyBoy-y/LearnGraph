@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 /**
  * Shared model / thinking-mode picker helpers used by the chat composer and
  * the document learning panel. Single source of truth for how a Provider's
@@ -20,7 +21,7 @@ export function modelSupportsAgent(provider: Provider | undefined, model: Provid
 }
 
 export const thinkingLabels: Record<ThinkingMode, string> = {
-  off: "关闭",
+  get off() { return translateUi("关闭", "Close") },
   low: "低",
   medium: "中",
   high: "高",

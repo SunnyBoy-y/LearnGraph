@@ -866,6 +866,17 @@ class SandboxAgentSubagentRetryRequest(BaseModel):
     prompt_override: str | None = Field(default=None, max_length=16_384)
 
 
+class SandboxAgentTaskRetryRequest(BaseModel):
+    """Panel controls resolve task identity from the authenticated path."""
+
+    scope: Literal["same", "scoped"] = "same"
+    note: str = Field(default="", max_length=500)
+    prompt_override: str | None = Field(default=None, max_length=16_384)
+    # Older API callers may still send these; they cannot override the path.
+    chat_session_id: str | None = Field(default=None, min_length=1, max_length=36)
+    subagent_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+
 class SandboxAgentTaskEventView(BaseModel):
     seq: int
     event_type: str

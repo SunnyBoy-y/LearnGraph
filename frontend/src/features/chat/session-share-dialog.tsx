@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useCallback, useEffect, useState } from "react";
 import { toast } from '@/lib/notifications';
 import { Check, Copy, Link2, Trash2 } from "lucide-react";
@@ -35,9 +36,9 @@ import {
 import type { Message } from "@/types/sessions";
 
 const SCOPE_OPTIONS: Array<{ value: "full" | "range" | "answers"; label: string; hint: string }> = [
-  { value: "full", label: "整段对话", hint: "分享全部消息" },
-  { value: "range", label: "区间", hint: "只分享选定的消息范围" },
-  { value: "answers", label: "仅回答", hint: "只分享 AI 回答，不含你的提问" },
+  { value: "full", get label() { return translateUi("整段对话", "Entire conversation") }, get hint() { return translateUi("分享全部消息", "Share all messages") } },
+  { value: "range", label: "区间", get hint() { return translateUi("只分享选定的消息范围", "Share selected message range") } },
+  { value: "answers", label: "仅回答", get hint() { return translateUi("只分享 AI 回答，不含你的提问", "Share AI responses only, without your questions") } },
 ];
 
 function formatDate(value: string | null): string {
@@ -48,7 +49,7 @@ function formatDate(value: string | null): string {
 
 function messageSummary(message: Message): string {
   const text = (message.content || "").replace(/\s+/g, " ").trim();
-  return text.length > 42 ? `${text.slice(0, 42)}…` : text || "(空消息)";
+  return text.length > 42 ? `${text.slice(0, 42)}…` : text || translateUi("(空消息)", "(Empty message)");
 }
 
 export function SessionShareDialog({
@@ -62,6 +63,7 @@ export function SessionShareDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  useUiLocale();
   const [scope, setScope] = useState<"full" | "range" | "answers">("full");
   const [label, setLabel] = useState("");
   const [maxViews, setMaxViews] = useState("");
@@ -101,7 +103,7 @@ export function SessionShareDialog({
       const payload: SessionShareCreate = { scope };
       if (scope === "range") {
         if (!fromId || !toId) {
-          toast.error("请选择区间的起点和终点消息");
+          toast.error(translateUi("请选择区间的起点和终点消息", "Select the first and last messages in the range"));
           return;
         }
         payload.from_message_id = fromId;
@@ -113,10 +115,10 @@ export function SessionShareDialog({
       if (Number.isFinite(parsed) && parsed > 0) payload.max_views = parsed;
       const token = await createSessionShare(sessionId, payload);
       setCreated(token);
-      toast.success("分享已创建");
+      toast.success(translateUi("分享已创建", "Share created"));
       reloadShares();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "创建分享失败");
+      toast.error(error instanceof Error ? error.message : translateUi("创建分享失败", "Failed to create share"));
     } finally {
       setBusy(false);
     }
@@ -125,20 +127,20 @@ export function SessionShareDialog({
   const handleRevokeShare = async (shareId: string) => {
     try {
       await revokeSessionShare(shareId);
-      toast.success("分享已撤销");
+      toast.success(translateUi("分享已撤销", "Share revoked"));
       reloadShares();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "撤销分享失败");
+      toast.error(error instanceof Error ? error.message : translateUi("撤销分享失败", "Failed to revoke share"));
     }
   };
 
   const handleRevokeToken = async (shareId: string, tokenId: string) => {
     try {
       await revokeSessionShareToken(shareId, tokenId);
-      toast.success("链接已撤销");
+      toast.success(translateUi("链接已撤销", "Link revoked"));
       reloadShares();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "撤销链接失败");
+      toast.error(error instanceof Error ? error.message : translateUi("撤销链接失败", "Failed to revoke link"));
     }
   };
 
@@ -149,10 +151,10 @@ export function SessionShareDialog({
         `${window.location.origin}${sessionShareUrl(created.token)}`,
       );
       setCopied(true);
-      toast.success("分享链接已复制");
+      toast.success(translateUi("分享链接已复制", "Share link copied"));
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
-      toast.error("无法复制链接");
+      toast.error(translateUi("无法复制链接", "Unable to copy link"));
     }
   };
 
@@ -164,15 +166,15 @@ export function SessionShareDialog({
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>分享对话 · {sessionTitle || "未命名会话"}</DialogTitle>
+          <DialogTitle>{translateUi("分享对话 ·", "Share conversation · ")} {sessionTitle || translateUi("未命名会话", "Untitled chat")}</DialogTitle>
           <DialogDescription>
-            分享会生成一个不可变的只读快照，不包含记忆、文件或其他会话内容。
+            {translateUi("分享会生成一个不可变的只读快照，不包含记忆、文件或其他会话内容。", "Sharing creates an immutable read-only snapshot. Memory, files and other conversations are excluded.")}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
           <div>
-            <Label className="mb-2 block text-xs font-semibold">分享范围</Label>
+            <Label className="mb-2 block text-xs font-semibold">{translateUi("分享范围", "Share scope")}</Label>
             <div className="grid gap-2">
               {SCOPE_OPTIONS.map((option) => (
                 <button
@@ -200,13 +202,13 @@ export function SessionShareDialog({
           {scope === "range" ? (
             <div className="grid gap-3">
               <div>
-                <Label htmlFor="share-from">起点消息</Label>
+                <Label htmlFor="share-from">{translateUi("起点消息", "First message")}</Label>
                 <Select value={fromId || "__none__"} onValueChange={(v) => setFromId(v === "__none__" ? "" : v)}>
                   <SelectTrigger id="share-from" className="mt-1 h-9 w-full">
-                    <SelectValue placeholder="选择起点" />
+                    <SelectValue placeholder={translateUi("选择起点", "Select start")} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="__none__">选择起点</SelectItem>
+                    <SelectItem value="__none__">{translateUi("选择起点", "Select start")}</SelectItem>
                     {messages.map((message, index) => (
                       <SelectItem key={message.id} value={message.id}>
                         #{index + 1} · {message.role === "user" ? "我" : "AI"} ·{" "}
@@ -217,13 +219,13 @@ export function SessionShareDialog({
                 </Select>
               </div>
               <div>
-                <Label htmlFor="share-to">终点消息</Label>
+                <Label htmlFor="share-to">{translateUi("终点消息", "Last message")}</Label>
                 <Select value={toId || "__none__"} onValueChange={(v) => setToId(v === "__none__" ? "" : v)}>
                   <SelectTrigger id="share-to" className="mt-1 h-9 w-full">
-                    <SelectValue placeholder="选择终点" />
+                    <SelectValue placeholder={translateUi("选择终点", "Select end")} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="__none__">选择终点</SelectItem>
+                    <SelectItem value="__none__">{translateUi("选择终点", "Select end")}</SelectItem>
                     {messages.map((message, index) => (
                       <SelectItem key={message.id} value={message.id}>
                         #{index + 1} · {message.role === "user" ? "我" : "AI"} ·{" "}
@@ -238,18 +240,18 @@ export function SessionShareDialog({
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <Label htmlFor="share-label">备注（可选）</Label>
+              <Label htmlFor="share-label">{translateUi("备注（可选）", "Note (optional)")}</Label>
               <Input
                 className="mt-1"
                 id="share-label"
                 maxLength={120}
                 onChange={(event) => setLabel(event.target.value)}
-                placeholder="例如：给朋友看的重点"
+                placeholder={translateUi("例如：给朋友看的重点", "For example: highlights for a friend")}
                 value={label}
               />
             </div>
             <div>
-              <Label htmlFor="share-max-views">查看次数上限（可选）</Label>
+              <Label htmlFor="share-max-views">{translateUi("查看次数上限（可选）", "View limit (optional)")}</Label>
               <Input
                 className="mt-1"
                 id="share-max-views"
@@ -263,18 +265,18 @@ export function SessionShareDialog({
 
           {created ? (
             <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
-              <p className="text-xs font-semibold text-primary">分享链接已生成</p>
+              <p className="text-xs font-semibold text-primary">{translateUi("分享链接已生成", "Share link ready")}</p>
               <p className="mt-1 break-all font-mono text-xs">{shareLink}</p>
               <Button className="mt-2" onClick={() => void copyLink()} size="sm" variant="outline">
                 {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                {copied ? "已复制" : "复制链接"}
+                {copied ? translateUi("已复制", "Copied") : translateUi("复制链接", "Copy link")}
               </Button>
             </div>
           ) : null}
 
           {shares.length ? (
             <div className="space-y-2">
-              <p className="text-xs font-semibold">已有的分享</p>
+              <p className="text-xs font-semibold">{translateUi("已有的分享", "Existing shares")}</p>
               {shares.map((share) => (
                 <div className="rounded-lg border p-3" key={share.id}>
                   <div className="flex items-center gap-2">
@@ -286,7 +288,7 @@ export function SessionShareDialog({
                           : "整段"}
                     </Badge>
                     <span className="flex-1 text-xs text-muted-foreground">
-                      {share.message_count} 条消息 · {formatDate(share.created_at)}
+                      {share.message_count} {translateUi("条消息 ·", " messages · ")} {formatDate(share.created_at)}
                     </span>
                     {share.status === "revoked" ? (
                       <Badge variant="secondary">已撤销</Badge>
@@ -297,7 +299,7 @@ export function SessionShareDialog({
                         variant="ghost"
                       >
                         <Trash2 className="size-3.5" />
-                        撤销
+                        {translateUi("撤销", "Undo")}
                       </Button>
                     )}
                   </div>
@@ -326,7 +328,7 @@ export function SessionShareDialog({
                               size="xs"
                               variant="ghost"
                             >
-                              撤销
+                              {translateUi("撤销", "Undo")}
                             </Button>
                           )}
                         </div>
@@ -341,7 +343,7 @@ export function SessionShareDialog({
 
         <DialogFooter>
           <Button disabled={busy} onClick={() => void handleCreate()} type="button">
-            {busy ? "创建中…" : "创建分享"}
+            {busy ? translateUi("创建中…", "Creating…") : translateUi("创建分享", "Create share")}
           </Button>
         </DialogFooter>
       </DialogContent>

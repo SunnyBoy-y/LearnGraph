@@ -1,0 +1,191 @@
+"""Confirmed Windows commands; deliberately separate from the Docker runtime."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+TOOL = "desktop_shell_exec"
+_MAX_COMMAND_REQUEST_BYTES = 256 * 1024
+
+
+def definition():
+    return {"type": "function", "function": {
+        "name": TOOL,
+        "description": "Run a Windows PowerShell or CMD command after the local desktop owner "
+        "approves the exact script and directory. Use instead of Linux/Docker sandbox tools on "
+        "Windows Desktop. NOT an isolated sandbox: uses the current Windows user's permissions "
+        "and network. cwd is an existing subdirectory of the current project, or the dedicated "
+        "terminal workspace outside projects. Bundled Python is available as python. "
+        "After creating a requested output, deliver it with desktop_publish_file(path=...). "
+        "Do not retry a denied command. Child processes are stopped when execution ends.",
+        "parameters": {"type": "object", "properties": {
+            "command": {"type": "string", "minLength": 1, "maxLength": 16000},
+            "shell": {"type": "string", "enum": ["auto", "powershell", "cmd"]},
+            "cwd": {"type": "string", "maxLength": 255},
+            "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 60},
+        }, "required": ["command"], "additionalProperties": False},
+    }}
+
+
+def shell_command(command: str, choice: str, system: Path):
+    powershell = system / "WindowsPowerShell/v1.0/powershell.exe"
+    if choice in {"auto", "powershell"} and powershell.is_file():
+        return powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+            "$OutputEncoding = [Console]::OutputEncoding; $ErrorActionPreference = 'Stop'; "
+            + command + "\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }"]
+    cmd = system / "cmd.exe"
+    if choice in {"auto", "cmd"} and cmd.is_file():
+        return cmd, ["/D", "/Q", "/C", "chcp 65001>nul & " + command]
+    raise OSError("Requested Windows shell is unavailable")
+
+
+def readiness(settings, workspace_id, actor_id, session_id, *, authorized):
+    from types import SimpleNamespace as NS
+    from app.services import desktop_shell
+
+    runtime = NS(settings=settings, workspace_id=workspace_id, actor_id=actor_id,
+                 extensions=NS(principal=NS(session_id=session_id)))
+    allowed = bool(authorized and desktop_shell.enabled(runtime))
+    available = False
+    if allowed:
+        try:
+            shell_command("", "auto", desktop_shell._system_directory())
+            available = True
+        except OSError:
+            pass
+    return {"available": available, "code": None if available else "desktop_shell_unavailable",
+            "message": "Windows native commands require confirmation and do not use Docker."
+            if available else "Restart the desktop app and check Windows PowerShell or CMD.",
+            "authorized": allowed, "sandbox_enabled": False, "agent_enabled": allowed,
+            "backend_id": "desktop", "platform": "windows_native",
+            "capabilities": ["native_shell", "user_confirmation"] if available else [],
+            "remediation_steps": [] if available else ["Check Windows PowerShell or CMD."]}
+
+
+@contextmanager
+def command_job():
+    """Close the job to terminate every descendant, including after host failure."""
+    import ctypes.wintypes as wt
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64),
+                    ("flags", wt.DWORD), ("min_ws", ctypes.c_size_t), ("max_ws", ctypes.c_size_t),
+                    ("active", wt.DWORD), ("affinity", ctypes.c_size_t),
+                    ("priority", wt.DWORD), ("scheduling", wt.DWORD)]
+
+    class Io(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint64) for name in
+                    ("reads", "writes", "other", "read_bytes", "write_bytes", "other_bytes")]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("basic", Basic), ("io", Io), ("process_memory", ctypes.c_size_t),
+                    ("job_memory", ctypes.c_size_t), ("peak_process", ctypes.c_size_t),
+                    ("peak_job", ctypes.c_size_t)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wt.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wt.HANDLE
+    kernel.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+    kernel.SetInformationJobObject.restype = wt.BOOL
+    kernel.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+    kernel.AssignProcessToJobObject.restype = wt.BOOL
+    kernel.CloseHandle.argtypes = [wt.HANDLE]
+    kernel.CloseHandle.restype = wt.BOOL
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        limits = Extended()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        def attach(process):
+            if not kernel.AssignProcessToJobObject(job, int(process._handle)):
+                error = ctypes.get_last_error()
+                process.kill()
+                process.wait()
+                raise ctypes.WinError(error)
+
+        yield attach
+    finally:
+        kernel.CloseHandle(job)
+
+
+def run_command(binary, arguments, cwd, timeout_seconds, output_limit=65536, *, extra_env=None,cwd_info=None,binary_identity=None,cancel_check=None):
+    names = {"systemroot", "windir", "temp", "tmp", "pathext", "userprofile", "localappdata", "appdata"}
+    env = {k: v for k, v in os.environ.items() if k.lower() in names}
+    path = next((v for k, v in os.environ.items() if k.lower() == "path"), "")
+    env.update(PATH=str(Path(sys.executable).parent) + os.pathsep + path,
+               PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    if extra_env:
+        allowed = {'LEARNGRAPH_SKILL_ROOT', 'LEARNGRAPH_WORKSPACE_ROOT', 'LEARNGRAPH_OUTPUT_DIR', 'PYTHONPATH'}
+        if set(extra_env) - allowed or any(not isinstance(value, str) or '\0' in value for value in extra_env.values()):
+            raise ValueError('Unsupported native execution environment')
+        env.update(extra_env)
+    request={'binary':str(binary),'arguments':arguments,'cwd':str(cwd),'cwd_info':cwd_info,'binary_identity':binary_identity,
+             'environment':env,'timeout_seconds':timeout_seconds,'output_limit':output_limit}
+    if len(json.dumps(request,ensure_ascii=False).encode('utf-8'))>_MAX_COMMAND_REQUEST_BYTES:
+        raise ValueError('Native command request is too large')
+    from app.services.desktop_file_io import command_request
+    value,_=command_request(request,timeout=timeout_seconds+2,cancel_check=cancel_check)
+    return value
+
+
+def execute(runtime, arguments, *, turn_id):
+    from app.services import desktop_shell as shell
+    from app.services import desktop_preparation
+    from app.core.errors import AppError
+
+    if not shell.enabled(runtime):
+        return runtime._failure("desktop_shell_unavailable", "Only the signed-in local desktop owner can run commands.")
+    if (not isinstance(arguments, dict) or set(arguments) - {"command", "shell", "cwd", "timeout_seconds"}
+            or not isinstance(arguments.get("command"), str) or not arguments["command"].strip()
+            or len(arguments["command"]) > 16000 or "\0" in arguments["command"]
+            or arguments.get("shell", "auto") not in ("auto", "powershell", "cmd")
+            or not isinstance(arguments.get("cwd", "."), str) or len(arguments.get("cwd", ".")) > 255
+            or type(arguments.get("timeout_seconds", 60)) is not int
+            or not 1 <= arguments.get("timeout_seconds", 60) <= 60):
+        return runtime._failure("desktop_shell_invalid", "Provide a Windows command, relative cwd and timeout of 1-60 seconds.")
+    if not turn_id:
+        return runtime._failure("desktop_shell_noninteractive", "An interactive user turn is required.")
+    relative=Path(arguments.get('cwd','.'))
+    if relative.is_absolute() or relative.drive or '..' in relative.parts or any(c in str(relative) for c in '\0:'):
+        return runtime._failure('desktop_shell_invalid','cwd must be inside the current project or terminal workspace.')
+    if not shell._approval.acquire(blocking=False):
+        return runtime._failure("desktop_shell_busy", "Another desktop command is awaiting approval or running.")
+    try:
+        session_id = getattr(runtime, "_result_session_id", None)
+        prepared=desktop_preparation.directory(runtime,session_id,arguments.get('cwd','.'))
+        cwd=Path(prepared['absolute_path'])
+        binary, argv = shell_command(arguments["command"], arguments.get("shell", "auto"), shell._system_directory())
+        key = (shell._login[0], turn_id, hashlib.sha256(json.dumps([str(binary), str(cwd), argv]).encode()).hexdigest())
+        if key in shell._prompted:
+            return runtime._failure("desktop_shell_already_requested", "This command was already requested for this turn; do not retry.")
+        shell._prompted.append(key)
+        if not shell._approve(binary, cwd, argv[-1]) or not shell.enabled(runtime):
+            return runtime._failure("desktop_shell_declined", "Command not run (declined or timed out). Do not retry.")
+        prepared=desktop_preparation.directory(runtime,session_id,arguments.get('cwd','.'),initial=prepared,create=True)
+        result = run_command(binary, argv, cwd, arguments.get("timeout_seconds", 60),
+            cwd_info=desktop_preparation.launch_proof(prepared),cancel_check=lambda:not shell.enabled(runtime))
+        if not shell.enabled(runtime):
+            return runtime._failure('desktop_command_canceled','The native owner session changed during execution.')
+        payload,meta,sources=runtime._success({**result,"shell":binary.name,"cwd":str(cwd)},{'tool':TOOL},[])
+        if result['timed_out'] or result['truncated'] or result['exit_code']!=0:
+            meta.update(status='failed',reason='desktop_command_timeout' if result['timed_out'] else
+                        'desktop_command_output_limit' if result['truncated'] else 'desktop_command_failed')
+        return payload,meta,sources
+    except AppError as error:
+        code='desktop_shell_redirected' if error.code in {'project_directory_missing','session_file_not_found','native_path_redirected'} else error.code
+        return runtime._failure(code,error.message)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return runtime._failure("desktop_shell_failed", "Windows command execution failed; no Docker fallback was attempted.")
+    finally:
+        shell._approval.release()

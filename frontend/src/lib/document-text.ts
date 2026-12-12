@@ -1,8 +1,9 @@
+import { tx as translateUi } from '@/lib/i18n'
 export function readDocumentBytes(blob: Blob): Promise<ArrayBuffer> {
   return typeof blob.arrayBuffer === "function" ? blob.arrayBuffer() : new Promise<ArrayBuffer>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(reader.error ?? new Error("无法读取文件"));
+    reader.onerror = () => reject(reader.error ?? new Error(translateUi("无法读取文件", "Unable to read file")));
     reader.readAsArrayBuffer(blob);
   });
 }

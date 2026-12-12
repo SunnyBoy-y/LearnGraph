@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ListChecks } from 'lucide-react'
@@ -10,8 +11,8 @@ import { workspaceQueryKey } from '@/lib/query-keys'
 import { createUuid } from '@/lib/uuid'
 
 const statusLabels: Record<string, string> = {
-  queued: '排队中', running: '执行中', blocked: '需要处理', watching: '持续检查中',
-  cancelled: '已取消', completed: '已完成',
+  get queued() { return translateUi("排队中", "Queued") }, get running() { return translateUi("执行中", "Running") }, blocked: '需要处理', watching: '持续检查中',
+  get cancelled() { return translateUi("已取消", "Canceled") }, get completed() { return translateUi("已完成", "Completed") },
 }
 const deliveryLabels: Record<string, string> = {
   pending: '等待回传', sending: '正在回传', delivered: '回传已获平台接受',
@@ -24,6 +25,7 @@ type Draft = { version: number; goal: string; resources: string[]; sourceKey: st
 export function ChannelTasksDialog({ workspaceId, conversationId, title }: {
   workspaceId: string; conversationId: string; title: string
 }) {
+  useUiLocale();
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState('')
   const key = workspaceQueryKey(workspaceId, 'channel-background-tasks', conversationId)
@@ -47,7 +49,7 @@ export function ChannelTasksDialog({ workspaceId, conversationId, title }: {
           <ArrowLeft className="size-4" />返回任务列表
         </Button>
         <TaskDetail key={selected} workspaceId={workspaceId} conversationId={conversationId} id={selected} />
-      </> : list.isError ? <Retry onClick={() => void list.refetch()} /> : list.isPending ? <p role="status">读取中…</p> :
+      </> : list.isError ? <Retry onClick={() => void list.refetch()} /> : list.isPending ? <p role="status">{translateUi("读取中…", "Loading…")}</p> :
         !list.data.tasks.length ? <p className="text-muted-foreground">还没有后台任务。需要多份资料或持续检查的请求会出现在这里。</p> :
           <ul className="divide-y">{list.data.tasks.map(item => <li key={item.id}>
             <button type="button" onClick={() => setSelected(item.id)} className="flex w-full items-start justify-between gap-3 rounded py-3 text-left hover:bg-accent focus-visible:outline">
@@ -59,10 +61,12 @@ export function ChannelTasksDialog({ workspaceId, conversationId, title }: {
 }
 
 function Retry({ onClick }: { onClick: () => void }) {
-  return <div role="alert">任务暂时无法读取。 <Button size="sm" variant="outline" onClick={onClick}>重试</Button></div>
+  useUiLocale();
+  return <div role="alert">任务暂时无法读取。 <Button size="sm" variant="outline" onClick={onClick}>{translateUi("重试", "Retry")}</Button></div>
 }
 
 function TaskDetail({ workspaceId, conversationId, id }: {workspaceId: string; conversationId: string; id: string}) {
+  useUiLocale();
   const cache = useQueryClient()
   const base = workspaceQueryKey(workspaceId, 'channel-background-tasks', conversationId)
   const key = [...base, id]
@@ -92,7 +96,7 @@ function TaskDetail({ workspaceId, conversationId, id }: {workspaceId: string; c
   if (task.isError) return <Retry onClick={() => void task.refetch()} />
   if (!task.data) return <p role="status">读取任务详情…</p>
   const row = task.data
-  const platform = row.channel === 'wechat' ? '微信' : '飞书'
+  const platform = row.channel === 'wechat' ? translateUi("微信", "WeChat") : translateUi("飞书", "Feishu")
   const origin = row.conversation_title.startsWith(platform) ? row.conversation_title : platform + ' · ' + row.conversation_title
   const sourceKey = JSON.stringify([row.source_restricted, ...row.resources.map(f => f.id)])
   const beginEdit = () => {setError(''); setConfirmVersion(null); setDraft({sourceKey,version:row.version,goal:row.source_restricted ? '' : row.goal,resources:row.resources.map(f=>f.id)})}
@@ -100,7 +104,7 @@ function TaskDetail({ workspaceId, conversationId, id }: {workspaceId: string; c
   return <div className="grid min-w-0 gap-3">
     <p className="break-all font-medium">{row.goal}</p>
     <p className="text-xs text-muted-foreground" aria-live="polite">{readable(statusLabels,row.status)} · 第 {row.version} 版 · {readable(deliveryLabels,row.delivery_status)}</p>
-    <p>来源：{origin}</p>
+    <p>{translateUi("来源：", "Source: ")}{origin}</p>
     {row.watch_interval_seconds && <p>持续检查 · 第 {row.cycle} 次 · 仅在出现值得通知的变化时回传</p>}
     {row.source_restricted && <p>部分资料已移除或不可访问，原目标与结果不再显示。</p>}
     {row.resources.length > 0 && <section><h3 className="font-medium">任务资料（{row.completed_files}/{row.resources.length} 已处理）</h3>
@@ -119,6 +123,6 @@ function TaskDetail({ workspaceId, conversationId, id }: {workspaceId: string; c
       <div className="flex gap-2"><Button size="sm" variant="destructive" disabled={update.isPending || row.version!==confirmVersion} onClick={()=>update.mutate({kind:'cancel',version:confirmVersion})}>确认取消任务</Button>
       <Button type="button" size="sm" variant="ghost" disabled={update.isPending} onClick={()=>setConfirmVersion(null)}>保留任务</Button></div></div>
     : row.can_change && <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={beginEdit}>调整任务</Button>
-      <Button variant="ghost" size="sm" onClick={()=>{setError(''); setConfirmVersion(row.version)}}>取消任务</Button></div>}
+      <Button variant="ghost" size="sm" onClick={()=>{setError(''); setConfirmVersion(row.version)}}>{translateUi("取消任务", "Cancel task")}</Button></div>}
   </div>
 }

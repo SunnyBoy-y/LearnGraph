@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { mkdir } from 'node:fs/promises'
+
+const require = createRequire(import.meta.url)
+let chromium
+try { ({ chromium } = require('playwright')) } catch {
+  ({ chromium } = require(join(process.env.APPDATA, 'npm/node_modules/@playwright/cli/node_modules/playwright')))
+}
+const browser = await chromium.launch({ channel: 'msedge', headless: true })
+const output = join(process.cwd(), '..', 'artifacts', 'desktop-project-folder')
+await mkdir(output, { recursive: true })
+const base = `${process.env.PROJECT_FOLDER_URL || 'http://127.0.0.1:5197'}/scripts/fixtures/desktop-project-folder.html`
+
+async function settleDialog(page) {
+  await page.getByRole('dialog').evaluate(async element => {
+    await Promise.allSettled(element.getAnimations().map(animation => animation.finished))
+  })
+}
+
+try {
+  for (const [width, height] of [[1440, 900], [812, 512], [390, 900]]) {
+    const page = await browser.newPage({ viewport: { width, height } })
+    page.setDefaultNavigationTimeout(60_000)
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.goto(`${base}?before`, { waitUntil: 'domcontentloaded' })
+    assert.equal(await page.title(), 'LearnGraph EXE Project Folder Preview')
+    await page.getByRole('dialog').waitFor()
+    await page.getByRole('textbox', { name: '项目目录', exact: true }).waitFor()
+    await settleDialog(page)
+    await page.screenshot({ path: join(output, `adapted-before-${width}.png`) })
+    await page.goto(base, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('textbox', { name: '项目目录' }).waitFor()
+    await settleDialog(page)
+    assert.equal(await page.getByRole('textbox').count(), 2)
+    assert.equal(await page.getByRole('textbox', { name: '项目名称', exact: true }).getAttribute('required'), null)
+    assert.equal(await page.locator('input[type="file"]').count(), 0)
+    assert.equal(await page.getByRole('button', { name: '选择文件', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: '确认新建项目', exact: true }).isDisabled(), true)
+    await page.screenshot({ path: join(output, `adapted-empty-${width}.png`) })
+    await page.getByRole('button', { name: '选择文件夹', exact: true }).click()
+    await page.waitForFunction(() => document.querySelector('#new-project-directory')?.value === 'D:\\Projects\\网络复习')
+    assert.equal(await page.getByRole('textbox', { name: '项目名称', exact: true }).inputValue(), '网络复习')
+    await page.screenshot({ path: join(output, `adapted-after-${width}.png`) })
+    const overflow = await page.getByRole('dialog').evaluate(element => element.scrollWidth > element.clientWidth)
+    assert.equal(overflow, false, 'dialog must not overflow horizontally')
+    const bounds = await page.getByRole('dialog').boundingBox()
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width, 'dialog must stay inside the viewport')
+    assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= height, 'dialog must fit the available height')
+    const style = await page.getByRole('dialog').evaluate(element => ({ width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height, radius: getComputedStyle(element).borderRadius }))
+    if (width >= 812) {
+      assert.equal(style.width, 620)
+      assert.equal(style.radius, '16px')
+      assert.ok(style.height < 400, 'adapted form should stay compact')
+    }
+    assert.equal(await page.locator('.create-project-dialog__folder').count(), 0)
+    assert.equal(await page.locator('.create-project-dialog__header-icon').count(), 1)
+    const directoryBounds = await page.getByRole('textbox', { name: '项目目录' }).boundingBox()
+    const nameBounds = await page.getByRole('textbox', { name: '项目名称', exact: true }).boundingBox()
+    assert.ok(directoryBounds.y + directoryBounds.height < nameBounds.y, 'directory should precede the optional name')
+    assert.ok((await page.locator('.create-project-dialog__directory').boundingBox()).height <= 52, 'folder selection should be an address row')
+    const directoryWidth = directoryBounds.width
+    await page.getByRole('textbox', { name: '项目目录' }).fill(`D:\\Projects\\${'很长的项目目录'.repeat(16)}`)
+    assert.equal((await page.getByRole('textbox', { name: '项目目录' }).boundingBox()).width, directoryWidth)
+    await page.getByRole('textbox', { name: '项目目录' }).fill('D:\\Projects\\网络复习')
+    await page.getByRole('textbox', { name: '项目名称', exact: true }).fill('期末网络复习')
+    await page.getByRole('button', { name: '确认新建项目', exact: true }).click()
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
+    assert.ok((await page.getByLabel('创建结果').textContent()).includes('D:\\Projects\\网络复习'))
+    assert.ok((await page.getByLabel('创建结果').textContent()).includes('网络复习'))
+    assert.ok((await page.getByLabel('创建结果').textContent()).includes('期末网络复习'))
+    await page.goto(`${base}?dark`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('textbox', { name: '项目目录' }).waitFor()
+    await settleDialog(page)
+    await page.screenshot({ path: join(output, `adapted-dark-${width}.png`) })
+    assert.equal(await page.getByRole('dialog').evaluate(element => element.scrollWidth > element.clientWidth), false)
+    await page.goto(`${base}?web&before`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('textbox', { name: '项目名称', exact: true }).waitFor()
+    await settleDialog(page)
+    await page.screenshot({ path: join(output, `web-before-${width}.png`) })
+    await page.goto(`${base}?web`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('textbox', { name: '项目名称', exact: true }).waitFor()
+    await settleDialog(page)
+    assert.equal(await page.title(), 'LearnGraph Web Project Preview')
+    assert.equal(await page.getByRole('textbox', { name: '项目目录' }).count(), 0)
+    assert.equal(await page.getByRole('textbox', { name: '项目名称', exact: true }).count(), 1)
+    assert.equal(await page.getByRole('button', { name: '选择文件夹', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: '选择文件', exact: true }).count(), 0)
+    assert.equal(await page.locator('input[type="file"]').count(), 0)
+    assert.equal(await page.locator('.create-project-dialog__header-icon').count(), 1)
+    assert.equal(await page.getByRole('button', { name: '确认新建项目', exact: true }).isDisabled(), true)
+    assert.notEqual(await page.getByRole('textbox', { name: '项目名称', exact: true }).getAttribute('required'), null)
+    await page.screenshot({ path: join(output, `web-empty-${width}.png`) })
+    await page.getByRole('textbox', { name: '项目名称', exact: true }).fill('网络复习')
+    await page.screenshot({ path: join(output, `web-after-${width}.png`) })
+    const webStyle = await page.getByRole('dialog').evaluate(element => ({ width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height, radius: getComputedStyle(element).borderRadius }))
+    assert.ok(Math.abs(webStyle.width - style.width) <= 0.5)
+    assert.equal(webStyle.radius, style.radius)
+    assert.ok(webStyle.height < style.height, 'web creation should not reserve space for native-only fields')
+    assert.equal(await page.getByRole('dialog').evaluate(element => element.scrollWidth > element.clientWidth), false)
+    await page.getByRole('textbox', { name: '项目名称', exact: true }).fill('  网络复习  ')
+    await page.getByRole('button', { name: '确认新建项目', exact: true }).click()
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
+    assert.equal(await page.getByLabel('创建结果').textContent(), '网络复习')
+    await page.goto(`${base}?web&dark`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('textbox', { name: '项目名称', exact: true }).waitFor()
+    await settleDialog(page)
+    await page.getByRole('textbox', { name: '项目名称', exact: true }).fill('网络复习')
+    await page.screenshot({ path: join(output, `web-dark-${width}.png`) })
+    assert.equal(await page.getByRole('dialog').evaluate(element => element.scrollWidth > element.clientWidth), false)
+    assert.deepEqual(errors, [])
+    console.log(JSON.stringify({ width, height, overflow, style, webStyle, errors, creation: 'passed', web: 'passed' }))
+    await page.close()
+  }
+} finally { await browser.close() }

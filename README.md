@@ -34,6 +34,35 @@
   <strong>English</strong> · <a href="./README_zh.md">简体中文</a>
 </p>
 
+## 🖼 Screenshots
+
+<table>
+  <tr>
+    <th width="50%">v0.7 Multi-Tab Workspace</th>
+    <th width="50%">Interactive Knowledge Graph</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-v07-workspace.png" alt="LearnGraph v0.7 multi-tab workspace"></td>
+    <td><img src=".github/assets/product-graph-clean.png" alt="LearnGraph interactive knowledge graph"></td>
+  </tr>
+  <tr>
+    <th width="50%">Intellectual UI Streaming Layout</th>
+    <th width="50%">Document Learning & Source Grounding</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-intellectual-ui.jpg" alt="LearnGraph Intellectual UI structured streaming layout"></td>
+    <td><img src=".github/assets/product-document-learning-clean.png" alt="LearnGraph document learning and source-grounded Q&A"></td>
+  </tr>
+  <tr>
+    <th>Full-Duplex Voice Tutor</th>
+    <th>Android Mobile Client</th>
+  </tr>
+  <tr>
+    <td><img src=".github/assets/product-voice.png" alt="LearnGraph full-duplex voice interaction"></td>
+    <td><img src=".github/assets/product-android-home.png" alt="LearnGraph Android client home screen"></td>
+  </tr>
+</table>
+
 > **Why LearnGraph?** When facing an unfamiliar domain, ordinary chat gives you one-off answers and scattered threads. LearnGraph turns your goal into a persistent, growable knowledge graph so AI guides you from start to mastery—whether you want to:
 > - Learn AI Agents in 3 days
 > - Build a RAG project from scratch
@@ -102,38 +131,8 @@ By default, the frontend runs at `http://127.0.0.1:5173`, the API at `http://127
 | ⏱ **Goals & Scheduled Tasks** | Run pausable multi-turn `/goal` workflows in chat and schedule authorized Skill or MCP tasks. |
 | 📱 **Android Client** | Connect to your self-hosted workspace from mobile with camera, share sheet, QR scan, downloads, notifications, and voice. |
 
-## 🖼 Screenshots
-
-<table>
-  <tr>
-    <th width="50%">v0.7 Multi-Tab Workspace</th>
-    <th width="50%">Interactive Knowledge Graph</th>
-  </tr>
-  <tr>
-    <td><img src=".github/assets/product-v07-workspace.png" alt="LearnGraph v0.7 multi-tab workspace"></td>
-    <td><img src=".github/assets/product-graph-clean.png" alt="LearnGraph interactive knowledge graph"></td>
-  </tr>
-  <tr>
-    <th width="50%">Intellectual UI Streaming Layout</th>
-    <th width="50%">Document Learning & Source Grounding</th>
-  </tr>
-  <tr>
-    <td><img src=".github/assets/product-intellectual-ui.jpg" alt="LearnGraph Intellectual UI structured streaming layout"></td>
-    <td><img src=".github/assets/product-document-learning-clean.png" alt="LearnGraph document learning and source-grounded Q&A"></td>
-  </tr>
-  <tr>
-    <th>Full-Duplex Voice Tutor</th>
-    <th>Android Mobile Client</th>
-  </tr>
-  <tr>
-    <td><img src=".github/assets/product-voice.png" alt="LearnGraph full-duplex voice interaction"></td>
-    <td><img src=".github/assets/product-android-home.png" alt="LearnGraph Android client home screen"></td>
-  </tr>
-</table>
-
 ### Optional: Android & Voice Setup
 
-- **Android Client**: Built with Kotlin, Jetpack Compose, and GeckoView to connect to your self-hosted LearnGraph server (listen on `0.0.0.0` for LAN access). See [Android Client Guide](mobile/native/README.md).
 - **Voice input (ASR)**: Full-duplex calls require a chat model and Alibaba DashScope for real-time speech recognition. To use the browser microphone, grant permission on `localhost`, `127.0.0.1`, or an HTTPS page.
 - **Voice playback (TTS)**: In **Settings → Voice & Audio → Text-to-speech**, choose **System Voice** (offline support depends on the voice), **Local AI Voice (Kokoro)** (downloads the model from Hugging Face on first use, then synthesizes in the browser), or the default **Volcengine TTS 2.0** cloud engine. The two browser options do not require a Volcengine TTS key. Save and reconnect to apply the setting. See the [browser TTS guide](docs/voice/browser-tts.md) (Chinese).
 
@@ -156,7 +155,6 @@ Application state defaults to SQLite (WAL) and can be migrated to PostgreSQL. Se
 | [`frontend/`](./frontend) | React + TypeScript web application |
 | [`backend/`](./backend) | FastAPI server, learning services, Agent, and provider adapters |
 | [`sandboxd/`](./sandboxd) | Isolated Docker sandbox daemon with controlled network egress |
-| [`mobile/native/`](./mobile/native) | Native Android client (Kotlin / Compose / GeckoView) |
 | [`docs/`](./docs) | Feature and architecture documentation |
 
 Further reading: [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/), [Web Research](docs/web-tool-supplements.md), [Paper Search & Library](docs/paper-search-and-library.md), [Long-Horizon Goals](docs/chat-goals.md), and [Scheduled Tasks](docs/skill-mcp-schedules-verification.md#定时任务).
@@ -173,7 +171,6 @@ Further reading: [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/), [We
 | `npm run build:frontend` | Build frontend production bundle |
 | `npm run docker:up` | Generate config and start Docker Compose |
 
-Android test and build commands are documented in [mobile/native/README.md](mobile/native/README.md).
 
 ## 🤝 Contributing
 

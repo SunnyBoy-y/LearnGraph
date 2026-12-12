@@ -1,3 +1,4 @@
+import { tx as translateUi } from '@/lib/i18n'
 import type { WorkspaceSetting } from "@/types/settings";
 
 export const CHAT_RESPONSE_STYLE_SETTING_KEY = "chat.response_style";
@@ -41,7 +42,7 @@ export const BASE_STYLE_OPTIONS: Array<{
 }> = [
   {
     value: "default",
-    label: "默认",
+    get label() { return translateUi("默认", "Default") },
     labelEn: "Default",
     description: "清晰中立，随上下文自然调整",
     descriptionEn: "Clear and neutral, adapting naturally to context",
@@ -104,7 +105,7 @@ export const LEVEL_OPTIONS: Array<{
 }> = [
   { value: -2, label: "很少 / 很低", labelEn: "Minimal / Very low" },
   { value: -1, label: "较少 / 较低", labelEn: "Less / Low" },
-  { value: 0, label: "默认", labelEn: "Default" },
+  { value: 0, get label() { return translateUi("默认", "Default") }, labelEn: "Default" },
   { value: 1, label: "较多 / 较高", labelEn: "More / High" },
   { value: 2, label: "很多 / 很高", labelEn: "Frequent / Very high" },
 ];

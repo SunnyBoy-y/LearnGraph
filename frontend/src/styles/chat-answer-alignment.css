@@ -126,6 +126,9 @@ html.is-native-app .chat-canvas-page {
   padding-block-end: max(12px, env(safe-area-inset-bottom, 0px));
   box-sizing: border-box;
 }
+.chat-canvas-page.document-chat-panel:not(.is-new-chat-welcome) .chat-composer-dock:not(.is-enlarged) {
+  padding-block-end: max(20px, var(--library-bottom-safe-area, env(safe-area-inset-bottom, 0px)));
+}
 .chat-canvas-page:not(.is-new-chat-welcome) .chat-composer-dock.is-enlarged {
   z-index: 30;
   left: calc(

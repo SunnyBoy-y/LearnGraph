@@ -587,6 +587,9 @@ def send_text(
     base_url: str = DEFAULT_BASE_URL,
     context_token: str = "",
 ) -> str:
+    from app.services.im_receipts import record_text_receipt, start_text_delivery
+
+    start_text_delivery("wechat", sender, nonce)
     resolved_base = normalize_base_url(base_url)
     formatted = format_wechat_text(text)
     if not formatted:
@@ -628,7 +631,7 @@ def send_text(
                 if resp.status_code == 429 or resp.status_code >= 500:
                     raise AppError(503, "wechat_unavailable", "WeChat iLink service is temporarily unavailable")
                 data = resp.json() if resp.content else {}
-                if not isinstance(data, dict):
+                if not isinstance(data, dict) or not any(isinstance(data.get(key), int) and not isinstance(data[key], bool) for key in ("ret", "errcode")):
                     raise AppError(503, "wechat_unavailable", "WeChat iLink returned invalid response")
                 errcode = data.get("errcode", 0)
                 ret = data.get("ret", 0)
@@ -636,6 +639,7 @@ def send_text(
                     raise AppError(422, "wechat_session_expired", "WeChat bot session expired")
                 if not resp.is_success or (ret not in (0, None)) or (errcode not in (0, None)):
                     raise AppError(422, "wechat_rejected", str(data.get("errmsg") or "WeChat rejected the message"))
+                record_text_receipt("wechat", sender, nonce, client_id, chunk, reference_kind="client_id")
         return last_client_id
     except AppError:
         raise
@@ -677,7 +681,7 @@ def _send_ilink_message(
             if resp.status_code == 429 or resp.status_code >= 500:
                 raise AppError(503, "wechat_unavailable", "WeChat iLink service is temporarily unavailable")
             data = resp.json() if resp.content else {}
-            if not isinstance(data, dict):
+            if not isinstance(data, dict) or not any(isinstance(data.get(key), int) and not isinstance(data[key], bool) for key in ("ret", "errcode")):
                 raise AppError(503, "wechat_unavailable", "WeChat iLink returned invalid response")
             errcode = data.get("errcode", 0)
             ret = data.get("ret", 0)
@@ -906,23 +910,13 @@ def send_audio(
         raise AppError(422, "wechat_context_missing", "WeChat message context token is missing")
     if not audio_bytes:
         raise AppError(422, "wechat_empty_media", "WeChat cannot send an empty audio file")
+    from app.services.im_media import convert_audio_to_silk
+
     ext = os.path.splitext(filename or "")[1].casefold()
-    silk_bytes: bytes | None = None
-    effective_duration_ms = max(100, int(duration_ms))
-    if ext == ".silk":
-        from app.services.im_media import normalize_tencent_silk
-
-        silk_bytes = normalize_tencent_silk(audio_bytes) or audio_bytes
-    else:
-        from app.services.im_media import convert_audio_to_silk
-
-        converted = convert_audio_to_silk(audio_bytes, src_ext=ext or ".wav", sample_rate=24_000)
-        if converted is not None:
-            silk_bytes, converted_ms = converted
-            if converted_ms > 0:
-                effective_duration_ms = max(100, int(converted_ms))
-
-    if silk_bytes:
+    converted = convert_audio_to_silk(audio_bytes, src_ext=ext or ".wav", sample_rate=24_000)
+    if converted is not None:
+        silk_bytes, converted_ms = converted
+        effective_duration_ms = max(100, int(converted_ms or duration_ms))
         uploaded = _upload_media(sender, silk_bytes, media_type=4, bot_token=bot_token, base_url=base_url)
         return _send_ilink_message(
             sender,
@@ -947,15 +941,9 @@ def send_audio(
             base_url=base_url,
             context_token=context_token,
         )
-    # Fallback: send standard audio file (wav/ogg/mp3) as file attachment so it is always playable on WeChat.
-    return send_file(
-        sender,
-        audio_bytes,
-        filename or "reply.wav",
-        nonce,
-        bot_token=bot_token,
-        base_url=base_url,
-        context_token=context_token,
+    raise AppError(
+        422, "wechat_voice_encoding_failed",
+        "无法将音频编码为微信原生语音，未发送文件附件。请检查音频及 pysilk/ffmpeg；若要发送音频文件，请显式使用 kind=file。",
     )
 
 

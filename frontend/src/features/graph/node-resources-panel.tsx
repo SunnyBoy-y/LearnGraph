@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -119,6 +120,7 @@ export function NodeResourcesPanel({
   nodeLabel: string;
   onAskAiForResources?: (prompt: string) => void;
 }) {
+  useUiLocale();
   const { workspaceId = "" } = useParams();
   const queryClient = useQueryClient();
   const [showLinkForm, setShowLinkForm] = useState(false);
@@ -204,7 +206,7 @@ export function NodeResourcesPanel({
       toast.success(`已上传并关联「${uploaded.original_name}」`);
       await queryClient.invalidateQueries({ queryKey: resourcesKey });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "上传失败");
+      toast.error(err instanceof Error ? err.message : translateUi("上传失败", "Upload failed"));
     } finally {
       setUploading(false);
     }
@@ -329,7 +331,7 @@ export function NodeResourcesPanel({
               type="button"
               onClick={() => setShowLinkForm(false)}
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button
               size="xs"

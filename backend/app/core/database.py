@@ -719,6 +719,13 @@ class BillingSession(Session):
 SessionLocal = sessionmaker(bind=engine, class_=BillingSession, autoflush=False, expire_on_commit=False)
 
 
+@event.listens_for(Session, "before_flush")
+def _fence_goal_input_publication(session, _flush_context, _instances):
+    from app.core.goal_input_fencing import fence_pending_goal_inputs
+
+    fence_pending_goal_inputs(session, _instances)
+
+
 def _is_sqlite_locked_error(exc: OperationalError) -> bool:
     """True when the OperationalError is SQLite write-lock contention."""
 
@@ -1354,8 +1361,8 @@ def _apply_sqlite_subapp_persistence_migration() -> None:
 # Current schema revision identifier.  Bump this whenever an additive or
 # destructive migration is applied (via apply_schema_migrations) so the startup
 # check catches stale databases before they cause data integrity issues.
-CURRENT_SCHEMA_REVISION = "v1.26.0"
-CURRENT_SCHEMA_DESCRIPTION = "Scoped channel tasks, idempotent controls and delivery fencing"
+CURRENT_SCHEMA_REVISION = "v1.30.0"
+CURRENT_SCHEMA_DESCRIPTION = "Durable chat goal verification checkpoints and progress audit"
 
 
 def _compute_schema_checksum() -> str:

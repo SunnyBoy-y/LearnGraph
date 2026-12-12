@@ -106,8 +106,7 @@ jobs:
         working-directory: mobile
         run: |
           sed -i 's|https\\://mirrors.cloud.tencent.com/gradle/|https\\://services.gradle.org/distributions/|g' \
-            android/gradle/wrapper/gradle-wrapper.properties \
-            native/gradle/wrapper/gradle-wrapper.properties
+            android/gradle/wrapper/gradle-wrapper.properties
       - name: Android local unit tests
         working-directory: mobile/android
         run: bash ./gradlew -Dorg.gradle.java.home="$JAVA_HOME" :app:testDebugUnitTest --no-daemon
@@ -117,22 +116,6 @@ jobs:
         with:
           name: android-test-results
           path: mobile/android/app/build/test-results/
-          if-no-files-found: warn
-      - name: Install shared renderer dependencies
-        working-directory: frontend
-        run: npm ci
-      - name: Build shared Web message renderer
-        working-directory: mobile
-        run: npm run build:renderer
-      - name: Native Compose client unit tests and APK
-        working-directory: mobile/native
-        run: bash ./gradlew -Dorg.gradle.java.home="$JAVA_HOME" :app:testDebugUnitTest :app:assembleCompact --no-daemon
-      - name: Upload native test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: android-native-test-results
-          path: mobile/native/app/build/test-results/
           if-no-files-found: warn
 
   frontend:

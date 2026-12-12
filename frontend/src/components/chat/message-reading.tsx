@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { ChevronDown } from "lucide-react";
 import { Children, createContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import "./message-reading.css";
@@ -170,6 +171,7 @@ export function ReplyOutline({ headings, active, expanded, onExpandedChange, onJ
   outline: { current: HTMLElement | null };
   button: { current: HTMLButtonElement | null };
 }) {
+  useUiLocale();
   const panelId = useId();
   useEffect(() => {
     if (!expanded) return;
@@ -192,10 +194,10 @@ export function ReplyOutline({ headings, active, expanded, onExpandedChange, onJ
   }, [expanded, onExpandedChange, outline, button]);
 
   const baseLevel = Math.min(...headings.map(item => item.level));
-  return <nav className="rich-doc__toc message-outline" aria-label="回复目录" ref={outline} hidden={headings.length === 0}>
+  return <nav className="rich-doc__toc message-outline" aria-label={translateUi("回复目录", "Response contents")} ref={outline} hidden={headings.length === 0}>
     <button className="message-outline__trigger" type="button" aria-expanded={expanded} aria-controls={panelId}
       ref={button} onClick={() => onExpandedChange(!expanded)}>
-      目录 <ChevronDown size={13} aria-hidden="true" />
+      {translateUi("目录", "Contents")} <ChevronDown size={13} aria-hidden="true" />
     </button>
     <ol id={panelId} className="message-outline__panel" hidden={!expanded}>
       {headings.map(({ target, title, level }, index) => <li key={index} style={{ "--outline-depth": Math.min(level - baseLevel, 3) } as CSSProperties}>

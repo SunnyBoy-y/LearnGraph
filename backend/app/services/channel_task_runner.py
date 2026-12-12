@@ -124,6 +124,11 @@ def model_call(db: Session, scope, *, stage: str, goal: str, evidence) -> str:
     from app.services.billing import BillingService
 
     binding = _authorized(db, scope)
+    inline_inbound_id = (scope.destination or {}).get("inbound_id") if stage == "inline" else None
+    if inline_inbound_id:
+        from app.services.im_reply_control import raise_if_stopped
+
+        raise_if_stopped(db, inline_inbound_id)
     provider = model_provider_for_workspace(
         db,
         scope.workspace_id,
@@ -200,8 +205,12 @@ def model_call(db: Session, scope, *, stage: str, goal: str, evidence) -> str:
     parts = []
     n = 0
     try:
+        if inline_inbound_id:
+            raise_if_stopped(db, inline_inbound_id)
         stream = provider.stream_answer(prompt)
         for piece in stream:
+            if inline_inbound_id:
+                raise_if_stopped(db, inline_inbound_id)
             if not piece:
                 continue
             part = piece[: limit - n]
@@ -227,9 +236,47 @@ def model_call(db: Session, scope, *, stage: str, goal: str, evidence) -> str:
     return answer
 
 
+def _inline_history(db, origin):
+    inbound = db.get(IMInbound, origin.destination.get("inbound_id")) if origin.destination.get("inbound_id") else None
+    if not inbound or (inbound.workspace_id, inbound.binding_id) != (origin.workspace_id, origin.binding_id):
+        return []
+    within_scope = (
+        ChannelMessage.workspace_id == origin.workspace_id,
+        ChannelMessage.conversation_id == origin.conversation_id,
+        ChannelMessage.source_session_id == origin.session_id,
+    )
+    anchor = db.scalar(select(ChannelMessage).where(
+        *within_scope, ChannelMessage.direction == "inbound", ChannelMessage.external_message_id == inbound.message_id
+    ).limit(1))
+    if anchor is None:
+        return []
+    processed_inbound = select(IMInbound.id).where(
+        IMInbound.workspace_id == origin.workspace_id, IMInbound.binding_id == origin.binding_id,
+        IMInbound.message_id == ChannelMessage.external_message_id, IMInbound.status == "processed",
+    ).exists()
+    history = db.scalars(select(ChannelMessage).where(
+        *within_scope,
+        (ChannelMessage.created_at < anchor.created_at)
+        | ((ChannelMessage.created_at == anchor.created_at) & (ChannelMessage.id < anchor.id)),
+        ((ChannelMessage.direction == "inbound") & processed_inbound)
+        | ((ChannelMessage.direction == "outbound") & ChannelMessage.delivery_status.in_(("accepted", "delivered"))),
+        ChannelMessage.sender_role.in_(("user", "assistant", "operator")), ChannelMessage.text != "",
+    ).order_by(ChannelMessage.created_at.desc(), ChannelMessage.id.desc()).limit(12))
+    evidence, remaining = [], 12000
+    for message in history:
+        content = message.text[:min(3000, remaining)]
+        if content:
+            evidence.append({"role": message.sender_role, "text": content})
+            remaining -= len(content)
+        if remaining == 0:
+            break
+    return list(reversed(evidence))
+
+
 def scoped_inline_reply(db, *, origin, text):
     try:
-        return model_call(db, origin, stage="inline", goal=text, evidence=[])
+        _authorized(db, origin)
+        return model_call(db, origin, stage="inline", goal=text, evidence=_inline_history(db, origin))
     except AppError as exc:
         return (
             exc.message if exc.status_code < 500 else "暂时无法生成回复，请稍后再试。"
@@ -368,6 +415,61 @@ STATE_NAME = {
 }
 
 
+def dispatch_task_command(db, *, origin, event_id: str, command):
+    """Run explicit controls without inference or guessing a task outside this scope."""
+    _authorized(db, origin)
+    identifier = command.args.casefold()
+    if identifier and (command.name == "list" or not re.fullmatch(
+        r"[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?", identifier
+    )):
+        return ChannelTaskReply("用法：/tasks 列表；/task 编号 查进度；/stop 编号 取消后台任务。编号可用前 8 位。", "clarify")
+    if command.name == "cancel":
+        replay = core.find_event_task(db, origin, event_id)
+        if replay is not None:
+            return _task_reply(replay, f"任务 {replay.id[:8]} 的取消请求已处理，不会重复执行。")
+    active = core.list_tasks(db, origin, active_only=True)
+    if command.name == "list":
+        if not active:
+            return ChannelTaskReply("这条会话目前没有进行中的后台任务。", "status")
+        lines = ["本会话进行中的后台任务："]
+        lines.extend(f"- {task.id[:8]}：{STATE_NAME.get(task.status, '需要处理')}" for task in active[:20])
+        if len(active) > 20:
+            lines.append("其余任务请在 LearnGraph 消息渠道中查看。")
+        lines.append("发送 /task 编号 查进度；/stop 编号 取消。")
+        return ChannelTaskReply("\n".join(lines), "status")
+    candidates = active
+    if identifier:
+        candidates = [task for task in core.list_tasks(db, origin) if task.id.casefold().startswith(identifier)]
+    elif not candidates and command.name == "status":
+        candidates = core.list_tasks(db, origin, limit=1)
+    if not candidates:
+        message = "没有找到本会话中这个编号的任务。发送 /tasks 查看可用编号。" if identifier else "这条会话目前没有进行中的后台任务。"
+        return ChannelTaskReply(message, "status")
+    if len(candidates) != 1:
+        return ChannelTaskReply("请指定任务编号：\n" + "\n".join(
+            f"- {task.id[:8]}：{STATE_NAME.get(task.status, '需要处理')}" for task in candidates[:20]
+        ) + "\n发送 /task 编号 或 /stop 编号；编号重复时请用完整编号。", "clarify")
+    task = candidates[0]
+    if command.name == "status":
+        done = len((task.checkpoint or {}).get("notes", {}))
+        total = (task.checkpoint or {}).get("total", len(task.resources or []))
+        progress = f"已整理 {done}/{total} 份资料。" if total else "当前没有可展示的资料处理计数。"
+        return _task_reply(task, f"任务 {task.id[:8]}：{STATE_NAME.get(task.status, '需要处理')}。{progress}")
+    if task.status == "cancelled":
+        return _task_reply(task, f"任务 {task.id[:8]} 已取消。")
+    if task.delivery_status == "sending":
+        return _task_reply(task, f"任务 {task.id[:8]} 的结果正在回传，无法保证撤回。请稍后发送 /task {task.id[:8]} 查看状态。")
+    if task.status not in core.ACTIVE and task.delivery_status != "pending":
+        return _task_reply(task, f"任务 {task.id[:8]} 已结束，无需取消。")
+    try:
+        task, _ = core.cancel_task(db, origin, task.id, event_id=event_id, expected_version=task.version)
+    except AppError as exc:
+        if exc.code != "channel_task_conflict":
+            raise
+        return ChannelTaskReply("任务状态刚刚发生变化，本次未确认取消。请发送 /tasks 刷新后重试。", "changed")
+    return _task_reply(task, f"已取消后台任务 {task.id[:8]}，不会再发这个任务的结果。")
+
+
 def _watch_requested(text):
     return bool(
         WATCH.search(text)
@@ -406,6 +508,11 @@ def route_channel_request(
     """The verified adapter alone supplies scope/event/files; None leaves the existing chat path intact."""
     text = text.strip()
     if not text or not event_id:
+        return None
+    if re.match(
+        r"^(?:请你?|帮我)?(?:停止|取消).{0,6}(?:回答|回复)|^(?:please\s+)?stop\s+(?:answering|replying)", text, re.I
+    ) and not re.search(r"任务|\b(?:tasks?|jobs?)\b", text, re.I):
+        # Ordinary-reply controls and questions about them must never cancel background work.
         return None
     supplied = [f for f in _file_ids(attachments) if f]
     manage = (
@@ -643,7 +750,7 @@ def route_channel_request(
             f"已开始观察，每 {interval // 60} 分钟检查一次；建立基线后有变化才通知。"
             if interval
             else "收到，整理好发回这里。你可以继续聊，也可以随时改要求或取消。"
-        ),
+        ) + f"\n任务编号：{t.id[:8]}\n查进度：/task {t.id[:8]}；取消：/stop {t.id[:8]}。",
     )
 
 

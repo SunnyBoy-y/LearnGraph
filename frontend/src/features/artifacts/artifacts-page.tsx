@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useCallback, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { WorkspaceFileLink } from "@/components/resources/workspace-file-link";
@@ -120,6 +121,7 @@ function shareTokensQueryKey(workspaceId: string, versionId: string) {
 }
 
 export function ArtifactsPage() {
+  useUiLocale();
   const { workspaceId } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -150,7 +152,7 @@ export function ArtifactsPage() {
     mutationFn: createArtifact,
     onSuccess: async () => {
       await invalidateArtifacts();
-      toast.success("产物已创建");
+      toast.success(translateUi("产物已创建", "Artifact created"));
       setCreateOpen(false);
     },
     onError: (error: Error) => toast.error(error.message),
@@ -164,7 +166,7 @@ export function ArtifactsPage() {
       }),
     onSuccess: async () => {
       await invalidateArtifacts();
-      toast.success("产物已更新");
+      toast.success(translateUi("产物已更新", "Artifact updated"));
       setEditArtifactTarget(null);
     },
     onError: (error: Error) => toast.error(error.message),
@@ -175,7 +177,7 @@ export function ArtifactsPage() {
     onSuccess: async (deleted) => {
       await invalidateArtifacts();
       setExpandedId((current) => (current === deleted.id ? null : current));
-      toast.success("产物已删除");
+      toast.success(translateUi("产物已删除", "Artifact deleted"));
       setDeleteArtifactTarget(null);
     },
     onError: (error: Error) => toast.error(error.message),
@@ -190,7 +192,7 @@ export function ArtifactsPage() {
           queryKey: artifactVersionsQueryKey(workspaceId, expandedId),
         });
       }
-      toast.success("版本说明已更新");
+      toast.success(translateUi("版本说明已更新", "Version notes updated"));
       setEditVersionTarget(null);
     },
     onError: (error: Error) => toast.error(error.message),
@@ -205,7 +207,7 @@ export function ArtifactsPage() {
           queryKey: artifactVersionsQueryKey(workspaceId, expandedId),
         });
       }
-      toast.success("版本已删除");
+      toast.success(translateUi("版本已删除", "Version deleted"));
       setDeleteVersionTarget(null);
     },
     onError: (error: Error) => toast.error(error.message),
@@ -222,10 +224,10 @@ export function ArtifactsPage() {
             className="break-words text-balance text-xl font-semibold tracking-tight sm:text-2xl"
             data-page-title
           >
-            产物库
+            {translateUi("产物库", "Artifacts")}
           </h1>
           <p className="mt-1 text-xs leading-5 text-muted-foreground sm:text-sm">
-            探索、管理与分享你的学习成果。
+            {translateUi("探索、管理与分享你的学习成果。", "Explore, manage and share your learning outcomes.")}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -235,7 +237,7 @@ export function ArtifactsPage() {
             type="button"
           >
             <Plus className="size-4" />
-            新建产物
+            {translateUi("新建产物", "New artifact")}
           </Button>
         </div>
       </header>
@@ -272,7 +274,7 @@ export function ArtifactsPage() {
             <div className="flex items-center gap-2">
               <Button onClick={() => setCreateOpen(true)} size="sm" type="button" variant="outline">
                 <Plus className="size-4" />
-                新建产物
+                {translateUi("新建产物", "New artifact")}
               </Button>
               <Button
                 disabled={artifacts.isFetching}
@@ -282,7 +284,7 @@ export function ArtifactsPage() {
                 variant="ghost"
               >
                 <RefreshCw className={`size-4 ${artifacts.isFetching ? "animate-spin" : ""}`} />
-                刷新
+                {translateUi("刷新", "Refresh")}
               </Button>
             </div>
           </div>
@@ -455,6 +457,7 @@ function useGalleryShares(workspaceId: string) {
 }
 
 export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const [deleteTarget, setDeleteTarget] = useState<ArtifactCardShareManagement | null>(null);
   const [manualCopy, setManualCopy] = useState<{ text: string; skipped: number } | null>(null);
@@ -548,7 +551,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
     mutationFn: revokeArtifactCardShareToken,
     onSuccess: async () => {
       await invalidateShares();
-      toast.success("分享已撤销");
+      toast.success(translateUi("分享已撤销", "Share revoked"));
     },
     onError: (error: Error) => toast.error(error.message),
   });
@@ -650,7 +653,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
               <p className="text-xs text-muted-foreground">{share.expires_at ? `有效期至 ${formatDate(share.expires_at)}` : "不限有效期"} · {share.max_views ? `最多 ${share.max_views} 次访问` : "不限访问次数"}</p>
             </div>
             <Button aria-label={`打开 ${name}`} disabled={!status.usable || !share.share_token_available} onClick={() => void openSharePreview(share)} size="icon-sm" title="打开页面" variant="ghost"><ExternalLink className="size-4" /></Button>
-            <Button aria-label={`复制 ${name}`} disabled={!share.share_token_available || copyLink.isPending} onClick={() => copyLink.mutate(share)} size="icon-sm" title="复制链接" variant="ghost"><Copy className="size-4" /></Button>
+            <Button aria-label={`复制 ${name}`} disabled={!share.share_token_available || copyLink.isPending} onClick={() => copyLink.mutate(share)} size="icon-sm" title={translateUi("复制链接", "Copy link")} variant="ghost"><Copy className="size-4" /></Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button aria-label={`${name} 的更多操作`} size="icon-sm" title="更多分享操作" variant="ghost"><Ellipsis className="size-4" /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">
@@ -677,13 +680,13 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
               if (selecting) exitShareSelecting();
               else setSelecting(true);
             }} size="sm" variant={selecting ? "secondary" : "outline"}>
-              {selecting ? "退出多选" : "多选"}
+              {selecting ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
             </Button>
           </div>
           {selecting ? <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
             <div className="flex items-center gap-2">
               <Checkbox aria-label="全选已分享页面" checked={allSelected ? true : someSelected ? "indeterminate" : false} disabled={!rows.length} onCheckedChange={(value) => setSelectedIds(value === true ? new Set(rows.map((share) => share.id)) : new Set())} />
-              <p className="text-[13px] text-muted-foreground">已选 {selectedShares.length} 项</p>
+              <p className="text-[13px] text-muted-foreground">{translateUi("已选", "Selected ")} {selectedShares.length} {translateUi("项", " items")}</p>
             </div>
             {selectedShares.length ? <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -728,7 +731,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
                   批量删除记录
                 </Button>
                 <Button onClick={() => setSelectedIds(new Set())} size="xs" variant="ghost">
-                  取消选择
+                  {translateUi("取消选择", "Deselect")}
                 </Button>
               </div>
             : null}
@@ -744,7 +747,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
                 <ArtifactCardShell
                   ariaLabel={`${share.card_title}，${cardShares.length} 个分享链接`}
                   card={previewCard}
-                  activationLabel={selecting ? `${allCardSelected ? "取消选择" : "选择"} ${share.card_title} 的分享` : undefined}
+                  activationLabel={selecting ? `${allCardSelected ? translateUi("取消选择", "Deselect") : translateUi("选择", "Select")} ${share.card_title} 的分享` : undefined}
                   headerAction={selecting ? <Checkbox
                     aria-label={`全选 ${share.card_title} 的分享链接`}
                     checked={allCardSelected ? true : cardSelected ? "indeterminate" : false}
@@ -765,7 +768,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
                     </>
                   }
                   key={cardId}
-                  meta={<span className="inline-flex items-center gap-1.5"><span className={`size-2 rounded-full ${activeCount ? "bg-emerald-500" : "bg-muted-foreground/50"}`} />{activeCount ? `${activeCount} 个链接分享中` : "暂无有效分享"} · {cardShares.length} 个链接</span>}
+                  meta={<span className="inline-flex items-center gap-1.5"><span className={`size-2 rounded-full ${activeCount ? "bg-emerald-500" : "bg-muted-foreground/50"}`} />{activeCount ? `${activeCount} 个链接分享中` : "暂无有效分享"} · {cardShares.length} {translateUi("个链接", " links")}</span>}
                   metaAriaLabel="分享链接状态"
                   onActivate={() => selecting ? toggleGroup(cardShares, !allCardSelected) : void openSharePreview(share)}
                   selected={cardSelected}
@@ -785,7 +788,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
             <DialogDescription>浏览器未允许写入剪贴板。请在下方复制链接。{manualCopy?.skipped ? ` 已跳过 ${manualCopy.skipped} 条无法复制的链接。` : ""}</DialogDescription>
           </DialogHeader>
           <Textarea aria-label="分享链接" rows={4} readOnly value={manualCopy?.text ?? ""} onFocus={(event) => event.currentTarget.select()} />
-          <DialogFooter><Button type="button" onClick={() => setManualCopy(null)}>完成</Button></DialogFooter>
+          <DialogFooter><Button type="button" onClick={() => setManualCopy(null)}>{translateUi("完成", "Done")}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
       <AlertDialog
@@ -809,7 +812,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={batchAction.isPending}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={batchAction.isPending}>{translateUi("取消", "Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               disabled={batchAction.isPending}
               onClick={() =>
@@ -823,7 +826,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
               variant={batchTarget === "purge" ? "destructive" : "default"}
             >
               {batchAction.isPending ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              {batchTarget === "purge" ? "确认删除" : "确认撤销"}
+              {batchTarget === "purge" ? translateUi("确认删除", "Confirm deletion") : "确认撤销"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -843,7 +846,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleteRecord.isPending}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={deleteRecord.isPending}>{translateUi("取消", "Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               disabled={deleteRecord.isPending}
               onClick={() => {
@@ -852,7 +855,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
               variant="destructive"
             >
               {deleteRecord.isPending ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              确认删除
+              {translateUi("确认删除", "Confirm deletion")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -886,6 +889,7 @@ function ArtifactRow({
   onEditVersion: (version: ArtifactVersion) => void;
   onDeleteVersion: (version: ArtifactVersion) => void;
 }) {
+  useUiLocale();
   return (
     <div>
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -973,7 +977,7 @@ function ArtifactRow({
                     <WorkspaceFileLink fileId={version.file_id} />
                     <Button onClick={() => onShare(version)} size="sm" type="button" variant="outline">
                       <Link2 className="size-4" />
-                      分享
+                      {translateUi("分享", "Share")}
                     </Button>
                     <Button
                       aria-label={`编辑 v${version.version} 说明`}
@@ -1017,6 +1021,7 @@ function CreateArtifactDialog({
   onSubmit: (payload: { name: string; description: string }) => void;
   busy: boolean;
 }) {
+  useUiLocale();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
 
@@ -1024,7 +1029,7 @@ function CreateArtifactDialog({
     <Dialog onOpenChange={(next) => (next ? undefined : onOpenChange(false))} open={open}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>新建产物</DialogTitle>
+          <DialogTitle>{translateUi("新建产物", "New artifact")}</DialogTitle>
           <DialogDescription>产物是工作区内可复用发布物的逻辑集合。</DialogDescription>
         </DialogHeader>
         <form
@@ -1035,7 +1040,7 @@ function CreateArtifactDialog({
           }}
         >
           <div className="grid gap-2">
-            <Label htmlFor="artifact-name">名称</Label>
+            <Label htmlFor="artifact-name">{translateUi("名称", "Name")}</Label>
             <Input
               autoFocus
               id="artifact-name"
@@ -1047,7 +1052,7 @@ function CreateArtifactDialog({
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="artifact-description">描述</Label>
+            <Label htmlFor="artifact-description">{translateUi("描述", "Description")}</Label>
             <Textarea
               id="artifact-description"
               maxLength={2000}
@@ -1064,11 +1069,11 @@ function CreateArtifactDialog({
               type="button"
               variant="ghost"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button disabled={busy || !name.trim()} type="submit">
               {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
-              创建
+              {translateUi("创建", "Create")}
             </Button>
           </DialogFooter>
         </form>
@@ -1090,6 +1095,7 @@ function EditArtifactDialog({
   onSubmit: (payload: { name: string; description: string }) => void;
   busy: boolean;
 }) {
+  useUiLocale();
   const [name, setName] = useState(artifact?.name ?? "");
   const [description, setDescription] = useState(artifact?.description ?? "");
 
@@ -1108,7 +1114,7 @@ function EditArtifactDialog({
           }}
         >
           <div className="grid gap-2">
-            <Label htmlFor="artifact-edit-name">名称</Label>
+            <Label htmlFor="artifact-edit-name">{translateUi("名称", "Name")}</Label>
             <Input
               autoFocus
               id="artifact-edit-name"
@@ -1119,7 +1125,7 @@ function EditArtifactDialog({
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="artifact-edit-description">描述</Label>
+            <Label htmlFor="artifact-edit-description">{translateUi("描述", "Description")}</Label>
             <Textarea
               id="artifact-edit-description"
               maxLength={2000}
@@ -1135,11 +1141,11 @@ function EditArtifactDialog({
               type="button"
               variant="ghost"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button disabled={busy || !name.trim()} type="submit">
               {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Check className="size-4" />}
-              保存
+              {translateUi("保存", "Save")}
             </Button>
           </DialogFooter>
         </form>
@@ -1159,6 +1165,7 @@ function DeleteArtifactDialog({
   onConfirm: () => void;
   busy: boolean;
 }) {
+  useUiLocale();
   return (
     <AlertDialog
       onOpenChange={(next) => {
@@ -1174,10 +1181,10 @@ function DeleteArtifactDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
+          <AlertDialogCancel disabled={busy}>{translateUi("取消", "Cancel")}</AlertDialogCancel>
           <AlertDialogAction disabled={busy} onClick={onConfirm} variant="destructive">
             {busy ? <LoaderCircle className="size-4 animate-spin" /> : null}
-            确认删除
+            {translateUi("确认删除", "Confirm deletion")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -1198,6 +1205,7 @@ function EditVersionDialog({
   onSubmit: (releaseNotes: string) => void;
   busy: boolean;
 }) {
+  useUiLocale();
   const [releaseNotes, setReleaseNotes] = useState(version?.release_notes ?? "");
 
   return (
@@ -1235,11 +1243,11 @@ function EditVersionDialog({
               type="button"
               variant="ghost"
             >
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button disabled={busy} type="submit">
               {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Check className="size-4" />}
-              保存
+              {translateUi("保存", "Save")}
             </Button>
           </DialogFooter>
         </form>
@@ -1259,6 +1267,7 @@ function DeleteVersionDialog({
   onConfirm: () => void;
   busy: boolean;
 }) {
+  useUiLocale();
   return (
     <AlertDialog
       onOpenChange={(next) => {
@@ -1274,10 +1283,10 @@ function DeleteVersionDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
+          <AlertDialogCancel disabled={busy}>{translateUi("取消", "Cancel")}</AlertDialogCancel>
           <AlertDialogAction disabled={busy} onClick={onConfirm} variant="destructive">
             {busy ? <LoaderCircle className="size-4 animate-spin" /> : null}
-            确认删除
+            {translateUi("确认删除", "Confirm deletion")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -1296,6 +1305,7 @@ function PublishVersionDialog({
   onPublished: () => Promise<void>;
   workspaceId: string;
 }) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFileId, setSelectedFileId] = useState<string>("");
@@ -1421,7 +1431,7 @@ function PublishVersionDialog({
           </div>
           <DialogFooter>
             <Button disabled={publishMutation.isPending} onClick={onClose} type="button" variant="ghost">
-              取消
+              {translateUi("取消", "Cancel")}
             </Button>
             <Button disabled={!canSubmit} type="submit">
               {publishMutation.isPending ? (
@@ -1447,6 +1457,7 @@ function ShareVersionDialog({
   workspaceId: string;
   onClose: () => void;
 }) {
+  useUiLocale();
   const queryClient = useQueryClient();
   const [label, setLabel] = useState("");
   const [maxDownloads, setMaxDownloads] = useState("");
@@ -1566,7 +1577,7 @@ function ShareVersionDialog({
                         {token.revoked_at ? (
                           <Badge variant="destructive">已撤销</Badge>
                         ) : token.expires_at && new Date(token.expires_at) < new Date() ? (
-                          <Badge variant="secondary">已过期</Badge>
+                          <Badge variant="secondary">{translateUi("已过期", "Expired")}</Badge>
                         ) : (
                           <Badge>有效</Badge>
                         )}
@@ -1585,7 +1596,7 @@ function ShareVersionDialog({
                       variant="outline"
                     >
                       <Trash2 className="size-4" />
-                      撤销
+                      {translateUi("撤销", "Undo")}
                     </Button>
                   </div>
                 ))}
@@ -1605,6 +1616,7 @@ function ShareLinkCreatedPanel({
   token: ArtifactShareTokenCreated;
   onDone: () => void;
 }) {
+  useUiLocale();
   const [copied, setCopied] = useState(false);
   const shareUrl = useMemo(() => window.location.origin + artifactShareUrl(token.token), [token.token]);
 
@@ -1612,7 +1624,7 @@ function ShareLinkCreatedPanel({
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
-      toast.success("分享链接已复制");
+      toast.success(translateUi("分享链接已复制", "Share link copied"));
       window.setTimeout(() => setCopied(false), 1_600);
     } catch {
       toast.error("无法复制，请手动复制链接");
@@ -1621,7 +1633,7 @@ function ShareLinkCreatedPanel({
 
   return (
     <div className="grid gap-3 rounded-xl border bg-muted/30 p-4">
-      <p className="text-sm font-medium">分享链接已生成</p>
+      <p className="text-sm font-medium">{translateUi("分享链接已生成", "Share link ready")}</p>
       <div className="flex min-w-0 items-center gap-2">
         <code className="min-w-0 flex-1 truncate rounded-lg border bg-background px-3 py-2 text-xs">
           {shareUrl}
@@ -1637,11 +1649,11 @@ function ShareLinkCreatedPanel({
         <Button asChild size="sm" variant="outline">
           <a href={shareUrl} rel="noreferrer noopener" target="_blank">
             <ExternalLink className="size-4" />
-            打开链接
+            {translateUi("打开链接", "Open link")}
           </a>
         </Button>
         <Button onClick={onDone} size="sm" type="button">
-          完成
+          {translateUi("完成", "Done")}
         </Button>
       </div>
     </div>

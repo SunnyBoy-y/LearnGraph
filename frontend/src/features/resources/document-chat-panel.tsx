@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
   useEffect,
   useMemo,
@@ -9,16 +10,13 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { createUuid } from "@/lib/uuid";
 import {
-  ArrowUp,
   ChevronDown,
   ExternalLink,
   FileText,
   LoaderCircle,
   MessageSquareText,
-  Mic,
   Paperclip,
   Plus,
-  Square,
   X,
   Image as ImageIcon,
 } from "lucide-react";
@@ -30,34 +28,17 @@ import {
   ConversationEmptyState,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import {
-  Message as AiMessage,
-  MessageContent,
-} from "@/components/ai-elements/message";
-import { ChatStreamPartRenderer } from "@/components/chat/chat-stream-part-renderer";
-import { AnswerParts } from "@/components/chat/answer-parts";
-import { UserMessageParts } from "@/components/chat/user-message-parts";
-import { ThinkingChain } from "@/components/chat/thinking-chain";
-import { MessageReading } from "@/components/chat/message-reading";
+import { PromptInputButton } from "@/components/ai-elements/prompt-input";
+import { ComposerStickers } from "@/components/chat/composer-stickers";
+import type { Sticker } from "@/api/stickers";
+import { RailConversationComposer, RailConversationMessage } from "@/features/chat/rail-conversation";
 import { migrateThinkingPreference } from "@/lib/thinking-effort-migration";
 import { PartUIStateProvider, patchMessagesUIState } from "@/lib/part-ui-state";
 import { GenerationConfigMenu } from "@/components/chat/generation-config";
 import { buildModelSelectorGroups } from "@/lib/generation-config";
-import { ReasoningSummaryRow } from "@/components/chat/reasoning-summary-row";
-import { StreamStatsBadge } from "@/components/chat/stream-stats-badge";
-import {
-  groupPartsForDisplay,
-  finalAnswerUpdate,
-  isReasoningTextPart,
-  thinkingDurationSeconds,
-  toolCallCount,
-} from "@/features/chat/chat-message-parts";
+import { finalAnswerUpdate } from "@/features/chat/chat-message-parts";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { DictationBar } from "@/components/chat/dictation-bar";
-import { useComposerDictation } from "@/hooks/use-composer-dictation";
-import { cn } from "@/lib/utils";
 import { discoverProviderModels, listProviders } from "@/api/providers";
 import {
   capabilityThinkingModes,
@@ -73,6 +54,7 @@ import {
   type ThinkingMode,
 } from "@/lib/session-composer-prefs";
 import { getAgentSandboxReadiness } from "@/api/control";
+import { runtimeUnavailableNotice } from "@/lib/execution-runtime";
 import { isDeepSeekProvider, isModelProvider } from "@/types/providers";
 import {
   cancelSessionMessage,
@@ -137,7 +119,7 @@ interface DocumentChatPanelProps {
   onRemoveSelection?: (selection: PendingDocumentSelection) => void;
   onLocateSelection?: (selection: PendingDocumentSelection) => void;
   onSessionChange: (sessionId: string) => void;
-  questionSeed?: { id: string; text: string };
+  questionSeed?: { id: string; text: string; insertMode?: "append" };
   selection: PendingDocumentSelection | null;
   additionalSelections?: readonly PendingDocumentSelection[];
   sessionId: string;
@@ -228,14 +210,6 @@ function streamEventType(data: Record<string, unknown>) {
 }
 
 
-function messageParts(message: Message): MessagePart[] {
-  if (message.parts.length) return message.parts;
-  return message.content
-    ? [{ id: `${message.id}-text`, type: "text", status: "completed", content: message.content }]
-    : [];
-}
-
-
 export function DocumentChatPanel({
   autoSubmitSeed = false,
   libraryLayout = false,
@@ -263,6 +237,7 @@ export function DocumentChatPanel({
   suggestions,
   workspaceId,
 }: DocumentChatPanelProps) {
+  useUiLocale();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState("");
@@ -274,12 +249,16 @@ export function DocumentChatPanel({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const createdSessionRef = useRef("");
   const submittedSeedRef = useRef("");
+  const appliedSeedRef = useRef("");
   const sendRef = useRef<(content: string) => Promise<void>>(async () => undefined);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const [previewImage, setPreviewImage] = useState<(typeof embeddedImages)[number] | null>(null);
   const [localEmbeddedImages, setLocalEmbeddedImages] = useState<Array<{ id: string; blob: Blob; filename: string; locator: Record<string, unknown> }>>([]);
   const [localUploadedFiles, setLocalUploadedFiles] = useState<FileRecord[]>([]);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [pendingStickers, setPendingStickers] = useState<Sticker[]>([]);
+  const [scrollButtonHost, setScrollButtonHost] = useState<HTMLDivElement | null>(null);
+  const sendInFlightRef = useRef(false);
   const [selectedProviderId, setSelectedProviderId] = useState(
     () => getSessionComposerPrefs(sessionId).providerId ?? "",
   );
@@ -474,21 +453,26 @@ export function DocumentChatPanel({
     }
   }
 
+  const questionSeedId = questionSeed?.id;
   useEffect(() => {
     if (!selection) return;
-    if (!libraryLayout) setDraft((current) =>
+    if (!libraryLayout && (questionSeedId === undefined || questionSeedId === appliedSeedRef.current)) setDraft((current) =>
       current.trim()
         ? current
-        : `请解释这段内容：${selection.selected_text.slice(0, 600)}`,
+        : translateUi("请解释这段内容：{v0}", "Explain this passage: {v0}", { v0: String(selection.selected_text.slice(0, 600)) }),
     );
     const frame = requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
-  }, [libraryLayout, selection]);
+  }, [libraryLayout, selection, questionSeedId]);
 
   useEffect(() => {
     if (!questionSeed?.text.trim()) return;
-    setDraft(questionSeed.text.trim());
-    requestAnimationFrame(() => composerRef.current?.focus());
+    if (appliedSeedRef.current !== questionSeed.id) {
+      appliedSeedRef.current = questionSeed.id;
+      const text = questionSeed.text.trim();
+      setDraft((current) => questionSeed.insertMode === "append" && current.trim() ? `${current}\n\n${text}` : text);
+      requestAnimationFrame(() => composerRef.current?.focus());
+    }
     if (
       autoSubmitSeed &&
       activeProvider &&
@@ -530,8 +514,22 @@ export function DocumentChatPanel({
     },
   ) {
     event?.preventDefault();
+    if (sendInFlightRef.current) return;
+    sendInFlightRef.current = true;
+    try {
+      await sendMessage(contentOverride, options);
+    } finally {
+      sendInFlightRef.current = false;
+    }
+  }
+
+  async function sendMessage(
+    contentOverride?: string,
+    options?: { uiAction?: MessageCreateRequest["ui_action"]; analysisOnly?: boolean },
+  ) {
     const question = contentOverride?.trim() || draft.trim();
-    if (!question || status === "submitted" || status === "streaming") return;
+    const stickers = contentOverride ? [] : pendingStickers;
+    if ((!question && !stickers.length) || status === "submitted" || status === "streaming") return;
     const excerpts = additionalSelections?.map((item, index) =>
       ["原文片段 " + (index + 2) + " · " + item.locator_label, item.selected_text].join("\n")) ?? [];
     const content = [question, ...excerpts].join("\n\n");
@@ -563,14 +561,12 @@ export function DocumentChatPanel({
       try {
         const readiness = await getAgentSandboxReadiness();
         if (!readiness.available) {
-          toast.message("沙箱工具暂不可用", {
-            description:
-              "文档问答仍可继续；文件执行与代码沙箱工具会暂时不可用。可在设置中初始化沙箱。",
-          });
+          const notice = runtimeUnavailableNotice(readiness);
+          toast.message(notice.title, { description: notice.description });
         }
       } catch {
-        toast.message("无法检查智能体沙箱状态", {
-          description: "将继续发送；沙箱工具可能不可用。",
+        toast.message(translateUi("无法检查智能体沙箱状态", "Unable to check agent sandbox status"), {
+          description: translateUi("将继续发送；沙箱工具可能不可用。", "Sending will continue; sandbox tools may be unavailable."),
         });
       }
     }
@@ -670,6 +666,12 @@ export function DocumentChatPanel({
       status: "completed",
       content,
       parts: [
+        ...stickers.map((sticker): MessagePart => ({
+          id: `document-sticker-${sticker.id}-${stamp}`,
+          type: "sticker",
+          status: "completed",
+          data: { sticker_id: sticker.id, asset_version: sticker.content_hash, alt: sticker.name },
+        })),
         ...referencedFiles.map((item): MessagePart => ({
           id: `document-attachment-${item.id}-${stamp}`,
           type: "attachment",
@@ -716,6 +718,7 @@ export function DocumentChatPanel({
     };
     setLocalMessages((current) => [...current, optimisticUser, optimisticAssistant]);
     setDraft("");
+    setPendingStickers([]);
     setStatus("submitted");
 
     const controller = new AbortController();
@@ -730,6 +733,7 @@ export function DocumentChatPanel({
     const request: MessageCreateRequest = {
       content,
       file_ids: fileIds,
+      ...(stickers.length ? { sticker_ids: stickers.map((sticker) => sticker.id) } : {}),
       provider_id: activeProvider.id,
       model_id:
         selectedModel?.id ??
@@ -791,10 +795,10 @@ export function DocumentChatPanel({
                   ? errorPayload.message
                   : null;
               terminalFailure = errorMessage
-                ? `模型流在服务端失败：${errorMessage}`
+                ? translateUi("模型流在服务端失败：{v0}", "The model stream failed on the server: {v0}", { v0: String(errorMessage) })
                 : "模型流在服务端失败。";
             }
-            if (type === "message.cancelled") terminalFailure = "生成已取消。";
+            if (type === "message.cancelled") terminalFailure = translateUi("生成已取消。", "Generation canceled.");
             setLocalMessages((current) =>
               current.map((message) => {
                 if (message.id !== optimisticAssistant.id) return message;
@@ -855,7 +859,7 @@ export function DocumentChatPanel({
         if (terminalFailure) throw new Error(terminalFailure);
         if (attempt === 2) throw transientError ?? new Error("消息流中断");
       }
-      if (!completed) throw new Error("消息流结束但没有收到完成事件。");
+      if (!completed) throw new Error(translateUi("消息流结束但没有收到完成事件。", "The message stream ended without a completion event."));
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "messages", targetSessionId) });
       setLocalMessages([]);
       setStatus("ready");
@@ -934,26 +938,14 @@ export function DocumentChatPanel({
   const composerDisabled = onSendToFullChat
     ? false
     : !activeProvider || sessionClosed || unavailableSession;
-  const dictation = useComposerDictation({
-    workspaceId,
-    draft,
-    onDraftChange: setDraft,
-    onSendRequest: (finalText) => {
-      if (!busy && !composerDisabled && finalText.trim()) {
-        void send(undefined, finalText);
-      }
-    },
-    disabled: busy || composerDisabled,
-    scopeKey: `document:${file.id}:${sessionId || "new"}`,
-  });
-
   const modelMenu = (
     <GenerationConfigMenu
       open={modeMenuOpen}
       onOpenChange={setModeMenuOpen}
       align="end"
-      side="bottom"
-      layout="inline"
+      side="top"
+      layout="submenu"
+      contentClassName="chat-model-menu"
       groups={modelGroups}
       providerId={activeProvider?.id ?? ""}
       modelId={selectedModel?.id ?? ""}
@@ -980,24 +972,24 @@ export function DocumentChatPanel({
       modelSearch={modelSearch}
       onModelSearchChange={setModelSearch}
       trigger={
-        <button
-          aria-label="选择响应模式、思考力度和模型"
-          className="chat-mode-chip"
+        <PromptInputButton
+          aria-label={translateUi("选择响应模式、思考力度和模型", "Select response mode, reasoning effort and model")}
+          className="chat-composer__mode"
           disabled={!modelProviders.length}
           title={
             selectedModel
               ? `${selectedModel.id} · ${thinkingLabels[thinkingMode]}`
-              : "生成配置"
+              : translateUi("生成配置", "Generation settings")
           }
           type="button"
         >
           <span>
             {responseMode === "fast"
-              ? "极速"
+              ? translateUi("极速", "Fast")
               : thinkingLabels[thinkingMode]}
           </span>
           <ChevronDown aria-hidden="true" className="size-3.5" />
-        </button>
+        </PromptInputButton>
       }
     />
   );
@@ -1079,11 +1071,12 @@ export function DocumentChatPanel({
 
   function handleNewConversation() {
     const hadPendingInput = Boolean(
-      draft.trim() || localEmbeddedImages.length || localUploadedFiles.length || selection,
+      draft.trim() || localEmbeddedImages.length || localUploadedFiles.length || pendingStickers.length || selection,
     );
     setDraft("");
     setLocalEmbeddedImages([]);
     setLocalUploadedFiles([]);
+    setPendingStickers([]);
     setLocalMessages([]);
     setStatus("ready");
     if (selection) onClearSelection();
@@ -1126,7 +1119,7 @@ export function DocumentChatPanel({
   ) : null;
 
   return (
-    <section className="document-chat-panel flex h-full min-h-0 flex-col bg-background" aria-label="文档学习对话">
+    <section className="document-chat-panel chat-canvas-page rail-chat-surface flex h-full min-h-0 flex-col bg-background" aria-label="文档学习对话">
       {compactHeader ? (
         <header className="flex h-11 flex-none items-center gap-1.5 border-b px-3">
           {onPickSession ? (
@@ -1146,7 +1139,6 @@ export function DocumentChatPanel({
               {activeSession?.title || "文档学习对话"}
             </h2>
           )}
-          {modelMenu}
           <Button
             aria-label="在完整会话画布中打开"
             disabled={busy}
@@ -1164,7 +1156,7 @@ export function DocumentChatPanel({
             disabled={busy}
             onClick={handleNewConversation}
             size="icon-xs"
-            title="新建对话"
+            title={translateUi("新建对话", "New chat")}
             variant="ghost"
           >
             <Plus className="size-3.5" />
@@ -1188,10 +1180,9 @@ export function DocumentChatPanel({
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-xs font-semibold">{activeSession?.title || "文档学习对话"}</h2>
             <p className="truncate text-[10px] text-muted-foreground">
-              {activeProvider ? `${activeProvider.display_name} · 已保存的对话` : "尚未配置对话模型"}
+              {activeProvider ? `${activeProvider.display_name} · 已保存的对话` : translateUi("尚未配置对话模型", "No chat model configured")}
             </p>
           </div>
-          {modelMenu}
           <Button
             aria-label="在完整会话画布中打开"
             disabled={busy}
@@ -1207,7 +1198,7 @@ export function DocumentChatPanel({
             aria-label="新建文档学习对话"
             disabled={busy}
             onClick={handleNewConversation}
-            title="新建对话"
+            title={translateUi("新建对话", "New chat")}
             size="icon-xs"
             variant="ghost"
           >
@@ -1219,7 +1210,7 @@ export function DocumentChatPanel({
       {!libraryLayout && readingContext}
 
 
-      <Conversation className="min-h-0 flex-1">
+      <Conversation className="right-rail-conversation__messages-shell">
         <PartUIStateProvider
           onLocalPartUIStateChange={(partId, uiState) =>
             setLocalMessages((current) =>
@@ -1229,7 +1220,7 @@ export function DocumentChatPanel({
           sessionId={sessionId}
           workspaceId={workspaceId}
         >
-        <ConversationContent className="gap-5 px-3 py-4">
+        <ConversationContent className="chat-messages-content rail-chat-messages" aria-live="polite">
           {history.isPending && sessionId ? (
             <div className="grid min-h-32 place-items-center">
               <LoaderCircle className="size-4 animate-spin" />
@@ -1273,12 +1264,6 @@ export function DocumentChatPanel({
             </ConversationEmptyState>
           ) : null}
           {messages.map((message) => {
-            const parts = messageParts(message);
-            const streaming = message.status === "streaming";
-            const messageSettled =
-              message.status !== "streaming" && message.status !== "pending";
-            const interactive =
-              messageSettled && status !== "streaming" && status !== "submitted";
             const handleComponentAction = (action: {
               componentId: string;
               componentType: string;
@@ -1322,12 +1307,12 @@ export function DocumentChatPanel({
                   action.payload.userMessage.trim()
                     ? action.payload.userMessage.trim()
                     : uiAction.node_id
-                      ? `请解释图谱节点「${uiAction.node_id}」及其关联。`
-                      : "请解释当前图表，分析其中的主要信息。";
+                      ? translateUi("请解释图谱节点「{v0}」及其关联。", "Explain the graph node “{v0}” and its relationships.", { v0: String(uiAction.node_id) })
+                      : translateUi("请解释当前图表，分析其中的主要信息。", "Explain this chart and analyze its key information.");
                 return send(undefined, userMessage, { uiAction });
               }
               if (action.componentType === "graph_update_proposal") {
-                toast.message("图谱变更请在主画布中审核");
+                toast.message(translateUi("图谱变更请在主画布中审核", "Review graph changes in the main canvas"));
                 return;
               }
               if (
@@ -1369,13 +1354,13 @@ export function DocumentChatPanel({
                         ? (item as Record<string, unknown>)
                         : {};
                     const prompt =
-                      typeof record.prompt === "string" ? record.prompt : `问题 ${index + 1}`;
+                      typeof record.prompt === "string" ? record.prompt : translateUi("问题 {v0}", "Question {v0}", { v0: String(index + 1) });
                     const value =
                       typeof record.labels === "string"
                         ? record.labels
                         : typeof record.value === "string"
                           ? record.value
-                          : "（跳过）";
+                          : translateUi("（跳过）", "(Skipped)");
                     return `${index + 1}. ${prompt} → ${value}`;
                   })
                   .filter(Boolean)
@@ -1385,14 +1370,14 @@ export function DocumentChatPanel({
                 const draftPayload =
                   (action.payload.draft as Record<string, unknown> | undefined) ??
                   action.payload;
-                answer = `请按我修改后的字段确认目标草稿：${JSON.stringify(draftPayload)}`;
+                answer = translateUi("请按我修改后的字段确认目标草稿：{v0}", "Confirm the goal draft using my edited fields: {v0}", { v0: String(JSON.stringify(draftPayload)) });
               }
               if (!answer) {
                 if (action.event === "create_plan") {
                   const location =
                     typeof action.payload.location === "string"
                       ? action.payload.location
-                      : "当前城市";
+                      : translateUi("当前城市", "Current city");
                   const condition =
                     typeof action.payload.condition === "string"
                       ? action.payload.condition
@@ -1401,39 +1386,25 @@ export function DocumentChatPanel({
                     typeof action.payload.temperature_c === "number"
                       ? `${action.payload.temperature_c}°C`
                       : "";
-                  answer = `请根据${location}的天气（${condition} ${temperature}）生成明日学习计划`;
+                  answer = translateUi("请根据{v0}的天气（{v1} {v2}）生成明日学习计划", "Create tomorrow's learning plan based on the weather in {v0} ({v1} {v2})", { v0: String(location), v1: String(condition), v2: String(temperature) });
                 } else if (action.event === "open_plan") {
-                  answer = "请根据卡片中的指标继续分析并给出下一步学习建议";
+                  answer = translateUi("请根据卡片中的指标继续分析并给出下一步学习建议", "Continue the analysis using the metrics in this card and suggest the next learning steps");
                 } else {
-                  answer = "跳过该问题";
+                  answer = translateUi("跳过该问题", "Skip this question");
                 }
               }
               if (action.event === "submit" && action.componentType !== "question_batch") {
-                answer = `我的回答：${answer}`;
+                answer = translateUi("我的回答：{v0}", "My answer: {v0}", { v0: String(answer) });
               }
               void send(undefined, answer);
             };
-            const renderPart = (part: MessagePart) => {
+            const renderPartAccessory = (part: MessagePart) => {
               const data = part.data;
               const locator = data?.locator;
               const localLocator = part.type === "document_selection" && data?.file_id === file.id &&
                 locator && typeof locator === "object" && "page" in locator && typeof locator.page === "number"
                 ? locator as Record<string, unknown> : null;
-              return (
-              <div key={part.id} className="contents">
-              <ChatStreamPartRenderer
-                interactive={interactive}
-                key={part.id}
-                onAction={handleComponentAction}
-                part={part}
-                settled={messageSettled}
-                siblingParts={parts}
-                streaming={
-                  streaming &&
-                  (part.status === "streaming" || part.status === "pending")
-                }
-              />
-              {localLocator && onLocateSelection ? (
+              return localLocator && onLocateSelection ? (
                 <button type="button" className="self-start px-2 py-1 text-xs text-primary hover:underline" onClick={() => onLocateSelection({
                   file_id: file.id,
                   document_revision_id: String(data?.document_revision_id ?? ""),
@@ -1442,88 +1413,80 @@ export function DocumentChatPanel({
                   locator_label: String(data?.locator_label ?? ""),
                   selected_text: part.content ?? "",
                 })}>定位原文</button>
-              ) : null}
-              </div>
-              );
+              ) : null;
             };
-            const renderAnswerParts = (answerParts: MessagePart[]) => <AnswerParts
-              interactive={interactive} onAction={handleComponentAction} parts={answerParts} renderPart={renderPart} />;
-            const displaySegments = groupPartsForDisplay(parts, {
-              boundary: message.finalAnswerStarted,
-              live: message.status === "streaming",
-            });
-            if (message.role === "user") {
-              return (
-                <AiMessage from="user" key={message.id}>
-                  <div className="user-message-parts-stack">
-                    <UserMessageParts includeStickers parts={parts} />
-                  </div>
-                  {message.content.trim() && message.content !== "[表情]" ? (
-                    <MessageContent>
-                      <p className="whitespace-pre-wrap break-words">{message.content}</p>
-                    </MessageContent>
-                  ) : null}
-                </AiMessage>
-              );
-            }
             return (
-              <AiMessage from="assistant" key={message.id}>
-                <MessageContent className="message-reading-surface message-reading-surface--compact w-full gap-2 overflow-visible" data-message-content>
-                  <MessageReading process={displaySegments.filter(segment => segment.kind === "chain").map(segment => (
-                      <ThinkingChain
-                        chainParts={segment.parts}
-                        completedDurationSec={thinkingDurationSeconds(
-                          message.provider_trace,
-                        )}
-                        finalAnswerStarted={Boolean(
-                          message.finalAnswerStarted,
-                        )}
-                        key={`chain-${message.id}`}
-                        messageStatus={message.status}
-                        renderPart={(part) =>
-                          isReasoningTextPart(part) ? (
-                            <ReasoningSummaryRow
-                              key={part.id}
-                              part={part}
-                              streaming={streaming}
-                            />
-                          ) : (
-                            renderPart(part)
-                          )
-                        }
-                        startedAt={
-                          typeof message.provider_trace.generation_started_at ===
-                          "string"
-                            ? message.provider_trace.generation_started_at
-                            : message.created_at
-                        }
-                        thinkingDurationMs={
-                          message.finalAnswerStarted?.thinkingDurationMs
-                        }
-                        toolCallCount={toolCallCount(parts)}
-                      />
-                  ))}>
-                    {displaySegments.filter(segment => segment.kind === "parts").map(segment => (
-                      <div className="message-answer-segment answer-flow" key={`parts-${message.id}`}>
-                        {renderAnswerParts(segment.parts)}
-                      </div>
-                    ))}
-                  </MessageReading>
-                </MessageContent>
-                {message.role === "assistant" ? (
-                  <StreamStatsBadge messageId={message.id} status={message.status} providerTrace={message.provider_trace} />
-                ) : null}
-              </AiMessage>
+              <RailConversationMessage
+                key={message.id}
+                message={message}
+                interactive={!busy}
+                onAction={handleComponentAction}
+                onOpenProviderSettings={() => navigate(`/w/${workspaceId}/settings/providers`)}
+                renderPartAccessory={renderPartAccessory}
+              />
             );
           })}
         </ConversationContent>
         </PartUIStateProvider>
-        <ConversationScrollButton />
+        <ConversationScrollButton portalTarget={scrollButtonHost} />
       </Conversation>
 
-      {libraryLayout && readingContext}
-      {libraryLayout && fileChips}
-      <form className="document-chat-composer flex-none border-t bg-background px-3 pt-2.5 pb-[max(0.75rem,var(--library-bottom-safe-area,env(safe-area-inset-bottom,0px)))]" onSubmit={(event) => void send(event)}>
+      <RailConversationComposer
+        workspaceId={workspaceId}
+        value={draft}
+        onChange={setDraft}
+        onSubmit={(content) => void send(undefined, content)}
+        onStop={() => void stop()}
+        busy={busy}
+        disabled={Boolean(composerDisabled || uploadingAttachment)}
+        inputRef={composerRef}
+        label="询问当前文档"
+        placeholder="询问这份资料中的内容…"
+        sendLabel="发送文档问题"
+        controls={modelMenu}
+        scrollButtonHostRef={setScrollButtonHost}
+        hasAttachments={pendingStickers.length > 0}
+        onSelectSticker={onSendToFullChat ? undefined : (sticker) => setPendingStickers((current) => current.some((item) => item.id === sticker.id) ? current : [...current, sticker])}
+        onPaste={(event) => {
+          const files = Array.from(event.clipboardData?.files ?? []);
+          if (files.length) {
+            event.preventDefault();
+            void attachLocalFiles(files);
+          }
+        }}
+        startControls={<>
+          {onAddFiles ? (
+            <PromptInputButton
+              aria-label="添加其他资料到对话"
+              disabled={busy || composerDisabled}
+              onClick={onAddFiles}
+              tooltip="添加其他资料到对话"
+              type="button"
+            ><Plus className="size-4" /></PromptInputButton>
+          ) : null}
+          <PromptInputButton
+            aria-label="添加本地附件"
+            disabled={uploadingAttachment || busy || composerDisabled}
+            onClick={() => attachmentInputRef.current?.click()}
+            tooltip="添加本地图片或文件"
+            type="button"
+          >{uploadingAttachment ? <LoaderCircle className="size-4 animate-spin" /> : <Paperclip className="size-4" />}</PromptInputButton>
+        </>}
+      >
+        {libraryLayout && readingContext}
+        {fileChips}
+        <ComposerStickers stickers={pendingStickers} onRemove={(id) => setPendingStickers((current) => current.filter((item) => item.id !== id))} />
+        <input
+          aria-hidden="true"
+          className="hidden"
+          multiple
+          onChange={(event) => {
+            if (event.target.files?.length) void attachLocalFiles(event.target.files);
+            event.currentTarget.value = "";
+          }}
+          ref={attachmentInputRef}
+          type="file"
+        />
         {!providers.isPending && !activeProvider ? (
           <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-amber-800">
             <span>没有可用的真实模型 Provider。</span>
@@ -1545,7 +1508,7 @@ export function DocumentChatPanel({
           <div className="document-chat-attachments" aria-label="待发送图片">
             {allEmbeddedImages.map((image) => (
               <div className="document-chat-attachment" key={image.id}>
-                <button aria-label={`预览 ${image.filename}`} onClick={() => setPreviewImage(image)} type="button">
+                <button aria-label={translateUi("预览 {v0}", "Preview {v0}", { v0: String(image.filename) })} onClick={() => setPreviewImage(image)} type="button">
                   <EmbeddedImagePreview blob={image.blob} filename={image.filename} />
                   <span><strong>{image.filename}</strong><small>{image.id.startsWith("local-img-") ? "本地图片 · 待发送" : "源文件图片 · 待发送"}</small></span>
                 </button>
@@ -1560,119 +1523,7 @@ export function DocumentChatPanel({
             ))}
           </div>
         ) : null}
-        <div className={cn("chat-composer-anchor rounded-xl border bg-background transition-shadow focus-within:border-ring focus-within:ring-1 focus-within:ring-ring", dictation.active && "is-dictating")}>
-          {dictation.active ? (
-            <DictationBar
-              finalizing={dictation.finalizing}
-              level={dictation.level}
-              onCancel={dictation.cancelDictation}
-              onSend={dictation.sendDictation}
-              onStop={dictation.stopDictation}
-            />
-          ) : null}
-          {!libraryLayout && fileChips}
-          <Textarea
-            aria-label="询问当前文档"
-            className={cn(
-              "min-h-14 resize-none border-0 bg-transparent px-3 py-2 text-sm shadow-none focus-visible:ring-0",
-              dictation.active && "pb-14",
-            )}
-            disabled={composerDisabled}
-            onChange={(event) => setDraft(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                void send();
-              }
-            }}
-            onPaste={(event) => {
-              const files = Array.from(event.clipboardData?.files ?? []);
-              if (files.length) {
-                event.preventDefault();
-                void attachLocalFiles(files);
-              }
-            }}
-            placeholder="询问这份资料中的内容…"
-            ref={composerRef}
-            value={draft}
-          />
-          <div aria-hidden={dictation.active || undefined} className={cn("flex items-center justify-between gap-2 px-2.5 pb-2", dictation.active && "invisible")}>
-            <div className="flex min-w-0 items-center gap-1.5">
-              <input
-                aria-hidden="true"
-                className="hidden"
-                multiple
-                onChange={(event) => {
-                  if (event.target.files?.length) void attachLocalFiles(event.target.files);
-                  event.currentTarget.value = "";
-                }}
-                ref={attachmentInputRef}
-                type="file"
-              />
-              {onAddFiles ? (
-                <Button
-                  aria-label="添加其他资料到对话"
-                  className="size-7 rounded-lg text-muted-foreground hover:text-foreground"
-                  onClick={onAddFiles}
-                  size="icon-xs"
-                  title="添加其他资料到对话"
-                  type="button"
-                  variant="ghost"
-                >
-                  <Plus className="size-4" />
-                </Button>
-              ) : null}
-              <Button
-                aria-label="添加本地附件"
-                className="size-7 rounded-lg text-muted-foreground hover:text-foreground"
-                disabled={uploadingAttachment || composerDisabled}
-                onClick={() => attachmentInputRef.current?.click()}
-                size="icon-xs"
-                title="添加本地图片或文件"
-                type="button"
-                variant="ghost"
-              >
-                {uploadingAttachment ? <LoaderCircle className="size-3.5 animate-spin" /> : <Paperclip className="size-3.5" />}
-              </Button>
-              {selection ? (
-                <span className="truncate text-[11px] text-muted-foreground">
-                  {selection.locator_label}
-                </span>
-              ) : null}
-            </div>
-            <div className="flex items-center gap-1">
-              <Button
-                aria-label={dictation.isListening ? "停止语音输入" : "开始语音输入"}
-                aria-pressed={dictation.isListening}
-                className="chat-composer__microphone size-8 rounded-lg text-muted-foreground hover:text-foreground"
-                disabled={busy || composerDisabled}
-                onClick={dictation.toggleDictation}
-                size="icon-sm"
-                title={dictation.isListening ? "停止语音输入" : "语音输入"}
-                type="button"
-                variant="ghost"
-              >
-                <Mic className="size-4" />
-              </Button>
-              {status === "submitted" || status === "streaming" ? (
-                <Button aria-label="停止生成" className="size-8 rounded-lg" onClick={() => void stop()} size="icon-sm" type="button" variant="secondary">
-                  <Square className="size-3.5" color="#111" fill="#111" strokeWidth={0} />
-                </Button>
-              ) : (
-                <Button
-                  aria-label="发送文档问题"
-                  className="size-8 rounded-lg"
-                  disabled={!draft.trim() || composerDisabled}
-                  size="icon-sm"
-                  type="submit"
-                >
-                  <ArrowUp className="size-4" />
-                </Button>
-              )}
-            </div>
-          </div>
-        </div>
-      </form>
+      </RailConversationComposer>
       <Dialog onOpenChange={(open) => { if (!open) setPreviewImage(null); }} open={Boolean(previewImage)}>
         <DialogContent className="max-w-4xl">
           <DialogTitle className="truncate text-sm"><ImageIcon className="mr-2 inline size-4" />{previewImage?.filename}</DialogTitle>

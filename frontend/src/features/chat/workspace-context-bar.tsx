@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { FileText, Pin, X } from "lucide-react";
 import {
   useWorkspaceContextBridge,
@@ -17,6 +18,7 @@ function formatLocationTag(location: Record<string, unknown>): string {
 }
 
 export function WorkspaceContextBar() {
+  useUiLocale();
   const { activeResource, selection, pinnedReferences, excludedReadingFiles } =
     useWorkspaceContextBridge();
 
@@ -28,7 +30,7 @@ export function WorkspaceContextBar() {
   const autoLocation = activeResource ? formatLocationTag(activeResource.location) : "";
 
   return (
-    <div className="workspace-context-bar" aria-label="右侧工作区上下文">
+    <div className="workspace-context-bar" aria-label={translateUi("右侧工作区上下文", "Right workspace context")}>
       {pinnedReferences.map((ref) => {
         const loc = formatLocationTag(ref.location);
         const snippet = ref.selected_text
@@ -61,7 +63,7 @@ export function WorkspaceContextBar() {
       {showAutoChip && activeResource ? (
         <span
           className="workspace-context-chip"
-          title="自动跟随右侧当前阅读位置，发送消息时冻结上下文"
+          title={translateUi("自动跟随右侧当前阅读位置，发送消息时冻结上下文", "Follows the reading position on the right and freezes context when sending")}
         >
           <span className="workspace-context-chip__dot" aria-hidden="true" />
           <FileText className="size-3 shrink-0" />
@@ -73,8 +75,8 @@ export function WorkspaceContextBar() {
           <button
             type="button"
             className="workspace-context-chip__action"
-            aria-label="固定当前阅读位置到对话"
-            title="固定到对话（翻页后仍保留）"
+            aria-label={translateUi("固定当前阅读位置到对话", "Pin current reading position to conversation")}
+            title={translateUi("固定到对话（翻页后仍保留）", "Pin to conversation (kept when changing pages)")}
             onClick={() =>
               workspaceContextBridge.pinReference({
                 kind: activeResource.kind,
@@ -90,8 +92,8 @@ export function WorkspaceContextBar() {
           <button
             type="button"
             className="workspace-context-chip__action"
-            aria-label="从对话中移除当前阅读文件"
-            title="从对话中移除，可在文件预览中重新添加"
+            aria-label={translateUi("从对话中移除当前阅读文件", "Remove current reading file from conversation")}
+            title={translateUi("从对话中移除，可在文件预览中重新添加", "Remove from conversation; add it again from the file preview")}
             onClick={() => workspaceContextBridge.setFileReadingIncluded(activeResource.id, false)}
           >
             <X className="size-3" />

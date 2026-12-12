@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useState } from "react";
 import { AlertTriangle, History, LoaderCircle, RotateCcw, Trash2 } from "lucide-react";
 
@@ -31,6 +32,7 @@ export function CheckpointRewindDialog({
   onOpenChange: (open: boolean) => void;
   onRewound?: (result: CheckpointRewindResult) => void;
 }) {
+  useUiLocale();
   const [loading, setLoading] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +53,7 @@ export function CheckpointRewindDialog({
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "加载文件回退预览失败");
+          setError(err instanceof Error ? err.message : translateUi("加载文件回退预览失败", "Failed to load file rewind preview"));
         }
       })
       .finally(() => {
@@ -79,18 +81,18 @@ export function CheckpointRewindDialog({
         .filter(Boolean)
         .join("，");
       if (result.conflicts.length) {
-        toast.warning("沙箱文件已部分回退（存在冲突跳过）", {
-          description: summary || "存在冲突文件未覆盖",
+        toast.warning(translateUi("沙箱文件已部分回退（存在冲突跳过）", "Sandbox files partially restored (conflicts skipped)"), {
+          description: summary || translateUi("存在冲突文件未覆盖", "Conflicting files were not overwritten"),
         });
       } else {
-        toast.success("沙箱文件已回退", {
-          description: summary || "没有需要变更的文件",
+        toast.success(translateUi("沙箱文件已回退", "Sandbox files restored"), {
+          description: summary || translateUi("没有需要变更的文件", "No files need changing"),
         });
       }
       onRewound?.(result);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "文件回退失败");
+      setError(err instanceof Error ? err.message : translateUi("文件回退失败", "Failed to restore files"));
     } finally {
       setExecuting(false);
     }
@@ -104,17 +106,17 @@ export function CheckpointRewindDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <History className="size-4" />
-            回退沙箱工作区文件到该轮之前
+            {translateUi("回退沙箱工作区文件到该轮之前", "Restore sandbox files to before this turn")}
           </DialogTitle>
           <DialogDescription>
-            系统已核对当前文件哈希；若文件在记录后被二次修改，将自动标记冲突并跳过，不会静默覆盖。
+            {translateUi("系统已核对当前文件哈希；若文件在记录后被二次修改，将自动标记冲突并跳过，不会静默覆盖。", "Current file hashes have been checked. Files modified again since the checkpoint will be marked as conflicts and skipped, never silently overwritten.")}
           </DialogDescription>
         </DialogHeader>
 
         {loading ? (
           <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin" />
-            正在计算受影响文件与冲突状态…
+            {translateUi("正在计算受影响文件与冲突状态…", "Checking affected files and conflicts…")}
           </div>
         ) : error ? (
           <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive" role="alert">
@@ -124,14 +126,14 @@ export function CheckpointRewindDialog({
           <div className="space-y-3">
             <div className="flex flex-wrap gap-2 text-xs">
               <span className="rounded-md bg-muted px-2 py-1 font-medium">
-                恢复旧版本：{preview.restore_count}
+                {translateUi("恢复旧版本：", "Restore previous version: ")}{preview.restore_count}
               </span>
               <span className="rounded-md bg-muted px-2 py-1 font-medium">
-                删除新建文件：{preview.delete_count}
+                {translateUi("删除新建文件：", "Delete new files: ")}{preview.delete_count}
               </span>
               {preview.conflict_count > 0 ? (
                 <span className="rounded-md bg-amber-500/15 px-2 py-1 font-medium text-amber-700 dark:text-amber-300">
-                  冲突将跳过：{preview.conflict_count}
+                  {translateUi("冲突将跳过：", "Skip conflicts: ")}{preview.conflict_count}
                 </span>
               ) : null}
             </div>
@@ -147,21 +149,21 @@ export function CheckpointRewindDialog({
                     {item.conflict ? (
                       <span className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
                         <AlertTriangle className="size-3" />
-                        冲突跳过
+                        {translateUi("冲突跳过", "Conflict skipped")}
                       </span>
                     ) : item.action === "delete" ? (
                       <span className="inline-flex shrink-0 items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
                         <Trash2 className="size-3" />
-                        删除新建
+                        {translateUi("删除新建", "Delete new file")}
                       </span>
                     ) : item.action === "restore" ? (
                       <span className="inline-flex shrink-0 items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                         <RotateCcw className="size-3" />
-                        恢复前像
+                        {translateUi("恢复前像", "Restore previous state")}
                       </span>
                     ) : (
                       <span className="shrink-0 text-[10px] text-muted-foreground">
-                        无需变更
+                        {translateUi("无需变更", "No changes needed")}
                       </span>
                     )}
                   </div>
@@ -183,14 +185,14 @@ export function CheckpointRewindDialog({
             size="sm"
             variant="outline"
           >
-            取消
+            {translateUi("取消", "Cancel")}
           </Button>
           <Button
             disabled={loading || executing || !preview || actionableCount === 0}
             onClick={() => void handleConfirm()}
             size="sm"
           >
-            {executing ? "回退中…" : `确认安全回退 (${actionableCount})`}
+            {executing ? translateUi("回退中…", "Restoring…") : `确认安全回退 (${actionableCount})`}
           </Button>
         </DialogFooter>
       </DialogContent>

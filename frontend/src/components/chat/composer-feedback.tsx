@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useCallback, useRef, useState } from 'react'
 import { CircleAlert, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -19,12 +20,13 @@ export function useComposerFeedback(scope: string) {
 }
 
 export function ComposerFeedback({ id, notice, onDismiss }: { id: string; notice: ComposerNotice; onDismiss?: () => void }) {
+  useUiLocale();
   return (
     <div id={id} className="composer-feedback" role="status" aria-live="polite" data-tone={notice.tone ?? 'info'}>
       <CircleAlert size={16} aria-hidden="true" className="composer-feedback__icon" />
       <span className="composer-feedback__message">{notice.message}</span>
       {notice.action ? <Button type="button" variant="ghost" size="sm" onClick={notice.action.onClick}>{notice.action.label}</Button> : null}
-      {onDismiss ? <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭提示" onClick={onDismiss}><X size={14} /></Button> : null}
+      {onDismiss ? <Button type="button" variant="ghost" size="icon-sm" aria-label={translateUi("关闭提示", "Dismiss notice")} onClick={onDismiss}><X size={14} /></Button> : null}
     </div>
   )
 }

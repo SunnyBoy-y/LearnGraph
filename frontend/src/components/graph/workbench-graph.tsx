@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Background, BackgroundVariant, MiniMap, ReactFlow, ViewportPortal, type Edge, type NodeProps, type ReactFlowInstance, type Viewport } from "@xyflow/react";
 import { Box, Download, GitFork, LayoutDashboard, Lock, Maximize2, Minus, Plus, RotateCcw, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
@@ -74,6 +75,7 @@ function WorkbenchCard({
   onExplore,
   onToggleCollapse,
 }: CardProps) {
+  useUiLocale();
   const { data } = node;
   const profile = resolveNodeTypeProfile(data.nodeType, { root: data.root });
   const status = statusOf(node);
@@ -90,7 +92,7 @@ function WorkbenchCard({
     actions: () => [
       ...(onSelect ? [{ id: "open", label: "查看节点", run: onSelect }] : []),
       ...(onStudy && !locked ? [{ id: "study", label: NODE_PRIMARY_ACTIONS[profile.id], run: onStudy }] : []),
-      ...(onExplore && !data.root ? [{ id: "explore", label: "深挖", run: onExplore }] : []),
+      ...(onExplore && !data.root ? [{ id: "explore", label: translateUi("深挖", "Explore deeper"), run: onExplore }] : []),
       ...(hasChildren && onToggleCollapse ? [{ id: "collapse", label: collapsed ? "展开子节点" : "折叠子节点", run: onToggleCollapse }] : []),
     ],
   } : undefined);
@@ -129,14 +131,14 @@ function WorkbenchCard({
     />
     <div className="wb-card__meta">
       <span className={cn("wb-card__type", `knowledge-node__type--${profile.tone}`)}><Icon aria-hidden="true" />{lod !== "far" && profile.label}</span>
-      {levelLabel && <span className="wb-card__level" title="知识层级">{levelLabel}</span>}
-      {data.hasLearningPage && lod !== "far" && <Sparkles aria-label="已生成交互页" />}
-      {locked && <Lock aria-label="未解锁" />}
+      {levelLabel && <span className="wb-card__level" title={translateUi("知识层级", "Knowledge level")}>{levelLabel}</span>}
+      {data.hasLearningPage && lod !== "far" && <Sparkles aria-label={translateUi("已生成交互页", "Interactive page ready")} />}
+      {locked && <Lock aria-label={translateUi("未解锁", "Locked")} />}
       {data.planMarker && lod !== "far" && <span className="wb-card__plan">{data.planMarker.label}</span>}
     </div>
     <strong className="wb-card__label">{data.label}</strong>
     {lod !== "far" && data.description && <p className="wb-card__summary" title={data.description}>{data.description}</p>}
-    {lod !== "far" && !data.description && childCount ? <p className="wb-card__summary">{childCount} 个子概念</p> : null}
+    {lod !== "far" && !data.description && childCount ? <p className="wb-card__summary">{childCount} {translateUi("个子概念", " child concepts")}</p> : null}
     <div className="wb-card__footer">
       <span className={cn("wb-card__status", `is-${status.tone}`)} title={statusLabel}>
         <i aria-hidden="true" className="wb-card__status-dot" />
@@ -144,7 +146,7 @@ function WorkbenchCard({
       </span>
       {lod === "normal" && (
       <div className="wb-card__actions">
-        {!data.root && onExplore && <button type="button" className="wb-card__study nodrag nopan" onClick={event => { event.stopPropagation(); onExplore(); }}>深挖</button>}
+        {!data.root && onExplore && <button type="button" className="wb-card__study nodrag nopan" onClick={event => { event.stopPropagation(); onExplore(); }}>{translateUi("深挖", "Explore deeper")}</button>}
         {onStudy && !locked && <button type="button" className="wb-card__study nodrag nopan" onClick={event => { event.stopPropagation(); onStudy(); }}>{NODE_PRIMARY_ACTIONS[profile.id]}</button>}
       </div>
       )}
@@ -318,6 +320,7 @@ type WorkbenchGraphProps = Pick<KnowledgeGraphProps, "currentId" | "edges" | "ma
 };
 
 export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEdges = EMPTY_EDGES, currentId, matchIds, multiple, onCanvasApi, onSelect, onSelectionChange, onStudy, onOpenExplore, selectedId, selectedIds, title, graphId, legend, maxDepth = Infinity, depthById }: WorkbenchGraphProps) {
+  useUiLocale();
   const nodes = useMemo(() => sourceNodes.filter(node => (depthById?.get(node.id) ?? 0) <= maxDepth), [sourceNodes, depthById, maxDepth]);
   const [view, setView] = useState<WorkbenchView>("route");
   const [flow, setFlow] = useState<ReactFlowInstance<KnowledgeNode> | null>(null);
@@ -765,8 +768,8 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
   const completed = nodes.filter(node => node.id !== layout.rootId && statusOf(node).id === "mastered").length;
   const total = nodes.length - Number(Boolean(goal));
   return <div ref={frame} className="wb-graph" data-graph-view={view}>
-    <div className="wb-graph__toolbar" aria-label="图谱视图操作">
-      <div className="wb-graph__modes" aria-label="切换图谱视图" role="group">
+    <div className="wb-graph__toolbar" aria-label={translateUi("图谱视图操作", "Graph view actions")}>
+      <div className="wb-graph__modes" aria-label={translateUi("切换图谱视图", "Switch graph view")} role="group">
         {MODES.map(({ id, label, icon: Icon }) => <Button key={id} variant={view === id ? "secondary" : "ghost"} aria-label={label} aria-pressed={view === id} size="sm" title={label} onClick={() => setView(id)}><Icon /><span>{label}</span></Button>)}
       </div>
       {view === "route" && hasAssociationEdges && <div className="wb-graph__tools">
@@ -781,19 +784,19 @@ export function WorkbenchGraph({ nodes: sourceNodes, edges = EMPTY_EDGES, planEd
         </Button>
       </div>}
       {view !== "catalog" && <div className="wb-graph__tools">
-        <Button aria-label="缩小图谱" size="icon-sm" variant="ghost" onClick={() => zoomBy(.8)}><ZoomOut /></Button>
-        <output ref={zoomOutputRef} title="缩放比例">{Math.round(viewportRef.current.zoom * 100)}%</output>
-        <Button aria-label="放大图谱" size="icon-sm" variant="ghost" onClick={() => zoomBy(1.25)}><ZoomIn /></Button>
-        <Button aria-label="适应画布" size="icon-sm" title="适应画布" variant="ghost" onClick={fit}><Maximize2 /></Button>
-        <DropdownMenu><DropdownMenuTrigger asChild><Button aria-label="导出图谱" size="icon-sm" variant="ghost"><Download /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => void exportView("svg")}>导出为 SVG（矢量）</DropdownMenuItem><DropdownMenuItem onSelect={() => void exportView("png")}>导出为 PNG（高清）</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
-        <Button aria-label="整理布局" size="sm" title="自动整理节点布局" variant="ghost" onClick={organizeLayout}><RotateCcw /><span>整理布局</span></Button>
+        <Button aria-label={translateUi("缩小图谱", "Zoom out graph")} size="icon-sm" variant="ghost" onClick={() => zoomBy(.8)}><ZoomOut /></Button>
+        <output ref={zoomOutputRef} title={translateUi("缩放比例", "Zoom level")}>{Math.round(viewportRef.current.zoom * 100)}%</output>
+        <Button aria-label={translateUi("放大图谱", "Zoom in graph")} size="icon-sm" variant="ghost" onClick={() => zoomBy(1.25)}><ZoomIn /></Button>
+        <Button aria-label={translateUi("适应画布", "Fit canvas")} size="icon-sm" title={translateUi("适应画布", "Fit canvas")} variant="ghost" onClick={fit}><Maximize2 /></Button>
+        <DropdownMenu><DropdownMenuTrigger asChild><Button aria-label={translateUi("导出图谱", "Export graph")} size="icon-sm" variant="ghost"><Download /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => void exportView("svg")}>{translateUi("导出为 SVG（矢量）", "Export as SVG (vector)")}</DropdownMenuItem><DropdownMenuItem onSelect={() => void exportView("png")}>{translateUi("导出为 PNG（高清）", "Export as PNG (high resolution)")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
+        <Button aria-label={translateUi("整理布局", "Arrange layout")} size="sm" title={translateUi("自动整理节点布局", "Auto-arrange node layout")} variant="ghost" onClick={organizeLayout}><RotateCcw /><span>{translateUi("整理布局", "Arrange layout")}</span></Button>
       </div>}
     </div>
     {legend ? <aside className="wb-graph__legend">{legend}</aside> : null}
     {view === "catalog" ? <div ref={catalog} className="wb-catalog">
-      <header><h2>全部学习节点</h2><span>{nodes.length} 个节点</span></header>
-      {goal && <div className="wb-catalog__goal"><WorkbenchCard node={present(goal)} active={chosen.has(goal.id)} lod="normal" onSelect={() => select(goal)} /><div><Progress className="h-2 flex-1" value={total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0} aria-label="已掌握节点" /> <span>{completed} / {total}</span></div></div>}
-      {layout.groups.map(group => <section key={group.label}><h3>{group.label} · {group.ids.length} 个节点</h3><div className="wb-catalog__grid">
+      <header><h2>{translateUi("全部学习节点", "All learning nodes")}</h2><span>{nodes.length} {translateUi("个节点", " nodes")}</span></header>
+      {goal && <div className="wb-catalog__goal"><WorkbenchCard node={present(goal)} active={chosen.has(goal.id)} lod="normal" onSelect={() => select(goal)} /><div><Progress className="h-2 flex-1" value={total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0} aria-label={translateUi("已掌握节点", "Mastered nodes")} /> <span>{completed} / {total}</span></div></div>}
+      {layout.groups.map(group => <section key={group.label}><h3>{group.label} · {group.ids.length} {translateUi("个节点", " nodes")}</h3><div className="wb-catalog__grid">
         {group.ids.map(id => { const node = catalogItems.get(id)!; return <WorkbenchCard key={id} node={present(node)} active={chosen.has(id)} lod="normal" onSelect={() => select(node)} onStudy={!multiple && onStudy ? () => onStudy({ ...node.data, id }) : undefined} />; })}
       </div></section>)}
     </div> : <>

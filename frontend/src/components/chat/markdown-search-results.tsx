@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import type { ComponentProps } from "react";
 import type { Element, ElementContent } from "hast";
 import { Globe } from "lucide-react";
@@ -53,6 +54,7 @@ function searchResult(item: Element): SearchResult | undefined {
 }
 
 function MarkdownResourceList({ ordered, node, children, className, ...props }: ListProps & { ordered: boolean }) {
+  useUiLocale();
   const listItems = node ? nonEmpty(node.children) : [];
   const results = listItems.map((item) => item.type === "element" && item.tagName === "li" ? searchResult(item) : undefined);
   if (results.length < 2 || results.some((item) => !item)) {
@@ -63,8 +65,8 @@ function MarkdownResourceList({ ordered, node, children, className, ...props }: 
   const items = results as SearchResult[];
   const domains = [...new Set(items.map((item) => new URL(item.href).hostname.replace(/^www\./, "")))];
   return (
-    <section className="message-search-results" aria-label="相关参考资料">
-      <header className="message-search-results-heading"><Globe aria-hidden="true" /><strong>相关参考资料</strong></header>
+    <section className="message-search-results" aria-label={translateUi("相关参考资料", "Related references")}>
+      <header className="message-search-results-heading"><Globe aria-hidden="true" /><strong>{translateUi("相关参考资料", "Related references")}</strong></header>
       <ul className="message-search-results-list">
         {items.map((item, index) => (
           <li className="message-search-result" key={`${index}:${item.href}`}>
@@ -76,7 +78,7 @@ function MarkdownResourceList({ ordered, node, children, className, ...props }: 
           </li>
         ))}
       </ul>
-      <footer className="message-search-results-footer"><span title={domains.join("、")}>来源：{domains.join("、")}</span><span>共 {items.length} 个链接</span></footer>
+      <footer className="message-search-results-footer"><span title={domains.join("、")}>{translateUi("来源：", "Source: ")}{domains.join("、")}</span><span>{translateUi("共", "Total ")} {items.length} {translateUi("个链接", " links")}</span></footer>
     </section>
   );
 }

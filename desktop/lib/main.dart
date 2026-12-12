@@ -102,7 +102,7 @@ class _DesktopHomeState extends State<DesktopHome> {
       pendingLog = log;
       log.writeln(DateTime.now().toIso8601String());
       final host = await Process.start(python,
-          ['-I', '-u', entry, rootPath, '$bundle\\ui'],
+          ['-I', '-u', entry, rootPath, '$bundle\\ui', '--port', '0'],
           workingDirectory: bundle);
       if (!mounted) {
         unawaited(host.stdin.close());
@@ -119,8 +119,16 @@ class _DesktopHomeState extends State<DesktopHome> {
       });
       unawaited(host.exitCode.then((code) async {
         if (!ready.isCompleted) ready.completeError(StateError('本地服务退出（代码 $code）。'));
-        if (mounted && identical(_host, host) && !_starting) {
-          setState(() => _message = '本地服务已退出，请返回首页重试。');
+        if (mounted && identical(_host, host)) {
+          _host = null;
+          try {
+            await desktopChannel.invokeMethod<void>('closeWorkspace');
+          } on PlatformException {
+            // The native window may already be closing.
+          }
+          if (mounted) {
+            setState(() => _message = '本地服务已退出（代码 $code），请重新打开本地工作区。');
+          }
         }
         await output.cancel();
         await errors.cancel();

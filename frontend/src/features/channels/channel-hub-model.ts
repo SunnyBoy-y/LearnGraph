@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi } from '@/lib/i18n'
 import type { ChannelConversationSummary, ChannelMessageItem, ChannelMessagePartItem } from '@/api/channels'
 
 export type ResourceState = 'generated' | 'stored' | 'unavailable'
@@ -67,7 +69,7 @@ function isYesterday(date: Date, now: Date): boolean {
 export function formatExactTime(iso: string | null): string {
   const date = parseIsoDate(iso)
   if (!date) return ''
-  return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  return date.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 }
 
 export function formatCompactListTime(iso: string | null, now = new Date()): string {
@@ -77,12 +79,12 @@ export function formatCompactListTime(iso: string | null, now = new Date()): str
     return formatExactTime(iso)
   }
   if (isYesterday(date, now)) {
-    return '昨天'
+    return translateUi("昨天", "Yesterday")
   }
   if (date.getFullYear() === now.getFullYear()) {
-    return date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+    return date.toLocaleDateString(uiLocale(), { month: 'numeric', day: 'numeric' })
   }
-  return date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric' })
+  return date.toLocaleDateString(uiLocale(), { year: 'numeric', month: 'numeric', day: 'numeric' })
 }
 
 export function formatTimeDivider(iso: string | null, now = new Date()): string {
@@ -132,7 +134,7 @@ export function resolveMessageSource(
   const archived = Boolean(msg.source_session_id && !msg.source_session_exists)
 
   if (rawKind === 'scheduled_task') {
-    const title = msg.source_title?.trim() || '定时任务'
+    const title = msg.source_title?.trim() || translateUi("定时任务", "Scheduled tasks")
     return {
       kind: 'scheduled_task',
       label: title.startsWith('定时任务') ? title : `定时任务 · ${title}`,
@@ -155,7 +157,7 @@ export function resolveMessageSource(
   }
 
   if (isCrossSession) {
-    const title = msg.source_title?.trim() || '来源会话'
+    const title = msg.source_title?.trim() || translateUi("来源会话", "Source conversation")
     return {
       kind: 'agent_session',
       label: `来自会话 · ${title}`,
@@ -276,7 +278,7 @@ export function getPartSubtitle(part: ChannelMessagePartItem): string {
   if (name.endsWith('.md') || mime === 'text/markdown') return 'Markdown 文档'
   if (name.endsWith('.pdf') || mime === 'application/pdf') return 'PDF 文档'
   if (name.endsWith('.html') || name.endsWith('.htm') || mime === 'text/html') return 'HTML 交互文档'
-  if (isRasterImagePart(part)) return '图片'
+  if (isRasterImagePart(part)) return translateUi("图片", "Images")
   if (part.part_type === 'audio') return '语音消息'
   if (part.part_type === 'video') return '视频文件'
   if (part.part_type === 'card') return '富文本卡片'

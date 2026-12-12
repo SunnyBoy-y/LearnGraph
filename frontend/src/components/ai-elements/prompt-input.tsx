@@ -1,5 +1,8 @@
 "use client";
 
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
+
+
 import {
   Command,
   CommandEmpty,
@@ -981,16 +984,16 @@ export const PromptInput = ({
 export type PromptInputBodyProps = HTMLAttributes<HTMLDivElement>;
 
 function attachmentPresentation(file: FileUIPart) {
-  const filename = file.filename ?? "未命名附件";
+  const filename = file.filename ?? translateUi("未命名附件", "Untitled attachment");
   const extension = filename.split(".").pop()?.toLocaleLowerCase() ?? "";
   if (file.mediaType?.startsWith("image/")) {
-    return { Icon: ImageIcon, kind: "图片", tone: "image" };
+    return { Icon: ImageIcon, kind: translateUi("图片", "Images"), tone: "image" };
   }
   if (["xls", "xlsx", "csv", "tsv"].includes(extension)) {
-    return { Icon: FileSpreadsheetIcon, kind: "表格", tone: "sheet" };
+    return { Icon: FileSpreadsheetIcon, kind: translateUi("表格", "Spreadsheet"), tone: "sheet" };
   }
   if (["ppt", "pptx", "key"].includes(extension)) {
-    return { Icon: PresentationIcon, kind: "演示文稿", tone: "slides" };
+    return { Icon: PresentationIcon, kind: translateUi("演示文稿", "Presentation"), tone: "slides" };
   }
   if (["zip", "rar", "7z", "tar", "gz"].includes(extension)) {
     return { Icon: FileArchiveIcon, kind: "压缩包", tone: "archive" };
@@ -999,11 +1002,11 @@ function attachmentPresentation(file: FileUIPart) {
     return { Icon: FileTextIcon, kind: "PDF", tone: "pdf" };
   }
   if (["doc", "docx", "md", "txt", "rtf"].includes(extension)) {
-    return { Icon: FileTextIcon, kind: "文档", tone: "document" };
+    return { Icon: FileTextIcon, kind: translateUi("文档", "Document"), tone: "document" };
   }
   return {
     Icon: FileTextIcon,
-    kind: extension ? extension.toLocaleUpperCase() : "文件",
+    kind: extension ? extension.toLocaleUpperCase() : translateUi("文件", "File"),
     tone: "file",
   };
 }
@@ -1026,6 +1029,7 @@ export const PromptInputAttachments = ({
   portalTarget,
   ...props
 }: PromptInputAttachmentsProps) => {
+  useUiLocale();
   const attachments = usePromptInputAttachments();
   const [preview, setPreview] = useState<(FileUIPart & { localFile?: File }) | null>(null);
   const imagePreview = preview && resolveFilePreviewKind(preview.filename ?? "", preview.mediaType) === "image" && preview.url
@@ -1034,7 +1038,7 @@ export const PromptInputAttachments = ({
   if (!attachments.files.length && !children) return null;
   const row = (
     <div
-      aria-label="待发送附件"
+      aria-label={translateUi("待发送附件", "Pending attachments")}
       className={cn("prompt-attachments", className)}
       {...props}
     >
@@ -1043,7 +1047,7 @@ export const PromptInputAttachments = ({
         return (
         <div className="prompt-attachment" data-tone={presentation.tone} key={file.id}>
           <button
-            aria-label={`预览附件 ${file.filename ?? "未命名附件"}`}
+            aria-label={`预览附件 ${file.filename ?? translateUi("未命名附件", "Untitled attachment")}`}
             className="prompt-attachment__open"
             onClick={() => setPreview(file)}
             type="button"
@@ -1056,14 +1060,14 @@ export const PromptInputAttachments = ({
             )}
           </span>
           <span className="prompt-attachment__copy">
-            <strong title={file.filename ?? "未命名附件"}>
-              {file.filename ?? "未命名附件"}
+            <strong title={file.filename ?? translateUi("未命名附件", "Untitled attachment")}>
+              {file.filename ?? translateUi("未命名附件", "Untitled attachment")}
             </strong>
             <small>{presentation.kind}</small>
           </span>
           </button>
           <button
-            aria-label={`移除附件 ${file.filename ?? "未命名附件"}`}
+            aria-label={translateUi("移除附件 {v0}", "Remove attachment {v0}", { v0: String(file.filename ?? translateUi("未命名附件", "Untitled attachment")) })}
             className="prompt-attachment__remove"
             onClick={() => attachments.remove(file.id)}
             type="button"
@@ -1077,7 +1081,7 @@ export const PromptInputAttachments = ({
       {imagePreview ? (
         <ImageLightbox
           alt={imagePreview.filename ?? "附件预览"}
-          dialogTitle={`预览附件 ${imagePreview.filename ?? "未命名附件"}`}
+          dialogTitle={`预览附件 ${imagePreview.filename ?? translateUi("未命名附件", "Untitled attachment")}`}
           onOpenChange={(open) => { if (!open) setPreview(null); }}
           open
           src={imagePreview.url}
@@ -1090,7 +1094,7 @@ export const PromptInputAttachments = ({
         mimeType={preview?.mediaType}
         open={Boolean(preview) && !imagePreview}
         onOpenChange={(open) => { if (!open) setPreview(null); }}
-        description="待发送附件 · 内置预览"
+        description={translateUi("待发送附件 · 内置预览", "Pending attachment · Built-in preview")}
       />
     </div>
   );
@@ -1106,11 +1110,12 @@ export function PromptInputTextAttachment({
   onInsert: () => void;
   onRemove: () => void;
 }) {
+  useUiLocale();
   const summary = text.slice(0, 200).replace(/\s+/g, " ").trim() || "粘贴的文本";
   return (
     <div className="prompt-attachment prompt-attachment--text" data-tone="document">
       <button
-        aria-label="在文本框中显示"
+        aria-label={translateUi("在文本框中显示", "Show in composer")}
         className="prompt-attachment__open"
         onClick={onInsert}
         type="button"
@@ -1121,16 +1126,16 @@ export function PromptInputTextAttachment({
         <span className="prompt-attachment__copy">
           <strong>{summary}</strong>
           <small className="prompt-attachment__text-action">
-            <span>在文本框中显示</span>
+            <span>{translateUi("在文本框中显示", "Show in composer")}</span>
             <ChevronRightIcon aria-hidden="true" />
           </small>
         </span>
       </button>
       <button
-        aria-label="移除粘贴的文本"
+        aria-label={translateUi("移除粘贴的文本", "Remove pasted text")}
         className="prompt-attachment__remove"
         onClick={onRemove}
-        title="移除粘贴的文本"
+        title={translateUi("移除粘贴的文本", "Remove pasted text")}
         type="button"
       >
         <XIcon className="size-3.5" />

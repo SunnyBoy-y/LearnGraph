@@ -440,6 +440,11 @@ def _execute_claimed_job(queue, job, settings, on_heartbeat):
                 from app.services.channel_task_runner import execute_task_job
 
                 execute_task_job(queue, job)
+            elif job.kind == "im.stop_card":
+                from app.services.im_reply_control import finish_stopped_card
+
+                finish_stopped_card(db, str(job.payload["id"]), settings)
+                queue.complete(job)
             elif job.kind in {"im.process", "im.send"}:
                 from app.services.im_channels import deliver, process
 

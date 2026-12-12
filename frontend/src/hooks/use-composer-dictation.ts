@@ -1,3 +1,4 @@
+import { tx as translateUi, getLocale as uiLocale } from '@/lib/i18n'
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -281,7 +282,7 @@ export function useComposerDictation({
 
     if (asrAvailable && dictationOrchestratorSupported()) {
       if (!asrRealtimeConfigured && !storedProvider) {
-        toast.error("尚未配置文件/分段转写模型");
+        toast.error(translateUi("尚未配置文件/分段转写模型", "No file or segment transcription model configured"));
         return;
       }
       const asrLanguageValue =
@@ -302,7 +303,7 @@ export function useComposerDictation({
           if (sessionTokenRef.current === token) setLevel(nextLevel);
         },
         transcribeSegment: async (segment) => {
-          if (!storedProvider) throw new Error("尚未配置文件/分段转写模型");
+          if (!storedProvider) throw new Error(translateUi("尚未配置文件/分段转写模型", "No file or segment transcription model configured"));
           return (
             await sessionsApi.transcribeDictationSegment(segment, {
               provider_id: storedProvider.id,
@@ -325,7 +326,7 @@ export function useComposerDictation({
         onDegrade: (message) => {
           if (sessionTokenRef.current !== token) return;
           toast.message(message, {
-            description: "已定稿文本会保留，可直接继续说话。",
+            description: translateUi("已定稿文本会保留，可直接继续说话。", "Finalized text will be kept. You can continue speaking."),
           });
           interimTextRef.current = "";
           applyToDraft();
@@ -361,7 +362,7 @@ export function useComposerDictation({
           toast.error(
             error instanceof Error && error.message
               ? error.message
-              : "无法启动语音转写",
+              : translateUi("无法启动语音转写", "Unable to start transcription"),
           );
         });
       return;
@@ -374,13 +375,13 @@ export function useComposerDictation({
     const SpeechRecognition =
       speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      toast.message("当前浏览器不支持语音转写", {
+      toast.message(translateUi("当前浏览器不支持语音转写", "This browser does not support transcription"), {
         description:
-          "语音输入需要 Chrome 或 Edge。也可以在工作区设置中配置转写模型，改由云端 ASR 提供语音输入。",
+          translateUi("语音输入需要 Chrome 或 Edge。也可以在工作区设置中配置转写模型，改由云端 ASR 提供语音输入。", "Voice input requires Chrome or Edge. You can also configure a transcription model in workspace settings to use cloud ASR."),
         duration: 8000,
         action: workspaceId
           ? {
-              label: "前往设置",
+              label: translateUi("前往设置", "Open settings"),
               onClick: () => void navigate(`/w/${workspaceId}/settings/providers`),
             }
           : undefined,
@@ -414,7 +415,7 @@ export function useComposerDictation({
         event.error === "service-not-allowed"
       ) {
         stopRequestedRef.current = true;
-        toast.error("未获得麦克风权限");
+        toast.error(translateUi("未获得麦克风权限", "Microphone access denied"));
       } else if (event.error === "aborted") {
         stopRequestedRef.current = true;
       }
@@ -431,7 +432,7 @@ export function useComposerDictation({
       } catch {
         speechRef.current = null;
         finishSession(token);
-        toast.message("语音转写已停止", { description: "请稍后再试。" });
+        toast.message(translateUi("语音转写已停止", "Transcription stopped"), { description: translateUi("请稍后再试。", "Please try again later.") });
       }
     };
 
@@ -441,7 +442,7 @@ export function useComposerDictation({
       setIsListening(true);
     } catch {
       speechRef.current = null;
-      toast.error("无法启动语音转写");
+      toast.error(translateUi("无法启动语音转写", "Unable to start transcription"));
     }
   }, [
     appendFinal,
@@ -460,8 +461,7 @@ export function useComposerDictation({
     realtimeModel,
     realtimeProvider,
     storedProvider,
-    workspaceId,
-  ]);
+    workspaceId, uiLocale()]);
 
   const toggleDictation = useCallback(() => {
     if (isListening) {

@@ -10,10 +10,19 @@ from app.services.authorization import AuthorizationService
 from app.services.skill_sandbox_run import SkillSandboxRunService
 
 
-def skill_script_tool_definition() -> dict[str, Any]:
+def skill_script_tool_definition(*, native=False) -> dict[str, Any]:
     return {"type": "function", "function": {
         "name": "lg_skill_run_script",
         "description": (
+            "Execute an original scripts/ file from an authorized Skill package on Windows after native user confirmation. "
+            "Read SKILL.md first. The full package bytes are staged without rewriting code. "
+            "Uses the current Windows user's filesystem and network permissions, NOT an isolated sandbox or Docker. "
+            "Runs for up to 60 seconds, returns the final result directly, and stops child processes on completion. "
+            "cwd_mode=package uses the package root; cwd_mode=workspace uses the current native project. "
+            "LEARNGRAPH_SKILL_ROOT, LEARNGRAPH_WORKSPACE_ROOT and LEARNGRAPH_OUTPUT_DIR identify local directories. "
+            "Deliver requested output files with desktop_publish_file using their project-relative paths. "
+            "Do not call sandbox_get_job and do not retry a declined run."
+        ) if native else (
             "Execute an original scripts/ file from an enabled, authorized Skill package in the "
             "isolated sandbox. Read SKILL.md first. The full package, including binary assets and "
             "helpers, is staged without rewriting code. cwd defaults to the package root; use "
@@ -37,8 +46,12 @@ def require_authorized_skill(manager, skill_id: str):
     return skill, grant
 
 
-def run_skill_script(runtime, arguments: dict[str, Any], *, chat_session_id: str):
-    if runtime.sandbox is None or not runtime.sandbox_authorized:
+def run_skill_script(runtime, arguments: dict[str, Any], *, chat_session_id: str, turn_id=None):
+    from app.services import desktop_shell
+    native = desktop_shell.enabled(runtime)
+    if native and not turn_id:
+        return runtime._failure('desktop_skill_noninteractive', 'An interactive user turn is required')
+    if not native and (runtime.sandbox is None or not runtime.sandbox_authorized):
         return runtime._failure("sandbox_agent_unavailable", "Skill code execution requires sandbox authorization")
     manager = runtime.extensions
     if manager.workspace is None or manager.principal is None:
@@ -61,10 +74,13 @@ def run_skill_script(runtime, arguments: dict[str, Any], *, chat_session_id: str
         )
     except ValidationError as exc:
         raise AppError(422, "invalid_tool_arguments", "Invalid Skill script arguments") from exc
+    run_options = {'require_authorization': True}
+    if native:
+        run_options['native_turn_id'] = turn_id
     result = SkillSandboxRunService(
         manager.db, manager.workspace_id, manager.actor_id, manager.settings,
         workspace=manager.workspace, principal=manager.principal,
-    ).run(skill.id, payload, require_authorization=True).model_dump(mode="json")
+    ).run(skill.id, payload, **run_options).model_dump(mode="json")
     meta = {"extension_invocation_id": result.get("invocation_id"),
             "skill_trigger": manager._skill_trigger_payload(skill, "package_script")}
     if result["status"] not in {"succeeded", "running", "pending"}:

@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Plus, RefreshCw } from "lucide-react";
@@ -72,6 +73,7 @@ export function CatalogPanel({
   manualOnly?: boolean;
   onBackToOverview?: () => void;
 }) {
+  useUiLocale();
   const client = useQueryClient();
   const { confirm, dialog } = useActionConfirmation();
   const key = (...parts: unknown[]) =>
@@ -359,7 +361,7 @@ export function CatalogPanel({
                         {providerInfo.name} · {formatFeatureLabel(item.feature ?? "*")} · v{item.version}
                       </p>
                       <p className="text-xs tabular-nums">
-                        输入 {formatRateMoney(item.input_per_million, item.currency)} / 输出{" "}
+                        {translateUi("输入", "Input")} {formatRateMoney(item.input_per_million, item.currency)} / 输出{" "}
                         {formatRateMoney(item.output_per_million, item.currency)}（每百万 Tokens）
                       </p>
                       <p className="text-xs text-muted-foreground tabular-nums">
@@ -408,7 +410,7 @@ export function CatalogPanel({
                             type="button"
                             variant="outline"
                           >
-                            编辑
+                            {translateUi("编辑", "Edit")}
                           </Button>
                           <Button
                             disabled={remove.isPending}
@@ -416,7 +418,7 @@ export function CatalogPanel({
                               confirm({
                                 title: `删除手动价格「${item.model_id}」？`,
                                 description: "删除后该模型将回退到价格目录或未定价状态。",
-                                label: "确认删除",
+                                label: translateUi("确认删除", "Confirm deletion"),
                                 destructive: true,
                                 run: () => remove.mutate(item.id),
                               })
@@ -435,7 +437,7 @@ export function CatalogPanel({
               </div>
             ) : (
               <p className="text-xs text-muted-foreground">
-                暂无 {scope.currency} 手动覆盖价格，默认按价格目录计价。
+                {translateUi("暂无", "None yet")} {scope.currency} 手动覆盖价格，默认按价格目录计价。
               </p>
             )
           }
@@ -460,7 +462,7 @@ export function CatalogPanel({
                   <tr>
                     {[
                       "来源 / 供应商",
-                      "模型",
+                      translateUi("模型", "Model"),
                       "输入 / 输出（每百万）",
                       "缓存读取 / 写入（每百万）",
                       "固定费用 / 单位价",

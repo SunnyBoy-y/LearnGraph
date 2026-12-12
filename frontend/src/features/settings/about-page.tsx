@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState, type ComponentType } from "react";
 import { BookOpen, Bug, Check, Copy, ExternalLink, Scale } from "lucide-react";
 import { toast } from '@/lib/notifications';
@@ -57,6 +58,7 @@ const links: Array<{
 ];
 
 export function AboutPage() {
+  useUiLocale();
   const [copied, setCopied] = useState(false);
 
   const copyRepoUrl = async () => {
@@ -75,7 +77,7 @@ export function AboutPage() {
       <PageIntro
         description="LearnGraph 是一个开源项目：从一个真实目标出发，获得一张随学习持续生长的知识路线图。"
         eyebrow="About"
-        title="关于 LearnGraph"
+        title={translateUi("关于 LearnGraph", "About LearnGraph")}
       />
 
       <Surface className="p-5">
@@ -103,7 +105,7 @@ export function AboutPage() {
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <Button onClick={copyRepoUrl} size="sm" type="button" variant="outline">
               {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-              {copied ? "已复制" : "复制地址"}
+              {copied ? translateUi("已复制", "Copied") : "复制地址"}
             </Button>
             <Button asChild size="sm">
               <a href={GITHUB_REPO_URL} rel="noreferrer noopener" target="_blank">

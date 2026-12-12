@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { CheckCircle2, CircleHelp, ListChecks, ToggleLeft, XCircle } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -52,6 +53,7 @@ export function ExerciseResponseInput({
   idPrefix: string;
   className?: string;
 }) {
+  useUiLocale();
   const isMultiple = questionType === "multiple_choice";
   const isChoice =
     questionType === "single_choice" ||
@@ -157,7 +159,7 @@ export function ExerciseResponseInput({
         className={className}
         disabled={disabled}
         onChange={(event) => onAnswerChange(event.currentTarget.value)}
-        placeholder="填写答案"
+        placeholder={translateUi("填写答案", "Enter answer")}
         value={typeof answer === "string" ? answer : ""}
       />
     );
@@ -168,7 +170,7 @@ export function ExerciseResponseInput({
       className={cn("min-h-24", className)}
       disabled={disabled}
       onChange={(event) => onAnswerChange(event.currentTarget.value)}
-      placeholder="输入你的回答"
+      placeholder={translateUi("输入你的回答", "Enter your answer")}
       value={typeof answer === "string" ? answer : ""}
     />
   );
@@ -189,6 +191,7 @@ export function ExerciseAnswerCard({
   disabled?: boolean;
   className?: string;
 }) {
+  useUiLocale();
   const qtype = exercise.question_type;
   const isMultiple = qtype === "multiple_choice";
   const isChoice =
@@ -215,7 +218,7 @@ export function ExerciseAnswerCard({
         </div>
         {result ? (
           <StatePill
-            label={result.is_correct ? "回答正确" : "需要复习"}
+            label={result.is_correct ? translateUi("回答正确", "Correct answer") : "需要复习"}
             status={result.is_correct ? "approved" : "conflicted"}
           />
         ) : null}
@@ -246,7 +249,7 @@ export function ExerciseAnswerCard({
             ) : (
               <XCircle aria-hidden="true" className="size-5 shrink-0 text-red-600 dark:text-red-400" />
             )}
-            <span>{result.is_correct ? "回答正确" : "回答错误"}</span>
+            <span>{result.is_correct ? translateUi("回答正确", "Correct answer") : translateUi("回答错误", "Incorrect answer")}</span>
           </div>
           <p className="mt-2 text-sm leading-6">{result.feedback}</p>
           {result.covered_points?.length ? (
@@ -279,7 +282,7 @@ export function ExerciseAnswerCard({
 
       {exercise.source_refs?.length ? (
         <p className="mt-3 text-xs text-muted-foreground">
-          来源片段 {exercise.source_refs.length} 条
+          来源片段 {exercise.source_refs.length} {translateUi("条", " items")}
           {exercise.source_refs[0]?.filename
             ? ` · 如 ${exercise.source_refs[0].filename}`
             : ""}

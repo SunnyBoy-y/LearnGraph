@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, GripVertical, SquareCheck } from 'lucide-react';
 import type { StickerStatus } from '@/api/stickers';
@@ -18,6 +19,7 @@ export function StickerPackList({ packs, busy, downloading, onReorder, onToggle,
   onToggleMany: (ids: string[], enabled: boolean) => Promise<string[]>;
   onDownload: (pack: Pack) => void;
 }) {
+  useUiLocale();
   const drag = useRef<{ id: string; target: string; startY: number; moved: boolean } | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [target, setTarget] = useState<string | null>(null);
@@ -49,7 +51,7 @@ export function StickerPackList({ packs, busy, downloading, onReorder, onToggle,
           variant={selection.multiSelect ? 'secondary' : 'outline'}
         >
           <SquareCheck className="size-3.5" />
-          {selection.multiSelect ? '退出多选' : '多选'}
+          {selection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
         </Button>
       ) : null}
     </div>
@@ -66,13 +68,13 @@ export function StickerPackList({ packs, busy, downloading, onReorder, onToggle,
             disabled={busy}
             onCheckedChange={checked => selection.toggleVisible(checked === true)}
           />
-          全选当前列表
+          {translateUi("全选当前列表", "Select all listed")}
         </label>
-        <span className="tabular-nums text-muted-foreground">已选 {selection.selectedCount} 个</span>
+        <span className="tabular-nums text-muted-foreground">{translateUi("已选", "Selected ")} {selection.selectedCount} {translateUi("个", " items")}</span>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           <Button disabled={busy || !selection.selectedCount} onClick={() => batchToggle(true)} size="xs" type="button" variant="outline">批量启用</Button>
           <Button disabled={busy || !selection.selectedCount} onClick={() => batchToggle(false)} size="xs" type="button" variant="outline">批量停用</Button>
-          <Button disabled={busy || !selection.selectedCount} onClick={selection.clear} size="xs" type="button" variant="ghost">取消选择</Button>
+          <Button disabled={busy || !selection.selectedCount} onClick={selection.clear} size="xs" type="button" variant="ghost">{translateUi("取消选择", "Deselect")}</Button>
         </div>
       </div>
     ) : null}

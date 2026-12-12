@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { createElement, memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { NATIVE_SVG_LIMITS, parseNativeSvg, type IllustrationNode } from "@/lib/safe-illustration";
@@ -105,6 +106,7 @@ export const SVGBlock = memo(function SVGBlock({
   streaming?: boolean;
   onOpenViewer?: () => void;
 }) {
+  useUiLocale();
   const tree = useMemo(() => typeof viewBox === "string" ? svgTree(viewBox, nodes) : null, [viewBox, nodes]);
   const aspectRatio = useMemo(() => parseViewBoxAspectRatio(tree?.viewBox), [tree?.viewBox]);
   const metrics = useMemo(
@@ -147,7 +149,7 @@ export const SVGBlock = memo(function SVGBlock({
     </SvgResponsiveStage>
     {isTall && <div className="native-svg__footer">
       <button aria-controls={viewportId} aria-expanded={expanded} className="native-svg__toggle" onClick={() => setExpanded(!expanded)} type="button">
-        {expanded ? "收起完整图" : "展开完整图"}
+        {expanded ? translateUi("收起完整图", "Collapse full diagram") : translateUi("展开完整图", "Expand full diagram")}
       </button>
     </div>}
   </div>;

@@ -13,6 +13,7 @@ ProjectSortMode = Literal["recent_activity", "created_desc", "created_asc", "tit
 
 class ProjectCreate(BaseModel):
     title: str = Field(min_length=1, max_length=240)
+    local_path: str | None = Field(default=None, min_length=1, max_length=1024)
     primary_goal_id: str | None = None
     primary_graph_id: str | None = None
 
@@ -33,6 +34,7 @@ class ProjectView(ORMModel):
     id: str
     workspace_id: str
     title: str
+    local_path: str | None = None
     status: str
     primary_goal_id: str | None
     primary_graph_id: str | None

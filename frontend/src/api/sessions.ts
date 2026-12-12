@@ -25,6 +25,7 @@ import type {
 } from '@/types/sessions'
 import type { UIActionRequest } from '@/lib/stream-ui'
 import { clientLocation, type ClientLocation } from '@/lib/client-location'
+import { getLocale } from '@/lib/i18n'
 
 import { apiClient } from './client'
 import type { ApiRequestOptions, ApiStreamOptions } from './client'
@@ -254,7 +255,7 @@ export function generateSessionSuggestedPrompts(
   // 204 = 「结构性不可锚定，没有批次」：空会话与语音回合都不生成。
   return apiClient.post<SuggestedPromptBatch | undefined, SuggestedPromptRequest>(
     `/sessions/${encodeURIComponent(sessionId)}/suggested-prompts`,
-    payload,
+    { ...payload, response_locale: getLocale() },
     options,
   )
 }
@@ -335,7 +336,7 @@ export function streamSessionMessage(
 ): AsyncGenerator<SseEvent<SessionMessageStreamData>> {
   return apiClient.postSse<SessionMessageStreamData, MessageCreateRequest & { client_location?: ClientLocation }>(
     `/sessions/${encodeURIComponent(sessionId)}/messages/stream`,
-    { ...payload, client_location: payload.generation_mode === 'image' ? undefined : clientLocation() },
+    { ...payload, response_locale: getLocale(), client_location: payload.generation_mode === 'image' ? undefined : clientLocation() },
     options,
   )
 }
@@ -383,7 +384,7 @@ export function retrySessionMessage(
 ): AsyncGenerator<SseEvent<SessionMessageStreamData>> {
   return apiClient.postSse<SessionMessageStreamData, MessageRetryRequest & { client_location?: ClientLocation }>(
     `/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/retry`,
-    { ...payload, client_location: clientLocation() },
+    { ...payload, response_locale: getLocale(), client_location: clientLocation() },
     options,
   )
 }

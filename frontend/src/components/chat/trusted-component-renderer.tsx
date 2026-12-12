@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   AlertTriangle,
@@ -301,16 +302,17 @@ function UnsupportedComponent({
   data: Record<string, unknown>;
   reason: string;
 }) {
+  useUiLocale();
   return (
     <section className="message-component message-component--invalid" role="status">
       <div className="message-component__heading">
         <AlertTriangle className="size-4" />
         <div>
-          <strong>组件已安全降级</strong>
+          <strong>{translateUi("组件已安全降级", "Component displayed in fallback mode")}</strong>
           <span>{reason}</span>
         </div>
       </div>
-      <ExpandableContent label="组件详情" lineLimit={18}>
+      <ExpandableContent label={translateUi("组件详情", "Component details")} lineLimit={18}>
         <pre>{JSON.stringify(data, null, 2)}</pre>
       </ExpandableContent>
     </section>
@@ -329,6 +331,7 @@ export function TrustedComponentRenderer({
   interactive?: boolean;
   onAction?: (action: TrustedComponentAction) => void | Promise<void>;
 }) {
+  useUiLocale();
   const persistence = usePartUIStatePersistence();
   const parsed = useMemo(() => trustedComponentSchema.safeParse(data), [data]);
   const textStorageKey = fallbackId ? `text:${fallbackId}` : "";
@@ -491,7 +494,7 @@ export function TrustedComponentRenderer({
 
   if (!parsed.success) {
     const componentType =
-      typeof data.component_type === "string" ? data.component_type : "未声明类型";
+      typeof data.component_type === "string" ? data.component_type : translateUi("未声明类型", "Unspecified type");
     return (
       <UnsupportedComponent
         data={data}
@@ -783,8 +786,8 @@ export function TrustedComponentRenderer({
           : inputType === "fill_blank"
             ? "填空"
             : inputType === "date"
-              ? "日期"
-              : "简答";
+              ? translateUi("日期", "Date")
+              : translateUi("简答", "Short answer");
     const setText = (
       questionKey: string,
       text: string,
@@ -844,17 +847,17 @@ export function TrustedComponentRenderer({
             </strong>
             <span className="goal-quiz-sub">
               {batch.description ??
-                "回答会影响图谱边界与顺序；也可跳过，系统会记下透明假设。"}
+                translateUi("回答会影响图谱边界与顺序；也可跳过，系统会记下透明假设。", "Answers affect graph scope and order. You may skip; assumptions will be recorded explicitly.")}
             </span>
           </div>
           <div className="goal-quiz-head__tools">
-            <Badge variant="outline">智能体生成</Badge>
-            <StatePill label="聚合问答" status="reviewing" />
+            <Badge variant="outline">{translateUi("智能体生成", "Agent generated")}</Badge>
+            <StatePill label={translateUi("聚合问答", "Combined questions")} status="reviewing" />
           </div>
         </div>
         {processedCount > 0 ? (
-          <div className="goal-quiz-stash" aria-label="已答进度">
-            <span className="goal-quiz-stash-tag">已处理 {processedCount} 题</span>
+          <div className="goal-quiz-stash" aria-label={translateUi("已答进度", "Answer progress")}>
+            <span className="goal-quiz-stash-tag">{translateUi("已处理", "Processed ")} {processedCount} {translateUi("题", " question")}</span>
             <span className="goal-quiz-stash-text">
               {batch.questions
                 .filter((item) => batchAnswers[item.key])
@@ -862,7 +865,7 @@ export function TrustedComponentRenderer({
                   const answer = batchAnswers[item.key];
                   const value =
                     answer?.text?.trim() ?? answer?.labels.join("、") ?? "";
-                  return (value || "已跳过").slice(0, 28);
+                  return (value || translateUi("已跳过", "Skipped")).slice(0, 28);
                 })
                 .join(" · ")}
             </span>
@@ -902,8 +905,8 @@ export function TrustedComponentRenderer({
                 !isLast
                   ? remaining > 1
                     ? `确认 · 还差 ${remaining - (currentAnswer ? 0 : 1)} 题`
-                    : "确认并继续"
-                  : "确认本题"
+                    : translateUi("确认并继续", "Confirm and continue")
+                  : translateUi("确认本题", "Confirm answer")
               }
               title={question.prompt}
               value={currentAnswer?.values ?? batchDrafts[question.key] ?? undefined}
@@ -916,7 +919,7 @@ export function TrustedComponentRenderer({
                   {typeLabel(isDate ? "date" : question.input_type)}
                 </span>
                 {question.required ? (
-                  <span className="question-batch__required">必答</span>
+                  <span className="question-batch__required">{translateUi("必答", "Required")}</span>
                 ) : null}
               </div>
               {isDate ? (
@@ -935,7 +938,7 @@ export function TrustedComponentRenderer({
                     onChange={(event) =>
                       setText(question.key, event.target.value)
                     }
-                    placeholder="或手动输入，如 2026-09-01"
+                    placeholder={translateUi("或手动输入，如 2026-09-01", "Or enter a date, such as 2026-09-01")}
                     value={currentAnswer?.text ?? ""}
                   />
                 </div>
@@ -948,7 +951,7 @@ export function TrustedComponentRenderer({
                       onChange={(event) =>
                         setText(question.key, event.target.value)
                       }
-                      placeholder={question.placeholder ?? "请输入…"}
+                      placeholder={question.placeholder ?? translateUi("请输入…", "Enter…")}
                       value={currentAnswer?.text ?? ""}
                     />
                   ) : (
@@ -959,7 +962,7 @@ export function TrustedComponentRenderer({
                       onChange={(event) =>
                         setText(question.key, event.target.value)
                       }
-                      placeholder={question.placeholder ?? "请输入…"}
+                      placeholder={question.placeholder ?? translateUi("请输入…", "Enter…")}
                       value={currentAnswer?.text ?? ""}
                     />
                   )}
@@ -975,7 +978,7 @@ export function TrustedComponentRenderer({
                     size="sm"
                     variant="ghost"
                   >
-                    跳过
+                    {translateUi("跳过", "Skip")}
                   </Button>
                 ) : null}
                 <Button
@@ -988,7 +991,7 @@ export function TrustedComponentRenderer({
                   }
                   size="sm"
                 >
-                  {isLast ? "确认本题" : "确认并继续"}
+                  {isLast ? translateUi("确认本题", "Confirm answer") : translateUi("确认并继续", "Confirm and continue")}
                   <ArrowRight className="size-4" />
                 </Button>
               </div>
@@ -997,7 +1000,7 @@ export function TrustedComponentRenderer({
         </div>
         <div className="goal-flow-questionnaire__footer goal-quiz-actions">
           <Button
-            aria-label="上一个澄清问题"
+            aria-label={translateUi("上一个澄清问题", "Previous clarification")}
             disabled={activeIndex === 0 || !interactive}
             onClick={() => {
               batchDirtyRef.current = true;
@@ -1009,10 +1012,10 @@ export function TrustedComponentRenderer({
             <ChevronLeft className="size-4" />
           </Button>
           <span>
-            {processedCount}/{batch.questions.length} 已处理
+            {processedCount}/{batch.questions.length} {translateUi("已处理", "Processed ")}
           </span>
           <Button
-            aria-label="下一个澄清问题"
+            aria-label={translateUi("下一个澄清问题", "Next clarification")}
             disabled={isLast || !interactive}
             onClick={() => {
               batchDirtyRef.current = true;
@@ -1051,7 +1054,7 @@ export function TrustedComponentRenderer({
             ) : (
               <Send className="size-3.5" />
             )}
-            {batchSubmitted ? "已提交（可重新提交）" : batch.submit_label ?? "一次提交全部答案"}
+            {batchSubmitted ? translateUi("已提交（可重新提交）", "Submitted (you can resubmit)") : batch.submit_label ?? translateUi("一次提交全部答案", "Submit all answers")}
           </Button>
         </div>
       </section>
@@ -1080,57 +1083,57 @@ export function TrustedComponentRenderer({
       >
         <div className="topic-preview-head">
           <div>
-            <strong>确认学习目标</strong>
+            <strong>{translateUi("确认学习目标", "Confirm learning goal")}</strong>
             <span className="topic-preview-sub">
               {editor.description ??
-                "看一下、改一下措辞，提交后智能体会据此确认目标草稿。"}
+                translateUi("看一下、改一下措辞，提交后智能体会据此确认目标草稿。", "Review and edit the wording. The agent will use your submission to confirm the goal draft.")}
             </span>
           </div>
           <div className="goal-graph-review-tools">
             <StatePill
-              label={editor.goal_status ? undefined : "草稿"}
+              label={editor.goal_status ? undefined : translateUi("草稿", "Draft")}
               status={editor.goal_status ?? "reviewing"}
             />
           </div>
         </div>
         <div className="goal-flow-review__form">
           <label>
-            <span>目标名称</span>
+            <span>{translateUi("目标名称", "Goal name")}</span>
             <Input
-              aria-label="目标名称"
+              aria-label={translateUi("目标名称", "Goal name")}
               disabled={!interactive}
               onChange={(event) => updateField("title", event.target.value)}
               value={draftValue.title}
             />
           </label>
           <label>
-            <span>学习意图</span>
+            <span>{translateUi("学习意图", "Learning intent")}</span>
             <Input
-              aria-label="学习意图"
+              aria-label={translateUi("学习意图", "Learning intent")}
               disabled={!interactive}
               onChange={(event) => updateField("intent", event.target.value)}
               value={draftValue.intent}
             />
           </label>
           <label className="goal-flow-review__wide">
-            <span>期望结果</span>
+            <span>{translateUi("期望结果", "Expected outcome")}</span>
             <Textarea
-              aria-label="期望结果"
+              aria-label={translateUi("期望结果", "Expected outcome")}
               disabled={!interactive}
               onChange={(event) =>
                 updateField("desired_outcome", event.target.value)
               }
-              placeholder="希望通过什么方式验收学习成果？"
+              placeholder={translateUi("希望通过什么方式验收学习成果？", "How should your learning outcome be assessed?")}
               value={draftValue.desired_outcome}
             />
           </label>
           <label>
-            <span>时间约束</span>
+            <span>{translateUi("时间约束", "Time constraints")}</span>
             <Input
-              aria-label="时间约束"
+              aria-label={translateUi("时间约束", "Time constraints")}
               disabled={!interactive}
               onChange={(event) => updateField("time_limit", event.target.value)}
-              placeholder="例如：每天 2 小时，共 3 周"
+              placeholder={translateUi("例如：每天 2 小时，共 3 周", "For example: 2 hours daily for 3 weeks")}
               value={draftValue.time_limit}
             />
           </label>
@@ -1151,11 +1154,11 @@ export function TrustedComponentRenderer({
             size="sm"
           >
             <Save className="size-3.5" />
-            {editor.submit_label ?? "确认提交"}
+            {editor.submit_label ?? translateUi("确认提交", "Confirm submission")}
           </Button>
         </div>
         <p className="goal-draft-editor__hint">
-          修改会以结构化消息发回给智能体，由智能体确认目标草稿后再生成图谱。
+          {translateUi("修改会以结构化消息发回给智能体，由智能体确认目标草稿后再生成图谱。", "Edits are sent to the agent as a structured message. The agent confirms the goal draft before generating a graph.")}
         </p>
       </section>
     );
@@ -1165,7 +1168,7 @@ export function TrustedComponentRenderer({
     return (
       <UnsupportedComponent
         data={data}
-        reason="组件类型没有匹配到已注册渲染器"
+        reason={translateUi("组件类型没有匹配到已注册渲染器", "No registered renderer matches this component type")}
       />
     );
   }
@@ -1184,10 +1187,10 @@ export function TrustedComponentRenderer({
   const statusLabel =
     proposal.status === "confirmed"
       ? isCreate
-        ? "已通过审核"
+        ? translateUi("已通过审核", "Approved")
         : "已采纳"
       : proposal.status === "rejected"
-        ? "已拒绝"
+        ? translateUi("已拒绝", "Denied")
         : proposal.status === "undone"
           ? "已撤销"
           : "待审核";
@@ -1207,7 +1210,7 @@ export function TrustedComponentRenderer({
           : "reviewing";
   const confirmLabel = isCreate
     ? `确认生成 (${proposal.nodes.length})`
-    : "确认写入图谱";
+    : translateUi("确认写入图谱", "Apply to graph");
 
   // 增量更新（update）提案：保持原有紧凑布局。
   if (!isCreate) {
@@ -1226,16 +1229,16 @@ export function TrustedComponentRenderer({
             <Network className="size-4" />
           </span>
           <div>
-            <p>图谱变更提案</p>
+            <p>{translateUi("图谱变更提案", "Graph change proposal")}</p>
             <strong>{proposal.title}</strong>
           </div>
           <Badge variant={statusVariant}>{statusLabel}</Badge>
         </div>
         <p className="graph-proposal__summary">{proposal.summary}</p>
         <div className="graph-proposal__stats">
-          <span><strong>{proposal.nodes.length}</strong> 个节点</span>
-          <span><strong>{proposal.edges.length}</strong> 条关系</span>
-          {proposal.material_count ? <span><strong>{proposal.material_count}</strong> 处资料引用</span> : null}
+          <span><strong>{proposal.nodes.length}</strong> {translateUi("个节点", " nodes")}</span>
+          <span><strong>{proposal.edges.length}</strong> {translateUi("条关系", " relationships")}</span>
+          {proposal.material_count ? <span><strong>{proposal.material_count}</strong> {translateUi("处资料引用", " source references")}</span> : null}
         </div>
         {proposal.nodes.length ? (
           <ul className="graph-proposal__nodes">
@@ -1251,12 +1254,12 @@ export function TrustedComponentRenderer({
           </ul>
         ) : null}
         {proposal.nodes.length > 8 ? (
-          <p className="graph-proposal__more">另有 {proposal.nodes.length - 8} 个节点，确认前可在图谱工作台完整查看。</p>
+          <p className="graph-proposal__more">{translateUi("另有", "Plus ")} {proposal.nodes.length - 8} {translateUi("个节点，确认前可在图谱工作台完整查看。", " nodes. Review the full graph in the workspace before confirming.")}</p>
         ) : null}
         {!interactive && proposal.status === "proposed" ? (
           <div className="graph-proposal__resolved graph-proposal__resolved--pending">
             <GitBranch className="size-3.5" />
-            回答生成中，完成后可审核此提案
+            {translateUi("回答生成中，完成后可审核此提案", "Wait for the response to finish before reviewing this proposal")}
           </div>
         ) : canDecide ? (
           <div className="graph-proposal__actions">
@@ -1266,7 +1269,7 @@ export function TrustedComponentRenderer({
               size="sm"
               variant="ghost"
             >
-              <X className="size-3.5" />拒绝
+              <X className="size-3.5" />{translateUi("拒绝", "Deny")}
             </Button>
             <Button
               disabled={!graphComponent.allowed_events.includes("confirm")}
@@ -1281,7 +1284,7 @@ export function TrustedComponentRenderer({
             <div className="graph-proposal__resolved-copy">
               <CheckCircle2 className="size-3.5" />
               <span>
-                已写入图谱
+                {translateUi("已写入图谱", "Applied to graph")}
                 {proposal.confirmed_revision != null
                   ? ` 修订 v${proposal.confirmed_revision}`
                   : ""}
@@ -1293,7 +1296,7 @@ export function TrustedComponentRenderer({
                 size="sm"
                 variant="ghost"
               >
-                <Undo2 className="size-3.5" />撤销
+                <Undo2 className="size-3.5" />{translateUi("撤销", "Undo")}
               </Button>
             ) : null}
           </div>
@@ -1303,10 +1306,10 @@ export function TrustedComponentRenderer({
             {proposal.status === "rejected"
               ? proposal.rejection_reason
                 ? `已拒绝：${proposal.rejection_reason}`
-                : "该提案已拒绝，正式图谱未被修改"
+                : translateUi("该提案已拒绝，正式图谱未被修改", "Proposal rejected. The published graph is unchanged")
               : proposal.status === "undone"
-                ? "该提案写入已撤销，图谱已恢复"
-                : "该提案已结束"}
+                ? translateUi("该提案写入已撤销，图谱已恢复", "Proposal changes reverted. The graph was restored")
+                : translateUi("该提案已结束", "Proposal closed")}
           </div>
         )}
       </section>
@@ -1328,20 +1331,20 @@ export function TrustedComponentRenderer({
     >
       <div className="topic-preview-head">
         <div>
-          <strong>审核初始图谱</strong>
+          <strong>{translateUi("审核初始图谱", "Review initial graph")}</strong>
           <span className="topic-preview-sub">
             {proposal.summary ||
-              "未修改的节点视为已接受。确认即通过审核，图谱将发布并绑定到学习会话。"}
+              translateUi("未修改的节点视为已接受。确认即通过审核，图谱将发布并绑定到学习会话。", "Unchanged nodes are treated as accepted. Confirming publishes the graph and links it to the learning conversation.")}
           </span>
         </div>
         <div className="goal-graph-review-tools">
           <Badge variant={statusVariant}>{statusLabel}</Badge>
-          <StatePill label="新建" status={statusKey} />
+          <StatePill label={translateUi("新建", "New")} status={statusKey} />
         </div>
       </div>
       <p className="goal-flow-graph-review__summary">
-        {proposal.nodes.length} 个节点 · {proposal.edges.length} 条关系
-        {proposal.material_count ? ` · ${proposal.material_count} 处资料引用` : ""} · 确认即通过审核并发布
+        {proposal.nodes.length} {translateUi("个节点 ·", " nodes · ")} {proposal.edges.length} {translateUi("条关系", " relationships")}
+        {proposal.material_count ? ` · ${proposal.material_count} 处资料引用` : ""} {translateUi("· 确认即通过审核并发布", "· Confirm to approve and publish")}
       </p>
       <div className="goal-flow-node-grid topic-preview-list">
         {proposal.nodes.map((node) => (
@@ -1359,7 +1362,7 @@ export function TrustedComponentRenderer({
                 className="graph-proposal__change"
                 data-change={node.change}
               >
-                {node.change === "add" ? "新增" : "更新"}
+                {node.change === "add" ? translateUi("新增", "Add") : "更新"}
               </span>
             </div>
             <div className="goal-flow-node__content topic-preview-card-body">
@@ -1370,10 +1373,10 @@ export function TrustedComponentRenderer({
         ))}
       </div>
       {proposal.edges.length ? (
-        <div className="goal-flow-edge-review" aria-label="候选图谱关系">
+        <div className="goal-flow-edge-review" aria-label={translateUi("候选图谱关系", "Candidate graph relationships")}>
           <div className="goal-flow-edge-review__head">
-            <strong>节点关系</strong>
-            <span>{proposal.edges.length} 条</span>
+            <strong>{translateUi("节点关系", "Node relationships")}</strong>
+            <span>{proposal.edges.length} {translateUi("条", " items")}</span>
           </div>
           <ul>
             {proposal.edges.map((edge, index) => (
@@ -1396,7 +1399,7 @@ export function TrustedComponentRenderer({
       {!interactive && proposal.status === "proposed" ? (
         <div className="graph-proposal__resolved graph-proposal__resolved--pending">
           <GitBranch className="size-3.5" />
-          回答生成中，完成后可审核此图谱
+          {translateUi("回答生成中，完成后可审核此图谱", "Wait for the response to finish before reviewing this graph")}
         </div>
       ) : canDecide ? (
         <div className="topic-preview-actions goal-flow-review__actions">
@@ -1406,7 +1409,7 @@ export function TrustedComponentRenderer({
             size="sm"
             variant="ghost"
           >
-            <X className="size-3.5" />拒绝
+            <X className="size-3.5" />{translateUi("拒绝", "Deny")}
           </Button>
           <Button
             disabled={!graphComponent.allowed_events.includes("confirm")}
@@ -1422,7 +1425,7 @@ export function TrustedComponentRenderer({
           <div className="graph-proposal__resolved-copy">
             <CheckCircle2 className="size-3.5" />
             <span>
-              已通过审核并发布
+              {translateUi("已通过审核并发布", "Approved and published")}
               {proposal.confirmed_revision != null
                 ? ` 修订 v${proposal.confirmed_revision}`
                 : ""}
@@ -1434,7 +1437,7 @@ export function TrustedComponentRenderer({
               size="sm"
               variant="ghost"
             >
-              <Undo2 className="size-3.5" />撤销
+              <Undo2 className="size-3.5" />{translateUi("撤销", "Undo")}
             </Button>
           ) : null}
         </div>
@@ -1444,10 +1447,10 @@ export function TrustedComponentRenderer({
           {proposal.status === "rejected"
             ? proposal.rejection_reason
               ? `已拒绝：${proposal.rejection_reason}`
-              : "该提案已拒绝，图谱未被发布"
+              : translateUi("该提案已拒绝，图谱未被发布", "Proposal rejected. The graph was not published")
             : proposal.status === "undone"
-              ? "该提案发布已撤销，图谱已移除"
-              : "该提案已结束"}
+              ? translateUi("该提案发布已撤销，图谱已移除", "Publication reverted. The graph was removed")
+              : translateUi("该提案已结束", "Proposal closed")}
         </div>
       )}
     </section>

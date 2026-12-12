@@ -20,6 +20,36 @@ PORT = 18762
 COOKIE = "learngraph_desktop_launch"
 
 
+def bind_local_socket(sock, root: Path, port: int) -> None:
+    """Keep the WebView origin stable per profile, yielding on real conflicts."""
+    if port:
+        sock.bind(('127.0.0.1', port))
+        return
+    path = root / 'desktop-port.txt'
+    preferred = 0
+    redirected = path.resolve() != path
+    if not redirected:
+        try:
+            with path.open('rb') as handle:
+                value = handle.read(16).decode('ascii').strip()
+            preferred = int(value) if value.isdecimal() and 1024 <= int(value) <= 65535 else 0
+        except (OSError, ValueError, UnicodeError):
+            pass
+    try:
+        sock.bind(('127.0.0.1', preferred))
+    except OSError:
+        if not preferred:
+            raise
+        sock.bind(('127.0.0.1', 0))
+    if not redirected:
+        temporary = root / f'.desktop-port-{secrets.token_hex(8)}.tmp'
+        try:
+            temporary.write_text(str(sock.getsockname()[1]), encoding='ascii')
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 class DesktopBoundary:
     def __init__(self, app, *, authority: str, ticket: str, make_session):
         self.app = app
@@ -68,6 +98,8 @@ class DesktopBoundary:
             return await response(scope, receive, send)
         if not secrets.compare_digest(req.cookies.get(COOKIE, "").encode(), self.cookie.encode()):
             return await reject()
+        if path == "/api/v1/sandbox/bootstrap" or path.startswith("/api/v1/sandbox/bootstrap/"):
+            return await reject(404)
         if scope["type"] == "http" and (
             path in {"/api/v1/auth/register", "/api/v1/auth/demo-login", "/api/v1/auth/delete-account"}
             or scope["method"] not in {"GET", "HEAD", "OPTIONS"}
@@ -79,8 +111,10 @@ class DesktopBoundary:
             from starlette.responses import JSONResponse
             return await JSONResponse({
                 "deployment_profile": "personal_desktop", "single_user": True,
+                "native_runtime": "windows",
+                "native_project_directories": True,
                 "registration_enabled": False, "demo_login_enabled": False, "sandbox_enabled": False,
-            })(scope, receive, send)
+            }, headers={"Cache-Control": "no-store"})(scope, receive, send)
         return await self.app(scope, receive, send)
 
 
@@ -103,14 +137,14 @@ def lock_profile(root: Path):
 
 def session_values() -> dict[str, str]:
     from app.core.database import SessionLocal
+    from app.core.config import get_settings
     from app.core.security import hash_session_token, new_session_token
-    from app.domain.models import AuthSession, User, new_id, utc_now
+    from app.domain.models import AuthSession, new_id, utc_now
     from sqlalchemy import delete
+    from app.services.desktop_identity import ensure_desktop_owner
 
     with SessionLocal() as db:
-        user = db.get(User, "bootstrap-admin")
-        if user is None or user.status != "active":
-            raise RuntimeError("Desktop owner account is unavailable.")
+        user = ensure_desktop_owner(db, get_settings())
         user.must_change_password = False
         now = utc_now()
         token = new_session_token()
@@ -131,7 +165,7 @@ def session_values() -> dict[str, str]:
         }
 
 
-def run(root: Path, dist: Path) -> None:
+def run(root: Path, dist: Path, *, port: int = PORT) -> None:
     import uvicorn
 
     if not (dist / "index.html").is_file():
@@ -150,20 +184,20 @@ def run(root: Path, dist: Path) -> None:
         "LEARNGRAPH_FRONTEND_DIST": str(dist),
         "LEARNGRAPH_ENABLE_DEMO_SEED": "false",
         "LEARNGRAPH_ENABLE_DEMO_LOGIN": "false",
-        "LEARNGRAPH_BOOTSTRAP_ADMIN_PASSWORD": "Lg1" + secrets.token_urlsafe(36),
         "LEARNGRAPH_SANDBOX_ENABLED": "false",
+        "LEARNGRAPH_SANDBOX_AGENT_ENABLED": "false",
         "LEARNGRAPH_SANDBOX_CLEANUP_SCHEDULER_ENABLED": "false",
         "LEARNGRAPH_SANDBOX_EXECUTION_SCHEDULER_ENABLED": "false",
     })
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from app.main import app
     ticket = secrets.token_urlsafe(32)
-    authority = f"127.0.0.1:{PORT}"
 
     async def serve(sock: socket.socket) -> None:
         config = uvicorn.Config(DesktopBoundary(app, authority=authority, ticket=ticket,
                                                 make_session=session_values),
-                                lifespan="on", access_log=False, proxy_headers=False, ws="auto")
+                                lifespan="on", access_log=False, proxy_headers=False, ws="auto",
+                                timeout_graceful_shutdown=5)
         server = uvicorn.Server(config)
         stopped = threading.Event()
 
@@ -188,10 +222,18 @@ def run(root: Path, dist: Path) -> None:
 
     with lock_profile(root), socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        sock.bind(("127.0.0.1", PORT))
+        bind_local_socket(sock, root, port)
+        authority = f"127.0.0.1:{sock.getsockname()[1]}"
         sock.listen()
         asyncio.run(serve(sock))
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("profile", type=Path)
+    parser.add_argument("ui", type=Path)
+    parser.add_argument("--port", type=int, default=PORT)
+    args = parser.parse_args()
+    run(args.profile.resolve(), args.ui.resolve(), port=args.port)

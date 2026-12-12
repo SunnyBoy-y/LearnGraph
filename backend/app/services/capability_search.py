@@ -7,6 +7,9 @@ from unicodedata import normalize
 
 
 TOOL_SEARCH_ALIASES = {
+    'desktop_list_files': ('本机文件','列文件','文件树','目录','Windows','list files'),
+    'desktop_read_file': ('读取本机文件','读文件','Windows','read file'),
+    'desktop_shell_exec': ('本机命令','终端','PowerShell','CMD','Windows','shell'),
     "send_im_message": ("发送消息", "发送到飞书", "发到飞书", "发到微信", "微信消息", "飞书消息", "发送图片", "发送文件", "send message", "wechat", "feishu", "lark"),
     "im_channel_status": ("消息渠道状态", "微信绑定", "飞书绑定", "渠道连接", "wechat", "feishu"),
     "feishu_doc_manage": ("飞书文档", "读取飞书文档", "新建飞书文档", "云文档", "feishu document"),

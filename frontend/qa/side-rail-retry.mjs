@@ -33,6 +33,8 @@ function setup() {
   const refs = [{ id: "old-source-message" }];
   const deps = {
     useCallback: (fn) => fn,
+    uiLocale: () => "zh-CN",
+    translateUi: (text) => text,
     structuredClone,
     AbortController,
     inputDraft: "未发送的草稿",

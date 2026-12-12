@@ -1,3 +1,5 @@
+import { getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -79,10 +81,10 @@ type LifeTab = 'life' | 'diary' | 'growth' | 'collection' | 'about'
 type DiaryPerspectiveTab = 'my_day' | 'your_day' | 'our_story'
 
 const INTEREST_STAGE_LABEL: Record<string, string> = {
-  exploring: '正在关注',
-  occasional: '偶尔留意',
-  saturated: '暂时沉淀',
-  dropped: '已放下',
+  get exploring() { return translateUi("正在关注", "Following closely") },
+  get occasional() { return translateUi("偶尔留意", "Occasionally following") },
+  get saturated() { return translateUi("暂时沉淀", "On hold") },
+  get dropped() { return translateUi("已放下", "Let go") },
 }
 
 const ARCHETYPE_OPTIONS: Array<{ id: PersonaArchetype; label: string; desc: string }> = [
@@ -111,7 +113,7 @@ function formatTime(iso?: string | null): string {
   if (!iso) return ''
   try {
     const d = new Date(iso)
-    return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+    return d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit', hour12: false })
   } catch {
     return ''
   }
@@ -120,7 +122,7 @@ function formatTime(iso?: string | null): string {
 function formatTodayChinese(): string {
   try {
     const d = new Date()
-    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
+    const weekdays = [translateUi("星期日", "Sunday"), translateUi("星期一", "Monday"), translateUi("星期二", "Tuesday"), translateUi("星期三", "Wednesday"), translateUi("星期四", "Thursday"), translateUi("星期五", "Friday"), translateUi("星期六", "Saturday")]
     return `${d.getMonth() + 1} 月 ${d.getDate()} 日 · ${weekdays[d.getDay()]}`
   } catch {
     return ''
@@ -129,7 +131,7 @@ function formatTodayChinese(): string {
 
 function deliveryLabel(item: AgentActivityLogItem): { text: string; tone: 'ok' | 'warn' } | null {
   if (item.delivery_status === 'sent') {
-    const ch = item.channel_delivered === 'wechat' ? '微信' : item.channel_delivered === 'feishu' ? '飞书' : '渠道'
+    const ch = item.channel_delivered === 'wechat' ? translateUi("微信", "WeChat") : item.channel_delivered === 'feishu' ? translateUi("飞书", "Feishu") : '渠道'
     return { text: `已通过${ch}分享`, tone: 'ok' }
   }
   if (item.delivery_status === 'deferred') {
@@ -162,6 +164,7 @@ function LivingGiftPreviewBody({
   title: string
   filename?: string | null
 }) {
+  useUiLocale();
   const { data, isLoading, isError, refetch } = useQuery<GiftPreviewPayload>({
     queryKey: ['living-agent-gift-preview', url],
     queryFn: async ({ signal }) => {
@@ -210,7 +213,7 @@ function LivingGiftPreviewBody({
       <div className="living-modal-status" role="alert">
         <span>作品加载失败，请稍后重试。</span>
         <Button size="sm" variant="outline" onClick={() => void refetch()}>
-          重试
+          {translateUi("重试", "Retry")}
         </Button>
       </div>
     )
@@ -239,6 +242,7 @@ function SvgArtwork({ markup, alt }: { markup: string; alt: string }) {
 }
 
 export function LivingAgentPage() {
+  useUiLocale();
   const { workspaceId = '' } = useParams()
   const queryClient = useQueryClient()
 
@@ -583,7 +587,7 @@ export function LivingAgentPage() {
         {/* Top Bar: TA 的一生 / 角色切换 / 运行详情 */}
         <header className="life-topbar">
           <div className="life-breadcrumb">
-            <span className="life-breadcrumb-root">TA 的一生</span>
+            <span className="life-breadcrumb-root">{translateUi("TA 的一生", "Companion")}</span>
             <span aria-hidden="true">/</span>
             <div className="life-switcher-wrap">
               <button
@@ -645,10 +649,10 @@ export function LivingAgentPage() {
                           disabled={createRoleMutation.isPending || !newRoleName.trim()}
                           onClick={() => createRoleMutation.mutate()}
                         >
-                          创建
+                          {translateUi("创建", "Create")}
                         </Button>
                         <Button size="sm" variant="ghost" onClick={() => setShowCreateRole(false)}>
-                          取消
+                          {translateUi("取消", "Cancel")}
                         </Button>
                       </div>
                     </div>
@@ -847,7 +851,7 @@ export function LivingAgentPage() {
                   <>
                     <div>
                       <div className="life-featured-eyebrow">
-                        第 {latestDiary.day_number} 天 · {latestDiary.weather}
+                        {translateUi("第", "No. ")} {latestDiary.day_number} 天 · {latestDiary.weather}
                       </div>
                       <h3 className="life-featured-title">{latestDiary.title}</h3>
                       <p className="life-featured-body">
@@ -898,7 +902,7 @@ export function LivingAgentPage() {
                     {state.current_interests.slice(0, 4).map((interest, idx) => {
                       const iconTone =
                         idx % 3 === 1 ? 'life-interest-icon--terra' : idx % 3 === 2 ? 'life-interest-icon--slate' : ''
-                      const stageLabel = INTEREST_STAGE_LABEL[interest.stage || 'exploring'] ?? '正在关注'
+                      const stageLabel = INTEREST_STAGE_LABEL[interest.stage || 'exploring'] ?? translateUi("正在关注", "Following closely")
                       return (
                         <div key={interest.topic} className="life-interest-row">
                           <div className={`life-interest-icon ${iconTone}`} aria-hidden="true">
@@ -1037,7 +1041,7 @@ export function LivingAgentPage() {
                   >
                     <div className="life-diary-meta">
                       <span>
-                        第 {entry.day_number} 天 · {entry.date_key} · {entry.weather}
+                        {translateUi("第", "No. ")} {entry.day_number} 天 · {entry.date_key} · {entry.weather}
                       </span>
                       <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                         {entry.mood_tags.map((tag) => (
@@ -1477,7 +1481,7 @@ export function LivingAgentPage() {
                         setNewInterest('')
                       }}
                     >
-                      添加
+                      {translateUi("添加", "Add")}
                     </Button>
                   </div>
                   <div className="living-feedback-bar">
@@ -1607,7 +1611,7 @@ export function LivingAgentPage() {
                       onClick={() => toggleChannel('wechat')}
                     >
                       <MessageCircle className="size-3.5" />
-                      微信 {wechatInfo?.can_send ? '· 可直达' : wechatInfo?.bound ? '· 待激活' : '· 未绑定'}
+                      {translateUi("微信", "WeChat")} {wechatInfo?.can_send ? '· 可直达' : wechatInfo?.bound ? '· 待激活' : '· 未绑定'}
                     </button>
                     <button
                       type="button"
@@ -1615,7 +1619,7 @@ export function LivingAgentPage() {
                       onClick={() => toggleChannel('feishu')}
                     >
                       <MessageCircle className="size-3.5" />
-                      飞书 {feishuInfo?.can_send ? '· 可直达' : '· 未绑定'}
+                      {translateUi("飞书", "Feishu")} {feishuInfo?.can_send ? '· 可直达' : '· 未绑定'}
                     </button>
                   </div>
                 </div>
@@ -1898,7 +1902,7 @@ export function LivingAgentPage() {
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <button type="button" className="life-btn-primary" onClick={() => stepChapter(-1)}>
-                <ChevronLeft className="size-4" /> 上一页
+                <ChevronLeft className="size-4" /> {translateUi("上一页", "Previous page")}
               </button>
               <div className="life-slide-dots">
                 {chapters.map((ch, idx) => (
@@ -1912,7 +1916,7 @@ export function LivingAgentPage() {
                 ))}
               </div>
               <button type="button" className="life-btn-primary" onClick={() => stepChapter(1)}>
-                下一页 <ChevronRight className="size-4" />
+                {translateUi("下一页", "Next page")} <ChevronRight className="size-4" />
               </button>
             </div>
           </div>
@@ -1934,7 +1938,7 @@ export function LivingAgentPage() {
                 <BookOpen className="size-4" />
                 <strong>{previewGift.title}</strong>
               </div>
-              <Button size="sm" variant="ghost" aria-label="关闭预览" onClick={() => setPreviewGift(null)}>
+              <Button size="sm" variant="ghost" aria-label={translateUi("关闭预览", "Close preview")} onClick={() => setPreviewGift(null)}>
                 <X className="size-4" />
               </Button>
             </div>

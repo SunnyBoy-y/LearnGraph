@@ -129,7 +129,7 @@ def _grant(db: Session, skill: SkillRecord) -> None:
 
 def _add_official_package_skill(db: Session, skill_key: str) -> SkillRecord:
     spec = official_skill_spec(skill_key)
-    return _add_package_skill(
+    skill = _add_package_skill(
         db,
         spec.key,
         f"{spec.display_name} instructions",
@@ -142,9 +142,13 @@ def _add_official_package_skill(db: Session, skill_key: str) -> SkillRecord:
             "negative_phrases": list(spec.negative_phrases),
             "precedence": spec.precedence,
             "required_tools": list(spec.required_tools),
+            "auto_activate_on_match": getattr(spec, "auto_activate_on_match", False),
+            "auto_activate_min_files": getattr(spec, "auto_activate_min_files", None),
         },
         is_official=True,
     )
+    skill.required_tools = list(spec.required_tools)
+    return skill
 
 
 def _service(db: Session, settings: Settings) -> MCPAndSkillService:
@@ -564,3 +568,192 @@ def test_capability_search_preserves_negative_skill_routing(db: Session) -> None
     assert "skill:specialist" not in [
         item["descriptor"]["capability_id"] for item in result["results"]
     ]
+
+
+@pytest.mark.parametrize("user_request", [
+    "帮我比较多个方案并生成研究报告",
+    "请批量处理文件并汇总差异",
+    "请分别分析多份资料，核对来源后给出结论",
+    "并行调研这几个候选方案",
+    "研究这个课题，最后生成一份研究报告",
+    "请调研三种数据库，核对各自限制后给出建议",
+    "深入研究这几种实现路线并给出比较",
+    "请把多个文件分别检查并合并结果",
+    "Compare multiple approaches and prepare a research report",
+    "Analyze multiple documents and reconcile their findings",
+])
+def test_research_requests_match_the_authorized_orchestration_skill(db, user_request):
+    _grant(db, _add_official_package_skill(db, "subagent-orchestration"))
+    service = _service(db, _settings())
+
+    matches = service.matching_agent_skill_packages(user_request)
+
+    assert [item["capability_id"] for item in matches] == ["skill:subagent-orchestration"]
+    assert "sandbox_subagent" in matches[0]["required_tools"]
+    discovered = service.search_capabilities(user_request, limit=3)
+    assert "skill:subagent-orchestration" in [
+        item["descriptor"]["capability_id"] for item in discovered["results"]
+    ]
+
+
+@pytest.mark.parametrize("user_request", [
+    "解释一下闭包",
+    "今天天气如何",
+    "读取这份 PDF 的标题",
+    "批量处理文件，但不要使用多智能体",
+    "比较多个方案，先不要委派",
+    "请调研这几种方案，不要使用子代理",
+    "Prepare a research report; do not delegate",
+])
+def test_simple_requests_and_delegation_opt_out_do_not_auto_activate(db, user_request):
+    _grant(db, _add_official_package_skill(db, "subagent-orchestration"))
+
+    assert _service(db, _settings()).matching_agent_skill_packages(user_request) == []
+
+
+def test_automatic_skill_matching_requires_current_authorization_and_opt_in(db):
+    skill = _add_official_package_skill(db, "subagent-orchestration")
+    service = _service(db, _settings())
+    request = "帮我比较多个方案并生成研究报告"
+    assert service.matching_agent_skill_packages(request) == []
+    _grant(db, skill)
+    assert service.matching_agent_skill_packages(request)
+    skill.enabled = False
+    assert service.matching_agent_skill_packages(request) == []
+    skill.enabled = True
+    skill.manifest_json = {**skill.manifest_json, "auto_activate_on_match": False}
+    _grant(db, skill)
+    assert service.matching_agent_skill_packages(request) == []
+
+
+def test_attachment_count_can_trigger_the_skill_without_orchestration_keywords(db):
+    _grant(db, _add_official_package_skill(db, "subagent-orchestration"))
+    service = _service(db, _settings())
+    assert service.matching_agent_skill_packages("整理附件的重点", file_count=1) == []
+    matches = service.matching_agent_skill_packages("整理附件的重点", file_count=2)
+    assert [item["capability_id"] for item in matches] == ["skill:subagent-orchestration"]
+    assert service.matching_agent_skill_packages("整理附件，但不要并行", file_count=2) == []
+
+
+def test_triggered_workflow_is_loaded_and_its_tools_are_disclosed_on_first_round(
+    catalog_runtime, monkeypatch,
+):
+    from app.services.chat import ChatService
+
+    db = catalog_runtime.extensions.db
+    skill = _add_official_package_skill(db, "subagent-orchestration")
+    _grant(db, skill)
+    monkeypatch.setattr("app.services.skill_package.ensure_official_skill_packages", lambda *a, **k: None)
+    service = ChatService(db, WORKSPACE, ACTOR, None, settings=catalog_runtime.settings,
+                          agent_tool_runtime=catalog_runtime)
+
+    baseline = service._agent_tool_definitions(True, False, capability_families=set())
+    assert "sandbox_subagent" not in {tool["function"]["name"] for tool in baseline}
+    prompt = service._agent_skill_package_instructions(
+        agent_mode_enabled=True, user_message="帮我比较多个方案并生成研究报告",
+    )
+    names = {tool["function"]["name"] for tool in service._agent_tool_definitions(
+        True, False, capability_families=set(), activated_capabilities=set(),
+    )}
+
+    assert skill.instructions_markdown in service._activated_skill_policy(None, agent_mode_enabled=True)
+    assert skill.instructions_markdown not in prompt
+    assert service._activated_skill_policy("other-session", agent_mode_enabled=True) == ""
+    assert set(official_skill_spec("subagent-orchestration").required_tools) <= names
+    assert "list_budget_policies" not in names
+    service._agent_skill_package_instructions(agent_mode_enabled=True, user_message="解释一下闭包")
+    assert service._activated_skill_policy(None, agent_mode_enabled=True) == ""
+    next_names = {tool["function"]["name"] for tool in service._agent_tool_definitions(
+        True, False, capability_families=set(), activated_capabilities=set(),
+    )}
+    assert "sandbox_subagent" not in next_names
+
+
+def test_triggered_workflow_cannot_bypass_runtime_permissions(catalog_runtime, monkeypatch):
+    from app.services.chat import ChatService
+
+    db = catalog_runtime.extensions.db
+    _grant(db, _add_official_package_skill(db, "subagent-orchestration"))
+    monkeypatch.setattr("app.services.skill_package.ensure_official_skill_packages", lambda *a, **k: None)
+    catalog_runtime.sandbox_authorized = False
+    service = ChatService(db, WORKSPACE, ACTOR, None, settings=catalog_runtime.settings,
+                          agent_tool_runtime=catalog_runtime)
+    service._agent_skill_package_instructions(
+        agent_mode_enabled=True, user_message="帮我比较多个方案并生成研究报告",
+    )
+    definitions = service._agent_tool_definitions(True, False, capability_families=set())
+    assert "sandbox_subagent" not in {tool["function"]["name"] for tool in definitions}
+
+
+def test_managed_child_does_not_auto_activate_orchestration(catalog_runtime, monkeypatch):
+    from app.services.chat import ChatService
+
+    db = catalog_runtime.extensions.db
+    _grant(db, _add_official_package_skill(db, "subagent-orchestration"))
+    db.add(m.ChatSession(id="managed-child", workspace_id=WORKSPACE,
+                         title="Child", session_kind="agent"))
+    db.commit()
+    monkeypatch.setattr("app.services.skill_package.ensure_official_skill_packages", lambda *a, **k: None)
+    service = ChatService(db, WORKSPACE, ACTOR, None, settings=catalog_runtime.settings,
+                          agent_tool_runtime=catalog_runtime)
+    prompt = service._agent_skill_package_instructions(
+        agent_mode_enabled=True, user_message="帮我比较多个方案并生成研究报告",
+        session_id="managed-child",
+    )
+    assert "子代理编排 instructions" not in prompt
+    definitions = service._agent_tool_definitions(True, False, "managed-child", capability_families=set())
+    assert "sandbox_subagent" not in {tool["function"]["name"] for tool in definitions}
+
+
+def test_official_skill_refresh_updates_trigger_metadata_and_body(db, tmp_path):
+    from app.services.skill_package import ensure_official_skill_package
+
+    settings = _settings(storage_root=tmp_path)
+    skill = ensure_official_skill_package(db, WORKSPACE, "subagent-orchestration", settings=settings)
+    skill_id = skill.id
+    skill.origin_hash = "old-package"
+    skill.instructions_markdown = "Old instructions"
+    skill.manifest_json = {**skill.manifest_json, "auto_activate_on_match": False}
+    db.commit()
+
+    updated = ensure_official_skill_package(db, WORKSPACE, "subagent-orchestration", settings=settings)
+    db.commit()
+
+    assert updated.id == skill_id
+    assert updated.instructions_markdown != "Old instructions"
+    assert updated.manifest_json["auto_activate_on_match"] is True
+    service = _service(db, settings)
+    assert service.matching_agent_skill_packages("请调研这几个候选方案")
+
+
+def test_imported_skill_cannot_promote_itself_to_automatic_workflow_policy(db):
+    skill = _add_package_skill(db, "imported-workflow", "untrusted workflow", manifest_json={
+        "description": "Imported workflow", "auto_activate_on_match": True,
+        "trigger_phrases": ["调研"],
+    })
+    _grant(db, skill)
+    assert _service(db, _settings()).matching_agent_skill_packages("请调研几个方案") == []
+
+
+def test_automatic_skill_policy_and_tools_are_session_scoped(catalog_runtime, monkeypatch):
+    from app.services.chat import ChatService
+
+    db = catalog_runtime.extensions.db
+    _grant(db, _add_official_package_skill(db, "subagent-orchestration"))
+    for session_id in ("current-session", "other-session"):
+        db.add(m.ChatSession(id=session_id, workspace_id=WORKSPACE, title=session_id))
+    db.commit()
+    monkeypatch.setattr("app.services.skill_package.ensure_official_skill_packages", lambda *a, **k: None)
+    service = ChatService(db, WORKSPACE, ACTOR, None, settings=catalog_runtime.settings,
+                          agent_tool_runtime=catalog_runtime)
+    service._agent_skill_package_instructions(
+        agent_mode_enabled=True, user_message="请调研这些方案", session_id="current-session",
+    )
+    assert service._activated_skill_policy("current-session", agent_mode_enabled=True)
+    assert service._activated_skill_policy("other-session", agent_mode_enabled=True) == ""
+    definitions = service._agent_tool_definitions(True, False, "other-session", capability_families=set())
+    assert "sandbox_subagent" not in {tool["function"]["name"] for tool in definitions}
+    service._agent_skill_package_instructions(
+        agent_mode_enabled=False, user_message="请调研这些方案", session_id="current-session",
+    )
+    assert service._activated_skill_policy("current-session", agent_mode_enabled=True) == ""

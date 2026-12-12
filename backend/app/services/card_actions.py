@@ -29,7 +29,35 @@ def lookup(db, workspace_id: str, part_id: str):
 
 def _active(record) -> bool:
     _, message, version, session = record
-    return session.status == "active" and message.status == "completed" and version.version == message.version
+    return (session.status == "active" and message.status == "completed"
+            and version.status == "completed" and version.version == message.version)
+
+
+def _action_source_query(context, record):
+    _, message, version, _ = record
+    return select(Message.id).select_from(Message).join(
+        MessageVersion, MessageVersion.message_id == Message.id,
+    ).join(ChatSession, ChatSession.id == Message.session_id).where(
+        Message.id == message.id, Message.workspace_id == context.workspace_id,
+        Message.session_id == message.session_id, Message.role == "assistant", Message.status == "completed",
+        MessageVersion.id == version.id, MessageVersion.workspace_id == context.workspace_id,
+        MessageVersion.version == version.version, MessageVersion.status == "completed",
+        Message.version == MessageVersion.version, ChatSession.workspace_id == context.workspace_id,
+        ChatSession.status == "active",
+    )
+
+
+def _lock_action_source(db, context, record) -> None:
+    # Enter the existing writer ordering before locking the source message row.
+    # Taking a SELECT lock first would invert that order against a retry writer.
+    message = record[1]
+    changed = db.execute(update(Message).where(
+        Message.id == message.id, Message.workspace_id == context.workspace_id,
+        _action_source_query(context, record).correlate(None).exists(),
+    ).values(updated_at=Message.updated_at).execution_options(synchronize_session=False))
+    if changed.rowcount != 1:
+        db.rollback()
+        raise AppError(409, "card_not_pending", "原消息版本或会话状态已变化，请刷新后重试。")
 
 
 def view(db, context, record) -> dict:
@@ -79,16 +107,24 @@ def act(db, context, record, payload: CardAction, *, queue_enabled: bool) -> dic
     resumed = bool(definition.get("goal_job_id"))
     if resumed and not queue_enabled:
         raise AppError(503, "chat_goal_worker_disabled", "长程任务需要启用后台任务队列。")
-    receipt = {"digest": digest, "actor_id": context.principal.user_id, "result": result, "resumed": resumed}
+    _lock_action_source(db, context, record)
+    recorded_at = utc_now()
+    receipt = {"digest": digest, "actor_id": context.principal.user_id, "result": result, "resumed": resumed,
+               "recorded_at": recorded_at.isoformat()}
     change = db.execute(update(MessagePartRecord).where(
         MessagePartRecord.id == part.id, MessagePartRecord.workspace_id == context.workspace_id,
         MessagePartRecord.updated_at == part.updated_at,
-    ).values(data={**data, "receipt": receipt}, updated_at=utc_now()).execution_options(synchronize_session=False))
+        MessagePartRecord.message_version_id == record[2].id,
+        MessagePartRecord.part_type == "widget", MessagePartRecord.status == "completed",
+        _action_source_query(context, record).exists(),
+    ).values(data={**data, "receipt": receipt}, updated_at=recorded_at).execution_options(synchronize_session=False))
     if change.rowcount != 1:
         db.rollback()
         raise AppError(409, "card_changed", "卡片状态已更新，请刷新。")
     if resumed:
-        chat_goals.resume_from_card(db, context, message.session_id, message.id, definition, result)
+        chat_goals.resume_from_card(db, context, message.session_id, message.id, definition, result,
+            part_id=part.id, message_version_id=record[2].id, receipt_digest=digest,
+            recorded_at=receipt["recorded_at"])
     AuditRepository(db, context.workspace_id).record(
         actor_id=context.principal.user_id, action=f"native_card.{payload.action}",
         resource_type="message_part", resource_id=part.id,

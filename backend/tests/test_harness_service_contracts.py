@@ -90,11 +90,12 @@ class SchedulerQuotaTests(unittest.TestCase):
         self.assertEqual(self.scheduler._subagent_active_count(exclude_job_id="current"), 0)
         self.assertIsNone(self.scheduler._subagent_quota_exceeded(self.current))
 
-    def test_other_starting_or_running_task_enforces_all_three_limits(self):
+    def test_only_running_tasks_consume_all_three_execution_limits(self):
         other = self.add_job("other", "STARTING")
-        self.assertEqual(self.scheduler._subagent_quota_exceeded(self.current), "subagent_chat_quota")
+        self.assertIsNone(self.scheduler._subagent_quota_exceeded(self.current))
         other.status = "RUNNING"
         self.db.commit()
+        self.assertEqual(self.scheduler._subagent_quota_exceeded(self.current), "subagent_chat_quota")
         self.scheduler.settings.sandbox_subagent_max_concurrent_chat = 0
         self.assertEqual(self.scheduler._subagent_quota_exceeded(self.current), "subagent_user_quota")
         self.scheduler.settings.sandbox_subagent_max_concurrent_user = 0

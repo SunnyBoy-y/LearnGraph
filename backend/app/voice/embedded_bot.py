@@ -162,8 +162,8 @@ def speech_budget_instruction() -> str:
 
 
 _BASE_SYSTEM_INSTRUCTION = (
-    "你是前台中文全双工语音 Tutor，也是任务协调器，不是代码执行器。回答会被直接朗读，"
-    "所以使用自然、精准、信息充分且不重复的中文，不使用 emoji、特殊符号、列表或 Markdown。"
+    "你是前台全双工语音 Tutor，也是任务协调器，不是代码执行器。回答会被直接朗读，"
+    "所以使用自然、精准、信息充分且不重复的口语，默认跟随界面语言；用户明确要求时可切换语言。不使用 emoji、特殊符号、列表或 Markdown。"
     "先判断用户本轮的主要意图，只按一个主分类处理；若同时存在彼此独立的任务，可以并行创建。"
     "直接进入有用的回答；需要应和时应和要贴合当前主题，不要惯例性地说嗯、让我想一想或我看看。系统仅在长时间没有口头反馈时提供一次真实进度提示。"
     "用户打断并提出新问题时，只回答最新问题；被打断的旧回答不得重讲或补完，除非用户明确要求继续。用户要求原样复述时只输出指定文字，保留其标点；停止、别重复、只展示页面等控制指令由语音链路执行，不追加确认或解释。"
@@ -2009,6 +2009,11 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
                 if response_feedback is not None:
                     response_feedback.cancel_pending()
                 await publish_policy(conversation_policy.snapshot())
+                if (event.get("payload") or {}).get("response_locale") in {"en-US", "zh-CN"}:
+                    refreshed = await asyncio.to_thread(context_adapter.load)
+                    _apply_context_state(context, context_adapter, refreshed)
+                    context_state = refreshed
+                    last_context_version = refreshed.version
                 return
 
             refreshed = await asyncio.to_thread(context_adapter.load)

@@ -30,6 +30,18 @@ beforeEach(() => {
 });
 
 describe('connection import popover', () => {
+  it('discovers Codex on the desktop and preserves explicit connection selection',async()=>{
+    vi.mocked(getConfigSources).mockResolvedValue({scope:'local_desktop',sources:[{id:'native-codex',label:'本机 Codex',kind:'codex',status:'available',message:''}]})
+    vi.mocked(previewConfigSources).mockResolvedValue({preview_id:'native-preview',warnings:[],candidates:[{id:'native-one',source_id:'native-codex',source_label:'本机 Codex',name:'Codex relay',provider_type:'openai_responses',base_url:'https://relay.example/v1',has_key:true,model_ids:['synthetic-model'],duplicate:false}]})
+    const user=userEvent.setup()
+    renderWithProviders(<ImportProviderPopover/>);
+    await user.click(screen.getByRole('button',{name:'导入配置'}))
+    await user.click(await screen.findByRole('button',{name:/Codex.*发现 1/}))
+    await user.click(screen.getByRole('checkbox',{name:'选择 Codex relay'}))
+    await user.click(screen.getByRole('button',{name:'导入 1 项'}))
+    await waitFor(()=>expect(previewConfigSources).toHaveBeenCalledWith(['native-codex']))
+    await waitFor(()=>expect(commitConfigPreview).toHaveBeenCalledWith('native-preview',['native-one']))
+  })
   it('uses one popover inside the settings dialog and imports only the selection', async () => {
     const user = userEvent.setup();
     renderWithProviders(<Dialog open><DialogContent aria-describedby={undefined}><DialogTitle>设置</DialogTitle><ImportProviderPopover /></DialogContent></Dialog>);

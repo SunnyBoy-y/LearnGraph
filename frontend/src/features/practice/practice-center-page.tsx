@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Play, RefreshCw } from "lucide-react";
@@ -51,6 +52,7 @@ function TodayPractice({
   refresh: () => void;
   fetching: boolean;
 }) {
+  useUiLocale();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [startError, setStartError] = useState<{
@@ -114,17 +116,17 @@ function TodayPractice({
           <span>
             今日任务 ·{" "}
             {active
-              ? "进行中"
+              ? translateUi("进行中", "In progress")
               : completed
-                ? "已完成"
+                ? translateUi("已完成", "Completed")
                 : plan.items.length
-                  ? "未开始"
+                  ? translateUi("未开始", "Not started")
                   : "暂无可练任务"}
           </span>
           {session ? (
             <span className="tabular-nums">
               {session.completed_question_count} /{" "}
-              {session.planned_question_count} 题
+              {session.planned_question_count} {translateUi("题", " question")}
             </span>
           ) : null}
         </div>
@@ -215,7 +217,7 @@ function TodayPractice({
       {history ? (
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
           <span>
-            另有未完成的练习：{history.title || "练习"}（
+            另有未完成的练习：{history.title || translateUi("练习", "Practice")}（
             {history.completed_question_count}/{history.planned_question_count}{" "}
             题）
           </span>
@@ -245,7 +247,7 @@ function TodayPractice({
           <div className="flex flex-wrap items-center gap-2">
             {plan.items.length && session ? (
               <span className="text-xs text-muted-foreground">
-                {plan.question_count} 题 · 约 {plan.estimated_minutes} 分钟
+                {plan.question_count} 题 · 约 {plan.estimated_minutes} {translateUi("分钟", " minutes")}
               </span>
             ) : null}
             <Button
@@ -276,7 +278,7 @@ function TodayPractice({
                   <p className="text-sm font-medium">{item.label}</p>
                   <p className="text-xs text-muted-foreground">
                     {graphTitles.get(item.graph_id ?? "") ?? "所属图谱未显示"} ·{" "}
-                    {item.planned_questions} 题
+                    {item.planned_questions} {translateUi("题", " question")}
                     {item.detail ? ` · ${item.detail}` : ""}
                   </p>
                   {item.weak_mastery && item.reason_code !== "weak_mastery" ? (
@@ -297,7 +299,7 @@ function TodayPractice({
                 ) : null}
                 <GraphNodeLink
                   graphId={item.graph_id}
-                  label="图谱"
+                  label={translateUi("图谱", "Graph")}
                   nodeId={item.node_id}
                   workspaceId={workspaceId}
                 />

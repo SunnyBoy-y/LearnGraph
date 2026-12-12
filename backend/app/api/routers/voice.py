@@ -89,11 +89,12 @@ def create_voice_session(payload: VoiceSessionCreateRequest, db: DB, context: Cu
         pass
     if payload.client_environment is not None:
         session = service.update_client_environment(session.id, payload.client_environment)
-    if payload.low_latency_mode is not None or payload.web_search_enabled is not None:
+    if payload.low_latency_mode is not None or payload.web_search_enabled is not None or payload.response_locale is not None:
         session = service.update_preferences(
             session.id,
             low_latency_mode=payload.low_latency_mode,
             web_search_enabled=payload.web_search_enabled,
+            response_locale=payload.response_locale,
         )
     return session
 
@@ -104,6 +105,7 @@ def update_voice_preferences(voice_session_id: str, payload: VoiceSessionPrefere
         voice_session_id,
         low_latency_mode=payload.low_latency_mode,
         web_search_enabled=payload.web_search_enabled,
+        response_locale=payload.response_locale,
     )
 
 @router.patch("/sessions/{voice_session_id}/environment", response_model=VoiceSession)

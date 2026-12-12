@@ -1,4 +1,4 @@
-"""Skill package script trial runs — Docker sandbox only (D-080)."""
+"""Original Skill package execution through the selected deployment runtime."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.security import Principal
 from app.domain.extension_models import ExtensionInvocation, SkillPackageFile, SkillRecord
-from app.domain.models import ChatSession, Workspace, new_id, utc_now
+from app.domain.models import ChatSession, ContentBlob, Workspace, new_id, utc_now
 from app.domain.schemas.extensions import SkillSandboxRunRequest, SkillSandboxRunResponse
 from app.domain.schemas.sandbox import (
     SandboxAgentCommandRequest,
@@ -106,9 +106,11 @@ class SkillSandboxRunService:
         self.principal = principal
         self.skills = SkillRepository(db, workspace_id)
         self.invocations = ExtensionInvocationRepository(db, workspace_id)
-        self.blobs = BlobStore(db, workspace_id, settings)
+        from app.services.desktop_shell import is_native_host
+        self.native_runtime = is_native_host(settings)
+        self.blobs = BlobStore(db, workspace_id, settings, defer_storage=self.native_runtime)
         self.audit = AuditRepository(db, workspace_id)
-        self.agent = SandboxAgentWorkspaceService(
+        self.agent = None if self.native_runtime else SandboxAgentWorkspaceService(
             db,
             workspace_id,
             actor_id,
@@ -123,8 +125,8 @@ class SkillSandboxRunService:
     def refresh_invocation(self, invocation_id: str, *, chat_session_id: str | None = None):
         from app.domain.models import SandboxAgentCommand, SandboxJob
         invocation = self.db.query(ExtensionInvocation).filter_by(
-            id=invocation_id, workspace_id=self.workspace_id, target_type="skill_sandbox",
-        ).one_or_none()
+            id=invocation_id, workspace_id=self.workspace_id,
+        ).filter(ExtensionInvocation.target_type.in_(['skill_sandbox', 'skill_native'])).one_or_none()
         if invocation is None:
             raise AppError(404, "skill_run_not_found", "Skill script run was not found")
         result = dict(invocation.result_json or {})
@@ -134,6 +136,19 @@ class SkillSandboxRunService:
                 raise AppError(404, "skill_run_not_found", "Skill run was not found")
         if chat_session_id and result.get("chat_session_id") != chat_session_id:
             raise AppError(404, "skill_run_not_found", "Skill run was not found in this chat")
+        if invocation.target_type == 'skill_native':
+            from app.services.desktop_skill_runs import is_running
+            if invocation.status in {'pending', 'running'} and not is_running(invocation.id):
+                invocation.status = 'failed'
+                invocation.error_code = 'desktop_skill_interrupted'
+                invocation.error_message = 'The desktop process stopped before this Skill run completed'
+                invocation.finished_at = utc_now()
+                result.update(status='failed', error_code=invocation.error_code, error_message=invocation.error_message)
+                invocation.result_json = result
+                invocation.result_hash = _hash(result)
+                invocation.result_size_bytes = len(json.dumps(result, ensure_ascii=False).encode('utf-8'))
+                self.db.commit()
+            return invocation
         if invocation.status in {"succeeded", "failed"} and invocation.finished_at is not None:
             return invocation
         job = self.db.get(SandboxJob, result.get("job_id")) if result.get("job_id") else None
@@ -167,15 +182,15 @@ class SkillSandboxRunService:
         # Lightweight ephemeral session for skill trial runs only.
         session = ChatSession(
             workspace_id=self.workspace_id,
-            title="Skill sandbox trial",
+            title="Skill desktop trial" if self.native_runtime else "Skill sandbox trial",
             status="active",
-            session_kind="skill_sandbox_trial",
+            session_kind="skill_native_trial" if self.native_runtime else "skill_sandbox_trial",
         )
         self.db.add(session)
         self.db.flush()
         return session.id
 
-    def _script_bytes(self, skill: SkillRecord, script_path: str) -> tuple[str, bytes]:
+    def _script_record(self, skill: SkillRecord, script_path: str):
         path = normalize_skill_relative_path(script_path)
         if not (path == "scripts" or path.startswith("scripts/")):
             raise AppError(
@@ -198,8 +213,32 @@ class SkillSandboxRunService:
         ).one_or_none()
         if row is None:
             raise AppError(404, "skill_file_not_found", "Skill script was not found")
+        return path,row
+
+    def _script_bytes(self, skill: SkillRecord, script_path: str) -> tuple[str, bytes]:
+        path,row=self._script_record(skill,script_path)
         data = self.blobs.read_bytes(row.blob_sha256, limit_bytes=MAX_SKILL_FILE_BYTES)
         return path, data
+
+    def native_package_sources(self,skill):
+        from app.providers.storage_factory import native_reader_source
+        from app.services.skill_package import MAX_SKILL_FILES
+        rows=self.db.query(SkillPackageFile).filter_by(workspace_id=self.workspace_id,skill_id=skill.id,is_directory=False).all()
+        entries=[];total=0
+        if not 1<=len(rows)<=MAX_SKILL_FILES: raise AppError(413,'skill_package_too_large','Skill package file count exceeds its bound')
+        for row in sorted(rows,key=lambda item:item.relative_path):
+            path=normalize_skill_relative_path(row.relative_path)
+            blob=self.db.query(ContentBlob).filter_by(workspace_id=self.workspace_id,sha256=row.blob_sha256).one_or_none()
+            if blob is None or blob.size_bytes!=row.size_bytes:
+                raise AppError(409,'skill_package_integrity_failed','Skill package blob metadata is missing or changed')
+            if row.size_bytes>MAX_SKILL_FILE_BYTES: raise AppError(413,'skill_package_too_large','Skill file exceeds its byte budget')
+            total+=row.size_bytes
+            entries.append({'path':path,'sha256':row.blob_sha256,'size':row.size_bytes,'key':blob.object_key})
+        if total>MAX_SKILL_PACKAGE_BYTES: raise AppError(413,'skill_package_too_large','Skill package exceeds its byte budget')
+        tree=_hash([{k:item[k] for k in ('path','sha256','size')} for item in entries])
+        if tree!=(skill.content_hash or skill.manifest_hash):
+            raise AppError(409,'skill_package_version_changed','Skill package tree no longer matches its authorized version')
+        return native_reader_source(self.db,self.workspace_id,self.settings,''),entries
 
     def package_files(self, skill: SkillRecord) -> list[tuple[str, bytes]]:
         files: list[tuple[str, bytes]] = []
@@ -222,7 +261,8 @@ class SkillSandboxRunService:
             files.append((path, body))
         return files
 
-    def run(self, skill_id: str, payload: SkillSandboxRunRequest, *, require_authorization: bool = False) -> SkillSandboxRunResponse:
+    def run(self, skill_id: str, payload: SkillSandboxRunRequest, *, require_authorization: bool = False,
+            native_turn_id: str | None = None) -> SkillSandboxRunResponse:
         skill = self.require_skill(skill_id)
         self.db.refresh(skill)
         expected_hash = skill.content_hash or skill.manifest_hash
@@ -246,6 +286,11 @@ class SkillSandboxRunService:
         if not skill.has_scripts:
             raise AppError(400, "skill_no_scripts", "This skill package has no scripts/")
 
+        if self.native_runtime:
+            script_path,_=self._script_record(skill,payload.script_path)
+            from app.services.desktop_skill_runs import run
+            return run(self, skill, payload, script_path, expected_hash, require_authorization=require_authorization,
+                       turn_id=native_turn_id)
         script_path, data = self._script_bytes(skill, payload.script_path)
         suffix = PurePosixPath(script_path).suffix.casefold()
         runner = "python" if suffix == ".py" else "node"

@@ -185,9 +185,28 @@ def normalize_tencent_silk(content: bytes) -> bytes | None:
     return None
 
 
+def silk_duration_ms(content: bytes) -> int:
+    """Read the length-prefixed 20 ms SILK frames without decoding audio."""
+    normalized = normalize_tencent_silk(content)
+    if normalized is None:
+        return 0
+    offset = len(_TENCENT_SILK_HEADER)
+    frames = 0
+    while offset + 2 <= len(normalized):
+        size = int.from_bytes(normalized[offset:offset + 2], "little", signed=True)
+        offset += 2
+        if size == -1:
+            return frames * 20 if offset == len(normalized) else 0
+        if size < 0 or offset + size > len(normalized):
+            return 0
+        offset += size
+        frames += 1
+    return frames * 20 if offset == len(normalized) else 0
+
+
 def encode_pcm_to_silk(pcm_bytes: bytes, *, sample_rate: int = 24_000) -> bytes | None:
     """Encode 16-bit mono PCM bytes into Tencent/WeChat SILK v3 bytes."""
-    if not pcm_bytes:
+    if not pcm_bytes or len(pcm_bytes) % 2 or sample_rate not in {8_000, 12_000, 16_000, 24_000}:
         return None
     try:
         import pysilk
@@ -196,7 +215,8 @@ def encode_pcm_to_silk(pcm_bytes: bytes, *, sample_rate: int = 24_000) -> bytes 
         return None
     try:
         silk_bytes = pysilk.encode(pcm_bytes, data_rate=sample_rate, sample_rate=sample_rate)
-        return normalize_tencent_silk(silk_bytes) or silk_bytes
+        normalized = normalize_tencent_silk(silk_bytes)
+        return normalized if normalized and silk_duration_ms(normalized) else None
     except Exception:
         logger.warning("SILK encoding failed (sample_rate=%s)", sample_rate, exc_info=True)
         return None
@@ -230,7 +250,8 @@ def convert_audio_to_silk(
         return None
     normalized_silk = normalize_tencent_silk(content)
     if normalized_silk is not None:
-        return normalized_silk, 0
+        duration = silk_duration_ms(normalized_silk)
+        return (normalized_silk, duration) if duration else None
 
     normalized_src = src_ext.casefold() if src_ext else ".wav"
     if not normalized_src.startswith("."):
@@ -264,7 +285,7 @@ def convert_audio_to_silk(
                     frames = wf.readframes(wf.getnframes())
             except Exception:
                 return None
-        if channels != 1 or sampwidth != 2:
+        if channels != 1 or sampwidth != 2 or rate != sample_rate:
             return None
 
     silk_bytes = encode_pcm_to_silk(frames, sample_rate=rate)
@@ -436,14 +457,16 @@ def synthesize_tts_audio(
 
     wav_bytes, duration_ms = _pcm16_to_wav(pcm_bytes, sample_rate=sample_rate, channels=1)
     if prefer_silk:
-        if sample_rate != 24_000:
+        if sample_rate == 24_000:
+            silk_bytes = encode_pcm_to_silk(pcm_bytes, sample_rate=24_000)
+            if silk_bytes:
+                return silk_bytes, "reply.silk", "audio/silk", silk_duration_ms(silk_bytes) or duration_ms
+        else:
             resampled = convert_audio_to_silk(wav_bytes, src_ext=".wav", sample_rate=24_000)
             if resampled is not None:
                 silk_bytes, resampled_ms = resampled
                 return silk_bytes, "reply.silk", "audio/silk", resampled_ms or duration_ms
-        silk_bytes = encode_pcm_to_silk(pcm_bytes, sample_rate=sample_rate)
-        if silk_bytes:
-            return silk_bytes, "reply.silk", "audio/silk", duration_ms
+        raise AppError(422, "wechat_voice_encoding_failed", "微信原生语音编码失败，请检查 pysilk 和 ffmpeg；未降级为音频文件")
 
     if prefer_opus:
         opus_bytes = convert_audio_with_ffmpeg(wav_bytes, src_ext=".wav", dst_ext=".ogg", sample_rate=16_000)

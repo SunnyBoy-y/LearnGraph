@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { currentWorkspaceQueryKey } from '@/lib/query-keys'
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -155,6 +156,7 @@ export function SearchableFeatureModelSelect({
   placeholder: string
   value: string
 }) {
+  useUiLocale();
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const selected = options.find((option) => option.value === value)
@@ -169,9 +171,9 @@ export function SearchableFeatureModelSelect({
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[min(28rem,calc(100vw-3rem))] p-0">
         <Command shouldFilter={false}>
-          <CommandInput onValueChange={setQuery} placeholder="模糊搜索模型或供应商…" value={query} />
+          <CommandInput onValueChange={setQuery} placeholder={translateUi("模糊搜索模型或供应商…", "Search models or providers…")} value={query} />
           <CommandList className="max-h-72">
-            <CommandEmpty>没有匹配的模型</CommandEmpty>
+            <CommandEmpty>{translateUi("没有匹配的模型", "No matching models")}</CommandEmpty>
             {visible.map((option) => (
               <CommandItem key={option.value} onSelect={() => { onValueChange(option.value); setOpen(false) }} value={option.value}>
                 <span className="truncate">{option.label}</span>

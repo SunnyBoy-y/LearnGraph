@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Navigate, useLocation } from "react-router-dom";
@@ -238,6 +239,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 }
 
 export function RequireAuth({ children }: { children: ReactNode }) {
+  useUiLocale();
   const auth = useAuth();
   const location = useLocation();
   if (!auth.authenticated) {
@@ -256,7 +258,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
       <main aria-live="polite" className="grid min-h-svh place-items-center bg-background">
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <LoaderCircle className="size-4 animate-spin" />
-          正在检查登录状态…
+          {translateUi("正在检查登录状态…", "Checking sign-in status…")}
         </div>
       </main>
     );

@@ -11,9 +11,68 @@ import tempfile
 import time
 import urllib.request
 from urllib.error import URLError
+from urllib.parse import urlsplit
 
 
-def wait_for_page(port: int, launched: subprocess.Popen) -> None:
+def native_window(pid: int):
+    import ctypes
+    import ctypes.wintypes as wt
+
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    user.EnumWindows.argtypes = [callback_type, wt.LPARAM]
+    user.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    user.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    user.GetMenu.argtypes = [wt.HWND]
+    user.GetMenu.restype = wt.HMENU
+    user.GetSystemMenu.argtypes = [wt.HWND, wt.BOOL]
+    user.GetSystemMenu.restype = wt.HMENU
+    user.GetMenuState.argtypes = [wt.HMENU, wt.UINT, wt.UINT]
+    user.GetMenuState.restype = wt.UINT
+    windows = []
+
+    @callback_type
+    def collect(hwnd, _):
+        owner = wt.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid:
+            name = ctypes.create_unicode_buffer(128)
+            user.GetClassNameW(hwnd, name, len(name))
+            if name.value == "FLUTTER_RUNNER_WIN32_WINDOW":
+                windows.append(hwnd)
+        return True
+
+    user.EnumWindows(collect, 0)
+    assert len(windows) == 1, "Expected one LearnGraph native window"
+    hwnd = windows[0]
+    assert not user.GetMenu(hwnd), "Desktop must not have a top native menu bar"
+    menu = user.GetSystemMenu(hwnd, False)
+    for command in (0xA010, 0xA020, 0xA030, 0xA040, 0xA050):
+        assert user.GetMenuState(menu, command, 0) != 0xFFFFFFFF, "Desktop system-menu command missing"
+    return user, hwnd
+
+
+def has_workspace_surface(user, hwnd):
+    import ctypes
+    import ctypes.wintypes as wt
+
+    callback_type = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    user.EnumChildWindows.argtypes = [wt.HWND, callback_type, wt.LPARAM]
+    found = []
+
+    @callback_type
+    def collect(child, _):
+        name = ctypes.create_unicode_buffer(128)
+        user.GetClassNameW(child, name, len(name))
+        if name.value == "Static":
+            found.append(child)
+        return True
+
+    user.EnumChildWindows(hwnd, collect, 0)
+    return bool(found)
+
+
+def wait_for_page(port: int, launched: subprocess.Popen) -> int:
     from websockets.sync.client import connect
 
     deadline = time.monotonic() + 260
@@ -24,7 +83,8 @@ def wait_for_page(port: int, launched: subprocess.Popen) -> None:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
                 tabs = json.load(response)
             for tab in tabs:
-                if tab.get("type") != "page" or not tab.get("url", "").startswith("http://127.0.0.1:18762/"):
+                url = urlsplit(tab.get("url", ""))
+                if tab.get("type") != "page" or url.scheme != "http" or url.hostname != "127.0.0.1":
                     continue
                 if "/__desktop/start/" in tab["url"]:
                     continue
@@ -41,7 +101,7 @@ def wait_for_page(port: int, launched: subprocess.Popen) -> None:
                         frame = json.loads(ws.recv(timeout=4))
                         if frame.get("id") == 1:
                             if frame.get("result", {}).get("result", {}).get("value") is True:
-                                return
+                                return url.port
                             break
         except (OSError, TimeoutError, URLError):
             pass
@@ -78,7 +138,7 @@ def wait_for_host_exit(log_path: Path) -> None:
         api.CloseHandle(handle)
 
 
-def test_exe(release: Path) -> None:
+def test_exe(release: Path, *, recover=False) -> None:
     with tempfile.TemporaryDirectory(prefix="LearnGraphRelease-") as root:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -90,9 +150,24 @@ def test_exe(release: Path) -> None:
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         process = subprocess.Popen([str(release / "learngraph.exe")], cwd=release, env=env,
                                    startupinfo=startup, creationflags=subprocess.CREATE_NO_WINDOW)
+        backend_port = None
         try:
-            wait_for_page(port, process)
+            backend_port = wait_for_page(port, process)
             assert (Path(root) / "LearnGraphDesktop" / "learngraph.db").is_file()
+            user, hwnd = native_window(process.pid)
+            assert has_workspace_surface(user, hwnd), "Expected an active workspace WebView"
+            if recover:
+                import re
+                import signal
+                log = Path(root) / "LearnGraphDesktop" / "startup.log"
+                pids = re.findall(r"Started server process \[([0-9]+)\]", log.read_text(encoding="utf-8", errors="replace"))
+                assert pids, "No isolated backend PID in startup log"
+                os.kill(int(pids[-1]), signal.SIGTERM)
+                deadline = time.monotonic() + 15
+                while has_workspace_surface(user, hwnd) and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                assert process.poll() is None, "Backend failure must not close the desktop app"
+                assert not has_workspace_surface(user, hwnd), "Failed WebView must reveal the retry screen"
         except Exception:
             log = Path(root) / "LearnGraphDesktop" / "startup.log"
             if log.exists():
@@ -102,19 +177,22 @@ def test_exe(release: Path) -> None:
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=15)
-            for _ in range(100):
+            for _ in range(100 if backend_port else 0):
                 try:
-                    with socket.create_connection(("127.0.0.1", 18762), timeout=0.2):
+                    with socket.create_connection(("127.0.0.1", backend_port), timeout=0.2):
                         pass
                 except OSError:
                     break
                 time.sleep(0.1)
             else:
-                raise RuntimeError("Window exited but its local backend remained reachable.")
+                if backend_port:
+                    raise RuntimeError("Window exited but its local backend remained reachable.")
             wait_for_host_exit(Path(root) / "LearnGraphDesktop" / "startup.log")
             time.sleep(2)  # Give WebView2 time to flush its isolated profile.
-    print("PASS: Release EXE opened an authenticated local React workspace and stopped its backend on exit.")
+    print("PASS: Release EXE has no top menu, retains system-menu actions, "
+          + ("reveals retry UI after backend failure." if recover else "loads local React and stops its backend on exit."))
 
 
 if __name__ == "__main__":
     test_exe(Path(sys.argv[1]).resolve())
+    test_exe(Path(sys.argv[1]).resolve(), recover=True)

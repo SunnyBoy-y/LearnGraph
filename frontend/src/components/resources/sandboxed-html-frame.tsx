@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 
 import { sandboxedHtmlPreviewDocument } from "@/lib/sandboxed-html-preview";
 import { createSandboxRuntimeBridge } from "@/lib/sandbox-runtime-bridge";
+import { useMessageHistory } from "@/components/chat/message-history-context";
 import { usePreviewPause } from "@/lib/preview-pause-controller";
 import {
   useArtifactFrameHeight,
@@ -36,6 +37,8 @@ export function SandboxedHtmlFrame({
   maxHeight?: number;
   expanded?: boolean;
 }) {
+  const history = useMessageHistory();
+  const networkAllowed = network && !history;
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const measureArtifact =
@@ -43,12 +46,12 @@ export function SandboxedHtmlFrame({
   const document = useMemo(
     () =>
       sandboxedHtmlPreviewDocument(html, {
-        runtimeShim: network && !offline && scripts,
+        runtimeShim: networkAllowed && !offline && scripts,
         offline,
         scripts,
         measureArtifact,
       }),
-    [html, network, offline, scripts, measureArtifact],
+    [html, networkAllowed, offline, scripts, measureArtifact],
   );
   const adaptiveHeight = useArtifactFrameHeight(
     measureArtifact,
@@ -62,10 +65,10 @@ export function SandboxedHtmlFrame({
   );
   usePreviewPause(rootRef);
   useEffect(() => {
-    if (!network || offline || !scripts) return;
+    if (!networkAllowed || offline || !scripts) return;
     const bridge = createSandboxRuntimeBridge(iframeRef.current, {});
     return () => bridge.destroy();
-  }, [document, network, offline, scripts]);
+  }, [document, networkAllowed, offline, scripts]);
   const frameStyle =
     measureArtifact && !expanded
       ? { height: adaptiveHeight ?? initialHeight }

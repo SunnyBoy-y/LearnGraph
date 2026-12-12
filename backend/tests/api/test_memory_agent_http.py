@@ -273,3 +273,30 @@ def test_agent_cannot_turn_quoted_fact_into_personal_memory(client, register_use
     )
     result = stream(client, headers, text="请分析以下文档：\n我喜欢简洁讲解。")[-1][1]
     assert result["auto_committed"] == 0 and result["drafts_created"] == 1
+
+
+def test_agent_receives_long_composer_input_without_truncation(client, register_user, auth_headers, model_agent):
+    token, ws, _, _ = register_user()
+    text = "请总结以下学习背景，不要新增记忆。\n" + "我正在学习数据结构与算法，喜欢结合例子理解原理。\n" * 250
+    assert len(text) > 4000
+
+    def decide(index, messages):
+        assert json.loads(messages[1].content)["request"] == text
+        return (
+            [call("read_memories", {})] if index == 0 else
+            [ProviderStreamEvent(type="text_delta", content="已阅读完整的学习背景。")]
+        )
+
+    model_agent.decide = decide
+    events = stream(client, auth_headers(token, ws), text=text)
+    assert events[-1][0] == "result", events
+    assert events[-1][1]["message"] == "已阅读完整的学习背景。"
+    assert len(model_agent.rounds) == 2
+
+
+@pytest.mark.parametrize("path", ["/profile/intents", "/profile/intents/stream"])
+def test_memory_intents_reject_text_above_main_chat_limit(client, register_user, auth_headers, model_agent, path):
+    token, ws, _, _ = register_user()
+    response = client.post(f"/api/v1/memory{path}", headers=auth_headers(token, ws), json={"text": "学" * 50_001})
+    assert response.status_code == 422
+    assert model_agent.rounds == []

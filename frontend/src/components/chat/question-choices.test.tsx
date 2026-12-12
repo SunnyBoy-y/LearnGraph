@@ -237,6 +237,37 @@ describe("question choice persistence and UI morphology", () => {
     expect(screen.getByRole("radio", { name: "SYN" })).toBeEnabled();
   });
 
+  it("keeps historical QuizPart choices read-only even with a live action callback", () => {
+    const onAction = vi.fn();
+    const part: MessagePart = { id: "readonly-quiz", type: "quiz", status: "completed", data: {
+      prompt: "选择传输层协议", options: [{ id: "a", label: "TCP", is_correct: true }, { id: "b", label: "HTTP" }],
+    } };
+    render(<MemoryRouter><MessagePartRenderer interactive={false} onAction={onAction} part={part} /></MemoryRouter>);
+    const choice = screen.getByRole("radio", { name: "A. TCP" });
+    expect(choice).toBeDisabled();
+    fireEvent.click(choice);
+    fireEvent.click(screen.getByRole("button", { name: "提交答案" }));
+    expect(choice).not.toBeChecked();
+    expect(onAction).not.toHaveBeenCalled();
+    expect(readQuestionChoiceState("quiz:readonly-quiz")).toBeNull();
+  });
+
+  it("shows a historical quiz verdict without permitting reset or persistence", () => {
+    const onAction = vi.fn();
+    const part: MessagePart = { id: "submitted-readonly-quiz", type: "quiz", status: "completed", data: {
+      prompt: "选择传输层协议", options: [{ id: "a", label: "TCP", is_correct: true }, { id: "b", label: "HTTP" }],
+      ui_state: { answer: "a", submitted: true }, explanation: "TCP 属于传输层。",
+    } };
+    render(<MemoryRouter><MessagePartRenderer interactive={false} onAction={onAction} part={part} /></MemoryRouter>);
+    expect(screen.getByRole("status")).toHaveTextContent("回答正确");
+    const retry = screen.getByRole("button", { name: "重新作答" });
+    expect(retry).toBeDisabled();
+    fireEvent.click(retry);
+    expect(screen.getByRole("status")).toHaveTextContent("回答正确");
+    expect(onAction).not.toHaveBeenCalled();
+    expect(readQuestionChoiceState("quiz:submitted-readonly-quiz")).toBeNull();
+  });
+
   it("persists QuizPart selection, avoids duplicate letter prefixes, and restores verdict on remount", () => {
     const onAction = vi.fn();
     const quizPart: MessagePart = {

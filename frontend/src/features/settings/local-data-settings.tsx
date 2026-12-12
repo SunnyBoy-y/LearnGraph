@@ -1,3 +1,4 @@
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from '@/lib/notifications';
@@ -5,6 +6,7 @@ import { Surface } from "@/components/shared/page-elements";
 import { Button } from "@/components/ui/button";
 import { clearSelectionExplanations } from "@/features/chat/selection-explanation";
 export function LocalDataSettings() {
+  useUiLocale();
     const [confirm, setConfirm] = useState(false);
     return <Surface className="mt-5 p-5">
         <div className="flex items-start gap-3">
@@ -26,7 +28,7 @@ export function LocalDataSettings() {
         }} size="sm" type="button" variant="destructive">
               <Trash2 className="size-4"/>
               {confirm ? "确认清除记录" : "清除记录"}
-            </Button>{confirm ? <Button className="mt-3 ml-2" variant="outline" size="sm" onClick={() => setConfirm(false)}>取消</Button> : null}
+            </Button>{confirm ? <Button className="mt-3 ml-2" variant="outline" size="sm" onClick={() => setConfirm(false)}>{translateUi("取消", "Cancel")}</Button> : null}
           </div>
         </div>
       </Surface>;
