@@ -259,7 +259,7 @@ def test_rechecks_consent_bound_identity_and_package(native, monkeypatch, change
     result = service(native).run(skill.id, SkillSandboxRunRequest(script_path='scripts/run.py', chat_session_id='native-skill-chat'), require_authorization=True)
     expected = {'login':'desktop_skill_declined', 'grant':'agent_tool_not_authorized', 'version':'skill_package_version_changed'}
     assert result.error_code == expected[change], result
-    assert not (profile/'terminal-workspace').exists()
+    assert list((profile/'terminal-workspace').iterdir()) == []
 
 
 def test_background_or_stale_login_cannot_launch(native, monkeypatch):
@@ -309,7 +309,7 @@ def test_missing_node_does_not_prompt_or_fall_back_to_docker(native, monkeypatch
     monkeypatch.setattr(shell, '_approve', lambda *a: pytest.fail('Missing interpreter must not prompt'))
     result = service(native).run(skill.id, SkillSandboxRunRequest(script_path='scripts/run.mjs', chat_session_id='native-skill-chat'), require_authorization=True)
     assert result.status == 'unavailable' and result.error_code == 'desktop_node_unavailable'
-    assert not (profile/'terminal-workspace').exists()
+    assert list((profile/'terminal-workspace').iterdir()) == []
 
 
 def test_native_new_skill_template_matches_its_execution_environment(native):

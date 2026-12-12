@@ -142,6 +142,7 @@ describe('StreamStatsBadge and StreamStatsAction', () => {
 
   it('opens on keyboard focus and hides cache row when cache-hit setting is disabled', async () => {
     performance.stream_stats = true
+    performance.cache_hit = false
     const user = userEvent.setup()
 
     render(
@@ -159,6 +160,7 @@ describe('StreamStatsBadge and StreamStatsAction', () => {
   })
 
   it('keeps rendering live stream indicator while streaming and renders nothing when disabled', () => {
+    performance.stream_stats = false
     const now = Date.now()
     beginStreamStats('msg-live', now - 900)
     recordStreamDelta('msg-live', '你好世界')
@@ -182,6 +184,7 @@ describe('StreamStatsBadge and StreamStatsAction', () => {
     )
     expect(screen.queryByRole('button', { name: '生成详情' })).not.toBeInTheDocument()
 
+    performance.stream_stats = false
     rerender(
       <StreamStatsAction
         messageId="msg-off"

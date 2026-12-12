@@ -7,6 +7,7 @@ import { ApiError } from '@/api/client'
 import { UpdatesPage } from './updates-page'
 
 vi.mock('@/api/control', () => ({ getCurrentUser: vi.fn() }))
+vi.mock('./runtime-administration', () => ({ useDesktopDeployment: () => ({ data: { profile: 'self_hosted_team', native_runtime: 'docker' }, isPending: false, isError: false }) }))
 vi.mock('@/api/updates', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/updates')>(),
   getAppVersion: vi.fn(), getUpdateStatus: vi.fn(), checkUpdates: vi.fn(), startUpdate: vi.fn(), setUpdatePolicy: vi.fn(),

@@ -27,6 +27,8 @@ def api(tmp_path, monkeypatch):
     db = Session(engine)
     workspace = Workspace(id="paper-test", tenant_id="tenant", owner_user_id="owner", name="Test")
     db.add(workspace)
+    from app.domain.models import WorkspaceSetting
+    db.add(WorkspaceSetting(workspace_id="paper-test", key="access.allowlist", value={"allow_all": False, "allowed_domains": []}))
     db.commit()
     context = WorkspaceContext(workspace=workspace,
         principal=SimpleNamespace(user_id="owner", tenant_id="tenant", is_system_admin=False), permissions=frozenset({"workspace.read", "workspace.write"}))

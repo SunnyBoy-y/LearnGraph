@@ -45,7 +45,7 @@ beforeEach(() => {
     embedding: { enabled: true, provider_id: '', model_id: '', semantic_weight: 0.5 }, active_memories: 7, indexed_memories: 0,
     current_model_key: null, stale_model_keys: [], cache_invalidated: null,
   } as MemoryEnhancement
-  policy = { workspace_id: 'ws-a', workspace_enabled: true, workspace_recall_enabled: true, workspace_learning_enabled: false,
+  policy = { workspace_id: 'ws-a', workspace_enabled: true, workspace_recall_enabled: true, workspace_learning_enabled: false, auto_confirm_all: true,
     session_id: null, session_enabled: null, effective_enabled: false } as MemoryPolicy
   vi.mocked(getMemoryEnhancement).mockImplementation(async () => structuredClone(enhancement))
   vi.mocked(getMemoryPolicy).mockImplementation(async () => structuredClone(policy))
@@ -321,7 +321,7 @@ describe('settings information architecture', () => {
     fireEvent.click(screen.getByRole('switch', { name: '高置信新记忆自动写入 Active Memory' }))
     await waitFor(() => expect(updateMemoryEnhancement).toHaveBeenCalledWith({ extraction: { auto_commit: false } }, { headers: { "X-Workspace-ID": "ws-a" } }))
     fireEvent.click(screen.getByRole('switch', { name: '自动确认所有记忆' }))
-    await waitFor(() => expect(updateMemoryPolicy).toHaveBeenCalledWith({ auto_confirm_all: true }, { headers: { "X-Workspace-ID": "ws-a" } }))
+    await waitFor(() => expect(updateMemoryPolicy).toHaveBeenCalledWith({ auto_confirm_all: false }, { headers: { "X-Workspace-ID": "ws-a" } }))
   })
 
   it('keeps session policy writes separate from the workspace policy', async () => {

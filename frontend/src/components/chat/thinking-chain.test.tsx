@@ -1,5 +1,6 @@
 import "@/test/pdfjs-polyfills";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
+import { renderWithProviders as render } from "@/test/render";
 import { describe, expect, it, vi } from "vitest";
 
 import { ChatStreamPartRenderer } from "@/components/chat/chat-stream-part-renderer";

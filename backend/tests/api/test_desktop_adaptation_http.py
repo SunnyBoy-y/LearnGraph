@@ -1,12 +1,16 @@
 import hashlib
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from app.core.config import get_settings
 from app.main import app
 from app.services import desktop_projects,desktop_shell
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Executes a real Windows native Skill process')
 def test_native_skill_script_http_runs_original_bytes_without_docker(client,register_user,auth_headers,monkeypatch,tmp_path):
     token,workspace,*_=register_user('native-skill-run')
     headers=auth_headers(token,workspace)
@@ -53,6 +57,7 @@ def test_native_directory_http_is_lazy_and_keeps_attachment_listing_separate(cli
     settings=get_settings().model_copy(update={'deployment_profile':'personal_desktop'})
     monkeypatch.setattr(desktop_shell,'_login',('native-test',tmp_path/'terminal-workspace'))
     monkeypatch.setattr(desktop_shell,'enabled',lambda _:True)
+    monkeypatch.setattr(desktop_shell,'is_native_host',lambda _:True)
     monkeypatch.setattr(desktop_projects,'require_owner',lambda *args:tmp_path/'projects')
     app.dependency_overrides[get_settings]=lambda:settings
     try:

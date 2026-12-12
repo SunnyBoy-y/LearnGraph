@@ -52,9 +52,9 @@ def test_widget_stream_history_and_memory_confirm(client, register_user, auth_he
         db.get(ChatSession, sid).memory_enabled = True
         policy = db.query(WorkspaceSetting).filter_by(workspace_id=workspace, key="memory.shared_policy").one_or_none()
         if policy is None:
-            db.add(WorkspaceSetting(workspace_id=workspace, key="memory.shared_policy", value={"workspace_enabled": True}))
+            db.add(WorkspaceSetting(workspace_id=workspace, key="memory.shared_policy", value={"workspace_enabled": True, "auto_confirm_all": False}))
         else:
-            policy.value = {**(policy.value or {}), "workspace_enabled": True, "workspace_recall_enabled": True}
+            policy.value = {**(policy.value or {}), "workspace_enabled": True, "workspace_recall_enabled": True, "auto_confirm_all": False}
         db.commit()
     reply = client.post(f"/api/v1/sessions/{sid}/messages/stream", headers=headers,
                         json={"content": "检查连接、调整模型并记住我的复习偏好", "agent_mode": True})

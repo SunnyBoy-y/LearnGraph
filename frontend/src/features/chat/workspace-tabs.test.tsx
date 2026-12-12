@@ -193,14 +193,14 @@ describe('workspace tabs', () => {
     setup()
     await user.click(screen.getByRole('button', { name: '打开工作台标签' }))
     await user.click(screen.getByRole('button', { name: '会话文件', exact: true }))
-    expect(screen.getByRole('tab', { name: '会话文件', selected: true })).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('tab', { name: '会话文件', selected: true })).toBeVisible())
     expect(screen.getByRole('tabpanel', { name: '会话文件' })).toHaveTextContent('files')
     expect(screen.queryByRole('tab', { name: '新标签页' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '打开工作台标签' }))
     await user.click(screen.getByRole('button', { name: '会话文件', exact: true }))
     expect(screen.getAllByRole('tab', { name: '会话文件' })).toHaveLength(1)
-    expect(screen.getByRole('tab', { name: '会话文件', selected: true })).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('tab', { name: '会话文件', selected: true })).toBeVisible())
   })
 
   it('renders the redesigned files subview without duplicate headings and filters by segmented tabs and sort', async () => {

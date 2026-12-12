@@ -126,7 +126,7 @@ def test_goal_continues_past_six_rounds_until_verified(client, goal_session, aut
     assert client.post(url, headers=headers, json={**payload, "objective": "另一任务"}).status_code == 409
     token, workspace, *_ = register_user("goal_other")
     assert client.get(url, headers=auth_headers(token, workspace)).status_code == 404
-    assert run_one_durable_job("goal-test")
+    assert run_one_durable_job("goal-test", kind=chat_goals.CHAT_GOAL_JOB_KIND)
     status = client.get(url, headers=headers).json()
     assert status["status"] == "queued", status
     assert status["rounds_used"] == 1 and status["last_message_id"]
@@ -140,7 +140,7 @@ def test_goal_continues_past_six_rounds_until_verified(client, goal_session, aut
             db.commit()
         if index == 8:
             calls["answer"] = {"verdict": "completed", "summary": "文档完成", "evidence": "回复给出来源和结论"}
-        assert run_one_durable_job("different-worker-after-restart")
+        assert run_one_durable_job("different-worker-after-restart", kind=chat_goals.CHAT_GOAL_JOB_KIND)
         state = client.get(url, headers=headers).json()
         assert state["status"] == ("completed" if index == 8 else "queued"), state
         assert state["rounds_used"] == index
@@ -149,7 +149,7 @@ def test_goal_continues_past_six_rounds_until_verified(client, goal_session, aut
     assert status["status"] == "completed", status
     assert len(calls["verify"]) == len(calls["work"]) == 8
     assert "上轮检查点" in calls["work"][1] and "已产出示例文档" in calls["verify"][1]
-    assert not run_one_durable_job("goal-test")
+    assert not run_one_durable_job("goal-test", kind=chat_goals.CHAT_GOAL_JOB_KIND)
     assert client.post(url + "/control", headers=headers, json={"goal_id": goal["id"], "action": "resume"}).status_code == 409
 
 
@@ -161,7 +161,7 @@ def test_new_goal_resets_creation_time_after_clearing(client, goal_session):
         db.commit()
     previous = client.get(url, headers=headers).json()
     assert client.post(url + "/control", headers=headers, json={"goal_id": original["id"], "action": "clear"}).status_code == 200
-    assert run_one_durable_job("clear-worker")
+    assert run_one_durable_job("clear-worker", kind=chat_goals.CHAT_GOAL_JOB_KIND)
     current = client.post(url, headers=headers, json={"objective": "第二个目标"}).json()
     assert current["id"] != original["id"]
     assert current["created_at"] > previous["created_at"]
@@ -179,17 +179,20 @@ def test_old_goal_resumes_beyond_original_limit(client, goal_session, status):
     response = client.post(url + "/control", headers=headers, json={"goal_id": goal["id"], "action": "resume"})
     assert response.status_code == 200, response.text
     calls["answer"] = {"verdict": "completed", "summary": "完成", "evidence": "已给出来源与结论"}
-    assert run_one_durable_job("old-goal-worker")
+    assert run_one_durable_job("old-goal-worker", kind=chat_goals.CHAT_GOAL_JOB_KIND)
     state = client.get(url, headers=headers).json()
     assert state["status"] == "completed" and state["rounds_used"] == 7
     assert state["created_at"] == goal["created_at"]
 
 
 def test_goal_does_not_complete_without_evidence(client, goal_session):
-    url, headers, _, calls = goal_session
+    url, headers, sid, calls = goal_session
     assert client.post(url, headers=headers, json={"objective": "验证示例文档"}).status_code == 202
     calls["answer"] = {"verdict": "completed", "summary": "缺少证据的结论", "evidence": " "}
-    assert not run_one_durable_job("normal-queue", exclude_kind=chat_goals.CHAT_GOAL_JOB_KIND)
+    with SessionLocal() as db:
+        job_id = db.get(ChatGoalRun, sid).job_id
+        queue = chat_goals.DurableQueue(db, worker_id="normal-queue")
+        assert queue.claim_next(exclude_kind=chat_goals.CHAT_GOAL_JOB_KIND, job_id=job_id) is None
     assert run_one_durable_job("goal-test", kind=chat_goals.CHAT_GOAL_JOB_KIND)
     status = client.get(url, headers=headers).json()
     assert status["status"] == "failed" and status["rounds_used"] == 1, status
@@ -205,14 +208,14 @@ def test_goal_pause_resume_completion_and_clear_keep_messages(client, goal_sessi
         return response.json()
 
     calls["on_work"] = lambda: control("pause")
-    assert run_one_durable_job("goal-test")
+    assert run_one_durable_job("goal-test", kind=chat_goals.CHAT_GOAL_JOB_KIND)
     stopped = client.get(url, headers=headers).json()
     assert stopped["status"] == "paused" and stopped["rounds_used"] == 1, stopped
     assert not calls["verify"]
     del calls["on_work"]
     calls["answer"] = {"verdict": "completed", "summary": "文档完成", "evidence": "回复给出来源和结论"}
     assert control("resume")["status"] == "queued"
-    assert run_one_durable_job("goal-test")
+    assert run_one_durable_job("goal-test", kind=chat_goals.CHAT_GOAL_JOB_KIND)
     status = client.get(url, headers=headers).json()
     assert status["status"] == "completed" and status["rounds_used"] == 1, status
     assert len(calls["work"]) == len(calls["verify"]) == 1
@@ -247,7 +250,7 @@ def test_goal_reclaims_lease_without_replaying_a_persisted_turn(client, goal_ses
             idempotency_key_hash=hashlib.sha256(f"goal:{goal['id']}:1:{job.id}".encode()).hexdigest(), request_hash="test"))
         db.commit()
     calls["answer"] = {"verdict": "completed", "summary": "文档完成", "evidence": "已保存的结果"}
-    assert run_one_durable_job("recovery-worker")
+    assert run_one_durable_job("recovery-worker", kind=chat_goals.CHAT_GOAL_JOB_KIND)
     status = client.get(url, headers=headers).json()
     assert status["status"] == ("completed" if turn_status == "completed" else "failed"), status
     assert status["rounds_used"] == 1 and status["last_message_id"]
@@ -263,7 +266,7 @@ def test_card_review_waits_and_resumes_without_replaying(client, goal_session, a
     with SessionLocal() as db:
         db.get(ChatGoalRun, sid).max_rounds = 1
         db.commit()
-    assert run_one_durable_job("card-worker")
+    assert run_one_durable_job("card-worker", kind=chat_goals.CHAT_GOAL_JOB_KIND)
     state = client.get(url, headers=headers).json()
     assert state["status"] == "blocked", (state, calls)
     assert len(calls["work"]) == 1 and not calls["verify"]
@@ -285,7 +288,7 @@ def test_card_review_waits_and_resumes_without_replaying(client, goal_session, a
     assert client.get(action_url, headers=headers).json() == applied.json()
     assert client.get(url, headers=headers).json()["status"] == "queued"
     calls["answer"] = {"verdict": "completed", "summary": "已结束", "evidence": "已处理审核结果"}
-    assert run_one_durable_job("another-card-worker")
+    assert run_one_durable_job("another-card-worker", kind=chat_goals.CHAT_GOAL_JOB_KIND)
     assert client.get(url, headers=headers).json()["status"] == "completed"
     assert "新名称" in calls["work"][1] and len(calls["work"]) == 2
     assert "新名称" in calls["verify"][0] and part["id"] in calls["verify"][0]
