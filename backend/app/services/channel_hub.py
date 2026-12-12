@@ -18,9 +18,10 @@ from app.domain.im_models import (
     ChannelMessage,
     ChannelMessagePart,
     IMBinding,
+    IMOutbound,
 )
 from app.domain.living_agent_models import AgentSelfState
-from app.domain.models import ChatSession, Message, MessageSubmission, Workspace, utc_now
+from app.domain.models import ChatSession, DurableJob, Message, MessageSubmission, Workspace, utc_now
 from app.services.channel_rich_content import INTERNAL_PART_TYPES, SNAPSHOT_PART_TYPE, completed_reply_text, display_parts, legacy_source_parts, source_parts
 
 
@@ -437,11 +438,14 @@ def update_outbound_delivery_status(
                 if ext_id:
                     part.external_item_id = ext_id
                 part.error_message = err
+            elif status in {'accepted', 'delivered', 'failed'} and part.delivery_status not in {'accepted', 'delivered'}:
+                part.delivery_status = status
+                part.error_message = error_message if status == 'failed' else None
     elif status in {"sending", "accepted", "delivered", "failed"}:
         for part in parts:
             if part.part_type in INTERNAL_PART_TYPES:
                 continue
-            if part.delivery_status not in {"accepted", "delivered"} or status == "sending":
+            if part.delivery_status not in {"accepted", "delivered"}:
                 part.delivery_status = status
                 if status == "failed" and error_message:
                     part.error_message = error_message
@@ -807,6 +811,37 @@ def list_hub_messages(
     )
     rows.reverse()
 
+    # A worker can finish (or exhaust retries) after the ledger's sending commit.
+    # Reconcile from durable evidence, never from elapsed time or a receipt alone.
+    changed = False
+    for row in rows:
+        if row.direction != 'outbound' or row.delivery_status not in {'pending', 'sending'}:
+            continue
+        external_id = row.external_message_id or ''
+        if not external_id.startswith('im_outbound:'):
+            continue
+        outbound_id = external_id.removeprefix('im_outbound:')
+        outbound = db.get(IMOutbound, outbound_id)
+        if outbound is None or outbound.workspace_id != workspace_id:
+            continue
+        status = {'sent': 'accepted', 'failed': 'failed', 'cancelled': 'failed'}.get(outbound.status)
+        if status is None:
+            job = db.scalar(select(DurableJob).where(
+                DurableJob.workspace_id == workspace_id, DurableJob.kind == 'im.send',
+                DurableJob.dedupe_key == f'im.send:{outbound_id}',
+                DurableJob.status.in_(['failed', 'cancelled']),
+            ))
+            if job is not None:
+                status = 'failed'
+        if status:
+            update_outbound_delivery_status(db, channel_message_id=row.id, status=status,
+                receipt=outbound.receipt,
+                error_code='im_delivery_failed' if status == 'failed' else None,
+                error_message='渠道投递已结束但未成功，请确认平台记录后重试。' if status == 'failed' else None)
+            changed = True
+    if changed:
+        db.commit()
+
     msg_ids = [row.id for row in rows]
     parts_map: dict[str, list[ChannelMessagePart]] = {mid: [] for mid in msg_ids}
     records_map: dict[str, ChannelDeliveryRecord] = {}
@@ -894,6 +929,7 @@ def send_hub_message(
     from app.services.chat_service_factory import build_chat_service
     from app.services.im_channels import (
         _collect_assistant_part_media,
+        _prepare_im_media,
         _resolve_proactive_target,
         digest,
         proactive_send_im,
@@ -1037,6 +1073,14 @@ def send_hub_message(
                 assistant_text = ans.content.strip()
 
     generated_media = _collect_assistant_part_media(db, submission)
+    prepared_media = []
+    for item in generated_media:
+        try:
+            _prepare_im_media(db, settings, ctx, [item])
+            prepared_media.append(item)
+        except Exception:
+            assistant_text += "\n[图片或文件准备失败，请在 LearnGraph 网页端查看原始产物]"
+    generated_media = prepared_media
     if not assistant_text and not generated_media:
         raise AppError(502, "channel_agent_empty_reply", "Agent 未生成可投递的回复内容")
 

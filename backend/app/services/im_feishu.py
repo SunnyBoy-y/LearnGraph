@@ -1150,6 +1150,7 @@ def run_listener(app_id: str, app_secret: str, *, domain: str = "feishu") -> Non
                         context_token=feishu_ctx_json,
                         media=parsed.get("media") or None,
                         ref_message_id=parsed.get("parent_id") or None,
+                        immediate_commands=True,
                     ),
                     attempts=6,
                     base_delay_seconds=0.2,

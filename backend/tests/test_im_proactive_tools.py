@@ -42,7 +42,7 @@ class TestImProactiveTools(unittest.TestCase):
         self.db = self.Session()
         self.settings = Settings(
             database_url="sqlite:///:memory:",
-            storage_dir=str(Path(self.tmp.name) / "storage"),
+            storage_root=Path(self.tmp.name) / "storage",
             secret_key="test-secret-key-for-im-proactive-tools",
             durable_queue_enabled=True,
         )
@@ -151,7 +151,8 @@ class TestImProactiveTools(unittest.TestCase):
         status1 = get_proactive_im_status(self.db, self.settings, workspace_id="ws-1", user_id="u-1")
         self.assertFalse(status1["channels"]["wechat"]["can_send"])
         self.assertEqual(status1["channels"]["wechat"]["reason"], "wechat_context_missing")
-        self.assertFalse(status1["channels"]["wechat"]["voice_delivery"]["file_fallback"])
+        self.assertTrue(status1["channels"]["wechat"]["voice_delivery"]["file_fallback"])
+        self.assertTrue(status1["channels"]["wechat"]["voice_delivery"]["share_link_fallback"])
         self.assertEqual(status1["channels"]["wechat"]["voice_delivery"]["confirmation"], "api_acceptance_only")
 
         self._setup_feishu()
@@ -200,7 +201,7 @@ class TestImProactiveTools(unittest.TestCase):
         self.assertTrue(res["channels"]["wechat"]["sent"])
         send_txt.assert_called_once()
         self.assertEqual(send_img.call_count, 2)  # chart.png + html_content png
-        send_file.assert_called_once()
+        self.assertEqual(send_file.call_count, 3)  # document + two audio backups
         self.assertEqual(send_aud.call_count, 2)  # note.wav + tts.wav
         send_vid.assert_called_once()
         self.assertEqual(send_vid.call_args.kwargs["context_token"], "ctx-ready")
@@ -249,6 +250,119 @@ class TestImProactiveTools(unittest.TestCase):
             with self.assertRaises(AppError) as error:
                 proactive_send_im(self.db, self.settings, self.ctx, channel="wechat", text="caption", voice_text="hello")
         self.assertEqual(error.exception.code, "tts_unavailable")
+        send.assert_not_called()
+
+    def test_voice_api_acceptance_still_sends_a_receivable_audio_file(self):
+        self._setup_wechat()
+        audio = self._store_file("voice.wav", b"RIFFtestWAVE", "audio/wav")
+        with (
+            patch("app.services.im_wechat.send_audio", return_value="voice-id") as voice,
+            patch("app.services.im_wechat.send_file", return_value="file-id") as backup,
+        ):
+            result = proactive_send_im(self.db, self.settings, self.ctx, channel="wechat",
+                                       attachments=[{"file_id": audio.id}])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["channels"]["wechat"]["receipt"], "file-id")
+        self.assertEqual(result["channels"]["wechat"]["media_sent"][0]["delivery_method"], "audio_file_backup")
+        voice.assert_called_once()
+        self.assertEqual(backup.call_args.args[1], b"RIFFtestWAVE")
+
+    def test_existing_silk_audio_gets_a_playable_wav_backup(self):
+        self._setup_wechat()
+        audio = self._store_file("voice.silk", b"\x02#!SILK_V3data", "audio/silk")
+        with (
+            patch("app.services.im_wechat.send_audio", return_value="voice-id"),
+            patch("app.services.im_media.decode_silk_to_wav", return_value=b"RIFFwavWAVE"),
+            patch("app.services.im_wechat.send_file", return_value="file-id") as backup,
+        ):
+            result = proactive_send_im(self.db, self.settings, self.ctx, channel="wechat", attachments=[{"file_id": audio.id}])
+        self.assertTrue(result["ok"])
+        self.assertEqual(backup.call_args.args[1:3], (b"RIFFwavWAVE", "voice.wav"))
+
+    def test_voice_encoding_failure_preserves_tts_audio_for_file_backup(self):
+        self._setup_wechat()
+        with (
+            patch("app.services.im_media.synthesize_tts_audio", return_value=(b"RIFFttsWAVE", "reply.wav", "audio/wav", 1000)) as tts,
+            patch("app.services.im_wechat.send_audio", side_effect=AppError(422, "wechat_voice_encoding_failed", "SILK failed")),
+            patch("app.services.im_wechat.send_file", return_value="file-id") as backup,
+        ):
+            result = proactive_send_im(self.db, self.settings, self.ctx, channel="wechat", voice_text="hello")
+        self.assertTrue(result["ok"])
+        self.assertFalse(tts.call_args.kwargs["prefer_silk"])
+        self.assertEqual(backup.call_args.args[1], b"RIFFttsWAVE")
+
+    def test_wechat_failed_file_sends_expiring_share_with_preview_origin(self):
+        from app.services.artifact_gateway import ArtifactGatewayService
+        from app.domain.models import ArtifactShareToken
+        from sqlalchemy import select
+
+        self._setup_wechat()
+        record = self._store_file("报告.txt", b"original-file", "text/plain")
+        with (
+            patch("app.services.im_wechat.send_file", side_effect=AppError(503, "wechat_upload_failed", "upload failed")),
+            patch("app.services.sandbox_preview_config.effective_subapp_preview_origin", return_value="https://preview.example.com"),
+            patch("app.services.im_wechat.send_text", return_value="share-receipt") as send,
+        ):
+            result = proactive_send_im(self.db, self.settings, self.ctx, channel="wechat",
+                                       attachments=[{"file_id": record.id}])
+        delivered = result["channels"]["wechat"]["media_sent"][0]
+        self.assertTrue(result["ok"])
+        self.assertEqual(delivered["delivery_method"], "share_link")
+        self.assertEqual(delivered["native_error_code"], "wechat_upload_failed")
+        self.assertTrue(delivered["share_url"].startswith("https://preview.example.com/api/v1/artifact-share/"))
+        self.assertIn(delivered["share_url"], send.call_args.args[1])
+        token = self.db.scalar(select(ArtifactShareToken))
+        self.assertIsNotNone(token.expires_at)
+        version = ArtifactGatewayService(self.db, "", "", "").resolve_share_token(delivered["share_url"].rsplit("/", 1)[1])
+        self.assertEqual(version.file_id, record.id)
+        from datetime import timedelta
+        from app.domain.models import utc_now
+
+        token.expires_at = utc_now() - timedelta(seconds=1)
+        self.db.commit()
+        with self.assertRaises(AppError) as expired:
+            ArtifactGatewayService(self.db, "", "", "").resolve_share_token(delivered["share_url"].rsplit("/", 1)[1])
+        self.assertEqual(expired.exception.code, "artifact_share_not_found")
+
+    def test_voice_backup_failure_uses_share_link(self):
+        self._setup_wechat()
+        record = self._store_file("voice.wav", b"RIFFvoiceWAVE", "audio/wav")
+        with (
+            patch("app.services.im_wechat.send_audio", return_value="unconfirmed-voice"),
+            patch("app.services.im_wechat.send_file", side_effect=AppError(422, "wechat_rejected", "rejected")),
+            patch("app.services.sandbox_preview_config.effective_subapp_preview_origin", return_value="https://preview.example.com"),
+            patch("app.services.im_wechat.send_text", return_value="share-id"),
+        ):
+            result = proactive_send_im(self.db, self.settings, self.ctx, channel="wechat",
+                                       attachments=[{"file_id": record.id}])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["channels"]["wechat"]["media_sent"][0]["delivery_method"], "share_link")
+
+    def test_failed_file_with_local_origin_still_sends_configured_share_link(self):
+        self._setup_wechat()
+        record = self._store_file("a.txt", b"file", "text/plain")
+        with (
+            patch("app.services.im_wechat.send_file", side_effect=AppError(422, "wechat_rejected", "rejected")),
+            patch("app.services.sandbox_preview_config.effective_subapp_preview_origin", return_value="http://localhost:18001"),
+            patch("app.services.im_wechat.send_text", return_value="share-id") as send,
+        ):
+            result = proactive_send_im(self.db, self.settings, self.ctx, channel="wechat", attachments=[{"file_id": record.id}])
+        self.assertTrue(result["ok"])
+        self.assertIn("http://localhost:18001/api/v1/artifact-share/", send.call_args.args[1])
+        self.assertIn("服务所在设备打开", send.call_args.args[1])
+
+    def test_failed_file_without_origin_reports_actionable_error(self):
+        self._setup_wechat()
+        record = self._store_file("a.txt", b"file", "text/plain")
+        with (
+            patch("app.services.im_wechat.send_file", side_effect=AppError(422, "wechat_rejected", "rejected")),
+            patch("app.services.sandbox_preview_config.effective_subapp_preview_origin", return_value=None),
+            patch("app.services.im_wechat.send_text") as send,
+            self.assertRaises(AppError) as error,
+        ):
+            proactive_send_im(self.db, self.settings, self.ctx, channel="wechat", attachments=[{"file_id": record.id}])
+        self.assertEqual(error.exception.code, "wechat_share_origin_unavailable")
+        self.assertEqual(error.exception.details["native_error_code"], "wechat_rejected")
         send.assert_not_called()
 
     def test_proactive_native_voice_failure_does_not_block_other_channel(self):

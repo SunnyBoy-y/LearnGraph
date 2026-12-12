@@ -397,17 +397,16 @@ def download_media(
     base_url: str = DEFAULT_BASE_URL,
     max_bytes: int = 32 * 1024 * 1024,
 ) -> bytes:
-    resolved_base = normalize_base_url(base_url)
-    url = str(media_ref.get("url") or "").strip()
+    url = str(media_ref.get("url") or media_ref.get("full_url") or "").strip()
     enc = str(media_ref.get("encrypt_query_param") or "").strip()
     aes_key_raw = str(media_ref.get("aes_key") or "").strip()
     if not url and enc:
-        url = f"{resolved_base}/c2c/download?encrypted_query_param={enc}"
+        url = f"{CDN_BASE_URL}/download?encrypted_query_param={quote(enc, safe='')}"
     if not url:
         raise AppError(422, "wechat_media_missing", "WeChat media URL is missing")
     try:
         with httpx.Client(timeout=30, follow_redirects=True) as client:
-            resp = client.get(url, headers={"AuthorizationType": "ilink_bot_token", "Authorization": f"Bearer {bot_token}"})
+            resp = client.get(url)
             if resp.status_code == 429 or resp.status_code >= 500:
                 raise AppError(503, "wechat_unavailable", "WeChat media download unavailable")
             if not resp.is_success:
@@ -416,7 +415,7 @@ def download_media(
             if len(raw) > max_bytes:
                 raise AppError(413, "im_attachment_too_large", "IM attachment exceeds size limit")
             key = _decode_aes_key(aes_key_raw)
-            if key and media_ref.get("encrypt_type", 1) == 1:
+            if key:
                 return _aes_ecb_decrypt(raw, key)
             return raw
     except AppError:
@@ -578,6 +577,27 @@ def format_wechat_text(text: str) -> str:
     return cleaned.strip()
 
 
+def _message_receipt(resp: httpx.Response, nonce: str) -> str:
+    """Accept both explicit success codes and iLink's message-id-only response."""
+    if resp.status_code == 429 or resp.status_code >= 500:
+        raise AppError(503, "wechat_unavailable", "WeChat iLink service is temporarily unavailable")
+    data = resp.json() if resp.content else {}
+    if not isinstance(data, dict):
+        raise AppError(503, "wechat_unavailable", "WeChat iLink returned invalid response")
+    errcode = data.get("errcode", 0)
+    ret = data.get("ret", 0)
+    if errcode == SESSION_EXPIRED_ERRCODE or ret == SESSION_EXPIRED_ERRCODE:
+        raise AppError(422, "wechat_session_expired", "WeChat bot session expired")
+    if not resp.is_success or ret not in (0, None) or errcode not in (0, None):
+        raise AppError(422, "wechat_rejected", str(data.get("errmsg") or "WeChat rejected the message"))
+    message_id = str(data.get("message_id") or "")
+    if re.fullmatch(r"[1-9][0-9]*", message_id):
+        return message_id
+    if any(isinstance(data.get(key), int) and not isinstance(data[key], bool) for key in ("ret", "errcode")):
+        return nonce
+    raise AppError(503, "wechat_unavailable", "WeChat iLink returned invalid response")
+
+
 def send_text(
     sender: str,
     text: str,
@@ -628,18 +648,9 @@ def send_text(
                     headers=build_headers(bot_token),
                     json=payload,
                 )
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    raise AppError(503, "wechat_unavailable", "WeChat iLink service is temporarily unavailable")
-                data = resp.json() if resp.content else {}
-                if not isinstance(data, dict) or not any(isinstance(data.get(key), int) and not isinstance(data[key], bool) for key in ("ret", "errcode")):
-                    raise AppError(503, "wechat_unavailable", "WeChat iLink returned invalid response")
-                errcode = data.get("errcode", 0)
-                ret = data.get("ret", 0)
-                if errcode == SESSION_EXPIRED_ERRCODE or ret == SESSION_EXPIRED_ERRCODE:
-                    raise AppError(422, "wechat_session_expired", "WeChat bot session expired")
-                if not resp.is_success or (ret not in (0, None)) or (errcode not in (0, None)):
-                    raise AppError(422, "wechat_rejected", str(data.get("errmsg") or "WeChat rejected the message"))
-                record_text_receipt("wechat", sender, nonce, client_id, chunk, reference_kind="client_id")
+                last_client_id = _message_receipt(resp, client_id)
+                record_text_receipt("wechat", sender, nonce, last_client_id, chunk,
+                                    reference_kind="client_id" if last_client_id == client_id else "platform_receipt")
         return last_client_id
     except AppError:
         raise
@@ -678,18 +689,7 @@ def _send_ilink_message(
                 headers=build_headers(bot_token),
                 json=payload,
             )
-            if resp.status_code == 429 or resp.status_code >= 500:
-                raise AppError(503, "wechat_unavailable", "WeChat iLink service is temporarily unavailable")
-            data = resp.json() if resp.content else {}
-            if not isinstance(data, dict) or not any(isinstance(data.get(key), int) and not isinstance(data[key], bool) for key in ("ret", "errcode")):
-                raise AppError(503, "wechat_unavailable", "WeChat iLink returned invalid response")
-            errcode = data.get("errcode", 0)
-            ret = data.get("ret", 0)
-            if errcode == SESSION_EXPIRED_ERRCODE or ret == SESSION_EXPIRED_ERRCODE:
-                raise AppError(422, "wechat_session_expired", "WeChat bot session expired")
-            if not resp.is_success or (ret not in (0, None)) or (errcode not in (0, None)):
-                raise AppError(422, "wechat_rejected", str(data.get("errmsg") or "WeChat rejected the message"))
-            return nonce
+            return _message_receipt(resp, nonce)
     except AppError:
         raise
     except (httpx.TransportError, ValueError) as exc:

@@ -42,7 +42,7 @@ GROUP_COMMAND_HELP = (
     "例如：发完资料后说「后台整理这几份资料，好了发回这里」。\n"
     f"{TASK_COMMAND_HELP}\n"
     f"{REPLY_STOP_HELP}"
-    "- 「/help」或「#帮助」：查看本菜单\n"
+    "- 「/?」、「/help」或「#帮助」：立即查看本菜单\n"
     "任务只在当前群聊话题内查询和操作；账号设置请私聊机器人。"
 )
 
@@ -57,7 +57,7 @@ COMMAND_HELP_TEXT = (
     f"{REPLY_STOP_HELP}"
     "- 「/feishu」或「#飞书授权」：查看飞书办公生态（文档/日历/任务）授权状态\n"
     "- 「/tts 问题」或「用语音回复」：附带语音条播报回复\n"
-    "- 「/help」或「#帮助」：随时查看本指令菜单\n"
+    "- 「/?」、「/help」或「#帮助」：立即查看控制指令大全\n"
     "提示：支持直接发送文字、语音条、图片、文件、视频、链接以及引用历史消息；飞书群聊中 @机器人 即可触发。"
 )
 
@@ -65,16 +65,17 @@ WELCOME_COMMAND_SUMMARY = (
     "已绑定 LearnGraph！直接发消息就能聊，也可以发送语音、图片或文件。\n"
     "连续发送的内容会先合并处理，引用历史消息可继续追问。\n"
     "发完资料后，可以说「后台整理这些资料，好了发回这里」。\n\n"
-    "常用指令：/help 查看完整菜单；/new 开始新对话；/tasks 查看后台任务；/task 编号 查进度。\n"
+    "常用指令：/? 立即查看控制指令大全；/help 也可查看；/new 开始新对话；/tasks 查看后台任务；/task 编号 查进度。\n"
     "取消后台任务用 /stop 编号（不影响普通聊天回复）；也支持 #帮助、#新对话、#任务、#进度。"
     "停止普通回复可发送 /abort 或「停止回答」。"
 )
 
 
 _HELP_RE = re.compile(
-    r"^\s*(?:[/#](?:help|帮助|指令|菜单)|\?|帮助|指令|菜单)\s*$",
+    r"^\s*(?:[/#](?:help|帮助|指令|菜单|[?？])|[?？]|帮助|指令|菜单)\s*$",
     re.IGNORECASE,
 )
+_HELP_WIDTH_TRANSLATION = str.maketrans({code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)})
 _STATUS_RE = re.compile(
     r"^\s*(?:[/#](?:status|状态|信息|详情)|查看状态|当前状态)\s*$",
     re.IGNORECASE,
@@ -122,13 +123,20 @@ def parse_task_command(text: str) -> TaskCommand | None:
 
 
 def is_help_command(text: str) -> bool:
-    return bool(_HELP_RE.fullmatch((text or "").strip()))
+    # Normalize only for recognition; keep the original message and command arguments intact.
+    normalized = (text or "").translate(_HELP_WIDTH_TRANSLATION).strip()
+    normalized = re.sub(r"[ \t\u3000]+", "", normalized)
+    return bool(_HELP_RE.fullmatch(normalized))
 
 
 def is_read_only_command(text: str) -> bool:
     stripped = (text or "").strip()
     task = parse_task_command(stripped)
-    return bool(is_help_command(stripped) or _STATUS_RE.fullmatch(stripped) or (task and task.name in {"list", "status"}))
+    return bool(
+        is_help_command(stripped) or _STATUS_RE.fullmatch(stripped)
+        or _MODEL_LIST_RE.fullmatch(stripped) or _FEISHU_AUTH_RE.fullmatch(stripped)
+        or (task and task.name in {"list", "status"})
+    )
 
 
 def _looks_like_command(text: str) -> bool:
@@ -142,7 +150,7 @@ def is_deterministic_command(text: str) -> bool:
     if not stripped:
         return False
     return bool(
-        _HELP_RE.match(stripped)
+        is_help_command(stripped)
         or _STATUS_RE.match(stripped)
         or _NEW_CHAT_RE.match(stripped)
         or _MODEL_LIST_RE.match(stripped)
@@ -258,7 +266,7 @@ def dispatch_im_command(
     if not stripped:
         return None
 
-    if _HELP_RE.match(stripped):
+    if is_help_command(stripped):
         reply = GROUP_COMMAND_HELP if group else COMMAND_HELP_TEXT
         _record_audit(db, binding=binding, command_name="help", raw_text=stripped, args_text="", result_text=reply)
         return DispatchedCommand(name="help", args="", reply=reply)

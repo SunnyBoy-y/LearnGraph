@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -28,7 +29,7 @@ from app.domain.im_models import (
     IMQuoteCache,
 )
 from app.domain.migration_models import MaintenanceLock
-from app.domain.models import ChatSession, DurableJob, Message, MessageSubmission, User, Workspace, utc_now
+from app.domain.models import ChatSession, DurableJob, FileRecord, Message, MessageSubmission, User, Workspace, utc_now
 from app.domain.schemas.chat import MessageCreateRequest, SessionCreateRequest
 from app.services.authorization import AuthorizationService
 from app.services.durable_queue import DurableQueue
@@ -38,6 +39,7 @@ from app.services.im_reply_control import IMReplyStopped, queue_stopped_card, ra
 from app.services.im_receipts import send_text_with_quote_cache
 
 
+logger = logging.getLogger(__name__)
 _INBOUND_QUIET_WINDOW = timedelta(seconds=8)
 _INBOUND_MAX_WINDOW = timedelta(seconds=20)
 _INBOUND_MAX_FOLLOWERS = 10
@@ -465,6 +467,7 @@ def intake(
     authored_text: str | None = None,
     media: list[dict] | None = None,
     ref_message_id: str | None = None,
+    immediate_commands: bool = False,
 ) -> None:
     from app.services.im_media import detect_tts_request
 
@@ -571,7 +574,7 @@ def intake(
         tts_requested, clean_text = detect_tts_request(text)
     merged_media: list[dict] = list(media) if isinstance(media, list) else []
     quoted_source = None
-    if not is_bind and ref_message_id and not is_reply_stop_command(own_text):
+    if not is_bind and ref_message_id and not is_deterministic_command(own_text):
         q_text, q_media = restore_quote_from_cache(db, connection=connection, ref_message_id=ref_message_id, scope_id=conv.id)
         if not q_text and not q_media and connection.startswith("feishu:"):
             try:
@@ -649,8 +652,10 @@ def intake(
             from app.core.config import get_settings
 
             _process_reply_stop(db, get_settings(), row)
+            if immediate_commands:
+                _run_immediate_command(db, None, row.id)
             return
-        DurableQueue(db).enqueue(workspace_id=row.workspace_id, kind="im.process", payload={"id": row.id},
+        job = DurableQueue(db).enqueue(workspace_id=row.workspace_id, kind="im.process", payload={"id": row.id},
                                  dedupe_key=f"im.process:{row.id}", commit=False,
                                  available_at=row.created_at + _INBOUND_QUIET_WINDOW if _can_batch_inbound(row) else None)
         db.commit()
@@ -658,6 +663,34 @@ def intake(
         db.rollback()
         if not db.scalar(select(IMInbound.id).where(IMInbound.connection == connection, IMInbound.message_id == message_id)):
             raise
+        return
+    if immediate_commands and not is_bind and not merged_media and is_deterministic_command(own_text):
+        _run_immediate_command(db, job.id, row.id)
+
+
+def _run_immediate_command(db: Session, job_id: str | None, row_id: str) -> None:
+    """Run a local control through normal leases, delivery receipts and retry handling."""
+    from app.core.config import get_settings
+    from app.services.durable_queue import _execute_claimed_job
+
+    queue = DurableQueue(db)
+    settings = get_settings()
+    if job_id is not None:
+        job = queue.claim_next(job_id=job_id)
+        if job is None:
+            return  # Another worker already owns this command.
+        _execute_claimed_job(queue, job, settings, None)
+    row = db.get(IMInbound, row_id)
+    if row is None:
+        return
+    send_job = db.scalar(select(DurableJob).where(
+        DurableJob.kind == "im.send", DurableJob.dedupe_key == f"im.send:{row_id}",
+        DurableJob.workspace_id == row.workspace_id,
+    ))
+    if send_job is not None:
+        claimed = queue.claim_next(job_id=send_job.id)
+        if claimed is not None:
+            _execute_claimed_job(queue, claimed, settings, None)
 
 
 def _target(db: Session, row: IMInbound) -> tuple[IMBinding, WorkspaceContext] | None:
@@ -733,6 +766,7 @@ def _prepare_inbound_media(
     file_ids: list[str] = []
     resolved_ledger_files: list[dict] = []
     asr_transcripts: list[str] = []
+    audio_notes: list[str] = []
     audio_asr_failed = False
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
@@ -798,17 +832,27 @@ def _prepare_inbound_media(
             "filename": file_record.original_name,
             "mime_type": file_record.mime_type,
         })
+        file_ids.append(file_record.id)
         if kind == "audio":
-            transcript = transcribe_im_audio(
-                db,
-                ctx,
-                settings,
-                file_record=file_record,
-                raw_bytes=raw_bytes,
-                filename=file_record.original_name,
-                mime_type=file_record.mime_type,
-                idempotency_key=f"{row.id}:{idx}",
-                fallback_text=str(item.get("wechat_asr_text") or ""),
+            try:
+                transcript = transcribe_im_audio(
+                    db,
+                    ctx,
+                    settings,
+                    file_record=file_record,
+                    raw_bytes=raw_bytes,
+                    filename=file_record.original_name,
+                    mime_type=file_record.mime_type,
+                    idempotency_key=f"{row.id}:{idx}",
+                    fallback_text=str(item.get("wechat_asr_text") or ""),
+                )
+            except Exception:
+                logger.warning("Automatic IM transcription failed; preserving audio %s for Agent tools", file_record.id, exc_info=True)
+                transcript = str(item.get("wechat_asr_text") or "").strip()
+            audio_notes.append(
+                f"音频附件 file_id={file_record.id}，文件名={file_record.original_name}；"
+                + ("已有自动转写，需要重新识别时可调用 transcribe_audio。" if transcript
+                   else "自动转写未成功，请使用 transcribe_audio 调用 ASR；需要时先转换音频格式。")
             )
             if transcript:
                 asr_transcripts.append(transcript)
@@ -816,10 +860,8 @@ def _prepare_inbound_media(
                     row.authored_text = "\n".join(t for t in (row.authored_text, transcript[:8000]) if t)[:8000]
             else:
                 audio_asr_failed = True
-        else:
-            file_ids.append(file_record.id)
 
-    prompt_parts = [p for p in (row.text.strip(), *asr_transcripts) if p]
+    prompt_parts = [p for p in (row.text.strip(), *asr_transcripts, *audio_notes) if p]
     prompt_text = "\n".join(prompt_parts).strip()
     if resolved_ledger_files or asr_transcripts:
         from app.services.channel_hub import sync_inbound_message_parts
@@ -905,6 +947,26 @@ def _collect_assistant_part_media_and_sources(
     seen_sources: set[str] = set()
     for part in parts:
         data = part.data if isinstance(part.data, dict) else {}
+        # Publication tools can return a durable file without creating a
+        # separate visible artifact part. Never treat file reads as outputs.
+        if part.part_type == "tool_call":
+            output = data.get("output") or {}
+            if data.get("tool_name") not in {"sandbox_publish_file", "sandbox_publish_image", "desktop_publish_file", "generate_image"} or not isinstance(output, dict):
+                continue
+            data = output.get("artifact") if isinstance(output.get("artifact"), dict) else output
+            if isinstance(data.get("data"), dict):
+                data = data["data"]
+        if (data.get("state") in {"removed", "failed", "error", "cancelled"}
+            or (data.get("artifact_registry") or {}).get("suppressed")):
+            continue
+        if part.part_type in {"ui", "chart", "svg", "magic_card", "sandbox", "component"}:
+            from app.services.im_visuals import visual_html
+            try:
+                preview = visual_html(part.part_type, data)
+                if preview:
+                    media.append({"kind": "visual", "html": preview, "part_id": part.id})
+            except (ValueError, KeyError, TypeError):
+                media.append({"kind": "visual", "html": None, "part_id": part.id})
         if part.part_type == "ui":
             ui_media, ui_sources = _extract_ui_image_media_and_sources(data)
             for entry in ui_media:
@@ -927,7 +989,7 @@ def _collect_assistant_part_media_and_sources(
                 "filename": str(data.get("filename") or f"{file_id}.png"),
                 "mime_type": str(data.get("mime_type") or "image/png"),
             })
-        elif part.part_type in {"sandbox_artifact", "subapp_artifact"}:
+        elif part.part_type in {"sandbox_artifact", "subapp_artifact", "attachment", "sandbox", "tool_call"}:
             filename = str(data.get("filename") or "")
             mime_type = str(data.get("mime_type") or "application/octet-stream")
             media.append({
@@ -940,6 +1002,44 @@ def _collect_assistant_part_media_and_sources(
             continue
         seen_files.add(file_id)
     return media, source_links
+
+
+def _prepare_im_media(db, settings, ctx, media):
+    """Resolve visual snapshots and rasterize vector/HTML files before queuing."""
+    from pathlib import Path
+    from app.services.files import FileService
+    from app.services.im_media import store_im_bytes
+    from app.services.im_visuals import render_visual_to_png
+
+    files = FileService(db, ctx.workspace_id, ctx.principal.user_id, settings)
+    for item in media:
+        html = item.get("html") if item.get("kind") == "visual" else None
+        filename = str(item.get("filename") or "preview")
+        if item.get("kind") == "visual":
+            if not html:
+                raise AppError(422, "im_visual_invalid", "可视化内容无法渲染")
+        else:
+            record = files.content_record(item["file_id"])
+            filename = str(item.get("filename") or record.original_name)
+            mime = (record.mime_type or "").split(";", 1)[0].lower()
+            ext = Path(record.original_name or filename).suffix.lower()
+            # Explicit file attachments preserve source bytes; auto/image
+            # delivery turns web/vector formats into an actual PNG image.
+            if item.get("force_file") or not (mime in {"image/svg+xml", "text/html"} or ext in {".svg", ".html", ".htm"}):
+                continue
+            _, content = files.content(record.id)
+            html = content.decode("utf-8-sig")
+        png = render_visual_to_png(html)
+        rec = store_im_bytes(db, ctx, settings, filename=f"{Path(filename).stem}.png",
+                            content=png, mime_type="image/png", source="im:visual_preview")
+        original = item.get("file_id")
+        ordinal = item.get("_part_ordinal")
+        item.clear()
+        item.update(kind="image", file_id=rec.id, filename=rec.original_name, mime_type="image/png")
+        if original:
+            item["source_file_id"] = original
+        if isinstance(ordinal, int):
+            item["_part_ordinal"] = ordinal
 
 
 def _collect_assistant_part_media(db: Session, submission: MessageSubmission | None) -> list[dict]:
@@ -1093,6 +1193,8 @@ def _answer(
                 except Exception:
                     pass
             return reply_text
+        if _collect_assistant_part_media(db, submission):
+            return "已生成文件或图片。"
     if submission and submission.status in {"interrupted", "streaming"}:
         # Let the existing chat recovery job finish before we publish a result.
         return None
@@ -1119,7 +1221,35 @@ def _build_outbound_media(
         )
         submission = db.scalar(query)
         part_media, image_source_links = _collect_assistant_part_media_and_sources(db, submission)
-        outbound_media.extend(part_media)
+        sent_files: set[str] = set()
+        if submission and part_media:
+            from app.domain.im_models import ChannelConversation, ChannelMessage, ChannelMessagePart
+
+            sent_parts = db.scalars(select(ChannelMessagePart).join(
+                ChannelMessage, ChannelMessagePart.channel_message_id == ChannelMessage.id
+            ).join(ChannelConversation, ChannelMessage.conversation_id == ChannelConversation.id).where(
+                ChannelMessage.workspace_id == row.workspace_id,
+                ChannelMessage.source_session_id == binding.session_id,
+                ChannelMessage.source_message_id == submission.assistant_message_id,
+                ChannelMessage.direction == "outbound",
+                ChannelConversation.connection == binding.connection,
+                ChannelConversation.external_conversation_id == binding.sender,
+                ChannelMessagePart.delivery_status.in_(["accepted", "delivered"]),
+            ))
+            for sent in sent_parts:
+                if sent.file_id:
+                    sent_files.add(sent.file_id)
+                if isinstance(sent.payload, dict) and sent.payload.get("source_file_id"):
+                    sent_files.add(sent.payload["source_file_id"])
+        for item in part_media:
+            if item.get("file_id") in sent_files:
+                continue
+            try:
+                _prepare_im_media(db, settings, ctx, [item])
+                outbound_media.append(item)
+            except Exception:
+                logger.warning("IM answer media preparation failed", exc_info=True)
+                text += "\n[图片或文件准备失败，请在 LearnGraph 网页端查看原始产物]"
 
     cleaned_text, html_blocks = extract_html_blocks(text)
     if image_source_links:
@@ -1170,7 +1300,7 @@ def _build_outbound_media(
                 settings,
                 text=cleaned_text,
                 prefer_opus=not is_wechat,
-                prefer_silk=is_wechat,
+                prefer_silk=False,
             )
         except AppError as exc:
             if exc.code != "wechat_voice_encoding_failed":
@@ -1672,6 +1802,41 @@ def process(db: Session, settings: Settings, row_id: str, *, wait_for_batch: boo
     return _queue_reply(db, row, binding, conv, text, outbound_media, partial_guard=partial_guard)
 
 
+def _send_wechat_share(
+    db: Session,
+    settings: Settings,
+    ctx: WorkspaceContext,
+    sender: str,
+    record: FileRecord,
+    filename: str,
+    nonce: str,
+    transport_kwargs: dict[str, str],
+) -> tuple[str, str]:
+    from urllib.parse import urlsplit
+
+    from app.services.artifact_gateway import ArtifactGatewayService
+    from app.services.im_wechat import send_text
+    from app.services.sandbox_preview_config import effective_subapp_preview_origin
+
+    origin = effective_subapp_preview_origin(settings)
+    host = urlsplit(origin or "").hostname
+    if not host:
+        raise AppError(422, "wechat_share_origin_unavailable", "请先在沙箱中配置子应用预览 Origin，用于生成文件分享链接")
+    gateway = ArtifactGatewayService(db, ctx.workspace_id, ctx.principal.user_id, ctx.workspace.tenant_id)
+    artifact = gateway.create_artifact(filename)
+    version = gateway.publish_version(artifact.id, record.id)
+    token, _ = gateway.create_share_token(version.id, label="微信附件兜底", expires_at=utc_now() + timedelta(days=1))
+    share_url = f"{origin.rstrip('/')}/api/v1/artifact-share/{token}"
+    local_note = "\n当前预览地址为本机地址，请在 LearnGraph 服务所在设备打开。" if host in {
+        "localhost", "127.0.0.1", "::1", "0.0.0.0",
+    } else ""
+    receipt = send_text(
+        sender, f"微信附件发送失败，请打开链接下载 {filename}（24 小时内有效）\n{share_url}{local_note}",
+        f"{nonce}-share", **transport_kwargs,
+    )
+    return receipt, share_url
+
+
 def _deliver_media_items(
     db: Session,
     settings: Settings,
@@ -1713,19 +1878,50 @@ def _deliver_media_items(
         if is_wechat:
             if kind == "image":
                 last_receipt = send_wechat_image(sender, content, filename, nonce, **wechat_kwargs)
-            elif kind == "audio":
-                last_receipt = send_wechat_audio(
-                    sender,
-                    content,
-                    filename,
-                    nonce,
-                    duration_ms=int(item.get("duration_ms") or 1000),
-                    **wechat_kwargs,
-                )
             elif kind == "video":
                 last_receipt = send_wechat_video(sender, content, filename, nonce, **wechat_kwargs)
             else:
-                last_receipt = send_wechat_file(sender, content, filename, nonce, **wechat_kwargs)
+                try:
+                    if kind == "audio":
+                        try:
+                            item["native_receipt"] = send_wechat_audio(
+                                sender, content, filename, nonce,
+                                duration_ms=int(item.get("duration_ms") or 1000), **wechat_kwargs,
+                            )
+                        except AppError as voice_exc:
+                            if voice_exc.code in {"wechat_session_expired", "wechat_context_missing"}:
+                                raise
+                            item["native_error_code"] = voice_exc.code
+                        # iLink can acknowledge voice_item without delivering a voice bubble.
+                        # Keep a receivable audio attachment even after API acceptance.
+                        backup_content, backup_filename = content, filename
+                        if content.startswith((b"\x02#!SILK_V3", b"#!SILK_V3")):
+                            from app.services.im_media import decode_silk_to_wav
+
+                            decoded = decode_silk_to_wav(content)
+                            if decoded:
+                                backup_content = decoded
+                                backup_filename = f"{os.path.splitext(filename)[0] or 'voice'}.wav"
+                        last_receipt = send_wechat_file(
+                            sender, backup_content, backup_filename, f"{nonce}-audio-file", **wechat_kwargs,
+                        )
+                        item["delivery_method"] = "audio_file_backup"
+                        item["delivered_filename"] = backup_filename
+                    else:
+                        last_receipt = send_wechat_file(sender, content, filename, nonce, **wechat_kwargs)
+                except AppError as exc:
+                    if exc.code in {"wechat_session_expired", "wechat_context_missing"}:
+                        raise
+                    try:
+                        last_receipt, share_url = _send_wechat_share(
+                            db, settings, ctx, sender, record, filename, nonce, wechat_kwargs,
+                        )
+                    except AppError as share_exc:
+                        raise AppError(share_exc.status_code, share_exc.code, share_exc.message,
+                                       {"native_error_code": exc.code, "native_error_message": exc.message}) from share_exc
+                    item["delivery_method"] = "share_link"
+                    item["share_url"] = share_url
+                    item["native_error_code"] = exc.code
         else:
             if kind == "image":
                 last_receipt = send_feishu_image(sender, content, filename, nonce, **feishu_kwargs)
@@ -2099,10 +2295,11 @@ def _resolve_proactive_target(
             "has_context_token": bool(context_token),
             "supported_types": list(SUPPORTED_IM_MEDIA_TYPES),
             "voice_delivery": {
-                "mode": "native_silk_attempt",
-                "file_fallback": False,
+                "mode": "native_silk_with_audio_file_backup",
+                "file_fallback": True,
+                "share_link_fallback": True,
                 "confirmation": "api_acceptance_only",
-                "note": "原生语音使用 iLink voice_item 尝试发送；接口接受不代表手机端已收到或可播放。若需音频文件请显式指定 kind=file。",
+                "note": "原生语音通过 iLink voice_item 尝试发送，并补发音频文件确保内容可取用；附件发送失败时使用限时下载链接。原生语音气泡需在微信客户端确认收到。",
             },
             "_cfg": cfg,
             "_binding": binding,
@@ -2280,6 +2477,7 @@ def proactive_send_im(
         resolved_kind = infer_im_media_kind(filename, record.mime_type) if req_kind == "auto" else req_kind
         base_media_items.append({
             "kind": resolved_kind,
+            "force_file": req_kind == "file",
             "file_id": record.id,
             "filename": filename,
             "mime_type": record.mime_type or "application/octet-stream",
@@ -2289,6 +2487,8 @@ def proactive_send_im(
                 else {}
             ),
         })
+
+    _prepare_im_media(db, settings, ctx, base_media_items)
 
     if clean_html:
         png_bytes = render_html_to_png(clean_html)
@@ -2353,7 +2553,7 @@ def proactive_send_im(
                     settings,
                     text=clean_voice_text,
                     prefer_opus=(provider == "feishu"),
-                    prefer_silk=(provider == "wechat"),
+                    prefer_silk=False,
                 )
                 if tts_result is None:
                     raise AppError(422, "tts_unavailable", "语音合成服务不可用或未生成音频，请检查 TTS 配置；本次未发送")
@@ -2500,7 +2700,9 @@ def proactive_send_im(
                             if first_part_error is None:
                                 first_part_error = part_exc
                             part_outcomes.append((ord_idx, "failed", None, part_exc.message))
-        except AppError as exc:
+        except Exception as error:
+            exc = error if isinstance(error, AppError) else AppError(
+                502, 'im_delivery_error', '渠道发送异常，请确认平台记录后重试。')
             if provider == "wechat" and exc.code == "wechat_session_expired" and cfg is not None:
                 state_row = db.get(IMChannelState, cfg.id)
                 if state_row is None:
@@ -2518,7 +2720,9 @@ def proactive_send_im(
             )
             db.commit()
             if normalized_channel != "all":
-                raise
+                if exc is error:
+                    raise
+                raise exc from error
             any_failed = True
             results[provider] = {
                 "sent": False,
@@ -2564,7 +2768,11 @@ def proactive_send_im(
                 "error_message": first_part_error.message if first_part_error else None,
                 "text_sent": bool(clean_text and text_ok),
                 "media_sent": [
-                    {"kind": item["kind"], "file_id": item["file_id"], "filename": item["filename"]}
+                    {"kind": item["kind"], "file_id": item["file_id"],
+                     "filename": item.get("delivered_filename", item["filename"]),
+                     "delivery_method": item.get("delivery_method", "native"),
+                     **({"share_url": item["share_url"], "native_error_code": item["native_error_code"]}
+                        if item.get("delivery_method") == "share_link" else {})}
                     for idx, item in enumerate(provider_media)
                     if idx < len(part_outcomes) and part_outcomes[idx][1] == "accepted"
                 ],

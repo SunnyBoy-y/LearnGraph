@@ -37,7 +37,7 @@ def delivered(tmp_path, platform):
     db.add(row)
     db.flush()
     answer, _ = _ready_rich_answer(db, binding, key=f"im:{row.id}", part_type="svg", data=diagram(OLD))
-    with patch.object(im, "_target", return_value=(binding, ctx)), patch("app.services.chat_service_factory.build_chat_service"):
+    with patch.object(im, "_target", return_value=(binding, ctx)), patch("app.services.chat_service_factory.build_chat_service"), patch("app.services.im_visuals.render_visual_to_png", return_value=b"synthetic-png"):
         assert im.process(db, settings, row.id)
     if platform == "feishu":
         enc = encrypt_provider_secret(settings, "synthetic-secret")
@@ -50,7 +50,7 @@ def delivered(tmp_path, platform):
     db.commit()
     transport = "app.services.im_wechat" if platform == "wechat" else "app.services.im_feishu"
     native_id = "accepted-original-canvas"
-    with patch.object(im, "_target", return_value=(binding, ctx)), patch(f"{transport}.send_text", return_value=native_id):
+    with patch.object(im, "_target", return_value=(binding, ctx)), patch(f"{transport}.send_text", return_value=native_id), patch(f"{transport}.send_image", return_value="canvas-image-receipt"):
         im.deliver(db, row.id, settings)
     ledger = db.scalar(select(ChannelMessage).where(ChannelMessage.external_message_id == f"im_outbound:{row.id}"))
     assert ledger.delivery_status == "accepted"

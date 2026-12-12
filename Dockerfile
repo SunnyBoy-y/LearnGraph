@@ -117,7 +117,7 @@ RUN set -eu; \
         done; \
         return 1; \
     }; \
-    apt_install tini ca-certificates curl; \
+    apt_install tini ca-certificates curl ffmpeg chromium fonts-noto-cjk; \
     install -d /usr/share/postgresql-common/pgdg; \
     pgdg_key_ok=0; \
     for key_url in \

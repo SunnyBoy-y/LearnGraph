@@ -41,6 +41,7 @@ import {
   sendChannelHubMessage,
   type ChannelConversationSummary,
   type ChannelMessageItem,
+  type ChannelHubMessagesResponse,
 } from '@/api/channels'
 import { listAgentIdentities } from '@/api/living-agent'
 import { uploadFile } from '@/api/files'
@@ -294,6 +295,7 @@ export function ChannelHubPage() {
   const [draftText, setDraftText] = useState('')
   const [quotedDraft, setQuotedDraft] = useState<QuotedDraft | null>(null)
   const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([])
+  const [localMessages, setLocalMessages] = useState<ChannelMessageItem[]>([])
   const [uploadingFile, setUploadingFile] = useState(false)
   const [retryingId, setRetryingId] = useState<string | null>(null)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
@@ -390,18 +392,28 @@ export function ChannelHubPage() {
       activeConversation?.id ?? 'none',
       debouncedQuery,
     ),
-    queryFn: () =>
-      listChannelHubMessages(activeConversation!.id, {
+    queryFn: async () => {
+      const result = await listChannelHubMessages(activeConversation!.id, {
         q: debouncedQuery || undefined,
         limit: 100,
-      }),
+      })
+      const storedIds = new Set(result.messages.map((message) => message.id))
+      if (storedIds.size) setLocalMessages((previous) => previous.filter((message) => !storedIds.has(message.id)))
+      return result
+    },
     enabled: Boolean(workspaceId && activeConversation?.id),
-    refetchInterval: activeConversation?.active_reply_in_progress ? 3_000 : 12_000,
+    refetchInterval: (query) => activeConversation?.active_reply_in_progress ||
+      query.state.data?.messages.some((message) => ['pending', 'sending'].includes(message.delivery_status))
+      ? 1_000 : 3_000,
     placeholderData: (previous) =>
       previous?.conversation_id === activeConversation?.id ? previous : undefined,
   })
 
-  const messages = messagesQuery.data?.messages ?? []
+  const messages = useMemo(() => [
+    ...(messagesQuery.data?.messages ?? []),
+    ...localMessages.filter((message) => message.conversation_id === activeConversation?.id &&
+      !messagesQuery.data?.messages.some((stored) => stored.id === message.id)),
+  ], [messagesQuery.data?.messages, localMessages, activeConversation?.id])
   const groupedMessages = useMemo(
     () => groupChannelMessages(messages, workspaceId, activeConversation?.default_session_id ?? null),
     [messages, workspaceId, activeConversation?.default_session_id],
@@ -511,7 +523,36 @@ export function ChannelHubPage() {
     },
   })
 
+  const cacheDeliveryResult = async (message: ChannelMessageItem) => {
+    const key = workspaceQueryKey(workspaceId, 'channel-hub', 'messages', message.conversation_id)
+    await queryClient.cancelQueries({ queryKey: key })
+    queryClient.setQueriesData<ChannelHubMessagesResponse>({ queryKey: key }, (previous) => previous && {
+      ...previous, messages: previous.messages.some((item) => item.id === message.id)
+        ? previous.messages.map((item) => item.id === message.id ? message : item)
+        : [...previous.messages, message],
+    })
+  }
+
   const sendMutation = useMutation({
+    onMutate: (textOverride?: string) => {
+      if (!activeConversation || sendMode !== 'direct') return
+      const id = `local-${crypto.randomUUID()}`
+      const text = (textOverride ?? draftText).trim()
+      setLocalMessages((previous) => [...previous, {
+        id, conversation_id: activeConversation.id, direction: 'outbound', sender_role: 'operator',
+        source_kind: 'direct_send', text: quotedDraft ? `> ${quotedDraft.text.replace(/\s+/g, ' ').slice(0, 120)}\n\n${text}`.trim() : text,
+        external_message_id: null, source_session_id: null, source_session_exists: false,
+        source_message_id: null, source_title: null, reply_to_message_id: null, reply_to_preview: null,
+        delivery_status: 'pending', error_code: null, error_message: null, retry_count: 0,
+        platform_receipt: null, can_retry: false, created_at: new Date().toISOString(), updated_at: null,
+        parts: pendingFiles.map((file, ordinal) => ({
+          id: `${id}-${ordinal}`, ordinal, part_type: 'file', file_id: file.file_id,
+          filename: file.filename, mime_type: file.mime_type ?? null, payload: null,
+          delivery_status: 'pending', external_item_id: null, error_message: null,
+        })),
+      }])
+      return { id }
+    },
     mutationFn: async (textOverride?: string) => {
       if (!activeConversation) throw new Error('请先选择一个渠道')
       const trimmedDraft = (textOverride ?? draftText).trim()
@@ -531,7 +572,14 @@ export function ChannelHubPage() {
         idempotency_key: `hub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       })
     },
-    onSuccess: (res) => {
+    onSuccess: async (res, _variables, context) => {
+      if (res.message) {
+        await cacheDeliveryResult(res.message)
+      }
+      setLocalMessages((previous) => [
+        ...previous.filter((message) => message.id !== context?.id && message.id !== res.message?.id),
+        ...(res.message ? [res.message] : []),
+      ])
       setDraftText('')
       setQuotedDraft(null)
       setPendingFiles([])
@@ -543,10 +591,14 @@ export function ChannelHubPage() {
         toast.warning('部分内容发送失败，可在消息下方点击重试')
       } else if (res.ok) {
         toast.success(sendMode === 'agent' ? 'Agent 已生成并投递到渠道' : '消息已发送到渠道')
+      } else {
+        toast.error('消息发送失败，请检查渠道状态后重试')
       }
     },
-    onError: (err: unknown) => {
+    onError: (err: unknown, _variables, context) => {
       const msg = err instanceof Error ? err.message : '发送失败，请检查渠道连接状态'
+      if (context) setLocalMessages((previous) => previous.map((message) => message.id === context.id
+        ? { ...message, delivery_status: 'failed', error_message: msg } : message))
       toast.error(msg)
     },
   })
@@ -556,7 +608,8 @@ export function ChannelHubPage() {
       setRetryingId(messageId)
       return retryChannelHubMessage(messageId)
     },
-    onSuccess: (res) => {
+    onSuccess: async (res) => {
+      if (res.message) await cacheDeliveryResult(res.message)
       void queryClient.invalidateQueries({
         queryKey: workspaceQueryKey(workspaceId, 'channel-hub'),
       })

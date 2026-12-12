@@ -506,7 +506,7 @@ class TestIMChannels(TestCase):
             ):
                 self.assertTrue(im.process(db, settings, row_id))
                 self.assertIn('这是语音识别的文本', mock_ans.call_args.kwargs['prompt_text'])
-                self.assertEqual(len(mock_ans.call_args.kwargs['file_ids']), 1)
+                self.assertEqual(len(mock_ans.call_args.kwargs['file_ids']), 2)
 
             outbound = db.get(IMOutbound, row_id)
             outbound_media = json.loads(outbound.media_json)

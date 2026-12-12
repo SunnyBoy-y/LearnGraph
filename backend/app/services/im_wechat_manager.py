@@ -172,6 +172,7 @@ class WeChatListenerManager:
                     context_token=parsed.get("context_token") or None,
                     media=parsed.get("media") or None,
                     ref_message_id=parsed.get("ref_message_id") or None,
+                    immediate_commands=True,
                 )
 
         # A crash before this point replays the poll; intake deduplicates committed events.

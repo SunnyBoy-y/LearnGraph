@@ -535,12 +535,21 @@ def route_channel_request(
     ):
         return None
     in_group = origin.destination.get("receive_id_type") == "chat_id"
+    from app.services.chat_attachment_policy import is_audio_attachment, is_video_attachment
+
+    # The document-only background reader cannot transcribe or extract media.
+    # Keep implicit media requests on the Agent path where those tools exist.
+    has_media = any(
+        file is not None and (is_audio_attachment(file) or is_video_attachment(file))
+        for fid in supplied
+        for file in [db.get(FileRecord, fid)]
+    )
     compare = bool(
         (in_group and supplied)
         or ACTION.search(text)
         and (len(supplied) > 1 or MULTI.search(text))
-    )
-    uncertain = len(text) >= 100 and bool(ACTION.search(text))
+    ) and not has_media
+    uncertain = len(text) >= 100 and bool(ACTION.search(text)) and not has_media
     if not (listing or manage or watch or explicit or compare or uncertain):
         return None
     _authorized(db, origin)

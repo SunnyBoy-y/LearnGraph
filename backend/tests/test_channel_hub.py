@@ -108,6 +108,33 @@ def _make_env(tmp_path: Path):
     return db, settings, ctx, binding
 
 
+@pytest.mark.parametrize('platform', ['wechat', 'feishu'])
+@pytest.mark.parametrize('state,expected', [('sent', 'accepted'), ('failed', 'failed'), ('cancelled', 'failed'), ('exhausted', 'failed'), ('sending', 'sending')])
+def test_hub_reconciles_stuck_delivery_from_durable_evidence(tmp_path, platform, state, expected):
+    from app.domain.im_models import IMOutbound
+    from app.domain.models import DurableJob
+    db, settings, ctx, binding = _make_env(tmp_path)
+    binding.connection = f'{platform}:bot1'
+    inbound = IMInbound(workspace_id='w1', connection=binding.connection, binding_id=binding.id,
+        message_id='reconcile-test', text='hello')
+    db.add(inbound)
+    db.flush()
+    db.add(IMOutbound(id=inbound.id, workspace_id='w1', text='reply',
+        status='sending' if state == 'exhausted' else state, receipt='receipt' if state == 'sent' else None))
+    if state == 'exhausted':
+        db.add(DurableJob(workspace_id='w1', kind='im.send', status='failed', payload={'id': inbound.id},
+            dedupe_key=f'im.send:{inbound.id}', last_error='attempt_budget_exhausted'))
+    msg, _ = create_outbound_channel_message(db, binding=binding, text='reply',
+        external_message_id=f'im_outbound:{inbound.id}', initial_status='sending')
+    db.commit()
+    result = hub_messages(msg.conversation_id, db, ctx, q=None, limit=50)
+    entry = next(item for item in result['messages'] if item['id'] == msg.id)
+    assert entry['delivery_status'] == expected
+    assert entry['can_retry'] == (expected == 'failed')
+    db.expire_all()
+    assert db.get(ChannelMessage, msg.id).delivery_status == expected
+
+
 def _ready_rich_answer(db, binding, *, key, part_type, data, part_status="completed"):
     from app.domain.models import Message, MessagePartRecord, MessageSubmission, MessageVersion
 
@@ -133,6 +160,19 @@ def _ready_rich_answer(db, binding, *, key, part_type, data, part_status="comple
     return answer, submission
 
 
+@pytest.fixture
+def native_visuals():
+    import io
+    from PIL import Image
+
+    output = io.BytesIO()
+    Image.new("RGB", (80, 80), "white").save(output, "PNG")
+    with (patch("app.services.im_visuals.render_visual_to_png", return_value=output.getvalue()),
+          patch("app.services.im_wechat.send_image", return_value="image-receipt") as wechat,
+          patch("app.services.im_feishu.send_image", return_value="image-receipt") as feishu):
+        yield {"wechat": wechat, "feishu": feishu}
+
+
 def _visual_answer_data(kind):
     return {
         "chart": {"title": "Weekly plan", "chart_type": "bar", "labels": ["A"], "series": [{"name": "Hours", "values": [2]}]},
@@ -146,7 +186,7 @@ def _visual_answer_data(kind):
 
 @pytest.mark.parametrize("platform", ["wechat", "feishu"])
 @pytest.mark.parametrize("kind,label", [("chart", "图表"), ("svg", "画布"), ("ui", "画布"), ("magic_card", "画布"), ("sandbox_artifact", "文件"), ("quiz", "题目")])
-def test_inbound_completed_rich_only_answer_is_not_reported_as_empty(tmp_path, platform, kind, label):
+def test_inbound_completed_rich_only_answer_is_not_reported_as_empty(tmp_path, platform, kind, label, native_visuals):
     import json
     from app.domain.im_models import IMMessageContext, IMOutbound
 
@@ -173,7 +213,7 @@ def test_inbound_completed_rich_only_answer_is_not_reported_as_empty(tmp_path, p
     entry = next(m for m in hub_messages(ledger.conversation_id, db, ctx, q=None, limit=50)["messages"] if m["id"] == ledger.id)
     assert entry["source_message_id"] == answer.id
     assert entry["rich_parts"][0]["type"] == kind
-    assert len(entry["parts"]) == (1 if kind == "sandbox_artifact" else 0)
+    assert len(entry["parts"]) == (0 if kind == "quiz" else 1)
     expected_text = outbound.text
     if platform == "feishu":
         enc = encrypt_provider_secret(settings, "synthetic-secret")
@@ -189,7 +229,8 @@ def test_inbound_completed_rich_only_answer_is_not_reported_as_empty(tmp_path, p
         im.deliver(db, inbound.id, settings)
         im.deliver(db, inbound.id, settings)
     assert native.call_count == 1 and native.call_args.args[1] == expected_text
-    assert native_file.call_count == (1 if kind == "sandbox_artifact" else 0)
+    assert native_file.call_count == 0
+    assert native_visuals[platform].call_count == (0 if kind == "quiz" else 1)
     delivered = next(m for m in hub_messages(ledger.conversation_id, db, ctx, q=None, limit=50)["messages"] if m["id"] == ledger.id)
     assert delivered["delivery_status"] == "accepted" and delivered["rich_parts"] == entry["rich_parts"]
     assert answer.content == ""
@@ -231,7 +272,7 @@ def test_rich_only_notice_uses_type_labels_not_model_titles_or_live_state():
 
 
 @pytest.mark.parametrize("kind", ["chart", "svg", "ui", "quiz"])
-def test_hub_agent_delivers_rich_only_answer_with_web_snapshot(tmp_path, kind):
+def test_hub_agent_delivers_rich_only_answer_with_web_snapshot(tmp_path, kind, native_visuals):
     from app.services.channel_hub import ensure_conversation_for_binding
 
     db, settings, ctx, binding = _make_env(tmp_path)
@@ -245,13 +286,14 @@ def test_hub_agent_delivers_rich_only_answer_with_web_snapshot(tmp_path, kind):
     assert "LearnGraph" in native.call_args.args[1]
     assert result["message"]["source_message_id"] == answer.id
     assert result["message"]["rich_parts"][0]["type"] == kind
-    assert result["message"]["parts"] == []
+    assert len(result["message"]["parts"]) == (0 if kind == "quiz" else 1)
+    assert native_visuals["wechat"].call_count == (0 if kind == "quiz" else 1)
     assert result["message"]["delivery_status"] == "accepted"
     db.close()
 
 
 @pytest.mark.parametrize("platform", ["wechat", "feishu"])
-def test_fresh_native_svg_flows_through_actual_chat_service(tmp_path, platform):
+def test_fresh_native_svg_flows_through_actual_chat_service(tmp_path, platform, native_visuals):
     from app.domain.im_models import IMOutbound
     from app.domain.models import Message, MessageSubmission
     from app.providers.ports.model import ProviderStreamEvent
@@ -313,6 +355,9 @@ def test_fresh_native_svg_flows_through_actual_chat_service(tmp_path, platform):
     with patch.object(im, "_target", return_value=(binding, ctx)), patch("app.services.chat_service_factory.build_chat_service", build), patch("app.services.durable_queue.enqueue_memory_extraction"):
         assert im.process(db, settings, followup.id)
     assert len(calls) == 2
+    label = "微信" if platform == "wechat" else "飞书"
+    assert all(f"当前消息来自{label}（{platform}）" in prompt for prompt in prompts)
+    assert all(f"channel='{platform}'" in prompt for prompt in prompts)
     assert "channel-node-c51a" in prompts[1]
     db.refresh(answer)
     assert answer.content == original_content
@@ -358,7 +403,7 @@ def test_visual_output_survives_plain_and_readonly_history_projection(tmp_path, 
 
 @pytest.mark.parametrize("mode", ["inbound", "hub"])
 @pytest.mark.parametrize("original_kind", ["chart", "text"])
-def test_channel_output_is_bound_to_original_completed_version(tmp_path, mode, original_kind):
+def test_channel_output_is_bound_to_original_completed_version(tmp_path, mode, original_kind, native_visuals):
     from app.domain.im_models import IMOutbound
     from app.domain.models import MessagePartRecord
     from app.services.channel_hub import ensure_conversation_for_binding
@@ -689,6 +734,18 @@ def test_channel_hub_visibility_migration_preserves_existing_conversations():
         ).scalar_one() == 0
 
 
+def test_channel_hub_unexpected_transport_failure_finishes_sending_status(tmp_path):
+    db, settings, ctx, _binding = _make_env(tmp_path)
+    conv_id = hub_conversations(db, ctx, settings)['conversations'][0]['id']
+    with patch('app.services.im_wechat.send_text', side_effect=RuntimeError('transport disconnected')):
+        with pytest.raises(AppError) as error:
+            hub_send(conv_id, ChannelHubSendRequest(mode='direct', text='hello'), db, ctx, settings)
+    assert error.value.code == 'im_delivery_error'
+    entry = hub_messages(conv_id, db, ctx, q=None, limit=50)['messages'][-1]
+    assert entry['delivery_status'] == 'failed'
+    assert entry['can_retry'] is True
+
+
 def test_channel_hub_direct_send_partial_failure_and_retry(tmp_path: Path):
     db, settings, ctx, _binding = _make_env(tmp_path)
     convs = hub_conversations(db, ctx, settings)
@@ -706,6 +763,7 @@ def test_channel_hub_direct_send_partial_failure_and_retry(tmp_path: Path):
     with (
         patch("app.services.im_wechat.send_text", return_value="rcpt-text"),
         patch("app.services.im_wechat.send_file", side_effect=_flaky_send_file),
+        patch('app.services.im_channels._send_wechat_share', side_effect=AppError(502, 'share_unavailable', '分享链接不可用')),
     ):
         sent = hub_send(
             conv_id,
@@ -740,6 +798,7 @@ def test_channel_hub_direct_send_partial_failure_and_retry(tmp_path: Path):
     assert retried["message"]["delivery_status"] == "accepted"
     assert retried["message"]["retry_count"] == 1
     assert retried["message"]["can_retry"] is False
+    assert retried["message"]["parts"][0]["delivery_status"] == "accepted"
     assert retried["message"]["parts"][1]["delivery_status"] == "accepted"
 
 

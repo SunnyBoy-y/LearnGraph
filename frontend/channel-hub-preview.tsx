@@ -620,6 +620,8 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
   }
   const sendMatch = path.match(/^\/im\/hub\/conversations\/([^/?]+)\/send$/)
   if (sendMatch) {
+    const delay = Math.min(10_000, Math.max(0, Number(new URLSearchParams(window.location.search).get('send-delay')) || 0))
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
     const convId = decodeURIComponent(sendMatch[1])
     const mode = body?.mode === 'direct' ? 'direct' : 'agent'
     const rawText = String(body?.text || '').trim()

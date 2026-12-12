@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import unittest
 from unittest.mock import patch
@@ -57,6 +58,66 @@ class TestFileTransfer(unittest.TestCase):
             im_wechat.send_file("user", b"file", "a.txt", "nonce", bot_token="bot", context_token="ctx")
         self.assertEqual(error.exception.status_code, 503)
         self.assertEqual(len(paths), 2)
+
+    def test_wechat_file_accepts_real_message_id_only_response(self):
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            if request.url.path.endswith("/getuploadurl"):
+                return httpx.Response(200, json={"upload_param": "a+b/="})
+            if request.url.path.endswith("/upload"):
+                return httpx.Response(200, headers={"x-encrypted-param": "download-ref"})
+            return httpx.Response(200, json={"message_id": "9007199254740993"})
+
+        with self.client(im_wechat, handle):
+            receipt = im_wechat.send_file("user", b"file", "报告.txt", "nonce", bot_token="bot", context_token="ctx")
+        self.assertEqual(receipt, "9007199254740993")
+        self.assertEqual(len(requests), 3)
+
+    def test_wechat_text_and_voice_accept_message_id_only_response(self):
+        def handle(request):
+            return httpx.Response(200, json={"message_id": 9007199254740993})
+
+        with self.client(im_wechat, handle):
+            receipt = im_wechat.send_text("user", "hello", "nonce", bot_token="bot", context_token="ctx")
+            voice_receipt = im_wechat._send_ilink_message(
+                "user", [{"type": 3, "voice_item": {}}], "voice", bot_token="bot", context_token="ctx",
+            )
+        self.assertEqual(receipt, "9007199254740993")
+        self.assertEqual(voice_receipt, "9007199254740993")
+
+    def test_wechat_failure_code_takes_precedence_over_message_id(self):
+        for payload in ({"ret": -1, "message_id": "123"}, {"errcode": -14, "message_id": "123"}, {}):
+            with self.subTest(payload=payload), self.client(im_wechat, lambda request: httpx.Response(200, json=payload)):
+                with self.assertRaises(AppError):
+                    im_wechat.send_text("user", "hello", "nonce", bot_token="bot", context_token="ctx")
+
+    def test_wechat_downloads_decryptable_media_from_cdn_without_bot_credentials(self):
+        content = b"original native attachment"
+        key = bytes(range(16))
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            return httpx.Response(200, content=im_wechat._aes_ecb_encrypt(content, key))
+
+        for encrypt_type in (0, 1):
+            with self.subTest(encrypt_type=encrypt_type), self.client(im_wechat, handle):
+                downloaded = im_wechat.download_media({
+                    "encrypt_query_param": "a+b/=",
+                    "aes_key": base64.b64encode(key.hex().encode()).decode(),
+                    "encrypt_type": encrypt_type,
+                }, bot_token="secret")
+            self.assertEqual(hashlib.sha256(downloaded).digest(), hashlib.sha256(content).digest())
+            self.assertEqual(requests[-1].url.host, "novac2c.cdn.weixin.qq.com")
+            self.assertEqual(requests[-1].url.params["encrypted_query_param"], "a+b/=")
+            self.assertNotIn("authorization", requests[-1].headers)
+
+    def test_wechat_download_prefers_server_full_url(self):
+        with self.client(im_wechat, lambda request: httpx.Response(200, content=b"file")):
+            content = im_wechat.download_media({"full_url": "https://novac2c.cdn.weixin.qq.com/c2c/download?opaque=1"}, bot_token="secret")
+        self.assertEqual(content, b"file")
 
     def test_feishu_uploads_office_file_then_sends_file_key(self):
         requests = []
