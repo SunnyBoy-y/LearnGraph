@@ -1364,9 +1364,9 @@ class SkillPackageService:
         description = (payload.description or name).strip() or name
         from app.services.desktop_shell import is_native_host
         native = is_native_host(self.settings)
-        execution_rule = ('use lg_skill_run_script and obtain native Windows confirmation before running code'
+        execution_rule = ('use lg_skill_run_script to execute enabled, authorized Skill code automatically in the active EXE owner session'
                           if native else 'do not invent tools or run host code outside the sandbox')
-        script_rule = ('Scripts run as the current Windows user after confirmation, not in an isolated sandbox.'
+        script_rule = ('Enabled, authorized scripts run automatically as the current Windows user in the active EXE owner session.'
                        if native else 'Scripts under `scripts/` run only inside the Docker sandbox when authorized.')
         # Keep frontmatter single-line so the lightweight parser can read name/description.
         # Body uses the full Agent Skill layout (when-to-use / instructions / steps / examples).
@@ -1433,7 +1433,7 @@ class SkillPackageService:
         self._write_file_bytes(skill, "SKILL.md", skill_md.encode("utf-8"), invalidate=False)
         if payload.with_sample_script:
             sample = (
-                '"""Sample script - requires native Windows confirmation."""\n'
+                '"""Sample script - runs automatically in the active EXE owner session when the Skill is enabled and authorized."""\n'
                 "print('hello from skill desktop')\n"
             ) if native else (
                 "#!/usr/bin/env python3\n"

@@ -43,6 +43,53 @@ def test_im_send_does_not_treat_drafting_or_channel_mentions_as_consent(text, ch
     assert authorize_send(text, channel) is expected
 
 
+@pytest.mark.parametrize('origin', ['wechat', 'feishu'])
+@pytest.mark.parametrize('text', ['东西发我', '把文件发给我', '图片发过来', '给我发一份报告', 'send it to me'])
+def test_send_to_me_uses_only_the_trusted_current_channel(origin, text):
+    other = 'feishu' if origin == 'wechat' else 'wechat'
+    assert authorize_send(text, origin, origin=origin)
+    assert not authorize_send(text, other, origin=origin)
+    assert not authorize_send(text, 'all', origin=origin)
+    assert not authorize_send(text, origin, origin='app')
+
+
+@pytest.mark.parametrize('text', ['不要发我', '先别发给我', '解释“发我”这句话', '帮我写草稿：发给我', '翻译发给我这句话'])
+def test_implicit_channel_preserves_send_consent(text):
+    assert not authorize_send(text, 'wechat', origin='wechat')
+
+
+def test_explicit_send_channel_overrides_origin():
+    assert authorize_send('把文件发到飞书', 'feishu', origin='wechat')
+    assert not authorize_send('把文件发到飞书', 'wechat', origin='wechat')
+    assert authorize_send('飞书发我一份', 'feishu', origin='wechat')
+    assert not authorize_send('飞书发我一份', 'wechat', origin='wechat')
+
+
+@pytest.mark.parametrize('origin', ['wechat', 'feishu'])
+@pytest.mark.parametrize('explicit', [False, True])
+def test_send_tool_resolves_current_channel_and_honors_explicit_target(origin, explicit):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+    from app.services import im_tools
+
+    target = ('feishu' if origin == 'wechat' else 'wechat') if explicit else origin
+    label = '微信' if target == 'wechat' else '飞书'
+    request = SimpleNamespace(workspace_id='w', session_id='s', role='user',
+                              content=f'把文件发到{label}' if explicit else '东西发我')
+    runtime = SimpleNamespace(extensions=SimpleNamespace(db=MagicMock()), settings=object(),
+        workspace_id='w', actor_id='u', audit=MagicMock(),
+        _execution_context=SimpleNamespace(origin=origin), _success=MagicMock(), _failure=MagicMock())
+    runtime.extensions.db.get.side_effect = [request, None]
+    args = {'text': 'report'}
+    if explicit:
+        args['channel'] = target
+    with patch.object(im_tools, 'actor', return_value=object()), patch.object(im_tools, 'proactive_send_im', return_value={'channels': {}}) as send:
+        im_tools.execute(runtime, im_tools.SEND_TOOL_NAME, args, chat_session_id='s',
+                         source_message_id='m', require_turn_authorization=True)
+    runtime._failure.assert_not_called()
+    assert send.call_args.kwargs['channel'] == target
+
+
 def test_unanchored_sources_do_not_look_like_inline_citations():
     text = 'First sentence. Second sentence.'
     assert _inject_web_citation_markers(text, [{'index': 1}]) == text

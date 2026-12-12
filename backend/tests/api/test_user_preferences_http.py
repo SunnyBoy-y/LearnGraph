@@ -7,11 +7,11 @@ def test_personal_preferences_are_durable_and_isolated(client, register_user, au
     headers = auth_headers(token, workspace)
     other = auth_headers(other_token, other_workspace)
     display = BASE + '/user-preferences/chat-display'
-    assert client.get(display, headers=headers).json() == {'value': {}, 'revision': 0}
+    assert client.get(display, headers=headers).json() == {'value': {'stream_stats': True, 'cache_hit': True}, 'revision': 0}
     assert client.patch(display, headers=headers, json={'stream_stats': True}).status_code == 200
     assert client.patch(display, headers=headers, json={'cache_hit': True}).json()['value'] == {'stream_stats': True, 'cache_hit': True}
     assert client.get(display, headers=headers).json() == {'value': {'stream_stats': True, 'cache_hit': True}, 'revision': 2}
-    assert client.get(display, headers=other).json() == {'value': {}, 'revision': 0}
+    assert client.get(display, headers=other).json() == {'value': {'stream_stats': True, 'cache_hit': True}, 'revision': 0}
     assert client.patch(display, headers=headers, json={'cache_hit': 'true'}).status_code == 422
     composer = BASE + '/user-preferences/memory-composer'
     model = {'model': {'provider_id': 'provider', 'model_id': 'model'}}

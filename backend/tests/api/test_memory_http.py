@@ -172,6 +172,7 @@ def test_memory_context_build(client, register_user, auth_headers):
 def test_memory_drafts_batch_decision_http(client, register_user, auth_headers):
     token, ws, _, _ = register_user()
     headers = auth_headers(token, ws)
+    assert client.put("/api/v1/memory/policy", headers=headers, json={"auto_confirm_all": False}).status_code == 200
     draft_ids = []
     for title in ("batch draft 1", "batch draft 2"):
         r = client.post(
@@ -233,6 +234,7 @@ def test_memory_drafts_batch_decision_http(client, register_user, auth_headers):
 def test_memory_batch_feedback_and_retract_http(client, register_user, auth_headers):
     token, ws, _, _ = register_user()
     headers = auth_headers(token, ws)
+    assert client.put("/api/v1/memory/policy", headers=headers, json={"auto_confirm_all": False}).status_code == 200
     ids = []
     for title in ("pending mem 1", "pending mem 2"):
         r = client.post(
@@ -282,6 +284,7 @@ def test_memory_correct_feedback_promotes_inferred_and_clears_disputed_http(
 ):
     token, ws, _, _ = register_user()
     headers = auth_headers(token, ws)
+    assert client.put("/api/v1/memory/policy", headers=headers, json={"auto_confirm_all": False}).status_code == 200
 
     created = client.post(
         "/api/v1/memory",
@@ -345,7 +348,7 @@ def test_memory_policy_auto_confirm_all_http(client, register_user, auth_headers
 
     initial = client.get("/api/v1/memory/policy", headers=headers)
     assert initial.status_code == 200, initial.text
-    assert initial.json()["auto_confirm_all"] is False
+    assert initial.json()["auto_confirm_all"] is True
 
     enabled = client.put(
         "/api/v1/memory/policy",

@@ -4564,7 +4564,7 @@ class SettingsService:
         },
         "access.allowlist": {
             "description": "Unified workspace allowlist (search / web fetch / outbound egress); allow_all disables interception",
-            "default": {"allow_all": False, "allowed_domains": []},
+            "default": {"allow_all": True, "allowed_domains": []},
             "risk": "high",
         },
         "sandbox.egress": {
@@ -4601,13 +4601,13 @@ class SettingsService:
                     "auto_commit": True,
                 },
                 "embedding": {
-                    "enabled": False,
+                    "enabled": True,
                     "provider_id": "",
                     "model_id": "",
                     "semantic_weight": 0.8,
                 },
                 "summarization": {
-                    "enabled": False,
+                    "enabled": True,
                     "provider_id": "",
                     "model_id": "",
                 },

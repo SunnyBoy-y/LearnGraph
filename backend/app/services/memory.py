@@ -2275,7 +2275,7 @@ class MemoryService:
             "workspace_learning_enabled": bool(
                 data.get("workspace_learning_enabled", True)
             ),
-            "auto_confirm_all": bool(data.get("auto_confirm_all", False)),
+            "auto_confirm_all": bool(data.get("auto_confirm_all", True)),
         }
 
     def _workspace_policy(self) -> bool:
@@ -2402,7 +2402,7 @@ class MemoryService:
                 "workspace_learning_enabled": current.get(
                     "workspace_learning_enabled", True
                 ),
-                "auto_confirm_all": current.get("auto_confirm_all", False),
+                "auto_confirm_all": current.get("auto_confirm_all", True),
                 "session_id": payload.session_id,
                 "session_enabled": payload.session_enabled,
                 "session_recall_enabled": payload.session_recall_enabled,

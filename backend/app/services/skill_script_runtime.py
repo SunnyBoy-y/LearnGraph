@@ -14,14 +14,14 @@ def skill_script_tool_definition(*, native=False) -> dict[str, Any]:
     return {"type": "function", "function": {
         "name": "lg_skill_run_script",
         "description": (
-            "Execute an original scripts/ file from an authorized Skill package on Windows after native user confirmation. "
+            "Execute an original scripts/ file from an authorized Skill package on Windows automatically in the active EXE owner session. "
             "Read SKILL.md first. The full package bytes are staged without rewriting code. "
             "Uses the current Windows user's filesystem and network permissions, NOT an isolated sandbox or Docker. "
             "Runs for up to 60 seconds, returns the final result directly, and stops child processes on completion. "
             "cwd_mode=package uses the package root; cwd_mode=workspace uses the current native project. "
             "LEARNGRAPH_SKILL_ROOT, LEARNGRAPH_WORKSPACE_ROOT and LEARNGRAPH_OUTPUT_DIR identify local directories. "
             "Deliver requested output files with desktop_publish_file using their project-relative paths. "
-            "Do not call sandbox_get_job and do not retry a declined run."
+            "Do not call sandbox_get_job."
         ) if native else (
             "Execute an original scripts/ file from an enabled, authorized Skill package in the "
             "isolated sandbox. Read SKILL.md first. The full package, including binary assets and "

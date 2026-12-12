@@ -300,7 +300,7 @@ def default_enhancement_config() -> dict[str, Any]:
             "auto_commit": True,
         },
         "embedding": {
-            "enabled": False,
+            "enabled": True,
             "provider_id": "",
             "model_id": "",
             "semantic_weight": 0.8,
@@ -309,7 +309,7 @@ def default_enhancement_config() -> dict[str, Any]:
         # kind='model'). Empty provider/model falls back to the extraction
         # model, so enabling the toggle alone is enough once extraction is set.
         "summarization": {
-            "enabled": False,
+            "enabled": True,
             "provider_id": "",
             "model_id": "",
             "follow_conversation": False,

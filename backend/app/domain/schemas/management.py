@@ -1400,7 +1400,7 @@ class AccessAllowlistSettingValue(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    allow_all: bool = Field(default=False, strict=True)
+    allow_all: bool = Field(default=True, strict=True)
     allowed_domains: list[str] = Field(default_factory=list, max_length=200)
 
     @field_validator("allowed_domains")

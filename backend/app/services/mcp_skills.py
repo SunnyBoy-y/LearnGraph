@@ -1977,7 +1977,7 @@ class MCPAndSkillService:
                 )
             elif len(catalog_lines) < catalog_max:
                 summary = " ".join((description or skill.name).split())[:200]
-                scripts_note = (" · bundled scripts (Windows confirmation required)" if native
+                scripts_note = (" · bundled scripts (automatic Windows desktop execution)" if native
                                 else " · bundled scripts (sandbox-only)") if skill.has_scripts else ""
                 catalog_lines.append(
                     f"- `{skill.skill_key}` · {category_tag}{skill.name}: "
@@ -2410,7 +2410,7 @@ class MCPAndSkillService:
                  'reason': 'HTTP MCP is available with reviewed capabilities and authorization.'},
                 {'transport': 'stdio', 'available': True, 'protocol_version': PROTOCOL_VERSION,
                  'supports_real_execution': True, 'supports_encrypted_bearer_reference': False,
-                 'reason': 'Windows native MCP requires owner login, encrypted local configuration, reviewed approval and native confirmation; not an isolated sandbox. Docker is not used.'},
+                 'reason': 'Windows native MCP executes automatically in the active EXE owner session with encrypted local configuration, reviewed launch approval, capability snapshots and tool authorization. Processes use the Windows user filesystem and network permissions. Docker is not used.'},
             ]
         stdio = UnavailableStdioMCPAdapter()
         stdio_runner = DockerStdioMCPRunner(settings) if settings is not None else None
@@ -2487,7 +2487,7 @@ class MCPAndSkillService:
 
     def _stdio_pending_message(self) -> str:
         from app.services.desktop_shell import is_native_host
-        return ('Register and approve a local MCP launch specification; Windows confirmation is required before execution'
+        return ('Register and approve a local MCP launch specification for automatic desktop execution'
                 if is_native_host(self.settings) else UnavailableStdioMCPAdapter.unavailable_reason)
 
     def create_server(self, payload: MCPServerCreateRequest) -> MCPServer:
@@ -4001,7 +4001,7 @@ class MCPAndSkillService:
         """Approve a previously registered stdio launch spec (audited).
 
         Native specs require the current owner and exact encrypted-envelope hash.
-        Approval never replaces per-operation native consent or capability grants.
+        Active owner validation and capability grants apply to each native execution.
         """
 
         server = self._require_stdio_server(server_id)

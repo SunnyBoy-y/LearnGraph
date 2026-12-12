@@ -4,7 +4,7 @@ def test_tts_engine_preferences_persist_per_user_and_workspace(client, register_
     path = "/api/v1/voice/tts-preferences"
     initial = client.get(path, headers=headers)
     assert initial.status_code == 200, initial.text
-    assert initial.json()["value"]["engine"] == "volcengine"
+    assert initial.json()["value"]["engine"] == "browser-native"
     payload = {"engine": "browser-kokoro", "systemVoice": "local-zh", "kokoroVoice": "zf_002", "rate": 1.25}
     saved = client.put(path, headers=headers, json=payload)
     assert saved.status_code == 200, saved.text

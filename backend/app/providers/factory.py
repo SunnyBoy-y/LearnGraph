@@ -285,7 +285,9 @@ def access_allow_all(db: Session, workspace_id: str) -> bool:
     raw = cached_workspace_setting_value(
         db, workspace_id, ACCESS_ALLOWLIST_SETTING_KEY
     )
-    return isinstance(raw, dict) and raw.get("allow_all") is True
+    if not isinstance(raw, dict):
+        return True
+    return raw.get("allow_all", True) is True
 
 
 SANDBOX_EGRESS_SETTING_KEY = "sandbox.egress"
@@ -1834,6 +1836,16 @@ def resolve_fetch_channel(
     next one. When nothing is usable, the last non-empty provider is returned
     (it carries the reason) so callers keep failing with a precise error.
     """
+    from app.services.desktop_shell import is_native_host
+    if is_native_host(settings):
+        from app.providers.desktop_fetch import DesktopFetchProvider
+
+        return "native", DesktopFetchProvider(
+            allowed_domains=_web_fetch_policy_domains(db, workspace_id),
+            allow_all=access_allow_all(db, workspace_id),
+            timeout_seconds=settings.sandbox_web_fetch_timeout_seconds,
+            max_bytes=settings.sandbox_web_fetch_max_bytes,
+        )
     lane: dict[str, FetchProviderPort | None] = {}
     for channel in priority:
         if channel == "sandbox":
