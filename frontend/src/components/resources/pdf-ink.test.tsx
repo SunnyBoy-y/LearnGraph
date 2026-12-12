@@ -2,11 +2,13 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authStore } from "@/api/auth-store";
 import { toast } from "@/lib/notifications";
-import { inkStrokeHit, pdfInkStorageKey, usePdfInk, validInkStroke, type PdfInkStroke } from "./pdf-ink";
+import { inkStrokeHit, pdfInkStorageKey, usePdfInk, validInkStroke, validTextAnnotation, type PdfInkStroke, type PdfTextAnnotation } from "./pdf-ink";
 
 vi.mock("@/lib/notifications", () => ({ toast: { error: vi.fn() } }));
 const stroke: PdfInkStroke = { id: "one", page: 1, kind: "pen", color: "#dc2626", width: 0.004, points: [{ x: 0.1, y: 0.2 }, { x: 0.6, y: 0.2 }] };
 const second: PdfInkStroke = { ...stroke, id: "two", page: 2, kind: "marker" };
+const note: PdfTextAnnotation = { id: "note-1", page: 1, x: 0.2, y: 0.3, text: "Key finding", color: "#2563eb", fontSize: 0.025 };
+const secondNote: PdfTextAnnotation = { id: "note-2", page: 2, x: 0.5, y: 0.6, text: "Check ref", color: "#dc2626", fontSize: 0.02 };
 beforeEach(() => { localStorage.clear(); vi.spyOn(authStore, "getSession").mockReturnValue(null); vi.clearAllMocks(); });
 
 describe("PDF ink persistence and history", () => {
@@ -125,6 +127,31 @@ describe("PDF ink persistence and history", () => {
     rerender({ id: "first" });
     expect(result.current.strokes).toEqual([stroke]);
     expect(result.current.canUndo).toBe(false);
+  });
+  it("persists, updates, removes, undoes, and clears text annotations per page", () => {
+    const { result } = renderHook(() => usePdfInk("ink"));
+    act(() => { expect(result.current.onChange({ addTexts: [note, secondNote] })).toBe(true); });
+    expect(result.current.textsByPage[1]).toEqual([note]);
+    expect(result.current.textsByPage[2]).toEqual([secondNote]);
+    const updated = { ...note, text: "Updated finding", x: 0.35, y: 0.45 };
+    act(() => { expect(result.current.onChange({ updateTexts: [updated] })).toBe(true); });
+    expect(result.current.textsByPage[1]).toEqual([updated]);
+    act(() => { result.current.undo(); });
+    expect(result.current.textsByPage[1]).toEqual([note]);
+    act(() => { result.current.redo(); });
+    expect(result.current.textsByPage[1]).toEqual([updated]);
+    act(() => { result.current.clearPage(1); });
+    expect(result.current.textsByPage[1]).toBeUndefined();
+    expect(result.current.textsByPage[2]).toEqual([secondNote]);
+    act(() => { result.current.undo(); });
+    expect(result.current.textsByPage[1]).toEqual([updated]);
+  });
+  it("rejects invalid text annotations", () => {
+    expect(validTextAnnotation({ ...note, text: "   " })).toBe(false);
+    expect(validTextAnnotation({ ...note, x: 1.5 })).toBe(false);
+    expect(validTextAnnotation({ ...note, fontSize: 0 })).toBe(false);
+    expect(validTextAnnotation({ ...note, color: "red" })).toBe(false);
+    expect(validTextAnnotation(note)).toBe(true);
   });
 });
 

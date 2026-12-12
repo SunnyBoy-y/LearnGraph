@@ -128,7 +128,7 @@ describe("explicit draft/ASR text comparison", () => {
   it("does not equate identical text with a correct or independent answer", () => {
     render(<Harness />);
     type(segments[0].text); fireEvent.click(compare());
-    expect(screen.getByText("草稿与当前转写文本相同；这不代表听写正确。")).toBeInTheDocument();
+    expect(screen.getByText("草稿与转写一致，请对照原音复核。")).toBeInTheDocument();
     expect(document.querySelectorAll("[data-dictation-difference]")).toHaveLength(0);
   });
 

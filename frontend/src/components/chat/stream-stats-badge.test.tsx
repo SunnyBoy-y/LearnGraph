@@ -159,6 +159,18 @@ describe('StreamStatsBadge and StreamStatsAction', () => {
     expect(dialog).not.toHaveTextContent('缓存命中率')
   })
 
+  it('shows only the animation after text arrives even when metrics are enabled', () => {
+    performance.stream_stats = true
+    beginStreamStats('msg-active', Date.now() - 989)
+    recordStreamDelta('msg-active', '正在生成的回答')
+
+    render(<StreamStatsBadge messageId="msg-active" providerTrace={sampleTrace} status="streaming" />)
+
+    const indicator = screen.getByRole('status', { name: '正在生成回答' })
+    expect(indicator.querySelector('[data-animation="meteor-flicker"]')).not.toBeNull()
+    expect(indicator.textContent).toBe('')
+  })
+
   it('keeps rendering live stream indicator while streaming and renders nothing when disabled', () => {
     performance.stream_stats = false
     const now = Date.now()

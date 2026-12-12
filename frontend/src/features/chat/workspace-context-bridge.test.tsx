@@ -70,4 +70,20 @@ describe("WorkspaceContextBridge & WorkspaceContextBar", () => {
     );
     unsub();
   });
+
+  it("clamps oversized resource ids and titles in frozen snapshots", () => {
+    workspaceContextBridge.reset();
+    const longId = "path:session:" + "x".repeat(2500);
+    const longTitle = "t".repeat(300);
+    workspaceContextBridge.setOpenResources(
+      "file",
+      [{ kind: "file", id: longId, title: longTitle }],
+      { kind: "file", id: longId, title: longTitle, location: {} },
+    );
+    const snapshot = workspaceContextBridge.buildFrozenSnapshot();
+    expect(snapshot?.open_resources[0]?.id).toHaveLength(2048);
+    expect(snapshot?.open_resources[0]?.title).toHaveLength(240);
+    expect(snapshot?.active_resource?.id).toHaveLength(2048);
+    expect(snapshot?.active_resource?.title).toHaveLength(240);
+  });
 });

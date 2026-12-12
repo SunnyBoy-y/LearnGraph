@@ -19,7 +19,7 @@ export function PasswordSecurity({ username }: {
     const [currentPassword, setCurrentPassword] = useState("");
     const [newPassword, setNewPassword] = useState("");
     const [newPasswordConfirmation, setNewPasswordConfirmation] = useState("");
-    useSettingsDirty("password", Boolean(currentPassword || newPassword || newPasswordConfirmation));
+    useSettingsDirty("password", Boolean(newPassword || newPasswordConfirmation));
     const passwordChange = useMutation({
         mutationFn: () => auth.changePassword(currentPassword, newPassword),
         onError: (error) => toast.error(error.message),
@@ -41,7 +41,7 @@ export function PasswordSecurity({ username }: {
           </div>
           <h2 className="mt-4 text-base font-semibold">修改密码</h2>
           <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">
-            新密码至少 12 位，并同时包含字母、数字和足够多的不同字符。修改成功后，当前设备会保持登录，其他设备会退出。
+            新密码至少 12 位，含字母、数字和多种不同字符。修改后仅此设备保持登录。
           </p>
         </div>
         <form className="grid gap-4" onSubmit={(event) => {

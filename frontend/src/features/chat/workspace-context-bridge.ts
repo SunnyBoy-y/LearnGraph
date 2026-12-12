@@ -187,21 +187,29 @@ class WorkspaceContextBridgeStore {
     if (!effectiveActive && !effectiveSelection && pinnedReferences.length === 0) {
       return null;
     }
+    const clampId = (value: string) => value.slice(0, 2048);
+    const clampTitle = (value: string) => value.slice(0, 240);
     return {
       active_tab_kind: activeResource && !effectiveActive ? "" : activeTabKind,
-      open_resources: openResources.filter((resource) => !isExcluded(resource)),
+      open_resources: openResources
+        .filter((resource) => !isExcluded(resource))
+        .map((resource) => ({
+          ...resource,
+          id: clampId(resource.id),
+          title: clampTitle(resource.title),
+        })),
       active_resource: effectiveActive
         ? {
             kind: effectiveActive.kind,
-            id: effectiveActive.id,
-            title: effectiveActive.title,
+            id: clampId(effectiveActive.id),
+            title: clampTitle(effectiveActive.title),
             location: { ...effectiveActive.location },
           }
         : null,
       selection: effectiveSelection
         ? {
-            resource_id: effectiveSelection.resource_id,
-            title: effectiveSelection.title,
+            resource_id: effectiveSelection.resource_id ? clampId(effectiveSelection.resource_id) : null,
+            title: clampTitle(effectiveSelection.title),
             text: effectiveSelection.text,
             location: { ...effectiveSelection.location },
             pinned: effectiveSelection.pinned,
@@ -209,6 +217,8 @@ class WorkspaceContextBridgeStore {
         : null,
       pinned_references: pinnedReferences.map(({ key: _key, ...rest }) => ({
         ...rest,
+        resource_id: clampId(rest.resource_id),
+        title: clampTitle(rest.title),
         location: { ...rest.location },
       })),
     };

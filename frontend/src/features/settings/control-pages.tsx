@@ -2,6 +2,7 @@ import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useAuth } from "@/features/auth/auth-context-value";
 import { workspaceQueryKey } from "@/lib/query-keys";
+import { useCanLogOut } from "@/lib/deployment-profile";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Boxes,
@@ -127,6 +128,7 @@ function QueryFailure({ message }: { message: string }) {
 
 export function AccessManagementPage({ section = "collaboration" }: { section?: "collaboration" | "security" }) {
   useUiLocale();
+  const canLogOut = useCanLogOut();
   const queryClient = useQueryClient();
   const [organizationChoice, setOrganizationChoice] = useState("");
   const currentUser = useQuery({ queryKey: ["auth-me"], queryFn: getCurrentUser });
@@ -623,7 +625,9 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
                 </Button>
               ) : null
             }
-            description="可单独或批量下线其他登录设备；当前会话通过退出登录处理。已下线的会话不再显示。"
+            description={canLogOut
+              ? "可单独或批量下线其他登录设备；当前会话通过退出登录处理。已下线的会话不再显示。"
+              : "可单独或批量下线其他登录设备。已下线的会话不再显示。"}
             title="会话安全"
           />
           {sessionSelection.multiSelect && revocableSessionIds.length > 0 ? (

@@ -315,7 +315,11 @@ export class ApiClient {
           message:
             known?.message ??
             issues?.[0]?.msg ??
-            (typeof responseBody === 'string' ? responseBody : response.statusText || `HTTP ${response.status}`),
+            (response.status === 403 && responseBody === 'LearnGraph Desktop'
+              ? '桌面本地会话校验未通过，请刷新或重启桌面端后重试。'
+              : typeof responseBody === 'string'
+                ? responseBody
+                : response.statusText || `HTTP ${response.status}`),
           details: known?.details ?? issues,
           method,
           url,

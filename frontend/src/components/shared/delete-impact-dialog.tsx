@@ -86,7 +86,8 @@ export function DeleteImpactDialog({
 
   return (
     <AlertDialog onOpenChange={onOpenChange} open={open}>
-      <AlertDialogContent className="sm:max-w-md">
+      {/* The parent clears the target on close; never animate the empty state. */}
+      <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md data-closed:animate-none">
         <AlertDialogHeader>
           <AlertDialogMedia className="bg-destructive/10 text-destructive">
             <AlertTriangle />
@@ -101,7 +102,7 @@ export function DeleteImpactDialog({
 
         <div
           aria-busy={isLoading}
-          className="min-h-16 rounded-lg border border-border/70 bg-muted/35 px-3 py-2.5"
+          className="h-[min(14rem,35dvh)] overflow-y-auto overscroll-contain rounded-lg border border-border/70 bg-muted/35 px-3 py-2.5 [scrollbar-gutter:stable]"
         >
           {isLoading ? (
             <div className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">

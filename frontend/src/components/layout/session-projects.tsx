@@ -20,6 +20,8 @@ import type { ProjectSortMode } from '@/types/workflow'
 import type { SessionNavigator } from './use-session-navigator'
 import { VirtualSessionList, SessionPageSentinel } from './virtual-session-list'
 import { CreateProjectDialog } from './create-project-dialog'
+import { Brain } from 'lucide-react'
+import { SessionMemoryDialog } from '@/features/settings/session-memory-dialog'
 import { branchRowDisplayTitle, flattenSidebarSessions, legacyBranchSiblingIndex, type SidebarSession, type SidebarProject } from './session-sidebar-model'
 function findProjectForSession(projects: SidebarProject[], id: string) { return projects.find(project => flattenSidebarSessions(project.sessions).some(item => item.id === id)) }
 
@@ -124,6 +126,8 @@ function SessionProjectsContent({
     };
   }, []);
   const [creatingProject, setCreatingProject] = useState(false);
+  const [memoryTarget, setMemoryTarget] = useState<{ id: string; title: string; workspaceId: string } | null>(null);
+  useEffect(() => setMemoryTarget(null), [workspaceId]);
   const [renamingSessionId, setRenamingSessionId] = useState("");
   const [renameValue, setRenameValue] = useState("");
   const [renamePending, setRenamePending] = useState(false);
@@ -584,6 +588,7 @@ function SessionProjectsContent({
       ...(onOpenSessionInSplit && session.id !== activeSessionId ? [{ id: "open-in-split", label: translateUi("在右侧打开", "Open on the right"), icon: <PanelRight className="size-3.5" />, run: () => onOpenSessionInSplit(session) }] : []),
       { id: "share", label: translateUi("分享", "Share"), icon: <Share2 className="size-3.5" />, run: () => onShareSession(session) },
       { id: "rename", label: translateUi("重命名", "Rename"), icon: <Pencil className="size-3.5" />, run: () => beginSessionRename(session) },
+      { id: "memory", label: translateUi("会话记忆", "Conversation memory"), icon: <Brain className="size-3.5" />, run: () => setMemoryTarget({ id: session.id, title: displayTitle, workspaceId }) },
       { id: "pin", label: session.pinned ? translateUi("取消置顶", "Unpin") : translateUi("置顶聊天", "Pin chat"), icon: <Pin className={cn("size-3.5", session.pinned && "sidebar-project__pin-icon--pinned")} />, run: () => onToggleSessionPin(session) },
       { id: "archive", label: session.status === "archived" ? translateUi("恢复", "Restore") : translateUi("归档", "Archive"), icon: <Archive className="size-3.5" />, run: () => onToggleSessionArchive(session) },
       { id: "move", label: "移动到", icon: <Folder className="size-3.5" />, disabled: !options.project && projects.length === 0, children: [
@@ -944,6 +949,9 @@ function SessionProjectsContent({
 
   return (
     <section className="sidebar-recent sidebar-sessions" aria-label={translateUi("项目和最近会话", "Projects & recent conversations")}>
+      {memoryTarget && memoryTarget.workspaceId === workspaceId && (
+        <SessionMemoryDialog key={memoryTarget.id} sessionId={memoryTarget.id} title={memoryTarget.title} onClose={() => setMemoryTarget(null)} />
+      )}
       {creatingProject && <CreateProjectDialog onCreate={onCreateProject} onCreated={id => { onToggleFolder("project", id, true); onSelectProject(id); }} onClose={() => setCreatingProject(false)} />}
       <div className="sidebar-sessions__list">
         <VirtualSessionList rows={rows} workspaceId={workspaceId}

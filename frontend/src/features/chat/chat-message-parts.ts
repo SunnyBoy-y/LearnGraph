@@ -1,5 +1,6 @@
 import { tx as translateUi } from '@/lib/i18n'
 import { webActivityLabel } from "@/lib/web-activity";
+import { recoverDesktopDiagrams } from "./desktop-diagrams";
 import {
   composeAnswerOrdering,
   isTrailingNonPrimary,
@@ -588,7 +589,9 @@ export function groupPartsForDisplay(
     segments.push({ kind: "chain", parts: orderChainParts(processParts) });
   }
   if (composedAnswer.length) {
-    segments.push({ kind: "parts", parts: composedAnswer });
+    // Only the Windows Vite build repairs old, unparsed diagram declarations.
+    const body = import.meta.env.MODE === "desktop" ? recoverDesktopDiagrams(composedAnswer) : composedAnswer;
+    segments.push({ kind: "parts", parts: body });
   }
   return segments;
 }
