@@ -142,7 +142,11 @@ class TestWeChatAndFeishuEnhancements(unittest.TestCase):
             res_status = im_commands.dispatch_im_command(db, binding, "#状态")
             self.assertIsNotNone(res_status)
             self.assertEqual(res_status.name, "status")
-            self.assertIn("未经过 AI", res_status.reply)
+            self.assertIn("LearnGraph 通道运行状态", res_status.reply)
+            for debug_phrase in ("规则直出", "未经过 AI", "不调用 AI", "不消耗 AI", "操作回执"):
+                self.assertNotIn(debug_phrase, res_status.reply)
+                self.assertNotIn(debug_phrase, im_commands.COMMAND_HELP_TEXT)
+                self.assertNotIn(debug_phrase, im_commands.GROUP_COMMAND_HELP)
 
             res_switch = im_commands.dispatch_im_command(db, binding, "#切换模型 gpt-5-mini")
             self.assertIsNotNone(res_switch)
