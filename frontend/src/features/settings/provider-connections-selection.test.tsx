@@ -122,7 +122,7 @@ const CATALOG: ProviderTypeCatalogItem[] = [
   },
 ]
 
-function renderProvidersPage() {
+function renderProvidersPage(entry = '/') {
   const auth = {
     workspaceId: WORKSPACE_ID,
     username: 'tester',
@@ -136,6 +136,7 @@ function renderProvidersPage() {
         <ProvidersPage />
       </TooltipProvider>
     </AuthContext.Provider>,
+    { initialEntries: [entry] },
   )
 }
 
@@ -158,6 +159,13 @@ describe('ProvidersPage unified single-layout selection', () => {
       if (path === '/providers/host-bridge/status') return null
       return []
     })
+  })
+
+  it.each([
+    ['search', '搜索'], ['tts', '语音合成'], ['fetch', '网页抓取'], ['unknown', '模型'],
+  ])('opens the role deep link before provider queries resolve: %s', async (role, label) => {
+    renderProvidersPage(`/w/${WORKSPACE_ID}/settings/providers?role=${role}`)
+    expect(await screen.findByRole('tab', { name: label, selected: true })).toBeInTheDocument()
   })
 
   it('keeps the vendor preview compact and restores the selected vendor when collapsed', async () => {
