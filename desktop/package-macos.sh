@@ -73,7 +73,7 @@ cp "$DESKTOP/host/desktop_host.py" "$ROOT/VERSION" "$HOST/"
 cp -R "$UI" "$HOST/ui"
 cp -R "$ROOT/runtime-libs" "$HOST/runtime-libs"
 rm -rf "$HOST/runtime-libs/node_modules" "$HOST/runtime-libs/.git"
-cp "$ROOT/LICENSE" "$APP/Contents/Resources/"
+cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/"
 
 # The payload was added after Flutter's own signature, so re-seal the main bundle
 # and re-apply the sandbox entitlements. Nested CPython stays ad-hoc; developer
