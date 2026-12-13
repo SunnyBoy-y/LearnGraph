@@ -85,65 +85,95 @@ class _DesktopHomeState extends State<DesktopHome> {
       final storage = DesktopStorage.resolve(
         executable: Platform.resolvedExecutable,
         localAppData: Platform.environment['LOCALAPPDATA'],
+        applicationSupport:
+            Platform.isMacOS && (Platform.environment['HOME'] ?? '').isNotEmpty
+            ? '${Platform.environment['HOME']}/Library/Application Support'
+            : null,
       );
       final root = storage.root;
       final folder = File(Platform.resolvedExecutable).parent.path;
-      final bundle = '$folder\\desktop-host';
-      final python = '$bundle\\python\\python.exe';
-      final entry = '$bundle\\desktop_host.py';
-      if (!File(python).existsSync() || !File(entry).existsSync() ||
-          !File('$bundle\\ui\\index.html').existsSync()) {
+      // macOS seals Resources as data; keeping CPython out of Contents/MacOS
+      // also stops codesign from mistaking its dylib folders for nested bundles.
+      final bundle = Platform.isMacOS
+          ? _joinPath(Directory(folder).parent.path, 'Resources/desktop-host')
+          : _joinPath(folder, 'desktop-host');
+      final python = Platform.isWindows
+          ? _joinPath(bundle, 'python/python.exe')
+          : _joinPath(bundle, 'python/bin/python3');
+      final entry = _joinPath(bundle, 'desktop_host.py');
+      if (!File(python).existsSync() ||
+          !File(entry).existsSync() ||
+          !File(_joinPath(bundle, 'ui/index.html')).existsSync()) {
         throw StateError('缺少桌面运行文件，请完整解压发行包后启动。');
       }
       await storage.prepare();
       final rootPath = root.path;
-      final logfile = File('$rootPath\\startup.log');
+      final logfile = File(_joinPath(rootPath, 'startup.log'));
       if (await logfile.exists() && await logfile.length() > 1024 * 1024) {
-        await logfile.rename('$rootPath\\startup.previous.log');
+        await logfile.rename(_joinPath(rootPath, 'startup.previous.log'));
       }
       final log = logfile.openWrite(mode: FileMode.append);
       pendingLog = log;
       log.writeln(DateTime.now().toIso8601String());
-      final host = await Process.start(python,
-          [
-            '-I', '-u', ...storage.pythonOptions, entry, rootPath, '$bundle\\ui',
-            '--port', '0', if (storage.portable) '--portable',
-          ],
-          workingDirectory: bundle, environment: storage.environment);
+      final host = await Process.start(
+        python,
+        [
+          '-I',
+          '-u',
+          ...storage.pythonOptions,
+          entry,
+          rootPath,
+          _joinPath(bundle, 'ui'),
+          '--port',
+          '0',
+          if (storage.portable) '--portable',
+        ],
+        workingDirectory: bundle,
+        environment: storage.environment,
+      );
       if (!mounted) {
         unawaited(host.stdin.close());
         return;
       }
       _host = host;
       final ready = Completer<Uri>();
-      final errors = host.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(log.write);
-      final output = host.stdout.transform(const Utf8Decoder(allowMalformed: true))
-          .transform(const LineSplitter()).listen((line) {
-        if (ready.isCompleted) return;
-        final url = parseDesktopLaunchLine(line);
-        if (url != null) ready.complete(url);
-      });
-      unawaited(host.exitCode.then((code) async {
-        if (!ready.isCompleted) ready.completeError(StateError('本地服务退出（代码 $code）。'));
-        if (mounted && identical(_host, host)) {
-          _host = null;
-          try {
-            await desktopChannel.invokeMethod<void>('closeWorkspace');
-          } on PlatformException {
-            // The native window may already be closing.
+      final errors = host.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(log.write);
+      final output = host.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .listen((line) {
+            if (ready.isCompleted) return;
+            final url = parseDesktopLaunchLine(line);
+            if (url != null) ready.complete(url);
+          });
+      unawaited(
+        host.exitCode.then((code) async {
+          if (!ready.isCompleted)
+            ready.completeError(StateError('本地服务退出（代码 $code）。'));
+          if (mounted && identical(_host, host)) {
+            _host = null;
+            try {
+              await desktopChannel.invokeMethod<void>('closeWorkspace');
+            } on PlatformException {
+              // The native window may already be closing.
+            }
+            if (mounted) {
+              setState(() => _message = '本地服务已退出（代码 $code），请重新打开本地工作区。');
+            }
           }
-          if (mounted) {
-            setState(() => _message = '本地服务已退出（代码 $code），请重新打开本地工作区。');
-          }
-        }
-        await output.cancel();
-        await errors.cancel();
-        await log.close();
-      }));
+          await output.cancel();
+          await errors.cancel();
+          await log.close();
+        }),
+      );
       pendingLog = null;
       final url = await ready.future.timeout(remaining());
       if (!mounted) return;
-      await desktopChannel.invokeMethod<void>('openWorkspace', {'url': url.toString()}).timeout(remaining());
+      await desktopChannel
+          .invokeMethod<void>('openWorkspace', {'url': url.toString()})
+          .timeout(remaining());
     } catch (error) {
       await _stop();
       if (mounted) {
@@ -176,15 +206,28 @@ class _DesktopHomeState extends State<DesktopHome> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('LearnGraph Desktop', style: Theme.of(context).textTheme.headlineLarge),
+            Text(
+              'LearnGraph Desktop',
+              style: Theme.of(context).textTheme.headlineLarge,
+            ),
             const SizedBox(height: 16),
-            Text(_message ?? (_starting ? '正在启动本地工作区…' : 'Windows 单用户工作区')),
+            Text(
+              _message ??
+                  (_starting
+                      ? '正在启动本地工作区…'
+                      : '${Platform.isMacOS ? 'macOS' : 'Windows'} 单用户工作区'),
+            ),
             const SizedBox(height: 20),
-            if (_starting) const CircularProgressIndicator()
-            else FilledButton(onPressed: _start, child: const Text('打开本地工作区')),
+            if (_starting)
+              const CircularProgressIndicator()
+            else
+              FilledButton(onPressed: _start, child: const Text('打开本地工作区')),
           ],
         ),
       ),
     ),
   );
 }
+
+String _joinPath(String base, String child) =>
+    '$base${Platform.pathSeparator}${child.replaceAll('/', Platform.pathSeparator)}';

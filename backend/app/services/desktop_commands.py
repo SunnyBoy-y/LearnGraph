@@ -1,4 +1,8 @@
-"""Native Windows commands for the registered standalone desktop."""
+"""Native executors behind the standalone desktop boundary.
+
+Shell execution itself remains Windows-only; other desktop platforms report the
+capability as unsupported instead of emulating PowerShell or falling back to Docker.
+"""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -63,6 +67,7 @@ def readiness(settings, workspace_id, actor_id, session_id, *, authorized):
 
     runtime = NS(settings=settings, workspace_id=workspace_id, actor_id=actor_id,
                  extensions=NS(principal=NS(session_id=session_id)))
+    platform = "windows_native" if os.name == "nt" else "macos_unavailable"
     allowed = bool(authorized and desktop_shell.enabled(runtime))
     available = False
     if allowed:
@@ -76,13 +81,25 @@ def readiness(settings, workspace_id, actor_id, session_id, *, authorized):
         from app.services.desktop_browser import available_browser
         if available_browser() is not None:
             capabilities.append('native_browser')
-    return {"available": available, "code": None if available else "desktop_shell_unavailable",
-            "message": "Windows native commands run directly in the active desktop session."
-            if available else "Restart the desktop app and check Windows PowerShell or CMD.",
+    if os.name == "nt":
+        platform, unsupported = "windows_native", False
+    else:
+        platform, unsupported = ("macos" if sys.platform == "darwin" else "unsupported"), True
+    if available:
+        code, message, remediation = (
+            None, "Windows native commands run directly in the active desktop session.", [])
+    elif unsupported:
+        code = "desktop_shell_unsupported_platform"
+        message = "Native shell execution is not implemented on this desktop platform."
+        remediation = ["Use the web or Docker runtime for shell execution."]
+    else:
+        code = "desktop_shell_unavailable"
+        message = "Restart the desktop app and check Windows PowerShell or CMD."
+        remediation = ["Check Windows PowerShell or CMD."]
+    return {"available": available, "code": code, "message": message,
             "authorized": allowed, "sandbox_enabled": False, "agent_enabled": allowed,
-            "backend_id": "desktop", "platform": "windows_native",
-            "capabilities": capabilities,
-            "remediation_steps": [] if available else ["Check Windows PowerShell or CMD."]}
+            "backend_id": "desktop", "platform": platform,
+            "capabilities": capabilities, "remediation_steps": remediation}
 
 
 @contextmanager
