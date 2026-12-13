@@ -1,4 +1,5 @@
 import hashlib
+import os
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -177,6 +178,7 @@ def seed_family(db, project):
     db.commit()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows native project files')
 def test_real_files_are_listed_and_read_through_existing_session_apis(desktop):
     db, service, settings, _ = desktop
     project = service.create_project(ProjectCreate(title='Files'))
