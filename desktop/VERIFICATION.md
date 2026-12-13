@@ -2,15 +2,17 @@
 
 ## macOS Desktop Checkpoint: 2026-12-13
 
-This slice adds a macOS Flutter runner and keeps the existing desktop contract: shared React/Python sources, a loopback-only local host, a per-user profile, and no Docker fallback. It does not port Windows-native execution.
+This slice adds a macOS Flutter runner while keeping the desktop contract: shared React/Python sources, one local single-user profile, a loopback-only host, and no Docker fallback. It does not port Windows-native execution.
 
-- `desktop/package-macos.sh` builds the same payload shape as `package-windows.ps1`: pinned CPython, FastAPI app, `sandbox/mcp_session.py`, React UI, runtime libraries and `desktop_host.py` under `LearnGraph.app/Contents/Resources/desktop-host`. The script re-seals the bundle ad hoc and re-applies `Release.entitlements` to the main bundle.
-- The profile lock uses `fcntl.flock`; `SO_EXCLUSIVEADDRUSE` stays Windows-only and is guarded exactly as `desktop_preview_server.py` already does. The host advertises `native_runtime: macos` and `native_project_directories: false`.
-- `desktop_shell` and `desktop_commands` remain Windows-gated. Non-Windows readiness reports `platform: macos` and `desktop_shell_unsupported_platform`; nothing emulates PowerShell/CMD and nothing falls back to Docker.
-- The WKWebView host mirrors the Windows navigation contract: only the launched origin may replace the main document, user-initiated external links leave the app after a native confirmation, `target=_blank` is handled in-process for the same origin, and failed loads return to the Flutter retry page.
-- Entitlements add outgoing connections for WKWebView and keep the loopback listener allowed in both Debug and Release.
+Built and observed on macOS 27.2.1 with Xcode 27, Apple silicon:
 
-Verified in this workspace: `flutter analyze`, both Dart storage tests, `flutter build macos --debug` and a Release build through `desktop/package-macos.sh`; `tsc -b`; the deployment-profile frontend tests; Python compilation of the host and the new cross-platform readiness test. Not verified: signed/notarized distribution, fresh-machine first launch, GUI navigation and download acceptance, and macOS-native project/file or shell features that this slice deliberately leaves unavailable. No installed app, Docker deployment or user data was replaced.
+- `desktop/package-macos.sh --reuse-frontend` produced `desktop/build/macos/Build/Products/Release/LearnGraph.app` (571 MB). The payload is pinned CPython 3.12.11, the FastAPI app, `sandbox/mcp_session.py`, the React UI, runtime libraries and `desktop_host.py` under `Contents/Resources/desktop-host`. The verified run took the UI from `desktop/build/macos-ui`, not mutable `frontend/dist`. `codesign --verify` reports the app valid on disk, and the main bundle carries app-sandbox plus network client/server entitlements.
+- Starting the packaged interpreter and `desktop_host.py` directly passed the launch-ticket, profile and lock checks: `/__desktop/start/<ticket>` returned 200, `/` returned 200, `/api/v1/deployment/profile` reported `native_runtime: macos` and `native_project_directories: false`, and a second instance exited 1 on the profile lock.
+- Launching the complete app under App Sandbox reached `Application startup complete`. The WKWebView consumed the launch ticket, which created the `auth_sessions` row `LearnGraph macOS Desktop|127.0.0.1`; `learngraph.db`, `desktop-port.txt` and WebKit `WebsiteData` were written inside `~/Library/Containers/com.learngraph.desktop/.../LearnGraphDesktop`. This run found and fixed the sandbox denial of `/etc/apache2/mime.types`: on non-Windows the host initializes `mimetypes` without system files and registers `font/woff2`.
+- `flutter analyze` and all 8 Dart tests passed. `tsc -b`, the 3 deployment-profile tests and `oxlint` passed. The backend desktop suite on macOS reported 125 passed / 194 skipped. One test that exercises Windows-only native project files was already failing on `origin/main` on macOS and is now explicitly skipped on non-Windows.
+- Windows behavior was not executed on this machine. The launcher and readiness paths remain platform-gated. The existing Windows CI job covers the backend desktop tests, not the Flutter shell.
+
+Not verified: signed/notarized distribution, a fresh macOS user's first launch, visual GUI navigation, WKWebView download handling, and the macOS-native shell, project/file and update features that this slice deliberately leaves unavailable. `com.learngraph.desktop` is a placeholder bundle identifier for signing. No installed app, Docker deployment or existing user data was replaced.
 
 
 ## Shared Source, Separate Runtimes
