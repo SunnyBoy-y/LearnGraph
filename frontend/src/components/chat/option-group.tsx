@@ -33,6 +33,15 @@ export type PersistedOptionGroupState = {
   submitted?: boolean;
 };
 
+// A stem laid out as code reads better in a code block, so only text that looks
+// like statements and carries no Chinese gets one. Mixed prose stays prose.
+const CODE_LIKE =
+  /^\s*(?:[A-Za-z_$][\w$.[\]]*\s*(?:[-+*/]?=(?!=)|\(|\[=)|def\s+\w|class\s+\w|import\s+[\w.]|from\s+[\w.]+\s+import|const\s+\w|let\s+\w|var\s+\w|function\s*[\w$]*\s*\(|#include\b|>>>)/m;
+
+function isCodeLikeStem(value: string) {
+  return !/[\u3400-\u9fff]/.test(value) && CODE_LIKE.test(value);
+}
+
 export function OptionGroup({
   allowCustom = true,
   allowSkip = true,
@@ -185,8 +194,22 @@ export function OptionGroup({
     <section className={cn("option-group", className)} aria-label={title}>
       <div className="option-group__heading">
         <div>
-          <p>{title}</p>
-          {description ? <span>{description}</span> : null}
+          {isCodeLikeStem(title) ? (
+            <pre className="option-group__code">
+              <code>{title}</code>
+            </pre>
+          ) : (
+            <p>{title}</p>
+          )}
+          {description ? (
+            isCodeLikeStem(description) ? (
+              <pre className="option-group__code">
+                <code>{description}</code>
+              </pre>
+            ) : (
+              <span>{description}</span>
+            )
+          ) : null}
         </div>
         <span className="option-group__badge">
           {mode === "multiple" ? "可多选" : "单选"}
