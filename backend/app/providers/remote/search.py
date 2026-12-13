@@ -361,7 +361,7 @@ class CloudSearchProvider:
             params = {"q": query, "count": max_results}
             body = None
         else:
-            # Firecrawl 已下线 /v1/search（返回 410 ENDPOINT_REMOVED），v2 响应结构相同。
+            # Firecrawl removed /v1/search; v2 returns web results under data.web.
             url = f"{self.base_url}/v2/search"
             headers["Authorization"] = f"Bearer {self.api_key}"
             body.update({"limit": max_results})
@@ -400,7 +400,8 @@ class CloudSearchProvider:
         elif self.provider_type == "firecrawl_search":
             raw_results = payload.get("data")
             if isinstance(raw_results, dict):
-                raw_results = raw_results.get("web") or raw_results.get("results")
+                web_results = raw_results.get("web")
+                raw_results = raw_results.get("results") if web_results is None else web_results
         else:
             raw_results = payload.get("results")
         if not isinstance(raw_results, list):

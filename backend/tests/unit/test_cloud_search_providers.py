@@ -78,3 +78,30 @@ def test_tavily_search_keeps_its_own_endpoint():
 
     assert requested == ["POST /search"]
     assert [result.url for result in results] == ["https://example.org/post"]
+
+
+def test_firecrawl_empty_web_results_are_a_successful_search_and_probe():
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"success": True, "data": {"web": []}})
+
+    provider = _provider("firecrawl_search", respond)
+
+    assert provider.search("no matches", 1) == []
+    assert provider.probe()["result_count"] == 0
+
+
+def test_firecrawl_falls_back_to_results_when_web_is_missing():
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "data": {"results": [{"url": "https://example.com/article", "title": "Article"}]},
+            },
+        )
+
+    provider = _provider("firecrawl_search", respond)
+
+    assert [result.url for result in provider.search("article", 1)] == [
+        "https://example.com/article"
+    ]
