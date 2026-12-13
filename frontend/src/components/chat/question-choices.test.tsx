@@ -146,6 +146,48 @@ describe("question choice persistence and UI morphology", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it("renders a code stem in a code block, from description or title", () => {
+    const code = "a = [1, 2]\nb = a\nb = b + [3]\nprint(a)";
+    const fromDescription = render(
+      <OptionGroup
+        description={code}
+        hideActions
+        options={[{ id: "a", label: "[1, 2]" }]}
+        title="执行下面这段代码，最后打印什么？"
+      />,
+    );
+    const descriptionBlock =
+      fromDescription.container.querySelector(".option-group__code");
+    expect(descriptionBlock?.textContent).toBe(code);
+    expect(descriptionBlock?.querySelector("code")).toBeInTheDocument();
+    fromDescription.unmount();
+
+    // The exercise contract allows the whole stem in `title`, so it gets one too.
+    const fromTitle = render(
+      <OptionGroup hideActions options={[{ id: "a", label: "[1, 2]" }]} title={code} />,
+    );
+    expect(
+      fromTitle.container.querySelector(".option-group__code")?.textContent,
+    ).toBe(code);
+  });
+
+  it("keeps prose stems out of the code block", () => {
+    const { container } = render(
+      <OptionGroup
+        description="Where does this behaviour come from?"
+        hideActions
+        options={[{ id: "a", label: "A" }]}
+        title="print(a) 输出什么？"
+      />,
+    );
+
+    expect(container.querySelector(".option-group__code")).toBeNull();
+    expect(
+      screen.getByText("Where does this behaviour come from?").tagName,
+    ).toBe("SPAN");
+    expect(screen.getByText("print(a) 输出什么？").tagName).toBe("P");
+  });
+
   it("persists QuestionSetPager graded verdict across remounts and supports retry", async () => {
     const onSubmit = vi.fn();
     const questions = [
