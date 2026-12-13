@@ -361,7 +361,8 @@ class CloudSearchProvider:
             params = {"q": query, "count": max_results}
             body = None
         else:
-            url = f"{self.base_url}/v1/search"
+            # Firecrawl 已下线 /v1/search（返回 410 ENDPOINT_REMOVED），v2 响应结构相同。
+            url = f"{self.base_url}/v2/search"
             headers["Authorization"] = f"Bearer {self.api_key}"
             body.update({"limit": max_results})
         try:
