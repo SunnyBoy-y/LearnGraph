@@ -146,11 +146,12 @@ describe("question choice persistence and UI morphology", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it("renders a code stem in a code block, from description or title", () => {
-    const code = "a = [1, 2]\nb = a\nb = b + [3]\nprint(a)";
+  it("renders explicitly fenced code in either stem field without styling surrounding prose as code", () => {
+    const code = "if ready:\n    return 1\nelse:\n    return 2";
+    const fenced = `\`\`\`python\n${code}\n\`\`\``;
     const fromDescription = render(
       <OptionGroup
-        description={code}
+        description={`下面输出什么？\n${fenced}\nExplain your answer.`}
         hideActions
         options={[{ id: "a", label: "[1, 2]" }]}
         title="执行下面这段代码，最后打印什么？"
@@ -160,11 +161,12 @@ describe("question choice persistence and UI morphology", () => {
       fromDescription.container.querySelector(".option-group__code");
     expect(descriptionBlock?.textContent).toBe(code);
     expect(descriptionBlock?.querySelector("code")).toBeInTheDocument();
+    expect(screen.getByText("下面输出什么？").tagName).toBe("SPAN");
+    expect(screen.getByText("Explain your answer.").tagName).toBe("SPAN");
     fromDescription.unmount();
 
-    // The exercise contract allows the whole stem in `title`, so it gets one too.
     const fromTitle = render(
-      <OptionGroup hideActions options={[{ id: "a", label: "[1, 2]" }]} title={code} />,
+      <OptionGroup hideActions options={[{ id: "a", label: "[1, 2]" }]} title={fenced} />,
     );
     expect(
       fromTitle.container.querySelector(".option-group__code")?.textContent,
@@ -172,20 +174,36 @@ describe("question choice persistence and UI morphology", () => {
   });
 
   it("keeps prose stems out of the code block", () => {
+    const mixed = "下面输出什么？\nif ready:\n    return 1";
     const { container } = render(
       <OptionGroup
-        description="Where does this behaviour come from?"
+        description={mixed}
         hideActions
         options={[{ id: "a", label: "A" }]}
-        title="print(a) 输出什么？"
+        title="Example (without hints)"
       />,
     );
 
     expect(container.querySelector(".option-group__code")).toBeNull();
-    expect(
-      screen.getByText("Where does this behaviour come from?").tagName,
-    ).toBe("SPAN");
-    expect(screen.getByText("print(a) 输出什么？").tagName).toBe("P");
+    expect(container.querySelector("span.option-group__stem-text")?.textContent).toBe(mixed);
+    expect(screen.getByText("Example (without hints)").tagName).toBe("P");
+  });
+
+  it("renders fenced code in a short-answer question before and after submission", async () => {
+    const code = "if ready:\n    return 1";
+    const question = makeChoiceQuestion({
+      mode: "text",
+      options: [],
+      title: "填写结果",
+      description: `\`\`\`python\n${code}\n\`\`\``,
+    });
+    const { container } = render(<QuestionSetPager questions={[question]} storageKey="text-stem" />);
+
+    expect(container.querySelector(".option-group__code code")?.textContent).toBe(code);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "提交答案" }));
+    await waitFor(() => expect(screen.getByLabelText("练习批改结果")).toBeInTheDocument());
+    expect(container.querySelector(".option-group__code code")?.textContent).toBe(code);
   });
 
   it("persists QuestionSetPager graded verdict across remounts and supports retry", async () => {

@@ -66,12 +66,16 @@
   white-space: nowrap;
 }
 
-/* Code in a stem keeps its line breaks and reads as code, not prose. */
+.option-group__stem-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .option-group__code {
   max-width: 100%;
   margin: 2px 0 0;
   border: 1px solid var(--diamond-control-border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--diamond-control-bg);
   padding: 10px 12px;
   color: var(--foreground, #18181b);

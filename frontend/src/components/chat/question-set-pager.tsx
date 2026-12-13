@@ -18,6 +18,7 @@ import {
   type OptionGroupChoice,
   type OptionGroupSubmission,
 } from "@/components/chat/option-group";
+import { QuestionStem } from "@/components/chat/question-stem";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -913,12 +914,7 @@ export function QuestionSetPager({
           {currentQuestion.mode === "text" ? (
             <section className="option-group" aria-label={currentQuestion.title}>
               <div className="option-group__heading">
-                <div>
-                  <p>{currentQuestion.title}</p>
-                  {currentQuestion.description ? (
-                    <span>{currentQuestion.description}</span>
-                  ) : null}
-                </div>
+                <QuestionStem description={currentQuestion.description} title={currentQuestion.title} />
                 <span className="option-group__badge">{translateUi("简答", "Short answer")}</span>
               </div>
               <div className="question-set-pager__submitted-text">
@@ -1070,10 +1066,7 @@ export function QuestionSetPager({
         {current.mode === "text" ? (
           <section className="option-group" aria-label={current.title}>
             <div className="option-group__heading">
-              <div>
-                <p>{current.title}</p>
-                {current.description ? <span>{current.description}</span> : null}
-              </div>
+              <QuestionStem description={current.description} title={current.title} />
               <span className="option-group__badge">{translateUi("简答", "Short answer")}</span>
             </div>
             {current.multiline ? (
