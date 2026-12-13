@@ -510,7 +510,7 @@ PROVIDER_TYPE_SPECS: tuple[ProviderTypeSpec, ...] = (
         description="Firecrawl web search endpoint.",
         requires_base_url=True,
         requires_secret=True,
-        # The search client appends /v1/search; keep the bare API origin here.
+        # The search client appends /v2/search; keep the bare API origin here.
         default_base_url="https://api.firecrawl.dev",
         probe_notice="The probe sends one bounded search request and may be billable.",
         brand_id="firecrawl",
