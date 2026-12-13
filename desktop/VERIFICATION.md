@@ -1,5 +1,18 @@
 # Windows Desktop Verification
 
+## macOS Desktop Checkpoint: 2026-12-13
+
+This slice adds a macOS Flutter runner and keeps the existing desktop contract: shared React/Python sources, a loopback-only local host, a per-user profile, and no Docker fallback. It does not port Windows-native execution.
+
+- `desktop/package-macos.sh` builds the same payload shape as `package-windows.ps1`: pinned CPython, FastAPI app, `sandbox/mcp_session.py`, React UI, runtime libraries and `desktop_host.py` under `LearnGraph.app/Contents/Resources/desktop-host`. The script re-seals the bundle ad hoc and re-applies `Release.entitlements` to the main bundle.
+- The profile lock uses `fcntl.flock`; `SO_EXCLUSIVEADDRUSE` stays Windows-only and is guarded exactly as `desktop_preview_server.py` already does. The host advertises `native_runtime: macos` and `native_project_directories: false`.
+- `desktop_shell` and `desktop_commands` remain Windows-gated. Non-Windows readiness reports `platform: macos` and `desktop_shell_unsupported_platform`; nothing emulates PowerShell/CMD and nothing falls back to Docker.
+- The WKWebView host mirrors the Windows navigation contract: only the launched origin may replace the main document, user-initiated external links leave the app after a native confirmation, `target=_blank` is handled in-process for the same origin, and failed loads return to the Flutter retry page.
+- Entitlements add outgoing connections for WKWebView and keep the loopback listener allowed in both Debug and Release.
+
+Verified in this workspace: `flutter analyze`, both Dart storage tests, `flutter build macos --debug` and a Release build through `desktop/package-macos.sh`; `tsc -b`; the deployment-profile frontend tests; Python compilation of the host and the new cross-platform readiness test. Not verified: signed/notarized distribution, fresh-machine first launch, GUI navigation and download acceptance, and macOS-native project/file or shell features that this slice deliberately leaves unavailable. No installed app, Docker deployment or user data was replaced.
+
+
 ## Shared Source, Separate Runtimes
 
 - The React UI and Python business services remain shared with Docker deployments. Deployment capability flags select the runtime and settings UI; browser type is not a platform detector.

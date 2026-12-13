@@ -1,6 +1,26 @@
-# LearnGraph Desktop (Windows x64)
+# LearnGraph Desktop (Windows x64 / macOS)
 
-这是独立的 Windows 单用户发行包，不是连接 Web 站点的客户端。桌面安装包与 Web 共用部分源码，但各自构建、启动、存储和升级。不需要手动启动 Web 服务、安装 Docker 或配置 sandboxd；不会使用原 Web 版本的数据库或地址。
+这是独立的单用户桌面发行包，不是连接 Web 站点的客户端。桌面安装包与 Web 共用部分源码，但各自构建、启动、存储和升级。不需要手动启动 Web 服务、安装 Docker 或配置 sandboxd；不会使用原 Web 版本的数据库或地址。
+
+## macOS（最小桌面包）
+
+在 macOS 上安装 Flutter 3.50+、Node.js 20+、npm 10+ 和 [uv](https://docs.astral.sh/uv/)，从仓库根目录执行：
+
+```bash
+desktop/package-macos.sh                 # 重建 React 前端并打包
+desktop/package-macos.sh --reuse-frontend # 复用 desktop/build/macos-ui
+```
+
+脚本按 `VERSION` 构建 `desktop/build/macos/Build/Products/Release/LearnGraph.app`，并把固定版本 CPython、FastAPI 服务、前端 React 资源和运行库放进应用内的 `Contents/Resources/desktop-host/`。产物使用临时签名，未完成开发者签名和公证，公开分发前需补齐。`flutter run -d macos` 只启动 Flutter 外壳，缺少 `desktop-host` 时会在启动页提示。
+
+未标记安装的数据保存在 `~/Library/Application Support/LearnGraphDesktop`；应用沙盒下由系统改写到应用容器内。服务仅监听 `127.0.0.1`。macOS 版本保留共享 React/Python、本地单用户服务、独立 profile 和回环边界，以下 Windows 能力在 macOS 上明确不可用，后端会报告 `platform: macos` 与 `desktop_shell_unsupported_platform`，不会伪装成 macOS shell，也不会回退 Docker：
+
+- PowerShell/CMD 原生命令、预设终端动作与 Windows 进程树清理；
+- 绑定本机项目目录、本机文件树与实时文件预览；
+- 用 Windows 注册表发现 Chrome/Edge 的原生网页抓取；
+- Windows 安装器、便携标记和桌面应用内更新。
+
+macOS 窗口使用系统菜单，工作区的返回、前进和刷新由应用内控件触发，不额外添加 Windows 风格的自定义菜单。
 
 ## 使用
 
