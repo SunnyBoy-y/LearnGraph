@@ -4,6 +4,7 @@ import { ContextMenuProvider, useContextMenu } from "@/components/shared/context
 import type { ContextTarget } from "@/components/shared/context-actions";
 import { downloadFile as readDownloadFile, renameFile } from "@/api/files";
 import { Pencil } from "lucide-react";
+import { NotesLibrary } from "@/features/notes/notes";
 import {
   useCallback,
   useEffect,
@@ -447,6 +448,10 @@ function uploadExtension(name: string) {
 let pendingLibraryReturn: { url: string; mainTop: number; documentTop: number } | undefined;
 
 export function SourcesPage() {
+  const [params, setParams] = useSearchParams();
+  const { workspaceId = "" } = useParams();
+  if (params.has("notes")) return <NotesLibrary key={workspaceId} workspaceId={workspaceId}
+    onBack={() => setParams(previous => { previous.delete("notes"); return previous; })} />;
   return <ContextMenuProvider><SourcesPageContent /></ContextMenuProvider>;
 }
 
@@ -1405,6 +1410,9 @@ function SourcesPageContent() {
           </h1>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+        <Button size="sm" variant="outline" onClick={() => setParams(previous => { previous.set("notes", ""); return previous; })}>
+          <Pencil className="size-4" />{translateUi("学习笔记", "Notes")}
+        </Button>
         <Button className="h-8 shrink-0 sm:h-9" disabled={upload.isPending} onClick={chooseFiles} size="sm">
           {upload.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <UploadCloud className="size-4" />}
           {upload.isPending ? "上传中…" : "上传资料"}

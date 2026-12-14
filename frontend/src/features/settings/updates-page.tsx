@@ -76,15 +76,16 @@ function ServerUpdatesPage() {
   return <PageFrame>
     <PageIntro title={translateUi("版本与更新", "Updates")} description="检测 GitHub 正式版本，管理应用升级与历史版本回退。" />
     {!admin ? <p className="text-sm text-muted-foreground">仅系统管理员可管理应用版本。</p> : <>
-      <SettingsSection title="当前部署" description="更新由宿主机上的独立更新器执行。单实例切换时会短暂断开，页面自动重连。">
+      <SettingsSection title="当前部署" description="更新由独立更新服务执行。单实例切换时会短暂断开，页面自动重连。">
         <SettingRow title={translateUi("当前版本", "Current version")} description={data?.repository}>
           <Badge variant="outline">{displayedVersion}</Badge>
-          <Button variant="outline" size="sm" disabled={!data?.enabled || check.isPending || busy} onClick={() => check.mutate()}>
+          <Button variant="outline" size="sm" disabled={!(data?.enabled || data?.check_only) || check.isPending || busy} onClick={() => check.mutate()}>
             <RefreshCw className="size-3.5" />{check.isPending ? '检查中' : translateUi("检查更新", "Check for updates")}
           </Button>
         </SettingRow>
         <p className="p-3 text-xs text-muted-foreground">最近检查：{formatTime(data?.checked_at)}</p>
         {!data?.enabled && data ? <p role="status" className="p-3 text-sm">{data.message}</p> : null}
+        {data?.check_only && data.latest && <p className="p-3 text-sm break-all">{data.has_update ? '发现新版本' : '最新正式版'}：<a href={data.latest.url} target="_blank" rel="noreferrer" className="underline">{data.latest.version}</a> · {data.latest.image}</p>}
         {status.isError ? <p role="status" className="p-3 text-sm text-muted-foreground">{missingEndpoint ? '当前后端尚未部署版本管理接口，请更新应用容器。' : `暂时无法连接更新器，正在重连。${status.error.message}`}</p> : null}
         {data?.check_error || data?.deployment_error ? <p role="alert" className="p-3 text-sm text-destructive">{data.check_error ?? data.deployment_error}</p> : null}
       </SettingsSection>
@@ -126,7 +127,7 @@ function ServerUpdatesPage() {
     <AlertDialog open={Boolean(confirmation)} onOpenChange={open => { if (!open) setConfirmation(null) }}>
       <AlertDialogContent><AlertDialogTitle>切换到 {confirmation?.version}？</AlertDialogTitle>
         <AlertDialogDescription>服务会短暂中断，正在进行的对话和语音可能断开。切换前会备份数据库；健康检查失败时恢复原镜像，保留当前数据。</AlertDialogDescription>
-        <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction disabled={busy} onClick={() => {
+        <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction disabled={busy || status.isError || !data?.enabled || Boolean(data.deployment_error) || Boolean(confirmation && !('rollback_id' in confirmation) && (data.check_error || !data.has_update || data.latest?.version !== confirmation.version))} onClick={() => {
           if (confirmation) install.mutate('rollback_id' in confirmation ? { rollback_id: confirmation.rollback_id } : { version: confirmation.version })
           setConfirmation(null)
         }}>确认切换</AlertDialogAction></AlertDialogFooter>

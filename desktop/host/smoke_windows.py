@@ -38,7 +38,7 @@ def test_host(bundle: Path) -> None:
                     def get(path, status=200, *, headers=None, method="GET"):
                         try:
                             with browser.open(urllib.request.Request(base + path, headers=headers or {},
-                                                                      method=method), timeout=10) as r:
+                                                                      method=method), timeout=30 if path == '/api/v1/updates/status' else 10) as r:
                                 assert r.status == status, (r.status, path)
                                 return r.read().decode("utf-8")
                         except urllib.error.HTTPError as exc:
@@ -94,7 +94,8 @@ def test_host(bundle: Path) -> None:
                         "Authorization": "Bearer " + session["learngraph.access_token"],
                         "X-Workspace-ID": "admin-workspace"}))
                     assert updates["runtime_mode"] == "desktop" and updates["manual_download"]
-                    assert not updates["auto_install"] and not updates["auto_check"] and updates["jobs"] == []
+                    assert not updates["auto_install"] and updates["auto_check"] and updates["jobs"] == []
+                    assert updates['package'] == 'setup' and updates['channel'] == 'stable'
                     assert (profile / "learngraph.db").exists()
                     with socket.socket() as sock:
                         sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)

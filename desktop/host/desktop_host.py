@@ -208,6 +208,7 @@ def run(root: Path, dist: Path, *, port: int = PORT, portable: bool = False) -> 
             del os.environ[name]
     os.environ.update({
         "LEARNGRAPH_DEPLOYMENT_PROFILE": "personal_desktop",
+        "LEARNGRAPH_DESKTOP_PACKAGE": "portable" if portable else "setup",
         "LEARNGRAPH_DATABASE_URL": "sqlite:///./learngraph.db",
         "LEARNGRAPH_STORAGE_ROOT": str(root / "storage"),
         "LEARNGRAPH_MEMORY_ROOT": str(root / "memory"),

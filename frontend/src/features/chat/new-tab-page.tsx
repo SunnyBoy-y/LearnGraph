@@ -11,6 +11,7 @@ import {
   File,
   FileText,
   FolderOpen,
+  NotebookPen,
   GitFork,
   Image,
   LoaderCircle,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { NotesLibrary } from '@/features/notes/notes'
 import { listArtifactCards } from '@/api/artifacts'
 import { listFiles } from '@/api/files'
 import { listGraphs } from '@/api/graphs'
@@ -192,6 +194,7 @@ export function NewTabPage({
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [composing, setComposing] = useState(false)
   const [viewMode, setViewMode] = useState<ViewMode>(initialView)
+  const [notesOpen, setNotesOpen] = useState(false)
   const [fileCategory, setFileCategory] = useState<FileCategory>('all')
   const [sortOrder, setSortOrder] = useState<SortOrder>('recent')
   const [menuOpen, setMenuOpen] = useState(false)
@@ -497,6 +500,7 @@ export function NewTabPage({
     </button>
   )
 
+  if (notesOpen) return <NotesLibrary workspaceId={workspaceId} compact onBack={() => setNotesOpen(false)} />
   return (
     <div className="new-tab-page">
       <div className={`new-tab-page__inner${isSubView ? ' new-tab-page__inner--subview' : ''}`}>
@@ -678,6 +682,14 @@ export function NewTabPage({
             </div>
           )}
 
+          {isFileView && !normalizedQuery && fileCategory === 'all' && (
+            <button type="button" className="new-tab-page__row new-tab-page__row--file new-tab-page__row--pinned"
+              onClick={() => setNotesOpen(true)}>
+              <span className="new-tab-page__thumb" aria-hidden="true"><NotebookPen size={15} /></span>
+              <span className="new-tab-page__row-title">{tx('学习笔记', 'Notes')}</span>
+              <ChevronRight size={14} />
+            </button>
+          )}
           {isFileView && !normalizedQuery && fileCategory === 'all' && (
             <button
               type="button"

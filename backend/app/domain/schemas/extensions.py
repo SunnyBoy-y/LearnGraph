@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
+from uuid import uuid4
 
 from pydantic import (
     BaseModel,
@@ -123,17 +124,35 @@ class MCPServerManifest(BaseModel):
         return list(dict.fromkeys(value))
 
 
-class MCPServerCreateRequest(BaseModel):
+MCPTransport = Literal["streamable_http", "stdio", "legacy_http_sse"]
+
+
+class MCPConnectionFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    server_key: str = Field(min_length=1, max_length=80)
+    headers: dict[str, SecretStr] | None = Field(default=None, max_length=64)
+    auth_mode: Literal["none", "oauth2.1"] | None = None
+    scope: str | None = Field(default=None, max_length=500)
+    client_id: str | None = Field(default=None, max_length=200)
+    command: list[str] | None = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("command")
+    @classmethod
+    def validate_command(cls, value):
+        if value and any(not part.strip() or len(part) > 8000 or any(c in part for c in "\0\r\n") for part in value):
+            raise ValueError("Invalid MCP launch command")
+        return value
+
+
+class MCPServerCreateRequest(MCPConnectionFields):
+    server_key: str = Field(default_factory=lambda: f"mcp-{uuid4().hex}", min_length=1, max_length=80)
     display_name: str = Field(min_length=1, max_length=160)
-    source: str = Field(min_length=1, max_length=255)
-    version: str = Field(min_length=1, max_length=80)
-    transport: Literal["streamable_http", "stdio"]
+    source: str = Field(default="manual", min_length=1, max_length=255)
+    version: str = Field(default="1.0.0", min_length=1, max_length=80)
+    transport: MCPTransport = "streamable_http"
     endpoint_url: str | None = Field(default=None, max_length=1000)
     bearer_token: SecretStr | None = None
-    manifest: MCPServerManifest
+    manifest: MCPServerManifest | None = None
     agent_auto_invoke: bool = False
     timeout_ms: int = Field(default=5_000, ge=100, le=30_000)
     max_input_bytes: int = Field(default=64 * 1024, ge=1_024, le=256 * 1024)
@@ -160,8 +179,12 @@ class MCPServerCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_transport_fields(self) -> "MCPServerCreateRequest":
-        if self.transport == "streamable_http" and not (self.endpoint_url or "").strip():
-            raise ValueError("streamable_http requires endpoint_url")
+        if not self.display_name.strip():
+            raise ValueError("MCP name is required")
+        if self.transport != "stdio" and not (self.endpoint_url or "").strip():
+            raise ValueError("HTTP requires endpoint_url")
+        if self.transport == "stdio" and self.manifest is None and not self.command:
+            raise ValueError("stdio requires a launch command")
         if self.transport == "stdio" and self.endpoint_url is not None:
             raise ValueError("stdio does not accept an endpoint or command in the host process")
         if self.transport == "stdio" and self.bearer_token is not None:
@@ -239,16 +262,15 @@ class MCPNativeLaunchMetadata(BaseModel):
     configuration_error: str | None = None
 
 
-class MCPServerUpdateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class MCPServerUpdateRequest(MCPConnectionFields):
+    transport: MCPTransport | None = None
     display_name: str | None = Field(default=None, min_length=1, max_length=160)
-    source: str = Field(min_length=1, max_length=255)
-    version: str = Field(min_length=1, max_length=80)
+    source: str | None = Field(default=None, min_length=1, max_length=255)
+    version: str | None = Field(default=None, min_length=1, max_length=80)
     endpoint_url: str | None = Field(default=None, max_length=1000)
     bearer_token: SecretStr | None = None
     clear_bearer_token: bool = False
-    manifest: MCPServerManifest
+    manifest: MCPServerManifest | None = None
     agent_auto_invoke: bool | None = None
     timeout_ms: int | None = Field(default=None, ge=100, le=30_000)
     max_input_bytes: int | None = Field(default=None, ge=1_024, le=256 * 1024)
@@ -273,6 +295,11 @@ class MCPServerView(ORMModel):
     endpoint_url: str | None
     auth_configured: bool = False
     auth_masked: str | None = None
+    header_names: list[str] = Field(default_factory=list)
+    auth_mode: Literal["none", "oauth2.1"] = "none"
+    scope: str | None = None
+    client_id: str | None = None
+    oauth_pending: bool = False
     manifest_json: dict[str, Any]
     manifest_hash: str
     requested_tools: list[str]
@@ -416,7 +443,7 @@ class PermissionDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decision: Literal["allow_once", "always", "deny"]
-    permissions: list[str] = Field(default_factory=list, max_length=150)
+    permissions: list[str] = Field(default_factory=list, max_length=520)
     reason: str = Field(default="", max_length=1000)
 
 
@@ -901,7 +928,7 @@ class ExtensionInvocationView(ORMModel):
 
 
 class TransportCapabilityView(BaseModel):
-    transport: Literal["streamable_http", "stdio"]
+    transport: MCPTransport
     available: bool
     protocol_version: str | None
     supported_protocol_versions: list[str] = Field(default_factory=list)

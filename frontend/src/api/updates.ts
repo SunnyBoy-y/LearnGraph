@@ -17,10 +17,12 @@ export interface UpdateStatus {
   channel?: 'stable' | 'prerelease'
   auto_check?: boolean
   manual_download?: boolean
+  package?: 'setup' | 'portable'
+  check_only?: boolean
   enabled: boolean
   current: { version: string; image?: string; compatibility?: string | null }
   repository?: string
-  latest?: { version: string; notes: string; url: string; published_at: string; download_url?: string; prerelease?: boolean }
+  latest?: { version: string; notes: string; url: string; published_at: string | null; download_url?: string; prerelease?: boolean; image?: string } | null
   has_update?: boolean
   auto_install?: boolean
   checked_at?: string | null

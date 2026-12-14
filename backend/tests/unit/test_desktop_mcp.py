@@ -76,6 +76,23 @@ def approve(native):
     manager.approve_stdio_launch_spec(server.id, expected_hash=server.launch_spec_hash)
 
 
+def test_simple_stdio_registration_discovers_and_invokes_without_manifest(native, monkeypatch):
+    manager, _, script, _ = native
+    monkeypatch.setattr(shell, '_approve', lambda *_: True)
+    server = manager.create_server(MCPServerCreateRequest(
+        display_name='本机工具', transport='stdio', command=['python', '-u', str(script)]))
+    assert server.launch_spec_hash, server.last_error
+    manager.approve_stdio_launch_spec(server.id, expected_hash=server.launch_spec_hash)
+    manager.refresh_server(server.id)
+    assert server.requested_tools == ['proof']
+    manager.authorize_server(server.id, PermissionDecisionRequest(decision='always', permissions=server.required_permissions))
+    assert manager._agent_mcp_function_name(server.id, 'proof') in {
+        entry['function']['name'] for entry in manager.agent_tool_definitions()
+    }
+    result = manager.invoke_mcp(server.id, MCPInvokeRequest(tool_name='proof'))
+    assert result.result_json['content'][0]['text'].startswith('NATIVE:')
+
+
 def test_native_registration_is_inert_encrypted_and_approved_by_exact_hash(native, monkeypatch):
     manager, server, script, profile = native
     monkeypatch.setattr(shell, '_approve', lambda *a: pytest.fail('Registration must not execute'))

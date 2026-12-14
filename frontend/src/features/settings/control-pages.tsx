@@ -13,7 +13,6 @@ import {
   PackageCheck,
   Play,
   RefreshCcw,
-  ServerCog,
   SquareCheck,
 } from "lucide-react";
 import { toast } from '@/lib/notifications';
@@ -39,7 +38,6 @@ import {
   createOrganization,
   createRole,
   getCurrentUser,
-  getMcpServer,
   getSandboxBootstrapPolicy,
   getSandboxBootstrapSource,
   getSandboxBootstrapStatus,
@@ -69,7 +67,6 @@ import {
   runComponentCheck,
   startSandboxBootstrap,
   updateManagedUserStatus,
-  updateMcpServer,
   updateMembership,
   updateRole,
   updateSandboxBootstrapPolicy,
@@ -97,7 +94,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { SandboxBuildProgress } from "@/components/shared/sandbox-build-progress";
-import type { MCPServer, MCPServerManifest, Skill } from "@/types/extensions";
+import type { MCPServer, Skill } from "@/types/extensions";
 
 function formatDate(value: string | null | undefined): string {
   if (!value) return "—";
@@ -868,15 +865,12 @@ function MembershipForm({ busy, onSubmit, roles, users }: { busy: boolean; onSub
 /** Advanced MCP revision panel (transport capabilities, server details, snapshots), embedded in the hub's MCP tab (D-076). */
 export function McpRevisionPanel() {
   useUiLocale();
-  const queryClient = useQueryClient();
   const [serverChoice, setServerChoice] = useState("");
   const transports = useQuery({ queryKey: ["mcp-transport-capabilities"], queryFn: listMcpTransportCapabilities });
   const servers = useQuery({ queryKey: ["mcp-servers"], queryFn: listMcpServers });
   const selectedServerId = serverChoice || servers.data?.[0]?.id || "";
-  const server = useQuery({ queryKey: ["mcp-server", selectedServerId], queryFn: () => getMcpServer(selectedServerId), enabled: Boolean(selectedServerId) });
   const snapshots = useQuery({ queryKey: ["mcp-snapshots", selectedServerId], queryFn: () => listMcpSnapshots(selectedServerId), enabled: Boolean(selectedServerId) });
-  const updateServerMutation = useMutation({ mutationFn: ({ id, payload }: { id: string; payload: Parameters<typeof updateMcpServer>[1] }) => updateMcpServer(id, payload), onSuccess: () => { toast.success("MCP Server 已更新"); void queryClient.invalidateQueries({ queryKey: ["mcp-servers"] }); void queryClient.invalidateQueries({ queryKey: ["mcp-server", selectedServerId] }); }, onError: (error) => toast.error(error.message) });
-  return <div className="space-y-5"><Surface className="p-5"><SectionHeading description="能力声明来自服务端实现，而不是前端的 transport 下拉框。" title="Transport 能力" />{transports.isError ? <QueryFailure message={transports.error.message} /> : null}<div className="mt-4 grid gap-3 sm:grid-cols-2">{transports.data?.map((item) => <div className="rounded-xl border p-4" key={item.transport}><div className="flex items-center justify-between gap-3"><p className="font-mono text-sm">{item.transport}</p><StatePill status={item.available ? "approved" : "failed"} label={item.available ? translateUi("可用", "Available") : translateUi("不可用", "Unavailable")} /></div><p className="mt-2 text-xs text-muted-foreground">协议 {item.protocol_version ?? "—"} · 真实执行 {item.supports_real_execution ? translateUi("支持", "Supported") : "未支持"}</p><p className="mt-1 text-xs text-muted-foreground">{item.reason}</p></div>)}</div></Surface><Surface className="p-5"><SectionHeading title="MCP Server 详情与快照" />{servers.isError ? <QueryFailure message={servers.error.message} /> : null}<ServerChooser onChange={setServerChoice} servers={servers.data ?? []} value={selectedServerId} />{server.data ? <McpServerEditor busy={updateServerMutation.isPending} onSubmit={(payload) => updateServerMutation.mutate({ id: server.data!.id, payload })} server={server.data} /> : server.isError ? <QueryFailure message={server.error.message} /> : null}{snapshots.data?.length ? <div className="mt-4 space-y-2"><p className="text-xs font-semibold">能力快照</p>{snapshots.data.map((snapshot) => <details className="rounded-lg border p-3" key={snapshot.id}><summary className="flex cursor-pointer list-none items-center gap-2 text-xs"><span className="min-w-0 flex-1 font-mono">#{snapshot.sequence} · {snapshot.snapshot_hash.slice(0, 12)}</span><StatePill status={snapshot.changed ? "pending" : "approved"} label={snapshot.changed ? "已变化" : "一致"} /></summary><pre className="mt-3 max-h-48 overflow-auto rounded bg-muted p-3 text-[10px]">{JSON.stringify({ capabilities: snapshot.capabilities, tools: snapshot.tools, resources: snapshot.resources, prompts: snapshot.prompts }, null, 2)}</pre></details>)}</div> : snapshots.isSuccess && selectedServerId ? <p className="mt-4 text-sm text-muted-foreground">尚无能力快照。请先在基础工具页刷新 Server。</p> : null}</Surface></div>;
+  return <div className="space-y-5"><Surface className="p-5"><SectionHeading description="查看当前环境支持的连接方式。" title="Transport 能力" />{transports.isError ? <QueryFailure message={transports.error.message} /> : null}<div className="mt-4 grid gap-3 sm:grid-cols-2">{transports.data?.map((item) => <div className="rounded-xl border p-4" key={item.transport}><div className="flex items-center justify-between gap-3"><p className="font-mono text-sm">{item.transport}</p><StatePill status={item.available ? "approved" : "failed"} label={item.available ? translateUi("可用", "Available") : translateUi("不可用", "Unavailable")} /></div><p className="mt-2 text-xs text-muted-foreground">协议 {item.protocol_version ?? "—"} · 真实执行 {item.supports_real_execution ? translateUi("支持", "Supported") : "未支持"}</p><p className="mt-1 text-xs text-muted-foreground">{item.reason}</p></div>)}</div></Surface><Surface className="p-5"><SectionHeading title="MCP Server 详情与快照" />{servers.isError ? <QueryFailure message={servers.error.message} /> : null}<ServerChooser onChange={setServerChoice} servers={servers.data ?? []} value={selectedServerId} />{snapshots.data?.length ? <div className="mt-4 space-y-2"><p className="text-xs font-semibold">能力快照</p>{snapshots.data.map((snapshot) => <details className="rounded-lg border p-3" key={snapshot.id}><summary className="flex cursor-pointer list-none items-center gap-2 text-xs"><span className="min-w-0 flex-1 font-mono">#{snapshot.sequence} · {snapshot.snapshot_hash.slice(0, 12)}</span><StatePill status={snapshot.changed ? "pending" : "approved"} label={snapshot.changed ? "已变化" : "一致"} /></summary><pre className="mt-3 max-h-48 overflow-auto rounded bg-muted p-3 text-[10px]">{JSON.stringify({ capabilities: snapshot.capabilities, tools: snapshot.tools, resources: snapshot.resources, prompts: snapshot.prompts }, null, 2)}</pre></details>)}</div> : snapshots.isSuccess && selectedServerId ? <p className="mt-4 text-sm text-muted-foreground">尚无能力快照，请检查连接状态。</p> : null}</Surface></div>;
 }
 
 /** Advanced Skill revision panel (version, source, manifest), embedded in the hub's Skills tab (D-076). */
@@ -904,9 +898,6 @@ export function SkillRevisionPanel() {
 }
 
 function ServerChooser({ onChange, servers, value }: { onChange: (value: string) => void; servers: MCPServer[]; value: string }) { return <div className="mt-4"><Label htmlFor="runtime-mcp-server">Server</Label><select className="mt-2 h-9 w-full rounded-lg border bg-transparent px-3 text-sm" id="runtime-mcp-server" onChange={(event) => onChange(event.target.value)} value={value}>{servers.map((server) => <option key={server.id} value={server.id}>{server.display_name} · {server.transport}</option>)}</select>{!servers.length ? <p className="mt-3 text-sm text-muted-foreground">尚未注册 MCP Server。请先在基础工具页注册。</p> : null}</div>; }
-
-function McpServerEditor({ busy, onSubmit, server }: { busy: boolean; onSubmit: (payload: Parameters<typeof updateMcpServer>[1]) => void; server: MCPServer }) {
-  useUiLocale(); function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const data = new FormData(event.currentTarget); const manifest = parseObject(data.get("manifest"), "MCP Manifest") as MCPServerManifest | null; if (!manifest) return; onSubmit({ display_name: String(data.get("display_name") ?? "").trim() || undefined, source: String(data.get("source") ?? "").trim(), version: String(data.get("version") ?? "").trim(), endpoint_url: String(data.get("endpoint_url") ?? "").trim() || null, bearer_token: String(data.get("bearer_token") ?? "").trim() || undefined, clear_bearer_token: data.get("clear_bearer_token") === "on", manifest, agent_auto_invoke: data.get("agent_auto_invoke") === "on", timeout_ms: Number(data.get("timeout_ms")) || undefined, max_input_bytes: Number(data.get("max_input_bytes")) || undefined, max_result_bytes: Number(data.get("max_result_bytes")) || undefined, max_concurrency: Number(data.get("max_concurrency")) || undefined }); } return <form className="mt-4 space-y-3" key={server.id} onSubmit={submit}><div className="grid gap-3 sm:grid-cols-2"><Label>{translateUi("显示名称", "Display name")}<Input defaultValue={server.display_name} name="display_name" /></Label><Label>{translateUi("来源", "Source")}<Input defaultValue={server.source} name="source" required /></Label><Label>{translateUi("版本", "Version")}<Input defaultValue={server.version} name="version" required /></Label><Label>Endpoint URL<Input defaultValue={server.endpoint_url ?? ""} name="endpoint_url" type="url" /></Label><Label>超时（ms）<Input defaultValue={server.timeout_ms} min="100" name="timeout_ms" type="number" /></Label><Label>最大并发<Input defaultValue={server.max_concurrency} min="1" name="max_concurrency" type="number" /></Label></div><Label>Manifest JSON<Textarea className="mt-2 font-mono text-xs" defaultValue={JSON.stringify(server.manifest_json, null, 2)} name="manifest" rows={9} required /></Label><details className="rounded-lg border p-3"><summary className="cursor-pointer text-xs">轮换或移除 Bearer Secret</summary><div className="mt-3 grid gap-2 sm:grid-cols-2"><Label>新 Secret<Input autoComplete="off" name="bearer_token" type="password" /></Label><Label className="flex cursor-pointer items-center gap-2 pt-5 text-xs"><Checkbox name="clear_bearer_token" /><span>移除现有 Secret</span></Label></div></details><Label className="flex cursor-pointer items-center gap-2 text-xs"><Checkbox defaultChecked={server.agent_auto_invoke} name="agent_auto_invoke" /><span>允许 Agent 自动调用（仍受授权快照约束）</span></Label><Button disabled={busy} size="sm" type="submit"><ServerCog className="size-4" />保存 MCP 配置</Button></form>; }
 
 function SkillChooser({ onChange, skills, value }: { onChange: (value: string) => void; skills: Skill[]; value: string }) { const id = useId(); return <div className="mt-4"><Label htmlFor={id}>Skill</Label><select className="mt-2 h-9 w-full rounded-lg border bg-transparent px-3 text-sm" id={id} onChange={(event) => onChange(event.target.value)} value={value}>{skills.map((skill) => <option key={skill.id} value={skill.id}>{skill.name} · v{skill.version}</option>)}</select>{!skills.length ? <p className="mt-3 text-sm text-muted-foreground">尚未安装 Skill。请先在基础工具页安装。</p> : null}</div>; }
 

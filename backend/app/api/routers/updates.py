@@ -4,6 +4,10 @@ from typing import Literal
 
 import httpx
 from fastapi import APIRouter
+from starlette.concurrency import run_in_threadpool
+
+from app.core.config import running_in_container
+from app.services.github_releases import docker_status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.api.deps import AppSettings, SystemAdminContext
@@ -74,10 +78,11 @@ async def call_agent(settings, method: Literal["GET", "POST"], path: str, body=N
 @router.get("/status")
 async def status(context: SystemAdminContext, settings: AppSettings):
     if is_native_host(settings):
-        from starlette.concurrency import run_in_threadpool
         from app.services import desktop_updates
         return await run_in_threadpool(desktop_updates.status, context, settings)
     if not settings.update_agent_url:
+        if running_in_container():
+            return await run_in_threadpool(docker_status, settings.app_version)
         return {"enabled": False, "current": {"version": settings.app_version},
                 "message": "尚未安装独立更新器，请参阅 README 的应用内版本更新说明"}
     return await call_agent(settings, "GET", "/v1/status")
@@ -86,9 +91,10 @@ async def status(context: SystemAdminContext, settings: AppSettings):
 @router.post("/check")
 async def check(context: SystemAdminContext, settings: AppSettings):
     if is_native_host(settings):
-        from starlette.concurrency import run_in_threadpool
         from app.services import desktop_updates
         return await run_in_threadpool(desktop_updates.status, context, settings, check=True)
+    if not settings.update_agent_url and running_in_container():
+        return await run_in_threadpool(docker_status, settings.app_version, check=True)
     return await call_agent(settings, "POST", "/v1/check", {})
 
 

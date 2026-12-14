@@ -56,6 +56,7 @@ import { isWindowsDesktop, useDesktopDeployment } from '@/lib/deployment-profile
 import { sessionFileKey as fileKey, sessionFilePath } from "@/lib/session-files";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SessionFilePreview, downloadSessionFile } from "./session-file-preview";
+import { NotesRail } from "@/features/notes/notes";
 import { useContextMenu } from "@/components/shared/context-menu";
 import type { SessionFile } from "@/types/files";
 import { Button } from "@/components/ui/button";
@@ -1198,6 +1199,10 @@ export function SideConversationRail({
 
 /** Session directory and full-rail preview share the resource document renderer. */
 export function SessionFilePreviewRail(props: {workspaceId:string;sessionId?:string;onOpenFile?:(sessionId:string,file:SessionFile)=>void}) {
+  return <NotesRail key={props.workspaceId} workspaceId={props.workspaceId}><SessionFiles {...props} /></NotesRail>;
+}
+
+function SessionFiles(props: Parameters<typeof SessionFilePreviewRail>[0]) {
   const deployment=useDesktopDeployment();
   if(deployment.isPending&&props.sessionId&&props.sessionId!=='new')return <p role="status">{translateUi('正在读取文件…','Loading files…')}</p>;
   return isWindowsDesktop(deployment.data)

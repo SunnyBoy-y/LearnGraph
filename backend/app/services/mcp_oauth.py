@@ -12,6 +12,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 import httpx
+from app.providers.mcp_network import PinnedMCPTransport
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -102,6 +103,7 @@ def _token_exchange_request(
     url = _validate_token_endpoint(url)
     try:
         with httpx.Client(
+            transport=PinnedMCPTransport(httpx.URL(url).raw_host.decode("ascii")),
             timeout=httpx.Timeout(timeout_seconds),
             follow_redirects=False,
             trust_env=False,
@@ -179,6 +181,7 @@ def _dynamic_registration_request(
     url = _validate_token_endpoint(url)
     try:
         with httpx.Client(
+            transport=PinnedMCPTransport(httpx.URL(url).raw_host.decode("ascii")),
             timeout=httpx.Timeout(timeout_seconds),
             follow_redirects=False,
             trust_env=False,
@@ -510,6 +513,11 @@ class MCPOAuthLifecycle:
             "code_challenge_method": "S256",
             "nonce": material["nonce"],
         }
+        if not scope:
+            params.pop("scope")
+        discovered = (server.connection_json or {}).get("oauth")
+        if discovered:
+            params["resource"] = discovered["resource"]
         separator = "&" if "?" in endpoint else "?"
         return {
             "server_id": server.id,
@@ -574,9 +582,9 @@ class MCPOAuthLifecycle:
         redirect_uri = (credential.pending_redirect_uri or "").strip()
         if not authorization_code:
             raise AppError(422, "mcp_oauth_code_required", "An authorization code is required")
-        if not requested_scope:
-            raise AppError(422, "mcp_oauth_scope_required", "OAuth scope is required")
-
+        discovered = (server.connection_json or {}).get("oauth")
+        if discovered:
+            token_endpoint, client_id = discovered["token_endpoint"], discovered["client_id"]
         client_id = client_id or credential.client_id or ""
         form: dict[str, str] = {
             "grant_type": "authorization_code",
@@ -584,9 +592,11 @@ class MCPOAuthLifecycle:
             "redirect_uri": redirect_uri,
             "client_id": client_id,
             "code_verifier": code_verifier,
-            "code_challenge_method": "S256",
-            "scope": requested_scope,
         }
+        if discovered:
+            form["resource"] = discovered["resource"]
+        elif requested_scope:
+            form["scope"] = requested_scope
         if client_secret:
             form["client_secret"] = client_secret
         parsed = _token_exchange_request(url=token_endpoint, form=form, timeout_seconds=timeout_seconds)
@@ -610,7 +620,7 @@ class MCPOAuthLifecycle:
         )
         credential.token_type = token_type
         credential.scope = granted_scope
-        credential.issuer = self._issuer_from_endpoint(token_endpoint)
+        credential.issuer = discovered["issuer"] if discovered else self._issuer_from_endpoint(token_endpoint)
         credential.client_id = client_id or None
         credential.expires_at = expires_at
         credential.status = "active"
@@ -664,6 +674,9 @@ class MCPOAuthLifecycle:
         the same credential share a single token endpoint call.
         """
 
+        discovered = (server.connection_json or {}).get("oauth")
+        if discovered:
+            token_endpoint, client_id = discovered["token_endpoint"], discovered["client_id"]
         with self._db_lock:
             credential = self._credential(server)
             if credential is None or credential.auth_kind != "oauth_authorization_code":
@@ -695,6 +708,7 @@ class MCPOAuthLifecycle:
                 client_secret=client_secret,
                 requested_scope=requested_scope or credential.scope,
                 timeout_seconds=timeout_seconds,
+                resource=discovered["resource"] if discovered else None,
             ),
         )
         # Re-fetch under the per-lifecycle DB lock so a waiter that shares this
@@ -721,6 +735,7 @@ class MCPOAuthLifecycle:
         client_secret: str | None,
         requested_scope: str | None,
         timeout_seconds: float,
+        resource: str | None = None,
     ) -> MCPServerCredential:
         refresh_token = self._decrypt(credential.refresh_token_ciphertext, label="refresh token")
         scope = (requested_scope or credential.scope or "").strip()
@@ -728,8 +743,11 @@ class MCPOAuthLifecycle:
             "grant_type": "refresh_token",
             "refresh_token": refresh_token,
             "client_id": client_id or "",
-            "scope": scope,
         }
+        if scope:
+            form["scope"] = scope
+        if resource:
+            form["resource"] = resource
         if client_secret:
             form["client_secret"] = client_secret
         parsed = _token_exchange_request(url=token_endpoint, form=form, timeout_seconds=timeout_seconds)

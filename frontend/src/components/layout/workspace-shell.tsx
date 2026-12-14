@@ -1876,6 +1876,7 @@ function SidebarNav({
           <SidebarVersion isSystemAdmin={isSystemAdmin} />
           </div>
         )}
+        {collapsed && !mobile && <SidebarVersion isSystemAdmin={isSystemAdmin} compact />}
         <div className="sidebar-nav__top-actions">
           <Tooltip>
             <TooltipTrigger asChild>

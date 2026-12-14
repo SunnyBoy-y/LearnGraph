@@ -7,7 +7,7 @@ import tempfile
 import threading
 import time
 from types import SimpleNamespace as NS
-from urllib.parse import urlsplit
+import re
 
 import httpx
 from packaging.version import InvalidVersion, Version
@@ -15,8 +15,8 @@ from packaging.version import InvalidVersion, Version
 from app.core.errors import AppError
 from app.services import desktop_shell
 
-REPOSITORY = 'SunnyBoy-y/LearnGraph'
-CHECK_INTERVAL = 20 * 60
+from app.services.github_releases import BASE, CHECK_INTERVAL, REPOSITORY, fetch_releases
+
 _lock = threading.Lock()
 
 
@@ -42,7 +42,7 @@ def _read(path):
     if not isinstance(data, dict):
         data = {}
     data['channel'] = data.get('channel') if data.get('channel') in {'stable', 'prerelease'} else 'stable'
-    data['auto_check'] = data.get('auto_check') is True
+    data['auto_check'] = data.get('auto_check', True) is True
     return data
 
 
@@ -61,15 +61,17 @@ def _save(path, data):
             temporary.unlink(missing_ok=True)
 
 
-def _release_url(value, *, download=False):
-    if not isinstance(value, str) or len(value) > 2048:
-        return None
-    parsed = urlsplit(value)
-    prefix = f'/{REPOSITORY}/releases/' + ('download/' if download else 'tag/')
-    if (parsed.scheme == 'https' and parsed.netloc == 'github.com' and parsed.path.startswith(prefix)
-            and not parsed.query and not parsed.fragment):
-        return value
-    return None
+def _package():
+    return 'portable' if os.environ.get('LEARNGRAPH_DESKTOP_PACKAGE') == 'portable' else 'setup'
+
+
+def _matches(tag, name, url):
+    if not isinstance(tag, str) or not re.fullmatch(r'[vV]?\d[0-9a-zA-Z.+-]{0,126}', tag):
+        return False
+    suffix = r'(?:Setup|Installer)-v?{}-(?:x64|amd64)\.exe' if _package() == 'setup' else r'Portable-v?{}-(?:x64|amd64)\.zip'
+    pattern = 'LearnGraph-' + suffix.format(re.escape(tag.lstrip('vV')))
+    return bool(isinstance(name, str) and re.fullmatch(pattern, name, re.I | re.ASCII)
+                and url == f'{BASE}/download/{tag}/{name}')
 
 
 def choose_release(releases, current, channel):
@@ -91,54 +93,42 @@ def choose_release(releases, current, channel):
         prerelease = release.get('prerelease') is True or version.is_prerelease or version.is_devrelease
         if channel == 'stable' and prerelease or version <= installed:
             continue
-        page = _release_url(release.get('html_url'))
-        if not page:
+        page = release.get('html_url')
+        if page != f'{BASE}/tag/{tag}':
             continue
         assets = release.get('assets')
         download = None
         for asset in assets if isinstance(assets, list) else []:
             if not isinstance(asset, dict):
                 continue
-            name = str(asset.get('name') or '').lower()
-            if ('learngraph' in name and ('setup' in name or 'installer' in name)
-                    and ('x64' in name or 'amd64' in name) and name.endswith('.exe')
-                    and 'arm64' not in name and isinstance(asset.get('size'), int) and asset['size'] > 0):
-                download = _release_url(asset.get('browser_download_url'), download=True)
-                if download:
-                    break
+            name = asset.get('name')
+            if not release.get('fallback') and (type(asset.get('size')) is not int or asset['size'] <= 0):
+                continue
+            if asset.get('state', 'uploaded') == 'uploaded' and _matches(tag, name, asset.get('browser_download_url')):
+                download = asset['browser_download_url']
+                break
         if not download:
             continue
-        choices.append((version, {'version': str(version), 'tag': tag, 'url': page, 'download_url': download,
+        choices.append((version, {'version': str(version), 'tag': tag, 'url': page, 'download_url': download, 'name': name,
             'notes': str(release.get('body') or '')[:4000], 'published_at': release.get('published_at'),
             'prerelease': prerelease}))
     return max(choices, key=lambda item: item[0])[1] if choices else None
-
-
-def fetch_releases():
-    with httpx.Client(timeout=15, follow_redirects=False, headers={'Accept': 'application/vnd.github+json',
-            'User-Agent': 'LearnGraph-Desktop-Update-Check'}) as client:
-        with client.stream('GET', f'https://api.github.com/repos/{REPOSITORY}/releases', params={'per_page': 30}) as response:
-            response.raise_for_status()
-            chunks, size = [], 0
-            for chunk in response.iter_bytes():
-                size += len(chunk)
-                if size > 2 * 1024 * 1024:
-                    raise ValueError('Release response too large')
-                chunks.append(chunk)
-    return json.loads(b''.join(chunks))
 
 
 def _view(data, settings):
     latest = data.get('latest')
     try:
         valid = (isinstance(latest, dict) and Version(latest['version']) > Version(settings.app_version.lstrip('v'))
-                 and _release_url(latest.get('url')) and _release_url(latest.get('download_url'), download=True))
+                 and _matches(latest.get('tag'), latest.get('name'), latest.get('download_url'))
+                 and latest.get('url') == f"{BASE}/tag/{latest['tag']}"
+                 and Version(latest['version']) == Version(latest['tag'])
+                 and (data['channel'] != 'stable' or not latest.get('prerelease')))
     except (InvalidVersion, KeyError, TypeError):
         valid = False
     latest = latest if valid else None
     return {'enabled': True, 'runtime_mode': 'desktop', 'current': {'version': settings.app_version},
             'repository': REPOSITORY, 'channel': data['channel'], 'auto_check': data['auto_check'],
-            'manual_download': True, 'auto_install': False, 'has_update': bool(latest),
+            'package': _package(), 'manual_download': True, 'auto_install': False, 'has_update': bool(latest),
             'latest': latest, 'checked_at': data.get('checked_at'), 'check_error': data.get('check_error'),
             'message': 'Windows安装包更新；不会调用Docker更新器。下载后由用户确认安装。', 'jobs': []}
 
@@ -150,13 +140,20 @@ def status(context, settings, *, check=False):
     try:
         data = _read(path)
         try:
-            due = time.time() - float(data.get('last_attempt', 0)) >= CHECK_INTERVAL
+            due = (data.get('package') != _package() or data.get('installed') != settings.app_version
+                   or not 0 <= time.time() - float(data.get('last_attempt', 0)) < CHECK_INTERVAL)
         except (ValueError, TypeError):
             due = True
         if check or data['auto_check'] and due:
-            data['last_attempt'] = time.time()
+            data.update(last_attempt=time.time(), package=_package(), installed=settings.app_version)
             try:
-                data['latest'] = choose_release(fetch_releases(), settings.app_version, data['channel'])
+                rows = fetch_releases()
+                if rows and rows[0].get('fallback') and data['channel'] == 'prerelease':
+                    raise ValueError('Prerelease feed unavailable')
+                latest = choose_release(rows, settings.app_version, data['channel'])
+                if rows and rows[0].get('fallback') and not latest and Version(rows[0]['tag_name']) > Version(settings.app_version):
+                    raise ValueError('Windows asset not published yet')
+                data['latest'] = latest
                 data['checked_at'] = datetime.now(timezone.utc).isoformat()
                 data['check_error'] = None
             except (httpx.HTTPError, ValueError, TypeError):
@@ -176,6 +173,8 @@ def set_policy(context, settings, channel, auto_check):
             data.pop('checked_at', None)
             data.pop('last_attempt', None)
             data.pop('check_error', None)
+        if auto_check and not data['auto_check']:
+            data.pop('last_attempt', None)
         data.update(channel=channel, auto_check=auto_check)
         _save(path, data)
         return _view(data, settings)

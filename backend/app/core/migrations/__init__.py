@@ -617,6 +617,17 @@ def _project_local_directories(connection: Connection) -> None:
             index.create(connection, checkfirst=True)
 
 
+def _mcp_connection_settings(connection: Connection) -> None:
+    inspector = inspect(connection)
+    if not inspector.has_table("mcp_servers"):
+        return
+    columns = {column["name"] for column in inspector.get_columns("mcp_servers")}
+    if "headers_ciphertext" not in columns:
+        connection.exec_driver_sql("ALTER TABLE mcp_servers ADD COLUMN headers_ciphertext TEXT")
+    if "connection_json" not in columns:
+        connection.exec_driver_sql("ALTER TABLE mcp_servers ADD COLUMN connection_json JSON")
+
+
 MIGRATIONS = (
     SchemaMigration("0001_memory_foundation", "Create event-store FTS projection", _memory_foundation),
     SchemaMigration(
@@ -771,6 +782,10 @@ MIGRATIONS = (
     SchemaMigration(
         "v1.30.0", "Durable chat goal verification checkpoints and progress audit",
         apply_chat_goal_checkpoint,
+    ),
+    SchemaMigration(
+        "v1.31.0", "MCP connection preferences and encrypted HTTP headers",
+        _mcp_connection_settings,
     ),
 )
 

@@ -69,6 +69,7 @@ def validate_mcp_http_endpoint(
 
 class StreamableHTTPMCPAdapter:
     transport_id = "streamable_http"
+    compatible_versions = COMPATIBLE_PROTOCOL_VERSIONS
     available = True
     unavailable_reason = ""
 
@@ -266,7 +267,7 @@ class StreamableHTTPMCPAdapter:
         )
         initialize = self._object(result, "initialize result")
         protocol_version = str(initialize.get("protocolVersion") or "")
-        if protocol_version not in COMPATIBLE_PROTOCOL_VERSIONS:
+        if protocol_version not in self.compatible_versions:
             raise MCPProtocolFailure(
                 f"MCP server negotiated unsupported protocol version {protocol_version or '<missing>'}"
             )

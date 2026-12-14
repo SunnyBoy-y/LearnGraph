@@ -741,9 +741,8 @@ class Settings(BaseSettings):
     mcp_registry_url: str = "https://registry.modelcontextprotocol.io"
     mcp_smithery_enabled: bool = True
     mcp_smithery_url: str = "https://api.smithery.ai"
-    # Explicit allowlist for OAuth dynamic client registration. Empty by
-    # default: registration endpoints exist but stay closed until a deployment
-    # opts in with the exact issuer URLs it trusts.
+    # Restricts OAuth discovery-based registration when configured. The
+    # legacy API accepting arbitrary registration URLs always requires a match.
     mcp_oauth_trusted_issuers: Annotated[set[str], NoDecode] = Field(default_factory=set)
     external_catalog_timeout_seconds: float = 12.0
     # Progressive disclosure budgets for Agent Skill prompt injection. Cold

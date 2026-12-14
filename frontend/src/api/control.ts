@@ -28,7 +28,7 @@ import type {
 } from "@/types/control";
 import type {
   MCPServer,
-  MCPServerManifest,
+  MCPServerCreate,
   MCPCapabilitySnapshot,
   Skill,
 } from "@/types/extensions";
@@ -166,15 +166,8 @@ export function getMcpServer(serverId: string): Promise<MCPServer> {
 
 export function updateMcpServer(
   serverId: string,
-  payload: {
-    display_name?: string;
-    source: string;
-    version: string;
-    endpoint_url: string | null;
-    bearer_token?: string;
+  payload: Partial<Omit<MCPServerCreate, "server_key">> & {
     clear_bearer_token?: boolean;
-    manifest: MCPServerManifest;
-    agent_auto_invoke?: boolean;
     timeout_ms?: number;
     max_input_bytes?: number;
     max_result_bytes?: number;
@@ -184,6 +177,7 @@ export function updateMcpServer(
   return apiClient.put<MCPServer, typeof payload>(
     `/mcp/servers/${encodeURIComponent(serverId)}`,
     payload,
+    { timeoutMs: 90_000 },
   );
 }
 

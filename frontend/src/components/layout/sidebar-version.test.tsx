@@ -63,6 +63,24 @@ it('keeps the app version available when the updater is offline', async () => {
   expect(await screen.findByText('暂时无法获取更新状态，请稍后重试。')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '立即更新' })).toBeNull()
 })
+it.each(['setup','portable'] as const)('opens the matching %s link without submitting Docker jobs', async mode => {
+  const name = mode === 'setup' ? 'LearnGraph-Setup-0.6-x64.exe' : 'LearnGraph-Portable-0.6-x64.zip'
+  const url = `https://github.com/SunnyBoy-y/LearnGraph/releases/download/v0.6/${name}`
+  vi.mocked(getAppVersion).mockResolvedValue({version:'v0.5',runtime_mode:'desktop'})
+  vi.mocked(getUpdateStatus).mockResolvedValue({...status,package:mode,latest:{...status.latest!,download_url:url}})
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: /有新版本可用/ }))
+  expect(screen.getByRole('link', {name:mode === 'setup' ? '下载 Windows 安装包' : '下载便携版 ZIP'})).toHaveAttribute('href',url)
+  expect(screen.queryByRole('button',{name:'立即更新'})).toBeNull()
+  expect(startUpdate).not.toHaveBeenCalled()
+})
+it('allows release discovery but not installation in a check-only container', async () => {
+  vi.mocked(getUpdateStatus).mockResolvedValue({...status, enabled:false, check_only:true})
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: /有新版本可用/ }))
+  expect(screen.getByRole('button',{name:'检查更新'})).toBeEnabled()
+  expect(screen.queryByRole('button',{name:'立即更新'})).toBeNull()
+})
 it('prevents duplicate updates during an active job', async () => {
   vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, jobs: [{ id: 'job', status: 'applying', kind: 'update', message: '正在替换容器', created_at: '', target_version: 'v0.6' }] })
   mount()

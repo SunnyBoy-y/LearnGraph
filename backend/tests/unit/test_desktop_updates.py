@@ -9,7 +9,7 @@ from app.services import desktop_shell,desktop_updates as updates
 def release(version,prerelease=False,*,exe=True):
     base=f'https://github.com/{updates.REPOSITORY}/releases/'
     return {'tag_name':f'v{version}','html_url':base+f'tag/v{version}','prerelease':prerelease,'draft':False,'body':'Notes',
-            'assets':[{'name':f'LearnGraph-Setup-{version}-x64.exe','size':123,'browser_download_url':base+f'download/v{version}/setup.exe'}] if exe else []}
+            'assets':[{'name':f'LearnGraph-Setup-{version}-x64.exe','size':123,'browser_download_url':base+f'download/v{version}/LearnGraph-Setup-{version}-x64.exe'}] if exe else []}
 
 
 def test_update_channels_do_not_offer_older_or_server_only_releases():
@@ -28,6 +28,44 @@ def test_release_downloads_cannot_redirect_to_a_different_repository():
     assert updates.choose_release([row],'0.7.0','stable') is None
 
 
+def test_rate_limited_feed_uses_only_official_published_asset_links(monkeypatch):
+    name = 'LearnGraph-Setup-0.8-x64.exe'
+    path = f'/{updates.REPOSITORY}/releases/download/v0.8/{name}'
+    def respond(request):
+        if request.url.host == 'api.github.com':
+            return httpx.Response(403)
+        if request.url.path.endswith('/latest'):
+            return httpx.Response(302, headers={'location': updates.BASE+'/tag/v0.8'})
+        assert str(request.url) == updates.BASE+'/expanded_assets/v0.8'
+        return httpx.Response(200, text=f'<a href="/wrong/repo/releases/download/v0.8/{name}"></a><a href="{path}"></a>')
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, 'Client', lambda **kwargs: client)
+    rows = updates.fetch_releases()
+    assert len(rows[0]['assets']) == 1
+    assert updates.choose_release(rows, 'v0.7', 'stable')['download_url'] == 'https://github.com'+path
+
+
+def test_fallback_rejects_off_site_redirect(monkeypatch):
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(
+        302, headers={'location': 'https://example.org/releases/tag/v1.2'})))
+    monkeypatch.setattr(httpx, 'Client', lambda **kwargs: client)
+    with pytest.raises(ValueError):
+        updates.fetch_releases()
+
+
+def test_portable_feed_rejects_wrong_tag_or_setup(monkeypatch):
+    monkeypatch.setenv('LEARNGRAPH_DESKTOP_PACKAGE','portable')
+    row = release('0.8')
+    assert updates.choose_release([row],'v0.7','stable') is None
+    name = 'LearnGraph-Portable-0.8-x64.zip'
+    asset = {'name':name,'size':5,'browser_download_url':f'{updates.BASE}/download/v0.9/{name}'}
+    row['assets'].append(asset)
+    assert updates.choose_release([row],'v0.7','stable') is None
+    asset['browser_download_url'] = f'{updates.BASE}/download/v0.8/{name}'
+    assert updates.choose_release([row],'v0.7','stable')['download_url'] == asset['browser_download_url']
+    assert updates.choose_release([row],'v0.8.0','stable') is None
+
+
 @pytest.fixture
 def native(tmp_path,monkeypatch):
     monkeypatch.setattr(desktop_shell,'enabled',lambda _:True)
@@ -39,10 +77,15 @@ def test_manual_checks_persist_policy_without_any_docker_update(native,monkeypat
     context,settings=native
     calls=[]
     monkeypatch.setattr(updates,'fetch_releases',lambda:calls.append(True) or [release('0.8.0')])
+    assert updates.status(context,settings)['auto_check']
+    assert updates.status(context,settings)['has_update']
+    assert calls == [True]
+    updates.set_policy(context,settings,'stable',False)
     assert not updates.status(context,settings)['auto_check']
-    assert not calls
+    assert calls == [True]
     value=updates.status(context,settings,check=True)
     assert value['has_update'] and value['manual_download'] and not value['auto_install']
+    assert len(calls) == 2
     updates.set_policy(context,settings,'prerelease',False)
     assert updates.status(context,settings)['channel']=='prerelease'
     assert updates.status(context,settings)['latest'] is None

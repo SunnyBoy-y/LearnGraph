@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Query, Request, status
+from fastapi.responses import HTMLResponse
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.core.errors import AppError
@@ -351,6 +352,27 @@ def revoke_mcp_server(
 ) -> MCPServerView:
     manager = service(db, context, settings)
     return server_view(manager.revoke_server(server_id, payload.reason), manager)
+
+
+@router.post("/mcp/servers/{server_id}/oauth/connect")
+def connect_mcp_oauth(server_id: str, request: Request, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    from app.services.mcp_discovery import start
+    return start(service(db, context, settings), server_id, str(request.url_for("mcp_oauth_callback")))
+
+
+@router.get("/mcp/oauth/callback", response_class=HTMLResponse)
+def mcp_oauth_callback(db: DB, settings: AppSettings, state: str = Query(min_length=1, max_length=80),
+                       code: str = Query(default="", max_length=4000), iss: str | None = None):
+    from app.services.mcp_discovery import complete
+    try:
+        complete(db, settings, state, code, iss)
+        message = "授权成功，工具扫描完成。请返回 LearnGraph 查看并启用服务。"
+        status_code = 200
+    except AppError as exc:
+        message = "授权或工具扫描未完成，请返回 LearnGraph 查看连接并重试。"
+        status_code = exc.status_code
+    return HTMLResponse(f'<!doctype html><meta charset="utf-8"><title>LearnGraph MCP</title><p>{message}</p>',
+                        status_code=status_code, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @router.post(

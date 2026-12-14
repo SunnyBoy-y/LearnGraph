@@ -83,7 +83,7 @@ export function McpMarketPanel({ onSelect }: { onSelect?: (detail: McpRegistryDe
       </article>)}
     </div> : <p className="py-10 text-center text-sm text-muted-foreground">没有匹配的 MCP，试试其他关键词或切换市场。</p>}
     <div className="flex items-center justify-between gap-2"><Button size="sm" variant="outline" disabled={page === 0 || market.isFetching} onClick={() => setPage((value) => value - 1)}><ChevronLeft className="size-4" />{translateUi("上一页", "Previous page")}</Button><span className="text-xs text-muted-foreground">{translateUi("第", "No. ")} {page + 1} {translateUi("页", " page")}</span><Button size="sm" variant="outline" disabled={!market.data?.next_cursor || market.isFetching || market.isError} onClick={() => { setCursors((previous) => [...previous.slice(0, page + 1), market.data!.next_cursor!]); setPage((value) => value + 1); }}>{translateUi("下一页", "Next page")}<ChevronRight className="size-4" /></Button></div>
-    <p className="text-xs text-muted-foreground">也可浏览 <SourceLink url="https://glama.ai/mcp/servers">Glama 目录</SourceLink>。注册后需刷新能力并授权，才可调用。</p>
+    <p className="text-xs text-muted-foreground">也可浏览 <SourceLink url="https://glama.ai/mcp/servers">Glama 目录</SourceLink>。保存后自动扫描工具。</p>
     <Dialog open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null); }}>
       <DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader><DialogTitle>{current?.item.title || selected?.title || selected?.name || "MCP 详情"}</DialogTitle><DialogDescription className="break-all">{selected?.name} · {labels[selected?.catalog ?? catalog]}</DialogDescription></DialogHeader>

@@ -1430,6 +1430,25 @@ class ResearchJobEvent(Base, WorkspaceScopedMixin):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class StudyNote(Base, TimestampMixin, WorkspaceScopedMixin):
+    __tablename__ = "study_notes"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    owner_id: Mapped[str] = mapped_column(String(64), index=True)
+    title: Mapped[str] = mapped_column(String(300), default="")
+    blocks: Mapped[list] = mapped_column(JSON, default=list)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class NoteSuggestion(Base, TimestampMixin):
+    __tablename__ = "note_suggestions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    note_id: Mapped[str] = mapped_column(ForeignKey("study_notes.id", ondelete="CASCADE"), index=True)
+    block_id: Mapped[str] = mapped_column(String(128))
+    original: Mapped[str] = mapped_column(Text)
+    replacement: Mapped[str | None] = mapped_column(Text)
+    comment: Mapped[str] = mapped_column(Text)
+
+
 class SourceRecord(Base, TimestampMixin, WorkspaceScopedMixin):
     """A fetched source body with its authorization and retrieval provenance."""
 

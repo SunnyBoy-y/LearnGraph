@@ -6,7 +6,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Network,
   PackageCheck,
-  Pencil,
   Puzzle,
   RefreshCcw,
   ShieldCheck,
@@ -34,12 +33,10 @@ import {
   listSkills,
   refreshMcpServer,
   refreshOfficialSkills,
-  registerMcpServer,
   requestSkillDeletion,
   revokeMcpServer,
   revokeSkill,
   togglePlugin,
-  updateMcpServer,
   upgradeSkill,
 } from "@/api";
 import {
@@ -75,14 +72,11 @@ import {
 } from "@/features/settings/control-pages";
 import { SkillPackageEditor } from "@/features/settings/skill-package-editor";
 import { AddSkillDialog } from "@/features/settings/skills-hub-extras";
-import { McpMarketPanel } from "@/features/settings/mcp-market-panel";
+import { McpConnectionDialog, McpOAuthButton } from "./mcp-connection-dialog";
 import { RuntimeAdministration, useDesktopDeployment } from "@/features/settings/runtime-administration";
 import { isWindowsDesktop } from '@/lib/deployment-profile';
 import type {
   BuiltinNativeTool,
-  MCPServer,
-  MCPServerCreate,
-  McpRegistryDetail,
   PermissionDecision,
   Skill,
   SkillCreate,
@@ -512,228 +506,9 @@ export function ExtensionsOverviewPanel({
   );
 }
 
-import { McpContentControls, McpStdioControls } from "./mcp-advanced-controls";
+import { McpContentControls } from "./mcp-advanced-controls";
 import { SkillScriptControls } from "./skill-script-controls";
 import { workspaceQueryKey } from "@/lib/query-keys";
-
-export function InstallMcpDialog({
-  busy,
-  onInstall,
-}: {
-  busy: boolean;
-  onInstall: (payload: MCPServerCreate) => void;
-}) {
-  useUiLocale();
-  const [open, setOpen] = useState(false);
-  const [serverKey, setServerKey] = useState("");
-  const [serverKeyError, setServerKeyError] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [source, setSource] = useState("");
-  const [version, setVersion] = useState("1.0.0");
-  const [endpoint, setEndpoint] = useState("");
-  const [bearerToken, setBearerToken] = useState("");
-  const [tools, setTools] = useState("");
-  const [resourceUris, setResourceUris] = useState("");
-  const [promptNames, setPromptNames] = useState("");
-  const [transport, setTransport] = useState<"streamable_http" | "stdio">("streamable_http");
-  const deployment = useDesktopDeployment();
-  const isDesktop = isWindowsDesktop(deployment.data);
-  const [permissions, setPermissions] = useState("network");
-  const [installTab, setInstallTab] = useState("market");
-  const applyRegistryItem = (detail: McpRegistryDetail) => {
-    const item = detail.item;
-    setBearerToken("");
-    setTransport("streamable_http");
-    setTools(detail.tools.map((tool) => tool.name).join(","));
-    setInstallTab("manual");
-    const shortName =
-      item.title || (item.name.split("/").pop() ?? item.name);
-    setServerKey(
-      shortName
-        .toLowerCase()
-        .replace(/[^a-z0-9._-]+/g, "-")
-        .replace(/^-+|-+$/g, "")
-        .slice(0, 80),
-    );
-    setServerKeyError("");
-    setDisplayName(shortName);
-    setSource(item.repository_url || item.website_url || item.name);
-    setVersion(item.version || "");
-    setEndpoint(item.endpoint_url || "");
-    if (item.env_hints.length) {
-      toast.message(`该服务器声明了配置要求：${item.env_hints.join(", ")}`);
-    }
-    toast.success(
-      item.supported
-        ? "已从市场填入注册表；请确认工具与权限后注册"
-        : item.endpoint_url
-          ? `已预填；注意：${item.unsupported_reason || "远程类型可能不兼容"}`
-          : "已预填基础信息；该服务器未提供远程端点，需要自行填写 Endpoint",
-    );
-  };
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    const normalizedServerKey = serverKey.trim();
-    if (!/^[a-z0-9][a-z0-9._-]{0,79}$/.test(normalizedServerKey)) {
-      setServerKeyError(
-        "请输入 1–80 个字符：以小写字母或数字开头，仅使用小写字母、数字、点、下划线或连字符。",
-      );
-      return;
-    }
-    setServerKeyError("");
-    const requestedTools = tools
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean);
-    const requiredPermissions = permissions
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean);
-    onInstall({
-      server_key: normalizedServerKey,
-      display_name: displayName.trim(),
-      source: source.trim(),
-      version: version.trim(),
-      transport,
-      endpoint_url: transport === "stdio" ? null : endpoint.trim(),
-      ...(transport === "streamable_http" && bearerToken ? { bearer_token: bearerToken } : {}),
-      manifest: {
-        schema_version: "1.0",
-        identity: normalizedServerKey,
-        requested_tools: requestedTools,
-        permissions: requiredPermissions,
-        requested_resources: resourceUris.split("\n").map(value => value.trim()).filter(Boolean),
-        requested_prompts: promptNames.split("\n").map(value => value.trim()).filter(Boolean),
-      },
-    });
-  };
-  return (
-    <Dialog onOpenChange={setOpen} open={open}>
-      <DialogTrigger asChild>
-        <Button size="sm">
-          <Network className="size-4" />
-          注册 MCP
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-5xl">
-        <DialogHeader>
-          <DialogTitle>添加 MCP</DialogTitle>
-          <DialogDescription>
-            注册后仍需刷新能力快照并明确授权，才可执行真实调用。
-          </DialogDescription>
-        </DialogHeader>
-        <Tabs value={installTab} onValueChange={setInstallTab}>
-          <TabsList><TabsTrigger value="market">市场</TabsTrigger><TabsTrigger value="manual">手动注册</TabsTrigger></TabsList>
-          <TabsContent className="pt-4" value="market"><McpMarketPanel onSelect={applyRegistryItem} /></TabsContent>
-          <TabsContent className="pt-4" value="manual">
-        <form className="space-y-4" onSubmit={submit}>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Label>
-              Server Key
-              <Input
-                aria-describedby={serverKeyError ? "mcp-server-key-error" : undefined}
-                aria-invalid={serverKeyError ? true : undefined}
-                autoCapitalize="none"
-                maxLength={80}
-                onChange={(event) => {
-                  setServerKey(event.currentTarget.value);
-                  if (serverKeyError) setServerKeyError("");
-                }}
-                pattern="[a-z0-9][a-z0-9._-]{0,79}"
-                placeholder="例如 box-mcp"
-                required
-                spellCheck={false}
-                value={serverKey}
-              />
-              {serverKeyError ? (
-                <span
-                  className="text-xs font-normal text-destructive"
-                  id="mcp-server-key-error"
-                >
-                  {serverKeyError}
-                </span>
-              ) : (
-                <span className="text-xs font-normal text-muted-foreground">
-                  1–80 个字符，仅限小写字母、数字、点、下划线和连字符。
-                </span>
-              )}
-            </Label>
-            <Label>
-              {translateUi("显示名称", "Display name")}
-              <Input
-                onChange={(event) => setDisplayName(event.currentTarget.value)}
-                required
-                value={displayName}
-              />
-            </Label>
-            <Label>
-              {translateUi("来源", "Source")}
-              <Input
-                onChange={(event) => setSource(event.currentTarget.value)}
-                placeholder="https://provider.example"
-                required
-                value={source}
-              />
-            </Label>
-            <Label>
-              {translateUi("版本", "Version")}
-              <Input
-                onChange={(event) => setVersion(event.currentTarget.value)}
-                required
-                value={version}
-              />
-            </Label>
-          </div>
-          <Label>传输方式<select className="mt-2 h-9 w-full rounded-lg border border-input bg-background px-3 text-sm" value={transport} onChange={event => setTransport(event.target.value as "streamable_http" | "stdio")}><option value="streamable_http">Streamable HTTP</option><option value="stdio">{isDesktop ? 'stdio（本机 Windows）' : 'stdio（隔离沙箱）'}</option></select></Label>
-          <Label>
-            Endpoint URL
-            <Input
-              onChange={(event) => setEndpoint(event.currentTarget.value)}
-              placeholder="https://mcp.example/mcp"
-              required={transport === "streamable_http"}
-              disabled={transport === "stdio"}
-              type="url"
-              value={endpoint}
-            />
-          </Label>
-          <Label>
-            请求工具（英文逗号分隔）
-            <Input
-              onChange={(event) => setTools(event.currentTarget.value)}
-              placeholder="search,fetch"
-              value={tools}
-            />
-          </Label>
-          <Label>
-            权限（英文逗号分隔）
-            <Input
-              onChange={(event) => setPermissions(event.currentTarget.value)}
-              value={permissions}
-            />
-          </Label>
-          <Label>审核资源 URI / 模板（每行一个）<Textarea value={resourceUris} onChange={event => setResourceUris(event.target.value)} /></Label>
-          <Label>审核提示名称（每行一个）<Textarea value={promptNames} onChange={event => setPromptNames(event.target.value)} /></Label>
-          <Label>
-            Bearer Token（可选，仅本次提交）
-            <Input
-              autoComplete="off"
-              onChange={(event) => setBearerToken(event.currentTarget.value)}
-              type="password"
-              value={bearerToken}
-            />
-          </Label>
-          <DialogFooter>
-            <Button disabled={busy} type="submit">
-              {busy ? "注册中…" : translateUi("注册", "Sign up")}
-            </Button>
-          </DialogFooter>
-        </form>
-          </TabsContent>
-        </Tabs>
-      </DialogContent>
-    </Dialog>
-  );
-}
 
 function InstallSkillDialog({
   busy,
@@ -906,126 +681,6 @@ function InvokeMcpDialog({
   );
 }
 
-function EditMcpDialog({
-  busy,
-  server,
-  onSave,
-}: {
-  busy: boolean;
-  server: MCPServer;
-  onSave: (payload: Parameters<typeof updateMcpServer>[1]) => void;
-}) {
-  useUiLocale();
-  const manifest = server.manifest_json as Partial<{
-    schema_version: "1.0";
-    identity: string;
-    requested_tools: string[];
-    permissions: string[];
-    requested_resources: string[];
-    requested_prompts: string[];
-    web_tools: NonNullable<import("@/types/extensions").MCPServerManifest["web_tools"]>;
-  }>;
-  const [open, setOpen] = useState(false);
-  const [displayName, setDisplayName] = useState(server.display_name);
-  const [source, setSource] = useState(server.source);
-  const [version, setVersion] = useState(server.version);
-  const [endpoint, setEndpoint] = useState(server.endpoint_url ?? "");
-  const [bearerToken, setBearerToken] = useState("");
-  const [clearBearerToken, setClearBearerToken] = useState(false);
-  const [tools, setTools] = useState(server.requested_tools.join(", "));
-  const [resourceUris, setResourceUris] = useState((manifest.requested_resources ?? []).join("\n"));
-  const [promptNames, setPromptNames] = useState((manifest.requested_prompts ?? []).join("\n"));
-  const [permissions, setPermissions] = useState(
-    (manifest.permissions ?? server.required_permissions.filter(permission => !permission.startsWith("mcp.tool:"))).join(", "),
-  );
-
-  return (
-    <Dialog onOpenChange={setOpen} open={open}>
-      <DialogTrigger asChild>
-        <Button size="xs" variant="outline">
-          <Pencil className="size-3" />
-          {translateUi("编辑", "Edit")}
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>{translateUi("编辑", "Edit")} {server.display_name}</DialogTitle>
-          <DialogDescription>
-            修改连接或能力声明后请重新探测。Server Key 与传输类型不可修改。
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          className="space-y-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            onSave({
-              display_name: displayName.trim(),
-              source: source.trim(),
-              version: version.trim(),
-              endpoint_url: endpoint.trim() || null,
-              ...(bearerToken ? { bearer_token: bearerToken } : {}),
-              clear_bearer_token: clearBearerToken,
-              manifest: {
-                schema_version: "1.0",
-                identity: manifest.identity ?? server.server_key,
-                requested_tools: tools.split(",").map((item) => item.trim()).filter(Boolean),
-                permissions: permissions.split(",").map((item) => item.trim()).filter(Boolean),
-                requested_resources: resourceUris.split("\n").map(value => value.trim()).filter(Boolean),
-                requested_prompts: promptNames.split("\n").map(value => value.trim()).filter(Boolean),
-                web_tools: Object.fromEntries(Object.entries(manifest.web_tools ?? {}).filter(([name]) => tools.split(",").some((tool) => tool.trim() === name))),
-              },
-            });
-          }}
-        >
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Label>
-              {translateUi("显示名称", "Display name")}
-              <Input required value={displayName} onChange={(event) => setDisplayName(event.currentTarget.value)} />
-            </Label>
-            <Label>
-              {translateUi("版本", "Version")}
-              <Input required value={version} onChange={(event) => setVersion(event.currentTarget.value)} />
-            </Label>
-          </div>
-          <Label>
-            {translateUi("来源", "Source")}
-            <Input required value={source} onChange={(event) => setSource(event.currentTarget.value)} />
-          </Label>
-          <Label>
-            Endpoint URL
-            <Input required={server.transport === "streamable_http"} value={endpoint} onChange={(event) => setEndpoint(event.currentTarget.value)} />
-          </Label>
-          <Label>
-            工具（逗号分隔）
-            <Input value={tools} onChange={(event) => setTools(event.currentTarget.value)} />
-          </Label>
-          <Label>
-            权限（逗号分隔）
-            <Input value={permissions} onChange={(event) => setPermissions(event.currentTarget.value)} />
-          </Label>
-          <Label>审核资源 URI / 模板（每行一个）<Textarea value={resourceUris} onChange={event => setResourceUris(event.target.value)} /></Label>
-          <Label>审核提示名称（每行一个）<Textarea value={promptNames} onChange={event => setPromptNames(event.target.value)} /></Label>
-          <Label>
-            新 Bearer Token（留空则保持不变）
-            <Input disabled={clearBearerToken} type="password" value={bearerToken} onChange={(event) => setBearerToken(event.currentTarget.value)} />
-          </Label>
-          {server.auth_configured ? (
-            <label className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Switch checked={clearBearerToken} onCheckedChange={setClearBearerToken} />
-              清除现有 Bearer Token
-            </label>
-          ) : null}
-          <DialogFooter>
-            <Button disabled={busy} type="submit">
-              {busy ? translateUi("保存中…", "Saving…") : translateUi("保存配置", "Save settings")}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 function BuiltinToolDetailDialog({
   tool,
   onOpenChange,
@@ -1164,6 +819,11 @@ function ToolsWorkspace({
   const servers = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "mcp-servers"),
     queryFn: listMcpServers,
+    refetchInterval: query => query.state.data?.some(server => {
+      if (!server.oauth_pending) return false;
+      const updated = server.updated_at.replace(/(T[\d:.]+)$/, "$1Z");
+      return Date.now() - Date.parse(updated) < 600_000;
+    }) ? 2500 : false,
   });
   const builtinTools = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "builtin-native-tools"),
@@ -1191,18 +851,11 @@ function ToolsWorkspace({
     refreshOfficialSkillsMutation.mutate();
   }, [skills.isSuccess, skills.data, refreshOfficialSkillsMutation]);
   const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["mcp-servers"] });
     void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "mcp-servers") });
     void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "skills") });
     void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "builtin-native-tools") });
   };
-  const installMcp = useMutation({
-    mutationFn: registerMcpServer,
-    onSuccess: () => {
-      toast.success("MCP 已注册，请刷新能力并授权");
-      refresh();
-    },
-    onError: (error) => toast.error(error.message),
-  });
   const installSkillMutation = useMutation({
     mutationFn: installSkill,
     onSuccess: () => {
@@ -1292,20 +945,6 @@ function ToolsWorkspace({
           ? "能力快照已更新，需要重新授权"
           : "能力快照已核验",
       );
-      refresh();
-    },
-    onError: (error) => toast.error(error.message),
-  });
-  const updateMcpMutation = useMutation({
-    mutationFn: ({
-      serverId,
-      payload,
-    }: {
-      serverId: string;
-      payload: Parameters<typeof updateMcpServer>[1];
-    }) => updateMcpServer(serverId, payload),
-    onSuccess: () => {
-      toast.success("MCP 配置已保存，请重新探测能力");
       refresh();
     },
     onError: (error) => toast.error(error.message),
@@ -1519,12 +1158,7 @@ function ToolsWorkspace({
 
   const actions = (
     <div className="flex flex-wrap gap-2">
-      {showMcp ? (
-        <InstallMcpDialog
-          busy={installMcp.isPending}
-          onInstall={(payload) => installMcp.mutate(payload)}
-        />
-      ) : null}
+      {showMcp ? <McpConnectionDialog onChanged={refresh} /> : null}
       {showSkills ? (
         <>
           <AddSkillDialog
@@ -1793,7 +1427,7 @@ function ToolsWorkspace({
                     </p>
                     <div className="mt-2 space-y-1.5">
                       <p className="text-[11px] text-muted-foreground">
-                        已探测工具（当前快照）
+                        已发现工具（{server.discovered_tools.length}）
                       </p>
                       <div className="flex flex-wrap gap-1">
                         {server.discovered_tools.map((tool) => (
@@ -1802,12 +1436,9 @@ function ToolsWorkspace({
                           </Badge>
                         ))}
                         {!server.discovered_tools.length ? (
-                          <span className="text-xs text-muted-foreground">尚未探测</span>
+                          <span className="text-xs text-muted-foreground">{server.current_snapshot_id ? "服务未提供工具" : server.oauth_pending ? "等待 OAuth 授权" : "尚未扫描"}</span>
                         ) : null}
                       </div>
-                      <p className="text-[11px] text-muted-foreground">
-                        已审核调用范围：{server.requested_tools.join("、") || translateUi("无", "None")}
-                      </p>
                       <p className="text-[11px] text-muted-foreground">
                         Agent 自动调用：{server.agent_auto_invoke ? translateUi("允许", "Allow") : "禁止"}
                       </p>
@@ -1826,9 +1457,10 @@ function ToolsWorkspace({
                       variant="outline"
                     >
                       <RefreshCcw className="size-3" />
-                      探测
+                      重新扫描
                     </Button>
                     <InvokeMcpDialog
+                      key={`${server.id}-${server.current_snapshot_id}-invoke`}
                       busy={invokeMcp.isPending}
                       onInvoke={(tool, argumentsJson) =>
                         invokeMcp.mutate({
@@ -1843,19 +1475,13 @@ function ToolsWorkspace({
                       )}
                     />
                     <McpContentControls key={`${server.id}-${server.current_snapshot_id}`} server={server} />
-                    <McpStdioControls key={`${server.id}-${server.launch_spec_hash ?? "none"}`} server={server} onChanged={refresh} />
-                    <EditMcpDialog
-                      busy={updateMcpMutation.isPending}
-                      onSave={(payload) =>
-                        updateMcpMutation.mutate({ serverId: server.id, payload })
-                      }
-                      server={server}
-                    />
+                    <McpOAuthButton server={server} onChanged={refresh} />
+                    <McpConnectionDialog server={server} onChanged={refresh} />
                     <label className="flex cursor-pointer items-center gap-1.5 px-1 text-xs text-muted-foreground">
                       <Switch
                         aria-label={`启用或禁用 ${server.display_name}`}
                         checked={server.enabled}
-                        disabled={decide.isPending || revoke.isPending}
+                        disabled={decide.isPending || revoke.isPending || !server.current_snapshot_id}
                         onCheckedChange={(checked) => {
                           if (checked) {
                             decide.mutate({

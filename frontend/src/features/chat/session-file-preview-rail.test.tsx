@@ -7,6 +7,7 @@ import { listSessionArchive, readSessionArchiveEntry, readWorkspaceFile } from "
 import { renderWithProviders } from "@/test/render";
 import type { SessionFile } from "@/types/files";
 import { SessionFilePreviewRail } from "./right-rail-panels";
+import { SessionFilePreviewTab } from "./session-file-preview";
 import { sessionFilePath } from "@/lib/session-files";
 
 vi.mock("@/api", () => ({ listSessionFiles: vi.fn() }));
@@ -24,6 +25,20 @@ const fixtures = [file("index.html", "dist/index.html"), file("index.html", "src
 beforeEach(() => { vi.mocked(listSessionFiles).mockResolvedValue(fixtures); });
 
 describe("session file directory and preview", () => {
+  it("restores the last preview scroll position after its tab unmounts", () => {
+    const item = file("long.txt");
+    const view = renderWithProviders(<SessionFilePreviewTab workspaceId="ws" sessionId="one" file={item} />);
+    const body = document.querySelector(".session-file-preview-panel > .right-rail-files__preview-body") as HTMLElement;
+    body.scrollTop = 640;
+    fireEvent.scroll(body);
+    expect(localStorage.getItem(`learngraph:session-file-preview-scroll:v1:${JSON.stringify(["ws", "one", "long.txt"])}`)).toBe("640");
+
+    view.unmount();
+    renderWithProviders(<SessionFilePreviewTab workspaceId="ws" sessionId="one" file={item} />);
+    const restored = document.querySelector(".session-file-preview-panel > .right-rail-files__preview-body") as HTMLElement;
+    expect(restored.scrollTop).toBe(640);
+  });
+
   it("starts with a directory, opens a full-rail preview and returns to the same expanded folder", async () => {
     const user = userEvent.setup();
     renderWithProviders(<SessionFilePreviewRail workspaceId="ws" sessionId="one" />);

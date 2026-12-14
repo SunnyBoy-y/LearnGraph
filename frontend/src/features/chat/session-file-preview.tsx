@@ -2,7 +2,7 @@ import { getLocale as uiLocale } from '@/lib/i18n'
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronDown, ChevronRight, ChevronUp, Download, Folder, GitFork, LoaderCircle, Maximize2, MessageSquareText, Minus, Pin, Plus, RefreshCw, Sparkles, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { downloadFile, fileStreamUrl, listSessionArchive, readSessionArchiveEntry, readWorkspaceFile, workspaceFileStream, type SessionArchiveLocation } from "@/api/files";
 import { getMaterialReadingSummary, updateMaterialReadingState } from "@/api/node-resources";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
@@ -24,6 +24,8 @@ const svgFile = (name: string, mime = "") => /\.svg$/i.test(name) || mime === "i
 const zipFile = (name: string, mime = "") => /\.zip$/i.test(name) || ["application/zip", "application/x-zip-compressed"].includes(mime);
 const errorText = (reason: unknown) => reason instanceof Error ? reason.message : translateUi("无法读取文件", "Unable to read file");
 const ARCHIVE_PREVIEW_KINDS = new Set(["text", "html", "image", "pdf", "word", "spreadsheet", "powerpoint", "rtf", "epub", "audio", "video"]);
+const previewScrollStorageKey = (workspaceId: string, sessionId: string, file: SessionFile) =>
+  `learngraph:session-file-preview-scroll:v1:${JSON.stringify([workspaceId, sessionId, sessionFileKey(file)])}`;
 
 function saveBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
@@ -255,6 +257,8 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId
   const [syncSaved, setSyncSaved] = useState<boolean>(false);
   const restoredRef = useRef<string>("");
   const saveTimerRef = useRef<number | undefined>(undefined);
+  const previewBodyRef = useRef<HTMLDivElement>(null);
+  const scrollStorageKey = previewScrollStorageKey(workspaceId, sessionId, file);
   const readingExcluded = useSyncExternalStore(
     workspaceContextBridge.subscribe,
     () => workspaceContextBridge.getState().excludedReadingFiles.has(resourceId),
@@ -267,6 +271,24 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId
     catch (error) { toast.error(errorText(error)); }
     finally { setDownloading(false); }
   };
+
+  useLayoutEffect(() => {
+    const body = previewBodyRef.current;
+    if (!body) return;
+    try {
+      const saved = Number(window.localStorage.getItem(scrollStorageKey));
+      if (Number.isFinite(saved) && saved >= 0) body.scrollTop = saved;
+    } catch { /* Optional reading-position persistence. */ }
+    const save = () => {
+      try { window.localStorage.setItem(scrollStorageKey, String(body.scrollTop)); }
+      catch { /* Optional reading-position persistence. */ }
+    };
+    body.addEventListener("scroll", save, { passive: true });
+    return () => {
+      save();
+      body.removeEventListener("scroll", save);
+    };
+  }, [scrollStorageKey]);
 
   const readingSummary = useQuery({
     queryKey: ["workspaces", workspaceId, "material-reading-summary", file.file_id, isPdfLike ? pdfPage : undefined],
@@ -415,7 +437,7 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId
         </div>
       </div>
     ) : null}
-    <div className="right-rail-files__preview-body">
+    <div className="right-rail-files__preview-body" ref={previewBodyRef}>
       <SessionFilePreview
         workspaceId={workspaceId}
         sessionId={sessionId}

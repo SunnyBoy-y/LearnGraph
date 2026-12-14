@@ -267,6 +267,29 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.agent.state["releases"][0]["version"], "v1.10.0")
         self.assertIsNone(self.agent.state["check_error"])
 
+    def test_public_redirect_preserves_tag_and_derives_registry(self):
+        response = io.BytesIO()
+        response.geturl = lambda: 'https://github.com/SunnyBoy-y/LearnGraph/releases/tag/v1.2'
+        with patch.dict(os.environ, {'LEARNGRAPH_UPDATE_GITHUB_TOKEN': ''}), patch('updater.agent.urlopen',
+                side_effect=[HTTPError('url', 429, 'limit', {}, None), response]):
+            self.agent.check()
+        data = self.agent.snapshot()
+        self.assertIsNone(data['check_error'])
+        self.assertEqual(data['latest']['image'], 'ghcr.io/sunnyboy-y/learngraph:v1.2')
+        self.assertTrue(data['has_update'])
+
+    def test_pull_failure_before_backup_can_retry(self):
+        def fail_pull(args, timeout=60):
+            if args[0] == 'pull':
+                raise UpdateError('pull failed', 503)
+            return ''
+        with patch.object(self.agent, 'command', side_effect=fail_pull):
+            job = self.submit_sync(target='v1.1.0')
+        self.assertEqual(job['status'], 'failed')
+        self.assertNotIn('v1.1.0', self.agent.state['failed_versions'])
+        self.assertNotIn(['backup'], self.agent.operations)
+        self.assertEqual(self.agent.running, 'old')
+
     def test_rate_limit_preserves_cache_and_prevents_automatic_install(self):
         with patch("updater.agent.urlopen", side_effect=HTTPError("url", 403, "limit", {}, None)):
             self.agent.check()

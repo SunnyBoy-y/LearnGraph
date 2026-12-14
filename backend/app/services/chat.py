@@ -69,6 +69,7 @@ from app.prompts.compiler import (
     build_style_instructions,
     normalize_response_style,
 )
+from app.services.emoji_semantics import append_emoji_semantics
 from app.domain.schemas.chat import (
     BranchRequest,
     ConceptBranchCreateRequest,
@@ -3452,7 +3453,7 @@ class ChatService:
             parts = [static_instructions, dynamic_turn_notes, authorized_context]
             return "\n\n".join(part for part in parts if part), None
         if not history:
-            prompt = f"{current_label}：\n{current_content}"
+            prompt = f"{current_label}：\n{append_emoji_semantics(current_content)}"
             body = "\n\n".join(part for part in (dynamic_turn_notes, authorized_context, prompt) if part)
             return f"{static_instructions}\n\n{body}", None
         existing_summary_match = self._latest_prefix_summary(session_id, history)
@@ -3472,7 +3473,8 @@ class ChatService:
             full_with_context + current_content + static_instructions
         ) < int(input_budget * self._context_compaction_ratio(agent_mode)):
             tail_context = "\n\n".join(part for part in (dynamic_turn_notes, authorized_context) if part)
-            tail = f"{tail_context}\n\n{current_label}：\n{current_content}" if tail_context else f"{current_label}：\n{current_content}"
+            labeled_current = append_emoji_semantics(current_content)
+            tail = f"{tail_context}\n\n{current_label}：\n{labeled_current}" if tail_context else f"{current_label}：\n{labeled_current}"
             history_header = "会话历史：\n" if not summary_prefix_block else ""
             return (
                 f"{static_instructions}\n\n{history_header}{full}\n\n{tail}",
@@ -3501,7 +3503,7 @@ class ChatService:
         prompt = f"较早会话结构摘要：\n{summary_text}{rehydration_block}\n\n最近完整消息：\n{recent_text}"
         if tail_context:
             prompt += f"\n\n{tail_context}"
-        prompt += f"\n\n{current_label}：\n{current_content}"
+        prompt += f"\n\n{current_label}：\n{append_emoji_semantics(current_content)}"
         return f"{static_instructions}\n\n{prompt}", summary
 
     def _latest_prefix_summary(
@@ -4106,8 +4108,9 @@ class ChatService:
         if recovery_state:
             messages.append(ProviderChatMessage(role="user", content=recovery_state, context_kind="working_state"))
         continuation = is_goal_continuation(getattr(self, "turn_origin", None))
-        model_content = goal_continuation_content(current_content) if continuation else (
-            with_turn_timestamp(current_content, user_sent_at) if durable_clock and user_sent_at is not None else current_content
+        enriched_content = current_content if continuation else append_emoji_semantics(current_content)
+        model_content = goal_continuation_content(enriched_content) if continuation else (
+            with_turn_timestamp(enriched_content, user_sent_at) if durable_clock and user_sent_at is not None else enriched_content
         )
         messages.append(ProviderChatMessage(role="user", content=model_content,
                                             context_kind="goal_continuation" if continuation else None))

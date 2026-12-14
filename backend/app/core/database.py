@@ -1361,8 +1361,8 @@ def _apply_sqlite_subapp_persistence_migration() -> None:
 # Current schema revision identifier.  Bump this whenever an additive or
 # destructive migration is applied (via apply_schema_migrations) so the startup
 # check catches stale databases before they cause data integrity issues.
-CURRENT_SCHEMA_REVISION = "v1.30.0"
-CURRENT_SCHEMA_DESCRIPTION = "Durable chat goal verification checkpoints and progress audit"
+CURRENT_SCHEMA_REVISION = "v1.31.0"
+CURRENT_SCHEMA_DESCRIPTION = "MCP connection preferences and encrypted HTTP headers"
 
 
 def _compute_schema_checksum() -> str:
@@ -1990,6 +1990,8 @@ def _apply_sqlite_additive_migrations(connection: Any = None) -> None:
         },
         # P2-B reviewed stdio launch specification on existing MCP servers.
         "mcp_servers": {
+            "headers_ciphertext": "TEXT",
+            "connection_json": "JSON",
             "runner_image_digest": "VARCHAR(100)",
             "launch_command": "JSON NOT NULL DEFAULT '[]'",
             "launch_spec_hash": "VARCHAR(64)",

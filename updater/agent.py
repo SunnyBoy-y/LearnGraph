@@ -198,10 +198,22 @@ class Agent:
             has_update = bool(latest and version(latest["version"]) > version(current["version"]))
         except ValueError:
             has_update = False
-        return {"enabled": True, "repository": self.repository, "current": current,
+        if latest:
+            latest['image'] = f"{self.image}:{latest['version']}"
+        return {"enabled": True, "runtime_mode": "docker", "repository": self.repository, "current": current,
                 "latest": latest, "has_update": has_update, "auto_install": state["auto_install"],
                 "checked_at": state["checked_at"], "check_error": state["check_error"],
                 "deployment_error": error, "jobs": list(reversed(state["jobs"]))}
+
+    def latest_public_release(self) -> dict:
+        # Never send API credentials to the public fallback.
+        base = f'https://github.com/{self.repository}/releases'
+        with urlopen(Request(base + '/latest', headers={'User-Agent': 'LearnGraph-Updater'}), timeout=8) as response:
+            url = response.geturl()
+            tag = url.removeprefix(base + '/tag/')
+            if url != base + '/tag/' + tag or not VERSION.fullmatch(tag):
+                raise ValueError('Invalid stable tag')
+            return {'version': tag, 'url': url, 'notes': '', 'published_at': None}
 
     def check(self) -> None:
         # One conditional request at a time, including manual checks.
@@ -214,8 +226,13 @@ class Agent:
                 headers["Authorization"] = "Bearer " + os.environ["LEARNGRAPH_UPDATE_GITHUB_TOKEN"]
             try:
                 request = Request(f"https://api.github.com/repos/{self.repository}/releases?per_page=100", headers=headers)
-                with urlopen(request, timeout=20) as response:
-                    payload = json.load(response)
+                with urlopen(request, timeout=12) as response:
+                    raw = response.read(8 * 1024 * 1024 + 1)
+                    if len(raw) > 8 * 1024 * 1024:
+                        raise ValueError('Release response too large')
+                    payload = json.loads(raw)
+                    if not isinstance(payload, list):
+                        raise ValueError('Invalid release feed')
                     releases = []
                     for release in payload:
                         tag = release.get("tag_name", "")
@@ -229,10 +246,17 @@ class Agent:
                         self.state.update(releases=releases, etag=response.headers.get("ETag"))
             except HTTPError as exc:
                 if exc.code != 304:
+                    try:
+                        if exc.code not in (403, 429) or 'Authorization' in headers:
+                            raise
+                        latest = self.latest_public_release()
+                    except (OSError, ValueError, AttributeError, TypeError):
+                        with self.lock:
+                            self.state.update(check_error=f"GitHub Release 检查失败（HTTP {exc.code}）", checked_at=now())
+                            self.save()
+                        return
                     with self.lock:
-                        self.state.update(check_error=f"GitHub Release 检查失败（HTTP {exc.code}）", checked_at=now())
-                        self.save()
-                    return
+                        self.state.update(releases=[latest], etag=None)
             except (URLError, OSError, ValueError, TypeError, AttributeError):
                 with self.lock:
                     self.state.update(check_error="GitHub Release 检查失败，请检查网络", checked_at=now())
@@ -268,6 +292,8 @@ class Agent:
                 target = rollback["previous_version"]
                 # A deliberate downgrade must not be undone by the next poll.
                 self.state["auto_install"] = False
+            elif self.state.get('check_error'):
+                raise UpdateError('请先重新检查 GitHub Release，不能使用过期的版本列表升级')
             elif not any(release["version"] == target for release in self.state["releases"]):
                 raise UpdateError("目标必须是已检测到的正式 GitHub Release", 422)
             job = {"id": secrets.token_hex(12), "request_id": request_id, "target_version": target,
@@ -477,7 +503,11 @@ finally:
         except Exception as exc:
             message = str(exc) if isinstance(exc, (UpdateError, ValueError)) else "更新器发生内部错误"
             with self.lock:
-                if job["kind"] == "update":
+                # CI can publish a release before its image. Allow retries only
+                # before any mutation and never for a failed label validation.
+                if job['status'] == 'pulling' and isinstance(exc, UpdateError) and exc.status == 503:
+                    message = '镜像尚未就绪或无法拉取，请检查仓库权限和网络。未切换服务，可稍后重试。'
+                elif job["kind"] == "update":
                     self.state["failed_versions"] = list(set(self.state["failed_versions"] + [job["target_version"]]))
                 job["error"] = message
                 self.save()
@@ -620,6 +650,7 @@ def process_lock(path: Path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-dir", type=Path, default=Path.cwd())
+    parser.add_argument('--sidecar', action='store_true', help='Keep image override in the updater state directory')
     parser.add_argument("--repository", default="SunnyBoy-y/LearnGraph")
     parser.add_argument("--image", default="ghcr.io/sunnyboy-y/learngraph")
     parser.add_argument("--compose-file", action="append", help="Repeat in the original deployment order")
@@ -635,6 +666,8 @@ def main():
     state_dir.mkdir(parents=True, exist_ok=True)
     with process_lock(state_dir / "agent.lock"):
         agent = Agent(args.project_dir, args.repository, args.image, args.compose_file, backup_timeout=args.backup_timeout)
+        if args.sidecar:
+            agent.override = state_dir / 'images.json'
         if args.init_only:
             print("Updater credential initialized at data/updater/token; no container was changed.")
             return

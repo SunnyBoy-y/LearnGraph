@@ -438,6 +438,8 @@ class AgentToolRuntime:
         definitions.append(location_tool_definition())
         from app.services.learning_resource_tools import tool_definitions as resource_tool_definitions
         definitions.extend(resource_tool_definitions())
+        from app.services.study_notes import note_tools
+        definitions.extend(note_tools())
         if web_search_enabled:
             definitions.extend(information_tool_definitions())
             # Independent of AnySearch; the existing route gate still applies.
@@ -3589,6 +3591,11 @@ class AgentToolRuntime:
                 if name in desktop_coding.TOOL_NAMES:
                     return desktop_coding.execute(self, name, arguments, session_id=chat_session_id, turn_id=source_message_id, cancel_check=desktop_turn_cancelled)
             from app.services.learning_resource_tools import RESOURCE_TOOL_NAMES, execute_resource_tool
+            if name in {"list_study_notes", "read_study_note", "suggest_study_note"}:
+                from app.services.study_notes import Notes
+                notes = Notes(self.extensions.db, self.workspace_id, self.actor_id)
+                result, images = notes.run_tool(name, arguments)
+                return self._success(result, {"tool": name, "model_image_parts": images}, [])
             if name in RESOURCE_TOOL_NAMES:
                 result = execute_resource_tool(
                     db=self.extensions.db,

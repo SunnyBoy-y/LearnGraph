@@ -21,14 +21,19 @@ export interface MCPServerManifest {
 }
 
 export interface MCPServerCreate {
-  server_key: string;
+  server_key?: string;
   display_name: string;
-  source: string;
-  version: string;
-  transport: "streamable_http" | "stdio";
+  source?: string;
+  version?: string;
+  transport: "streamable_http" | "stdio" | "legacy_http_sse";
+  headers?: Record<string, string>;
+  auth_mode?: "none" | "oauth2.1";
+  scope?: string | null;
+  client_id?: string | null;
+  command?: string[];
   endpoint_url?: string | null;
   bearer_token?: string;
-  manifest: MCPServerManifest;
+  manifest?: MCPServerManifest;
   agent_auto_invoke?: boolean;
 }
 
@@ -52,6 +57,11 @@ export interface MCPServer {
   endpoint_url: string | null;
   auth_configured: boolean;
   auth_masked: string | null;
+  header_names?: string[];
+  auth_mode?: "none" | "oauth2.1";
+  scope?: string | null;
+  client_id?: string | null;
+  oauth_pending?: boolean;
   manifest_json: UnknownRecord;
   manifest_hash: string;
   requested_tools: string[];

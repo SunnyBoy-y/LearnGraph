@@ -1,7 +1,7 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.8.1",
   "type": "module",
   "scripts": {
     "predev": "node scripts/build-code-trainer.mjs",
@@ -17,9 +17,14 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@blocknote/core": "^0.57.1",
+    "@blocknote/mantine": "^0.57.1",
+    "@blocknote/react": "^0.57.1",
     "@fontsource-variable/geist": "^5.2.9",
     "@jitl/quickjs-singlefile-browser-release-sync": "^0.32.0",
     "@jitsi/rnnoise-wasm": "0.2.1",
+    "@mantine/core": "^9.9.1",
+    "@mantine/hooks": "^9.9.1",
     "@radix-ui/react-use-controllable-state": "^1.2.3",
     "@sapphi-red/web-noise-suppressor": "0.4.1",
     "@streamdown/cjk": "^1.0.3",

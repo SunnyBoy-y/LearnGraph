@@ -8,7 +8,7 @@ on:
       - ".dockerignore"
       - "docker-compose.yml"
       - "docker-compose.sandbox.yml"
-      - "docker-compose.updater.yml"
+      - "docker-compose.updater*.yml"
       - "updater/**"
       - "docker/**"
       - "frontend/**"
@@ -31,7 +31,7 @@ on:
       - ".dockerignore"
       - "docker-compose.yml"
       - "docker-compose.sandbox.yml"
-      - "docker-compose.updater.yml"
+      - "docker-compose.updater*.yml"
       - "updater/**"
       - "docker/**"
       - "frontend/**"
@@ -108,6 +108,12 @@ jobs:
 
       - name: Updater override is valid
         run: docker compose -f docker-compose.yml -f docker-compose.updater.yml config >/dev/null
+
+      - name: Check opt-in updater service and token bootstrap in isolation
+        run: |
+          LG_DEPLOY_DIR="$(pwd -P)" docker compose -f docker-compose.yml -f docker-compose.updater-service.yml config --quiet
+          docker build -t learngraph-updater:ci updater
+          docker run --rm --network none --read-only --cap-drop ALL --tmpfs /tmp -w /tmp learngraph-updater:ci --sidecar --init-only
 
       - name: Docker metadata
         id: meta

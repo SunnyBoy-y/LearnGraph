@@ -54,7 +54,26 @@ def test_all_update_endpoints_require_system_admin(api, method, path, body):
     proxy.assert_not_called()
 
 
-def test_disabled_updater_reports_installation_state(api):
+def test_docker_without_agent_can_check_not_install(api, monkeypatch):
+    from app.services import github_releases as feed
+    client, _, settings = api
+    settings.update_agent_url = None
+    monkeypatch.setattr(updates, 'running_in_container', lambda: True)
+    monkeypatch.setattr(feed, '_cache', {})
+    with patch.object(feed, 'fetch_releases', return_value=[{'tag_name':'v1.10'}, {'tag_name':'v1.9'},
+            {'tag_name':'v2.0', 'prerelease':True}, {'tag_name':'v3.0','draft':True}]) as fetch:
+        data = client.get('/api/v1/updates/status').json()
+        assert data['check_only'] and not data['enabled'] and data['has_update']
+        assert data['latest']['image'] == 'ghcr.io/sunnyboy-y/learngraph:v1.10'
+        client.get('/api/v1/updates/status')
+        assert fetch.call_count == 1
+        assert client.post('/api/v1/updates/check',json={}).status_code == 200
+        assert fetch.call_count == 2
+        assert client.post('/api/v1/updates/jobs',json={'version':'v1.10','request_id':'x'*16}).status_code == 503
+
+
+def test_disabled_updater_reports_installation_state(api, monkeypatch):
+    monkeypatch.setattr(updates, 'running_in_container', lambda: False)
     client, _, settings = api
     settings.update_agent_url = None
     response = client.get("/api/v1/updates/status")

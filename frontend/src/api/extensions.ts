@@ -45,7 +45,21 @@ export function listMcpServers(): Promise<MCPServer[]> {
 export function registerMcpServer(
   payload: MCPServerCreate,
 ): Promise<MCPServer> {
-  return apiClient.post<MCPServer, MCPServerCreate>("/mcp/servers", payload);
+  return apiClient.post<MCPServer, MCPServerCreate>("/mcp/servers", payload, { timeoutMs: 90_000 });
+}
+
+export function connectMcpOAuth(serverId: string) {
+  return apiClient.post<{ authorization_url: string }>(
+    `/mcp/servers/${encodeURIComponent(serverId)}/oauth/connect`, undefined, { timeoutMs: 60_000 },
+  );
+}
+
+export function approveMcpCommand(server: MCPServer) {
+  if (!server.launch_spec_hash) throw new Error("请先保存启动命令");
+  return apiClient.post(
+    `/mcp/servers/${encodeURIComponent(server.id)}/stdio-launch-spec/approve?expected_launch_spec_hash=${encodeURIComponent(server.launch_spec_hash)}`,
+    undefined, { timeoutMs: 90_000 },
+  );
 }
 
 export function listBuiltinNativeTools(): Promise<BuiltinNativeTool[]> {

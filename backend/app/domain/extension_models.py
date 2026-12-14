@@ -25,6 +25,8 @@ class MCPServer(Base, TimestampMixin, WorkspaceScopedMixin):
     version: Mapped[str] = mapped_column(String(80))
     transport: Mapped[str] = mapped_column(String(40), index=True)
     endpoint_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    headers_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    connection_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     auth_reference: Mapped[str | None] = mapped_column(String(36), nullable=True)
     manifest_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     manifest_hash: Mapped[str] = mapped_column(String(64), index=True)

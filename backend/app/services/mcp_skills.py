@@ -72,6 +72,9 @@ from app.providers.host_service_resolver import (
     sanitize_service_id,
 )
 from app.providers.remote.mcp_http import PROTOCOL_VERSION, StreamableHTTPMCPAdapter
+from app.providers.remote.mcp_sse import LegacySSEMCPAdapter
+from app.providers.mcp_metadata import MODERN_PROTOCOL_VERSION
+from app.services import mcp_connection
 from app.providers.remote.mcp_stdio import DockerStdioMCPRunner, StdioIsolatedMCPAdapter
 from app.repositories.audit import AuditRepository
 from app.repositories.extensions import (
@@ -2420,14 +2423,19 @@ class MCPAndSkillService:
     @staticmethod
     def transport_capabilities(settings: Settings | None = None) -> list[dict[str, Any]]:
         from app.services import desktop_shell
+        legacy = dict(transport="legacy_http_sse", available=True, protocol_version="2024-11-05",
+                      supported_protocol_versions=sorted(LegacySSEMCPAdapter.compatible_versions, reverse=True),
+                      supports_real_execution=True, supports_encrypted_bearer_reference=True,
+                      reason="Legacy HTTP+SSE uses an SSE stream and a same-origin message endpoint.")
         if settings is not None and desktop_shell.is_native_host(settings):
             return [
-                {'transport': 'streamable_http', 'available': True, 'protocol_version': PROTOCOL_VERSION,
+                {'transport': 'streamable_http', 'available': True, 'protocol_version': MODERN_PROTOCOL_VERSION,
                  'supports_real_execution': True, 'supports_encrypted_bearer_reference': True,
                  'reason': 'HTTP MCP is available with reviewed capabilities and authorization.'},
-                {'transport': 'stdio', 'available': True, 'protocol_version': PROTOCOL_VERSION,
+                {'transport': 'stdio', 'available': True, 'protocol_version': MODERN_PROTOCOL_VERSION,
                  'supports_real_execution': True, 'supports_encrypted_bearer_reference': False,
                  'reason': 'Windows native MCP executes automatically in the active EXE owner session with encrypted local configuration, reviewed launch approval, capability snapshots and tool authorization. Processes use the Windows user filesystem and network permissions. Docker is not used.'},
+                legacy,
             ]
         stdio = UnavailableStdioMCPAdapter()
         stdio_runner = DockerStdioMCPRunner(settings) if settings is not None else None
@@ -2474,6 +2482,7 @@ class MCPAndSkillService:
                 "supports_encrypted_bearer_reference": stdio_available,
                 "reason": stdio_reason,
             },
+            legacy,
         ]
 
     def list_servers(self) -> list[MCPServer]:
@@ -2490,10 +2499,16 @@ class MCPAndSkillService:
         from app.services.desktop_mcp import metadata
         credential = self._credential(server)
         snapshot = self._current_snapshot(server)
+        config = server.connection_json or {}
         return {
-            **server.__dict__,
+            **{key: value for key, value in server.__dict__.items() if key not in {"headers_ciphertext", "connection_json"}},
             'native_launch': metadata(self, server),
-            "auth_configured": credential is not None,
+            "auth_mode": config.get("auth_mode", "oauth2.1" if credential and credential.auth_kind == "oauth_authorization_code" else "none"),
+            "scope": config.get("scope"),
+            "client_id": config.get("client_id"),
+            "header_names": config.get("header_names", []),
+            "oauth_pending": bool(credential and credential.status == "pending"),
+            "auth_configured": bool(credential and credential.status == "active"),
             "auth_masked": credential.secret_masked if credential else None,
             "discovered_tools": [
                 str(tool.get("name") or "")
@@ -2515,14 +2530,19 @@ class MCPAndSkillService:
         self._validate_endpoint_shape(payload.transport, payload.endpoint_url)
         secret = payload.bearer_token.get_secret_value() if payload.bearer_token else None
         secret_fingerprint = hashlib.sha256(secret.encode("utf-8")).hexdigest()[:16] if secret else None
-        manifest = payload.manifest.model_dump(mode="json")
-        required_permissions = self._mcp_permissions(payload.manifest.requested_tools, payload.manifest.permissions)
+        config, ciphertext = mcp_connection.connection_settings(self.settings, payload, payload.transport, payload.endpoint_url)
+        launch = mcp_connection.launch_settings(self, payload.command) if payload.command else None
+        manifest = payload.manifest.model_dump(mode="json") if payload.manifest else {
+            "identity": payload.server_key, "schema_version": "1.0", "requested_tools": [],
+            "permissions": ["sandbox.execute"] if payload.transport == "stdio" else ["network"],
+        }
+        required_permissions = self._mcp_permissions(manifest["requested_tools"], manifest["permissions"])
         manifest_hash = self._mcp_manifest_hash(
             payload.source,
             payload.version,
             payload.transport,
             payload.endpoint_url,
-            manifest,
+            {**manifest, "connection": config} if not payload.manifest or ciphertext or payload.auth_mode else manifest,
             secret_fingerprint,
             payload.timeout_ms,
             payload.max_input_bytes,
@@ -2539,12 +2559,14 @@ class MCPAndSkillService:
                 transport=payload.transport,
                 endpoint_url=payload.endpoint_url.strip() if payload.endpoint_url else None,
                 manifest_json=manifest,
+                connection_json=config,
+                headers_ciphertext=ciphertext,
                 manifest_hash=manifest_hash,
-                requested_tools=payload.manifest.requested_tools,
+                requested_tools=manifest["requested_tools"],
                 required_permissions=required_permissions,
                 status="unavailable" if payload.transport == "stdio" else "registered",
                 enabled=False,
-                agent_auto_invoke=payload.agent_auto_invoke,
+                agent_auto_invoke=payload.agent_auto_invoke if "agent_auto_invoke" in payload.model_fields_set else payload.manifest is None,
                 timeout_ms=payload.timeout_ms,
                 max_input_bytes=payload.max_input_bytes,
                 max_result_bytes=payload.max_result_bytes,
@@ -2583,10 +2605,15 @@ class MCPAndSkillService:
         )
         self.db.commit()
         self.db.refresh(server)
-        return server
+        return mcp_connection.finish_configuration(self, server, payload.command, launch)
 
     def update_server(self, server_id: str, payload: MCPServerUpdateRequest) -> MCPServer:
         server = self.require_server(server_id)
+        if payload.display_name is not None and not payload.display_name.strip():
+            raise AppError(422, "mcp_name_required", "请输入 MCP 名称")
+        transport = payload.transport or server.transport
+        if (transport == "stdio") != (server.transport == "stdio"):
+            raise AppError(422, "mcp_transport_change", "切换子进程与 HTTP 时请新建连接")
         if server.transport == "stdio" and payload.bearer_token is not None:
             raise AppError(
                 422,
@@ -2594,11 +2621,23 @@ class MCPAndSkillService:
                 "stdio registrations cannot configure HTTP credentials in the host process",
             )
         endpoint = payload.endpoint_url if payload.endpoint_url is not None else server.endpoint_url
-        self._validate_endpoint_shape(server.transport, endpoint)
+        endpoint = endpoint.strip() if endpoint else endpoint
+        self._validate_endpoint_shape(transport, endpoint)
+        config, ciphertext = mcp_connection.connection_settings(self.settings, payload, transport, endpoint, server)
+        launch = None
+        if payload.command and (payload.command != server.launch_command or not server.launch_spec_hash):
+            launch = mcp_connection.launch_settings(self, payload.command)
         credential = self._credential(server)
         secret_fingerprint = credential.secret_fingerprint if credential else None
-        if payload.clear_bearer_token and credential:
+        reset_auth = endpoint != server.endpoint_url
+        if credential and credential.auth_kind == "oauth_authorization_code":
+            managed = (server.connection_json or {}).get("oauth") or payload.auth_mode is not None
+            reset_auth |= bool(managed and not config.get("oauth"))
+        elif credential:
+            reset_auth |= payload.headers is not None or config["auth_mode"] != "none"
+        if (payload.clear_bearer_token or reset_auth) and credential:
             self.credentials.delete(credential)
+            self.db.flush()
             server.auth_reference = None
             credential = None
             secret_fingerprint = None
@@ -2621,7 +2660,15 @@ class MCPAndSkillService:
                 credential.secret_masked = masked
                 credential.secret_fingerprint = fingerprint
             secret_fingerprint = fingerprint
-        manifest = payload.manifest.model_dump(mode="json")
+        manifest = payload.manifest.model_dump(mode="json") if payload.manifest else dict(server.manifest_json)
+        source, version = payload.source or server.source, payload.version or server.version
+        hash_manifest = dict(manifest)
+        if config["auto_discover"]:
+            hash_manifest["requested_tools"] = []
+        if config["auto_discover"] or ciphertext or payload.auth_mode:
+            hash_manifest["connection"] = {k: v for k, v in config.items() if k != "oauth"}
+        if config["auth_mode"] == "oauth2.1":
+            secret_fingerprint = None
         timeout_ms = payload.timeout_ms if payload.timeout_ms is not None else server.timeout_ms
         max_input_bytes = (
             payload.max_input_bytes
@@ -2639,11 +2686,11 @@ class MCPAndSkillService:
             else server.max_concurrency
         )
         new_hash = self._mcp_manifest_hash(
-            payload.source,
-            payload.version,
-            server.transport,
+            source,
+            version,
+            transport,
             endpoint,
-            manifest,
+            hash_manifest,
             secret_fingerprint,
             timeout_ms,
             max_input_bytes,
@@ -2652,14 +2699,17 @@ class MCPAndSkillService:
         )
         changed = new_hash != server.manifest_hash
         server.display_name = payload.display_name.strip() if payload.display_name else server.display_name
-        server.source = payload.source.strip()
-        server.version = payload.version.strip()
+        server.source = source.strip()
+        server.version = version.strip()
+        server.transport = transport
+        server.connection_json = config
+        server.headers_ciphertext = ciphertext
         server.endpoint_url = endpoint.strip() if endpoint else None
         server.manifest_json = manifest
         server.manifest_hash = new_hash
-        server.requested_tools = payload.manifest.requested_tools
+        server.requested_tools = manifest.get("requested_tools", [])
         server.required_permissions = self._mcp_permissions(
-            payload.manifest.requested_tools, payload.manifest.permissions
+            server.requested_tools, manifest.get("permissions", [])
         )
         server.timeout_ms = timeout_ms
         server.max_input_bytes = max_input_bytes
@@ -2670,6 +2720,10 @@ class MCPAndSkillService:
         if changed:
             self._supersede_grants("mcp_server", server.id)
             server.current_snapshot_id = None
+            if config["auto_discover"]:
+                server.requested_tools = []
+                server.manifest_json = {**manifest, "requested_tools": []}
+                server.required_permissions = self._mcp_permissions([], manifest.get("permissions", []))
             server.authorization_generation += 1
             server.enabled = False
             server.status = "unavailable" if server.transport == "stdio" else "registered"
@@ -2691,7 +2745,7 @@ class MCPAndSkillService:
         )
         self.db.commit()
         self.db.refresh(server)
-        return server
+        return mcp_connection.finish_configuration(self, server, payload.command, launch)
 
     def snapshots_for_server(self, server_id: str) -> list[MCPCapabilitySnapshot]:
         self.require_server(server_id)
@@ -2713,7 +2767,17 @@ class MCPAndSkillService:
         server.enabled = False
         self.db.flush()
         try:
-            probe = self._adapter(server).probe()
+            adapter = self._adapter(server)
+            probe = adapter.probe()
+            if server.headers_ciphertext or server.auth_reference:
+                from app.services.mcp_result import redact_echoes
+                from dataclasses import asdict
+                if isinstance(adapter, StreamableHTTPMCPAdapter):
+                    data = asdict(probe)
+                    secrets = [v for v in adapter.extra_headers.values() if len(v) >= 8]
+                    cleaned = redact_echoes(data, secrets, adapter.bearer_token)
+                    if cleaned != data:
+                        raise MCPProtocolFailure("MCP discovery returned sensitive connection data")
             tools = self._normalize_tools(probe.tools)
             resources = self._normalize_named_items(probe.resources, "resource")
             prompts = self._normalize_named_items(probe.prompts, "prompt")
@@ -2728,6 +2792,11 @@ class MCPAndSkillService:
             snapshot_hash = _hash(snapshot_payload)
             previous = self._current_snapshot(server)
             changed = previous is None or previous.snapshot_hash != snapshot_hash
+            if (server.connection_json or {}).get("auto_discover"):
+                names = [item["name"] for item in tools]
+                server.requested_tools = names
+                server.manifest_json = {**server.manifest_json, "requested_tools": names}
+                server.required_permissions = self._mcp_permissions(names, server.manifest_json.get("permissions", []))
             sequence = (
                 self.db.scalar(
                     select(func.coalesce(func.max(MCPCapabilitySnapshot.sequence), 0)).where(
@@ -2912,7 +2981,10 @@ class MCPAndSkillService:
                 http_status=exc.status_code,
                 details=exc.details,
             )
-        tool = next(item for item in snapshot.tools if item.get("name") == payload.tool_name)
+        tool = next((item for item in snapshot.tools if item.get("name") == payload.tool_name), None)
+        if tool is None:
+            self._fail_invocation(invocation, "mcp_tool_removed", "The MCP server no longer provides this tool",
+                                  status="denied", http_status=409)
         try:
             _validate_instance(tool["inputSchema"], arguments, "MCP tool arguments")
         except AppError as exc:
@@ -4120,12 +4192,13 @@ class MCPAndSkillService:
                 bridge_host = ""
             if bridge_host:
                 allow_private_hosts = frozenset({bridge_host})
-        extra_headers: dict[str, str] = {}
+        extra_headers = mcp_connection.read_headers(self.settings, server)
         if via_bridge:
             bridge_token = read_bridge_token(self.settings.host_bridge_token_file)
             if bridge_token:
-                extra_headers = {HOST_BRIDGE_TOKEN_HEADER: bridge_token}
-        return StreamableHTTPMCPAdapter(
+                extra_headers[HOST_BRIDGE_TOKEN_HEADER] = bridge_token
+        adapter = LegacySSEMCPAdapter if server.transport == "legacy_http_sse" else StreamableHTTPMCPAdapter
+        return adapter(
             endpoint_url,
             bearer_token=self._credential_secret(server),
             timeout_ms=min(server.timeout_ms, getattr(self, "execution_timeout_ms", server.timeout_ms)),
@@ -4174,9 +4247,17 @@ class MCPAndSkillService:
         if credential is None:
             if server.auth_reference:
                 raise MCPTransportUnavailable("MCP credential reference is unavailable")
+            if (server.connection_json or {}).get("auth_mode") == "oauth2.1":
+                raise MCPTransportUnavailable("请先完成 OAuth 2.1 授权")
             return None
         if credential.auth_kind == "oauth_authorization_code":
-            token = self.oauth_lifecycle().runner_only_token(server, audience="mcp-http-client")
+            if credential.status != "active":
+                raise MCPTransportUnavailable("请完成 OAuth 2.1 授权")
+            lifecycle = self.oauth_lifecycle()
+            discovered = (server.connection_json or {}).get("oauth")
+            if discovered and credential.expires_at and credential.refresh_token_ciphertext:
+                lifecycle.refresh_access_token(server, token_endpoint=discovered["token_endpoint"], refresh_before_seconds=30)
+            token = lifecycle.runner_only_token(server, audience="mcp-http-client")
             if token is None:
                 raise MCPTransportUnavailable("MCP OAuth credential is expired or revoked")
             return token["access_token"]
@@ -4411,7 +4492,11 @@ class MCPAndSkillService:
                     "stdio commands are not accepted without an isolated runner",
                 )
             return
-        parsed = urlsplit((endpoint_url or "").strip())
+        try:
+            parsed = urlsplit((endpoint_url or "").strip())
+            _ = parsed.port
+        except ValueError as exc:
+            raise AppError(422, "invalid_mcp_endpoint", "MCP endpoint URL is invalid") from exc
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise AppError(
                 422,
