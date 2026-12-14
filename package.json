@@ -1,6 +1,6 @@
 {
   "name": "learngraph-workspace",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "private": true,
   "description": "Root-level development commands for the LearnGraph frontend and backend.",
   "engines": {
