@@ -14,6 +14,11 @@ PY_VERSION="3.12.11"
 APP="$DESKTOP/build/macos/Build/Products/Release/LearnGraph.app"
 UI="$DESKTOP/build/macos-ui"
 
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "desktop/package-macos.sh builds the macOS app and only runs on macOS." >&2
+  exit 1
+fi
+
 reuse_frontend=0
 if [[ "${1:-}" == "--reuse-frontend" ]]; then
   reuse_frontend=1
@@ -57,15 +62,23 @@ PY="$HOST/python/bin/python3"
 SITE="$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 
 REQ="$DESKTOP/build/requirements-$$.txt"
+trap 'rm -f "$REQ"' EXIT
 (
   cd "$BACKEND"
   uv export --frozen --no-dev --no-emit-project --no-editable --output-file "$REQ"
 )
 uv pip install --python "$PY" --target "$SITE" --require-hashes -r "$REQ"
-rm -f "$REQ"
 
 cp -R "$BACKEND/app" "$HOST/app"
 find "$HOST/app" -name __pycache__ -type d -prune -exec rm -rf {} +
+# Precompile the imports the workspace needs on first launch; the signed app
+# bundle and its resources are read-only, so runtime bytecode writes cannot
+# land there.
+HOT=("$HOST/app")
+for module in sqlalchemy fastapi uvicorn starlette pydantic anyio alembic httpx httpcore; do
+  [[ -d "$SITE/$module" ]] && HOT+=("$SITE/$module")
+done
+"$PY" -I -m compileall -q -j 4 --invalidation-mode unchecked-hash -s "$HOST" "${HOT[@]}"
 # Reuse the bounded MCP protocol without copying container scripts or images.
 mkdir -p "$HOST/sandbox"
 cp "$BACKEND/sandbox/mcp_session.py" "$HOST/sandbox/"

@@ -67,7 +67,6 @@ def readiness(settings, workspace_id, actor_id, session_id, *, authorized):
 
     runtime = NS(settings=settings, workspace_id=workspace_id, actor_id=actor_id,
                  extensions=NS(principal=NS(session_id=session_id)))
-    platform = "windows_native" if os.name == "nt" else "macos_unavailable"
     allowed = bool(authorized and desktop_shell.enabled(runtime))
     available = False
     if allowed:

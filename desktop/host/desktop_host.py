@@ -16,7 +16,7 @@ from starlette.responses import HTMLResponse, PlainTextResponse
 from starlette.requests import HTTPConnection
 from starlette.concurrency import run_in_threadpool
 
-if os.name != "nt":
+if sys.platform == "darwin":
     import mimetypes
 
     # App Sandbox denies /etc/apache2/mime.types; built-in types plus the one

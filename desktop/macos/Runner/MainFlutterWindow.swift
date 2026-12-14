@@ -141,11 +141,30 @@ extension MainFlutterWindow: WKNavigationDelegate {
     decidePolicyFor navigationAction: WKNavigationAction,
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
   ) {
+    // Downloads (blob exports, Content-Disposition) must not replace the
+    // workspace document; hand them to WKDownloadDelegate.
+    if navigationAction.shouldPerformDownload {
+      decisionHandler(.download)
+      return
+    }
+    // Subframes carry document previews (blob: PDF/EPUB, data: images) and
+    // embeds. Only the main document must stay on the launched origin.
+    if navigationAction.targetFrame?.isMainFrame == false {
+      decisionHandler(.allow)
+      return
+    }
     guard let url = navigationAction.request.url else {
       decisionHandler(.cancel)
       return
     }
     if isWorkspaceOrigin(url) {
+      decisionHandler(.allow)
+      return
+    }
+    // Blob and data documents belong to this workspace (previews, exports).
+    // Allowing them lets WebKit hand real downloads to WKDownloadDelegate;
+    // treating them as external links would block the download instead.
+    if let scheme = url.scheme?.lowercased(), ["blob", "data"].contains(scheme) {
       decisionHandler(.allow)
       return
     }
@@ -160,7 +179,9 @@ extension MainFlutterWindow: WKNavigationDelegate {
     decidePolicyFor navigationResponse: WKNavigationResponse,
     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
   ) {
-    if let http = navigationResponse.response as? HTTPURLResponse, http.statusCode >= 400 {
+    if navigationResponse.isForMainFrame,
+       let http = navigationResponse.response as? HTTPURLResponse,
+       http.statusCode >= 400 {
       decisionHandler(.cancel)
       fail("工作区服务器返回 HTTP \(http.statusCode)。请检查本地服务后重试。")
       return
@@ -208,5 +229,67 @@ extension MainFlutterWindow: WKUIDelegate {
       offerExternalLink(url)
     }
     return nil
+  }
+
+  /// The voice tutor records from the local workspace only; no other page can
+  /// reach this view, and the call is refused for camera access.
+  func webView(
+    _ webView: WKWebView,
+    requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+    initiatedByFrame frame: WKFrameInfo,
+    type: WKMediaCaptureType,
+    decisionHandler: @escaping (WKPermissionDecision) -> Void
+  ) {
+    let trusted = origin.protocol == workspaceURL?.scheme
+      && origin.host == workspaceURL?.host
+      && origin.port == workspaceURL?.port
+    decisionHandler(trusted && type == .microphone ? .grant : .deny)
+  }
+}
+
+/// WebKit cancels a download unless a delegate picks its destination. The UI
+/// exports through blob: links, so this saves them like a browser would.
+extension MainFlutterWindow: WKDownloadDelegate {
+  func webView(
+    _ webView: WKWebView,
+    navigationAction: WKNavigationAction,
+    didBecome download: WKDownload
+  ) {
+    download.delegate = self
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    navigationResponse: WKNavigationResponse,
+    didBecome download: WKDownload
+  ) {
+    download.delegate = self
+  }
+
+  func download(
+    _ download: WKDownload,
+    decideDestinationUsing response: URLResponse,
+    suggestedFilename: String,
+    completionHandler: @escaping (URL?) -> Void
+  ) {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = suggestedFilename
+    panel.canCreateDirectories = true
+    panel.beginSheetModal(for: self) { result in
+      completionHandler(result == .OK ? panel.url : nil)
+    }
+  }
+
+  func download(
+    _ download: WKDownload,
+    didFailWithError error: Error,
+    resumeData: Data?
+  ) {
+    let alert = NSAlert()
+    alert.messageText = "LearnGraph"
+    alert.informativeText = "下载失败（\(error.localizedDescription)）。"
+    alert.alertStyle = .warning
+    alert.addButton(withTitle: "好")
+    alert.beginSheetModal(for: self)
   }
 }
