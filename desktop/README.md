@@ -11,9 +11,9 @@ desktop/package-macos.sh                 # 重建 React 前端并打包
 desktop/package-macos.sh --reuse-frontend # 复用 desktop/build/macos-ui
 ```
 
-脚本按 `VERSION` 构建 `desktop/build/macos/Build/Products/Release/LearnGraph.app`，并把固定版本 CPython、FastAPI 服务、前端 React 资源和运行库放进应用内的 `Contents/Resources/desktop-host/`。产物使用临时签名，未完成开发者签名和公证，公开分发前需补齐。`flutter run -d macos` 只启动 Flutter 外壳，缺少 `desktop-host` 时会在启动页提示。
+脚本生成 `desktop/build/macos/Build/Products/Release/LearnGraph.app`，并把固定版本 CPython、FastAPI 服务、前端 React 资源和运行库放进应用内的 `Contents/Resources/desktop-host/`，同时带上仓库的 `VERSION` 文件。产物按构建机的 CPU 架构生成，不是通用二进制；使用临时签名，未完成开发者签名和公证，公开分发前需补齐。`flutter run -d macos` 只启动 Flutter 外壳，缺少 `desktop-host` 时会在启动页提示。
 
-未标记安装的数据保存在 `~/Library/Application Support/LearnGraphDesktop`；应用沙盒下由系统改写到应用容器内。服务仅监听 `127.0.0.1`。macOS 版本保留共享 React/Python、本地单用户服务、独立 profile 和回环边界，以下 Windows 能力在 macOS 上明确不可用，后端会报告 `platform: macos` 与 `desktop_shell_unsupported_platform`，不会伪装成 macOS shell，也不会回退 Docker：
+未标记安装的数据保存在 `~/Library/Application Support/LearnGraphDesktop`；应用沙盒下由系统改写到应用容器内。服务仅监听 `127.0.0.1`。工作区的上传和导出使用系统文件面板，应用只能读取你选中的文件并写入你指定的位置，不会扫描其他本机文件；语音导师首次录音时由 macOS 请求麦克风权限。macOS 版本保留共享 React/Python、本地单用户服务、独立 profile 和回环边界，以下 Windows 能力在 macOS 上明确不可用，后端会报告 `platform: macos` 与 `desktop_shell_unsupported_platform`，不会伪装成 macOS shell，也不会回退 Docker：
 
 - PowerShell/CMD 原生命令、预设终端动作与 Windows 进程树清理；
 - 绑定本机项目目录、本机文件树与实时文件预览；

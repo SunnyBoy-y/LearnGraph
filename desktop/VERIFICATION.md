@@ -1,5 +1,20 @@
 # Windows Desktop Verification
 
+## macOS Desktop Checkpoint: 2026-12-14
+
+This checkpoint keeps the same single-user contract and closes the WKWebView gaps a source build hits: document subframes, downloads, file uploads and microphone capture.
+
+Built and observed on macOS 27.2.1 with Xcode 27.2, Apple silicon:
+
+- `desktop/package-macos.sh --reuse-frontend` produced a 606 MB `LearnGraph.app`. `codesign --verify --strict` reports it valid on disk; the main bundle carries app-sandbox, network client/server, user-selected read-write and audio-input entitlements. The payload precompiles the app package and hot dependencies with `compileall` because the signed bundle is read-only. The packaging script now refuses non-Darwin hosts and removes its exported requirements file on exit.
+- Starting the complete app under App Sandbox wrote `Application startup complete`, and the React workspace loaded in the WKWebView, observed by screenshot with no model configured. The 130 backend desktop tests passed with 195 skipped on macOS; `flutter analyze` and all 8 Dart tests passed; `tsc -b`, the deployment-profile and updates-page tests (12) and `oxlint` passed on Node 22. Node 26 breaks the existing vitest localStorage setup, so the frontend checks used Node 22.
+- WKWebView probes on this machine showed that blob downloads reach `WKDownload` only when a `WKDownloadDelegate` picks a destination (without one WebKit cancels), and that subframe navigations (`blob:`, `about:`) reach `decidePolicyFor navigationAction` with `isMainFrame == false`. The runner now allows subframes, saves downloads through `NSSavePanel`, grants microphone capture only to the launched origin, and declares the matching sandbox entitlements plus `NSMicrophoneUsageDescription`.
+- A blob export first became an external-link prompt, because the navigation policy cancelled the blob URL before WebKit could treat it as a download. The policy now checks `navigationAction.shouldPerformDownload` and hands those actions to the download delegate. Retested in the packaged app with an injected blob export: the native save panel appeared with the suggested filename `learngraph-download-probe`; the save was cancelled, so no file was written. The injected probe page was removed before the final build.
+- Launch regression found and fixed: the shell service worker intercepted `/__desktop/start/<ticket>`. With an installed worker, WebKit fetched the single-use ticket twice and the second request failed the launch with `invalid_start_ticket`. Excluding the launch path from the worker produced exactly one ticket request on the following launch, measured by counting host log lines across two launches with the original and the fixed worker. Any WebView that preloads intercepted navigations can hit this, not only macOS.
+- After rebuilding the UI and payload with the fix, two consecutive launches reached the workspace with one ticket request each.
+
+Not verified: notarized distribution, a first launch by a different macOS user, and clicking through upload and voice in the GUI. The download path was exercised in the packaged app with an injected blob export, while upload relies on the user-selected entitlement without an end-to-end picker test. The macOS-native shell, project/file and update features remain deliberately unavailable. `com.learngraph.desktop` remains a placeholder bundle identifier.
+
 ## macOS Desktop Checkpoint: 2026-12-13
 
 This slice adds a macOS Flutter runner while keeping the desktop contract: shared React/Python sources, one local single-user profile, a loopback-only host, and no Docker fallback. It does not port Windows-native execution.

@@ -40,7 +40,7 @@
 | Version | Best for | How it works |
 | --- | --- | --- |
 | **Windows desktop (EXE)** | **Best for one person on one PC** | Study directly from files on your computer. No server setup required. |
-| **macOS desktop (source build)** | **Best for one person on a Mac** | Same local single-user workspace. Build it with `desktop/package-macos.sh`; no prebuilt release yet. |
+| **macOS desktop (source build)** | **Best for one person on a Mac** | The same local single-user workspace, with file upload and export through system dialogs. Local project folders and native commands are not available yet. Build it with `desktop/package-macos.sh`; no prebuilt release yet. |
 | **Self-hosted server (Docker)** | Multiple users | Deploy once on a server. Each person signs in with their own account. |
 | **Android client (APK)** | Mobile access | Connect to an existing LearnGraph server running in Docker. The APK does not run on its own. |
 
