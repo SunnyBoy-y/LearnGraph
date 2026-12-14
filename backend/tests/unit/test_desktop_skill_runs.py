@@ -2,6 +2,8 @@
 from datetime import timedelta
 import json
 import os
+import sys
+import shutil
 from pathlib import Path
 
 import pytest
@@ -13,14 +15,15 @@ from app.core.database import Base
 from app.core.security import Principal
 from app.domain.models import AuthSession, ChatSession, Project, Workspace, utc_now
 from app.domain.schemas.extensions import PermissionDecisionRequest, SkillPackageCreateRequest, SkillSandboxRunRequest
-from app.services import desktop_shell as shell, skill_sandbox_run
+from app.services import desktop_platform, desktop_preparation, desktop_shell as shell, skill_sandbox_run
 from app.core.errors import AppError
 from app.services.agent_runtime import AgentToolRuntime
 from app.services.desktop_identity import ensure_desktop_owner
 from app.services.mcp_skills import MCPAndSkillService
 from app.services.skill_package import SkillPackageService
 
-pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Native Windows Skill execution')
+pytestmark = pytest.mark.skipif(os.name != 'nt' and sys.platform != 'darwin', reason='Native desktop host (Windows or macOS)')
+
 
 
 @pytest.fixture
@@ -73,7 +76,7 @@ def test_original_package_bytes_run_without_docker(native, monkeypatch):
     monkeypatch.setattr(shell, '_approve', lambda *args: approvals.append(args) or True)
     runner = service(native)
     result = runner.run(skill.id, SkillSandboxRunRequest(script_path='scripts/run.py', chat_session_id='native-skill-chat'), require_authorization=True)
-    assert result.runtime_mode == 'windows_native' and result.status == 'succeeded', result
+    assert result.runtime_mode == desktop_platform.runtime_mode() and result.status == 'succeeded', result
     root = profile/'terminal-workspace'
     assert (root/result.package_root/'scripts/run.py').read_bytes() == code
     assert (root/'outputs/proof.txt').read_text() == 'native-helper:00ff80'
@@ -83,7 +86,7 @@ def test_original_package_bytes_run_without_docker(native, monkeypatch):
     assert invocation.status == 'succeeded'
     invocation.status='running'
     invocation.finished_at=None
-    invocation.result_json={'chat_session_id':'native-skill-chat','runtime_mode':'windows_native'}
+    invocation.result_json={'chat_session_id':'native-skill-chat','runtime_mode':desktop_platform.runtime_mode()}
     runner.db.commit()
     interrupted=runner.refresh_invocation(result.invocation_id)
     assert interrupted.status=='failed' and interrupted.error_code=='desktop_skill_interrupted'
@@ -218,7 +221,7 @@ def test_model_gets_native_skill_tool_without_container(native, monkeypatch):
                                extensions=manager, sandbox=None, sandbox_authorized=False, search_provider=None)
     definition = next(item for item in runtime.definitions(agent_mode_enabled=True, web_search_enabled=False)
                       if item['function']['name'] == 'lg_skill_run_script')
-    assert 'Windows' in definition['function']['description']
+    assert desktop_platform.display_name() in definition['function']['description']
     text, meta, _ = runtime.execute({'id':'native-skill', 'function':{'name':'lg_skill_run_script',
         'arguments':json.dumps({'skill_key':skill.skill_key, 'script_path':'scripts/run.py'})}},
         allowed_domains=[], chat_session_id='native-skill-chat', source_message_id='interactive-turn',
@@ -305,7 +308,12 @@ def test_python_timeout_returns_a_terminal_invocation(native, monkeypatch):
 def test_missing_node_does_not_prompt_or_fall_back_to_docker(native, monkeypatch):
     *_, skill, manager, code, profile = native
     add_script(native, 'scripts/run.mjs', b'console.log("native-node");\n')
-    monkeypatch.setenv('PATH', '')
+    # macOS intentionally adds Homebrew to PATH; point the resolver at an empty
+    # directory so this test does not depend on whether the runner has Node.
+    empty = profile / 'empty-path'
+    empty.mkdir()
+    monkeypatch.setattr(desktop_preparation, 'runtime_request',
+                        lambda script: {'runtime': 'node', 'search_path': str(empty)})
     monkeypatch.setattr(shell, '_approve', lambda *a: pytest.fail('Missing interpreter must not prompt'))
     result = service(native).run(skill.id, SkillSandboxRunRequest(script_path='scripts/run.mjs', chat_session_id='native-skill-chat'), require_authorization=True)
     assert result.status == 'unavailable' and result.error_code == 'desktop_node_unavailable'
@@ -316,11 +324,13 @@ def test_native_new_skill_template_matches_its_execution_environment(native):
     db, settings, workspace, principal, skill, manager, *_ = native
     packages = SkillPackageService(db, workspace.id, principal.user_id, settings)
     created = packages.create_package(SkillPackageCreateRequest(skill_key='desktop-sample', name='Desktop sample', with_sample_script=True))
-    assert 'Windows' in created.instructions_markdown and 'Docker' not in created.instructions_markdown
+    assert desktop_platform.display_name() in created.instructions_markdown and 'Docker' not in created.instructions_markdown
     assert b'hello from skill desktop' in packages.read_file(created.id, 'scripts/hello.py').content.encode()
 
 
 def test_installed_node_runs_original_javascript_and_assets(native, monkeypatch):
+    if '/mise/shims/' in (shutil.which('node') or ''):
+        pytest.skip('Node.js is provided by a mise shim; use a standalone install for this proof')
     from app.services import desktop_file_io, desktop_preparation
     try:
         desktop_file_io.request({'action':'runtime',**desktop_preparation.runtime_request('scripts/run.mjs')})
@@ -330,7 +340,7 @@ def test_installed_node_runs_original_javascript_and_assets(native, monkeypatch)
     add_script(native, 'scripts/run.mjs', b"import fs from 'node:fs'; console.log('NODE:'+fs.readFileSync('assets/raw.bin').toString('hex'));\n")
     monkeypatch.setattr(shell, '_approve', lambda *a: True)
     result = service(native).run(skill.id, SkillSandboxRunRequest(script_path='scripts/run.mjs', chat_session_id='native-skill-chat'), require_authorization=True)
-    assert result.status == 'succeeded' and result.stdout_summary == 'NODE:00ff80', result
+    assert result.status == 'succeeded' and result.stdout_summary == 'NODE:00ff80', (result.status, result.error_code, result.error_message, result.stdout_summary, result.stderr_summary)
 
 
 def test_moved_project_is_not_recreated_after_skill_confirmation(native, monkeypatch):

@@ -38,7 +38,7 @@ export function SandboxFileArtifact({ data }: { data: Record<string, unknown> })
   const [viewerOpen, setViewerOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [downloadError, setDownloadError] = useState(false);
-  const isNative = data.runtime_mode === "windows_native";
+  const isNative = data.runtime_mode === "windows_native" || data.runtime_mode === "macos_native";
   const isSnapshot = isNative && data.immutable_snapshot === true;
   const publishing = isNative && data.phase === "publishing";
   const publishFailed = isNative && data.phase === "failed";

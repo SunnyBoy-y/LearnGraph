@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.core.errors import AppError
-from app.services import desktop_browser as browser
+from app.services import desktop_browser as browser, desktop_platform
 from app.services.browser_page_read import BROWSER_READ_TOOL
 
 
@@ -291,7 +291,7 @@ def test_installed_browser_executes_local_javascript_redirects_and_scrolls(insta
     assert "Native JavaScript fixture" in result["content"]
     assert "Scroll event loaded" in result["content"]
     assert result["description"] == "Installed browser integration proof"
-    assert result["runtime_mode"] == "windows_native"
+    assert result["runtime_mode"] == desktop_platform.runtime_mode()
     assert result["session_mode"] == "isolated"
     assert result["page_read"] is True
     assert sources[0]["provider_id"] == "desktop_browser"
@@ -317,7 +317,7 @@ def test_agent_dispatch_reads_real_native_browser(installed_browser, local_site,
     result = json.loads(content)
     assert "Native JavaScript fixture" in result["content"]
     assert meta["provider_id"] == "desktop_browser"
-    assert result["runtime_mode"] == "windows_native"
+    assert result["runtime_mode"] == desktop_platform.runtime_mode()
     assert sources[0]["page_read"] is True
 
 

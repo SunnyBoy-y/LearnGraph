@@ -11,7 +11,7 @@ from uuid import uuid4
 import httpx
 
 from app.core.errors import AppError
-from app.services import desktop_commands, desktop_file_io, desktop_files, desktop_preparation, desktop_shell
+from app.services import desktop_commands, desktop_file_io, desktop_files, desktop_platform, desktop_preparation, desktop_shell
 
 START = 'desktop_preview_start'
 STATUS = 'desktop_preview_status'
@@ -28,11 +28,13 @@ STARTUP_TIMEOUT_SECONDS = 8
 def definitions():
     text = {'type': 'string', 'minLength': 1, 'maxLength': 1024}
     specs = [
-        (START, 'Preview an HTML canvas or multi-file app from the native Windows workspace. '
-         'With command, automatically start a persistent host PowerShell/CMD development server in the active EXE owner session. '
+        (START, ('Preview an HTML canvas or multi-file app from the native macOS workspace. ' if desktop_platform.runtime() == desktop_platform.MACOS else
+         'Preview an HTML canvas or multi-file app from the native desktop workspace. ') +
+         ('With command, automatically start a persistent host zsh development server in the active app owner session. ' if desktop_platform.runtime() == desktop_platform.MACOS else
+         'With command, automatically start a persistent host PowerShell/CMD development server in the active EXE owner session. ') +
          'Use {host} and {port} command placeholders. Returns a loopback URL and canvas magic_card part.',
          {'entry_path': text, 'cwd': text, 'title': text, 'command': {'type': 'string', 'minLength': 1, 'maxLength': 16000},
-          'shell': {'type': 'string', 'enum': ['auto', 'powershell', 'cmd']}, 'subapp_mode': {'type': 'boolean'}}, []),
+          'shell': {'type': 'string', 'enum': list(desktop_commands.shells())}, 'subapp_mode': {'type': 'boolean'}}, []),
         (STATUS, 'Inspect a native preview, readiness and recent development-server output.', {'preview_id': text}, ['preview_id']),
         (STOP, 'Stop a native preview and its complete persistent command process tree.', {'preview_id': text}, ['preview_id']),
         (VALIDATE, 'Snapshot native output files and validate them with the shared durable subapp bundle contract.',
@@ -60,7 +62,7 @@ def _authorized(runtime, session_id):
 def _card(preview_id, title, url):
     data = {'card_id': 'native_preview_' + preview_id, 'card_instance_id': 'native_preview_' + preview_id,
         'version': 1, 'title': title, 'fallback_text': title, 'status': 'ready',
-        'runtime': 'windows-native-preview-v1', 'origin_verified': True, 'artifact_url': url,
+        'runtime': f'{desktop_platform.runtime() or "unsupported"}-native-preview-v1', 'origin_verified': True, 'artifact_url': url,
         'native_preview_id': preview_id, 'height_mode': 'fixed', 'preferred_height': 520,
         'viewport': {'mode': 'inline', 'height_mode': 'fixed', 'preferred_height': 520, 'max_height': 900}}
     return {'type': 'magic_card', 'status': 'completed', 'content': title, 'data': data}
@@ -282,7 +284,7 @@ def execute(runtime, name, args, chat_session_id, *, turn_id=None):
         handlers = {START: start, STATUS: status, STOP: stop, VALIDATE: validate_web_app,
                     CONTRACT: validate_interaction_contract, PUBLISH: publish_web_app}
         result = handlers[name](runtime, chat_session_id, **args, **({'turn_id': turn_id} if name == START else {}))
-        meta = {'tool': name, 'platform': 'windows_native'}
+        meta = {'tool': name, 'platform': desktop_platform.runtime_mode()}
         if name == PUBLISH or name in {START, STATUS} and result['ready']:
             meta['artifact'] = result['part']
         return runtime._success(result, meta, [])

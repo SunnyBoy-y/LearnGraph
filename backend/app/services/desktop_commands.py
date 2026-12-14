@@ -1,4 +1,8 @@
-"""Native Windows commands for the registered standalone desktop."""
+"""Native executors behind the standalone desktop boundary.
+
+Shell execution is implemented on Windows and macOS; other desktop platforms report
+the capability as unsupported instead of emulating a shell or falling back to Docker.
+"""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -10,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from app.services import desktop_platform
 from app.services.desktop_command_worker import HOST_ENV_NAMES, SKILL_ENV_NAMES
 
 TOOL = "desktop_shell_exec"
@@ -17,6 +22,23 @@ _MAX_COMMAND_REQUEST_BYTES = 256 * 1024
 
 
 def definition():
+    if desktop_platform.runtime() == desktop_platform.MACOS:
+        return {"type": "function", "function": {
+            "name": TOOL,
+            "description": "Run a zsh or bash command directly in the active macOS desktop session. "
+            "Use the native host tools for coding and local operations on macOS Desktop. NOT an isolated sandbox: "
+            "uses the current macOS user's permissions and network. cwd is an existing subdirectory of the current "
+            "project, or the dedicated terminal workspace outside projects. Bundled Python is available as python. "
+            "After creating a requested output, deliver it with desktop_publish_file(path=...). "
+            "Fresh zsh without rc files; 60 s deadline, 64 KiB head/tail preview, 64 MiB producer cap. "
+            "Use desktop_run_command for builds and tests. Child processes are stopped when execution ends.",
+            "parameters": {"type": "object", "properties": {
+                "command": {"type": "string", "minLength": 1, "maxLength": 16000},
+                "shell": {"type": "string", "enum": ["auto", "zsh", "bash"]},
+                "cwd": {"type": "string", "maxLength": 255},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 60},
+            }, "required": ["command"], "additionalProperties": False},
+        }}
     return {"type": "function", "function": {
         "name": TOOL,
         "description": "Run a Windows PowerShell or CMD command directly in the active desktop session. "
@@ -40,7 +62,19 @@ def definition():
     }}
 
 
+def shells() -> tuple[str, ...]:
+    return ("auto", "zsh", "bash") if desktop_platform.runtime() == desktop_platform.MACOS else ("auto", "powershell", "cmd")
+
+
 def shell_command(command: str, choice: str, system: Path):
+    if desktop_platform.runtime() == desktop_platform.MACOS:
+        zsh = Path("/bin/zsh")
+        if choice in {"auto", "zsh"} and zsh.is_file():
+            return zsh, ["-f", "-c", command]
+        bash = Path("/bin/bash")
+        if choice in {"auto", "bash"} and bash.is_file():
+            return bash, ["--noprofile", "--norc", "-c", command]
+        raise OSError("Requested macOS shell is unavailable")
     powershell = system / "WindowsPowerShell/v1.0/powershell.exe"
     if choice in {"auto", "powershell"} and powershell.is_file():
         return powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
@@ -76,13 +110,26 @@ def readiness(settings, workspace_id, actor_id, session_id, *, authorized):
         from app.services.desktop_browser import available_browser
         if available_browser() is not None:
             capabilities.append('native_browser')
-    return {"available": available, "code": None if available else "desktop_shell_unavailable",
-            "message": "Windows native commands run directly in the active desktop session."
-            if available else "Restart the desktop app and check Windows PowerShell or CMD.",
+    current = desktop_platform.runtime()
+    platform = "windows_native" if current == desktop_platform.WINDOWS else "macos_native" if current == desktop_platform.MACOS else "unsupported"
+    unsupported = current is None
+    if available:
+        code, message, remediation = (
+            None, "Native commands run directly in the active desktop session.", [])
+    elif unsupported:
+        code = "desktop_shell_unsupported_platform"
+        message = "Native shell execution is not implemented on this desktop platform."
+        remediation = ["Use the web or Docker runtime for shell execution."]
+    else:
+        code = "desktop_shell_unavailable"
+        message = ("Restart the desktop app and check /bin/zsh." if current == desktop_platform.MACOS
+                   else "Restart the desktop app and check Windows PowerShell or CMD.")
+        remediation = ["Check /bin/zsh." if current == desktop_platform.MACOS
+                       else "Check Windows PowerShell or CMD."]
+    return {"available": available, "code": code, "message": message,
             "authorized": allowed, "sandbox_enabled": False, "agent_enabled": allowed,
-            "backend_id": "desktop", "platform": "windows_native",
-            "capabilities": capabilities,
-            "remediation_steps": [] if available else ["Check Windows PowerShell or CMD."]}
+            "backend_id": "desktop", "platform": platform,
+            "capabilities": capabilities, "remediation_steps": remediation}
 
 
 @contextmanager
@@ -150,7 +197,11 @@ def command_environment(extra_env=None):
     """Share the existing credential-filtered host environment with previews."""
     env = {k: v for k, v in os.environ.items() if k.upper() in HOST_ENV_NAMES}
     path = next((v for k, v in os.environ.items() if k.lower() == "path"), "")
-    env.update(PATH=str(Path(sys.executable).parent) + os.pathsep + path,
+    prefix = [str(Path(sys.executable).parent)]
+    if desktop_platform.runtime() == desktop_platform.MACOS:
+        # A GUI app starts with a minimal PATH; local Node/Homebrew tools stay usable.
+        prefix.extend(["/opt/homebrew/bin", "/usr/local/bin"])
+    env.update(PATH=os.pathsep.join([*prefix, path]),
                PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     if extra_env:
         if set(extra_env) - SKILL_ENV_NAMES or any(not isinstance(value, str) or '\0' in value for value in extra_env.values()):
@@ -184,6 +235,8 @@ def command_steps(arguments):
     from app.core.errors import AppError
     if 'then' not in arguments:
         return arguments
+    if desktop_platform.runtime() != desktop_platform.WINDOWS:
+        raise AppError(422, 'desktop_shell_invalid', 'Multi-step commands are only available on Windows')
     steps = arguments['then']
     if (arguments.get('shell') == 'cmd' or not isinstance(steps, list) or not 1 <= len(steps) <= 12
             or any(not isinstance(s, str) or not s.strip() or '\0' in s for s in [arguments['command'], *steps])):
@@ -207,11 +260,11 @@ def execute(runtime, arguments, *, turn_id, cancel_check=None):
     if (not isinstance(arguments, dict) or set(arguments) - {"command", "shell", "cwd", "timeout_seconds", "then"}
             or not isinstance(arguments.get("command"), str) or not arguments["command"].strip()
             or len(arguments["command"]) > 16000 or "\0" in arguments["command"]
-            or arguments.get("shell", "auto") not in ("auto", "powershell", "cmd")
+            or arguments.get("shell", "auto") not in shells()
             or not isinstance(arguments.get("cwd", "."), str) or len(arguments.get("cwd", ".")) > 255
             or type(arguments.get("timeout_seconds", 60)) is not int
             or not 1 <= arguments.get("timeout_seconds", 60) <= 60):
-        return runtime._failure("desktop_shell_invalid", "Provide a Windows command, relative cwd and timeout of 1-60 seconds.")
+        return runtime._failure("desktop_shell_invalid", "Provide a command, relative cwd and timeout of 1-60 seconds.")
     if not turn_id:
         return runtime._failure("desktop_shell_noninteractive", "An interactive user turn is required.")
     try:
@@ -244,7 +297,7 @@ def execute(runtime, arguments, *, turn_id, cancel_check=None):
             return runtime._failure('desktop_command_canceled','The native owner session changed during execution.')
         payload,meta,sources=runtime._success({**result,"shell":binary.name,"cwd":str(cwd)},{'tool':TOOL,'platform':'windows_native'},[])
         overflow = result.get('termination_reason') == 'output_limit'
-        if result['exit_code'] == 0xffffffff:
+        if result['exit_code'] == 0xffffffff and desktop_platform.runtime() == desktop_platform.WINDOWS:
             # Windows PowerShell can stop an upstream program on Select-Object -First.
             meta['exit_code_signed'] = -1
         meta['execution_status'] = 'timeout' if result['timed_out'] else 'completed'
@@ -271,6 +324,6 @@ def execute(runtime, arguments, *, turn_id, cancel_check=None):
         code='desktop_shell_redirected' if error.code in {'project_directory_missing','session_file_not_found','native_path_redirected'} else error.code
         return runtime._failure(code,error.message)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return runtime._failure("desktop_shell_failed", "Windows command execution failed; no Docker fallback was attempted.")
+        return runtime._failure("desktop_shell_failed", "Native command execution failed; no Docker fallback was attempted.")
     finally:
         shell._approval.release()

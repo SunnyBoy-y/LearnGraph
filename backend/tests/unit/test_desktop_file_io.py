@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import time
 
 import pytest
@@ -53,6 +54,9 @@ def test_worker_environment_does_not_inherit_app_or_model_secrets(tmp_path,monke
 
 
 def _alive(pid):
+    if os.name != 'nt':
+        state=subprocess.run(['/bin/ps','-o','state=','-p',str(pid)],capture_output=True,text=True)
+        return state.returncode==0 and not state.stdout.strip().startswith('Z')
     import ctypes.wintypes as wt
     kernel=ctypes.WinDLL('kernel32',use_last_error=True)
     kernel.OpenProcess.argtypes=[wt.DWORD,wt.BOOL,wt.DWORD];kernel.OpenProcess.restype=wt.HANDLE

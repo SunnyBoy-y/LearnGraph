@@ -256,7 +256,7 @@ class MCPNativeLaunchSpecRequest(BaseModel):
 
 
 class MCPNativeLaunchMetadata(BaseModel):
-    runtime_mode: Literal['windows_native'] = 'windows_native'
+    runtime_mode: Literal['windows_native', 'macos_native'] = 'windows_native'
     cwd: str
     environment_names: list[str]
     configuration_error: str | None = None
@@ -657,7 +657,7 @@ class SkillSandboxRunRequest(BaseModel):
 class SkillSandboxRunResponse(BaseModel):
     status: str
     available: bool
-    runtime_mode: Literal['sandbox', 'windows_native'] = 'sandbox'
+    runtime_mode: Literal['sandbox', 'windows_native', 'macos_native'] = 'sandbox'
     skill_id: str
     script_path: str
     content_hash: str

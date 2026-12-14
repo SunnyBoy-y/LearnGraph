@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from app.core.errors import AppError
 from app.domain.schemas.extensions import SkillSandboxRunRequest
+from app.services import desktop_platform
 from app.services.authorization import AuthorizationService
 from app.services.skill_sandbox_run import SkillSandboxRunService
 
@@ -14,9 +15,9 @@ def skill_script_tool_definition(*, native=False) -> dict[str, Any]:
     return {"type": "function", "function": {
         "name": "lg_skill_run_script",
         "description": (
-            "Execute an original scripts/ file from an authorized Skill package on Windows automatically in the active EXE owner session. "
+            f"Execute an original scripts/ file from an authorized Skill package on {desktop_platform.display_name()} automatically in the active app owner session. "
             "Read SKILL.md first. The full package bytes are staged without rewriting code. "
-            "Uses the current Windows user's filesystem and network permissions, NOT an isolated sandbox or Docker. "
+            "Uses the logged-in user's filesystem and network permissions, NOT an isolated sandbox or Docker. "
             "Runs for up to 60 seconds, returns the final result directly, and stops child processes on completion. "
             "cwd_mode=package uses the package root; cwd_mode=workspace uses the current native project. "
             "LEARNGRAPH_SKILL_ROOT, LEARNGRAPH_WORKSPACE_ROOT and LEARNGRAPH_OUTPUT_DIR identify local directories. "

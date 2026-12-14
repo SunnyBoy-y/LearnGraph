@@ -9,9 +9,9 @@ import pytest
 from app.core.errors import AppError
 from app.services import desktop_commands, desktop_file_io
 
-pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Native Windows command worker')
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows CMD launch quoting')
 def test_cmd_launch_keeps_approved_script_quotes_and_powershell_argv():
     from app.services.desktop_file_worker import command_launch_args
     binary = r'C:\Windows with spaces\System32\cmd.exe'
@@ -54,6 +54,7 @@ def test_normal_exit_stops_detached_descendants_holding_output(tmp_path):
     assert not _alive(pid) and time.monotonic() - started < 8
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows CMD launch quoting')
 def test_cmd_rejects_unsupported_long_cwd_instead_of_running_in_windows(tmp_path):
     root = tmp_path/('long-segment-'*6)/('long-segment-'*6)
     Path('\\\\?\\'+str(root)).mkdir(parents=True)
@@ -72,6 +73,7 @@ def test_launch_failure_is_distinct_from_a_programs_nonzero_exit(tmp_path):
     assert result['exit_code'] == 7 and not result['timed_out']
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows CMD launch quoting')
 def test_long_process_cwd_fails_explicitly_without_a_system_alias(monkeypatch):
     from app.services import desktop_file_worker as worker
     from types import SimpleNamespace as NS

@@ -7,7 +7,8 @@ import { ApiError } from '@/api/client'
 import { UpdatesPage } from './updates-page'
 
 vi.mock('@/api/control', () => ({ getCurrentUser: vi.fn() }))
-vi.mock('./runtime-administration', () => ({ useDesktopDeployment: () => ({ data: { profile: 'self_hosted_team', native_runtime: 'docker' }, isPending: false, isError: false }) }))
+const deployment = vi.hoisted(() => ({ data: { profile: 'self_hosted_team', native_runtime: 'docker' } as Record<string, unknown> }))
+vi.mock('./runtime-administration', () => ({ useDesktopDeployment: () => ({ data: deployment.data, isPending: false, isError: false }) }))
 vi.mock('@/api/updates', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/updates')>(),
   getAppVersion: vi.fn(), getUpdateStatus: vi.fn(), checkUpdates: vi.fn(), startUpdate: vi.fn(), setUpdatePolicy: vi.fn(),
@@ -25,6 +26,7 @@ function mount() {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  deployment.data = { profile: 'self_hosted_team', native_runtime: 'docker' }
   vi.mocked(getCurrentUser).mockResolvedValue({ is_system_admin: true } as Awaited<ReturnType<typeof getCurrentUser>>)
   vi.mocked(getUpdateStatus).mockResolvedValue(structuredClone(status))
   vi.mocked(getAppVersion).mockResolvedValue({ version: 'v0.5' })
@@ -94,4 +96,11 @@ it('submits the selected retained deployment for rollback', async () => {
   fireEvent.click(await screen.findByRole('button', { name: '回退到 v1.0.0' }))
   fireEvent.click(await screen.findByRole('button', { name: '确认切换' }))
   await waitFor(() => expect(startUpdate).toHaveBeenCalledWith({ rollback_id: 'retained' }, expect.anything()))
+})
+
+it('points macOS builds to the releases page instead of the updater', async () => {
+  deployment.data = { native_runtime: 'macos' }
+  mount()
+  expect(await screen.findByText(/macOS 桌面版的更新通道尚未提供/)).toBeInTheDocument()
+  expect(getUpdateStatus).not.toHaveBeenCalled()
 })

@@ -2,8 +2,14 @@ import { useQuery } from '@tanstack/react-query'
 import { fetchDeploymentProfile } from '@/api/deployment'
 import type { DeploymentProfile } from '@/api/deployment'
 
+/** Any native single-user desktop package, including macOS. */
+export function isNativeDesktop(profile:DeploymentProfile|undefined) {
+  return profile?.native_runtime==='windows'||profile?.native_runtime==='macos'||profile?.native_project_directories===true
+}
+
+/** Windows-only desktop surfaces such as the bundled updater. */
 export function isWindowsDesktop(profile:DeploymentProfile|undefined) {
-  return profile?.native_runtime==='windows'||profile?.native_project_directories===true
+  return profile?.native_runtime==='windows'
 }
 
 export function useDesktopDeployment() {
@@ -12,5 +18,5 @@ export function useDesktopDeployment() {
 
 export function useCanLogOut() {
   const deployment = useDesktopDeployment()
-  return import.meta.env.MODE !== 'desktop' && !deployment.isPending && !isWindowsDesktop(deployment.data)
+  return import.meta.env.MODE !== 'desktop' && !deployment.isPending && !isNativeDesktop(deployment.data)
 }

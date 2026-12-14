@@ -58,7 +58,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useListSelection } from "@/lib/list-selection";
-import { useDesktopDeployment } from "@/lib/deployment-profile";
+import { isNativeDesktop, useDesktopDeployment } from "@/lib/deployment-profile";
 import { workspaceResourcePrefix } from "@/lib/query-keys";
 import type { WebFetchChannel, WebFetchRuntimeSettings } from "@/types/fetch-authorization";
 import type {
@@ -183,9 +183,15 @@ function FetchChannelSettings({ nativeDesktop, settingsQuery }: {
             优先在隔离容器中抓取网页，避免在主机进程解析不可信 HTML。
           </p>
           {data && !data.global_sandbox_gate ? (
-            <p className="text-xs text-destructive" role="alert">
-              全局沙箱抓取开关（LEARNGRAPH_SANDBOX_WEB_FETCH_ENABLED）已关闭。
-            </p>
+            nativeDesktop ? (
+              <p className="text-xs text-muted-foreground">
+                本机抓取使用此电脑的网络，不需要开启沙箱抓取开关；该开关只影响 Docker/Web 部署的沙箱通道。
+              </p>
+            ) : (
+              <p className="text-xs text-destructive" role="alert">
+                全局沙箱抓取开关（LEARNGRAPH_SANDBOX_WEB_FETCH_ENABLED）已关闭。
+              </p>
+            )
           ) : null}
           {data && data.sandbox_enabled && data.global_sandbox_gate && data.allowlist_count === 0 && !data.allow_all ? (
             <p className="text-xs text-muted-foreground">
@@ -1174,7 +1180,7 @@ export function SearchFetchPage() {
     queryKey: ["fetch-authorization-settings"],
     queryFn: getWebFetchSettings,
   });
-  const nativeDesktop = deployment.data?.native_runtime === "windows" || settingsQuery.data?.native_effective === true;
+  const nativeDesktop = isNativeDesktop(deployment.data) || settingsQuery.data?.native_effective === true;
   const { workspaceId = "" } = useParams();
   const egressPrefix = workspaceResourcePrefix(workspaceId, "egress-approvals");
   const pending = useQuery({
@@ -1222,7 +1228,7 @@ export function SearchFetchPage() {
         eyebrow="Search, fetch & egress"
         title="搜索与抓取"
       />
-      <SettingsSection title="搜索能力" description="搜索服务连接统一在模型与服务中管理。"><Button asChild variant="outline" size="sm"><Link to={`/w/${workspaceId}/settings/models`}>管理搜索服务连接</Link></Button></SettingsSection>
+      <SettingsSection title="搜索能力" description="搜索服务连接统一在模型与服务中管理。"><Button asChild variant="outline" size="sm"><Link to={`/w/${workspaceId}/settings/models?role=search`}>管理搜索服务连接</Link></Button></SettingsSection>
       {!nativeDesktop ? accessPolicy : null}
       <Surface className="space-y-5 p-5">
         <SectionHeading

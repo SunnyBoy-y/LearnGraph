@@ -1,4 +1,6 @@
 import hashlib
+import os
+import sys
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -18,6 +20,8 @@ from app.services.session_file_content import session_file_object
 from app.services.session_files import collect_session_files
 from app.services.session_workspace import SessionWorkspaceService
 from app.services.workflow import WorkflowService
+
+pytestmark = pytest.mark.skipif(os.name != 'nt' and sys.platform != 'darwin', reason='Native desktop host (Windows or macOS)')
 
 
 @pytest.fixture
@@ -42,13 +46,14 @@ def desktop(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('platform,profile,registered,expected', [
-    ('nt', 'personal_desktop', True, True),
-    ('posix', 'personal_desktop', True, False),
-    ('nt', 'self_hosted_team', True, False),
-    ('nt', 'personal_desktop', False, False),
+    ('windows', 'personal_desktop', True, True),
+    ('macos', 'personal_desktop', True, True),
+    ('linux', 'personal_desktop', True, False),
+    ('windows', 'self_hosted_team', True, False),
+    ('windows', 'personal_desktop', False, False),
 ])
-def test_native_host_requires_registered_windows_desktop(monkeypatch, tmp_path, platform, profile, registered, expected):
-    monkeypatch.setattr(desktop_shell, 'os', NS(name=platform))
+def test_native_host_requires_registered_desktop(monkeypatch, tmp_path, platform, profile, registered, expected):
+    monkeypatch.setattr(desktop_shell.desktop_platform, 'runtime', lambda: platform if platform in {'windows', 'macos'} else None)
     monkeypatch.setattr(desktop_shell, '_login', ('desktop-login', tmp_path) if registered else None)
     assert native.native_enabled(NS(deployment_profile=profile)) is expected
 

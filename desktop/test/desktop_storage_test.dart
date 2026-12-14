@@ -18,6 +18,7 @@ void main() {
     final storage = DesktopStorage.resolve(
       executable: '${directory.path}/program/learngraph.exe',
       localAppData: appData,
+      applicationSupport: null,
     );
     expect(storage.portable, isFalse);
     expect(storage.root.parent.path, Directory(appData).path);
@@ -31,6 +32,15 @@ void main() {
     expect(await storage.root.exists(), isTrue);
   });
 
+  test('application support path is portable across desktop platforms', () {
+    final storage = DesktopStorage.resolve(
+      executable: '${directory.path}/learngraph',
+      localAppData: '${directory.path}/windows',
+      applicationSupport: '${directory.path}/Application Support',
+    );
+    expect(storage.root.parent.path, '${directory.path}/Application Support');
+  });
+
   test(
     'marker selects the executable sibling independently of current directory',
     () async {
@@ -40,6 +50,7 @@ void main() {
       final storage = DesktopStorage.resolve(
         executable: '${program.path}/learngraph.exe',
         localAppData: null,
+        applicationSupport: null,
       );
       expect(storage.portable, isTrue);
       expect(storage.root.parent.path, program.path);
@@ -68,6 +79,7 @@ void main() {
       final storage = DesktopStorage.resolve(
         executable: '${directory.path}/learngraph.exe',
         localAppData: '${directory.path}/user',
+        applicationSupport: null,
       );
       expect(storage.portable, isFalse);
     },
@@ -78,6 +90,7 @@ void main() {
       () => DesktopStorage.resolve(
         executable: '${directory.path}/learngraph.exe',
         localAppData: null,
+        applicationSupport: null,
       ),
       throwsStateError,
     );
@@ -92,6 +105,7 @@ void main() {
       final storage = DesktopStorage.resolve(
         executable: '${directory.path}/learngraph.exe',
         localAppData: '${directory.path}/user',
+        applicationSupport: null,
       );
       await expectLater(storage.prepare(), throwsA(isA<FileSystemException>()));
       expect(await Directory('${directory.path}/user').exists(), isFalse);

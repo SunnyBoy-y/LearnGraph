@@ -7,7 +7,7 @@ import threading
 from app.core.errors import AppError
 from app.domain.models import FileRecord,SessionWorkspaceEntry
 from app.providers.storage_factory import native_reader_source
-from app.services import desktop_file_io,desktop_files
+from app.services import desktop_file_io,desktop_files,desktop_platform
 from app.services.session_workspace import SessionWorkspaceService
 
 _transfers={}
@@ -66,11 +66,13 @@ def _materialize(runtime,session_id,file,*,timeout):
         view=workspace.link_file_record(chat_session_id=session_id,file=current,path=value['path'],role='input',
             source='chat_attachment',materialize_native=False,exact_path=True)
     db.commit()
-    return {**view,'runtime_mode':'windows_native','workspace_root':str(root),'reused':value['reused']}
+    runtime_mode = 'macos_native' if desktop_platform.runtime() == desktop_platform.MACOS else 'windows_native'
+    return {**view,'runtime_mode':runtime_mode,'workspace_root':str(root),'reused':value['reused']}
 
 
 def processing_note(view,fallback):
-    if view.get('runtime_mode')!='windows_native': return fallback
-    return ('Original attachment bytes are present in the current Windows project or terminal workspace at workspace_path. '
-            'Use desktop_list_files / desktop_read_file, or desktop_shell_exec with PowerShell/CMD automatically in the active EXE owner session. '
+    mode = view.get('runtime_mode')
+    if mode not in {'windows_native', 'macos_native'}: return fallback
+    return (f'Original attachment bytes are present in the current {desktop_platform.display_name()} project or terminal workspace at workspace_path. '
+            f'Use desktop_list_files / desktop_read_file, or desktop_shell_exec with {desktop_platform.native_shell_name()} automatically in the active app owner session. '
             'Do not use Linux/Docker sandbox tools. Input copies do not overwrite existing user edits.')

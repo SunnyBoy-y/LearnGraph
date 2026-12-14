@@ -12,6 +12,11 @@ from uuid import uuid4
 MAX_CONFIG = 128 * 1024
 
 
+def _runtime_mode():
+    from app.services.desktop_platform import runtime_mode
+    return runtime_mode()
+
+
 def _settings(payload):
     from app.core.config import Settings
     return Settings(_env_file=None, **payload['secret_settings'])
@@ -58,12 +63,19 @@ def _resolve(payload, helpers):
     elif name in {'npx', 'npx.cmd'}:
         if len(command) < 2 or command[1].startswith('-'):
             raise helpers['FileFailure']('desktop_mcp_npx_flags', 'Native npx requires an installed package name, without npm options', 422)
-        node = shutil.which('node.exe', path=payload['search_path'])
-        cli = Path(node).resolve().parent/'node_modules/npm/bin/npx-cli.js' if node else None
-        if cli is None or not cli.is_file():
-            raise helpers['FileFailure']('desktop_mcp_node_unavailable', 'Install Node.js/npm locally; no package is installed automatically', 503)
-        resolved = [node, str(cli), '--no', '--offline', *command[1:]]
-        extra = [str(cli)]
+        if os.name == 'nt':
+            node = shutil.which('node.exe', path=payload['search_path'])
+            cli = Path(node).resolve().parent/'node_modules/npm/bin/npx-cli.js' if node else None
+            if cli is None or not cli.is_file():
+                raise helpers['FileFailure']('desktop_mcp_node_unavailable', 'Install Node.js/npm locally; no package is installed automatically', 503)
+            resolved = [node, str(cli), '--no', '--offline', *command[1:]]
+            extra = [str(cli)]
+        else:
+            npx = shutil.which('npx', path=payload['search_path'])
+            if npx is None:
+                raise helpers['FileFailure']('desktop_mcp_node_unavailable', 'Install Node.js/npm locally; no package is installed automatically', 503)
+            resolved = [npx, '--no', '--offline', *command[1:]]
+            extra = []
     else:
         binary = shutil.which(command[0], path=payload['search_path'])
         if binary is None:
@@ -71,8 +83,10 @@ def _resolve(payload, helpers):
         resolved = [binary, *command[1:]]
         extra = []
     first = _fingerprint(resolved[0], helpers)
-    if Path(first['path']).suffix.casefold() != '.exe':
+    if os.name == 'nt' and Path(first['path']).suffix.casefold() != '.exe':
         raise helpers['FileFailure']('desktop_mcp_executable_invalid', 'Use a native .exe, bundled python or offline npx; batch files are not executed implicitly', 422)
+    if os.name != 'nt' and not os.access(first['path'], os.X_OK):
+        raise helpers['FileFailure']('desktop_mcp_executable_invalid', 'Use an executable, bundled python or offline npx', 422)
     resolved[0] = first['path']
     return {'command': resolved, 'files': [first, *[_fingerprint(value, helpers) for value in extra]]}
 
@@ -99,7 +113,7 @@ def dispatch(payload):
         return helpers['prepare_directory'](root, '', {'must_exist': True})[0]
     if action in {'read', 'metadata'}:
         value = _read_config(payload, helpers)
-        return value if action == 'read' else {'runtime_mode': 'windows_native', 'cwd': value['cwd'],
+        return value if action == 'read' else {'runtime_mode': _runtime_mode(), 'cwd': value['cwd'],
             'environment_names': sorted(value['environment'])}
     if action == 'metadata_batch':
         entries = payload['entries']
@@ -111,10 +125,10 @@ def dispatch(payload):
             item.pop('registered_command',None)
             try:
                 value = _read_config(item, helpers)
-                results[entry['server_id']] = {'runtime_mode':'windows_native','cwd':value['cwd'],
+                results[entry['server_id']] = {'runtime_mode':_runtime_mode(),'cwd':value['cwd'],
                     'environment_names':sorted(value['environment'])}
             except Exception:
-                results[entry['server_id']] = {'runtime_mode':'windows_native','cwd':'','environment_names':[],
+                results[entry['server_id']] = {'runtime_mode':_runtime_mode(),'cwd':'','environment_names':[],
                     'configuration_error':'desktop_mcp_config_unavailable'}
         return results
     if action == 'prepare':

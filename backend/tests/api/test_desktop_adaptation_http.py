@@ -74,10 +74,10 @@ def test_native_directory_http_is_lazy_and_keeps_attachment_listing_separate(cli
         child=client.get(url,headers=headers,params={'path':'src'})
         assert child.status_code==200 and child.json()['entries'][0]['path']=='src/note.txt'
         opened=[]
-        monkeypatch.setattr('app.services.desktop_files.os.startfile',lambda *args:opened.append(args),raising=False)
+        monkeypatch.setattr('app.services.desktop_files._reveal',lambda path:opened.append(path))
         shown=client.post(url+'/open',headers=headers,json={'path':'src'})
         assert shown.status_code==200 and shown.json()=={'opened':True}
-        assert opened==[(str(folder/'src'),'explore')]
+        assert opened==[str(folder/'src')]
         assert client.post(url+'/open',headers=headers,json={'path':'../outside'}).status_code==404
         assert client.post(url+'/open',headers=headers,json={'path':'src/note.txt'}).status_code==404
         escaped=client.get(url,headers=headers,params={'path':'../outside'})

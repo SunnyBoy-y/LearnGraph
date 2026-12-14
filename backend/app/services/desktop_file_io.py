@@ -50,6 +50,8 @@ def _process_group():
             for process in processes:
                 try: os.killpg(process.pid,signal.SIGKILL)
                 except ProcessLookupError: pass
+                try: process.wait(timeout=2)
+                except subprocess.TimeoutExpired: pass
 
 
 def request(payload,*,timeout=READ_TIMEOUT,cancel_check=None):
@@ -92,7 +94,7 @@ def _request(payload,*,timeout,pool,helper=None,cancel_check=None):
     encoded=json.dumps(payload,ensure_ascii=False).encode('utf-8')+b'\n'
     if len(encoded)>MAX_HEADER_BYTES: raise AppError(413,'native_io_request_limit','Native file request is too large')
     limit=MAX_HEADER_BYTES+(payload.get('limit_bytes',MAX_FILE_BYTES) if payload.get('action') in {'snapshot','stored_bytes','range'} else 0)
-    env={k:v for k,v in os.environ.items() if k.upper() in {'SYSTEMROOT','WINDIR','TEMP','TMP'}}
+    env={k:v for k,v in os.environ.items() if k.upper() in {'SYSTEMROOT','WINDIR','TEMP','TMP','HOME','TMPDIR','LANG','LC_ALL'}}
     env.update(PYTHONIOENCODING='utf-8',PYTHONUTF8='1')
     result=bytearray();overflow=threading.Event();write_failed=threading.Event()
     process=None;read_thread=write_thread=None;expired=False;canceled=False

@@ -1,5 +1,6 @@
 """Regression cases for the installed Windows coding harness; no external network."""
 import os
+import sys
 import time
 
 import pytest
@@ -7,7 +8,8 @@ import pytest
 from app.services import desktop_processes
 from tests.unit.test_desktop_preview import native, dispatch
 
-pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows native desktop')
+pytestmark = pytest.mark.skipif(os.name != 'nt' and sys.platform != 'darwin', reason='Native desktop host (Windows or macOS)')
+
 
 
 def test_completed_tests_repeat_history_is_scoped_and_logs_are_incremental(native, monkeypatch):
@@ -66,6 +68,7 @@ def test_long_output_does_not_kill_program_or_strip_status(native, code):
         (root / 'done').unlink()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='PowerShell-only steps')
 @pytest.mark.parametrize('tool', ['desktop_run_command', 'desktop_shell_exec'])
 def test_explicit_powershell_steps_stop_on_failure(native, tool):
     runtime, _, _ = native
