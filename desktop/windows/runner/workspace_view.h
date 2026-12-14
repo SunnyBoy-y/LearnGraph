@@ -16,7 +16,9 @@ class WorkspaceView : public std::enable_shared_from_this<WorkspaceView> {
   static constexpr UINT kReady = WM_APP + 41;
   static constexpr UINT kFailed = WM_APP + 42;
   static constexpr UINT kExternalLink = WM_APP + 43;
-  WorkspaceView(HWND owner, UINT_PTR generation, WebUrl url);
+  static constexpr UINT kPrepared = WM_APP + 44;
+  WorkspaceView(HWND owner, UINT_PTR generation);
+  void Navigate(WebUrl url);
   ~WorkspaceView();
   void Start();
   void Close();
@@ -46,7 +48,7 @@ class WorkspaceView : public std::enable_shared_from_this<WorkspaceView> {
 
   HWND owner_;
   const UINT_PTR generation_;
-  const WebUrl workspace_url_;
+  WebUrl workspace_url_;
   HWND surface_ = nullptr;
   Microsoft::WRL::ComPtr<ICoreWebView2Controller> controller_;
   Microsoft::WRL::ComPtr<ICoreWebView2> webview_;

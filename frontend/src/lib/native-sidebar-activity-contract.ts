@@ -36,6 +36,7 @@ export function useNativeSidebarActivityContract(workspaceId: string, pathname: 
         for (const [id, value] of Object.entries(seed.activities)) {
           if (!validId(id) || !value || typeof value !== 'object') continue
           entries.set(id, { running: value.running === true, unreadCompleted: value.unreadCompleted === true,
+            ...(value.unreadError === true ? { unreadError: true } : {}),
             completedAt: finiteTime(value.completedAt), lastTouchedAt: finiteTime(value.lastTouchedAt) ?? 0 })
         }
         seedSessionActivity(entries, seed.preserveIds?.filter(validId) ?? [])

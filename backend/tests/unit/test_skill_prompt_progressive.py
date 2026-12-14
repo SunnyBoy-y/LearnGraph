@@ -496,12 +496,19 @@ def test_direct_workflows_are_resident_and_searchable(
     }
     direct_names = {
         "im_channel_status", "send_im_message", "search_stickers", "send_sticker",
-        "feishu_doc_manage", "feishu_drive_wiki", "feishu_bitable_sheets",
-        "feishu_calendar_manage", "feishu_task_manage", "feishu_ecosystem_api",
         "sandbox_validate_web_app", "sandbox_validate_interaction_contract",
         "sandbox_publish_web_app", "artifact_publish_card",
     }
     assert direct_names <= resident_names
+    deferred = {'feishu_doc_manage', 'feishu_drive_wiki', 'feishu_bitable_sheets',
+                'feishu_calendar_manage', 'feishu_task_manage', 'feishu_ecosystem_api'}
+    assert deferred.isdisjoint(resident_names)
+    for name in deferred:
+        descriptor = catalog_runtime.extensions.search_capabilities(name)['results'][0]['descriptor']
+        assert descriptor['name'] == name and descriptor['activation_required'] is True
+    activated = catalog_runtime.definitions(agent_mode_enabled=True, web_search_enabled=True,
+        capability_families=set(), activated_capabilities={'runtime:feishu_doc_manage'})
+    assert {tool['function']['name'] for tool in activated} & deferred == {'feishu_doc_manage'}
     for name in direct_names:
         result = catalog_runtime.extensions.search_capabilities(name)
         descriptor = result["results"][0]["descriptor"]
@@ -667,6 +674,22 @@ def test_triggered_workflow_is_loaded_and_its_tools_are_disclosed_on_first_round
         True, False, capability_families=set(), activated_capabilities=set(),
     )}
     assert "sandbox_subagent" not in next_names
+
+
+def test_unavailable_workflow_is_discoverable_but_not_executable(catalog_runtime):
+    service = catalog_runtime.extensions
+    skill = _add_official_package_skill(service.db, 'subagent-orchestration')
+    _grant(service.db, skill)
+    catalog_runtime.sandbox_authorized = False
+    catalog_runtime.definitions(agent_mode_enabled=True, web_search_enabled=False)
+    descriptor = next(d for d in service.capability_descriptors() if d['capability_id'] == 'skill:subagent-orchestration')
+    assert descriptor['authorized'] and not descriptor['executable']
+    assert 'sandbox_subagent' in descriptor['missing_tools']
+    assert not service.matching_agent_skill_packages('帮我比较多个方案并生成研究报告')
+    from app.core.errors import AppError
+    with pytest.raises(AppError) as exc:
+        service.activate_capabilities([descriptor['capability_id']])
+    assert exc.value.code == 'capability_not_authorized'
 
 
 def test_triggered_workflow_cannot_bypass_runtime_permissions(catalog_runtime, monkeypatch):

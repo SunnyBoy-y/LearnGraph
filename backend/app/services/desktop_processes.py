@@ -15,6 +15,7 @@ from app.services import desktop_commands, desktop_file_io, desktop_preparation,
 
 _processes = {}
 _lock = threading.RLock()
+_finished = threading.Condition()
 MAX_PROCESSES = 8
 MAX_LOG_BYTES = 65536
 
@@ -109,7 +110,9 @@ class NativeProcess:
                 for stream in (self.process.stdin, self.process.stdout):
                     if stream is not None and not stream.closed:
                         stream.close()
-            self.finished = time.monotonic()
+            with _finished:
+                self.finished = time.monotonic()
+                _finished.notify_all()
 
     def view(self, offset=0):
         code = self.process.poll()
@@ -225,6 +228,47 @@ def _owned(runtime, process_id, session_id):
 
 def status(runtime, process_id, *, session_id=None, offset=0):
     return _owned(runtime, process_id, session_id).view(offset)
+
+
+def wait_many(runtime, process_ids, *, session_id, mode='all', timeout_seconds=30,
+              offsets=None, output_chars=1200, cancel_check=None):
+    """Wait for drained process exits. Only the caller thread touches its DB session."""
+    deadline = time.monotonic() + timeout_seconds
+    jobs = [_owned(runtime, key, session_id) for key in process_ids]
+    predicate = any if mode == 'any' else all
+    while True:
+        if cancel_check and cancel_check():
+            return None
+        with _finished:
+            if predicate(job.finished is not None for job in jobs):
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            # Check turn cancellation periodically, without polling logs or PIDs.
+            _finished.wait(min(remaining, 0.5) if cancel_check else remaining)
+        if desktop_shell._login != jobs[0].login:
+            raise AppError(403, 'desktop_shell_unavailable', 'Desktop owner changed during wait')
+
+    results = []
+    for job in jobs:
+        offset = (offsets or {}).get(job.id, 0)
+        view = status(runtime, job.id, session_id=session_id, offset=offset)
+        if offset > view['total_output_bytes']:
+            raise AppError(422, 'desktop_coding_invalid', 'Offset exceeds process output length')
+        row = {key: view[key] for key in ('process_id', 'running', 'status', 'exit_code', 'canceled',
+               'duration_ms', 'total_output_bytes', 'next_offset', 'truncated')}
+        text = view['output']
+        row['output'] = text[-output_chars:] if output_chars else ''
+        row['summary_clipped'] = len(text) > output_chars
+        if row['summary_clipped']:
+            row['read_from_offset'] = offset
+        results.append(row)
+    completed = [row['process_id'] for row in results if not row['running']]
+    running = [row['process_id'] for row in results if row['running']]
+    failed = [row['process_id'] for row in results if not row['running'] and row['exit_code'] != 0]
+    return {'processes': results, 'completed_ids': completed, 'running_ids': running,
+            'failed_ids': failed, 'timed_out': not completed if mode == 'any' else bool(running)}
 
 
 def stop(runtime, process_id, *, session_id=None):

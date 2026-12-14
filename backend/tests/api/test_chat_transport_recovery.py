@@ -165,4 +165,10 @@ def test_manual_retry_tool_rounds_do_not_spend_connection_retry_budget(client, r
     assistant = client.get(f'/api/v1/sessions/{sid}/messages', headers=headers).json()['items'][-1]
     with SessionLocal() as db:
         assert db.get(Message, mid).provider_trace['attempts'] == 8
+        assert db.get(Message, mid).content == '目标草稿已创建，请确认。'
+    texts = [p for p in assistant['parts'] if p['type'] == 'text']
+    assert [p['content'] for p in texts if p['data'].get('kind') == 'plan_narration'] == ['准备学习目标。'] * 6
+    assert [p['content'] for p in texts if p['data'].get('kind') == 'final_answer'] == ['目标草稿已创建，请确认。']
+    assert sum(e['type'] == 'part.replaced' and e['payload'].get('reason') == 'agent_tool_round'
+               for e in _events(response.text)) == 6
     assert all(part['status'] == 'completed' for part in assistant['parts'])

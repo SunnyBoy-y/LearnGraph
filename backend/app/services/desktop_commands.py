@@ -242,14 +242,30 @@ def execute(runtime, arguments, *, turn_id, cancel_check=None):
             return json.dumps({"error": "desktop_turn_cancelled"}), {"status": "cancelled"}, []
         if not shell.enabled(runtime):
             return runtime._failure('desktop_command_canceled','The native owner session changed during execution.')
-        payload,meta,sources=runtime._success({**result,"shell":binary.name,"cwd":str(cwd)},{'tool':TOOL},[])
+        payload,meta,sources=runtime._success({**result,"shell":binary.name,"cwd":str(cwd)},{'tool':TOOL,'platform':'windows_native'},[])
         overflow = result.get('termination_reason') == 'output_limit'
         if result['exit_code'] == 0xffffffff:
             # Windows PowerShell can stop an upstream program on Select-Object -First.
             meta['exit_code_signed'] = -1
+        meta['execution_status'] = 'timeout' if result['timed_out'] else 'completed'
+        meta['exit_code'] = result.get('exit_code')
+        meta['timed_out'] = bool(result.get('timed_out'))
+        if result.get('termination_reason'):
+            meta['termination_reason'] = result['termination_reason']
         if result['timed_out'] or overflow or result['exit_code'] != 0:
-            meta.update(status='failed', reason='desktop_command_timeout' if result['timed_out'] else
-                        'desktop_command_output_limit' if overflow else 'desktop_command_failed')
+            reason = ('desktop_command_timeout' if result['timed_out'] else
+                      'desktop_command_output_limit' if overflow else 'desktop_command_failed')
+            meta.update(
+                status='failed',
+                reason=reason,
+                error_code=reason,
+                error_category='timeout' if result['timed_out'] else 'execution',
+                retryable=bool(result['timed_out']),
+                side_effects='unknown',
+                task_status='failed',
+            )
+        else:
+            meta['task_status'] = 'completed'
         return payload,meta,sources
     except AppError as error:
         code='desktop_shell_redirected' if error.code in {'project_directory_missing','session_file_not_found','native_path_redirected'} else error.code

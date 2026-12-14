@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -14,7 +15,7 @@ from functools import wraps
 from io import BytesIO
 from itertools import count
 from queue import Empty, Queue
-from threading import Lock, Thread
+from threading import BoundedSemaphore, Lock, Thread
 from typing import Any
 from uuid import uuid4
 
@@ -541,6 +542,10 @@ _SANDBOX_TOOL_EXECUTOR: ThreadPoolExecutor | None = None
 # concurrency cap for parallel Agent tools.
 _AGENT_PARALLEL_TOOL_EXECUTOR: ThreadPoolExecutor | None = None
 _AGENT_PARALLEL_TOOL_EXECUTOR_SIZE = 1
+# desktop_file_io._slots has 4 non-blocking slots; cap parallel Agent native
+# file-IO tools at 3 so larger batches queue cleanly without 429 native_file_busy
+# and 1 slot remains available for interactive UI file-tree/preview requests.
+_AGENT_NATIVE_FILE_IO_GATE = BoundedSemaphore(3)
 
 
 def _recreate_agent_tool_executor() -> None:
@@ -4838,8 +4843,12 @@ class ChatService:
             )
             matcher = getattr(extensions, "matching_agent_skill_packages", None)
             matches = matcher(user_message, file_count=len(set(file_ids or []))) if callable(matcher) and not managed else []
-            matches = [match for match in matches if match.get("instructions")]
-            matched_keys = set()
+            # Initial prompt assembly can precede creation of the turn's tool catalog.
+            can_delegate = (getattr(self.agent_tool_runtime, 'sandbox', None) is not None
+                            and getattr(self.agent_tool_runtime, 'sandbox_authorized', False))
+            matches = [match for match in matches if match.get('instructions') and
+                       (can_delegate or match['capability_id'] != 'skill:subagent-orchestration')]
+            matched_keys = set() if can_delegate and not managed else {'subagent-orchestration'}
             for match in matches:
                 matched_keys.add(match["capability_id"].removeprefix("skill:"))
             instructions = str(loader(
@@ -6510,12 +6519,22 @@ class ChatService:
         budget = self.settings.agent_tool_timeout_seconds
         function = tool_call.get("function") or {}
         native_name = function.get('name') or ''
-        if native_name in {'desktop_list_files','desktop_read_file','desktop_publish_file','list_session_files','read_session_file'}:
+        if native_name in {'desktop_list_files','desktop_read_file','desktop_grep','desktop_glob','desktop_publish_file','list_session_files','read_session_file'}:
             from app.services import desktop_shell,desktop_file_io
             runtime=getattr(self,'agent_tool_runtime',None)
             if runtime is not None and budget and budget>0 and desktop_shell.enabled(runtime):
                 io_budget=desktop_file_io.TRANSFER_TIMEOUT if native_name=='read_session_file' else desktop_file_io.READ_TIMEOUT
                 return max(budget,io_budget+15)
+        if native_name == 'desktop_get_command' and budget and budget > 0:
+            from app.services import desktop_shell
+            runtime = getattr(self, 'agent_tool_runtime', None)
+            if runtime is not None and desktop_shell.enabled(runtime):
+                return max(budget, 45)
+        if native_name == 'desktop_wait_commands' and budget and budget > 0:
+            from app.services import desktop_shell
+            runtime = getattr(self, 'agent_tool_runtime', None)
+            if runtime is not None and desktop_shell.enabled(runtime):
+                return max(budget, 135)
         native_mcp = native_name.startswith('lg_mcp_')
         if native_mcp or native_name in {'desktop_shell_exec', 'desktop_shell_action', 'lg_skill_run_script'}:
             from app.services import desktop_shell
@@ -6833,29 +6852,53 @@ class ChatService:
                 "isolated worker Session"
             )
         from app.core.database import SessionLocal
+        from app.services.agent_tool_batch import NATIVE_FILE_IO_PARALLEL_TOOLS
 
-        worker_db = SessionLocal()
-        try:
-            runtime = self.tool_worker_factory(worker_db)
-            execution_context = getattr(self, "_execution_context", None)
-            if execution_context is not None:
-                runtime._execution_context = execution_context
-            if runtime_catalog is not None:
-                runtime.extensions.runtime_tool_descriptors = runtime_catalog
-            self._check_execution_guard(worker_db)
-            return runtime.execute(
-                tool_call,
-                allowed_domains=allowed_domains,
-                chat_session_id=chat_session_id,
-                assistant_message_id=assistant_message_id,
-                assistant_version_id=assistant_version_id,
-                source_message_id=source_message_id,
-                model_supports_image_input=self._agent_model_supports_image_input(),
-                disclosed_tool_names=disclosed_tool_names,
-                **self._location_tool_kwargs(tool_call),
-            )
-        finally:
-            worker_db.close()
+        function = tool_call.get("function") if isinstance(tool_call, dict) else None
+        tool_name = (
+            function.get("name")
+            if isinstance(function, dict) and isinstance(function.get("name"), str)
+            else ""
+        )
+        gate = (
+            _AGENT_NATIVE_FILE_IO_GATE
+            if tool_name in NATIVE_FILE_IO_PARALLEL_TOOLS
+            else nullcontext()
+        )
+        with gate:
+            worker_started_at = datetime.now(timezone.utc).isoformat()
+            worker_start_mono = time.monotonic()
+            worker_db = SessionLocal()
+            try:
+                runtime = self.tool_worker_factory(worker_db)
+                execution_context = getattr(self, "_execution_context", None)
+                if execution_context is not None:
+                    runtime._execution_context = execution_context
+                if runtime_catalog is not None:
+                    runtime.extensions.runtime_tool_descriptors = runtime_catalog
+                self._check_execution_guard(worker_db)
+                output, meta, sources = runtime.execute(
+                    tool_call,
+                    allowed_domains=allowed_domains,
+                    chat_session_id=chat_session_id,
+                    assistant_message_id=assistant_message_id,
+                    assistant_version_id=assistant_version_id,
+                    source_message_id=source_message_id,
+                    model_supports_image_input=self._agent_model_supports_image_input(),
+                    disclosed_tool_names=disclosed_tool_names,
+                    **self._location_tool_kwargs(tool_call),
+                )
+                if isinstance(meta, dict):
+                    meta = {
+                        **meta,
+                        "execution_mode": "parallel",
+                        "worker_started_at": worker_started_at,
+                        "worker_finished_at": datetime.now(timezone.utc).isoformat(),
+                        "worker_elapsed_ms": max(0, int((time.monotonic() - worker_start_mono) * 1000)),
+                    }
+                return output, meta, sources
+            finally:
+                worker_db.close()
 
     def _await_agent_tool_isolated(
         self,
@@ -6960,6 +7003,55 @@ class ChatService:
                 return False
         return True
 
+    def _parallel_segments(self, tool_calls: list[dict]) -> dict[int, list[int]]:
+        """Partition a batch into contiguous parallel-safe segments.
+
+        Non-allowlisted tools act as serial barriers so read-after-write
+        dependencies are preserved while adjacent read-only calls overlap.
+        """
+
+        if not self.settings.agent_parallel_tools_enabled:
+            return {}
+        if self.tool_worker_factory is None:
+            return {}
+        if len(tool_calls) < 2:
+            return {}
+        from app.services.agent_tool_batch import partition_parallel_tool_segments
+
+        return partition_parallel_tool_segments(tool_calls)
+
+    def _prestart_parallel_segment(
+        self,
+        tool_calls: list[dict],
+        positions: list[int],
+        allowed_domains: list[str],
+        chat_session_id: str,
+        *,
+        assistant_message_id: str | None,
+        assistant_version_id: str | None,
+        source_message_id: str | None,
+        disclosed_tool_names: set[str],
+    ) -> dict[int, Any]:
+        """Pre-submit one contiguous parallel-safe segment; returns ``{position: future}``."""
+
+        executor = self._agent_parallel_executor()
+        if executor is None or len(positions) < 2:
+            return {}
+        futures: dict[int, Any] = {}
+        for position in positions:
+            tool_call = tool_calls[position]
+            futures[position] = executor.submit(
+                self._run_agent_tool_isolated,
+                tool_call,
+                allowed_domains,
+                chat_session_id,
+                assistant_message_id=assistant_message_id,
+                assistant_version_id=assistant_version_id,
+                source_message_id=source_message_id,
+                disclosed_tool_names=disclosed_tool_names,
+            )
+        return futures
+
     def _prestart_parallel_tools(
         self,
         tool_calls: list[dict],
@@ -6997,6 +7089,72 @@ class ChatService:
             )
         return futures
 
+    @staticmethod
+    def _tool_guard_failure(code: str, message: str) -> tuple[str, dict, list[dict]]:
+        from app.services.agent_runtime import _classify_tool_failure
+
+        classification = _classify_tool_failure(code, message, {})
+        payload: dict[str, Any] = {
+            "ok": False,
+            "error": code,
+            "category": classification["category"],
+            "message": message,
+            "retryable": classification["retryable"],
+            "side_effects": classification["side_effects"],
+        }
+        if classification.get("recovery"):
+            payload["recovery"] = classification["recovery"]
+        meta: dict[str, Any] = {
+            "status": "failed",
+            "reason": code,
+            "error_code": code,
+            "error_category": classification["category"],
+            "retryable": classification["retryable"],
+            "side_effects": classification["side_effects"],
+            "error_message": message,
+        }
+        return json.dumps(payload, ensure_ascii=False), meta, []
+
+    def _tool_failure_key(
+        self,
+        tool_name: str | None,
+        arguments: Any,
+        *,
+        assistant_message_id: str | None,
+        source_message_id: str | None,
+    ) -> tuple[str, str, str] | None:
+        if not tool_name or tool_name in {
+            "desktop_get_command",
+            "desktop_wait_commands",
+            "sandbox_subagent_wait",
+            "sandbox_get_job",
+        }:
+            return None
+        import hashlib
+        try:
+            parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
+            canonical = json.dumps(parsed, sort_keys=True, ensure_ascii=False)
+        except Exception:
+            canonical = str(arguments or "")
+        turn_key = str(assistant_message_id or source_message_id or "turn")
+        digest = hashlib.sha256(canonical.encode("utf-8", errors="replace")).hexdigest()[:16]
+        return (turn_key, str(tool_name), digest)
+
+    def _record_tool_outcome_for_guard(
+        self,
+        key: tuple[str, str, str] | None,
+        meta: dict | None,
+    ) -> None:
+        if key is None or not isinstance(meta, dict):
+            return
+        tracker = getattr(self, "_tool_failure_tracker", None)
+        if tracker is None:
+            return
+        if meta.get("status") == "completed":
+            tracker.pop(key, None)
+        elif meta.get("status") == "failed":
+            tracker[key] = tracker.get(key, 0) + 1
+
     def _execute_agent_tool(
         self,
         tool_call: dict,
@@ -7026,11 +7184,30 @@ class ChatService:
         #    stream, never other chats' tool execution. ──
         function = tool_call.get("function") if isinstance(tool_call.get("function"), dict) else {}
         name = function.get("name")
+        if not hasattr(self, "_tool_failure_tracker"):
+            self._tool_failure_tracker: dict[tuple[str, str, str], int] = {}
+        failure_key = self._tool_failure_key(
+            name,
+            function.get("arguments"),
+            assistant_message_id=assistant_message_id,
+            source_message_id=source_message_id,
+        )
+        if failure_key is not None and self._tool_failure_tracker.get(failure_key, 0) >= 2:
+            return self._tool_guard_failure(
+                "repeated_tool_failure",
+                f"Tool '{name}' failed repeatedly with identical arguments; change arguments or choose an alternative approach.",
+            )
         if not self._prompt_tool_available(name):
-            return (json.dumps({"error": "turn_tool_unavailable"}), {"status": "failed", "reason": "turn_tool_unavailable"}, [])
+            return self._tool_guard_failure(
+                "turn_tool_unavailable",
+                f"Tool '{name}' is not available in this turn or channel.",
+            )
         if name == READER_NAME and callable(getattr(self, "_goal_recovery_reader", None)):
             if disclosed_tool_names is not None and name not in disclosed_tool_names:
-                return json.dumps({"error": "agent_tool_not_disclosed"}), {"status": "failed", "reason": "agent_tool_not_disclosed"}, []
+                return self._tool_guard_failure(
+                    "agent_tool_not_disclosed",
+                    f"Tool '{name}' was not disclosed for this turn.",
+                )
             try:
                 arguments = function.get("arguments")
                 arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
@@ -7042,7 +7219,8 @@ class ChatService:
                 return json.dumps(page, ensure_ascii=False), {"status": "completed", "goal_recovery": True, "round": page["round"]}, []
             except (AppError, ValueError, TypeError) as exc:
                 code = exc.code if isinstance(exc, AppError) else "invalid_tool_arguments"
-                return json.dumps({"error": code}), {"status": "failed", "reason": code}, []
+                msg = exc.message if isinstance(exc, AppError) else str(exc)
+                return self._tool_guard_failure(code, msg)
         if name == "scheduled_needs_input":
             from app.services.scheduled_prompt import report_needs_input
             return report_needs_input(function.get("arguments"), enabled=getattr(self, "prompt_channel", "chat") == "scheduled")
@@ -7051,18 +7229,19 @@ class ChatService:
         policy_runtime = self.agent_tool_runtime or SimpleNamespace(extensions=None, search_provider=self.search_provider)
         route = getattr(self.model_provider, "search_route", "auto")
         if not web_tool_allowed(policy_runtime, str(function.get("name") or ""), search_route=route):
-            return (json.dumps({"error": "web_search_route_denied"}),
-                    {"status": "failed", "reason": "web_search_route_denied"}, [])
+            return self._tool_guard_failure(
+                "web_search_route_denied",
+                f"Web tool '{name}' is not allowed under search_route '{route}'.",
+            )
         if (
             function.get("name") in {"search_web", "parallel_web_research"}
             and getattr(self.model_provider, "provider_type", "") == "codex_chatgpt"
             and getattr(self.model_provider, "search_route", "") == "model_native"
         ):
             # Also reject stale/hallucinated external calls from old history.
-            return (
-                json.dumps({"error": "native_search_route", "message": "Use the authorized native web_search tool, not an external SearchProvider."}),
-                {"status": "failed", "reason": "native_search_route"},
-                [],
+            return self._tool_guard_failure(
+                "native_search_route",
+                "Use the authorized native web_search tool, not an external SearchProvider.",
             )
         if function.get("name") == "sandbox_subagent_wait":
             raw = function.get("arguments")
@@ -7096,10 +7275,9 @@ class ChatService:
 
         if self.agent_tool_runtime is not None:
             if not chat_session_id:
-                return (
-                    json.dumps({"error": "agent_session_missing"}, ensure_ascii=False),
-                    {"status": "failed", "reason": "agent_session_missing"},
-                    [],
+                return self._tool_guard_failure(
+                    "agent_session_missing",
+                    "A chat session is required to execute agent tools.",
                 )
             run_id = f"run_{assistant_message_id or source_message_id or str(tool_call.get('id') or uuid4())}"
             try:
@@ -7171,22 +7349,13 @@ class ChatService:
                             sources=[],
                             tool_call_id=str(tool_call.get("id") or ""),
                         )
-                        return (
-                            json.dumps(
-                                {
-                                    "error": "agent_tool_timeout",
-                                    "tool": tool_call.get("function", {}).get("name", ""),
-                                    "timeout_seconds": timeout_seconds,
-                                },
-                                ensure_ascii=False,
-                            ),
-                            {
-                                "status": "failed",
-                                "reason": "agent_tool_timeout",
-                                "timeout_seconds": timeout_seconds,
-                            },
-                            [],
+                        timeout_payload, timeout_meta, timeout_sources = self._tool_guard_failure(
+                            "agent_tool_timeout",
+                            f"Tool '{tool_call.get('function', {}).get('name', '')}' timed out after {timeout_seconds}s.",
                         )
+                        timeout_meta["timeout_seconds"] = timeout_seconds
+                        self._record_tool_outcome_for_guard(failure_key, timeout_meta)
+                        return timeout_payload, timeout_meta, timeout_sources
                 else:
                     result = self.agent_tool_runtime.execute(
                         tool_call,
@@ -7211,6 +7380,7 @@ class ChatService:
                 )
                 raise
             output, meta, sources = result
+            self._record_tool_outcome_for_guard(failure_key, meta)
             output = self._register_image_tool_result(tool_call, output, meta)
             if function.get("name") == "ui_stream":
                 output = self._ui_tool_resource_feedback(output, meta)
@@ -13173,6 +13343,16 @@ class ChatService:
         self.db.commit()
         return version.id
 
+    def _is_version_cancelled(self, version_id: str) -> bool:
+        if self.db.in_transaction() and not (self.db.new or self.db.dirty or self.db.deleted):
+            self.db.commit()
+        control = self.db.scalar(
+            select(MessageControl)
+            .where(MessageControl.message_version_id == version_id)
+            .execution_options(populate_existing=True)
+        )
+        return control is None or bool(control.cancel_requested)
+
     def _retry_learning_context_ids(
         self,
         message: Message,
@@ -13740,12 +13920,7 @@ class ChatService:
                 return parts
 
             def cancellation_requested() -> bool:
-                control = self.db.scalar(
-                    select(MessageControl)
-                    .where(MessageControl.message_version_id == version.id)
-                    .execution_options(populate_existing=True)
-                )
-                return control is None or bool(control.cancel_requested)
+                return self._is_version_cancelled(version.id)
 
             def mark_invocation_started():
                 nonlocal active_invocation_started
@@ -14389,21 +14564,27 @@ class ChatService:
                             tool_results: list[dict[str, str]] = []
                             injected_image_parts: list[dict] = []
                             retry_agent_sources: list[dict] = []
-                            parallel_futures = self._prestart_parallel_tools(
-                                invocation_tool_calls,
-                                retry_context.allowed_domains,
-                                session_id,
-                                assistant_message_id=message.id,
-                                assistant_version_id=version.id,
-                                source_message_id=parent.id,
-                                disclosed_tool_names={
-                                    str(item.get("function", {}).get("name") or "")
-                                    for item in retry_tool_definitions
-                                },
-                            )
+                            parallel_segments = self._parallel_segments(invocation_tool_calls)
+                            parallel_futures: dict[int, Any] = {}
                             for tool_index, tool_call in enumerate(invocation_tool_calls):
                                 if cancellation_requested():
                                     raise _GenerationCancellationRequested()
+                                if tool_index in parallel_segments:
+                                    parallel_futures.update(
+                                        self._prestart_parallel_segment(
+                                            invocation_tool_calls,
+                                            parallel_segments[tool_index],
+                                            retry_context.allowed_domains,
+                                            session_id,
+                                            assistant_message_id=message.id,
+                                            assistant_version_id=version.id,
+                                            source_message_id=parent.id,
+                                            disclosed_tool_names={
+                                                str(item.get("function", {}).get("name") or "")
+                                                for item in retry_tool_definitions
+                                            },
+                                        )
+                                    )
                                 function = tool_call.get("function")
                                 tool_name = (
                                     function.get("name")
@@ -14511,10 +14692,10 @@ class ChatService:
                                 # the stream never holds the SQLite write lock
                                 # across it.
                                 self._flush_event_buffer()
-                                if parallel_futures is not None:
+                                if tool_index in parallel_futures:
                                     result_content, result_meta, result_sources = (
                                         self._await_agent_tool_isolated(
-                                            parallel_futures[tool_index],
+                                            parallel_futures.pop(tool_index),
                                             tool_call,
                                             session_id,
                                             run_id=(
@@ -14787,6 +14968,40 @@ class ChatService:
                                         injected_image_parts
                                     )
                                 )
+                            # Preserve pre-tool text separately, just as in the primary stream.
+                            narration = final_text[len(attempt_text_start):]
+                            if narration.strip():
+                                plan_ordinal = text_record.ordinal
+                                text_record.ordinal = next_ordinal
+                                next_ordinal += 1
+                                self.db.flush()
+                                plan = self.message_parts.add(MessagePartRecord(
+                                    workspace_id=self.workspace_id, message_version_id=version.id,
+                                    ordinal=plan_ordinal, part_type='text', status='completed',
+                                    content=narration, data={'kind': 'plan_narration', 'agent_tool_round': retry_tool_rounds},
+                                ))
+                                reasoning_records.append(plan)
+                                plan_event = self._append_event(
+                                    session_id=session_id, message_id=message.id, message_version_id=version.id,
+                                    part_id=plan.id, sequence=sequence, event_type='part.completed',
+                                    payload={'part': self._part_snapshot(plan.id, 'text', 'completed', plan.content,
+                                             plan.data, sequence=plan.ordinal), 'reason': 'agent_plan_narration'},
+                                )
+                                sequence += 1
+                                yield self._encode_event(plan_event)
+                            if narration:
+                                final_text = attempt_text_start
+                                text_record.content = message.content = final_text
+                                text_record.status = 'pending'
+                                message.parts = assembled_parts('pending', final_text)
+                                replaced = self._append_event(
+                                    session_id=session_id, message_id=message.id, message_version_id=version.id,
+                                    part_id=text_record.id, sequence=sequence, event_type='part.replaced',
+                                    payload={'part': self._part_snapshot(text_record.id, 'text', 'pending', final_text,
+                                             sequence=text_record.ordinal), 'reason': 'agent_tool_round'},
+                                )
+                                sequence += 1
+                                yield self._encode_event(replaced)
                             retry_tool_rounds += 1
                             provider_trace["agent_tool_rounds"] = retry_tool_rounds
                             provider_trace["agent_tool_calls"] = int(
@@ -17464,12 +17679,7 @@ class ChatService:
                 a second remote invocation before either can spend more work.
                 """
 
-                control = self.db.scalar(
-                    select(MessageControl)
-                    .where(MessageControl.message_version_id == assistant_version.id)
-                    .execution_options(populate_existing=True)
-                )
-                return control is None or bool(control.cancel_requested)
+                return self._is_version_cancelled(assistant_version.id)
 
             graph_proposal_applied = False
 
@@ -18232,22 +18442,28 @@ class ChatService:
                             tool_results: list[dict] = []
                             injected_image_parts: list[dict] = []
                             agent_sources: list[dict] = []
-                            parallel_futures = self._prestart_parallel_tools(
-                                invocation_tool_calls,
-                                payload.allowed_domains,
-                                session_id,
-                                assistant_message_id=assistant_message.id,
-                                assistant_version_id=assistant_version.id,
-                                source_message_id=user_message.id,
-                                disclosed_tool_names={
-                                    str(item.get("function", {}).get("name") or "")
-                                    for item in tool_definitions
-                                },
-                            )
+                            parallel_segments = self._parallel_segments(invocation_tool_calls)
+                            parallel_futures: dict[int, Any] = {}
                             waiting_for_card = False
                             for tool_index, tool_call in enumerate(invocation_tool_calls):
                                 if cancelled():
                                     raise _GenerationCancellationRequested()
+                                if tool_index in parallel_segments:
+                                    parallel_futures.update(
+                                        self._prestart_parallel_segment(
+                                            invocation_tool_calls,
+                                            parallel_segments[tool_index],
+                                            payload.allowed_domains,
+                                            session_id,
+                                            assistant_message_id=assistant_message.id,
+                                            assistant_version_id=assistant_version.id,
+                                            source_message_id=user_message.id,
+                                            disclosed_tool_names={
+                                                str(item.get("function", {}).get("name") or "")
+                                                for item in tool_definitions
+                                            },
+                                        )
+                                    )
                                 tool_id = str(tool_call.get("id") or "")
                                 function = tool_call.get("function")
                                 tool_name = (
@@ -18354,9 +18570,9 @@ class ChatService:
                                 # the stream never holds the SQLite write lock
                                 # across it.
                                 self._flush_event_buffer()
-                                if parallel_futures is not None:
+                                if tool_index in parallel_futures:
                                     result_content, result_meta, result_sources = self._await_agent_tool_isolated(
-                                        parallel_futures[tool_index],
+                                        parallel_futures.pop(tool_index),
                                         tool_call,
                                         session_id,
                                         run_id=(

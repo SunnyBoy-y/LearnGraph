@@ -2,17 +2,45 @@
 #include <windows.h>
 
 #include <cstdlib>
+#include <functional>
+#include <string>
 
 #include "flutter_window.h"
 #include "desktop_storage.h"
 #include "utils.h"
 
 namespace {
+// A window property is only a foreground shortcut. Python's profile lock
+// remains authoritative for simultaneous launches and non-GUI clients.
+std::wstring ProfileTag() {
+  auto root = PortableDataRoot();
+  if (root.empty()) {
+    wchar_t path[32768]{};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", path, 32768);
+    if (!n || n >= 32768) return {};
+    root = std::filesystem::path(path) / L"LearnGraphDesktop";
+  }
+  return L"LearnGraph.Profile." + std::to_wstring(std::hash<std::wstring>{}(root.wstring()));
+}
+
 int Run() {
+  const auto tag = ProfileTag();
+  if (!tag.empty()) {
+    HWND existing = nullptr;
+    while ((existing = FindWindowExW(nullptr, existing, L"FLUTTER_RUNNER_WIN32_WINDOW", nullptr)) != nullptr) {
+      if (!GetPropW(existing, tag.c_str())) continue;
+      if (IsIconic(existing) || !IsWindowVisible(existing)) {
+        ShowWindowAsync(existing, IsIconic(existing) ? SW_RESTORE : SW_SHOW);
+      }
+      SetForegroundWindow(existing);
+      return EXIT_SUCCESS;
+    }
+  }
   flutter::DartProject project(L"data");
   project.set_dart_entrypoint_arguments(GetCommandLineArguments());
   FlutterWindow window(project);
   if (!window.Create(L"LearnGraph", {16, 16}, {1280, 800})) return EXIT_FAILURE;
+  if (!tag.empty()) SetPropW(window.GetHandle(), tag.c_str(), window.GetHandle());
   window.SetQuitOnClose(true);
   MSG message{};
   BOOL status;

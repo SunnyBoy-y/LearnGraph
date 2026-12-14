@@ -91,6 +91,27 @@ def test_native_catalog_defer_and_restore_without_changing_web():
     assert 'desktop_grep' in catalog(desktop)
 
 
+def test_bounded_search_and_line_scoped_patch(native):
+    import hashlib
+    runtime, _, root = native
+    file = root / 'repeat.py'
+    raw = b'flag = True\r\n' * 2
+    file.write_bytes(raw)
+    (root / 'uv.lock').write_text('marker')
+    (root / 'long.txt').write_text(('a' * 1500 + 'marker\n') * 30)
+    opts = {'pattern': 'marker', 'exclude_generated': True, 'max_chars': 4096, 'max_line_length': 200}
+    page = dispatch(runtime, 'desktop_grep', opts)[0]
+    assert page['has_more'] and all('marker' in m['text'] and m['path'] == 'long.txt' for m in page['matches'])
+    assert sum(len(m['path']) + len(m['text']) for m in page['matches']) <= 4096
+    more = dispatch(runtime, 'desktop_grep', {**opts, 'offset': page['next_offset']})[0]
+    assert more['matches'][0]['line'] == len(page['matches']) + 1
+    args = {'files': [{'path': file.name, 'expected_sha256': hashlib.sha256(raw).hexdigest(),
+                      'edits': [{'old_text': 'True', 'new_text': 'False', 'start_line': 2}]}]}
+    assert 'error' not in dispatch(runtime, 'desktop_apply_patch', args)[0]
+    assert file.read_bytes() == b'flag = True\r\nflag = False\r\n'
+    assert dispatch(runtime, 'desktop_apply_patch', args)[0]['error'] == 'native_code_changed'
+
+
 def test_project_search_pages_and_patch_preflight(native):
     runtime, _, root = native
     src = root / '中文 dir'

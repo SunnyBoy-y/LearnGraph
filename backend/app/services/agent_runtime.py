@@ -114,6 +114,7 @@ def _classify_tool_failure(
         "egress_authorization_required",
         "sandbox_auth_required",
         "desktop_shell_confirmation_required",
+        "im_send_needs_explicit_request",
     }:
         return {
             "category": "authorization_required",
@@ -121,7 +122,7 @@ def _classify_tool_failure(
             "side_effects": "none",
             "recovery": {
                 "action": "await_user_authorization",
-                "hint": "Wait for user authorization before retrying.",
+                "hint": "Wait for explicit user authorization before retrying.",
             },
         }
     if normalized in {
@@ -130,6 +131,20 @@ def _classify_tool_failure(
         "invalid_request",
         "validation_error",
         "missing_required_field",
+        "invalid_ui_command",
+        "ui_schema_invalid",
+        "component_data_schema_mismatch",
+        "native_code_invalid",
+        "desktop_shell_invalid",
+        "desktop_coding_invalid",
+        "native_publish_invalid",
+        "native_regex_invalid",
+        "native_file_too_large",
+        "subapp_bundle_output_missing",
+        "subapp_bundle_asset_missing",
+        "subapp_bundle_entry_missing",
+        "subapp_bundle_entry_outside_root",
+        "audio_required",
     } or "invalid_tool" in normalized:
         return {
             "category": "validation",
@@ -137,7 +152,7 @@ def _classify_tool_failure(
             "side_effects": "none",
             "recovery": {
                 "action": "fix_arguments",
-                "hint": "Check parameter names, types, and required fields, then retry.",
+                "hint": "Check parameter names, types, paths, and required fields, then retry.",
             },
         }
     if normalized in {
@@ -146,7 +161,20 @@ def _classify_tool_failure(
         "unauthorized",
         "capability_not_authorized",
         "desktop_shell_unavailable",
+        "desktop_coding_unavailable",
+        "native_code_unavailable",
+        "native_publish_unavailable",
         "sandbox_agent_unavailable",
+        "turn_tool_unavailable",
+        "agent_tool_not_disclosed",
+        "web_search_route_denied",
+        "native_search_route",
+        "desktop_shell_declined",
+        "desktop_shell_noninteractive",
+        "sandbox_command_blocked",
+        "fetch_url_blocked",
+        "transcription_provider_unavailable",
+        "repeated_tool_failure",
     }:
         return {
             "category": "permission",
@@ -154,14 +182,37 @@ def _classify_tool_failure(
             "side_effects": "none",
             "recovery": {
                 "action": "stop_retrying",
-                "hint": "Permission or capability is unavailable; do not retry blindly.",
+                "hint": "Capability, route, or policy does not allow this call; switch approach instead of retrying.",
             },
         }
-    if "conflict" in normalized or normalized in {"stale_sha256", "desktop_shell_redirected"}:
-        suggested = "sandbox_read_file" if "sandbox" in normalized else "desktop_read_file" if "desktop" in normalized else None
+    if normalized in {"sandbox_workspace_quota_exceeded"}:
+        return {
+            "category": "quota",
+            "retryable": False,
+            "side_effects": "none",
+            "recovery": {
+                "action": "stop_retrying",
+                "hint": "Workspace quota exceeded; clean up unneeded files or report the limit.",
+            },
+        }
+    if (
+        "conflict" in normalized
+        or normalized in {
+            "stale_sha256",
+            "desktop_shell_redirected",
+            "native_code_changed",
+            "native_code_target_ambiguous",
+            "sandbox_edit_read_required",
+        }
+    ):
+        suggested = (
+            "sandbox_read_file" if "sandbox" in normalized
+            else "desktop_read_file" if ("desktop" in normalized or "native_code" in normalized)
+            else None
+        )
         recovery: dict[str, Any] = {
             "action": "refresh_version",
-            "hint": "Re-read the resource to obtain the latest version/sha256 before editing.",
+            "hint": "Re-read the file to obtain the latest sha256 or surrounding context before editing.",
         }
         if suggested:
             recovery["suggested_tool"] = suggested
@@ -171,12 +222,24 @@ def _classify_tool_failure(
             "side_effects": "none",
             "recovery": recovery,
         }
-    if "not_found" in normalized or normalized in {"unknown_tool", "unknown_canvas_tool"}:
+    if (
+        "not_found" in normalized
+        or normalized in {
+            "unknown_tool",
+            "unknown_canvas_tool",
+            "native_directory_missing",
+            "native_file_missing",
+            "skill_file_not_found",
+            "artifact_card_not_found",
+        }
+    ):
         recovery = {
             "action": "resolve_resource",
-            "hint": "Verify the target identifier before retrying.",
+            "hint": "Verify the target path or identifier before retrying.",
         }
-        if "file" in normalized or "file_id" in msg_lower:
+        if normalized in {"native_directory_missing", "native_file_missing"}:
+            recovery["suggested_tool"] = "desktop_list_files"
+        elif "file" in normalized or "file_id" in msg_lower:
             recovery["suggested_tool"] = "list_session_files"
         elif "goal" in normalized:
             recovery["suggested_tool"] = "lg_goal_read"
@@ -188,14 +251,14 @@ def _classify_tool_failure(
             "side_effects": "none",
             "recovery": recovery,
         }
-    if "timeout" in normalized or "timed_out" in normalized:
+    if "timeout" in normalized or "timed_out" in normalized or normalized in {"desktop_command_output_limit"}:
         return {
             "category": "timeout",
             "retryable": True,
             "side_effects": "unknown",
             "recovery": {
                 "action": "check_status_before_retry",
-                "hint": "Verify whether the operation already completed or left partial state before retrying.",
+                "hint": "Narrow the scope, paginate, or use a background command tool before retrying.",
             },
         }
     if normalized in {
@@ -205,6 +268,12 @@ def _classify_tool_failure(
         "network_error",
         "connection_error",
         "upstream_unavailable",
+        "fetch_provider_failed",
+        "browser_read_failed",
+        "search_provider_failed",
+        "sandbox_user_concurrency_limit",
+        "sandbox_instance_saturated",
+        "desktop_shell_busy",
     }:
         return {
             "category": "transient",
@@ -212,7 +281,7 @@ def _classify_tool_failure(
             "side_effects": "unknown",
             "recovery": {
                 "action": "backoff_retry",
-                "hint": "Safe read-only operations can be retried; verify state before retrying writes.",
+                "hint": "Transient provider or concurrency limit; wait briefly or use an alternative tool.",
             },
         }
     return {
@@ -351,7 +420,7 @@ class AgentToolRuntime:
             from app.services.desktop_code_files import definitions as native_code_definitions
             definitions.extend(native_code_definitions())
             from app.services.desktop_coding import definitions as coding_command_definitions
-            definitions.extend(coding_command_definitions())
+            definitions.extend(coding_command_definitions(self.settings))
         # Result recovery also applies to large non-sandbox tool results and
         # requires no code-execution permission.
         definitions.extend(d for d in SandboxAgentWorkspaceService.agent_tool_definitions()

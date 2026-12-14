@@ -73,7 +73,10 @@ export async function readVisibleSessionTimeline(timeline: ConditionalSessionTim
   const page = await timeline.read(sessionId, limit, options.signal, options.previous)
   const current = options.current()
   // The stream can finish and reconcile durable messages before this older GET returns.
-  if (options.isStreaming() || (current !== undefined && current !== options.previous)) {
+  if (current !== undefined && current !== options.previous) return current
+  // The live overlay can outlast the history cache when switching sessions.
+  // Protect existing rows, but let an empty timeline hydrate during the stream.
+  if (options.isStreaming() && options.previous.length > 0) {
     return current ?? [...options.previous]
   }
   options.onPage(page)

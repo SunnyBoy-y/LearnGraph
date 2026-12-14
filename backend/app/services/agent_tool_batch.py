@@ -32,9 +32,11 @@ __all__ = [
     "AgentToolOutcome",
     "AgentToolRunEntry",
     "AgentToolRunner",
+    "NATIVE_FILE_IO_PARALLEL_TOOLS",
     "PARALLEL_SAFE_TOOL_NAMES",
     "ToolExecutionClass",
     "execute_agent_tool_batch",
+    "partition_parallel_tool_segments",
     "tool_execution_class",
 ]
 
@@ -95,6 +97,17 @@ PARALLEL_SAFE_TOOL_NAMES: frozenset[str] = frozenset(
         "list_settings",
         "get_setting",
         "get_budget_status",
+        # M4（桌面只读与进程状态并行）：以下 desktop_* 工具经审计无 DB 写入、
+        # 无 audit.record、无文件系统修改、无跨调用可变状态共享，可在隔离
+        # Session 上并发执行。其中涉及 desktop_file_io._slots（BoundedSemaphore(4)）
+        # 的工具由调度层 _AGENT_NATIVE_FILE_IO_GATE 限制并发度，避免触发 429
+        # native_file_busy 并为 UI 文件树预留槽位。
+        "desktop_read_file",
+        "desktop_list_files",
+        "desktop_glob",
+        "desktop_grep",
+        "desktop_list_processes",
+        "desktop_get_command",
         # M3（评估后不进白名单）：sandbox_read_file / sandbox_grep /
         # sandbox_list_files 即使 _touch_session 已降频（60s 窗口，
         # _touch_session_throttled），每次调用仍同步写 audit.record +
@@ -102,6 +115,19 @@ PARALLEL_SAFE_TOOL_NAMES: frozenset[str] = frozenset(
         # 准入门槛，保持串行。批量场景用 sandbox_read_file 的 paths 参数
         # 一次读多个文件（一次 audit+commit），效果等价于并行而无需放宽
         # 审计语义。
+    }
+)
+
+# Subset of PARALLEL_SAFE_TOOL_NAMES that acquire desktop_file_io._slots
+# (BoundedSemaphore(4), non-blocking).  The chat coordinator gates concurrent
+# worker execution of these tools so batches > 3 queue cleanly instead of
+# failing with 429 native_file_busy.
+NATIVE_FILE_IO_PARALLEL_TOOLS: frozenset[str] = frozenset(
+    {
+        "desktop_read_file",
+        "desktop_list_files",
+        "desktop_glob",
+        "desktop_grep",
     }
 )
 
@@ -160,6 +186,12 @@ _EXTERNAL_READ_TOOLS: frozenset[str] = frozenset(
         # write) or create an authorization challenge, so it is *not*
         # parallel-safe even though its hot path is read-only I/O.
         "parallel_web_research",
+        "desktop_read_file",
+        "desktop_list_files",
+        "desktop_glob",
+        "desktop_grep",
+        "desktop_list_processes",
+        "desktop_get_command",
     }
 )
 
@@ -376,13 +408,34 @@ def _entry_at(entries: Sequence[AgentToolRunEntry], position: int) -> AgentToolR
 
 def _failure_outcome(entry: AgentToolRunEntry, reason: str, message: str) -> AgentToolOutcome:
     import json as _json
+    from app.services.agent_runtime import _classify_tool_failure
 
+    classification = _classify_tool_failure(reason, message, {})
+    payload: dict[str, Any] = {
+        "ok": False,
+        "error": reason,
+        "category": classification["category"],
+        "message": message,
+        "retryable": classification["retryable"],
+        "side_effects": classification["side_effects"],
+    }
+    if classification.get("recovery"):
+        payload["recovery"] = classification["recovery"]
+    meta = {
+        "status": "failed",
+        "reason": reason,
+        "error_code": reason,
+        "error_category": classification["category"],
+        "retryable": classification["retryable"],
+        "side_effects": classification["side_effects"],
+        "error_message": message,
+    }
     return AgentToolOutcome(
         position=entry.position,
         tool_call_id=str(entry.tool_call.get("id") or ""),
         tool_name=entry.tool_name,
-        content=_json.dumps({"error": reason, "message": message}, ensure_ascii=False),
-        meta={"status": "failed", "reason": reason, "error_code": reason},
+        content=_json.dumps(payload, ensure_ascii=False),
+        meta=meta,
         sources=(),
         error=reason,
     )
@@ -406,6 +459,38 @@ class _BatchContext:
     """Reserved for a future resource-key scheduler stage (DAG + locks)."""
 
     resource_keys: tuple[str, ...] = field(default_factory=tuple)
+
+
+def partition_parallel_tool_segments(
+    tool_calls: Sequence[dict[str, Any]],
+    *,
+    allowlist: frozenset[str] = PARALLEL_SAFE_TOOL_NAMES,
+) -> dict[int, list[int]]:
+    """Split a tool_calls round into contiguous parallel-safe segments.
+
+    Returns ``{start_index: [indices...]}`` for every contiguous run of >= 2
+    calls whose tool names are all in ``allowlist``.  Non-allowlisted tools
+    act as serial barriers so read-after-write ordering is preserved without
+    forcing the whole round back to serial execution.
+    """
+    segments: dict[int, list[int]] = {}
+    current: list[int] = []
+    for index, tool_call in enumerate(tool_calls):
+        function = tool_call.get("function") if isinstance(tool_call, dict) else None
+        name = (
+            function.get("name")
+            if isinstance(function, dict) and isinstance(function.get("name"), str)
+            else ""
+        )
+        if name in allowlist:
+            current.append(index)
+        else:
+            if len(current) >= 2:
+                segments[current[0]] = list(current)
+            current.clear()
+    if len(current) >= 2:
+        segments[current[0]] = list(current)
+    return segments
 
 
 def resolve_rsi_parallel_workers(

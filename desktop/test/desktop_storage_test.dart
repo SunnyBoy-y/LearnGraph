@@ -52,10 +52,7 @@ void main() {
       }
       expect(storage.environment['TEMP'], '${storage.root.path}/cache/tmp');
       expect(storage.environment['TMP'], storage.environment['TEMP']);
-      expect(storage.pythonOptions, [
-        '-X',
-        'pycache_prefix=${storage.root.path}/cache/pycache',
-      ]);
+      expect(storage.pythonOptions, ['-B']);
       expect(
         await Directory('${directory.path}/LearnGraphDesktop').exists(),
         isFalse,

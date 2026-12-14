@@ -1036,7 +1036,7 @@ class SandboxToolkitMixin:
                     raise AppError(404, "sandbox_subagent_not_found", "Sub-agent was not found or already expired")
                 tasks.append(task)
             done = [t for t in tasks if t.status in terminal]
-            changed = [t for t in tasks if t.event_seq > (payload.after_event_seq or 0)]
+            changed = [t for t in tasks if payload.after_event_seq is not None and t.event_seq > payload.after_event_seq]
             if payload.mode == "any":
                 if done or changed:
                     return {
@@ -1055,7 +1055,7 @@ class SandboxToolkitMixin:
                     "retry_after_ms": 2500,
                     "timed_out": True,
                 }
-            time.sleep(0.4)
+            time.sleep(min(0.4, max(0.0, deadline - time.monotonic())))
 
     def toolkit_subagent_cancel(self, payload: SandboxAgentSubagentCancelRequest) -> dict[str, Any]:
         from app.services.sandbox_scheduler import SandboxSchedulerService, append_agent_event

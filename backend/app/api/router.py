@@ -63,9 +63,10 @@ from app.api.routers import (
 )
 
 
-api_router = APIRouter(prefix="/api/v1")
+API_PREFIX = '/api/v1'
+api_router = APIRouter(prefix=API_PREFIX)
 
-for router in (
+api_groups = (
     health.router,
     deployment.router,
     updates.router,
@@ -122,11 +123,13 @@ for router in (
     voice_relay.router,
     sandbox.router,
     session_sharing.router,
-):
-    api_router.include_router(router)
+)
 
 # 临时记忆评测接口：默认不挂载（LEARNGRAPH_MEMORY_EVAL_ENABLED=false）。
 # 它不校验 bearer / X-Workspace-ID，所以只在显式开启时才出现在路由表里，
 # 关闭状态下连 404 之外的任何痕迹都没有。评测结束后整个模块可删除。
 if get_settings().memory_eval_enabled:
-    api_router.include_router(memory_eval.router)
+    api_groups += (memory_eval.router,)
+
+for router in api_groups:
+    api_router.include_router(router)

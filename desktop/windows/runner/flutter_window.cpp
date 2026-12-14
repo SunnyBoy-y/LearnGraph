@@ -16,6 +16,42 @@
 namespace {
 constexpr UINT_PTR kOpeningTimer = 0x4c47;
 constexpr UINT kOpeningTimeoutMs = 60000;
+constexpr UINT kTrayEvent = WM_APP + 45;
+const UINT kTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+
+bool UpdateTray(HWND hwnd, DWORD action) {
+  NOTIFYICONDATAW icon{};
+  icon.cbSize = sizeof(icon);
+  icon.hWnd = hwnd;
+  icon.uID = 1;
+  icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  icon.uCallbackMessage = kTrayEvent;
+  icon.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON));
+  wcscpy_s(icon.szTip, L"LearnGraph");
+  return Shell_NotifyIconW(action, &icon) != FALSE;
+}
+
+void RestoreWindow(HWND hwnd) {
+  ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+  SetForegroundWindow(hwnd);
+}
+
+void ShowTrayMenu(HWND hwnd) {
+  POINT pos{};
+  if (!GetCursorPos(&pos)) return;
+  HMENU menu = CreatePopupMenu();
+  if (!menu) return;
+  constexpr UINT open = 1, quit = 2;
+  AppendMenuW(menu, MF_STRING, open, L"打开 LearnGraph(&O)");
+  AppendMenuW(menu, MF_STRING, quit, L"退出 LearnGraph(&X)");
+  SetForegroundWindow(hwnd);
+  const int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                                    pos.x, pos.y, 0, hwnd, nullptr);
+  DestroyMenu(menu);
+  PostMessageW(hwnd, WM_NULL, 0, 0);
+  if (choice == open) RestoreWindow(hwnd);
+  if (choice == quit) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+}
 
 bool DesktopLaunchUrl(const std::wstring& value) {
   const std::wstring authority = L"http://127.0.0.1:";
@@ -108,6 +144,7 @@ bool FlutterWindow::OnCreate() {
   });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   engine->SetNextFrameCallback([this]() { Show(); });
+  UpdateTray(GetHandle(), NIM_ADD);
   flutter_controller_->ForceRedraw();
   return true;
 }
@@ -118,12 +155,23 @@ void FlutterWindow::HandleMethod(const flutter::MethodCall<Value>& call, std::un
     result->Success();
     return;
   }
+  if (call.method_name() == "prepareWorkspace") {
+    if (workspace_) {
+      result->Error("workspace_busy", "工作区已打开。");
+      return;
+    }
+    opening_ = std::move(result);
+    workspace_ = std::make_shared<WorkspaceView>(GetHandle(), ++generation_);
+    SetTimer(GetHandle(), kOpeningTimer, kOpeningTimeoutMs, nullptr);
+    workspace_->Start();
+    return;
+  }
   if (call.method_name() != "openWorkspace") {
     result->NotImplemented();
     return;
   }
-  if (workspace_) {
-    result->Error("workspace_busy", "请先返回连接页，然后再打开其他工作区。");
+  if (!workspace_ || opening_ || workspace_->visible() || !workspace_->error().empty()) {
+    result->Error("workspace_unavailable", "工作区尚未准备好，请重试。");
     return;
   }
   const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
@@ -142,9 +190,8 @@ void FlutterWindow::HandleMethod(const flutter::MethodCall<Value>& call, std::un
     return;
   }
   opening_ = std::move(result);
-  workspace_ = std::make_shared<WorkspaceView>(GetHandle(), ++generation_, std::move(*url));
   SetTimer(GetHandle(), kOpeningTimer, kOpeningTimeoutMs, nullptr);
-  workspace_->Start();
+  workspace_->Navigate(std::move(*url));
 }
 
 void FlutterWindow::ReturnToConnection(const char* code, const std::string& message, bool notify) {
@@ -176,17 +223,42 @@ void FlutterWindow::UpdateMenu(HMENU menu) {
   auto enable = [menu](UINT command, bool enabled) {
     EnableMenuItem(menu, command, MF_BYCOMMAND | (enabled ? MF_ENABLED : MF_GRAYED));
   };
-  enable(IDM_CONNECTION, workspace_ != nullptr);
+  enable(IDM_CONNECTION, workspace_ && workspace_->visible());
   enable(IDM_BACK, workspace_ && workspace_->CanGoBack());
   enable(IDM_FORWARD, workspace_ && workspace_->CanGoForward());
   enable(IDM_RELOAD, workspace_ && workspace_->visible());
 }
 
 LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
-  if (message == WorkspaceView::kReady || message == WorkspaceView::kFailed ||
+  if (message == WM_DESTROY) UpdateTray(hwnd, NIM_DELETE);
+  if (kTaskbarCreated && message == kTaskbarCreated) {
+    if (!UpdateTray(hwnd, NIM_ADD) && !UpdateTray(hwnd, NIM_MODIFY) && !IsWindowVisible(hwnd)) {
+      RestoreWindow(hwnd);
+    }
+    return 0;
+  }
+  // Only intercept user closes. Direct WM_CLOSE still exits for updates and tray Quit.
+  if (message == WM_SYSCOMMAND && (wparam & 0xfff0) == SC_CLOSE) {
+    if (UpdateTray(hwnd, NIM_MODIFY) || UpdateTray(hwnd, NIM_ADD)) {
+      ShowWindow(hwnd, SW_HIDE);
+    } else {
+      ShowWindow(hwnd, SW_MINIMIZE);
+    }
+    return 0;
+  }
+  if (message == kTrayEvent && wparam == 1) {
+    if (lparam == WM_LBUTTONUP || lparam == NIN_KEYSELECT) RestoreWindow(hwnd);
+    if (lparam == WM_RBUTTONUP) ShowTrayMenu(hwnd);
+    return 0;
+  }
+  if (message == WorkspaceView::kPrepared || message == WorkspaceView::kReady || message == WorkspaceView::kFailed ||
       message == WorkspaceView::kExternalLink) {
     if (!workspace_ || workspace_->generation() != wparam) return 0;
-    if (message == WorkspaceView::kReady && opening_ && workspace_->error().empty()) {
+    if (message == WorkspaceView::kPrepared && opening_ && workspace_->error().empty()) {
+      KillTimer(hwnd, kOpeningTimer);
+      auto pending = std::move(opening_);
+      pending->Success();
+    } else if (message == WorkspaceView::kReady && opening_ && workspace_->error().empty()) {
       if (FAILED(workspace_->Show())) {
         ReturnToConnection("workspace_failed", "显示工作区失败，请重新连接。", false);
       } else {
@@ -206,7 +278,7 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LP
     return 0;
   }
   if (message == WM_TIMER && wparam == kOpeningTimer) {
-    if (opening_) ReturnToConnection("workspace_timeout", "打开本地工作区超时，请重试。", false);
+    if (opening_) ReturnToConnection("workspace_timeout", "界面未在 60 秒内就绪。请检查 WebView2 运行时和程序文件是否完整。", false);
     return 0;
   }
   if ((message == WM_COMMAND && !lparam) || message == WM_SYSCOMMAND) {

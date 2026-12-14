@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import * as files from "@/api/files";
+import * as desktopFiles from '@/api/desktop-files';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ChatStreamPartRenderer } from "@/components/chat/chat-stream-part-renderer";
 import { ThinkingChain } from "@/components/chat/thinking-chain";
 import { groupPartsForDisplay } from "@/features/chat/chat-message-parts";
@@ -19,6 +21,30 @@ function MessageParts({ parts }: { parts: MessagePart[] }) {
     ) : <div key="answer" data-testid="answer">{children}</div>;
   });
 }
+
+describe('native file references', () => {
+  it.each(['owner', 'different'])('restricts folder actions to the original chat: %s', async session => {
+    const open = vi.spyOn(desktopFiles, 'openNativeDirectory').mockResolvedValue({ opened: true });
+    open.mockClear();
+    render(<MemoryRouter initialEntries={['/sessions/' + session]}>
+      <Routes><Route path="/sessions/:sessionId" element={<ChatStreamPartRenderer part={{
+        id: 'local', type: 'sandbox_artifact', status: 'completed', sequence: 0,
+        data: { kind: 'file', runtime_mode: 'windows_native', local_reference: true, chat_session_id: 'owner',
+                title: 'Setup.exe', path: 'out/Setup.exe', size_bytes: 104857600 },
+      }} />} /></Routes>
+    </MemoryRouter>);
+    expect(await screen.findByText('out/Setup.exe')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /下载|预览/ })).toBeNull();
+    if (session === 'owner') {
+      await userEvent.click(screen.getByRole('button', { name: '打开所在目录' }));
+      expect(open).toHaveBeenCalledWith('owner', 'out');
+    } else {
+      expect(screen.queryByRole('button', { name: '打开所在目录' })).toBeNull();
+      expect(open).not.toHaveBeenCalled();
+    }
+    open.mockRestore();
+  });
+});
 
 describe("failed artifact presentation", () => {
   it("hides failed image and publication attempts until the thinking chain is opened", async () => {

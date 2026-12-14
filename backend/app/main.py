@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import asyncio
 import gzip
+import os
 import zlib
 
 from fastapi import FastAPI
@@ -10,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.api.router import api_router
+from app.api.router import API_PREFIX, api_groups, api_router
 from app.core.config import get_settings
 from app.core.database import init_database
 from app.core.errors import install_error_handlers
@@ -504,9 +505,21 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(SafeGZipMiddleware, minimum_size=1024, compresslevel=5)
+# Loopback traffic does not benefit from recompressing the UI at every cold launch.
+bundled_desktop = (
+    settings.deployment_profile == 'personal_desktop'
+    and os.environ.get('LEARNGRAPH_DESKTOP_PACKAGE') in ('portable', 'setup')
+)
+if not bundled_desktop:
+    app.add_middleware(SafeGZipMiddleware, minimum_size=1024, compresslevel=5)
 app.add_middleware(SecurityHeadersMiddleware)
 install_error_handlers(app)
-app.include_router(api_router)
+if bundled_desktop:
+    # A non-empty prefix avoids building all effective route contexts twice
+    # in FastAPI 0.139. Keep group ordering and each router's dependencies.
+    for group in api_groups:
+        app.include_router(group, prefix=API_PREFIX)
+else:
+    app.include_router(api_router)
 install_embedded_runtime(app)
 install_frontend_static(app, settings.resolved_frontend_dist)

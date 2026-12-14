@@ -11,6 +11,23 @@ import 'desktop_storage.dart';
 const desktopChannel = MethodChannel('learngraph/desktop');
 const _startupBudget = Duration(minutes: 4);
 
+// Check the Vite entry files on disk before a cached response can hide damage.
+void checkDesktopUi(Directory ui) {
+  final html = File('${ui.path}/index.html').readAsStringSync();
+  final scripts = RegExp(r'<script\b[^>]*\bsrc="/(assets/[A-Za-z0-9_.~-]+\.js)"');
+  final styles = RegExp(r'<link\b[^>]*\bhref="/(assets/[A-Za-z0-9_.~-]+\.css)"');
+  final entries = scripts.allMatches(html);
+  if (entries.isEmpty) {
+    throw StateError('index.html 缺少界面入口脚本，请完整解压或重新安装程序。');
+  }
+  for (final match in entries.followedBy(styles.allMatches(html))) {
+    final asset = File('${ui.path}/${match[1]}');
+    if (!asset.existsSync() || asset.lengthSync() == 0) {
+      throw StateError('界面文件缺失或为空：${match[1]}。请完整解压或重新安装程序。');
+    }
+  }
+}
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const DesktopApp());
@@ -43,8 +60,10 @@ class DesktopHome extends StatefulWidget {
 
 class _DesktopHomeState extends State<DesktopHome> {
   Process? _host;
-  String? _message;
+  String? _message, _logPath;
+  String _phase = '';
   bool _starting = false;
+  final _summary = <String>[];
 
   @override
   void initState() {
@@ -62,7 +81,7 @@ class _DesktopHomeState extends State<DesktopHome> {
     final host = _host;
     _host = null;
     if (host == null) return;
-    unawaited(host.stdin.close());
+    unawaited(host.stdin.close().catchError((_) {}));
     try {
       await host.exitCode.timeout(const Duration(seconds: 8));
     } on TimeoutException {
@@ -71,92 +90,210 @@ class _DesktopHomeState extends State<DesktopHome> {
     }
   }
 
+  Future<void> _closeView() async {
+    try {
+      await desktopChannel.invokeMethod<void>('closeWorkspace');
+    } on PlatformException {
+      // The native window may already be closing.
+    }
+  }
+
   Future<void> _start() async {
     if (!mounted || _starting) return;
     setState(() {
       _starting = true;
-      _message = null;
+      _message = _logPath = null;
+      _phase = '正在检查程序文件…';
+      _summary.clear();
     });
-    final startupClock = Stopwatch()..start();
-    Duration remaining() => _startupBudget - startupClock.elapsed;
-    IOSink? pendingLog;
+    final clock = Stopwatch()..start();
+    Duration remaining() => _startupBudget - clock.elapsed;
+    IOSink? sink;
+    void record(String event) {
+      final line = '[boot] ${clock.elapsedMilliseconds} ms  $event';
+      _summary.add(line);
+      sink?.writeln(line);
+    }
+
+    Future<void> closeLog() async {
+      final log = sink;
+      sink = null;
+      try {
+        await log?.close();
+      } on FileSystemException {
+        /* disk unavailable */
+      }
+    }
+
+    Future<void>? cleanup;
     try {
       await _stop();
       final storage = DesktopStorage.resolve(
         executable: Platform.resolvedExecutable,
         localAppData: Platform.environment['LOCALAPPDATA'],
       );
-      final root = storage.root;
+      final rootPath = storage.root.path;
       final folder = File(Platform.resolvedExecutable).parent.path;
       final bundle = '$folder\\desktop-host';
       final python = '$bundle\\python\\python.exe';
       final entry = '$bundle\\desktop_host.py';
-      if (!File(python).existsSync() || !File(entry).existsSync() ||
-          !File('$bundle\\ui\\index.html').existsSync()) {
-        throw StateError('缺少桌面运行文件，请完整解压发行包后启动。');
-      }
       await storage.prepare();
-      final rootPath = root.path;
       final logfile = File('$rootPath\\startup.log');
       if (await logfile.exists() && await logfile.length() > 1024 * 1024) {
         await logfile.rename('$rootPath\\startup.previous.log');
       }
+      await logfile.writeAsString(
+        '${DateTime.now().toIso8601String()}\n',
+        mode: FileMode.append,
+      );
+      _logPath = logfile.path;
       final log = logfile.openWrite(mode: FileMode.append);
-      pendingLog = log;
-      log.writeln(DateTime.now().toIso8601String());
-      final host = await Process.start(python,
-          [
-            '-I', '-u', ...storage.pythonOptions, entry, rootPath, '$bundle\\ui',
-            '--port', '0', if (storage.portable) '--portable',
-          ],
-          workingDirectory: bundle, environment: storage.environment);
+      sink = log;
+      unawaited(log.done.catchError((_) {}));
+      final version = File('$bundle\\VERSION');
+      final label = version.existsSync()
+          ? version.readAsStringSync().trim()
+          : 'unknown';
+      record(
+        '$label ${storage.portable ? "portable" : "setup"} / ${Platform.operatingSystemVersion}',
+      );
+      for (final file in [
+        python,
+        entry,
+        '$bundle\\ui\\index.html',
+        '$bundle\\python\\python312.dll',
+      ]) {
+        if (!File(file).existsSync()) {
+          throw StateError(
+            '缺少 ${File(file).uri.pathSegments.last}，请完整解压或重新安装程序。',
+          );
+        }
+      }
+      checkDesktopUi(Directory('$bundle\\ui'));
+      if (!mounted) return;
+      setState(() => _phase = '正在启动本地服务和 WebView2…');
+      final host = await Process.start(
+        python,
+        [
+          '-I',
+          '-u',
+          '-X',
+          'utf8',
+          ...storage.pythonOptions,
+          entry,
+          rootPath,
+          '$bundle\\ui',
+          '--port',
+          '0',
+          if (storage.portable) '--portable',
+        ],
+        workingDirectory: bundle,
+        environment: storage.environment,
+      );
       if (!mounted) {
-        unawaited(host.stdin.close());
+        await host.stdin.close();
         return;
       }
       _host = host;
+      record('Python started');
       final ready = Completer<Uri>();
-      final errors = host.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(log.write);
-      final output = host.stdout.transform(const Utf8Decoder(allowMalformed: true))
-          .transform(const LineSplitter()).listen((line) {
-        if (ready.isCompleted) return;
-        final url = parseDesktopLaunchLine(line);
-        if (url != null) ready.complete(url);
-      });
-      unawaited(host.exitCode.then((code) async {
-        if (!ready.isCompleted) ready.completeError(StateError('本地服务退出（代码 $code）。'));
+      String? hint;
+      final drained = Completer<void>();
+      final errors = host.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .listen((line) {
+            log.writeln(line);
+            if (line.contains('Another LearnGraph Desktop instance')) {
+              hint = '此工作区已打开，请切回原窗口，或稍后重试。';
+            } else if (line.contains('DLL load failed') ||
+                line.startsWith('ModuleNotFoundError:')) {
+              hint = '本地服务依赖加载失败，请检查安全软件隔离记录并完整重装。';
+            } else if (line.startsWith('PermissionError:')) {
+              hint = '本地服务无法访问文件，请检查数据目录权限。';
+            }
+            if (RegExp(r'^\[boot\] \d+ ms  (imports|database|listening)$').hasMatch(line) &&
+                !ready.isCompleted &&
+                mounted &&
+                identical(host, _host)) {
+              _summary.add(line.replaceFirst('[boot]', '[python]'));
+              if (line.endsWith('database'))
+                setState(() => _phase = '正在准备本地数据库…');
+              if (line.endsWith('imports'))
+                setState(() => _phase = '正在加载本地服务…');
+            }
+          }, onDone: drained.complete);
+      final output = host.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .listen((line) {
+            if (ready.isCompleted) return;
+            final url = parseDesktopLaunchLine(line);
+            if (url != null) ready.complete(url);
+          });
+      cleanup = host.exitCode.then((code) async {
+        await drained.future.timeout(
+          const Duration(milliseconds: 500),
+          onTimeout: () {},
+        );
+        if (!ready.isCompleted) {
+          ready.completeError(StateError(hint ?? '本地服务退出（代码 $code）。'));
+        }
         if (mounted && identical(_host, host)) {
-          _host = null;
-          try {
-            await desktopChannel.invokeMethod<void>('closeWorkspace');
-          } on PlatformException {
-            // The native window may already be closing.
-          }
-          if (mounted) {
-            setState(() => _message = '本地服务已退出（代码 $code），请重新打开本地工作区。');
+          record('backend exited: $code');
+          if (!_starting) {
+            _host = null;
+            await _closeView();
+            if (mounted) {
+              setState(() => _message = '本地服务已退出（代码 $code），请重新打开本地工作区。');
+            }
+          } else {
+            await _closeView();
           }
         }
         await output.cancel();
         await errors.cancel();
-        await log.close();
-      }));
-      pendingLog = null;
-      final url = await ready.future.timeout(remaining());
-      if (!mounted) return;
-      await desktopChannel.invokeMethod<void>('openWorkspace', {'url': url.toString()}).timeout(remaining());
+        await closeLog();
+      });
+      // Fail fast on either side; never expose a ticket before both are ready.
+      late Uri launch;
+      await Future.wait<void>([
+        ready.future.then((url) {
+          launch = url;
+          if (!identical(_host, host)) return;
+          record('backend ready');
+          if (mounted) setState(() => _phase = '正在准备工作区窗口…');
+        }),
+        desktopChannel.invokeMethod<void>('prepareWorkspace').then((_) {
+          if (identical(_host, host)) record('WebView2 ready');
+        }),
+      ], eagerError: true).timeout(remaining());
+      if (!mounted || !identical(host, _host)) return;
+      setState(() => _phase = '正在加载工作区界面…');
+      await desktopChannel
+          .invokeMethod<void>('openWorkspace', {'url': launch.toString()})
+          .timeout(remaining());
+      if (identical(_host, host)) record('workspace visible');
     } catch (error) {
-      await _stop();
       if (mounted) {
         final reason = switch (error) {
           PlatformException e => e.message ?? '工作区打开失败。',
-          TimeoutException _ => '本地服务启动超时。',
+          TimeoutException _ => '启动超时，最后阶段：$_phase',
+          FileSystemException e =>
+            '无法读写本地文件，请检查磁盘空间和目录权限（${e.osError?.errorCode}）。',
+          ProcessException e =>
+            '无法运行内置 Python（${e.errorCode}），请检查程序文件与安全软件隔离记录。',
           StateError e => e.message,
           _ => '无法启动本地服务。',
         };
-        setState(() => _message = '$reason 详情见桌面数据目录的 startup.log。');
+        record('failed: $reason');
+        setState(() => _message = reason);
       }
+      await _closeView();
+      await _stop();
+      await cleanup;
     } finally {
-      await pendingLog?.close();
+      if (cleanup == null) await closeLog();
       if (mounted) setState(() => _starting = false);
     }
   }
@@ -171,17 +308,42 @@ class _DesktopHomeState extends State<DesktopHome> {
   @override
   Widget build(BuildContext context) => Scaffold(
     body: Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('LearnGraph Desktop', style: Theme.of(context).textTheme.headlineLarge),
+            Text(
+              'LearnGraph Desktop',
+              style: Theme.of(context).textTheme.headlineLarge,
+            ),
             const SizedBox(height: 16),
-            Text(_message ?? (_starting ? '正在启动本地工作区…' : 'Windows 单用户工作区')),
+            Text(
+              _message ?? (_starting ? _phase : 'Windows 单用户工作区'),
+              textAlign: TextAlign.center,
+            ),
+            if (_message != null) ...[
+              const SizedBox(height: 12),
+              if (_logPath != null)
+                SelectableText('启动日志：$_logPath', textAlign: TextAlign.center),
+              TextButton(
+                onPressed: () async {
+                  await Clipboard.setData(
+                    ClipboardData(text: _summary.join('\n')),
+                  );
+                  if (context.mounted)
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('已复制启动摘要，不包含工作区内容')),
+                    );
+                },
+                child: const Text('复制启动摘要'),
+              ),
+            ],
             const SizedBox(height: 20),
-            if (_starting) const CircularProgressIndicator()
-            else FilledButton(onPressed: _start, child: const Text('打开本地工作区')),
+            if (_starting)
+              const CircularProgressIndicator()
+            else
+              FilledButton(onPressed: _start, child: const Text('打开本地工作区')),
           ],
         ),
       ),

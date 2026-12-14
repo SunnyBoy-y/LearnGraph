@@ -41,7 +41,8 @@ if ($Makensis -eq 'makensis' -and !(Get-Command $Makensis -ErrorAction SilentlyC
     if ($candidate) { $Makensis = $candidate }
 }
 if (!$Portable) { Get-Command $Makensis -ErrorAction Stop | Out-Null }
-if ($BuildVersion -notmatch '^\d+\.\d+(\.\d+){0,2}([+-][a-zA-Z0-9.-]+)?$') { throw 'Invalid product version' }
+# Keep the embedded VERSION compatible with backend/app/core/version.py.
+if ($BuildVersion -notmatch '^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){1,2}$') { throw 'Expected a stable version like 0.8 or 0.8.1. Use -Output for custom filenames.' }
 
 if (!$Package) {
     Get-Command $Flutter -ErrorAction Stop | Out-Null
@@ -52,9 +53,18 @@ if ((Test-Path -LiteralPath (Join-Path $Package 'learngraph.portable')) -or
     (Test-Path -LiteralPath (Join-Path $Package 'LearnGraphData'))) {
     throw 'Portable payloads or user data must not enter an installer. Build a clean unmarked package.'
 }
-foreach ($file in @('learngraph.exe','flutter_windows.dll','data\flutter_assets\AssetManifest.bin','desktop-host\desktop_host.py',
+foreach ($file in @('learngraph.exe','flutter_windows.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll',
+        'data\app.so','data\icudtl.dat','data\flutter_assets\AssetManifest.bin','desktop-host\desktop_host.py','desktop-host\python\python312.dll',
         'desktop-host\python\python.exe','desktop-host\ui\index.html')) {
     if (!(Test-Path -LiteralPath (Join-Path $Package $file) -PathType Leaf)) { throw "Missing release file: $file" }
+}
+$index = Get-Content -LiteralPath (Join-Path $Package 'desktop-host\ui\index.html') -Encoding UTF8 -Raw
+$assets = [regex]::Matches($index, '(?:src|href)="/(assets/[a-zA-Z0-9_./~-]+\.(?:js|css))"')
+if ($index -notmatch '<script\b[^>]*\bsrc="/assets/[a-zA-Z0-9_.~-]+\.js"') { throw 'Missing Vite entry script' }
+foreach ($asset in $assets) {
+    $relative = $asset.Groups[1].Value
+    $assetPath = Join-Path $Package "desktop-host\ui\$relative"
+    if (!(Test-Path -LiteralPath $assetPath -PathType Leaf) -or (Get-Item -LiteralPath $assetPath).Length -eq 0) { throw "Missing or empty UI asset: $relative" }
 }
 if (!$Output) {
     $name = if ($Portable) { "LearnGraph-Portable-$BuildVersion-x64.zip" } else { "LearnGraph-Setup-$BuildVersion-x64.exe" }

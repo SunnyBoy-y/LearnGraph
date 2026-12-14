@@ -61,6 +61,32 @@ class SubagentAccessTests(unittest.TestCase):
             common["subagent_id"] = task_id
         return getattr(self.service, "toolkit_subagent_" + operation)(models[operation](**common))
 
+    def test_http_wait_requires_chat_scope_and_rejects_native_fields(self):
+        from app.api.routers.sandbox import router
+        from fastapi import FastAPI
+        app = FastAPI()
+        app.include_router(router)
+        assert 'post' in app.openapi()['paths']['/sandbox/agent-tasks/wait']
+        with self.assertRaises(ValueError):
+            SandboxAgentSubagentWaitRequest(subagent_ids=['own'])
+        with self.assertRaises(ValueError):
+            SandboxAgentSubagentWaitRequest(chat_session_id='chat-a', subagent_ids=['own'], wait_token='x')
+
+    def test_any_wait_requires_terminal_state_unless_cursor_is_supplied(self):
+        task = self.service._load_agent_task('own', chat_session_id='chat-a')
+        task.status = 'RUNNING'
+        task.event_seq = 4
+        self.db.commit()
+        payload = SandboxAgentSubagentWaitRequest(chat_session_id='chat-a', subagent_ids=['own'], mode='any')
+        with patch('app.services.sandbox_toolkit.time.sleep') as sleep:
+            def complete(_seconds):
+                task.status = 'SUCCEEDED'
+                self.db.commit()
+            sleep.side_effect = complete
+            result = self.service.toolkit_subagent_wait(payload)
+            sleep.assert_called_once()
+            assert result['tasks'][0]['status'] == 'succeeded'
+
     def test_owner_can_read_wait_and_cancel_terminal_task(self):
         self.assertEqual(self.invoke("status", "own")["result"], "private:own")
         self.assertEqual(self.invoke("wait", "own")["tasks"][0]["subagent_id"], "own")

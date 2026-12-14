@@ -744,6 +744,10 @@ class Settings(BaseSettings):
     # Restricts OAuth discovery-based registration when configured. The
     # legacy API accepting arbitrary registration URLs always requires a match.
     mcp_oauth_trusted_issuers: Annotated[set[str], NoDecode] = Field(default_factory=set)
+    # Hostnames explicitly allowed to resolve to private/link-local/reserved
+    # addresses for remote HTTP/SSE MCP endpoints (exact hostname match only;
+    # no wildcards or CIDRs). Empty by default.
+    mcp_allowed_private_hosts: Annotated[set[str], NoDecode] = Field(default_factory=set)
     external_catalog_timeout_seconds: float = 12.0
     # Progressive disclosure budgets for Agent Skill prompt injection. Cold
     # Skills are metadata-only by default; these limits apply to explicitly
@@ -934,6 +938,33 @@ class Settings(BaseSettings):
                     raise ValueError("MCP OAuth trusted issuers JSON must be an array of strings")
                 return set(decoded)
             return {item.strip() for item in value.split(",") if item.strip()}
+        return value
+
+    @field_validator("mcp_allowed_private_hosts", mode="before")
+    @classmethod
+    def parse_mcp_allowed_private_hosts(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return set()
+            if stripped.startswith("["):
+                decoded = json.loads(stripped)
+                if not isinstance(decoded, list) or not all(isinstance(item, str) for item in decoded):
+                    raise ValueError("MCP allowed private hosts JSON must be an array of strings")
+                items = decoded
+            else:
+                items = value.split(",")
+            return {
+                normalized
+                for item in items
+                if (normalized := item.strip().casefold().rstrip("."))
+            }
+        if isinstance(value, (list, set, tuple, frozenset)) and all(isinstance(item, str) for item in value):
+            return {
+                normalized
+                for item in value
+                if (normalized := item.strip().casefold().rstrip("."))
+            }
         return value
 
     @property

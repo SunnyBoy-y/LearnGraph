@@ -4305,13 +4305,14 @@ body.is-resizing .workspace-resizer {
 .sidebar-project__sessions { display: grid; gap: 1px; }
 .sidebar-session-tree { display: grid; gap: 1px; min-width: 0; }
 /* Session titles: ~ChatGPT sidebar size (13px), regular weight. */
-.sidebar-project__session { display: flex; align-items: center; gap: 2px; min-width: 0; border-radius: 8px; padding-left: 26px; color: var(--foreground); font-size: 13px; font-weight: 400; line-height: 1.35; }
+.sidebar-project__session { --sidebar-session-base-indent: 26px; display: flex; align-items: center; gap: 2px; min-width: 0; border-radius: 8px; padding-left: var(--sidebar-session-base-indent); color: var(--foreground); font-size: 13px; font-weight: 400; line-height: 1.35; }
 .sidebar-project__session--folder { font-size: 13px; font-weight: 400; }
 .sidebar-project__session--nested { position: relative; color: var(--muted-foreground); font-size: 13px; font-weight: 400; }
+.sidebar-project__session--nested:not(.is-selecting) { padding-left: calc(var(--sidebar-session-base-indent) + var(--sidebar-session-depth, 1) * 22px); }
 .sidebar-project__session--nested:not(.is-selecting)::before {
   content: '';
   position: absolute;
-  left: 10px;
+  left: calc(var(--sidebar-session-base-indent) + (var(--sidebar-session-depth, 1) - 1) * 22px + 6px);
   top: calc(50% - 9px);
   width: 9px;
   height: 9px;
@@ -4329,6 +4330,13 @@ body.is-resizing .workspace-resizer {
   height: 7px;
   border-radius: 999px;
   background: #3b82f6;
+}
+.sidebar-session__error-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #ef4444;
 }
 .sidebar-session__running { color: #716bc5; transform-origin: center; animation: sidebar-session-spin .9s linear infinite; }
 @keyframes sidebar-session-spin { to { transform: rotate(360deg); } }
@@ -4366,7 +4374,8 @@ body.is-resizing .workspace-resizer {
 .sidebar-sessions__recent-chevron { flex: none; opacity: 0; transition: opacity .16s ease, transform .16s ease; }
 .sidebar-sessions__recent-toggle:hover .sidebar-sessions__recent-chevron, .sidebar-sessions__recent-toggle:focus-visible .sidebar-sessions__recent-chevron { opacity: 1; }
 .sidebar-sessions__recent-list:not([hidden]) { display: grid; gap: 1px; }
-.sidebar-project__session--ungrouped { padding-left: 10px; }
+.sidebar-project__session--ungrouped,
+.sidebar-project__session--ungrouped-nested { --sidebar-session-base-indent: 10px; }
 .sidebar-project__move { flex: none; opacity: 0; color: #777; }
 .sidebar-project__session:hover .sidebar-project__move, .sidebar-project__session:focus-within .sidebar-project__move { opacity: 1; }
 .sidebar-project__move:hover { color: #111; }
@@ -5926,6 +5935,7 @@ html.dark[data-color-mode='mono'] {
 .dark .sidebar-nav :is(.sidebar-project__more, .sidebar-project__pin, .sidebar-project__move, .sidebar-project__delete, .sidebar-project__delete-project, .sidebar-sessions__header-actions button) { color: var(--text-secondary); }
 .dark .sidebar-nav :is(.sidebar-project__more, .sidebar-project__pin, .sidebar-project__move, .sidebar-project__delete, .sidebar-project__delete-project):hover { color: var(--text-primary); }
 .dark .sidebar-session__unread-dot { background: #60a5fa; }
+.dark .sidebar-session__error-dot { background: #f87171; }
 html.dark .sidebar-nav [data-nav-label] > svg,
 html.dark .sidebar-nav__more > button svg { color: currentColor; }
 
@@ -7958,7 +7968,7 @@ html.is-native-app .topbar-model-trigger > span:first-child { overflow: visible 
 .sidebar-nav.is-mobile .sidebar-project__session .sidebar-project__more { opacity: 1; }
 
 /* 需求6：会话盒子左边距减半（26px -> 13px） */
-.sidebar-nav.is-mobile .sidebar-project__session { padding-left: 13px; }
+.sidebar-nav.is-mobile .sidebar-project__session { --sidebar-session-base-indent: 13px; }
 
 /* 需求5：画布文字显示宽度与对话框一致，避免两侧边距过大 */
 @media (max-width: 1024px) {

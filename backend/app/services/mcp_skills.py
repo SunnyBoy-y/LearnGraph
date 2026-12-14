@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import ipaddress
 import json
+import logging
 import re
+import socket
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -1317,6 +1320,27 @@ class MCPAndSkillService:
             "function_name": self._agent_mcp_function_name(server.id, tool_name),
         }
 
+    def _package_readiness(self, skill) -> dict[str, Any]:
+        # Runtime descriptors include deferred tools, but exclude policy-denied tools.
+        catalog = getattr(self, 'runtime_tool_descriptors', None)
+        if catalog is None:
+            return {'executable': None, 'missing_tools': [], 'runtime': 'unknown'}
+        available = {item['name'] for item in catalog if item.get('authorized', True)}
+        native = 'desktop_run_command' in available
+        aliases = {'skill.sandbox_run': 'lg_skill_run_script'}
+        if native and skill.has_scripts and is_official_skill_record(skill):
+            from app.services.skill_script_runtime import skill_script_tool_definition
+            if skill_script_tool_definition(native=True)['function']['name'] in available:
+                aliases['sandbox_exec'] = 'lg_skill_run_script'
+        required = set(skill.required_tools or [])
+        if skill.has_scripts:
+            required.add('lg_skill_run_script')
+        missing = sorted(tool for tool in required if aliases.get(tool, tool).removeprefix('runtime:') not in available
+                         and tool not in BUILTIN_TOOL_SPECS)
+        return {'runtime': 'desktop_native' if native else 'sandbox' if 'sandbox_exec' in available else 'agent',
+                'executable': not missing, 'missing_tools': missing,
+                **({'reason': 'required_tools_unavailable'} if missing else {})}
+
     def capability_descriptors(self) -> list[dict[str, Any]]:
         """Return bounded, redacted capability descriptors for this workspace.
 
@@ -1341,7 +1365,7 @@ class MCPAndSkillService:
         for skill in self._authorized_packages():
             if native_files and skill.skill_key == 'sandbox-files' and is_official_skill_record(skill):
                 continue
-            descriptors.append(self._skill_package_descriptor(skill))
+            descriptors.append({**self._skill_package_descriptor(skill), **self._package_readiness(skill)})
         for skill, manifest in self._authorized_declarative_skills():
             descriptors.append(self._declarative_skill_descriptor(skill, manifest))
         for server in self.list_servers():
@@ -1487,7 +1511,7 @@ class MCPAndSkillService:
             )
         by_id = {d["capability_id"]: d for d in self.capability_descriptors()}
         resolved: list[str] = []
-        denied: list[dict[str, str]] = []
+        denied: list[dict[str, Any]] = []
         for raw in capability_ids or []:
             cid = (raw or "").strip()
             if not cid:
@@ -1498,6 +1522,10 @@ class MCPAndSkillService:
                 continue
             if not descriptor.get("authorized"):
                 denied.append({"capability_id": cid, "reason": "not_authorized"})
+                continue
+            if descriptor.get('executable') is False:
+                denied.append({'capability_id': cid, 'reason': 'required_tools_unavailable',
+                               'missing_tools': descriptor['missing_tools']})
                 continue
             resolved.append(cid)
         active_families = sorted(
@@ -1868,6 +1896,8 @@ class MCPAndSkillService:
                 or manifest.get("auto_activate_on_match") is not True
             ):
                 continue
+            if self._package_readiness(skill)['executable'] is False:
+                continue
             descriptor = self._skill_package_descriptor(skill)
             if any(
                 phrase and phrase in query
@@ -1933,6 +1963,8 @@ class MCPAndSkillService:
             if native and skill.skill_key == 'sandbox-files' and is_official_skill_record(skill):
                 continue
             if excluded_skill_keys and skill.skill_key in excluded_skill_keys:
+                continue
+            if skill.skill_key not in activated and self._package_readiness(skill)['executable'] is False:
                 continue
             # Contextual official skills are installed durably but injected only
             # when the user explicitly activates the matching composer mode.
@@ -4161,7 +4193,12 @@ class MCPAndSkillService:
         # path; the gateway alias is the opted-in single-user shortcut.
         bridge_url = self.settings.effective_host_bridge_url
         host_access_mode = self.settings.effective_host_access_mode
-        allow_private_hosts: frozenset[str] = frozenset()
+        configured_private_hosts: frozenset[str] = frozenset(
+            normalized
+            for host in self.settings.mcp_allowed_private_hosts
+            if (normalized := host.strip().casefold().rstrip("."))
+        )
+        allow_private_hosts: frozenset[str] = configured_private_hosts
         endpoint_url = server.endpoint_url
         via_bridge = False
         if host_access_mode == "direct" and is_loopback_url(endpoint_url):
@@ -4172,7 +4209,7 @@ class MCPAndSkillService:
                 deployment_profile=self.settings.deployment_profile,
                 host_access_mode="direct",
             )
-            allow_private_hosts = frozenset({HOST_DOCKER_HOST})
+            allow_private_hosts = allow_private_hosts | {HOST_DOCKER_HOST}
         elif (
             bridge_url
             and self.settings.deployment_profile != "personal_desktop"
@@ -4191,14 +4228,16 @@ class MCPAndSkillService:
             except ValueError:
                 bridge_host = ""
             if bridge_host:
-                allow_private_hosts = frozenset({bridge_host})
+                allow_private_hosts = allow_private_hosts | {bridge_host}
         extra_headers = mcp_connection.read_headers(self.settings, server)
         if via_bridge:
             bridge_token = read_bridge_token(self.settings.host_bridge_token_file)
             if bridge_token:
                 extra_headers[HOST_BRIDGE_TOKEN_HEADER] = bridge_token
         adapter = LegacySSEMCPAdapter if server.transport == "legacy_http_sse" else StreamableHTTPMCPAdapter
-        return adapter(
+        parsed_endpoint = urlsplit(endpoint_url)
+        endpoint_host = (parsed_endpoint.hostname or "").casefold().rstrip(".")
+        instance = adapter(
             endpoint_url,
             bearer_token=self._credential_secret(server),
             timeout_ms=min(server.timeout_ms, getattr(self, "execution_timeout_ms", server.timeout_ms)),
@@ -4206,6 +4245,42 @@ class MCPAndSkillService:
             allow_private_hosts=allow_private_hosts,
             extra_headers=extra_headers,
         )
+        if endpoint_host and endpoint_host in configured_private_hosts:
+            try:
+                resolved_addresses = sorted(
+                    {
+                        str(ipaddress.ip_address(item[4][0]))
+                        for item in socket.getaddrinfo(
+                            endpoint_host, parsed_endpoint.port, type=socket.SOCK_STREAM
+                        )
+                    }
+                )
+            except OSError:
+                resolved_addresses = []
+            if any(not ipaddress.ip_address(addr).is_global for addr in resolved_addresses) or (
+                parsed_endpoint.scheme == "http"
+                and not all(ipaddress.ip_address(addr).is_loopback for addr in resolved_addresses)
+            ):
+                logging.getLogger(__name__).info(
+                    "mcp_private_host_allowlisted server_key=%s host=%s resolved_addresses=%s",
+                    server.server_key,
+                    endpoint_host,
+                    resolved_addresses,
+                )
+                audit = getattr(self, "audit", None)
+                if audit is not None:
+                    audit.record(
+                        actor_id=getattr(self, "actor_id", None),
+                        action="mcp_private_host_allowlisted",
+                        resource_type="mcp_server",
+                        resource_id=getattr(server, "id", None) or server.server_key,
+                        details={
+                            "server_key": server.server_key,
+                            "host": endpoint_host,
+                            "resolved_addresses": resolved_addresses,
+                        },
+                    )
+        return instance
 
     def _runner_credential_token(self, server: MCPServer) -> dict[str, Any] | None:
         """Runner-only OAuth token envelope for stdio invocation.

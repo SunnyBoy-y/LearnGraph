@@ -3,7 +3,7 @@ import { StrictMode, useState, type ComponentProps, type ReactNode } from 'react
 import { describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { SidebarFolderState } from '@/lib/sidebar-folders'
-import { markSessionGenerationFinished, markSessionRunning, markSessionViewed, seedSessionActivity } from '@/lib/session-activity'
+import { hydrateSessionActivityFromStorage, markSessionGenerationFinished, markSessionRunning, markSessionViewed, seedSessionActivity } from '@/lib/session-activity'
 import { SessionProjects } from './session-projects'
 import type { SessionNavigator } from './use-session-navigator'
 
@@ -93,6 +93,39 @@ describe('sidebar generation status', () => {
     expect(row.querySelector('.sidebar-session__activity')).toBeNull()
     seedSessionActivity(new Map())
   })
+
+  it.each(['s1', 'r1'])('shows a red error dot when %s fails while unviewed and clears it when viewed', sessionId => {
+    seedSessionActivity(new Map())
+    fixture({ 'project:p1': true })
+    const title = screen.getByText(sessionId === 's1' ? 'TCP 三次握手' : '最近阅读')
+    const row = title.closest('button')!
+    act(() => markSessionRunning(sessionId, true))
+    expect(row.querySelector('[aria-label="生成中"]')).toBeInTheDocument()
+    act(() => markSessionGenerationFinished(sessionId, { viewing: false, error: true }))
+    expect(row.querySelector('[aria-label="生成中"]')).toBeNull()
+    expect(row.querySelector('.sidebar-session__unread-dot')).toBeNull()
+    expect(row.querySelector('.sidebar-session__error-dot')).toBeInTheDocument()
+    expect(row.querySelector('[aria-label="异常出错了"]')).toBeInTheDocument()
+    act(() => markSessionViewed(sessionId))
+    expect(row.querySelector('.sidebar-session__activity')).toBeNull()
+    seedSessionActivity(new Map())
+  })
+
+  it('converts persisted running sessions into red error dots after abrupt app close and clears on view', () => {
+    seedSessionActivity(new Map())
+    fixture({ 'project:p1': true })
+    const row = screen.getByText('TCP 三次握手').closest('button')!
+    act(() => markSessionRunning('s1', true))
+    expect(row.querySelector('[aria-label="生成中"]')).toBeInTheDocument()
+    // Simulate app closing abruptly and reopening (re-hydrating from localStorage)
+    act(() => hydrateSessionActivityFromStorage())
+    expect(row.querySelector('[aria-label="生成中"]')).toBeNull()
+    expect(row.querySelector('.sidebar-session__error-dot')).toBeInTheDocument()
+    expect(row.querySelector('[aria-label="异常出错了"]')).toBeInTheDocument()
+    act(() => markSessionViewed('s1'))
+    expect(row.querySelector('.sidebar-session__activity')).toBeNull()
+    seedSessionActivity(new Map())
+  })
 })
 
 describe('sidebar sections', () => {
@@ -140,14 +173,45 @@ describe('sidebar sections', () => {
       ],
     })
     for (const title of ['Child conversation', 'Child folder', 'Grandchild conversation']) {
-      expect(screen.getByText(title).closest('.sidebar-project__session')).toHaveClass('sidebar-project__session--nested')
+      expect(screen.getByText(title).closest('.sidebar-project__session')).toHaveClass('sidebar-project__session--nested', 'sidebar-project__session--ungrouped-nested')
     }
+    expect(screen.getByText('Child conversation').closest('.sidebar-project__session')).toHaveStyle({ '--sidebar-session-depth': '1' })
+    expect(screen.getByText('Grandchild conversation').closest('.sidebar-project__session')).toHaveStyle({ '--sidebar-session-depth': '2' })
     for (const title of ['Parent folder', 'Standalone conversation']) {
       expect(screen.getByText(title).closest('.sidebar-project__session')).not.toHaveClass('sidebar-project__session--nested')
     }
     fireEvent.click(screen.getByText('Parent folder'))
     expect(screen.queryByText('Child conversation')).not.toBeInTheDocument()
     expect(screen.queryByText('Grandchild conversation')).not.toBeInTheDocument()
+  })
+
+  it('tracks nesting depth for project sub-folder conversations without ungrouped indent', () => {
+    fixture({ 'project:p1': true, 'session:sub-folder': true }, {
+      projects: [
+        {
+          id: 'p1',
+          title: 'LearnGraph',
+          sessions: [
+            {
+              id: 'sub-folder',
+              title: '项目代码架构梳理',
+              pinned: false,
+              status: 'active',
+              children: [
+                { id: 'sub-chat', title: '项目代码架构梳理学习', pinned: false, status: 'active' },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    const parentRow = screen.getByText('项目代码架构梳理').closest('.sidebar-project__session')
+    const childRow = screen.getByText('项目代码架构梳理学习').closest('.sidebar-project__session')
+    expect(parentRow).not.toHaveClass('sidebar-project__session--nested')
+    expect(parentRow).not.toHaveClass('sidebar-project__session--ungrouped')
+    expect(childRow).toHaveClass('sidebar-project__session--nested')
+    expect(childRow).not.toHaveClass('sidebar-project__session--ungrouped-nested')
+    expect(childRow).toHaveStyle({ '--sidebar-session-depth': '1' })
   })
   it('renders project and recent headings without the redundant heading, search, or triangles', () => {
     fixture()

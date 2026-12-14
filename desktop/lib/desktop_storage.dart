@@ -39,8 +39,8 @@ class DesktopStorage {
     }
   }
 
-  List<String> get pythonOptions =>
-      portable ? ['-X', 'pycache_prefix=${root.path}/cache/pycache'] : const [];
+  // -B reads the bundled bytecode without writing to the portable program tree.
+  List<String> get pythonOptions => portable ? ['-B'] : const [];
 
   Map<String, String> get environment => portable
       ? {'TEMP': '${root.path}/cache/tmp', 'TMP': '${root.path}/cache/tmp'}

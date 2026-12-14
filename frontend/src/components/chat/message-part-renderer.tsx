@@ -18,6 +18,7 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  FolderOpen,
   ImageIcon,
   LoaderCircle,
   Maximize2,
@@ -74,6 +75,7 @@ import {
 import { SandboxArtifact } from "@/components/chat/sandbox-artifact";
 import { SandboxFileArtifact } from "@/components/chat/sandbox-file-artifact";
 import { UnifiedArtifactCard } from "@/components/chat/unified-artifact-card";
+import { openNativeDirectory } from '@/api/desktop-files';
 import { resolveArtifactMeta } from "@/features/chat/response-composer";
 import { WorkspaceFileLink } from "@/components/resources/workspace-file-link";
 import { FilePreviewDialog } from "@/components/resources/file-preview-dialog";
@@ -2253,6 +2255,35 @@ function SubappEventPart({
   )
 }
 
+function LocalFileReference({ data }: { data: Record<string, unknown> }) {
+  const { sessionId } = useParams();
+  const [state, setState] = useState<'idle' | 'opening' | 'failed'>('idle');
+  const path = typeof data.path === 'string' ? data.path : '';
+  const canOpen = Boolean(sessionId && sessionId === data.chat_session_id && path);
+  async function reveal() {
+    if (!canOpen || !sessionId || state === 'opening') return;
+    setState('opening');
+    try {
+      const result = await openNativeDirectory(sessionId, path.split('/').slice(0, -1).join('/'));
+      setState(result.opened ? 'idle' : 'failed');
+    } catch {
+      setState('failed');
+    }
+  }
+  return <div className="flex min-w-0 items-center gap-3 rounded-lg border p-3 text-sm">
+    <div className="min-w-0 flex-1">
+      <div className="break-all font-medium">{String(data.title || data.filename || path)}</div>
+      <div className="break-all text-xs text-muted-foreground">{path}</div>
+      <div className="text-xs text-muted-foreground">{translateUi('本机原件 · 非快照', 'Local file · not a snapshot')}
+        {typeof data.size_bytes === 'number' && ` · ${(data.size_bytes / 1048576).toFixed(2)} MiB`}</div>
+      {state === 'failed' && <div role="alert" className="text-xs text-destructive">{translateUi('无法打开所在目录', 'Cannot open folder')}</div>}
+    </div>
+    {canOpen && <button type="button" disabled={state === 'opening'} onClick={reveal}
+      title={translateUi('打开所在目录', 'Open containing folder')} aria-label={translateUi('打开所在目录', 'Open containing folder')}
+      className="shrink-0 rounded-md p-2 hover:bg-muted disabled:opacity-50"><FolderOpen size={17} /></button>}
+  </div>;
+}
+
 export function MessagePartRenderer({
   interactive = true,
   onAction,
@@ -2462,6 +2493,9 @@ export function MessagePartRenderer({
     case "subapp_artifact":
       return <SandboxArtifact data={part.data ?? {}} streaming={streaming} />;
     case "sandbox_artifact": {
+      if (part.status === 'completed' && part.data?.runtime_mode === 'windows_native' && part.data.local_reference === true) {
+        return <LocalFileReference data={part.data} />;
+      }
       if (isSandboxImageArtifactPart(part)) {
         return <SandboxImageArtifact part={part} />;
       }

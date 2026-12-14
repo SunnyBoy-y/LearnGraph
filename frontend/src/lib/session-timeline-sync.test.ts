@@ -71,6 +71,20 @@ describe('visible conversation conditional synchronization', () => {
     expect(timelinePollInterval('s', false, 'ready')).toBe(2_000)
   })
 
+  it('restores evicted history and pagination on return while the answer is streaming', async () => {
+    const body = page([message('earlier'), message('question')], true)
+    const getConditional = vi.fn().mockResolvedValueOnce({ data: body, etag: 'first' })
+      .mockResolvedValueOnce({ notModified: true })
+    const timeline = new ConditionalSessionTimeline({ getConditional }, () => 'a:w')
+    await timeline.read('s', 2)
+    const onPage = vi.fn()
+    const result = await readVisibleSessionTimeline(timeline, 's', 2, {
+      previous: [], isStreaming: () => true, current: () => undefined, onPage,
+    })
+    expect(result).toEqual(body.items)
+    expect(onPage).toHaveBeenCalledWith(body)
+  })
+
   it.each([true, false])('an older history request preserves the new cache when the stream is active: %s', async (stillStreaming) => {
     let resolve!: (value: unknown) => void
     const getConditional = vi.fn().mockImplementation(() => new Promise(r => { resolve = r }))

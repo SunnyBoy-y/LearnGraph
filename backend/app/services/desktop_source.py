@@ -17,9 +17,28 @@ def search(root, request, helpers):
     fail = helpers['FileFailure']
     name = helpers['relative_name'](request.get('path', ''), allow_root=True)
     base = helpers['target_in'](root, name)
-    if not base.is_dir():
-        raise fail('native_directory_missing', 'Choose a project directory', 404)
     grep = request['action'] == 'grep'
+    if not base.exists():
+        raise fail('native_directory_missing', 'Choose a project directory', 404)
+    if base.is_file():
+        if not grep:
+            glob = request.get('glob', '*').replace('\\', '/').casefold()
+            rel = base.relative_to(root).as_posix()
+            matched = (
+                glob == '*'
+                or fnmatch.fnmatchcase(base.name.casefold(), glob)
+                or fnmatch.fnmatchcase(rel.casefold(), glob)
+            )
+            return {
+                'matches': [{'path': rel}] if matched and request.get('offset', 0) == 0 else [],
+                'has_more': False,
+                'next_offset': None,
+                'scanned': 1,
+                'skipped': 0,
+                'scan_truncated': False,
+            }
+    elif not base.is_dir():
+        raise fail('native_directory_missing', 'Choose a project directory', 404)
     glob = request.get('glob', '*').replace('\\', '/').casefold()
     if grep:
         pattern = request['pattern']
@@ -29,8 +48,64 @@ def search(root, request, helpers):
         except (re.error, OverflowError) as exc:
             raise fail('native_regex_invalid', 'Invalid search expression', 422) from exc
     context = request.get('context_lines', 0)
+    remaining = request.get('max_chars', 12000)
+    width = request.get('max_line_length', 300)
+    generated = {'package-lock.json', 'uv.lock', 'yarn.lock', 'pnpm-lock.yaml', 'pubspec.lock', 'cargo.lock'}
     limit = request.get('max_matches', 30)
     offset = request.get('offset', 0)
+    if base.is_file():
+        matches = []
+        seen = scanned = skipped = 0
+        more = False
+        rel = base.relative_to(root).as_posix()
+        try:
+            info = base.stat(follow_symlinks=False)
+            if base.is_symlink() or getattr(info, 'st_file_attributes', 0) & (0x400 | 2):
+                skipped = 1
+            elif info.st_size > 2 * 1024 * 1024:
+                skipped = 1
+            elif glob != '*' and not (
+                fnmatch.fnmatchcase(base.name.casefold(), glob)
+                or fnmatch.fnmatchcase(rel.casefold(), glob)
+            ):
+                skipped = 1
+            else:
+                scanned = 1
+                _, data = helpers['snapshot'](root, rel, 2 * 1024 * 1024)
+                if b'\0' in data:
+                    skipped = 1
+                    scanned = 0
+                else:
+                    lines = data.decode('utf-8-sig').split('\n')
+                    for index, raw_line in enumerate(lines):
+                        if not regex.search(raw_line.rstrip('\r')):
+                            continue
+                        if seen < offset:
+                            seen += 1
+                            continue
+                        if len(matches) >= limit:
+                            more = True
+                            break
+                        line = raw_line.rstrip('\r')
+                        column = regex.search(line).start()
+                        left = max(0, min(column - width // 3, len(line) - width))
+                        row = {'path': rel, 'line': index + 1, 'text': line[left:left + width]}
+                        if len(line) > width:
+                            row.update(clipped=True, column=column + 1, text_start=left + 1)
+                        if context:
+                            start = max(0, index - context)
+                            row.update(context_start=start + 1, context=[s.rstrip('\r')[:min(240, width)]
+                                       for s in lines[start:index + context + 1]])
+                        cost = len(rel) + len(row['text']) + sum(map(len, row.get('context', [])))
+                        if matches and cost > remaining:
+                            more = True
+                            break
+                        remaining -= cost
+                        matches.append(row)
+        except (OSError, UnicodeError, fail):
+            skipped = 1
+        return {'matches': matches, 'has_more': more, 'next_offset': offset + len(matches) if more else None,
+                'scanned': scanned, 'skipped': skipped, 'scan_truncated': False}
     pending, matches = [base], []
     seen = scanned = skipped = read = visited = 0
     more = bounded = False
@@ -71,6 +146,10 @@ def search(root, request, helpers):
                 if not (fnmatch.fnmatchcase(local, glob) or
                         glob.startswith('**/') and fnmatch.fnmatchcase(local, glob[3:])):
                     continue
+                if grep and request.get('exclude_generated') and (item.name.casefold() in generated
+                        or local.endswith(('.min.js', '.min.css', '.map', '.generated.ts'))):
+                    skipped += 1
+                    continue
                 scanned += 1
                 if grep:
                     if info.st_size > 2 * 1024 * 1024:
@@ -97,11 +176,21 @@ def search(root, request, helpers):
                         break
                     row = {'path': rel}
                     if grep:
-                        row.update(line=index + 1, text=lines[index].rstrip('\r')[:500])
+                        line = lines[index].rstrip('\r')
+                        column = regex.search(line).start()
+                        left = max(0, min(column - width // 3, len(line) - width))
+                        row.update(line=index + 1, text=line[left:left + width])
+                        if len(line) > width:
+                            row.update(clipped=True, column=column + 1, text_start=left + 1)
                         if context:
                             start = max(0, index - context)
-                            row.update(context_start=start + 1, context=[s.rstrip('\r')[:240]
+                            row.update(context_start=start + 1, context=[s.rstrip('\r')[:min(240, width)]
                                        for s in lines[start:index + context + 1]])
+                        cost = len(rel) + len(row['text']) + sum(map(len, row.get('context', [])))
+                        if matches and cost > remaining:
+                            more = True
+                            break
+                        remaining -= cost
                     matches.append(row)
                 if more:
                     break
@@ -131,20 +220,47 @@ def patch(root, request, helpers, lock_class):
         for name, target, change in plans:
             meta, old = helpers['snapshot'](root, name, 1024 * 1024)
             if meta['sha256'] != change['expected_sha256']:
-                raise fail('native_code_changed', f'Read {name} again before applying the patch')
+                raise fail('native_code_changed', f'Read {name} again before applying the patch (current sha256: {meta["sha256"]})')
             try:
                 original = text = old.decode('utf-8-sig')
             except UnicodeError as exc:
                 raise fail('native_code_encoding', f'Expected UTF-8: {name}', 422) from exc
-            for edit in change['edits']:
+            for edit_number, edit in enumerate(change['edits'], 1):
                 before, after = edit['old_text'], edit['new_text']
                 if '\r\n' in text:
                     before = before.replace('\r\n', '\n').replace('\n', '\r\n')
                     after = after.replace('\r\n', '\n').replace('\n', '\r\n')
-                pos = text.find(before)
-                if pos < 0 or text.find(before, pos + 1) >= 0:
-                    raise fail('native_code_target_ambiguous', f'Expected one match in {name}', 422)
-                text = text.replace(before, after, 1)
+                line = edit.get('start_line')
+                if line is not None:
+                    if type(line) is not int or line < 1 or line > text.count('\n') + 1:
+                        raise fail('native_code_invalid', f'Invalid start_line in {name} edit {edit_number}', 422)
+                    start = 0
+                    for _ in range(line - 1):
+                        start = text.index('\n', start) + 1
+                    end = text.find('\n', start)
+                    end = len(text) if end < 0 else end
+                else:
+                    start, end = 0, len(text)
+                pos = text.find(before, start)
+                second = text.find(before, pos + 1) if pos >= 0 else -1
+                if pos < 0 or pos > end or 0 <= second <= end:
+                    candidate_lines = []
+                    scan_pos = start
+                    while len(candidate_lines) < 5:
+                        found = text.find(before, scan_pos)
+                        if found < 0 or found > end:
+                            break
+                        candidate_lines.append(text.count('\n', 0, found) + 1)
+                        scan_pos = found + max(1, len(before))
+                    if not candidate_lines:
+                        detail = 'found 0 matches; read the file again or check whitespace/line endings'
+                    else:
+                        lines_str = ', '.join(str(n) for n in candidate_lines)
+                        more_suffix = '+' if text.find(before, scan_pos) != -1 and text.find(before, scan_pos) <= end else ''
+                        detail = f'found multiple matches at lines {lines_str}{more_suffix}; check start_line or add context'
+                    raise fail('native_code_target_ambiguous',
+                               f'Expected one match in {name}, edit {edit_number} ({detail})', 422)
+                text = text[:pos] + after + text[pos + len(before):]
             data = text.encode('utf-8-sig' if old.startswith(b'\xef\xbb\xbf') else 'utf-8')
             if len(data) > 1024 * 1024:
                 raise fail('native_code_too_large', f'Patched file exceeds 1 MiB: {name}', 413)

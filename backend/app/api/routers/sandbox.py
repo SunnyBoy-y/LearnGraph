@@ -20,6 +20,7 @@ from app.domain.schemas.sandbox import (
     SandboxAgentFileAppendRequest,
     SandboxAgentSubagentCancelRequest,
     SandboxAgentSubagentRetryRequest,
+    SandboxAgentSubagentWaitRequest,
     SandboxAgentTaskRetryRequest,
     SandboxAgentTaskEventView,
     SandboxAgentTaskListResponse,
@@ -634,6 +635,18 @@ def control_agent_session(task_id: str, operation: Literal["pause", "resume", "t
         raise AppError(404, "sandbox_agent_task_not_found", "Task was not found")
     from app.services.managed_agent_session import control_child_session
     return control_child_session(db, settings, task, operation)
+
+
+@router.post("/agent-tasks/wait", response_model=dict)
+def wait_agent_tasks(
+    payload: SandboxAgentSubagentWaitRequest,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+) -> dict:
+    """Only durable subagents belong to the sandbox API."""
+    require_agent_sandbox_permission(context)
+    return agent_service(db, context, settings).toolkit_subagent_wait(payload)
 
 
 @router.post("/agent-tasks/{task_id}/retry", response_model=SandboxAgentTaskView)

@@ -71,8 +71,13 @@ def finished(runtime, process_id, *, timeout=30):
 
 def test_tool_disclosure_requires_registered_host_and_execution_requires_live_owner(native, monkeypatch):
     runtime, _ = native
-    assert {item['function']['name'] for item in coding.definitions()} == coding.TOOL_NAMES
-    description = next(item['function']['description'] for item in coding.definitions()
+    server = NS(deployment_profile='server')
+    monkeypatch.setattr(coding, 'get_settings', lambda: server)
+    assert coding.definitions() == []
+    assert coding.definitions(server) == []
+    tools = coding.definitions(runtime.settings)
+    assert {item['function']['name'] for item in tools} == coding.TOOL_NAMES
+    description = next(item['function']['description'] for item in tools
         if item['function']['name'] == coding.RUN)
     for allowed in ('npm.cmd install', 'python -m venv .venv', '.venv/Scripts/python -m pip install', 'Git'):
         assert allowed in description
@@ -81,7 +86,7 @@ def test_tool_disclosure_requires_registered_host_and_execution_requires_live_ow
     denied, _ = execute(runtime, coding.RUN, {'command': 'echo denied'})
     assert denied['error'] == 'desktop_coding_unavailable'
     monkeypatch.setattr(desktop_shell, '_login', None)
-    assert coding.definitions() == []
+    assert coding.definitions(runtime.settings) == []
     assert runtime.settings.deployment_profile == 'personal_desktop'
     denied, _ = execute(runtime, coding.GET, {'process_id': 'missing'}, turn=None)
     assert denied['error'] == 'desktop_coding_unavailable'
@@ -128,6 +133,37 @@ def test_command_output_polling_and_stop_across_turns(native, shell):
     assert not repeated['running']
     state, _ = execute(runtime, coding.GET, {'process_id': process_id}, turn='fifth-turn')
     assert not state['running'] and state['exit_code'] == stopped['exit_code']
+
+
+def test_native_wait_owner_cursors_modes_and_cancellation(native):
+    runtime, root = native
+    (root / 'pending.py').write_text('import time\ntime.sleep(45)')
+    slow = execute(runtime, coding.RUN, {'command': 'python pending.py', 'shell': 'cmd'})[0]['process_id']
+    fast = execute(runtime, coding.RUN, {'command': 'echo check-output & exit /b 7', 'shell': 'cmd'})[0]['process_id']
+    args = {'process_ids': [fast, slow], 'mode': 'any', 'timeout_seconds': 10, 'output_chars': 4}
+    result, meta = execute(runtime, coding.WAIT, args)
+    assert result['completed_ids'] == result['failed_ids'] == [fast]
+    assert result['running_ids'] == [slow] and not result['timed_out'] and meta['status'] == 'failed'
+    first = result['processes'][0]
+    assert first['summary_clipped'] and len(first['output']) <= 4
+    assert first['read_from_offset'] == 0 and first['exit_code'] == 7
+    args.update(mode='all', timeout_seconds=0, offsets={fast: first['next_offset']})
+    again = execute(runtime, coding.WAIT, args)[0]
+    assert again['timed_out'] and not again['processes'][0]['output']
+    assert execute(runtime, coding.WAIT, args, session='other-chat')[0]['error'] == 'desktop_process_not_found'
+    text, meta, _ = coding.execute(runtime, coding.WAIT, args, 'coding-chat', cancel_check=lambda: True)
+    assert json.loads(text)['error'] == 'desktop_turn_cancelled' and meta['status'] == 'cancelled'
+    assert execute(runtime, coding.GET, {'process_id': slow})[0]['running']
+    execute(runtime, coding.STOP, {'process_id': slow})
+    done = execute(runtime, coding.WAIT, args)[0]
+    assert done['failed_ids'] == [fast, slow] and not done['timed_out']
+
+
+@pytest.mark.parametrize('args', [dict(process_ids=[]), dict(process_ids=['x', 'x']),
+    dict(process_ids=['x'], offsets={'foreign': 1}), dict(process_ids=['x'], timeout_seconds=121),
+    dict(process_ids=['x'], output_chars=1.0)])
+def test_invalid_wait_arguments(native, args):
+    assert execute(native[0], coding.WAIT, args)[0]['error'] == 'desktop_coding_invalid'
 
 
 def test_completed_failure_reports_exit_code_and_output(native):

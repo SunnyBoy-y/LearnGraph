@@ -52,6 +52,20 @@ Function .onInit
     MessageBox MB_OK|MB_ICONSTOP "This package requires 64-bit Windows." /SD IDOK
     Abort
   ${EndIf}
+  ; Evergreen registers in the 32-bit EdgeUpdate view. A missing registration
+  ; is advisory only: offline or managed installs may supply a runtime directly.
+  SetRegView 32
+  !define WEBVIEW_CLIENT "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+  ReadRegStr $0 HKLM "${WEBVIEW_CLIENT}" "pv"
+  ${If} $0 == ""
+  ${OrIf} $0 == "0.0.0.0"
+    ReadRegStr $0 HKCU "${WEBVIEW_CLIENT}" "pv"
+    ${If} $0 == ""
+    ${OrIf} $0 == "0.0.0.0"
+      MessageBox MB_YESNO|MB_ICONINFORMATION "未检测到 Microsoft Edge WebView2 运行时。LearnGraph 需要该组件才能打开工作区。是否打开微软下载页面？安装仍会继续。" /SD IDNO IDNO +2
+      ExecShell "open" "https://developer.microsoft.com/microsoft-edge/webview2/"
+    ${EndIf}
+  ${EndIf}
   ; Keep recursive cleanup limited to our dedicated per-user program directory.
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${INSTALL_KEY}"
 FunctionEnd

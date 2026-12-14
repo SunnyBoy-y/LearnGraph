@@ -5337,8 +5337,8 @@ export function ChatCanvasPage() {
               maxAttempts: DEFAULT_STREAM_RECONNECTS,
               detail: terminalFailure,
             } : null);
-          } else {
-            markSessionGenerationFinished(streamSessionId, { viewing: false });
+          } else if (terminalStatus === "failed") {
+            markSessionGenerationFinished(streamSessionId, { viewing: false, error: true });
           }
           return;
         }
@@ -5406,6 +5406,8 @@ export function ChatCanvasPage() {
             maxAttempts: DEFAULT_STREAM_RECONNECTS,
             detail: streamErrorDetail(error),
           });
+        } else {
+          markSessionGenerationFinished(streamSessionId, { viewing: false, error: true });
         }
       } finally {
         if (completed || terminalFailure) {
@@ -7442,6 +7444,7 @@ export function ChatCanvasPage() {
               const reconciled = await reconcilePersisted(TERMINAL_MESSAGE_STATUSES);
               markSessionGenerationFinished(targetSessionId, {
                 viewing: isViewingStream(),
+                error: reconciled.status === "failed" || reconciled.status === "interrupted",
               });
               if (isViewingStream()) {
                 setStatus("ready");
@@ -7469,6 +7472,7 @@ export function ChatCanvasPage() {
           }
           markSessionGenerationFinished(targetSessionId, {
             viewing: isViewingStream(),
+            error: true,
           });
           if (isViewingStream()) {
             setStatus("error");
@@ -8210,7 +8214,16 @@ export function ChatCanvasPage() {
     if (existing) return existing;
     const streamSessionId = sessionId;
     const handle = getSessionStream(streamSessionId);
-    const messageId = handle?.messageId ?? (activeStreamSessionId.current === streamSessionId ? activeMessageId.current : null) ?? stopState.messageId;
+    const fallbackRunningMessageId =
+      latestAssistantMessage &&
+      (latestAssistantMessage.status === "streaming" || latestAssistantMessage.status === "pending")
+        ? latestAssistantMessage.id
+        : null;
+    const messageId =
+      handle?.messageId ??
+      (activeStreamSessionId.current === streamSessionId ? activeMessageId.current : null) ??
+      stopState.messageId ??
+      fallbackRunningMessageId;
     if (!messageId || streamSessionId === "new") {
       setStopState({ phase: "unconfirmed", detail: translateUi("任务尚未返回持久标识，请稍后重试停止。", "The task has not returned a persistent ID. Try stopping it again shortly.") });
       return Promise.resolve(false);
@@ -8243,7 +8256,7 @@ export function ChatCanvasPage() {
     })();
     cancellationRequestsRef.current.set(scope, operation);
     return operation;
-  }, [conversationResetKey, sessionId, stopState.messageId, workspaceId, queryClient, setStopState, uiLocale()]);
+  }, [conversationResetKey, sessionId, stopState.messageId, latestAssistantMessage, workspaceId, queryClient, setStopState, uiLocale()]);
 
   /** Wait until an aborted stream's finally block clears abortRef. */
   const waitForAbortSettle = useCallback(async (timeoutMs = 5_000) => {
@@ -9984,6 +9997,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     onError: async (error, variables) => {
       markSessionGenerationFinished(variables.sourceSessionId, {
         viewing: viewingSessionIdRef.current === variables.sourceSessionId,
+        error: true,
       });
       try {
         await reconcileRetryHistory(

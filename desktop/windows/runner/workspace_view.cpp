@@ -24,8 +24,13 @@ std::wstring HResultMessage(HRESULT hr) {
 }
 }  // namespace
 
-WorkspaceView::WorkspaceView(HWND owner, UINT_PTR generation, WebUrl url)
-    : owner_(owner), generation_(generation), workspace_url_(std::move(url)) {}
+WorkspaceView::WorkspaceView(HWND owner, UINT_PTR generation)
+    : owner_(owner), generation_(generation) {}
+
+void WorkspaceView::Navigate(WebUrl url) {
+  workspace_url_ = std::move(url);
+  Check(webview_->Navigate(workspace_url_.absolute.c_str()), L"打开本地页面失败");
+}
 WorkspaceView::~WorkspaceView() { Close(); }
 
 void WorkspaceView::Start() {
@@ -131,7 +136,57 @@ HRESULT WorkspaceView::Configure(ICoreWebView2Controller* controller) {
         return S_OK;
       }).Get(), &token);
   if (FAILED(hr)) return hr;
-  return webview_->Navigate(workspace_url_.absolute.c_str());
+  // The ticket page redirects before React runs. Only the top-level, same-origin
+  // app can finish startup. Never forward page data or launch URLs to the log.
+  hr = webview_->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+      [weak](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+        auto self = weak.lock();
+        if (!self || !self->active() || self->visible_) return S_OK;
+        TaskString source, message;
+        if (FAILED(args->get_Source(&source.value)) || !source.value ||
+            FAILED(args->TryGetWebMessageAsString(&message.value)) || !message.value) return S_OK;
+        auto url = WebUrl::Parse(source.value);
+        if (!url || url->origin != self->workspace_url_.origin) return S_OK;
+        const std::wstring value(message.value);
+        if (value == L"lg:mounted") PostMessageW(self->owner_, kReady, self->generation_, 0);
+        if (value == L"lg:asset-error") self->Fail(L"界面脚本加载失败。请完整解压或重新安装程序，并更新 WebView2。");
+        if (value == L"lg:script-error") self->Fail(L"页面初始化异常。请更新 WebView2 后重试。");
+        return S_OK;
+      }).Get(), &token);
+  if (FAILED(hr)) return hr;
+  // Install the observer before navigating. It also works with a hidden WebView
+  // where requestAnimationFrame can be suspended. No page content is copied.
+  return webview_->AddScriptToExecuteOnDocumentCreated(LR"JS(
+    (() => {
+      if (window !== top || location.hostname !== '127.0.0.1') return;
+      let done = false;
+      const finish = value => {
+        if (done) return;
+        done = true;
+        observer.disconnect();
+        window.chrome.webview.postMessage(value);
+      };
+      const observer = new MutationObserver(() => {
+        const root = document.getElementById('root');
+        if (root && root.childElementCount && (root.textContent.trim() || root.querySelector('svg,canvas,input,button,img'))) {
+          finish('lg:mounted');
+        }
+      });
+      observer.observe(document, {childList:true, subtree:true, characterData:true});
+      addEventListener('error', e => {
+        if (done) return;
+        if (e.target instanceof HTMLScriptElement && e.target.type === 'module') finish('lg:asset-error');
+        else if (e instanceof ErrorEvent) setTimeout(() => finish('lg:script-error'), 1500);
+      }, true);
+    })();
+  )JS", Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+      [weak](HRESULT result, LPCWSTR) -> HRESULT {
+        auto self = weak.lock();
+        if (!self || !self->active()) return S_OK;
+        if (FAILED(result)) self->Check(result, L"注册界面启动检测失败");
+        else PostMessageW(self->owner_, kPrepared, self->generation_, 0);
+        return S_OK;
+      }).Get());
 }
 
 HRESULT WorkspaceView::NavigationStarting(ICoreWebView2NavigationStartingEventArgs* args) {
@@ -169,8 +224,6 @@ HRESULT WorkspaceView::NavigationCompleted(ICoreWebView2NavigationCompletedEvent
     if (!visible_ || reason != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
       Fail(L"加载工作区失败（WebView2 " + std::to_wstring(reason) + L"）。请检查服务器和网络后重试。");
     }
-  } else if (!visible_) {
-    PostMessageW(owner_, kReady, generation_, 0);
   }
   return S_OK;
 }

@@ -14,7 +14,8 @@ RUN = 'desktop_run_command'
 GET = 'desktop_get_command'
 STOP = 'desktop_stop_command'
 LIST = 'desktop_list_processes'
-TOOL_NAMES = frozenset({RUN, GET, STOP, LIST})
+WAIT = 'desktop_wait_commands'
+TOOL_NAMES = frozenset({RUN, GET, STOP, LIST, WAIT})
 
 _PROCESS_PARAMETERS = {
     'type': 'object',
@@ -44,10 +45,25 @@ _PARAMETERS = {
             'offset': {'type': 'integer', 'minimum': 0},
         },
     },
+    WAIT: {
+        'type': 'object', 'additionalProperties': False, 'required': ['process_ids'],
+        'properties': {
+            'process_ids': {'type': 'array', 'items': _PROCESS_PARAMETERS['properties']['process_id'],
+                            'minItems': 1, 'maxItems': 8, 'uniqueItems': True},
+            'mode': {'type': 'string', 'enum': ['any', 'all'], 'default': 'all'},
+            'timeout_seconds': {'type': 'integer', 'minimum': 0, 'maximum': 120, 'default': 30},
+            'offsets': {'type': 'object', 'maxProperties': 8,
+                        'additionalProperties': {'type': 'integer', 'minimum': 0}},
+            'output_chars': {'type': 'integer', 'minimum': 0, 'maximum': 4000, 'default': 1200},
+        },
+    },
     STOP: _PROCESS_PARAMETERS,
     LIST: {'type': 'object', 'properties': {}, 'additionalProperties': False},
 }
 _DESCRIPTIONS = {
+    WAIT: ('批量等待本会话后台任务。Wait for any/all of 1-8 commands, up to 120 seconds without stopping jobs. '
+           'Returns bounded log tails; use offsets keyed by process_id from prior next_offset values. '
+           'Use running_ids for the next wait, desktop_get_command with read_from_offset for clipped logs.'),
     LIST: 'List running and recent desktop jobs for this session and project (up to 100 finished, 30 min).',
     RUN: (
         'Run a persistent CMD/PowerShell coding command automatically in the active EXE owner session '
@@ -57,7 +73,7 @@ _DESCRIPTIONS = {
         'cwd is relative to the current project directory or desktop terminal workspace and defaults to ".". '
         'shell defaults to auto, preferring PowerShell. Commands use the host network and proxy settings. '
         'Returns process_id, output, exit_code and running. The command continues across turns until it exits, '
-        'desktop_stop_command is called, or the desktop host stops. Poll desktop_get_command for output '
+        'desktop_stop_command is called, or the desktop host stops. Prefer desktop_wait_commands for batches; desktop_get_command for output '
         'and the exit code. A running command has exit_code=null.'
     ),
     GET: (
@@ -74,9 +90,9 @@ _DESCRIPTIONS = {
 }
 
 
-def definitions():
+def definitions(settings=None):
     """Disclose coding tools only inside a registered native host."""
-    if not desktop_shell.is_native_host(get_settings()):
+    if not desktop_shell.is_native_host(settings if settings is not None else get_settings()):
         return []
     return [
         {'type': 'function', 'function': {
@@ -84,7 +100,7 @@ def definitions():
             'description': _DESCRIPTIONS[name],
             'parameters': deepcopy(_PARAMETERS[name]),
         }}
-        for name in (RUN, GET, STOP, LIST)
+        for name in (RUN, GET, STOP, LIST, WAIT)
     ]
 
 
@@ -101,6 +117,29 @@ def execute(runtime, name, args, session_id, turn_id=None, cancel_check=None):
             raise AppError(422, 'desktop_coding_invalid', 'wait_seconds must be an integer from 0 to 30')
         runtime._require_workspace_session(session_id)
         meta = {'tool': name, 'platform': 'windows_native'}
+        if name == WAIT:
+            offsets = args.get('offsets', {})
+            if (set(offsets).difference(args['process_ids']) or any(type(n) is not int for n in
+                    [*offsets.values(), args.get('timeout_seconds', 30), args.get('output_chars', 1200)])):
+                raise AppError(422, 'desktop_coding_invalid', 'Use integer limits and offsets for requested jobs only')
+            result = desktop_processes.wait_many(runtime, session_id=session_id, cancel_check=cancel_check, **args)
+            if result is None:
+                return json.dumps({'error': 'desktop_turn_cancelled'}), {'status': 'cancelled'}, []
+            if result['failed_ids']:
+                meta.update(
+                    status='failed',
+                    reason='desktop_command_failed',
+                    error_code='desktop_command_failed',
+                    error_category='execution',
+                    retryable=False,
+                    side_effects='unknown',
+                    execution_status='completed',
+                    task_status='failed',
+                    failed_ids=list(result['failed_ids']),
+                )
+            else:
+                meta.update(execution_status='completed', task_status='completed' if not result.get('running_ids') else 'running')
+            return runtime._success(result, meta, [])
         if name == LIST:
             return runtime._success(desktop_processes.list_processes(runtime, session_id), meta, [])
         if name == RUN:
@@ -121,10 +160,33 @@ def execute(runtime, name, args, session_id, turn_id=None, cancel_check=None):
                 result = desktop_processes.status(runtime, args['process_id'], **options)
         else:
             result = desktop_processes.stop(runtime, args['process_id'], session_id=session_id)
+        meta['execution_status'] = 'completed'
+        if 'exit_code' in result:
+            meta['exit_code'] = result.get('exit_code')
+        if 'process_id' in result:
+            meta['process_id'] = result.get('process_id')
         if name != STOP and result.get('canceled'):
-            meta.update(status='failed', reason='desktop_command_canceled')
+            meta.update(
+                status='failed',
+                reason='desktop_command_canceled',
+                error_code='desktop_command_canceled',
+                error_category='execution',
+                retryable=False,
+                side_effects='unknown',
+                task_status='canceled',
+            )
         elif name != STOP and not result['running'] and result['exit_code'] not in (None, 0):
-            meta.update(status='failed', reason='desktop_command_failed')
+            meta.update(
+                status='failed',
+                reason='desktop_command_failed',
+                error_code='desktop_command_failed',
+                error_category='execution',
+                retryable=False,
+                side_effects='unknown',
+                task_status='failed',
+            )
+        else:
+            meta['task_status'] = 'running' if result.get('running') else 'completed'
         return runtime._success(result, meta, [])
     except AppError as error:
         return runtime._failure(error.code, error.message)

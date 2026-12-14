@@ -18,7 +18,9 @@ def definitions():
     search = {'path': path, 'glob': {'type': 'string', 'minLength': 1, 'maxLength': 256},
               'offset': {'type': 'integer', 'minimum': 0, 'maximum': 1000000},
               'max_matches': {'type': 'integer', 'minimum': 1, 'maximum': 50}}
-    edit = {'type': 'object', 'properties': {'old_text': {**text, 'minLength': 1}, 'new_text': text},
+    edit = {'type': 'object', 'properties': {'old_text': {**text, 'minLength': 1}, 'new_text': text,
+            'start_line': {'type': 'integer', 'minimum': 1, 'maximum': 1048576,
+                           'description': 'Optional 1-based line where the match starts, after preceding edits.'}},
             'required': ['old_text', 'new_text'], 'additionalProperties': False}
     patch_file = {'type': 'object', 'properties': {'path': path, 'expected_sha256': digest,
                   'edits': {'type': 'array', 'minItems': 1, 'maxItems': 32, 'items': edit}},
@@ -26,10 +28,14 @@ def definitions():
     specs = [
         (GLOB, 'Find project file paths by glob, including untracked files. Skips hidden, build and dependency trees. '
          'Use offset=next_offset for another page; narrow path if scan_truncated.', search, ['glob']),
-        (GREP, 'Search Windows project UTF-8 source files (up to 2 MiB each) by literal or regex, recursively. '
-         'Optional directory path, glob, context_lines and offset=next_offset. Skips hidden/build/dependencies.',
+        (GREP, 'Search Windows project UTF-8 source files (up to 2 MiB each) by literal or regex. '
+         'Optional directory or single file path, glob, context_lines and offset=next_offset. Skips hidden/build/dependencies.',
          {**search, 'pattern': {'type': 'string', 'minLength': 1, 'maxLength': 512},
           'regex': {'type': 'boolean'}, 'case_sensitive': {'type': 'boolean'},
+          'exclude_generated': {'type': 'boolean', 'description': 'Skip common lockfiles, minified JS/CSS and maps.'},
+          'max_line_length': {'type': 'integer', 'minimum': 64, 'maximum': 500},
+          'max_chars': {'type': 'integer', 'minimum': 4096, 'maximum': 32000,
+                        'description': 'Character budget for matched paths, text and context in a page. Default 12000.'},
           'context_lines': {'type': 'integer', 'minimum': 0, 'maximum': 3}}, ['pattern']),
         (PATCH, 'Apply ordered unique replacements to existing UTF-8 files (1 MiB each). Read hashes first. '
          'All files checked before writes. dry_run=true previews a bounded diff; rollback on write errors is best effort.',
@@ -60,7 +66,7 @@ def execute(runtime, name, arguments, *, session_id, turn_id):
         return runtime._failure('native_code_invalid', 'Provide a project-relative path and valid code edit arguments')
     root, scope = desktop_files.root_for(runtime, session_id, verify=False)
     try:
-        if any(type(arguments[k]) is not int for k in ('offset', 'max_matches', 'context_lines') if k in arguments):
+        if any(type(arguments[k]) is not int for k in ('offset', 'max_matches', 'context_lines', 'max_line_length', 'max_chars') if k in arguments):
             raise AppError(422, 'native_code_invalid', 'Expected integer search options')
         path = desktop_file_io.normalize(arguments.get('path', ''), allow_root=name in (GREP, GLOB, PATCH))
         result, _ = desktop_file_io.code_request({

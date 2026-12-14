@@ -18,9 +18,11 @@ import pytest
 from app.services.agent_tool_batch import (
     AgentToolOutcome,
     AgentToolRunEntry,
+    NATIVE_FILE_IO_PARALLEL_TOOLS,
     PARALLEL_SAFE_TOOL_NAMES,
     ToolExecutionClass,
     execute_agent_tool_batch,
+    partition_parallel_tool_segments,
     tool_execution_class,
 )
 
@@ -54,10 +56,25 @@ class TestToolExecutionClass:
         assert "get_current_time" in PARALLEL_SAFE_TOOL_NAMES
         assert "search_web" in PARALLEL_SAFE_TOOL_NAMES
         assert "search_images" in PARALLEL_SAFE_TOOL_NAMES
-        # A DB-writing tool must never creep into the allowlist.
+        assert "desktop_read_file" in PARALLEL_SAFE_TOOL_NAMES
+        assert "desktop_list_files" in PARALLEL_SAFE_TOOL_NAMES
+        assert "desktop_glob" in PARALLEL_SAFE_TOOL_NAMES
+        assert "desktop_grep" in PARALLEL_SAFE_TOOL_NAMES
+        assert "desktop_list_processes" in PARALLEL_SAFE_TOOL_NAMES
+        assert "desktop_get_command" in PARALLEL_SAFE_TOOL_NAMES
+        assert NATIVE_FILE_IO_PARALLEL_TOOLS == frozenset(
+            {"desktop_read_file", "desktop_list_files", "desktop_glob", "desktop_grep"}
+        )
+        # Side-effecting / DB-writing tools must never creep into the allowlist.
         assert "fetch_web_page" not in PARALLEL_SAFE_TOOL_NAMES
         assert "generate_image" not in PARALLEL_SAFE_TOOL_NAMES
         assert "parallel_web_research" not in PARALLEL_SAFE_TOOL_NAMES
+        assert "desktop_write_file" not in PARALLEL_SAFE_TOOL_NAMES
+        assert "desktop_edit_file" not in PARALLEL_SAFE_TOOL_NAMES
+        assert "desktop_apply_patch" not in PARALLEL_SAFE_TOOL_NAMES
+        assert "desktop_shell_exec" not in PARALLEL_SAFE_TOOL_NAMES
+        assert "desktop_run_command" not in PARALLEL_SAFE_TOOL_NAMES
+        assert "desktop_stop_command" not in PARALLEL_SAFE_TOOL_NAMES
 
     def test_classification_taxonomy(self):
         assert tool_execution_class("get_current_time") == ToolExecutionClass.PURE
@@ -187,3 +204,28 @@ class TestBatchScheduler:
         )
         assert ran.is_set()
         assert len(outcomes) == 1
+
+    def test_partition_parallel_tool_segments_splits_around_barriers(self):
+        def _call(name: str) -> dict:
+            return {"function": {"name": name, "arguments": "{}"}}
+
+        mixed = [
+            _call("desktop_read_file"),
+            _call("desktop_read_file"),
+            _call("desktop_apply_patch"),
+            _call("desktop_read_file"),
+            _call("desktop_shell_exec"),
+            _call("desktop_grep"),
+            _call("desktop_glob"),
+            _call("desktop_list_files"),
+        ]
+        assert partition_parallel_tool_segments(mixed) == {
+            0: [0, 1],
+            5: [5, 6, 7],
+        }
+        assert partition_parallel_tool_segments(
+            [_call("desktop_apply_patch"), _call("desktop_read_file")]
+        ) == {}
+        assert partition_parallel_tool_segments(
+            [_call("desktop_read_file"), _call("desktop_read_file"), _call("desktop_read_file")]
+        ) == {0: [0, 1, 2]}

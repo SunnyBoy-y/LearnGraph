@@ -154,6 +154,31 @@ def test_files_outside_projects_use_the_existing_terminal_workspace(native):
     assert json.loads(text)['filename']=='result.txt'
 
 
+def test_oversized_installer_is_reference_only(native):
+    runtime, root, chat, _ = native
+    runtime.settings = runtime.settings.model_copy(update={'max_upload_bytes': 8})
+    source = root / 'Setup.exe'
+    source.write_bytes(b'not-an-executable')
+    text, meta, _ = invoke(native, 'Setup.exe')
+    result = json.loads(text)
+    assert meta['status'] == 'completed' and meta['artifact']['data']['local_reference']
+    assert result['chat_session_id'] == chat and result['size_bytes'] == source.stat().st_size
+    assert not result['immutable_snapshot'] and not result['downloadable']
+    assert not {'root', 'scope_key', 'file_id', 'download_path'} & result.keys()
+    assert not runtime.extensions.db.scalar(select(SessionWorkspaceEntry).where(SessionWorkspaceEntry.chat_session_id == chat))
+    assert json.loads(invoke(native, 'Setup.exe', delivery='snapshot')[0])['error'] == 'native_file_too_large'
+    assert source.read_bytes() == b'not-an-executable'
+
+
+def test_explicit_reference_keeps_workspace_boundary(native):
+    _, root, _, _ = native
+    (root / 'test.txt').write_text('test')
+    assert json.loads(invoke(native, 'test.txt', delivery='local')[0])['local_reference']
+    (root / '.env').write_text('fixture')
+    for path in ('.env', '../test.txt', 'missing.exe'):
+        assert invoke(native, path, delivery='local')[1]['status'] == 'failed'
+
+
 def test_publishing_rejects_oversized_files_before_blob_storage(native,monkeypatch):
     runtime,root,_,_=native
     runtime.settings=runtime.settings.model_copy(update={'max_upload_bytes':8})

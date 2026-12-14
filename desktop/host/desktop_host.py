@@ -5,12 +5,14 @@ import asyncio
 from contextlib import contextmanager
 from datetime import timedelta
 import json
+import mimetypes
 import os
 from pathlib import Path
 import secrets
 import socket
 import sys
 import threading
+from time import perf_counter
 
 from starlette.responses import HTMLResponse, PlainTextResponse
 from starlette.requests import HTTPConnection
@@ -83,8 +85,9 @@ class DesktopBoundary:
 
         async def reject(status=403, reason="rejected"):
             method = scope.get("method", "HTTP") if scope["type"] == "http" else "WS"
+            safe_path = '/__desktop/start/[redacted]' if path.startswith('/__desktop/start/') else path
             print(
-                f"DesktopBoundary rejected {method} {path or '/'} -> {status} ({reason})",
+                f"DesktopBoundary rejected {method} {safe_path or '/'} -> {status} ({reason})",
                 file=sys.stderr,
                 flush=True,
             )
@@ -196,7 +199,18 @@ def portable_keyring_service(root: Path) -> str:
 
 
 def run(root: Path, dist: Path, *, port: int = PORT, portable: bool = False) -> None:
+    start = perf_counter()
+
+    def stage(name: str) -> None:
+        print(f'[boot] {int((perf_counter() - start) * 1000)} ms  {name}', file=sys.stderr, flush=True)
+
     import uvicorn
+
+    # File associations in the Windows registry can mislabel JS modules as
+    # text/plain. WebView2 will reject them even when the HTTP response is 200.
+    for suffix, media in (('.js', 'text/javascript'), ('.mjs', 'text/javascript'),
+                          ('.css', 'text/css'), ('.html', 'text/html'), ('.wasm', 'application/wasm')):
+        mimetypes.add_type(media, suffix)
 
     if not (dist / "index.html").is_file():
         raise RuntimeError("The Desktop bundle is missing its UI.")
@@ -257,6 +271,7 @@ def run(root: Path, dist: Path, *, port: int = PORT, portable: bool = False) -> 
             await preview_task
             raise RuntimeError("LearnGraph Desktop preview server did not become ready.")
         if server.started and not stopped.is_set():
+            stage('listening')
             print(json.dumps({"url": f"http://{authority}/__desktop/start/{ticket}"}), flush=True)
         while not task.done() and not preview_task.done() and not stopped.is_set():
             await asyncio.sleep(0.2)
@@ -280,7 +295,9 @@ def run(root: Path, dist: Path, *, port: int = PORT, portable: bool = False) -> 
         preview_sock.bind(("127.0.0.1", 0))
         preview_sock.listen()
         os.environ["LEARNGRAPH_SUBAPP_PREVIEW_ORIGIN"] = f"http://127.0.0.1:{preview_sock.getsockname()[1]}"
+        stage('imports')
         from app.main import app
+        stage('database')
         asyncio.run(serve(sock))
 
 

@@ -51,6 +51,19 @@ if (!$PayloadOnly) {
         Copy-Tree (Join-Path $PSScriptRoot 'build\windows\x64\runner\Release') $stage
         if (!(Test-Path (Join-Path $stage 'learngraph.exe'))) { throw 'Flutter executable missing' }
     } finally { Pop-Location }
+    # Use the app-local x64 redistributable from the build toolchain, never System32.
+    $crt = $env:LEARNGRAPH_VC_REDIST_X64
+    if (!$crt) {
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'VS C++ tools not found; set LEARNGRAPH_VC_REDIST_X64 to the x64 Microsoft.VC14*.CRT directory.' }
+        $crt = Get-ChildItem -Path (Join-Path $vs 'VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT') -Directory |
+            Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (!$crt) { throw 'Missing Visual C++ redistributable. Set LEARNGRAPH_VC_REDIST_X64.' }
+    foreach ($dll in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
+        Copy-Item -LiteralPath (Join-Path $crt $dll) -Destination $stage -Force
+    }
 }
 $pythonVersion = '3.12.11'
 Run 'uv' @('python', 'install', $pythonVersion)
@@ -75,7 +88,7 @@ Copy-Item -LiteralPath (Join-Path $backend 'sandbox\mcp_session.py') -Destinatio
 # These directories are replaced as a unit on release updates. Precompile hot imports
 # so a clean install does not have to build their caches while the workspace opens.
 $libs = Join-Path $pythonRoot 'Lib\site-packages'
-$hot = @((Join-Path $hostRoot 'app')) + (@('sqlalchemy','fastapi','uvicorn','starlette','pydantic','anyio','alembic','httpx','httpcore') | ForEach-Object { Join-Path $libs $_ } | Where-Object { Test-Path -LiteralPath $_ })
+$hot = @((Join-Path $hostRoot 'app')) + (@('sqlalchemy','fastapi','uvicorn','starlette','pydantic','anyio','alembic','httpx','httpcore','pydantic_core','pydantic_settings','websockets','cryptography','typing_extensions.py','annotated_types') | ForEach-Object { Join-Path $libs $_ } | Where-Object { Test-Path -LiteralPath $_ })
 Run (Join-Path $pythonRoot 'python.exe') (@('-I','-m','compileall','-q','-j','4','--invalidation-mode','unchecked-hash','-s',$hostRoot) + $hot)
 Copy-Tree $ui (Join-Path $hostRoot 'ui')
 Copy-Tree (Join-Path $root 'runtime-libs') (Join-Path $hostRoot 'runtime-libs') @('/XD', 'node_modules', '.git')

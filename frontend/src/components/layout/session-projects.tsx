@@ -1,7 +1,7 @@
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { ContextMenuProvider, useContextMenu } from '@/components/shared/context-menu'
 import type { ContextTarget } from '@/components/shared/context-actions'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react'
 import { Archive, ArrowDown, ArrowUp, Check, Folder, FolderOpen, ListChecks, LoaderCircle, MoreHorizontal, PanelRight, Pencil, Pin, Plus, Save, Share2, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -605,11 +605,13 @@ function SessionProjectsContent({
           className={cn(
             "sidebar-project__session group",
             options.ungrouped && depth === 0 && "sidebar-project__session--ungrouped",
+            options.ungrouped && depth > 0 && "sidebar-project__session--ungrouped-nested",
             depth > 0 && "sidebar-project__session--nested",
             hasChildren && "sidebar-project__session--folder",
             activeSessionId === session.id && "is-active",
             selectionMode && "is-selecting",
           )}
+          style={depth > 0 ? ({ "--sidebar-session-depth": depth } as CSSProperties) : undefined}
         >
           {selectionMode ? (
             <Checkbox
@@ -691,12 +693,18 @@ function SessionProjectsContent({
               ) : null}
               <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
               {voiceActive ? <span aria-label={translateUi("语音导师已开启", "Voice tutor enabled")} className="sidebar-session__voice" title={translateUi("语音导师已开启", "Voice tutor enabled")}>◉</span> : null}
-              {activity.running || activity.unreadCompleted ? (
+              {activity.running || activity.unreadCompleted || activity.unreadError ? (
                 <span className="sidebar-session__activity" role="status">
                   {activity.running ? (
                     <LoaderCircle
                       aria-label={translateUi("生成中", "Generating")}
                       className="sidebar-session__running size-3 shrink-0"
+                    />
+                  ) : activity.unreadError ? (
+                    <span
+                      aria-label={translateUi("异常出错了", "Generation failed")}
+                      className="sidebar-session__error-dot"
+                      title={translateUi("异常出错了", "Generation failed")}
                     />
                   ) : (
                     <span

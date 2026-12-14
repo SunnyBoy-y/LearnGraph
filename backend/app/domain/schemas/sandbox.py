@@ -846,6 +846,7 @@ class SandboxAgentSubagentStatusRequest(BaseModel):
 
 
 class SandboxAgentSubagentWaitRequest(BaseModel):
+    model_config = {'extra': 'forbid'}
     chat_session_id: str = Field(min_length=1, max_length=36)
     subagent_ids: list[str] = Field(min_length=1, max_length=8)
     mode: Literal["any", "all"] = "all"

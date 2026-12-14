@@ -8,25 +8,55 @@ from app.services.session_workspace import SessionWorkspaceService
 
 TOOL='desktop_publish_file'
 MAX_BYTES=64*1024*1024
+LOCAL_EXTENSIONS = {'.exe', '.msi', '.apk', '.zip', '.7z', '.tar', '.gz', '.mp4', '.mov', '.webm', '.mkv'}
 
 
 def definition():
     return {'type':'function','function':{'name':TOOL,
         'description':'Deliver an EXISTING file from the current Windows project or terminal workspace as a downloadable, '
         'previewable file card. Use after desktop_shell_exec or a native Skill creates a report, document, image or other file. '
-        'Reads a bounded immutable snapshot; does not rewrite, move or delete the source, execute it, or use Docker. '
-        'path is project-relative and accepts Windows separators. Returned file_id remains valid if the original changes. '
+        'Auto uses immutable snapshots when possible. Oversized installers, archives and videos use a Windows-only '
+        'local reference, not a download. Local references have no file_id and depend on the original path. '
+        'path is project-relative and accepts Windows separators. Never executes or modifies the file. '
         'Only publish files the user requested; do not publish configuration or credential files.',
         'parameters':{'type':'object','properties':{
             'path':{'type':'string','minLength':1,'maxLength':1024},
             'title':{'type':'string','minLength':1,'maxLength':180},
+            'delivery':{'type':'string','enum':['auto','snapshot','local'],'default':'auto'},
         },'required':['path'],'additionalProperties':False}}}
 
 
-def publish(runtime,session_id,path,*,title=None):
+def _reference(runtime, session_id, path, title):
+    metadata, _ = desktop_files.worker_request(runtime, session_id, 'stat', path)
+    relative = PurePosixPath(metadata['path'])
+    if any(piece.startswith('.') or piece.casefold() in {'secrets', 'credentials'} for piece in relative.parts):
+        raise AppError(403, 'native_reference_denied', 'Cannot attach a private path')
+    result = {key: metadata[key] for key in ('path', 'filename', 'size_bytes', 'revision')}
+    result.update(runtime_mode='windows_native', chat_session_id=session_id, title=title or relative.name,
+                  local_reference=True, immutable_snapshot=False, downloadable=False)
+    runtime.audit.record(actor_id=runtime.actor_id, action='desktop.file_reference', resource_type='chat_session',
+                         resource_id=session_id, details={'path': result['path'], 'size_bytes': result['size_bytes']})
+    runtime.extensions.db.commit()
+    return result
+
+
+def publish(runtime,session_id,path,*,title=None,delivery='auto'):
     runtime._require_workspace_session(session_id)
+    if delivery == 'local':
+        return _reference(runtime, session_id, path, title)
     limit=min(int(runtime.settings.max_upload_bytes),MAX_BYTES)
-    metadata,data=desktop_files.worker_request(runtime,session_id,'snapshot',path,limit_bytes=limit)
+    try:
+        metadata,data=desktop_files.worker_request(runtime,session_id,'snapshot',path,limit_bytes=limit)
+    except AppError as exc:
+        if exc.code != 'native_file_too_large':
+            raise
+        if delivery != 'auto' or PurePosixPath(path).suffix.casefold() not in LOCAL_EXTENSIONS:
+            raise AppError(
+                exc.status_code,
+                'native_file_too_large',
+                f"{exc.message}. Use delivery='local' to attach a local file reference without snapshot upload.",
+            ) from exc
+        return _reference(runtime, session_id, path, title)
     workspace=SessionWorkspaceService(runtime.extensions.db,runtime.workspace_id,runtime.actor_id,runtime.settings)
     relative=metadata['path']
     view=workspace.put_bytes(chat_session_id=session_id,path=relative,data=data,role='output',
@@ -45,11 +75,12 @@ def publish(runtime,session_id,path,*,title=None):
 def execute(runtime,arguments,*,session_id,turn_id):
     if not desktop_shell.enabled(runtime) or not turn_id:
         return runtime._failure('native_publish_unavailable','Native file delivery requires the active desktop owner and an interactive user turn')
-    if (not isinstance(arguments,dict) or set(arguments)-{'path','title'}
+    if (not isinstance(arguments,dict) or set(arguments)-{'path','title','delivery'}
+            or arguments.get('delivery', 'auto') not in ('auto', 'snapshot', 'local')
             or not isinstance(arguments.get('path'),str) or not arguments['path'] or len(arguments['path'])>1024
             or 'title' in arguments and (not isinstance(arguments['title'],str) or not arguments['title'].strip()
                                        or len(arguments['title'])>180 or '\0' in arguments['title'])):
         return runtime._failure('native_publish_invalid','Provide an existing project-relative path and an optional title')
-    result=publish(runtime,session_id,arguments['path'],title=arguments.get('title'))
+    result=publish(runtime,session_id,arguments['path'],title=arguments.get('title'),delivery=arguments.get('delivery','auto'))
     part={'type':'sandbox_artifact','status':'completed','data':{'kind':'file',**result}}
     return runtime._success(result,{'tool':TOOL,'platform':'windows_native','artifact':part},[])

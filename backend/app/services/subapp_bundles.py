@@ -296,15 +296,31 @@ class SubAppBundleService:
                 ]
                 if synced_entries:
                     return synced_entries
+            candidates = sorted({
+                entry.path.split("/", 1)[0]
+                for entry in self.workspace_files.list_entries(chat_session_id)
+                if entry.path
+            })
+            if host_root.is_dir():
+                for child in host_root.iterdir():
+                    if child.name in {"dist", "build", "out", "public", "index.html"} and child.name not in candidates:
+                        candidates.append(child.name)
+            hint = f" Available paths: {', '.join(candidates[:10])}." if candidates else ""
             raise AppError(
                 422,
                 "subapp_bundle_output_missing",
-                f"Bundle output directory '{output_root}' contains no files in the durable workspace or active sandbox",
+                f"Bundle output directory '{output_root}' contains no files in the durable workspace or active sandbox.{hint}",
             )
+        candidates = sorted({
+            entry.path.split("/", 1)[0]
+            for entry in self.workspace_files.list_entries(chat_session_id)
+            if entry.path
+        })
+        hint = f" Available durable paths: {', '.join(candidates[:10])}." if candidates else ""
         raise AppError(
             422,
             "subapp_bundle_output_missing",
-            f"Bundle output directory '{output_root}' contains no durable files and no active sandbox session was found",
+            f"Bundle output directory '{output_root}' contains no durable files and no active sandbox session was found.{hint}",
         )
 
     def validate(
