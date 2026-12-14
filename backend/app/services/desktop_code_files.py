@@ -1,6 +1,6 @@
 """Project-local code editing for the registered desktop Agent."""
 from app.core.errors import AppError
-from app.services import desktop_file_io, desktop_files, desktop_shell
+from app.services import desktop_file_io, desktop_files, desktop_platform, desktop_shell
 
 WRITE = 'desktop_write_file'
 EDIT = 'desktop_edit_file'
@@ -28,7 +28,7 @@ def definitions():
     specs = [
         (GLOB, 'Find project file paths by glob, including untracked files. Skips hidden, build and dependency trees. '
          'Use offset=next_offset for another page; narrow path if scan_truncated.', search, ['glob']),
-        (GREP, 'Search Windows project UTF-8 source files (up to 2 MiB each) by literal or regex. '
+        (GREP, 'Search desktop project UTF-8 source files (up to 2 MiB each) by literal or regex, recursively. '
          'Optional directory or single file path, glob, context_lines and offset=next_offset. Skips hidden/build/dependencies.',
          {**search, 'pattern': {'type': 'string', 'minLength': 1, 'maxLength': 512},
           'regex': {'type': 'boolean'}, 'case_sensitive': {'type': 'boolean'},
@@ -41,7 +41,7 @@ def definitions():
          'All files checked before writes. dry_run=true previews a bounded diff; rollback on write errors is best effort.',
          {'files': {'type': 'array', 'minItems': 1, 'maxItems': 12, 'items': patch_file},
           'dry_run': {'type': 'boolean'}}, ['files']),
-        (WRITE, 'Create or replace one UTF-8 source/configuration file inside the Windows project. '
+        (WRITE, 'Create or replace one UTF-8 source/configuration file inside the desktop project. '
          'Creates missing parent folders. Before replacing an existing file, read it with desktop_read_file '
          'and supply its sha256 as expected_sha256. Returns the saved hash. Use native shell tools for binary files.',
          {'path': path, 'content': text, 'expected_sha256': digest}, ['path', 'content']),
@@ -76,11 +76,11 @@ def execute(runtime, name, arguments, *, session_id, turn_id):
         if desktop_files.root_for(runtime, session_id, verify=False) != (root, scope):
             raise AppError(409, 'native_workspace_changed', 'The selected project changed during editing')
         if name in (GREP, GLOB) or arguments.get('dry_run'):
-            return runtime._success(result, {'tool': name, 'platform': 'windows_native'}, [])
+            return runtime._success(result, {'tool': name, 'platform': desktop_platform.runtime_mode()}, [])
         for row in result['files'] if name == PATCH else [result]:
             runtime.audit.record(actor_id=runtime.actor_id, action='desktop.code_edit', resource_type='chat_session',
                 resource_id=session_id, details={'path': row['path'], 'sha256': row['sha256']})
         runtime.extensions.db.commit()
-        return runtime._success(result, {'tool': name, 'platform': 'windows_native'}, [])
+        return runtime._success(result, {'tool': name, 'platform': desktop_platform.runtime_mode()}, [])
     except AppError as error:
         return runtime._failure(error.code, error.message)

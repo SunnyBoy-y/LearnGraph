@@ -5,8 +5,8 @@ import pytest
 from app.services import desktop_commands, desktop_shell
 from tests.unit.test_desktop_preview import native, dispatch
 
-_AUTOMATIC_GATE = desktop_shell._approve
 pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows native desktop')
+_AUTOMATIC_GATE = desktop_shell._approve
 
 
 @pytest.fixture

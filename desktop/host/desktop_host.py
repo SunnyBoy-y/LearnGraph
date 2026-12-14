@@ -1,4 +1,4 @@
-"""Entry point for the standalone Windows distribution, never the Web server."""
+"""Entry point for the standalone desktop distribution, never the Web server."""
 from __future__ import annotations
 
 import asyncio
@@ -17,6 +17,14 @@ from time import perf_counter
 from starlette.responses import HTMLResponse, PlainTextResponse
 from starlette.requests import HTTPConnection
 from starlette.concurrency import run_in_threadpool
+
+if sys.platform == "darwin":
+    import mimetypes
+
+    # App Sandbox denies /etc/apache2/mime.types; built-in types plus the one
+    # desktop asset type it lacks are enough for the bundled UI.
+    mimetypes.knownfiles = []
+    mimetypes.add_type("font/woff2", ".woff2")
 
 PORT = 18762
 COOKIE = "learngraph_desktop_launch"
@@ -129,10 +137,12 @@ class DesktopBoundary:
             return await reject(404, "blocked_route")
         if path == "/api/v1/deployment/profile" and scope["type"] == "http" and scope["method"] == "GET":
             from starlette.responses import JSONResponse
+            from app.services.desktop_platform import runtime
+            native = runtime()
             return await JSONResponse({
                 "deployment_profile": "personal_desktop", "single_user": True,
-                "native_runtime": "windows",
-                "native_project_directories": True,
+                "native_runtime": native or "unsupported",
+                "native_project_directories": native is not None,
                 "registration_enabled": False, "demo_login_enabled": False, "sandbox_enabled": False,
             }, headers={"Cache-Control": "no-store"})(scope, receive, send)
         return await self.app(scope, receive, send)
@@ -140,7 +150,10 @@ class DesktopBoundary:
 
 @contextmanager
 def lock_profile(root: Path):
-    import msvcrt
+    if os.name == "nt":
+        import msvcrt
+    else:
+        import fcntl
 
     with (root / "desktop.lock").open("a+b") as handle:
         handle.seek(0, 2)
@@ -149,7 +162,10 @@ def lock_profile(root: Path):
             handle.flush()
         handle.seek(0)
         try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            if os.name == "nt":
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             raise RuntimeError("Another LearnGraph Desktop instance owns this profile.") from exc
         yield
@@ -172,7 +188,7 @@ def session_values() -> dict[str, str]:
         db.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
         db.add(AuthSession(id=session_id, user_id=user.id, tenant_id=user.tenant_id,
                            token_hash=hash_session_token(token), expires_at=now + timedelta(days=7),
-                           last_seen_at=now, user_agent="LearnGraph Windows Desktop",
+                           last_seen_at=now, user_agent=f"LearnGraph {'Windows' if os.name == 'nt' else 'macOS'} Desktop",
                            ip_address="127.0.0.1"))
         db.commit()
         from app.services.desktop_shell import register_login
@@ -287,11 +303,14 @@ def run(root: Path, dist: Path, *, port: int = PORT, portable: bool = False) -> 
     with lock_profile(root), socket.socket() as sock, socket.socket() as preview_sock:
         if portable:
             os.environ['LEARNGRAPH_KEYRING_SERVICE_NAME'] = portable_keyring_service(root)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        # SO_EXCLUSIVEADDRUSE is Windows-only; macOS keeps the profile lock as its guard.
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         bind_local_socket(sock, root, port)
         authority = f"127.0.0.1:{sock.getsockname()[1]}"
         sock.listen()
-        preview_sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            preview_sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         preview_sock.bind(("127.0.0.1", 0))
         preview_sock.listen()
         os.environ["LEARNGRAPH_SUBAPP_PREVIEW_ORIGIN"] = f"http://127.0.0.1:{preview_sock.getsockname()[1]}"

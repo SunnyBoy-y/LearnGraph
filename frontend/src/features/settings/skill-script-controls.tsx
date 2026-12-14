@@ -6,18 +6,18 @@ import { apiClient } from "@/api/client";
 import { listSkillFiles } from "@/api/extensions";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import { adaptivePollInterval } from "@/lib/network-quality";
-import { isWindowsDesktop, useDesktopDeployment } from "@/lib/deployment-profile";
+import { isNativeDesktop, useDesktopDeployment } from "@/lib/deployment-profile";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import type { Skill } from "@/types/extensions";
-interface ScriptResult { status:string; available:boolean; runtime_mode?:'sandbox'|'windows_native'; invocation_id:string|null; job_id?:string; chat_session_id?:string; stdout_summary:string; stderr_summary:string; error_message?:string|null; }
+interface ScriptResult { status:string; available:boolean; runtime_mode?:'sandbox'|'windows_native'|'macos_native'; invocation_id:string|null; job_id?:string; chat_session_id?:string; stdout_summary:string; stderr_summary:string; error_message?:string|null; }
 interface Invocation { status:string; result_json:Record<string,unknown>; error_message:string|null; }
 export function SkillScriptControls({ skill, workspaceId }: { skill:Skill; workspaceId:string }) {
   useUiLocale();
   const deployment = useDesktopDeployment();
-  const native = isWindowsDesktop(deployment.data);
+  const native = isNativeDesktop(deployment.data);
   const inputId = useId();
   const [open,setOpen] = useState(false);
   const [path,setPath] = useState("");
@@ -44,7 +44,7 @@ export function SkillScriptControls({ skill, workspaceId }: { skill:Skill; works
   const current=status.data?.status ?? start.data?.status;
   const running=start.isPending || current === "running" || current === "pending";
   const result=status.data?.result_json ?? start.data;
-  return <Dialog open={open} onOpenChange={setOpen}><DialogTrigger asChild><Button size="xs" variant="outline">运行包内脚本</Button></DialogTrigger><DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-xl"><DialogHeader><DialogTitle>{skill.name}：包内脚本</DialogTitle><DialogDescription>{!deployment.data ? '正在读取执行环境…' : native ? '以当前 Windows 用户权限自动运行，可访问当前用户的文件和网络。脚本执行最长 60 秒，文件准备另计。' : '执行存储的原始代码和资源，仅在隔离沙箱中运行。'}</DialogDescription></DialogHeader>
+  return <Dialog open={open} onOpenChange={setOpen}><DialogTrigger asChild><Button size="xs" variant="outline">运行包内脚本</Button></DialogTrigger><DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-xl"><DialogHeader><DialogTitle>{skill.name}：包内脚本</DialogTitle><DialogDescription>{!deployment.data ? '正在读取执行环境…' : native ? '以当前本机用户权限自动运行，可访问当前用户的文件和网络。脚本执行最长 60 秒，文件准备另计。' : '执行存储的原始代码和资源，仅在隔离沙箱中运行。'}</DialogDescription></DialogHeader>
     <div className="grid gap-2"><Label htmlFor={`${inputId}-script`}>脚本</Label><select id={`${inputId}-script`} className="h-9 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-sm" disabled={running} value={path || scripts[0]?.relative_path || ""} onChange={e=>setPath(e.target.value)}>{scripts.length ? scripts.map(file=><option key={file.relative_path} value={file.relative_path}>{file.relative_path}</option>) : <option value="">{files.isPending ? "读取脚本…" : "没有可运行脚本"}</option>}</select></div>
     <div className="grid gap-2"><Label htmlFor={`${inputId}-args`}>argv 参数（JSON）</Label><Textarea id={`${inputId}-args`} className="font-mono" dir="ltr" disabled={running} value={args} onChange={e=>setArgs(e.target.value)}/></div>
     {error || files.error || status.error || deployment.error ? <p role="alert" className="text-sm text-destructive">{error || files.error?.message || status.error?.message || deployment.error?.message}</p> : null}

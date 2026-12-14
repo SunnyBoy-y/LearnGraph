@@ -34,6 +34,10 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
+      - name: Validate macOS packaging scripts
+        shell: bash
+        run: |
+          bash -n desktop/package-macos.sh
 
   updater:
     name: Independent updater recovery and authorization
@@ -158,6 +162,53 @@ jobs:
         with:
           name: desktop-test-results
           path: backend/test-results/desktop.xml
+          if-no-files-found: warn
+
+  macos-desktop:
+    name: macOS native desktop
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      NLTK_DATA: ${{ github.workspace }}/docker/nltk_data
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: runtime-libs/package-lock.json
+      - name: Install offline runtime dependencies
+        working-directory: .
+        run: npm ci --prefix runtime-libs
+      - name: Build offline runtime libraries
+        working-directory: .
+        run: node scripts/sync-runtime-libs.mjs
+      - name: Native execution, project directories and desktop HTTP tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          desktop_tests=(tests/unit/test_desktop_*.py)
+          uv run --locked --extra test --extra voice pytest "${desktop_tests[@]}" \
+            tests/api/test_desktop_adaptation_http.py \
+            tests/api/test_desktop_projects_http.py -q \
+            --junitxml=test-results/desktop-macos.xml
+      - name: Upload desktop test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-macos-test-results
+          path: backend/test-results/desktop-macos.xml
           if-no-files-found: warn
 
   frontend:

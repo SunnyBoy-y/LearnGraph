@@ -52,7 +52,7 @@ import { RailConversationComposer, RailConversationMessage } from "./rail-conver
 import { ConversationReferenceCard } from "./conversation-reference-card";
 import { SessionFileTree } from "./session-file-tree";
 import { DesktopFileExplorer } from './desktop-file-explorer';
-import { isWindowsDesktop, useDesktopDeployment } from '@/lib/deployment-profile';
+import { isNativeDesktop, useDesktopDeployment } from '@/lib/deployment-profile';
 import { sessionFileKey as fileKey, sessionFilePath } from "@/lib/session-files";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SessionFilePreview, downloadSessionFile } from "./session-file-preview";
@@ -1205,7 +1205,7 @@ export function SessionFilePreviewRail(props: {workspaceId:string;sessionId?:str
 function SessionFiles(props: Parameters<typeof SessionFilePreviewRail>[0]) {
   const deployment=useDesktopDeployment();
   if(deployment.isPending&&props.sessionId&&props.sessionId!=='new')return <p role="status">{translateUi('正在读取文件…','Loading files…')}</p>;
-  return isWindowsDesktop(deployment.data)
+  return isNativeDesktop(deployment.data)
     ?<DesktopFileExplorer key={`${props.workspaceId}:${props.sessionId}`} {...props}/>
     :<ServerSessionFilePreviewRail {...props}/>;
 }

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCcw, TerminalSquare } from "lucide-react";
-import { isWindowsDesktop, useDesktopDeployment } from '@/lib/deployment-profile';
+import { isNativeDesktop, useDesktopDeployment } from '@/lib/deployment-profile';
 export { useDesktopDeployment } from '@/lib/deployment-profile';
 import { getAgentSandboxReadiness } from "@/api/control";
 import { Button } from "@/components/ui/button";
@@ -19,25 +19,27 @@ export function RuntimeAdministration({ children }: { children: ReactNode }) {
       <RefreshCcw className="size-4" />{tx("重试", "Retry")}
     </Button>
   </div>;
-  return isWindowsDesktop(deployment.data)
+  return isNativeDesktop(deployment.data)
     ? <DesktopRuntimeStatus /> : children;
 }
 
 export function DesktopRuntimeStatus() {
   useI18n();
+  const deployment = useDesktopDeployment();
   const { workspaceId } = useAuth();
   const readiness = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "agent-sandbox-readiness"),
     queryFn: getAgentSandboxReadiness,
   });
+  const macos = deployment.data?.native_runtime === "macos";
   const status = readiness.isPending ? tx("检查中", "Checking")
     : readiness.isError ? tx("检查失败", "Check failed")
     : readiness.data?.available ? tx("可用", "Ready") : tx("不可用", "Unavailable");
   const rows = [
-    [tx("执行位置", "Execution host"), tx("此电脑 · Windows", "This PC · Windows")],
-    [tx("命令终端", "Shell"), "PowerShell / CMD"],
+    [tx("执行位置", "Execution host"), macos ? tx("此电脑 · macOS", "This PC · macOS") : tx("此电脑 · Windows", "This PC · Windows")],
+    [tx("命令终端", "Shell"), macos ? "zsh / bash" : "PowerShell / CMD"],
     [tx("执行方式", "Execution mode"), tx("自动执行", "Automatic execution")],
-    [tx("系统权限", "Permissions"), tx("当前 Windows 用户", "Current Windows user")],
+    [tx("系统权限", "Permissions"), macos ? tx("当前 macOS 用户", "Current macOS user") : tx("当前 Windows 用户", "Current Windows user")],
     [tx("单次限制", "Per-command limits"), tx("60 秒 · 64 KiB 输出", "60 seconds · 64 KiB output")],
     [tx("进程清理", "Process cleanup"), tx("结束时清理子进程", "Stop child processes on completion")],
   ];
@@ -61,7 +63,7 @@ export function DesktopRuntimeStatus() {
       {tx("本机命令不是隔离沙箱，可以访问当前用户的文件和网络。", "Native commands are not isolated and can access your files and network.")}
     </p>
     {readiness.data && !readiness.data.available ? <p role="alert" className="text-sm">
-      {tx("请重新打开桌面工作区，并检查 Windows PowerShell 或 CMD。", "Reopen the desktop workspace and check Windows PowerShell or CMD.")}
+      {macos ? tx("请重新打开桌面工作区，并检查 /bin/zsh。", "Reopen the desktop workspace and check /bin/zsh.") : tx("请重新打开桌面工作区，并检查 Windows PowerShell 或 CMD。", "Reopen the desktop workspace and check Windows PowerShell or CMD.")}
     </p> : null}
   </section>;
 }

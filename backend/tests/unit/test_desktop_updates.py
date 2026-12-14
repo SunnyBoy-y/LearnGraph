@@ -1,9 +1,11 @@
+import sys
 from types import SimpleNamespace as NS
 
 import httpx
 import pytest
 
-from app.services import desktop_shell,desktop_updates as updates
+from app.core.errors import AppError
+from app.services import desktop_platform, desktop_shell,desktop_updates as updates
 
 
 def release(version,prerelease=False,*,exe=True):
@@ -73,6 +75,7 @@ def native(tmp_path,monkeypatch):
     return NS(workspace_id='admin-workspace',principal=NS(user_id='bootstrap-admin')),NS(app_version='0.7.0',deployment_profile='personal_desktop')
 
 
+@pytest.mark.skipif(sys.platform == 'darwin', reason='Windows desktop updater')
 def test_manual_checks_persist_policy_without_any_docker_update(native,monkeypatch):
     context,settings=native
     calls=[]
@@ -91,6 +94,7 @@ def test_manual_checks_persist_policy_without_any_docker_update(native,monkeypat
     assert updates.status(context,settings)['latest'] is None
 
 
+@pytest.mark.skipif(sys.platform == 'darwin', reason='Windows desktop updater')
 def test_failed_check_keeps_existing_update_and_does_not_report_success(native,monkeypatch):
     context,settings=native
     monkeypatch.setattr(updates,'fetch_releases',lambda:[release('0.8.0')])
@@ -101,3 +105,11 @@ def test_failed_check_keeps_existing_update_and_does_not_report_success(native,m
     assert result['has_update'] and result['check_error']
     settings.app_version='0.8.0'
     assert not updates.status(context,settings)['has_update']
+
+
+@pytest.mark.skipif(desktop_platform.runtime() != desktop_platform.MACOS, reason='macOS update channel')
+def test_macos_reports_no_in_app_update_channel(native):
+    context, settings = native
+    with pytest.raises(AppError) as error:
+        updates.status(context, settings, check=True)
+    assert error.value.code == 'desktop_update_unsupported'

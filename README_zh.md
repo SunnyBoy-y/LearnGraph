@@ -7,7 +7,7 @@
 <p align="center">
   <strong>从一个目标出发，和 AI 一起学习、实践与成长。</strong><br>
   <span>知识图谱 · Intellectual UI · 双向交互子应用 · 隔离沙箱 · 全双工语音</span><br>
-  <span>Windows 桌面版（EXE）· Docker 自托管版 · Android 客户端（APK）</span>
+  <span>Windows 桌面版（EXE）· macOS 桌面版（源码构建）· Docker 自托管版 · Android 客户端（APK）</span>
 </p>
 
 <p align="center">
@@ -40,6 +40,7 @@
 | 版本 | 适用场景 | 使用方式 |
 | --- | --- | --- |
 | **Windows 桌面版（EXE）** | **个人单机首选** | 直接用电脑上的本地文件学习，无需自行部署服务器。 |
+| **macOS 桌面版（源码构建）** | **Mac 个人单机** | 同样是本地单用户工作区，可通过系统文件面板上传和导出文件；本机项目目录与原生命令暂未提供。使用 `desktop/package-macos.sh` 构建，暂无预编译发行包。 |
 | **Docker 自托管版** | 服务器部署、多人使用 | 在服务器上部署一套服务，每位用户使用独立账号登录。 |
 | **Android 客户端（APK）** | 手机访问已有服务 | 需连接通过 Docker 部署的 LearnGraph 服务，不能独立运行。 |
 
@@ -93,6 +94,10 @@
 ### Windows 桌面运行模式（EXE）｜个人单机首选
 
 运行 Windows 桌面版 EXE，选取电脑上的一份课程讲义，试着问：「请用例子讲解第二节，再出三道题检查我是否理解。」使用桌面版可以跳过下方的 Docker 部署步骤。
+
+### macOS 桌面版（源码构建）
+
+在安装 Flutter 3.50+、Node.js 20+、npm 10+ 和 `uv` 的 Mac 上运行 `desktop/package-macos.sh`，然后打开 `desktop/build/macos/Build/Products/Release/LearnGraph.app`。应用会在 `127.0.0.1` 启动同一套本地单用户服务，数据保存在 `~/Library/Application Support/LearnGraphDesktop`。Windows 专属的原生命令、本机项目目录和应用内更新暂未在 macOS 提供，详见 [`desktop/README.md`](desktop/README.md)。
 
 ### Android 客户端（APK）
 

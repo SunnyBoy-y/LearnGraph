@@ -3,6 +3,7 @@ from datetime import timedelta
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,12 +16,13 @@ from app.core.database import Base
 from app.core.errors import AppError
 from app.core.security import Principal
 from app.domain.models import AuthSession, ChatSession, FileRecord, Project, SessionWorkspaceEntry, Workspace, utc_now
-from app.services import desktop_shell
+from app.services import desktop_platform, desktop_shell
 from app.services.agent_runtime import AgentToolRuntime
 from app.services.desktop_identity import ensure_desktop_owner
 from app.services.mcp_skills import MCPAndSkillService
 
-pytestmark=pytest.mark.skipif(os.name!='nt',reason='Native Windows file snapshots')
+pytestmark = pytest.mark.skipif(os.name != 'nt' and sys.platform != 'darwin', reason='Native desktop host (Windows or macOS)')
+
 
 
 @pytest.fixture(scope='module')
@@ -84,9 +86,9 @@ def test_real_agent_publishes_exact_bytes_without_writing_source_or_outputs(nati
     text,meta,_=invoke(native,'exports\\report.bin',title='Native report')
     result=json.loads(text)
     assert meta['status']=='completed',result
-    assert result['runtime_mode']=='windows_native' and result['immutable_snapshot'] is True
+    assert result['runtime_mode']==desktop_platform.runtime_mode() and result['immutable_snapshot'] is True
     assert result['path']=='exports/report.bin' and result['sha256']==hashlib.sha256(data).hexdigest()
-    assert meta['artifact']['type']=='sandbox_artifact' and meta['artifact']['data']['runtime_mode']=='windows_native'
+    assert meta['artifact']['type']=='sandbox_artifact' and meta['artifact']['data']['runtime_mode']==desktop_platform.runtime_mode()
     assert meta['artifact']['data']['file_id']==result['file_id']
     assert source.read_bytes()==data and source.stat().st_mtime_ns==before.st_mtime_ns
     assert unrelated.read_bytes()==b'do-not-replace'
@@ -116,6 +118,7 @@ def test_missing_outside_or_non_file_paths_are_not_published(native,path):
     assert 'file_id' not in json.loads(text)
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows share-mode snapshot semantics')
 def test_a_current_writer_prevents_an_inconsistent_snapshot(native):
     _,root,_,_=native
     source=root/'busy.txt';source.write_bytes(b'busy')
@@ -194,7 +197,7 @@ def test_published_snapshots_remain_visible_with_attachments_in_native_session_l
     text,_,_=runtime._list_session_files({},chat_session_id=chat)
     result=json.loads(text)
     assert any(row.get('file_id')==published['file_id'] for row in result['files'])
-    assert result['platform']=='windows_native'
+    assert result['platform']==desktop_platform.runtime_mode()
 
 
 @pytest.mark.parametrize('succeeds',[True,False])
@@ -215,7 +218,7 @@ def test_chat_promotes_one_durable_native_artifact_part_in_place(native,succeeds
         assistant_version_id=version.id,tool_name='desktop_publish_file',input_data={'path':'report.txt'},
         next_ordinal=0,sequence=0,streamed_parts=parts)
     part_id=pending.id
-    assert pending.status=='pending' and pending.data['runtime_mode']=='windows_native'
+    assert pending.status=='pending' and pending.data['runtime_mode']==desktop_platform.runtime_mode()
     if succeeds: (root/'report.txt').write_text('durable native part')
     text,meta,_=invoke(native,'report.txt')
     assert meta['status']==('completed' if succeeds else 'failed'),text

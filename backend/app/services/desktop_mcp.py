@@ -1,4 +1,4 @@
-"""Explicit, owner-confirmed Windows MCP execution, separate from Docker specs."""
+"""Explicit, owner-confirmed native MCP execution, separate from Docker specs."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -19,7 +19,7 @@ from app.providers.ports.mcp import (
     MCPProbeResult, MCPProtocolFailure, MCPResponseTooLarge, MCPToolCallResult,
     MCPTransportFailure, MCPTransportTimeout, MCPTransportUnavailable,
 )
-from app.services import desktop_file_io, desktop_shell as shell
+from app.services import desktop_file_io, desktop_platform, desktop_shell as shell
 
 _MAX_CONFIG = 128 * 1024
 PREPARATION_TIMEOUT = 10
@@ -78,7 +78,8 @@ def _path(manager, server):
 
 
 def _resolve_inputs():
-    return {'python': sys.executable, 'search_path': os.environ.get('PATH', '')}
+    from app.services.desktop_commands import command_environment
+    return {'python': sys.executable, 'search_path': command_environment().get('PATH', '')}
 
 
 def _private_request(manager, server, action, *, timeout=PREPARATION_TIMEOUT, **values):
@@ -118,11 +119,11 @@ def metadata(manager, server):
     if cached is not None and server.id in cached:
         expected, value = cached[server.id]
         return value if expected == server.launch_spec_hash else {
-            'runtime_mode':'windows_native','cwd':'','environment_names':[], 'configuration_error':'desktop_mcp_config_changed'}
+            'runtime_mode':desktop_platform.runtime_mode(),'cwd':'','environment_names':[], 'configuration_error':'desktop_mcp_config_changed'}
     try:
         return _private_request(manager, server, 'metadata', timeout=METADATA_TIMEOUT)
     except AppError as error:
-        return ({'runtime_mode':'windows_native','cwd':'','environment_names':[],
+        return ({'runtime_mode':desktop_platform.runtime_mode(),'cwd':'','environment_names':[],
                  'configuration_error':error.code} if server.launch_spec_hash else None)
 
 
@@ -140,7 +141,7 @@ def metadata_batch(manager, servers):
     try:
         values = _private_request(manager,candidates[0],'metadata_batch',timeout=METADATA_TIMEOUT,entries=entries)
     except AppError as error:
-        values = {item['server_id']:{'runtime_mode':'windows_native','cwd':'','environment_names':[],
+        values = {item['server_id']:{'runtime_mode':desktop_platform.runtime_mode(),'cwd':'','environment_names':[],
                   'configuration_error':error.code} for item in entries}
     old = getattr(manager,'_native_mcp_metadata_batch',None)
     manager._native_mcp_metadata_batch = {item['server_id']:(item['expected_hash'],values[item['server_id']]) for item in entries}
@@ -231,8 +232,11 @@ def agent_turn(manager, turn_id):
 def execute_native(command, request, *, cwd, environment, timeout, max_bytes, launch_proof=None, cancel_check=None):
     inherited = {'appdata', 'homedrive', 'homepath', 'localappdata', 'path', 'pathext',
                  'systemdrive', 'systemroot', 'windir', 'temp', 'tmp', 'username', 'userprofile',
+                 'home', 'tmpdir', 'user', 'logname', 'shell', 'lang', 'lc_all', 'lc_ctype',
                  'xdg_cache_home', 'pip_cache_dir', 'uv_cache_dir', 'npm_config_cache', 'pythonpycacheprefix'}
     env = {key:value for key,value in os.environ.items() if key.lower() in inherited and not value.startswith('()')}
+    from app.services.desktop_commands import command_environment
+    env['PATH'] = command_environment().get('PATH', env.get('PATH', ''))
     env.update(environment)
     try:
         value, _ = desktop_file_io.mcp_request({'action':'execute','command':command,'request':request,

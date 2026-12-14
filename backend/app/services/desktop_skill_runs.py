@@ -12,7 +12,7 @@ from app.core.errors import AppError
 from app.domain.extension_models import ExtensionInvocation
 from app.domain.models import new_id, utc_now
 from app.domain.schemas.extensions import SkillSandboxRunResponse
-from app.services import desktop_commands, desktop_files, desktop_shell, desktop_file_io, desktop_preparation
+from app.services import desktop_platform, desktop_commands, desktop_files, desktop_shell, desktop_file_io, desktop_preparation
 from app.services.sandbox import _redact_agent_text, _redacted_agent_argv
 
 _active: set[str] = set()
@@ -71,7 +71,7 @@ def run(service, skill, payload, script_path, expected_hash, *, require_authoriz
         store,entries=service.native_package_sources(skill)
         # Release the DB write transaction before supervised native preparation.
         invocation.status = 'running'
-        invocation.result_json = {'runtime_mode': 'windows_native', 'chat_session_id': chat_id,
+        invocation.result_json = {'runtime_mode': desktop_platform.runtime_mode(), 'chat_session_id': chat_id,
                                   'package_root': package_relative, 'cwd_mode': payload.cwd_mode,'phase':'preparing'}
         service.db.commit()
         acquired = desktop_shell._approval.acquire(blocking=False)
@@ -159,7 +159,7 @@ def run(service, skill, payload, script_path, expected_hash, *, require_authoriz
     try:
         response = SkillSandboxRunResponse(
             status='succeeded' if not error_code else 'failed' if available else 'unavailable', available=available,
-            runtime_mode='windows_native', skill_id=skill.id, script_path=script_path, content_hash=expected_hash,
+            runtime_mode=desktop_platform.runtime_mode(), skill_id=skill.id, script_path=script_path, content_hash=expected_hash,
             chat_session_id=chat_id, package_root=package_relative, cwd_mode=payload.cwd_mode,
             argv_redacted=argv_redacted, exit_code=result.get('exit_code'), timed_out=result.get('timed_out', False),
             truncated=result.get('truncated', False), latency_ms=result.get('latency_ms', 0),

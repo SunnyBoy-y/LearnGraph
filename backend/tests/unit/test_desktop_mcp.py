@@ -2,6 +2,7 @@
 from datetime import timedelta
 import json
 import os
+import subprocess
 from pathlib import Path
 import sys
 
@@ -19,7 +20,8 @@ from app.services import desktop_shell as shell
 from app.services.desktop_identity import ensure_desktop_owner
 from app.services.mcp_skills import MCPAndSkillService
 
-pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Native Windows MCP execution')
+pytestmark = pytest.mark.skipif(os.name != 'nt' and sys.platform != 'darwin', reason='Native desktop host (Windows or macOS)')
+
 
 SERVER = '''import json,os,sys
 for line in sys.stdin:
@@ -269,6 +271,11 @@ def test_native_discovery_cannot_publish_a_snapshot_after_revocation(native,monk
 
 
 def _alive(pid):
+    if os.name != 'nt':
+        state = subprocess.run(['/bin/ps', '-o', 'state=', '-p', str(pid)], capture_output=True, text=True)
+        if state.returncode != 0:
+            return False
+        return not state.stdout.strip().startswith('Z')
     import ctypes
     import ctypes.wintypes as wt
     kernel=ctypes.WinDLL('kernel32',use_last_error=True)
@@ -328,7 +335,7 @@ def test_capabilities_never_probe_docker_on_native_host(native):
     manager,*_=native
     stdio=next(c for c in manager.transport_capabilities(manager.settings) if c['transport']=='stdio')
     assert stdio['available'] and 'executes automatically' in stdio['reason']
-    assert 'Windows user filesystem and network permissions' in stdio['reason']
+    assert 'user filesystem and network permissions' in stdio['reason']
 
 
 def test_real_native_node_stdio_uses_argv_without_a_shell(tmp_path):
@@ -437,6 +444,7 @@ def test_live_native_mcp_revocation_stops_before_a_delayed_side_effect(native, m
     assert not _alive(int(marker.read_text())) and not side_effect.exists()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows long-path cwd')
 def test_mcp_python_inherits_the_selected_long_directory(tmp_path):
     from app.services.desktop_mcp import execute_native
     root=tmp_path/('long-segment-'*6)/('long-segment-'*6)
@@ -451,6 +459,7 @@ def test_mcp_python_inherits_the_selected_long_directory(tmp_path):
     assert result['result']['content'][0]['text']=='True'
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows CMD cwd')
 def test_mcp_cmd_rejects_a_long_cwd_before_program_start(tmp_path):
     from app.services.desktop_mcp import execute_native
     from app.services.desktop_shell import _system_directory

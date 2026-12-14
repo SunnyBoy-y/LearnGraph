@@ -13,7 +13,7 @@ import httpx
 from packaging.version import InvalidVersion, Version
 
 from app.core.errors import AppError
-from app.services import desktop_shell
+from app.services import desktop_platform, desktop_shell
 
 from app.services.github_releases import BASE, CHECK_INTERVAL, REPOSITORY, fetch_releases
 
@@ -21,6 +21,9 @@ _lock = threading.Lock()
 
 
 def _path(context, settings):
+    if desktop_platform.runtime() == desktop_platform.MACOS:
+        raise AppError(404, 'desktop_update_unsupported',
+                       'macOS 构建暂未提供应用内更新；请从 Releases 重新下载完整应用')
     runtime = NS(settings=settings, workspace_id=context.workspace_id, actor_id=context.principal.user_id,
                  extensions=NS(principal=context.principal))
     if not desktop_shell.enabled(runtime):

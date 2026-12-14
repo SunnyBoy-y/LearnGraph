@@ -167,9 +167,9 @@ def start(runtime, command, *, session_id=None, shell='auto', cwd='.', turn_id=N
     if not turn_id:
         raise AppError(403, 'desktop_shell_noninteractive', 'An interactive user turn is required')
     if (not isinstance(command, str) or not command.strip() or len(command) > 16000 or '\0' in command
-            or shell not in ('auto', 'powershell', 'cmd') or not isinstance(cwd, str) or len(cwd) > 1024
+            or shell not in desktop_commands.shells() or not isinstance(cwd, str) or len(cwd) > 1024
             or port is not None and (type(port) is not int or not 1 <= port <= 65535)):
-        raise AppError(422, 'desktop_process_invalid', 'Provide a Windows command, relative cwd and shell')
+        raise AppError(422, 'desktop_process_invalid', 'Provide a native command, relative cwd and shell')
     session_id = session_id or getattr(runtime, '_result_session_id', None)
     if not desktop_shell._approval.acquire(blocking=False):
         raise AppError(409, 'desktop_shell_busy', 'Another native command is starting')
@@ -180,7 +180,7 @@ def start(runtime, command, *, session_id=None, shell='auto', cwd='.', turn_id=N
             [str(binary), prepared['absolute_path'], arguments, 'persistent']).encode()).hexdigest())
         if key in desktop_shell._prompted:
             raise AppError(409, 'desktop_shell_already_requested', 'This command was already requested for this turn')
-        confirmation = arguments[-1] + '\n\n[Persistent Windows process. Stops when canceled or the desktop host stops.]'
+        confirmation = arguments[-1] + ('\n\n[Persistent native process. Stops when canceled or the desktop host stops.]')
         if not desktop_shell._approve(binary, Path(prepared['absolute_path']), confirmation) or not desktop_shell.enabled(runtime):
             desktop_shell._prompted.append(key)
             raise AppError(403, 'desktop_shell_declined', 'Command declined or timed out')

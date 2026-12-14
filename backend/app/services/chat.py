@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from app.core.database import retry_sqlite_locked, session_holds_write_gate
 from app.core.errors import AppError
 from app.core.config import Settings, get_settings
+from app.services import desktop_platform
 from app.domain.models import (
     AudioTranscription,
     ChatGoalRun,
@@ -1653,8 +1654,8 @@ class ChatService:
             for view in views
         ]
         notes.append((
-            '本轮附件原始字节已复制到当前 Windows 项目或终端工作区。使用 desktop_list_files / desktop_read_file，'
-            '或使用 desktop_shell_exec（PowerShell/CMD）在当前 EXE 所有者的活动会话内自动处理；不要使用 Linux/Docker 工具：\n'
+            f'本轮附件原始字节已复制到当前 {desktop_platform.display_name()} 项目或终端工作区。使用 desktop_list_files / desktop_read_file，'
+            f'或使用 desktop_shell_exec（{desktop_platform.native_shell_name()}）在当前所有者的活动会话内自动处理；不要使用 Linux/Docker 工具：\n'
             if native_ready else ('附件已登记在应用文件存储中，可按 file_id 使用 read_session_file 读取上下文。以下 path 仅作逻辑位置，'
                 '本轮未检查或物化对应本机路径；本机文件处理需要桌面所有者的活动登录：\n' if native else
                 '本轮聊天附件已物化到会话工作区（Agent 可通过 sandbox_list_files / sandbox_read_file 访问）：\n')
@@ -5126,7 +5127,7 @@ class ChatService:
                 "progress_mode": "indeterminate",
             }
             if tool_name == "desktop_publish_file":
-                data["runtime_mode"] = "windows_native"
+                data["runtime_mode"] = desktop_platform.runtime_mode()
             raw_display_mode = input_data.get("display_mode")
             if isinstance(raw_display_mode, str) and raw_display_mode.strip().lower() in {"inline", "artifact"}:
                 data["display_mode"] = raw_display_mode.strip().lower()

@@ -1,9 +1,10 @@
 """Bounded native directory/file reads, shared by the desktop tree and Agent."""
 import os
 from pathlib import Path
+import subprocess
 
 from app.core.errors import AppError
-from app.services import desktop_projects, desktop_shell
+from app.services import desktop_platform, desktop_projects, desktop_shell
 
 LIST_TOOL = 'desktop_list_files'
 READ_TOOL = 'desktop_read_file'
@@ -12,14 +13,14 @@ MAX_BYTES = 1024 * 1024
 
 def definitions():
     return [{'type':'function','function':{
-        'name':LIST_TOOL,'description':'List ONE directory of the current Windows desktop project, without Docker or Unix commands. '
-        'Paths are relative to the project; both Windows backslashes and forward slashes work. '
+        'name':LIST_TOOL,'description':f'List ONE directory of the current {desktop_platform.display_name()} desktop project, without Docker or Unix commands. '
+        'Paths are relative to the project; both backslashes and forward slashes work. '
         'Expand directories with another call. Results are paginated; do not recursively enumerate the whole drive.',
         'parameters':{'type':'object','properties':{'path':{'type':'string','maxLength':1024},
             'show_hidden':{'type':'boolean'},'offset':{'type':'integer','minimum':0,'maximum':100000}},
             'additionalProperties':False}}},
         {'type':'function','function':{'name':READ_TOOL,
-        'description':'Read a text file inside the current Windows desktop project. No Docker or Linux shell is used. '
+        'description':f'Read a text file inside the current {desktop_platform.display_name()} desktop project. No Docker or Linux shell is used. '
         'Read 1-based inclusive start_line/end_line or continue via offset=next_offset (character index). '
         'Returns up to 40000 characters with whole-file sha256. Use unnumbered content for edits.',
         'parameters':{'type':'object','properties':{'path':{'type':'string','minLength':1,'maxLength':1024},
@@ -80,7 +81,7 @@ def read_text(runtime, session_id, path, encoding='utf-8', *, start_line=1, end_
     try:
         text = raw.decode('utf-8-sig' if encoding == 'utf-8' else encoding)
     except UnicodeError as exc:
-        raise AppError(422, 'native_file_encoding', 'Select the correct Windows text encoding') from exc
+        raise AppError(422, 'native_file_encoding', 'Select the correct text encoding') from exc
     if '\0' in text:
         raise AppError(422, 'native_file_binary', 'Use the file preview for binary content')
     total = text.count('\n') + int(bool(text) and not text.endswith('\n'))
@@ -110,13 +111,20 @@ def read_text(runtime, session_id, path, encoding='utf-8', *, start_line=1, end_
             'next_offset': pos if more else None, 'has_more': more, 'truncated': more and line <= last}
 
 
+def _reveal(path: str) -> None:
+    """Open only a directory in the platform file manager."""
+    if desktop_platform.runtime() == desktop_platform.MACOS:
+        subprocess.run(["/usr/bin/open", path], capture_output=True, timeout=30, check=True)
+    else:
+        os.startfile(path, 'explore')
+
+
 def open_directory(runtime, session_id, path=''):
     value,_=worker_request(runtime,session_id,'directory',path)
     try:
-        # Explore directories only: never execute a selected file or shell text.
-        os.startfile(value['absolute_path'], 'explore')
-    except OSError as exc:
-        raise AppError(503, 'native_directory_open_failed', 'Cannot open Windows File Explorer') from exc
+        _reveal(value['absolute_path'])
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise AppError(503, 'native_directory_open_failed', 'Cannot open the system file manager') from exc
     return {'opened': True}
 
 
@@ -130,4 +138,5 @@ def execute(runtime,name,arguments,*,session_id,turn_id):
         return runtime._failure('native_files_invalid','Invalid native file arguments')
     runtime._require_workspace_session(session_id)
     result=list_directory(runtime,session_id,**arguments) if name==LIST_TOOL else read_text(runtime,session_id,**arguments)
-    return runtime._success(result,{'tool':name,'platform':'windows_native'},[])
+    platform = "macos_native" if desktop_platform.runtime() == desktop_platform.MACOS else "windows_native"
+    return runtime._success(result,{'tool':name,'platform':platform},[])

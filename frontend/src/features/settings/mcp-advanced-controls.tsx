@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { isWindowsDesktop, useDesktopDeployment } from '@/lib/deployment-profile';
+import { isNativeDesktop, useDesktopDeployment } from '@/lib/deployment-profile';
 import { useMutation } from "@tanstack/react-query";
 import { toast } from '@/lib/notifications';
 import { apiClient } from "@/api/client";
@@ -42,7 +42,7 @@ export function McpStdioControls({ server, onChanged }: { server: MCPServer; onC
   if (server.transport !== 'stdio') return null;
   if (deployment.isPending) return <Button size="xs" variant="outline" disabled>检查运行环境…</Button>;
   if (deployment.isError) return <Button size="xs" variant="outline" onClick={()=>void deployment.refetch()}>重试运行环境检查</Button>;
-  return isWindowsDesktop(deployment.data)
+  return isNativeDesktop(deployment.data)
     ? <McpNativeStdioControls server={server} onChanged={onChanged}/>
     : <McpIsolatedStdioControls server={server} onChanged={onChanged}/>;
 }
@@ -75,7 +75,7 @@ function McpNativeStdioControls({server,onChanged}:{server:MCPServer;onChanged:(
       <p className="break-words text-xs text-muted-foreground">环境值加密保存且不回显。留空保留现有值，填 {'{}'} 清空。已配置：{server.native_launch?.configuration_error?'暂不可读':server.native_launch?.environment_names.join('、')||'无'}</p>
       {error?<p role="alert" className="text-sm text-destructive">{error}</p>:null}
       <Button variant="outline" disabled={change.isPending||!cwd.trim()} onClick={()=>{setError('');change.mutate(false);}}>登记本机规范</Button>
-      <label className="flex cursor-pointer items-start gap-2 text-sm"><Checkbox className="mt-0.5" checked={review} onCheckedChange={value=>setReview(value===true)}/><span>我已审核登记的程序、参数、目录与环境变量，允许其以当前 Windows 用户运行。</span></label>
+      <label className="flex cursor-pointer items-start gap-2 text-sm"><Checkbox className="mt-0.5" checked={review} onCheckedChange={value=>setReview(value===true)}/><span>我已审核登记的程序、参数、目录与环境变量，允许其以当前本机用户运行。</span></label>
       <Button disabled={change.isPending||!review||!matchesRegistered||!server.launch_spec_hash} onClick={()=>{setError('');change.mutate(true);}}>审批已登记规范</Button>
     </DialogContent>
   </Dialog>;

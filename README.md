@@ -7,7 +7,7 @@
 <p align="center">
   <strong>An open-source AI learning workspace that turns any goal into an interactive knowledge graph, sandboxed hands-on labs, and a full-duplex voice tutor.</strong><br>
   <span>Knowledge Graph · Intellectual UI · Bidirectional Sub-Apps · Docker Sandbox · Full-Duplex Voice</span><br>
-  <span>Windows Desktop (EXE) · Self-Hosted Server (Docker) · Android Client (APK)</span>
+  <span>Windows Desktop (EXE) · macOS Desktop (source build) · Self-Hosted Server (Docker) · Android Client (APK)</span>
 </p>
 
 <p align="center">
@@ -40,6 +40,7 @@
 | Version | Best for | How it works |
 | --- | --- | --- |
 | **Windows desktop (EXE)** | **Best for one person on one PC** | Study directly from files on your computer. No server setup required. |
+| **macOS desktop (source build)** | **Best for one person on a Mac** | The same local single-user workspace, plus zsh commands, local project folders and the native file tree. The app is not sandboxed and is not developer-signed or notarized yet. Build it with `desktop/package-macos.sh`; no prebuilt release yet. |
 | **Self-hosted server (Docker)** | Multiple users | Deploy once on a server. Each person signs in with their own account. |
 | **Android client (APK)** | Mobile access | Connect to an existing LearnGraph server running in Docker. The APK does not run on its own. |
 
@@ -93,6 +94,10 @@
 ### Windows desktop (EXE) — recommended for personal use
 
 Run the Windows EXE and select a local file, such as your lecture notes. Try asking: “Explain the second section with examples, then quiz me with three questions.” You can skip the Docker steps below.
+
+### macOS desktop (source build)
+
+On a Mac with Flutter 3.50+, Node.js 20+, npm 10+ and `uv`, run `desktop/package-macos.sh`, then open `desktop/build/macos/Build/Products/Release/LearnGraph.app`. The app starts the same local single-user service on `127.0.0.1`, stores data under `~/Library/Application Support/LearnGraphDesktop`, and runs the same native tools as the Windows desktop: zsh commands, local project folders, file tree/reveal, previews, Skills, MCP and file delivery. App Sandbox is disabled so those tools can reach your files and network; the package uses a temporary signature, and in-app updates are not available. See also [`desktop/README.md`](desktop/README.md).
 
 ### Android client (APK)
 
