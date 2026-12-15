@@ -197,6 +197,19 @@ export function isPlanNarrationPart(part: MessagePart): boolean {
     .includes(String(part.data?.kind));
 }
 
+// A plan introducing an inline UI stays with that UI across tool calls.
+function isProcessNarration(parts: MessagePart[], index: number): boolean {
+  const part = parts[index];
+  if (!isPlanNarrationPart(part)) return false;
+  if (part.data?.kind !== "plan_narration") return true;
+  for (let next = index + 1; next < parts.length; next++) {
+    const candidate = parts[next];
+    if (isInvisiblePart(candidate) || isChainPart(candidate)) continue;
+    return candidate.type !== "ui" || candidate.data?.state === "removed";
+  }
+  return true;
+}
+
 /** Text part explicitly marked by the backend as the final answer start. */
 export function isFinalAnswerPart(part: MessagePart): boolean {
   return part.type === "text" && part.data?.kind === "final_answer";
@@ -287,11 +300,11 @@ export function partitionMessageParts(parts: MessagePart[]): {
   const chainParts: MessagePart[] = [];
   const answerParts: MessagePart[] = [];
   const deferredGraphProposals: MessagePart[] = [];
-  for (const part of ordered) {
+  for (const [index, part] of ordered.entries()) {
     if (isPlaceholderAcknowledgement(part) || isHostAgentBoilerplate(part)) {
       continue;
     }
-    if (isChainPart(part) || isPlanNarrationPart(part)) {
+    if (isChainPart(part) || isProcessNarration(ordered, index)) {
       chainParts.push(part);
       continue;
     }
@@ -535,7 +548,7 @@ export function groupPartsForDisplay(
     // Reasoning + tools + agent steps always fold into the thinking chain,
     // no matter where in the stream they were emitted (trailing reasoning
     // summaries included).
-    if (isChainPart(part) || isPlanNarrationPart(part)) {
+    if (isChainPart(part) || isProcessNarration(ordered, index)) {
       processParts.push(part);
       continue;
     }

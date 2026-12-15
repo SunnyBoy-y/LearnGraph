@@ -172,7 +172,8 @@ def _attach_scope_goal(sid: str, objective: str) -> None:
         db.commit()
 
 
-@pytest.mark.parametrize("window,output_chars,recoverable", [(20_000, 4000, True), (8000, 1800, False)],
+# Allow the initial goal and tool schema to fit. The provider simulates overflow on call six.
+@pytest.mark.parametrize("window,output_chars,recoverable", [(20_000, 4000, True), (10_000, 1800, False)],
                          ids=["recoverable-overflow", "no-safe-reduction"])
 def test_complete_goal_scope_reaches_every_execution_request_after_overflow(
     client, register_user, auth_headers, monkeypatch, window, output_chars, recoverable
