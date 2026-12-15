@@ -33,6 +33,7 @@ export function SidebarVersion({ isSystemAdmin, compact = false }: { isSystemAdm
   const available = Boolean(canCheck && data?.has_update && data.latest)
   const version = (data?.current.version !== 'unknown' && data?.current.version) || app.data?.version || translateUi('版本信息', 'Version information')
   const release = data?.latest
+  const mac = data?.package === 'dmg'
   const portable = data?.package === 'portable'
   const job = data?.jobs?.[0]
   const check = useMutation({
@@ -74,15 +75,15 @@ export function SidebarVersion({ isSystemAdmin, compact = false }: { isSystemAdm
         </div>
         <div className="sidebar-version-panel__identity">
           <strong>{version}</strong>
-          <span>{data?.latest ? `最新版本：${data.latest.version}` : desktop ? translateUi('Windows 桌面版','Windows desktop') : docker ? translateUi("Docker 部署", "Docker deployment") : app.data?.runtime_mode === 'source' ? translateUi("源码部署", "Source deployment") : translateUi("版本信息暂不可用", "Version information unavailable")}</span>
+          <span>{data?.latest ? `最新版本：${data.latest.version}` : desktop ? translateUi('桌面版','Desktop') : docker ? translateUi("Docker 部署", "Docker deployment") : app.data?.runtime_mode === 'source' ? translateUi("源码部署", "Source deployment") : translateUi("版本信息暂不可用", "Version information unavailable")}</span>
         </div>
         <div className="sidebar-version-panel__body">
           {isSystemAdmin && (desktop || docker) && (check.isPending || status.isPending) ? <p className="sidebar-version-panel__message" role="status">{translateUi('正在检查更新…','Checking for updates…')}</p> : null}
           {canCheck && <div className="sidebar-version-panel__meta">{desktop ? data?.channel === 'prerelease' ? translateUi('稳定版与预发布版','Stable and prereleases') : translateUi('稳定版','Stable') : 'Docker · GitHub Release'}{data?.checked_at && ` · ${new Date(data.checked_at).toLocaleString()}`}</div>}
           {available ? <div className="sidebar-version-panel__notice"><span className="sidebar-version-panel__notice-icon"><ArrowDownToLine size={18} /></span><div>{translateUi("有新版本可用！", "A new version is available!")}<small>{data?.latest?.version}</small></div></div>
-            : canCheck && data && !status.isError && !data.check_error && !data.deployment_error && !check.isPending ? <p className="sidebar-version-panel__message"><Check size={16} />{desktop ? data.checked_at ? translateUi('当前通道未发现新的 Windows 版本','No newer Windows installer found in this channel') : translateUi('尚未检查桌面更新','Desktop updates have not been checked') : data.latest ? translateUi("已是最新版本", "Up to date") : translateUi("尚未检查到正式版本", "No release found yet")}</p> : null}
+            : canCheck && data && !status.isError && !data.check_error && !data.deployment_error && !check.isPending ? <p className="sidebar-version-panel__message"><Check size={16} />{desktop ? data.checked_at ? translateUi('当前通道未发现新的桌面版本','No newer desktop release found in this channel') : translateUi('尚未检查桌面更新','Desktop updates have not been checked') : data.latest ? translateUi("已是最新版本", "Up to date") : translateUi("尚未检查到正式版本", "No release found yet")}</p> : null}
           {available && docker && release?.image && <code className="sidebar-version-panel__meta">{release.image}</code>}
-          {available && desktop && release?.download_url ? <a className="sidebar-version-panel__install" href={release.download_url} target="_blank" rel="noreferrer noopener"><ArrowDownToLine size={16} />{portable ? translateUi('下载便携版 ZIP','Download portable ZIP') : translateUi('下载 Windows 安装包','Download Windows installer')}</a> : available && docker && data?.enabled ? <button type="button" className="sidebar-version-panel__install" disabled={blocked} onClick={() => { setTarget(data!.latest!.version); setOpen(false) }}>
+          {available && desktop && release?.download_url ? <a className="sidebar-version-panel__install" href={release.download_url} target="_blank" rel="noreferrer noopener"><ArrowDownToLine size={16} />{mac ? translateUi('下载 macOS DMG','Download macOS DMG') : portable ? translateUi('下载便携版 ZIP','Download portable ZIP') : translateUi('下载 Windows 安装包','Download Windows installer')}</a> : available && docker && data?.enabled ? <button type="button" className="sidebar-version-panel__install" disabled={blocked} onClick={() => { setTarget(data!.latest!.version); setOpen(false) }}>
             <ArrowDownToLine size={16} />{busy ? translateUi("正在更新…", "Updating…") : translateUi("立即更新", "Update now")}
           </button> : null}
           {active ? <p role="status" className="sidebar-version-panel__message">{active.message}</p> : null}

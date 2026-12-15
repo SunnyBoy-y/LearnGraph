@@ -111,6 +111,10 @@ self.addEventListener('fetch', (event) => {
   const request = event.request
   if (!isCacheableRequest(request)) return
   const url = new URL(request.url)
+  // The desktop launcher ticket is single-use. Intercepting it makes WebKit
+  // fetch the navigation twice (the second request hits the used ticket and
+  // fails), and a cached ticket could never log in again.
+  if (url.pathname.startsWith('/__desktop/start/')) return
   if (request.mode === 'navigate') {
     event.respondWith(networkFirst(request))
   } else if (isHashedAsset(url.pathname)) {

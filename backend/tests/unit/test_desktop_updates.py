@@ -1,9 +1,15 @@
+import sys
 from types import SimpleNamespace as NS
 
 import httpx
 import pytest
 
-from app.services import desktop_shell,desktop_updates as updates
+from app.services import desktop_platform, desktop_shell,desktop_updates as updates
+
+
+@pytest.fixture(autouse=True)
+def windows_package(monkeypatch):
+    monkeypatch.setattr(desktop_platform, 'runtime', lambda: desktop_platform.WINDOWS)
 
 
 def release(version,prerelease=False,*,exe=True):
@@ -73,6 +79,7 @@ def native(tmp_path,monkeypatch):
     return NS(workspace_id='admin-workspace',principal=NS(user_id='bootstrap-admin')),NS(app_version='0.7.0',deployment_profile='personal_desktop')
 
 
+@pytest.mark.skipif(sys.platform == 'darwin', reason='Windows desktop updater')
 def test_manual_checks_persist_policy_without_any_docker_update(native,monkeypatch):
     context,settings=native
     calls=[]
@@ -91,6 +98,7 @@ def test_manual_checks_persist_policy_without_any_docker_update(native,monkeypat
     assert updates.status(context,settings)['latest'] is None
 
 
+@pytest.mark.skipif(sys.platform == 'darwin', reason='Windows desktop updater')
 def test_failed_check_keeps_existing_update_and_does_not_report_success(native,monkeypatch):
     context,settings=native
     monkeypatch.setattr(updates,'fetch_releases',lambda:[release('0.8.0')])
@@ -101,3 +109,18 @@ def test_failed_check_keeps_existing_update_and_does_not_report_success(native,m
     assert result['has_update'] and result['check_error']
     settings.app_version='0.8.0'
     assert not updates.status(context,settings)['has_update']
+
+
+def test_macos_only_offers_matching_dmg(native, monkeypatch):
+    context, settings = native
+    monkeypatch.setattr(desktop_platform, 'runtime', lambda: desktop_platform.MACOS)
+    monkeypatch.setattr(updates.platform, 'machine', lambda: 'arm64')
+    row = release('0.8.0')
+    for arch in ('x86_64', 'arm64'):
+        name = f'LearnGraph-0.8.0-macos-{arch}.dmg'
+        row['assets'].append({'name': name, 'size': 123,
+                              'browser_download_url': f'{updates.BASE}/download/v0.8.0/{name}'})
+    monkeypatch.setattr(updates, 'fetch_releases', lambda: [row])
+    result = updates.status(context, settings, check=True)
+    assert result['package'] == 'dmg'
+    assert result['latest']['name'] == 'LearnGraph-0.8.0-macos-arm64.dmg'

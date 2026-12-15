@@ -74,7 +74,7 @@ import { SkillPackageEditor } from "@/features/settings/skill-package-editor";
 import { AddSkillDialog } from "@/features/settings/skills-hub-extras";
 import { McpConnectionDialog, McpOAuthButton } from "./mcp-connection-dialog";
 import { RuntimeAdministration, useDesktopDeployment } from "@/features/settings/runtime-administration";
-import { isWindowsDesktop } from '@/lib/deployment-profile';
+import { isNativeDesktop } from '@/lib/deployment-profile';
 import type {
   BuiltinNativeTool,
   PermissionDecision,
@@ -119,7 +119,7 @@ function normalizeHubTab(raw: string | null): ExtensionsHubTab {
 export function ExtensionsPage() {
   useUiLocale();
   const deployment = useDesktopDeployment();
-  const isDesktop = isWindowsDesktop(deployment.data);
+  const isDesktop = isNativeDesktop(deployment.data);
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = normalizeHubTab(searchParams.get("extensionTab"));
 
@@ -814,7 +814,7 @@ function ToolsWorkspace({
   const { workspaceId = "" } = useParams();
   const showMcp = focus === "all" || focus === "mcp";
   const deployment = useDesktopDeployment();
-  const isDesktop = isWindowsDesktop(deployment.data);
+  const isDesktop = isNativeDesktop(deployment.data);
   const showSkills = focus === "all" || focus === "skills";
   const servers = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "mcp-servers"),

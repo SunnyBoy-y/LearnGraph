@@ -2,6 +2,7 @@
 from datetime import timedelta
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -14,14 +15,15 @@ from app.core.config import Settings
 from app.core.database import Base
 from app.core.security import Principal
 from app.domain.models import AuthSession,ChatSession,Project,SessionWorkspaceEntry,Workspace,utc_now
-from app.services import desktop_shell
+from app.services import desktop_platform, desktop_shell
 from app.services.agent_runtime import AgentToolRuntime
 from app.services.chat import ChatService
 from app.services.desktop_identity import ensure_desktop_owner
 from app.services.mcp_skills import MCPAndSkillService
 from app.services.session_workspace import BlobStore
 
-pytestmark=pytest.mark.skipif(os.name!='nt',reason='Native Windows attachments')
+pytestmark = pytest.mark.skipif(os.name != 'nt' and sys.platform != 'darwin', reason='Native desktop host (Windows or macOS)')
+
 
 
 @pytest.fixture(scope='module')
@@ -81,7 +83,7 @@ def test_original_binary_bytes_are_present_and_reused_without_docker(native,monk
     monkeypatch.setattr('app.services.sandbox.SandboxAgentWorkspaceService.__init__',
         lambda *a,**kw:pytest.fail('Native inputs must not construct a container service'))
     result=read(native)
-    assert result['runtime_mode']=='windows_native'
+    assert result['runtime_mode']==desktop_platform.runtime_mode()
     assert (root/result['workspace_path']).read_bytes()==raw
     assert 'desktop_shell_exec' in result['note'] and 'sandbox_exec' not in result['note']
     again=read(native)
@@ -105,7 +107,7 @@ def test_binary_context_fallback_uses_the_real_native_path(native):
     _,root,_,_,raw=native
     result=read(native,target='context')
     assert (root/result['workspace_path']).read_bytes()==raw
-    assert result['runtime_mode']=='windows_native' and 'PowerShell/CMD' in result['note']
+    assert result['runtime_mode']==desktop_platform.runtime_mode() and ('zsh' if desktop_platform.runtime()==desktop_platform.MACOS else 'PowerShell/CMD') in result['note']
 
 
 def test_chat_preparation_materializes_bytes_and_does_not_suggest_container_tools(native):
@@ -160,7 +162,7 @@ def test_native_tool_contract_does_not_instruct_windows_models_to_use_container_
     runtime,*_=native
     definitions=runtime._session_file_tool_definitions(native=True)
     read_spec=next(item['function'] for item in definitions if item['function']['name']=='read_session_file')
-    assert 'PowerShell/CMD' in read_spec['description']
+    assert desktop_platform.native_shell_name() in read_spec['description']
     assert 'sandbox_exec' not in read_spec['parameters']['properties']['target']['description']
 
 

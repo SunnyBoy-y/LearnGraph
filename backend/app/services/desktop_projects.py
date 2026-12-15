@@ -155,22 +155,35 @@ def choose_directory(settings, workspace_id, principal) -> dict:
     if not _picker.acquire(blocking=False):
         raise AppError(409, "project_directory_picker_busy", "A folder picker is already open")
     try:
-        binary = desktop_shell._system_directory() / "WindowsPowerShell/v1.0/powershell.exe"
-        script = (
-            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
-            "Add-Type -AssemblyName System.Windows.Forms; "
-            "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog; "
-            "$dialog.Description = 'LearnGraph - Select project folder'; "
-            "$dialog.ShowNewFolderButton = $true; "
-            "try { if ($dialog.ShowDialog() -eq 'OK') { ConvertTo-Json -Compress -InputObject $dialog.SelectedPath } "
-            "else { 'null' } } finally { $dialog.Dispose() }"
-        )
-        result = subprocess.run([str(binary), "-NoLogo", "-NoProfile", "-STA", "-Command", script],
-                                capture_output=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW)
-        require_owner(settings, workspace_id, principal)
-        if result.returncode:
-            raise OSError("Folder picker failed")
-        path = json.loads(result.stdout.decode("utf-8-sig").strip())
+        from app.services import desktop_platform
+        if desktop_platform.runtime() == desktop_platform.MACOS:
+            script = 'POSIX path of (choose folder with prompt "LearnGraph - Select project folder")'
+            result = subprocess.run(["/usr/bin/osascript", "-e", script],
+                                    capture_output=True, timeout=120)
+            require_owner(settings, workspace_id, principal)
+            if result.returncode:
+                if b"User canceled" in result.stderr or b"(-128)" in result.stderr:
+                    return {"path": None}
+                raise OSError("Folder picker failed")
+            selected = result.stdout.decode("utf-8", "replace").strip()
+            path = str(Path(selected)) if selected else None
+        else:
+            binary = desktop_shell._system_directory() / "WindowsPowerShell/v1.0/powershell.exe"
+            script = (
+                "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                "$dialog.Description = 'LearnGraph - Select project folder'; "
+                "$dialog.ShowNewFolderButton = $true; "
+                "try { if ($dialog.ShowDialog() -eq 'OK') { ConvertTo-Json -Compress -InputObject $dialog.SelectedPath } "
+                "else { 'null' } } finally { $dialog.Dispose() }"
+            )
+            result = subprocess.run([str(binary), "-NoLogo", "-NoProfile", "-STA", "-Command", script],
+                                    capture_output=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW)
+            require_owner(settings, workspace_id, principal)
+            if result.returncode:
+                raise OSError("Folder picker failed")
+            path = json.loads(result.stdout.decode("utf-8-sig").strip())
         if path is not None and (not isinstance(path, str) or not Path(path).is_dir()):
             raise ValueError("Invalid folder picker result")
         return {"path": path}

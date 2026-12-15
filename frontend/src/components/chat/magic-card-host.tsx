@@ -30,8 +30,8 @@ import type { SubappChannel } from "@/lib/subapp-bridge";
 import { createSandboxRuntimeBridge } from "@/lib/sandbox-runtime-bridge";
 import { useMessageHistory } from "./message-history-context";
 import type { SandboxRuntimeBridge } from "@/lib/sandbox-runtime-bridge";
-import { useDesktopDeployment } from "@/lib/deployment-profile";
-import { NATIVE_PREVIEW_RUNTIME, nativePreviewUrl } from "@/lib/native-preview";
+import { isNativeDesktop, useDesktopDeployment } from "@/lib/deployment-profile";
+import { isNativePreviewRuntime, nativePreviewUrl } from "@/lib/native-preview";
 
 type MagicCardData = {
   card_instance_id?: string;
@@ -119,7 +119,7 @@ type MagicCardHostProps = {
 
 /** Native live previews resolve host capabilities before opening their loopback URL. */
 export function MagicCardHost(props: MagicCardHostProps) {
-  return props.data.runtime === NATIVE_PREVIEW_RUNTIME
+  return isNativePreviewRuntime(props.data.runtime)
     ? <NativeMagicCardHost {...props} />
     : <MagicCardRuntime {...props} />;
 }
@@ -127,7 +127,7 @@ export function MagicCardHost(props: MagicCardHostProps) {
 function NativeMagicCardHost(props: MagicCardHostProps) {
   const deployment = useDesktopDeployment();
   return <MagicCardRuntime {...props}
-    nativeRuntime={deployment.data?.native_runtime === "windows"}
+    nativeRuntime={isNativeDesktop(deployment.data)}
     nativePending={deployment.isPending} />;
 }
 
@@ -174,7 +174,7 @@ function MagicCardRuntime({
   );
   const originVerified = card.origin_verified === true;
   const nativeUrl = history ? null : nativePreviewUrl(data, nativeRuntime);
-  const canRenderRemote = card.runtime === NATIVE_PREVIEW_RUNTIME
+  const canRenderRemote = isNativePreviewRuntime(card.runtime)
     ? Boolean(nativeUrl)
     : originVerified && /^https:\/\//i.test(artifactUrl.trim());
   const [failed, setFailed] = useState(false);
@@ -660,7 +660,7 @@ function MagicCardRuntime({
     };
   }, [canRenderRemote, failed, nativeUrl]);
 
-  if (card.runtime === NATIVE_PREVIEW_RUNTIME && nativePending) {
+  if (isNativePreviewRuntime(card.runtime) && nativePending) {
     return inlineLoading(translateUi("正在检查本机预览环境…", "Checking native preview capabilities…"));
   }
 

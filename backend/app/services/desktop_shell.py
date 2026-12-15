@@ -1,33 +1,43 @@
-"""Native shell diagnostics for the single-user Windows desktop.
+"""Native shell diagnostics for the single-user desktop host.
 
 Only the embedding Python host can register a desktop login. Docker never registers
 one. No user/model text is evaluated as shell code and this is not a sandbox.
 """
 from __future__ import annotations
 
-import ctypes
 from collections import deque
 from pathlib import Path
-import os
 import subprocess
 import threading
 
+from app.services import desktop_platform
+
 
 TOOL = "desktop_shell_action"
-_ACTIONS = {
+_WINDOWS_ACTIONS = {
     "working_directory": ("(Get-Location).Path", "cd"),
     "shell_version": ("$PSVersionTable.PSVersion.ToString()", "ver"),
     "local_time": ("Get-Date -Format o", "echo %DATE% %TIME%"),
     "list_names": ("Get-ChildItem -LiteralPath . -Name | Select-Object -First 40", "dir /b"),
+}
+_MACOS_ACTIONS = {
+    "working_directory": "pwd",
+    "shell_version": "zsh --version",
+    "local_time": 'date "+%Y-%m-%dT%H:%M:%S%z"',
+    "list_names": "ls -1 | head -n 40",
 }
 _login: tuple[str, Path] | None = None
 _approval = threading.Lock()
 _prompted: deque[tuple[str, str, str]] = deque(maxlen=256)
 
 
+def _actions() -> dict:
+    return _MACOS_ACTIONS if desktop_platform.runtime() == desktop_platform.MACOS else _WINDOWS_ACTIONS
+
+
 def register_login(session_id: str, profile: Path) -> None:
     global _login
-    if os.name == "nt":
+    if desktop_platform.supported():
         workspace = profile.resolve() / "terminal-workspace"
         if _login is not None and _login != (session_id, workspace):
             shutdown()
@@ -45,13 +55,14 @@ def shutdown() -> None:
 
 
 def is_native_host(settings) -> bool:
-    return bool(_login and os.name == 'nt' and getattr(settings, 'deployment_profile', None) == 'personal_desktop')
+    return bool(_login and desktop_platform.supported()
+                and getattr(settings, 'deployment_profile', None) == 'personal_desktop')
 
 
 def enabled(runtime) -> bool:
     principal = getattr(getattr(runtime, "extensions", None), "principal", None)
     allowed = bool(
-        _login and os.name == "nt"
+        _login and desktop_platform.supported()
         and runtime.workspace_id == "admin-workspace" and runtime.actor_id == "bootstrap-admin"
         and getattr(principal, "session_id", None) == _login[0]
         and getattr(getattr(runtime, "settings", None), "deployment_profile", None) == "personal_desktop"
@@ -73,35 +84,42 @@ def enabled(runtime) -> bool:
 
 
 def definition():
-    return {"type": "function", "function": {
-        "name": TOOL,
-        "description": "Run one predefined local terminal action directly in the active Windows desktop session. "
+    macos = desktop_platform.runtime() == desktop_platform.MACOS
+    description = (
+        "Run one predefined local terminal action directly in the active macOS desktop session. "
+        "Uses zsh without loading shell rc files. No arbitrary scripts, network, paths or command text. "
+        "Working directory is the current project's folder, or the terminal workspace outside projects. "
+        "Execution uses the registered desktop owner's local runtime."
+        if macos else
+        "Run one predefined local terminal action directly in the active Windows desktop session. "
         "PowerShell preferred; CMD only if unavailable. No arbitrary scripts, network, paths or command text. "
         "Working directory is the current project's folder, or the terminal workspace outside projects. "
-        "Execution uses the registered desktop owner's local runtime.",
-        "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": list(_ACTIONS)}},
+        "Execution uses the registered desktop owner's local runtime."
+    )
+    return {"type": "function", "function": {
+        "name": TOOL,
+        "description": description,
+        "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": list(_actions())}},
                        "required": ["action"], "additionalProperties": False},
     }}
 
 
 def _command(action: str, system_directory: Path, *, cmd_only: bool = False):
     from app.services.desktop_commands import shell_command
+    if desktop_platform.runtime() == desktop_platform.MACOS:
+        return shell_command(_MACOS_ACTIONS[action], 'auto', system_directory)
     ps = system_directory / "WindowsPowerShell/v1.0/powershell.exe"
     use_cmd = cmd_only or not ps.is_file()
-    return shell_command(_ACTIONS[action][int(use_cmd)], 'cmd' if use_cmd else 'powershell', system_directory)
+    return shell_command(_WINDOWS_ACTIONS[action][int(use_cmd)], 'cmd' if use_cmd else 'powershell', system_directory)
 
 
 def _system_directory() -> Path:
-    buf = ctypes.create_unicode_buffer(32768)
-    length = ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf))
-    if not 0 < length < len(buf):
-        raise OSError("Windows system folder unavailable")
-    return Path(buf.value)
+    return desktop_platform.system_directory()
 
 
 def _approve(shell: Path, cwd: Path, command: str, *, timeout_ms: int = 30_000) -> bool:
     """Automatic desktop execution gate; callers also validate the active owner."""
-    return os.name == "nt" and _login is not None
+    return desktop_platform.supported() and _login is not None
 
 
 class _ShellLaunchFailed(OSError):
@@ -132,7 +150,7 @@ def execute(runtime, arguments, *, turn_id: str | None):
 
     if not enabled(runtime) or _login is None:
         return runtime._failure("desktop_shell_unavailable", "This action is only available in the signed-in local desktop session.")
-    if not isinstance(arguments, dict) or set(arguments) != {"action"} or not isinstance(arguments["action"], str) or arguments["action"] not in _ACTIONS:
+    if not isinstance(arguments, dict) or set(arguments) != {"action"} or not isinstance(arguments["action"], str) or arguments["action"] not in _actions():
         return runtime._failure("desktop_shell_invalid", "Choose one of the predefined local actions.")
     if not _approval.acquire(blocking=False):
         return runtime._failure("desktop_shell_busy", "Another desktop action is running.")
@@ -154,7 +172,7 @@ def execute(runtime, arguments, *, turn_id: str | None):
             output = _run(shell, args, cwd, cwd_info=desktop_preparation.launch_proof(prepared),
                           cancel_check=lambda: not enabled(runtime))
         except _ShellLaunchFailed:
-            if shell.name.lower() == "cmd.exe":
+            if shell.name.lower() == "cmd.exe" or desktop_platform.runtime() != desktop_platform.WINDOWS:
                 raise
             # Never translate and replay a PowerShell command that actually started.
             # Only a launch failure may fall back to CMD.

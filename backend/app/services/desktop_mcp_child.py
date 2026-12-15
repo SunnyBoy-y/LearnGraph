@@ -19,4 +19,5 @@ if __name__ == '__main__':
         raise SystemExit(1)
     argv = json.loads(raw)
     raise SystemExit(subprocess.call(argv, stdin=sys.stdin.buffer, stdout=sys.stdout.buffer,
-        stderr=sys.stderr.buffer, shell=False, creationflags=subprocess.CREATE_NO_WINDOW))
+        stderr=sys.stderr.buffer, shell=False,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0))

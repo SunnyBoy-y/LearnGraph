@@ -131,16 +131,26 @@ class _DesktopHomeState extends State<DesktopHome> {
       final storage = DesktopStorage.resolve(
         executable: Platform.resolvedExecutable,
         localAppData: Platform.environment['LOCALAPPDATA'],
+        applicationSupport:
+            Platform.isMacOS && (Platform.environment['HOME'] ?? '').isNotEmpty
+            ? '${Platform.environment['HOME']}/Library/Application Support'
+            : null,
       );
       final rootPath = storage.root.path;
       final folder = File(Platform.resolvedExecutable).parent.path;
-      final bundle = '$folder\\desktop-host';
-      final python = '$bundle\\python\\python.exe';
-      final entry = '$bundle\\desktop_host.py';
+      // macOS seals Resources as data; keeping CPython out of Contents/MacOS
+      // also stops codesign from mistaking its dylib folders for nested bundles.
+      final bundle = Platform.isMacOS
+          ? _joinPath(Directory(folder).parent.path, 'Resources/desktop-host')
+          : _joinPath(folder, 'desktop-host');
+      final python = Platform.isWindows
+          ? _joinPath(bundle, 'python/python.exe')
+          : _joinPath(bundle, 'python/bin/python3');
+      final entry = _joinPath(bundle, 'desktop_host.py');
       await storage.prepare();
-      final logfile = File('$rootPath\\startup.log');
+      final logfile = File(_joinPath(rootPath, 'startup.log'));
       if (await logfile.exists() && await logfile.length() > 1024 * 1024) {
-        await logfile.rename('$rootPath\\startup.previous.log');
+        await logfile.rename(_joinPath(rootPath, 'startup.previous.log'));
       }
       await logfile.writeAsString(
         '${DateTime.now().toIso8601String()}\n',
@@ -150,7 +160,7 @@ class _DesktopHomeState extends State<DesktopHome> {
       final log = logfile.openWrite(mode: FileMode.append);
       sink = log;
       unawaited(log.done.catchError((_) {}));
-      final version = File('$bundle\\VERSION');
+      final version = File(_joinPath(bundle, 'VERSION'));
       final label = version.existsSync()
           ? version.readAsStringSync().trim()
           : 'unknown';
@@ -160,8 +170,8 @@ class _DesktopHomeState extends State<DesktopHome> {
       for (final file in [
         python,
         entry,
-        '$bundle\\ui\\index.html',
-        '$bundle\\python\\python312.dll',
+        _joinPath(bundle, 'ui/index.html'),
+        if (Platform.isWindows) _joinPath(bundle, 'python/python312.dll'),
       ]) {
         if (!File(file).existsSync()) {
           throw StateError(
@@ -169,7 +179,7 @@ class _DesktopHomeState extends State<DesktopHome> {
           );
         }
       }
-      checkDesktopUi(Directory('$bundle\\ui'));
+      checkDesktopUi(Directory(_joinPath(bundle, 'ui')));
       if (!mounted) return;
       setState(() => _phase = '正在启动本地服务和 WebView2…');
       final host = await Process.start(
@@ -182,7 +192,7 @@ class _DesktopHomeState extends State<DesktopHome> {
           ...storage.pythonOptions,
           entry,
           rootPath,
-          '$bundle\\ui',
+          _joinPath(bundle, 'ui'),
           '--port',
           '0',
           if (storage.portable) '--portable',
@@ -319,7 +329,10 @@ class _DesktopHomeState extends State<DesktopHome> {
             ),
             const SizedBox(height: 16),
             Text(
-              _message ?? (_starting ? _phase : 'Windows 单用户工作区'),
+              _message ??
+                  (_starting
+                      ? _phase
+                      : '${Platform.isMacOS ? 'macOS' : 'Windows'} 单用户工作区'),
               textAlign: TextAlign.center,
             ),
             if (_message != null) ...[
@@ -350,3 +363,6 @@ class _DesktopHomeState extends State<DesktopHome> {
     ),
   );
 }
+
+String _joinPath(String base, String child) =>
+    '$base${Platform.pathSeparator}${child.replaceAll('/', Platform.pathSeparator)}';

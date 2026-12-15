@@ -62,7 +62,7 @@ describe("session binding requires an explicit unbind", () => {
     try {
       await act(async () => { expect(await result.current.clearGraph()).toBe(true); });
       expect(updateSession).toHaveBeenNthCalledWith(1, "s", { graph_id: null, current_node_id: null });
-      expect(result.current.binding).toBeUndefined();
+      await waitFor(() => expect(result.current.binding).toBeUndefined());
       expect(cleared.mock.calls[0][0].detail).toEqual({ sessionId: "s", persisted: true });
       await act(async () => { expect(await result.current.bindGraph(graphB)).toBe(true); });
       expect(client.getQueryData<Session[]>(sessionsKey)?.[0].graph_id).toBe("g2");

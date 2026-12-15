@@ -1,6 +1,7 @@
 """Native chat cancellation uses host-owned versions and disposable Windows jobs."""
 import json
 import os
+import sys
 
 import pytest
 
@@ -9,8 +10,7 @@ from app.domain.models import Message, MessageControl, MessageVersion
 from app.services import desktop_shell
 from app.services.agent_runtime import AgentToolRuntime
 
-pytestmark=pytest.mark.skipif(os.name!='nt',reason='Windows native process cancellation')
-
+pytestmark = pytest.mark.skipif(os.name != 'nt' and sys.platform != 'darwin', reason='Native desktop host (Windows or macOS)')
 
 @pytest.fixture
 def turn(native):

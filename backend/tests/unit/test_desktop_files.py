@@ -75,19 +75,19 @@ def test_open_directory_only_explores_authorized_folders(native,monkeypatch):
     folder.mkdir()
     (root/'script.cmd').write_text('echo never-execute')
     opened=[]
-    monkeypatch.setattr(files.os,'startfile',lambda *args:opened.append(args),raising=False)
+    monkeypatch.setattr(files,'_reveal',lambda path:opened.append(path))
     assert files.open_directory(runtime,'chat','nested')=={'opened':True}
-    assert opened==[(str(folder),'explore')]
+    assert opened==[str(folder)]
     for path in ('../outside','C:/Windows','script.cmd','missing'):
         with pytest.raises(AppError):files.open_directory(runtime,'chat',path)
-    assert opened==[(str(folder),'explore')]
+    assert opened==[str(folder)]
     assert not (root/'missing').exists()
 
 
 def test_explorer_failure_is_reported_without_a_shell_fallback(native,monkeypatch):
     runtime,_=native
     def fail(*args):raise OSError('Explorer unavailable')
-    monkeypatch.setattr(files.os,'startfile',fail,raising=False)
+    monkeypatch.setattr(files,'_reveal',fail)
     with pytest.raises(AppError) as error:files.open_directory(runtime,'chat')
     assert error.value.code=='native_directory_open_failed'
 

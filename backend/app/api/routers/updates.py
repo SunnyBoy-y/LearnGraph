@@ -63,7 +63,7 @@ class UpdatePolicy(BaseModel):
 
 async def call_agent(settings, method: Literal["GET", "POST"], path: str, body=None):
     if is_native_host(settings):
-        raise AppError(409, 'desktop_update_manual', '桌面更新使用Windows安装包，不调用服务器更新器')
+        raise AppError(409, 'desktop_update_manual', '桌面更新使用本机安装包，不调用服务器更新器')
     if not settings.update_agent_url or not settings.update_agent_token_file:
         raise AppError(503, "updater_disabled", "尚未安装独立更新器，请按部署文档完成一次性配置")
     try:
@@ -120,7 +120,7 @@ def desktop_policy(payload: DesktopUpdatePolicy, context: SystemAdminContext, se
 @router.post("/jobs", status_code=202)
 async def create_job(payload: UpdateJobRequest, context: SystemAdminContext, settings: AppSettings):
     if is_native_host(settings):
-        raise AppError(409, 'desktop_update_manual', '请下载Windows安装包，桌面端不会执行容器更新任务')
+        raise AppError(409, 'desktop_update_manual', '请下载本机安装包，桌面端不会执行容器更新任务')
     lease = _update_lease(settings)
     try:
         return await call_agent(settings, "POST", "/v1/jobs", payload.model_dump(exclude_none=True))

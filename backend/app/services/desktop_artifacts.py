@@ -3,7 +3,7 @@ import hashlib
 from pathlib import PurePosixPath
 
 from app.core.errors import AppError
-from app.services import desktop_files, desktop_shell
+from app.services import desktop_files, desktop_platform, desktop_shell
 from app.services.session_workspace import SessionWorkspaceService
 
 TOOL='desktop_publish_file'
@@ -13,11 +13,11 @@ LOCAL_EXTENSIONS = {'.exe', '.msi', '.apk', '.zip', '.7z', '.tar', '.gz', '.mp4'
 
 def definition():
     return {'type':'function','function':{'name':TOOL,
-        'description':'Deliver an EXISTING file from the current Windows project or terminal workspace as a downloadable, '
+        'description':'Deliver an EXISTING file from the current desktop project or terminal workspace as a downloadable, '
         'previewable file card. Use after desktop_shell_exec or a native Skill creates a report, document, image or other file. '
         'Auto uses immutable snapshots when possible. Oversized installers, archives and videos use a Windows-only '
         'local reference, not a download. Local references have no file_id and depend on the original path. '
-        'path is project-relative and accepts Windows separators. Never executes or modifies the file. '
+        'path is project-relative and accepts native or forward-slash separators. Never executes or modifies the file. '
         'Only publish files the user requested; do not publish configuration or credential files.',
         'parameters':{'type':'object','properties':{
             'path':{'type':'string','minLength':1,'maxLength':1024},
@@ -77,7 +77,7 @@ def publish(runtime,session_id,path,*,title=None,delivery='auto',expected_sha256
     digest=evidence['sha256']
     filename=PurePosixPath(relative).name
     result={**view,**evidence,'path':relative,'title':title or filename,'filename':filename,
-            'runtime_mode':'windows_native','immutable_snapshot':True,
+            'runtime_mode':desktop_platform.runtime_mode(),'immutable_snapshot':True,
             'download_path':f"/api/v1/files/{view['file_id']}/content"}
     runtime.audit.record(actor_id=runtime.actor_id,action='desktop.file_publish',resource_type='file',
         resource_id=view['file_id'],details={'path':relative,'sha256':digest,'size_bytes':len(data),'chat_session_id':session_id})
@@ -99,4 +99,4 @@ def execute(runtime,arguments,*,session_id,turn_id):
     result=publish(runtime,session_id,arguments['path'],title=arguments.get('title'),delivery=arguments.get('delivery') or 'auto',
                    expected_sha256=arguments.get('expected_sha256'),verification_id=arguments.get('verification_id'))
     part={'type':'sandbox_artifact','status':'completed','data':{'kind':'file',**result}}
-    return runtime._success(result,{'tool':TOOL,'platform':'windows_native','artifact':part,'verification':result.get('verification')},[])
+    return runtime._success(result,{'tool':TOOL,'platform':desktop_platform.runtime_mode(),'artifact':part,'verification':result.get('verification')},[])

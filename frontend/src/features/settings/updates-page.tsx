@@ -15,7 +15,7 @@ import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescripti
 import { SettingRow, SettingsSection } from './settings-primitives'
 import { useDesktopDeployment } from './runtime-administration'
 import { DesktopUpdatesPage } from './desktop-updates-page'
-import { isWindowsDesktop } from '@/lib/deployment-profile'
+import { isNativeDesktop } from '@/lib/deployment-profile'
 
 const labels: Record<string, string> = {
   queued: '已排队', preparing: '准备中', pulling: '下载镜像', backing_up: '备份数据',
@@ -31,7 +31,7 @@ export function UpdatesPage() {
   const deployment = useDesktopDeployment()
   if (deployment.isPending) return <LoadingState />
   if (deployment.isError) return <p role="alert">{translateUi('无法检查部署类型','Unable to check deployment type')}</p>
-  return isWindowsDesktop(deployment.data) ? <DesktopUpdatesPage /> : <ServerUpdatesPage />
+  return isNativeDesktop(deployment.data) ? <DesktopUpdatesPage /> : <ServerUpdatesPage />
 }
 
 function ServerUpdatesPage() {

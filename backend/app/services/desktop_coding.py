@@ -8,7 +8,7 @@ from jsonschema import Draft202012Validator
 
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.services import desktop_processes, desktop_shell
+from app.services import desktop_platform, desktop_processes, desktop_shell
 
 RUN = 'desktop_run_command'
 GET = 'desktop_get_command'
@@ -67,7 +67,7 @@ _DESCRIPTIONS = {
     LIST: 'List running and recent desktop jobs for this session and project (up to 100 finished, 30 min).',
     RUN: (
         'Run a persistent CMD/PowerShell coding command automatically in the active EXE owner session '
-        'on the Windows desktop host. Use for project dependency installation, builds, '
+        'on the desktop host. Use for project dependency installation, builds, '
         'tests, Git commands and development servers. Project dependency installs are allowed, including '
         'npm.cmd install, python -m venv .venv, and .venv/Scripts/python -m pip install. '
         'cwd is relative to the current project directory or desktop terminal workspace and defaults to ".". '
@@ -88,6 +88,31 @@ _DESCRIPTIONS = {
         'in the command chat session.'
     ),
 }
+_MACOS_RUN_DESCRIPTION = (
+    'Run a persistent zsh coding command automatically in the active app owner session '
+    'on the macOS desktop host. Use for project dependency installation, builds, '
+    'tests, Git commands and development servers. Project dependency installs are allowed, including '
+    'npm install, python -m venv .venv, and .venv/bin/python -m pip install. '
+    'cwd is relative to the current project directory or desktop terminal workspace and defaults to ".". '
+    'shell defaults to auto, preferring zsh. Commands use the host network and proxy settings. '
+    'Returns process_id, output, exit_code and running. The command continues across turns until it exits, '
+    'desktop_stop_command is called, or the desktop host stops. Poll desktop_get_command for output '
+    'and the exit code. A running command has exit_code=null.'
+)
+
+
+def _parameters(name):
+    parameters = deepcopy(_PARAMETERS[name])
+    if desktop_platform.runtime() == desktop_platform.MACOS and name == RUN:
+        parameters['properties']['shell']['enum'] = ['auto', 'zsh', 'bash']
+        parameters['properties'].pop('then', None)
+    return parameters
+
+
+def _description(name):
+    if desktop_platform.runtime() == desktop_platform.MACOS and name == RUN:
+        return _MACOS_RUN_DESCRIPTION
+    return _DESCRIPTIONS[name]
 
 
 def definitions(settings=None):
@@ -97,8 +122,8 @@ def definitions(settings=None):
     return [
         {'type': 'function', 'function': {
             'name': name,
-            'description': _DESCRIPTIONS[name],
-            'parameters': deepcopy(_PARAMETERS[name]),
+            'description': _description(name),
+            'parameters': _parameters(name),
         }}
         for name in (RUN, GET, STOP, LIST, WAIT)
     ]
@@ -111,7 +136,7 @@ def execute(runtime, name, args, session_id, turn_id=None, cancel_check=None):
             raise AppError(403, 'desktop_coding_unavailable', 'The active registered desktop owner is required')
         if not isinstance(name, str) or name not in TOOL_NAMES:
             raise AppError(422, 'desktop_coding_invalid', 'Unknown native coding tool')
-        schema = _PARAMETERS[name]
+        schema = _parameters(name)
         if isinstance(args, dict):
             optional = schema['properties'].keys() - set(schema['required'])
             args = {k: v for k, v in args.items() if v is not None or k not in optional}
@@ -120,7 +145,7 @@ def execute(runtime, name, args, session_id, turn_id=None, cancel_check=None):
         if name == GET and type(args.get('wait_seconds', 0)) is not int:
             raise AppError(422, 'desktop_coding_invalid', 'wait_seconds must be an integer from 0 to 30')
         runtime._require_workspace_session(session_id)
-        meta = {'tool': name, 'platform': 'windows_native'}
+        meta = {'tool': name, 'platform': desktop_platform.runtime_mode()}
         if name == WAIT:
             offsets = args.get('offsets', {})
             if (set(offsets).difference(args['process_ids']) or any(type(n) is not int for n in

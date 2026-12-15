@@ -7,7 +7,8 @@ import { ApiError } from '@/api/client'
 import { UpdatesPage } from './updates-page'
 
 vi.mock('@/api/control', () => ({ getCurrentUser: vi.fn() }))
-vi.mock('./runtime-administration', () => ({ useDesktopDeployment: () => ({ data: { profile: 'self_hosted_team', native_runtime: 'docker' }, isPending: false, isError: false }) }))
+const deployment = vi.hoisted(() => ({ data: { profile: 'self_hosted_team', native_runtime: 'docker' } as Record<string, unknown> }))
+vi.mock('./runtime-administration', () => ({ useDesktopDeployment: () => ({ data: deployment.data, isPending: false, isError: false }) }))
 vi.mock('@/api/updates', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/updates')>(),
   getAppVersion: vi.fn(), getUpdateStatus: vi.fn(), checkUpdates: vi.fn(), startUpdate: vi.fn(), setUpdatePolicy: vi.fn(),
@@ -25,6 +26,7 @@ function mount() {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  deployment.data = { profile: 'self_hosted_team', native_runtime: 'docker' }
   vi.mocked(getCurrentUser).mockResolvedValue({ is_system_admin: true } as Awaited<ReturnType<typeof getCurrentUser>>)
   vi.mocked(getUpdateStatus).mockResolvedValue(structuredClone(status))
   vi.mocked(getAppVersion).mockResolvedValue({ version: 'v0.5' })
@@ -113,4 +115,12 @@ it('keeps the Docker update service switch interactive when disabled', async () 
   await waitFor(() => expect(toggle).toBeEnabled())
   fireEvent.click(toggle)
   await waitFor(() => expect(setUpdatePolicy).toHaveBeenCalledWith({ service_enabled: true }, expect.anything()))
+})
+
+it('shows the native DMG updater on macOS', async () => {
+  deployment.data = { native_runtime: 'macos' }
+  vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, package: 'dmg', runtime_mode: 'desktop' })
+  mount()
+  expect(await screen.findByText('macOS 应用')).toBeInTheDocument()
+  expect(screen.queryByText(/Windows/)).toBeNull()
 })

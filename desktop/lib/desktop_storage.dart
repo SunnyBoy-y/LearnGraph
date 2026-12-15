@@ -12,6 +12,7 @@ class DesktopStorage {
   static DesktopStorage resolve({
     required String executable,
     required String? localAppData,
+    required String? applicationSupport,
   }) {
     final folder = File(executable).absolute.parent;
     if (File('${folder.path}${Platform.pathSeparator}$markerName')
@@ -21,11 +22,14 @@ class DesktopStorage {
         true,
       );
     }
-    if (localAppData == null || localAppData.isEmpty) {
-      throw StateError('找不到 Windows 本地应用数据目录。');
+    final userData = applicationSupport ?? localAppData;
+    if (userData == null || userData.isEmpty) {
+      throw StateError(
+        Platform.isMacOS ? '找不到 macOS 应用支持目录。' : '找不到 Windows 本地应用数据目录。',
+      );
     }
     return DesktopStorage._(
-      Directory('$localAppData${Platform.pathSeparator}LearnGraphDesktop'),
+      Directory('$userData${Platform.pathSeparator}LearnGraphDesktop'),
       false,
     );
   }

@@ -23,6 +23,7 @@ export function DesktopUpdatesPage() {
   if(status.isPending) return <LoadingState />
   const data=status.data
   const busy=policy.isPending || check.isPending || status.isFetching
+  const mac=data?.package==='dmg'
   const portable=data?.package==='portable'
   return <PageFrame>
     <PageIntro title={tx('桌面版本与更新','Desktop updates')} />
@@ -30,7 +31,7 @@ export function DesktopUpdatesPage() {
       <span>{tx('无法读取桌面更新状态','Unable to read desktop update status')}</span>
       <Button size="sm" variant="outline" onClick={() => void status.refetch()}><RefreshCw className="size-4" />{tx('重试','Retry')}</Button>
     </div> : <>
-      <SettingsSection title={tx('Windows 应用','Windows app')}>
+      <SettingsSection title={mac ? tx('macOS 应用','macOS app') : tx('Windows 应用','Windows app')}>
         <SettingRow title={tx('发布源','Release source')}><span className="break-all text-sm">{data?.repository}</span></SettingRow>
         <SettingRow title={tx('当前版本','Current version')}><span>{data?.current.version}</span>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => check.mutate()}>
@@ -50,14 +51,14 @@ export function DesktopUpdatesPage() {
         <p className="p-3 text-xs text-muted-foreground">{tx('最近检查','Last checked')}: {data?.checked_at?new Date(data.checked_at).toLocaleString():tx('尚未检查','Not checked')}</p>
       </SettingsSection>
       {data?.check_error ? <p role="alert" className="text-sm text-destructive">{data.check_error}</p> : null}
-      <SettingsSection title={portable ? tx('Windows 便携版','Windows portable') : tx('Windows 安装包','Windows installer')}>
+      <SettingsSection title={mac ? 'macOS DMG' : portable ? tx('Windows 便携版','Windows portable') : tx('Windows 安装包','Windows installer')}>
         {data?.has_update && data.latest?.download_url ? <div className="space-y-3 p-3">
           <strong>{data.latest.version}</strong>
           <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{data.latest.notes}</p>
-          <Button asChild size="sm"><a href={data.latest.download_url} target="_blank" rel="noreferrer noopener"><Download className="size-4" />{portable ? tx('下载便携版 ZIP','Download portable ZIP') : tx('下载 Windows 安装包','Download Windows installer')}</a></Button>
+          <Button asChild size="sm"><a href={data.latest.download_url} target="_blank" rel="noreferrer noopener"><Download className="size-4" />{mac ? tx('下载 macOS DMG','Download macOS DMG') : portable ? tx('下载便携版 ZIP','Download portable ZIP') : tx('下载 Windows 安装包','Download Windows installer')}</a></Button>
           <a className="inline-flex items-center gap-1 px-3 text-sm underline" href={data.latest.url} target="_blank" rel="noreferrer noopener"><ExternalLink className="size-3.5" />{tx('发布说明','Release notes')}</a>
-        </div> : <p className="p-3 text-sm text-muted-foreground">{tx('当前通道尚未发现匹配的 Windows 更新。','No newer Windows installer found in this channel.')}</p>}
-        <p className="p-3 text-xs text-muted-foreground">{portable ? tx('退出程序，备份 LearnGraphData，解压新版后迁移数据目录。','Exit, back up LearnGraphData and migrate that folder to the extracted release.') : tx('下载后由你确认安装；更新程序文件时保留本机工作区数据。','You confirm installation after downloading. Application updates preserve local workspace data.')}</p>
+        </div> : <p className="p-3 text-sm text-muted-foreground">{mac ? tx('当前通道暂未发现适用于本机的 macOS 更新。','No matching macOS update found.') : tx('当前通道尚未发现匹配的 Windows 更新。','No newer Windows installer found in this channel.')}</p>}
+        <p className="p-3 text-xs text-muted-foreground">{mac ? tx('退出 LearnGraph，打开 DMG，将新版应用拖入“应用程序”并替换旧版。','Quit LearnGraph, open the DMG and replace the app in Applications.') : portable ? tx('退出程序，备份 LearnGraphData，解压新版后迁移数据目录。','Exit, back up LearnGraphData and migrate that folder to the extracted release.') : tx('下载后由你确认安装；更新程序文件时保留本机工作区数据。','You confirm installation after downloading. Application updates preserve local workspace data.')}</p>
       </SettingsSection>
     </>}
   </PageFrame>

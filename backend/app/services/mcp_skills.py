@@ -88,6 +88,7 @@ from app.repositories.extensions import (
     MCPServerRepository,
     SkillRepository,
 )
+from app.services import desktop_platform
 from app.services.authorization import AuthorizationService
 from app.services.billing import BillingService
 from app.services.capability_search import fuzzy_capability_match, normalize_capability_text
@@ -2046,7 +2047,7 @@ class MCPAndSkillService:
             "sees which skill was triggered. Loading a skill with `lg_skill_read` "
             "already announces it; do not make a second announcement call. Apply its "
             "instructions. " + (
-                "Use `lg_skill_run_script` for authorized stored package code on Windows. The active EXE owner session "
+                f"Use `lg_skill_run_script` for authorized stored package code on {desktop_platform.display_name()}. The active app owner session "
                 "runs it automatically with current-user filesystem/network permissions, NOT in an isolated sandbox. "
                 "It returns a final result directly; do not use sandbox job tools. The original package bytes "
                 "are preserved. Do not assume Linux binaries or package dependencies are installed, and never "
@@ -2466,7 +2467,7 @@ class MCPAndSkillService:
                  'reason': 'HTTP MCP is available with reviewed capabilities and authorization.'},
                 {'transport': 'stdio', 'available': True, 'protocol_version': MODERN_PROTOCOL_VERSION,
                  'supports_real_execution': True, 'supports_encrypted_bearer_reference': False,
-                 'reason': 'Windows native MCP executes automatically in the active EXE owner session with encrypted local configuration, reviewed launch approval, capability snapshots and tool authorization. Processes use the Windows user filesystem and network permissions. Docker is not used.'},
+                 'reason': f'{desktop_platform.display_name()} native MCP executes automatically in the active app owner session with encrypted local configuration, reviewed launch approval, capability snapshots and tool authorization. Processes use the logged-in user filesystem and network permissions. Docker is not used.'},
                 legacy,
             ]
         stdio = UnavailableStdioMCPAdapter()

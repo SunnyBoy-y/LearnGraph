@@ -69,6 +69,17 @@ describe('desktop web fetch settings', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('explains that the sandbox fetch gate does not apply to the native desktop', async () => {
+    renderPage();
+    await screen.findByText('本机抓取：就绪');
+    expect(screen.getByRole('link', { name: '管理搜索服务连接' })).toHaveAttribute(
+      'href', '/w/fetch-test/settings/models?role=search',
+    );
+    const channels = openAdvanced('其他抓取通道');
+    expect(await within(channels).findByText(/本机抓取使用此电脑的网络/)).toBeInTheDocument();
+    expect(within(channels).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('keeps basic fetch ready when no browser is installed and refreshes detection', async () => {
     runtime.native_browser_available = false;
     runtime.native_browser_name = null;

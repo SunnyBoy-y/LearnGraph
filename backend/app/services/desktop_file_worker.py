@@ -146,7 +146,7 @@ def prepare_directory(root,name,request):
 def runtime_info(request):
     kind=request.get('runtime')
     if kind=='python': value=request.get('python')
-    elif kind=='node': value=shutil.which('node.exe',path=request.get('search_path',''))
+    elif kind=='node': value=shutil.which('node.exe' if os.name=='nt' else 'node',path=request.get('search_path',''))
     else: raise FileFailure('native_runtime_invalid','Unsupported native runtime',422)
     if not value: raise FileFailure('desktop_node_unavailable','Install Node.js locally; no Docker fallback was attempted',503)
     binary=Path(value).resolve()
