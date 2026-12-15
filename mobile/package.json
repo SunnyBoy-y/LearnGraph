@@ -1,7 +1,7 @@
 {
   "name": "learngraph-mobile",
   "private": true,
-  "version": "0.18.4",
+  "version": "0.16.7",
   "type": "module",
   "description": "LearnGraph Android 原生客户端：Compose 聊天、本地缓存、条件同步与系统 WebView 功能兼容",
   "scripts": {
