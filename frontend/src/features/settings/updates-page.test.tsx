@@ -124,3 +124,15 @@ it('shows the native DMG updater on macOS', async () => {
   expect(await screen.findByText('macOS 应用')).toBeInTheDocument()
   expect(screen.queryByText(/Windows/)).toBeNull()
 })
+
+it('defaults to backup and allows skipping it for one manual update', async () => {
+  vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, optional_backup: true })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: '立即更新' }))
+  const backup = screen.getByRole('checkbox', { name: '更新前自动备份主数据库' })
+  expect(backup).toBeChecked()
+  fireEvent.click(backup)
+  expect(screen.getByText(/本次将跳过备份/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '确认切换' }))
+  await waitFor(() => expect(startUpdate).toHaveBeenCalledWith({ version: status.latest!.version, backup_before_update: false }, expect.anything()))
+})

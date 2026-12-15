@@ -25,6 +25,8 @@ export interface UpdateStatus {
   repository?: string
   latest?: { version: string; notes: string; url: string; published_at: string | null; download_url?: string; prerelease?: boolean; image?: string } | null
   has_update?: boolean
+  image_pending?: boolean
+  optional_backup?: boolean
   auto_install?: boolean
   checked_at?: string | null
   check_error?: string | null
@@ -40,7 +42,7 @@ export const checkUpdates = () => apiClient.post<UpdateStatus>('/updates/check',
 export type UpdatePolicyPatch = { auto_install?: boolean; service_enabled?: boolean }
 export const setUpdatePolicy = (patch: boolean | UpdatePolicyPatch) =>
   apiClient.post('/updates/policy', typeof patch === 'boolean' ? { auto_install: patch } : patch)
-export const startUpdate = (target: { version: string } | { rollback_id: string }) =>
+export const startUpdate = (target: { version: string; backup_before_update?: boolean } | { rollback_id: string }) =>
   apiClient.post<UpdateJob>('/updates/jobs', { ...target, request_id: createUuid() })
 
 export const isUpdateRunning = (job: UpdateJob) =>

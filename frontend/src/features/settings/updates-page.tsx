@@ -1,3 +1,4 @@
+import { UpdateBackupOption } from '@/components/update-backup-option'
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -49,6 +50,7 @@ function ServerUpdatesPage() {
     refetchIntervalInBackground: true,
     retry: false,
   })
+  const [backup, setBackup] = useState(true)
   const [confirmation, setConfirmation] = useState<{ version: string } | { rollback_id: string; version: string } | null>(null)
   const [enableAuto, setEnableAuto] = useState(false)
   const reportError = (error: Error) => toast.error(error.message)
@@ -102,9 +104,9 @@ function ServerUpdatesPage() {
       </SettingsSection>
 
       {data?.enabled ? <>
-        <SettingsSection title="新版本" description="安装前会验证镜像、数据库兼容能力，并备份当前 SQLite 或 PostgreSQL 主库；迁移后更新与版本回退均保持 PostgreSQL。镜像尚未发布时任务安全终止。">
-          <SettingRow title={data.latest?.version ?? '尚无正式版本'} description={data.has_update ? '发现可升级版本' : '未发现更高版本'}>
-            <Button disabled={!data.has_update || busy || Boolean(data.deployment_error) || Boolean(data.check_error)} size="sm" onClick={() => data.latest && setConfirmation({ version: data.latest.version })}>
+        <SettingsSection title="新版本" description="安装前会验证镜像和数据库兼容性。支持 SQLite 和 PostgreSQL，更新时保留当前数据库。">
+          <SettingRow title={data.latest?.version ?? '尚无正式版本'} description={data.image_pending ? 'Docker 镜像尚未就绪，请稍后重新检查更新。' : data.has_update ? '发现可升级版本' : '未发现更高版本'}>
+            <Button disabled={!data.has_update || busy || Boolean(data.deployment_error) || Boolean(data.check_error)} size="sm" onClick={() => { setBackup(true); if (data.latest) setConfirmation({ version: data.latest.version }) }}>
               <ArrowDownToLine className="size-3.5" />{translateUi("立即更新", "Update now")}
             </Button>
           </SettingRow>
@@ -137,9 +139,11 @@ function ServerUpdatesPage() {
 
     <AlertDialog open={Boolean(confirmation)} onOpenChange={open => { if (!open) setConfirmation(null) }}>
       <AlertDialogContent><AlertDialogTitle>切换到 {confirmation?.version}？</AlertDialogTitle>
-        <AlertDialogDescription>服务会短暂中断，正在进行的对话和语音可能断开。切换前会备份数据库；健康检查失败时恢复原镜像，保留当前数据。</AlertDialogDescription>
+        <AlertDialogDescription>{translateUi('更新期间服务会短暂中断，正在进行的对话和语音可能断开。健康检查失败时会尝试恢复原镜像。', 'The restart may interrupt chats and calls. If health checks fail, the updater will try to restore the previous image.')}</AlertDialogDescription>
+        {data?.optional_backup && confirmation && !('rollback_id' in confirmation) ? <UpdateBackupOption checked={backup} onChange={setBackup} />
+          : <p className="text-sm">{translateUi('切换前会自动备份主数据库。', 'The primary database will be backed up before switching.')}</p>}
         <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction disabled={busy || status.isError || !data?.enabled || Boolean(data.deployment_error) || Boolean(confirmation && !('rollback_id' in confirmation) && (data.check_error || !data.has_update || data.latest?.version !== confirmation.version))} onClick={() => {
-          if (confirmation) install.mutate('rollback_id' in confirmation ? { rollback_id: confirmation.rollback_id } : { version: confirmation.version })
+          if (confirmation) install.mutate('rollback_id' in confirmation ? { rollback_id: confirmation.rollback_id } : { version: confirmation.version, ...(data?.optional_backup && !backup ? { backup_before_update: false } : {}) })
           setConfirmation(null)
         }}>确认切换</AlertDialogAction></AlertDialogFooter>
       </AlertDialogContent>
