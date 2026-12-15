@@ -93,12 +93,12 @@ def command_window_options(binary):
         return {}
     if Path(binary).name.casefold() != 'cmd.exe':
         return {'creationflags': subprocess.CREATE_NO_WINDOW}
-    # CMD needs a console for chcp to select UTF-8 even with stdout piped.
-    # Give it an independent hidden console so the parent code page is untouched.
-    startup = subprocess.STARTUPINFO()
-    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup.wShowWindow = subprocess.SW_HIDE
-    return {'startupinfo': startup, 'creationflags': subprocess.CREATE_NEW_CONSOLE}
+    # The worker has its own hidden console. CMD caches its output code page
+    # on startup, before an inline chcp command can change it for built-ins.
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    if not kernel.SetConsoleOutputCP(65001) or not kernel.SetConsoleCP(65001):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return {}  # Inherit the worker console, including its UTF-8 code page.
 
 
 def command_launch_args(binary, arguments):
