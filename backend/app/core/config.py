@@ -748,6 +748,9 @@ class Settings(BaseSettings):
     # addresses for remote HTTP/SSE MCP endpoints (exact hostname match only;
     # no wildcards or CIDRs). Empty by default.
     mcp_allowed_private_hosts: Annotated[set[str], NoDecode] = Field(default_factory=set)
+    # Rollback toggle: when True, even personal_desktop enforces strict public-only
+    # MCP egress (requiring explicit mcp_allowed_private_hosts for private hosts).
+    mcp_strict_egress: bool = False
     external_catalog_timeout_seconds: float = 12.0
     # Progressive disclosure budgets for Agent Skill prompt injection. Cold
     # Skills are metadata-only by default; these limits apply to explicitly

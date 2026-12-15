@@ -4193,6 +4193,7 @@ class MCPAndSkillService:
         # path; the gateway alias is the opted-in single-user shortcut.
         bridge_url = self.settings.effective_host_bridge_url
         host_access_mode = self.settings.effective_host_access_mode
+        deployment_profile = self.settings.deployment_profile
         configured_private_hosts: frozenset[str] = frozenset(
             normalized
             for host in self.settings.mcp_allowed_private_hosts
@@ -4201,7 +4202,11 @@ class MCPAndSkillService:
         allow_private_hosts: frozenset[str] = configured_private_hosts
         endpoint_url = server.endpoint_url
         via_bridge = False
-        if host_access_mode == "direct" and is_loopback_url(endpoint_url):
+        if (
+            host_access_mode == "direct"
+            and deployment_profile != "cloud_saas"
+            and is_loopback_url(endpoint_url)
+        ):
             endpoint_url = resolve_loopback_url(
                 service_id=f"mcp-{sanitize_service_id(server.server_key)}",
                 base_url=endpoint_url,
@@ -4212,7 +4217,7 @@ class MCPAndSkillService:
             allow_private_hosts = allow_private_hosts | {HOST_DOCKER_HOST}
         elif (
             bridge_url
-            and self.settings.deployment_profile != "personal_desktop"
+            and deployment_profile not in ("personal_desktop", "cloud_saas")
             and is_loopback_url(endpoint_url)
         ):
             via_bridge = True
@@ -4235,6 +4240,11 @@ class MCPAndSkillService:
             if bridge_token:
                 extra_headers[HOST_BRIDGE_TOKEN_HEADER] = bridge_token
         adapter = LegacySSEMCPAdapter if server.transport == "legacy_http_sse" else StreamableHTTPMCPAdapter
+        allow_private_networks = (
+            deployment_profile == "personal_desktop"
+            and not self.settings.mcp_strict_egress
+        )
+        allow_loopback = deployment_profile != "cloud_saas"
         parsed_endpoint = urlsplit(endpoint_url)
         endpoint_host = (parsed_endpoint.hostname or "").casefold().rstrip(".")
         instance = adapter(
@@ -4243,6 +4253,9 @@ class MCPAndSkillService:
             timeout_ms=min(server.timeout_ms, getattr(self, "execution_timeout_ms", server.timeout_ms)),
             max_response_bytes=server.max_result_bytes,
             allow_private_hosts=allow_private_hosts,
+            allow_private_networks=allow_private_networks,
+            allow_loopback=allow_loopback,
+            deployment_profile=deployment_profile,
             extra_headers=extra_headers,
         )
         if endpoint_host and endpoint_host in configured_private_hosts:

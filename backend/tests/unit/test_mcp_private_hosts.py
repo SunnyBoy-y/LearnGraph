@@ -83,7 +83,7 @@ class TestMcpAllowedPrivateHostsEnforcement:
         _mock_dns(monkeypatch, {"gateway-int.example.com": ["10.10.1.117", "10.10.1.55"]})
         settings = Settings(
             _env_file=None,
-            deployment_profile="personal_desktop",
+            deployment_profile="self_hosted_team",
             mcp_allowed_private_hosts={"Gateway-Int.Example.com."},
         )
         service, audit = _make_service(settings)
@@ -122,7 +122,7 @@ class TestMcpAllowedPrivateHostsEnforcement:
         )
         settings = Settings(
             _env_file=None,
-            deployment_profile="personal_desktop",
+            deployment_profile="self_hosted_team",
             mcp_allowed_private_hosts={"gateway-int.example.com"},
         )
         service, audit = _make_service(settings)
@@ -199,3 +199,118 @@ class TestMcpAllowedPrivateHostsEnforcement:
         )
         with pytest.raises(httpcore.ConnectError, match="unauthorized private address"):
             backend.connect_tcp("evil.gateway-int.example.com", 443)
+
+
+class TestDeploymentProfileOutboundPolicy:
+    @pytest.mark.parametrize(
+        ("url", "dns_map"),
+        [
+            ("http://127.0.0.1:8080/mcp", {"127.0.0.1": ["127.0.0.1"]}),
+            ("http://localhost:8080/mcp", {"localhost": ["127.0.0.1"]}),
+            ("http://[::1]:8080/mcp", {"::1": ["::1"]}),
+            ("https://gateway-int.example.com/mcp", {"gateway-int.example.com": ["10.10.1.117", "10.10.1.55"]}),
+            ("http://10.20.30.40:8080/mcp", {"10.20.30.40": ["10.20.30.40"]}),
+            ("https://172.16.5.10/mcp", {"172.16.5.10": ["172.16.5.10"]}),
+            ("https://192.168.1.50/mcp", {"192.168.1.50": ["192.168.1.50"]}),
+            ("https://169.254.1.10/mcp", {"169.254.1.10": ["169.254.1.10"]}),
+            ("https://[fc00::1]/mcp", {"fc00::1": ["fc00::1"]}),
+            ("https://1.1.1.1/mcp", {"1.1.1.1": ["1.1.1.1"]}),
+        ],
+    )
+    def test_desktop_allows_loopback_private_link_local_ula_and_public(
+        self, monkeypatch: pytest.MonkeyPatch, url: str, dns_map: dict[str, list[str]]
+    ) -> None:
+        _mock_dns(monkeypatch, dns_map)
+        settings = Settings(_env_file=None, deployment_profile="personal_desktop")
+        service, _ = _make_service(settings)
+        adapter = service._adapter(_make_server(url))
+        assert adapter.allow_private_networks is True
+        assert adapter.allow_loopback is True
+
+    @pytest.mark.parametrize(
+        ("url", "dns_map"),
+        [
+            ("http://169.254.169.254/latest/meta-data", {"169.254.169.254": ["169.254.169.254"]}),
+            ("https://metadata.internal/mcp", {"metadata.internal": ["169.254.169.254"]}),
+            ("http://100.100.100.200/latest/meta-data", {"100.100.100.200": ["100.100.100.200"]}),
+            ("https://[::ffff:169.254.169.254]/mcp", {"::ffff:169.254.169.254": ["::ffff:169.254.169.254"]}),
+        ],
+    )
+    def test_cloud_metadata_blocked_even_on_desktop(
+        self, monkeypatch: pytest.MonkeyPatch, url: str, dns_map: dict[str, list[str]]
+    ) -> None:
+        _mock_dns(monkeypatch, dns_map)
+        for profile in ("personal_desktop", "cloud_saas"):
+            settings = Settings(_env_file=None, deployment_profile=profile)
+            service, _ = _make_service(settings)
+            with pytest.raises(MCPTransportUnavailable, match="blocked cloud metadata address"):
+                service._adapter(_make_server(url))
+
+    @pytest.mark.parametrize(
+        ("url", "dns_map", "expected_msg"),
+        [
+            ("http://127.0.0.1:8080/mcp", {"127.0.0.1": ["127.0.0.1"]}, "cloud deployment mode"),
+            ("https://localhost/mcp", {"localhost": ["127.0.0.1"]}, "cloud deployment mode"),
+            ("https://[::1]/mcp", {"::1": ["::1"]}, "cloud deployment mode"),
+            ("https://gateway-int.example.com/mcp", {"gateway-int.example.com": ["10.10.1.117"]}, "cloud deployment mode"),
+            ("https://mixed.example.com/mcp", {"mixed.example.com": ["1.1.1.1", "10.0.0.1"]}, "cloud deployment mode"),
+            ("https://172.16.0.1/mcp", {"172.16.0.1": ["172.16.0.1"]}, "cloud deployment mode"),
+            ("https://192.168.1.1/mcp", {"192.168.1.1": ["192.168.1.1"]}, "cloud deployment mode"),
+            ("https://169.254.1.1/mcp", {"169.254.1.1": ["169.254.1.1"]}, "cloud deployment mode"),
+            ("https://[fc00::1]/mcp", {"fc00::1": ["fc00::1"]}, "cloud deployment mode"),
+        ],
+    )
+    def test_cloud_rejects_loopback_and_private_ranges(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        url: str,
+        dns_map: dict[str, list[str]],
+        expected_msg: str,
+    ) -> None:
+        _mock_dns(monkeypatch, dns_map)
+        settings = Settings(_env_file=None, deployment_profile="cloud_saas")
+        service, _ = _make_service(settings)
+        with pytest.raises(MCPTransportUnavailable, match=expected_msg):
+            service._adapter(_make_server(url))
+
+    def test_cloud_allows_public_ip_literal(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _mock_dns(monkeypatch, {"1.1.1.1": ["1.1.1.1"]})
+        settings = Settings(_env_file=None, deployment_profile="cloud_saas")
+        service, _ = _make_service(settings)
+        adapter = service._adapter(_make_server("https://1.1.1.1/mcp"))
+        assert adapter.endpoint_url == "https://1.1.1.1/mcp"
+        assert adapter.allow_private_networks is False
+        assert adapter.allow_loopback is False
+
+    def test_cloud_blocks_dns_rebinding_at_connect_time(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _mock_dns(monkeypatch, {"rebind.example.com": ["1.1.1.1"]})
+        settings = Settings(_env_file=None, deployment_profile="cloud_saas")
+        service, _ = _make_service(settings)
+        adapter = service._adapter(_make_server("https://rebind.example.com/mcp"))
+
+        _mock_dns(monkeypatch, {"rebind.example.com": ["10.0.0.1"]})
+        client = adapter._client()
+        try:
+            backend = client._transport._pool._network_backend
+            with pytest.raises(httpcore.ConnectError, match="cloud deployment mode"):
+                backend.connect_tcp("rebind.example.com", 443)
+        finally:
+            client.close()
+
+    def test_strict_egress_rollback_enforces_strict_mode_on_desktop(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _mock_dns(monkeypatch, {"gateway-int.example.com": ["10.10.1.117"]})
+        settings = Settings(
+            _env_file=None,
+            deployment_profile="personal_desktop",
+            mcp_strict_egress=True,
+        )
+        service, _ = _make_service(settings)
+        with pytest.raises(
+            MCPTransportUnavailable,
+            match="MCP endpoint resolved to a private, link-local, or reserved address",
+        ):
+            service._adapter(_make_server("https://gateway-int.example.com/mcp"))

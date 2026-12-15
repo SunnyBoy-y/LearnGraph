@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 
+from app.providers.mcp_network import is_cloud_metadata_address
 from app.providers.ports.mcp import (
     MCPProbeResult,
     MCPProtocolFailure,
@@ -26,7 +27,12 @@ COMPATIBLE_PROTOCOL_VERSIONS = {"2025-11-25", "2025-06-18", "2025-03-26"}
 
 
 def validate_mcp_http_endpoint(
-    endpoint_url: str, *, allow_private_hosts: frozenset[str] = frozenset()
+    endpoint_url: str,
+    *,
+    allow_private_hosts: frozenset[str] = frozenset(),
+    allow_private_networks: bool = False,
+    allow_loopback: bool = True,
+    deployment_profile: str | None = None,
 ) -> str:
     """Reject credentials, fragments and non-loopback plaintext/private targets.
 
@@ -54,15 +60,37 @@ def validate_mcp_http_endpoint(
         }
     except (OSError, ValueError) as exc:
         raise MCPTransportUnavailable("MCP endpoint hostname could not be resolved") from exc
+    if any(is_cloud_metadata_address(address) for address in addresses):
+        raise MCPTransportUnavailable(
+            "MCP endpoint resolved to a blocked cloud metadata address"
+        )
     is_loopback = bool(addresses) and all(address.is_loopback for address in addresses)
     explicitly_allowed = host in allow_private_hosts
-    if parsed.scheme == "http" and not is_loopback and not explicitly_allowed:
+    if is_loopback and not allow_loopback and not explicitly_allowed:
         raise MCPTransportUnavailable(
-            "Plain HTTP MCP endpoints are allowed only on loopback addresses"
+            "Loopback MCP endpoints are not allowed in cloud deployment mode"
         )
-    if not is_loopback and any(not address.is_global for address in addresses) and not explicitly_allowed:
+    if (
+        not is_loopback
+        and any(not address.is_global for address in addresses)
+        and not explicitly_allowed
+        and not allow_private_networks
+    ):
+        if deployment_profile == "cloud_saas":
+            raise MCPTransportUnavailable(
+                "MCP endpoint resolved to a private, link-local, or reserved address (not allowed in cloud deployment mode)"
+            )
         raise MCPTransportUnavailable(
             "MCP endpoint resolved to a private, link-local, or reserved address"
+        )
+    if (
+        parsed.scheme == "http"
+        and not is_loopback
+        and not explicitly_allowed
+        and not (allow_private_networks and all(not address.is_global for address in addresses))
+    ):
+        raise MCPTransportUnavailable(
+            "Plain HTTP MCP endpoints are allowed only on loopback addresses"
         )
     return endpoint_url.strip()
 
@@ -81,16 +109,26 @@ class StreamableHTTPMCPAdapter:
         timeout_ms: int,
         max_response_bytes: int,
         allow_private_hosts: frozenset[str] = frozenset(),
+        allow_private_networks: bool = False,
+        allow_loopback: bool = True,
+        deployment_profile: str | None = None,
         extra_headers: dict[str, str] | None = None,
     ) -> None:
         self.endpoint_url = validate_mcp_http_endpoint(
-            endpoint_url, allow_private_hosts=allow_private_hosts
+            endpoint_url,
+            allow_private_hosts=allow_private_hosts,
+            allow_private_networks=allow_private_networks,
+            allow_loopback=allow_loopback,
+            deployment_profile=deployment_profile,
         )
         self.bearer_token = bearer_token
         self.timeout_seconds = timeout_ms / 1000
         self.max_response_bytes = max_response_bytes
         self.extra_headers = dict(extra_headers or {})
         self.allow_private_hosts = allow_private_hosts
+        self.allow_private_networks = allow_private_networks
+        self.allow_loopback = allow_loopback
+        self.deployment_profile = deployment_profile
 
     def probe(self) -> MCPProbeResult:
         try:
@@ -235,7 +273,13 @@ class StreamableHTTPMCPAdapter:
     def _client(self) -> httpx.Client:
         from app.providers.mcp_network import PinnedMCPTransport
         return httpx.Client(
-            transport=PinnedMCPTransport(httpx.URL(self.endpoint_url).raw_host.decode("ascii"), self.allow_private_hosts),
+            transport=PinnedMCPTransport(
+                httpx.URL(self.endpoint_url).raw_host.decode("ascii"),
+                self.allow_private_hosts,
+                allow_private_networks=self.allow_private_networks,
+                allow_loopback=self.allow_loopback,
+                deployment_profile=self.deployment_profile,
+            ),
             timeout=httpx.Timeout(self.timeout_seconds),
             follow_redirects=False,
             trust_env=False,
