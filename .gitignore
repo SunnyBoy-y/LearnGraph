@@ -345,3 +345,22 @@ backend/sandbox/.spec-test.json
 /runtime-libs/*
 !/runtime-libs/package.json
 !/runtime-libs/package-lock.json
+
+# Local development evidence, generated demo media, and session inputs.
+/artifacts/ci-main/
+/artifacts/dark-mode/
+/artifacts/fluent-emoji/
+/artifacts/living-agent/
+/artifacts/new-chat-welcome/
+/artifacts/node-study/
+/artifacts/opening-prompts-api.txt
+/artifacts/paper-library/
+/artifacts/reflections-preview/
+/artifacts/session-files/
+/artifacts/sidebar-preview-2026-11-15/
+/artifacts/sources-cleanup-preview.png
+/artifacts/topbar-theme/
+/artifacts/lg08film/*.gif
+/artifacts/lg08film/*.mp4
+/artifacts/lg08film/*.wav
+/inputs/
