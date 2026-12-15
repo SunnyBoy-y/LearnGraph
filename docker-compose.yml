@@ -150,7 +150,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_VERSION: ${LEARNGRAPH_APP_VERSION:-v0.8.1}
+        APP_VERSION: ${LEARNGRAPH_APP_VERSION:-v0.8.2}
         # Full references allow explicit registry access if a host mirror returns 401.
         NODE_IMAGE: ${LEARNGRAPH_NODE_IMAGE:-node:22-bookworm-slim}
         PYTHON_IMAGE: ${LEARNGRAPH_PYTHON_IMAGE:-python:3.12-slim-bookworm}
@@ -195,11 +195,16 @@ services:
       LEARNGRAPH_DATABASE_MIGRATION_AGENT_URL: http://database-migration-agent:8092
       LEARNGRAPH_DATABASE_MIGRATION_AGENT_TOKEN_FILE: /data/database-migration-agent/token
       LEARNGRAPH_DATABASE_MIGRATION_AGENT_AUTO_START: "true"
+      # 默认启用栈内 Docker 更新服务（release-updater），共享 updater-state 卷获取令牌；
+      # 管理员可在「设置 → 关于 → 版本与更新」中随时开关该服务。
+      LEARNGRAPH_UPDATE_AGENT_URL: ${LEARNGRAPH_UPDATE_AGENT_URL:-http://release-updater:34116}
+      LEARNGRAPH_UPDATE_AGENT_TOKEN_FILE: ${LEARNGRAPH_UPDATE_AGENT_TOKEN_FILE:-/run/secrets/learngraph-updater/token}
     volumes:
       - "${LEARNGRAPH_DATA_DIR:-learngraph-data}:/data"
       - "${LEARNGRAPH_HOST_BRIDGE_TOKEN_FILE:-./data/host-bridge/token}:/run/secrets/host-bridge-token:ro"
       # sandboxd 自举凭据与状态（共享卷，只读；token 由 sandboxd 首启生成）。
       - sandboxd-state:/data/sandboxd:ro
+      - updater-state:/run/secrets/learngraph-updater:ro
     depends_on:
       sandboxd:
         condition: service_healthy
@@ -380,10 +385,52 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  release-updater:
+    image: ${LEARNGRAPH_UPDATER_IMAGE:-learngraph-updater:local}
+    build:
+      context: ./updater
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    working_dir: ${LG_DEPLOY_DIR:-/opt/learngraph/deploy}
+    environment:
+      LG_DEPLOY_DIR: ${LG_DEPLOY_DIR:-}
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-}
+    command: [--sidecar, --interval, '1200', --compose-file, docker-compose.yml]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./VERSION:${LG_DEPLOY_DIR:-/opt/learngraph/deploy}/VERSION:ro
+      - ./docker-compose.yml:${LG_DEPLOY_DIR:-/opt/learngraph/deploy}/docker-compose.yml:ro
+      - updater-state:${LG_DEPLOY_DIR:-/opt/learngraph/deploy}/data/updater
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import os, urllib.request; t=open(os.path.join(os.getcwd(),'data/updater/token')).read().strip(); urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:34116/v1/health', headers={'Authorization':'Bearer '+t}), timeout=4)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    stop_grace_period: 10s
+    mem_limit: ${LEARNGRAPH_UPDATER_MEM_LIMIT:-256m}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   learngraph-data:
   # sandboxd state + self-bootstrapped tokens (shared read-only with app).
   sandboxd-state:
+  # release-updater state + self-bootstrapped token (shared read-only with app).
+  updater-state:
 
 networks:
   # Internal bridge on the host Docker Engine: dynamic sandbox containers join

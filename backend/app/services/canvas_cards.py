@@ -48,7 +48,7 @@ DEFAULT_RENDER_CONTRACT: dict[str, Any] = {
     "reduced_motion": False,
     "supports": {
         "canvas2d": True,
-        "webgl": False,
+        "webgl": True,  # iframe allows WebGL; adapter/GPU availability requires probing
         "fullscreen": True,
         "file_drop": False,
         "sandboxed_html_preview": True,
@@ -61,6 +61,12 @@ DEFAULT_RENDER_CONTRACT: dict[str, Any] = {
         "canvas.emit_trusted_component",
         "canvas.emit_magic_card",
     ],
+    "render_targets": {
+        "inline_canvas": {"webgl": "probe_required", "network": "restricted"},
+        "desktop_preview": {"webgl": "probe_required", "network": "host_policy"},
+        "standalone_browser": {"webgl": "browser_dependent", "network": "browser_policy"},
+        "react_sandbox": {"status": "unsupported", "reason": "isolated_browser_renderer_not_configured"},
+    },
     "channels": {
         "declarative": True,
         "sandboxed_html_preview": True,

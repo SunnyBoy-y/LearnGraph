@@ -219,7 +219,7 @@ def test_irreducible_goal_scope_blocks_execution_instead_of_losing_constraints(
     assert provider.calls == 0 and executed == []
 
 
-def test_context_usage_includes_tool_definitions_and_078_default_ratio(
+def test_context_usage_includes_tool_definitions_and_090_default_ratio(
     client, register_user, auth_headers, monkeypatch
 ):
     provider = CompactionTestProvider(context_window_tokens=128_000)
@@ -238,8 +238,8 @@ def test_context_usage_includes_tool_definitions_and_078_default_ratio(
     assert agent_usage.status_code == 200, agent_usage.text
     agent_body = agent_usage.json()
 
-    assert chat_body["compaction_ratio"] == 0.8
-    assert agent_body["compaction_ratio"] == 0.78
+    assert chat_body["compaction_ratio"] == 0.9
+    assert agent_body["compaction_ratio"] == 0.9
     assert agent_body["estimated_tokens"] > chat_body["estimated_tokens"]
 
 

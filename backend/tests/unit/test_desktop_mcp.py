@@ -439,7 +439,9 @@ def test_live_native_mcp_revocation_stops_before_a_delayed_side_effect(native, m
 
 def test_mcp_python_inherits_the_selected_long_directory(tmp_path):
     from app.services.desktop_mcp import execute_native
-    root=tmp_path/('long-segment-'*6)/('long-segment-'*6)
+    root = tmp_path
+    while len(str(root)) < 260:
+        root /= 'long-segment-' * 3
     Path('\\\\?\\'+str(root)).mkdir(parents=True)
     assert len(str(root))>=260
     script=tmp_path/'long-cwd-server.py'
@@ -454,7 +456,9 @@ def test_mcp_python_inherits_the_selected_long_directory(tmp_path):
 def test_mcp_cmd_rejects_a_long_cwd_before_program_start(tmp_path):
     from app.services.desktop_mcp import execute_native
     from app.services.desktop_shell import _system_directory
-    root=tmp_path/('long-segment-'*6)/('long-segment-'*6)
+    root = tmp_path
+    while len(str(root)) < 260:
+        root /= 'long-segment-' * 3
     Path('\\\\?\\'+str(root)).mkdir(parents=True)
     with pytest.raises(AppError) as error:
         execute_native([str(_system_directory()/'cmd.exe'),'/D','/C','echo must-not-start'],

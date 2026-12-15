@@ -30,7 +30,8 @@ def definition():
         "Use desktop_run_command for builds and tests. Child processes are stopped when execution ends.",
         "parameters": {"type": "object", "properties": {
             "command": {"type": "string", "minLength": 1, "maxLength": 16000},
-            "shell": {"type": "string", "enum": ["auto", "powershell", "cmd"]},
+            "shell": {"type": "string", "enum": ["auto", "powershell", "cmd", "python", "javascript"],
+                      "description": "python/javascript: command is raw UTF-8 source, no shell quoting or then; JavaScript requires Node."},
             "cwd": {"type": "string", "maxLength": 255},
             "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 60},
             "then": {"type": "array", "minItems": 1, "maxItems": 12,
@@ -41,6 +42,16 @@ def definition():
 
 
 def shell_command(command: str, choice: str, system: Path):
+    if choice in ('python', 'javascript'):
+        import base64
+        from app.core.errors import AppError
+        encoded = base64.b64encode(command.encode('utf-8')).decode('ascii')
+        if len(encoded) > 30000:
+            raise AppError(422, 'desktop_script_size', 'Use a project script for longer source.')
+        # No source or user delimiters in the PowerShell grammar. No shared temporary file.
+        command = ("$src=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "')); "
+                   + ("$src | python -X utf8 -" if choice == 'python' else "$src | node -"))
+        choice = 'powershell'
     powershell = system / "WindowsPowerShell/v1.0/powershell.exe"
     if choice in {"auto", "powershell"} and powershell.is_file():
         return powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
@@ -53,7 +64,7 @@ def shell_command(command: str, choice: str, system: Path):
             from app.core.errors import AppError
             raise AppError(422, 'desktop_cmd_multiline',
                 'Use PowerShell for multiline commands, or create a .cmd file with desktop_write_file and run that file with CMD.')
-        return cmd, ["/D", "/Q", "/C", "chcp 65001>nul & " + command]
+        return cmd, ["/D", "/Q", "/C", "chcp 65001 >nul & " + command]
     raise OSError("Requested Windows shell is unavailable")
 
 
@@ -182,11 +193,11 @@ def stop_all_processes():
 def command_steps(arguments):
     """Never split user shell syntax. Only explicit step boundaries enable fail-fast."""
     from app.core.errors import AppError
-    if 'then' not in arguments:
-        return arguments
+    if arguments.get('then') is None:
+        return {k: v for k, v in arguments.items() if k != 'then'}
     steps = arguments['then']
-    if (arguments.get('shell') == 'cmd' or not isinstance(steps, list) or not 1 <= len(steps) <= 12
-            or any(not isinstance(s, str) or not s.strip() or '\0' in s for s in [arguments['command'], *steps])):
+    if (arguments.get('shell') in ('cmd','python','javascript') or not isinstance(steps, list) or not 1 <= len(steps) <= 12
+            or any(not isinstance(s, str) or not s.strip() or '\0' in s for s in [arguments.get('command'), *steps])):
         raise AppError(422, 'desktop_shell_invalid', 'Use nonempty PowerShell steps')
     boundary = '\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\n'
     command = boundary.join([arguments['command'], *steps])
@@ -204,10 +215,14 @@ def execute(runtime, arguments, *, turn_id, cancel_check=None):
 
     if not shell.enabled(runtime):
         return runtime._failure("desktop_shell_unavailable", "Only the signed-in local desktop owner can run commands.")
+    # Some providers serialize omitted optional arguments as null.
+    if isinstance(arguments, dict):
+        arguments = {k: v for k, v in arguments.items()
+                     if v is not None or k not in {'shell', 'cwd', 'timeout_seconds'}}
     if (not isinstance(arguments, dict) or set(arguments) - {"command", "shell", "cwd", "timeout_seconds", "then"}
             or not isinstance(arguments.get("command"), str) or not arguments["command"].strip()
             or len(arguments["command"]) > 16000 or "\0" in arguments["command"]
-            or arguments.get("shell", "auto") not in ("auto", "powershell", "cmd")
+            or arguments.get("shell", "auto") not in ("auto", "powershell", "cmd", "python", "javascript")
             or not isinstance(arguments.get("cwd", "."), str) or len(arguments.get("cwd", ".")) > 255
             or type(arguments.get("timeout_seconds", 60)) is not int
             or not 1 <= arguments.get("timeout_seconds", 60) <= 60):

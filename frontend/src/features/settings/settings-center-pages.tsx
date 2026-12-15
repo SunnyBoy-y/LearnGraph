@@ -11,6 +11,7 @@ import { TaskModelSettings } from './task-model-settings'
 import { LocalDataSettings } from './local-data-settings'
 import { SiteBackupPanel } from './site-backup-panel'
 import { IMChannelsSettings } from './im-channels-settings'
+import { GitHubSettings } from './github-settings'
 
 const AboutPage = lazy(() => import('./about-page').then(m => ({ default: m.AboutPage })))
 const UpdatesPage = lazy(() => import('./updates-page').then(m => ({ default: m.UpdatesPage })))
@@ -52,6 +53,7 @@ export function ToolsSettingsPage() {
       { id: 'extensions', label: tx('已安装工具与扩展', 'Installed extensions'), content: <ExtensionsPage/> },
       { id: 'search', label: tx('搜索与网页抓取', 'Search & fetch'), content: <SearchFetchPage/> },
       { id: 'im', label: tx('消息渠道', 'Messaging channels'), content: <IMChannelsSettings/> },
+      ...(import.meta.env.MODE === 'desktop' ? [{ id: 'github', label: 'GitHub', content: <GitHubSettings/> }] : []),
     ]}/></PageFrame>
 }
 

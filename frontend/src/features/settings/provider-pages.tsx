@@ -3878,11 +3878,11 @@ function normalizeLoadedCapabilities(
     chat_compaction_ratio:
       Number.isFinite(chatRatio) && chatRatio >= 0.1 && chatRatio <= 1
         ? chatRatio
-        : 0.8,
+        : 0.9,
     agent_compaction_ratio:
       Number.isFinite(agentRatio) && agentRatio >= 0.1 && agentRatio <= 1
         ? agentRatio
-        : 0.78,
+        : 0.9,
   };
 }
 
@@ -3894,7 +3894,7 @@ function emptyModelCapabilities(): ProviderModelCapabilities {
     default_thinking_mode: "off",
     reasoning_parameter: "reasoning_effort",
     thinking_required: false,
-    hosted_web_search: false,
+    hosted_web_search: true,
     hosted_web_fetch: false,
     hosted_image_search: false,
     supports_image_input: false,
@@ -3909,8 +3909,8 @@ function emptyModelCapabilities(): ProviderModelCapabilities {
     context_window_source: "conservative_default",
     context_window_confidence: "unknown",
     max_output_tokens: 4_096,
-    chat_compaction_ratio: 0.8,
-    agent_compaction_ratio: 0.78,
+    chat_compaction_ratio: 0.9,
+    agent_compaction_ratio: 0.9,
   };
 }
 

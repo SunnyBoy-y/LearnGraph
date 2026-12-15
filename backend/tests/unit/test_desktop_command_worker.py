@@ -55,7 +55,9 @@ def test_normal_exit_stops_detached_descendants_holding_output(tmp_path):
 
 
 def test_cmd_rejects_unsupported_long_cwd_instead_of_running_in_windows(tmp_path):
-    root = tmp_path/('long-segment-'*6)/('long-segment-'*6)
+    root = tmp_path
+    while len(str(root)) < 260:
+        root /= 'long-segment-' * 3
     Path('\\\\?\\'+str(root)).mkdir(parents=True)
     assert len(str(root)) >= 260
     from app.services.desktop_shell import _system_directory

@@ -113,6 +113,21 @@ class TestWindowsCommands:
         assert not result["timed_out"] and not result["truncated"]
         assert command in approvals[0][2] and approvals[0][1] == Path(result["cwd"])
 
+    def test_nullable_shell_options_use_defaults(self, desktop, monkeypatch):
+        monkeypatch.setattr(shell, '_approve', lambda *_: True)
+        args = dict(command='echo defaults', shell=None, cwd=None, timeout_seconds=None, then=None)
+        result = dispatch(desktop, args)
+        assert result['exit_code'] == 0 and result['output'] == 'defaults'
+        assert args['then'] is None
+
+    def test_optional_steps_do_not_hide_invalid_commands(self):
+        from app.core.errors import AppError
+        assert commands.command_steps({'command': 'echo ok', 'then': None}) == {'command': 'echo ok'}
+        for args in ({'then': ['echo next']}, {'command': 'echo ok', 'then': []}):
+            with pytest.raises(AppError) as exc:
+                commands.command_steps(args)
+            assert exc.value.code == 'desktop_shell_invalid'
+
     def test_auto_fallback_when_powershell_missing(self, tmp_path):
         (tmp_path / "cmd.exe").touch()
         binary, argv = commands.shell_command("echo fallback", "auto", tmp_path)

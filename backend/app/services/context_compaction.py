@@ -13,8 +13,8 @@ from app.services.token_estimate import estimate_tokens
 from app.services.chat_goal_origin import message_role_label
 from app.services.visible_output_context import visible_output_context
 
-DEFAULT_CHAT_COMPACTION_RATIO = 0.8
-DEFAULT_AGENT_COMPACTION_RATIO = 0.78
+DEFAULT_CHAT_COMPACTION_RATIO = 0.9
+DEFAULT_AGENT_COMPACTION_RATIO = 0.9
 MICROCOMPACT_TRIGGER_RATIO = 0.78
 MICROCOMPACT_MARKER = "[Earlier tool output cleared by microcompact:"
 IN_LOOP_SUMMARY_PREFIX = "Durable in-loop summary of earlier execution steps"
@@ -200,7 +200,7 @@ def _extract_offload_metadata(raw_content: str) -> dict[str, Any]:
     elif isinstance(parsed.get("locator"), str) and parsed["locator"]:
         locators = [parsed["locator"]]
     if not summary and isinstance(parsed.get("filename"), str):
-        count = len(parsed["chunks"]) if isinstance(parsed["chunks"], list) else None
+        count = len(parsed["chunks"]) if isinstance(parsed.get("chunks"), list) else None
         if count:
             summary = f"{parsed['filename']} ({count} chunks)"
         else:

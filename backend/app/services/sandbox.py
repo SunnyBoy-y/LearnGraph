@@ -4334,6 +4334,9 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                     "parameters": {
                         "type": "object",
                         "properties": {
+                            'verification_id':{'type':'string','description':'Required for HTML. Use frontend_verify on the exact file.'},
+                            "expected_sha256": {"type":"string", "pattern":"^[0-9a-fA-F]{64}$",
+                                "description":"Digest of the exact tested bytes; refuses changed files."},
                             "path": {
                                 "type": "string",
                                 "description": "Relative workspace path to publish (copied under outputs/). Binary files are fine; you do not need to read them first.",
@@ -4969,6 +4972,8 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 return self.publish_image(SandboxAgentImagePublishRequest.model_validate(payload))
             if name == "sandbox_publish_file":
                 published = self.publish_workspace_file(
+                    verification_id=payload.get('verification_id'),
+                    expected_sha256=payload.get('expected_sha256'),
                     chat_session_id=chat_session_id,
                     path=str(payload.get("path") or ""),
                     content=payload.get("content") if isinstance(payload.get("content"), str) else None,
@@ -5100,13 +5105,20 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         content: str | None,
         title: str | None,
         sandbox_session_id: str | None,
+        expected_sha256: str | None = None,
+        verification_id: str | None = None,
     ) -> dict[str, Any]:
+        from app.services.execution_control import check_digest
         self._require_chat_session(chat_session_id)
+        html = path.lower().rstrip(' .').endswith(('.html','.htm'))
+        if content and (html or verification_id):
+            raise AppError(409,'verification_required','Write HTML first, verify, then publish by path only.')
         session = self._resolve_session(sandbox_session_id, chat_session_id)
         if content:
             data = content.encode("utf-8")
             if len(data) > self.settings.sandbox_agent_file_bytes:
                 raise AppError(422, "sandbox_file_too_large", "Sandbox Agent file exceeds the configured byte limit")
+            evidence = check_digest(data, expected_sha256)
             # Best-effort container dual-write; unified file zone does not require Docker.
             try:
                 handle = self._ensure_backend_session(session)
@@ -5120,6 +5132,11 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 pass
         else:
             data = self._read_workspace_bytes(chat_session_id, path, session)
+            evidence = check_digest(data, expected_sha256)
+        if html or verification_id:
+            from app.services.frontend_evidence import receipt
+            report = receipt(self.settings,self.workspace_id,self.actor_id,chat_session_id,path,data,verification_id)
+            evidence.update(verification=report,delivery_match='matched',runtime_verification='offline_smoke')
         published = self.workspace_files.publish_path(
             chat_session_id=chat_session_id,
             path=path if path.startswith("outputs/") else f"outputs/{path.rsplit('/', 1)[-1]}",
@@ -5131,7 +5148,9 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         self._touch_session(session)
         session.lifecycle_state = "WARM_IDLE"
         self.db.commit()
-        return published
+        if evidence.get('verification') and published.get('part'):
+            published['part']['data'].update(evidence)
+        return {**published, **evidence}
 
     def list_workspace_entries(self, chat_session_id: str) -> list[dict[str, Any]]:
         self._require_chat_session(chat_session_id)

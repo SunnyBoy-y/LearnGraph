@@ -22,6 +22,8 @@ def definition():
         'parameters':{'type':'object','properties':{
             'path':{'type':'string','minLength':1,'maxLength':1024},
             'title':{'type':'string','minLength':1,'maxLength':180},
+            'expected_sha256':{'type':'string','pattern':'^[0-9a-fA-F]{64}$','description':'Digest of the exact tested file. Reject any change before publishing.'},
+            'verification_id':{'type':'string','description':'Required for HTML. Use frontend_verify on the exact file.'},
             'delivery':{'type':'string','enum':['auto','snapshot','local'],'default':'auto'},
         },'required':['path'],'additionalProperties':False}}}
 
@@ -40,8 +42,13 @@ def _reference(runtime, session_id, path, title):
     return result
 
 
-def publish(runtime,session_id,path,*,title=None,delivery='auto'):
+def publish(runtime,session_id,path,*,title=None,delivery='auto',expected_sha256=None,verification_id=None):
     runtime._require_workspace_session(session_id)
+    html = path.lower().rstrip(' .').endswith(('.html','.htm'))
+    if delivery=='local' and (html or verification_id):
+        raise AppError(409,'artifact_snapshot_required','Verified HTML requires an immutable snapshot')
+    if expected_sha256 is not None and delivery == 'local':
+        raise AppError(409, 'artifact_snapshot_required', 'Digest binding requires an immutable snapshot')
     if delivery == 'local':
         return _reference(runtime, session_id, path, title)
     limit=min(int(runtime.settings.max_upload_bytes),MAX_BYTES)
@@ -50,20 +57,26 @@ def publish(runtime,session_id,path,*,title=None,delivery='auto'):
     except AppError as exc:
         if exc.code != 'native_file_too_large':
             raise
-        if delivery != 'auto' or PurePosixPath(path).suffix.casefold() not in LOCAL_EXTENSIONS:
+        if expected_sha256 is not None or delivery != 'auto' or PurePosixPath(path).suffix.casefold() not in LOCAL_EXTENSIONS:
             raise AppError(
                 exc.status_code,
                 'native_file_too_large',
                 f"{exc.message}. Use delivery='local' to attach a local file reference without snapshot upload.",
             ) from exc
         return _reference(runtime, session_id, path, title)
+    from app.services.execution_control import check_digest
+    evidence = check_digest(data, expected_sha256)
+    if html or verification_id or metadata['path'].lower().endswith(('.html','.htm')):
+        from app.services.frontend_evidence import receipt
+        report = receipt(runtime.settings,runtime.workspace_id,runtime.actor_id,session_id,path,data,verification_id)
+        evidence.update(verification=report,delivery_match='matched',runtime_verification='offline_smoke')
     workspace=SessionWorkspaceService(runtime.extensions.db,runtime.workspace_id,runtime.actor_id,runtime.settings)
     relative=metadata['path']
     view=workspace.put_bytes(chat_session_id=session_id,path=relative,data=data,role='output',
         source='desktop_publish',publish_file=True,commit=False,materialize_native=False)
-    digest=hashlib.sha256(data).hexdigest()
+    digest=evidence['sha256']
     filename=PurePosixPath(relative).name
-    result={**view,'path':relative,'sha256':digest,'title':title or filename,'filename':filename,
+    result={**view,**evidence,'path':relative,'title':title or filename,'filename':filename,
             'runtime_mode':'windows_native','immutable_snapshot':True,
             'download_path':f"/api/v1/files/{view['file_id']}/content"}
     runtime.audit.record(actor_id=runtime.actor_id,action='desktop.file_publish',resource_type='file',
@@ -75,12 +88,15 @@ def publish(runtime,session_id,path,*,title=None,delivery='auto'):
 def execute(runtime,arguments,*,session_id,turn_id):
     if not desktop_shell.enabled(runtime) or not turn_id:
         return runtime._failure('native_publish_unavailable','Native file delivery requires the active desktop owner and an interactive user turn')
-    if (not isinstance(arguments,dict) or set(arguments)-{'path','title','delivery'}
+    if isinstance(arguments,dict):
+        arguments={k:v for k,v in arguments.items() if v is not None or k not in {'delivery','title','verification_id','expected_sha256'}}
+    if (not isinstance(arguments,dict) or set(arguments)-{'path','title','delivery','expected_sha256','verification_id'}
             or arguments.get('delivery', 'auto') not in ('auto', 'snapshot', 'local')
             or not isinstance(arguments.get('path'),str) or not arguments['path'] or len(arguments['path'])>1024
             or 'title' in arguments and (not isinstance(arguments['title'],str) or not arguments['title'].strip()
                                        or len(arguments['title'])>180 or '\0' in arguments['title'])):
         return runtime._failure('native_publish_invalid','Provide an existing project-relative path and an optional title')
-    result=publish(runtime,session_id,arguments['path'],title=arguments.get('title'),delivery=arguments.get('delivery','auto'))
+    result=publish(runtime,session_id,arguments['path'],title=arguments.get('title'),delivery=arguments.get('delivery') or 'auto',
+                   expected_sha256=arguments.get('expected_sha256'),verification_id=arguments.get('verification_id'))
     part={'type':'sandbox_artifact','status':'completed','data':{'kind':'file',**result}}
-    return runtime._success(result,{'tool':TOOL,'platform':'windows_native','artifact':part},[])
+    return runtime._success(result,{'tool':TOOL,'platform':'windows_native','artifact':part,'verification':result.get('verification')},[])

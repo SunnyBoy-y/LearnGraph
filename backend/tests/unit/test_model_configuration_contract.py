@@ -177,3 +177,44 @@ def test_apply_all_updates_snapshots_in_place_without_erasing_metadata(monkeypat
     assert set(row.capabilities["models"]) == {"a", "b"}
     assert row.capabilities["models"]["a"]["custom_note"] == "keep"
     assert row.capabilities["models"]["b"]["capability_source"] == "user_declared"
+
+
+def test_unmatched_and_partial_models_dev_defaults(monkeypatch):
+    # Completely absent from models.dev
+    monkeypatch.setattr(models_dev, "lookup_model", lambda _: None)
+    unmatched = catalog_capability_snapshot(
+        "gemini-4-hydrogen",
+        provider_type="openai_compatible_chat",
+        dashscope_hosted=False,
+    )
+    assert unmatched["image_input_mode"] == "auto"
+    assert unmatched["hosted_web_search"] is True
+    assert unmatched["default_search_route"] == "auto"
+    assert unmatched["chat_compaction_ratio"] == 0.9
+    assert unmatched["agent_compaction_ratio"] == 0.9
+
+    # Partially matched in models.dev: declares audio & video input only (no image, no web search)
+    monkeypatch.setattr(models_dev, "lookup_model", lambda _: {
+        "modalities": {"input": ["text", "audio", "video"], "output": ["text"]},
+    })
+    partial = catalog_capability_snapshot(
+        "partial-av-model",
+        provider_type="openai_compatible_chat",
+        dashscope_hosted=False,
+    )
+    assert partial["supports_audio_input"] is True
+    assert partial["supports_video_input"] is True
+    assert partial["supports_image_input"] is False
+    assert partial["image_input_mode"] == "auto"
+    assert partial["hosted_web_search"] is True
+    assert partial["default_search_route"] == "auto"
+    assert partial["chat_compaction_ratio"] == 0.9
+    assert partial["agent_compaction_ratio"] == 0.9
+
+    # Runtime merge without explicit overrides also uses the same defaults
+    runtime = model_capabilities_for_model({}, "partial-av-model")
+    assert runtime["image_input_mode"] == "auto"
+    assert runtime["hosted_web_search"] is True
+    assert runtime["default_search_route"] == "auto"
+    assert runtime["chat_compaction_ratio"] == 0.9
+    assert runtime["agent_compaction_ratio"] == 0.9

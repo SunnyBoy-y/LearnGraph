@@ -17,8 +17,8 @@ CHECK_INTERVAL = 20 * 60
 MAX_RESPONSE = 4 * 1024 * 1024
 
 
-def _read(client, url):
-    with client.stream('GET', url) as response:
+def _read(client, url, *, auth_headers=None):
+    with client.stream('GET', url, **({'headers': auth_headers} if auth_headers else {})) as response:
         response.raise_for_status()
         body = bytearray()
         for chunk in response.iter_bytes():
@@ -63,7 +63,10 @@ def _latest(client, windows):
 def fetch_releases(*, windows=True):
     with httpx.Client(timeout=7, follow_redirects=False, headers={'User-Agent': 'LearnGraph-Release-Check'}) as client:
         try:
-            rows = json.loads(_read(client, f'https://api.github.com/repos/{REPOSITORY}/releases?per_page=30'))
+            from app.services.desktop_github import read_headers
+            url = f'https://api.github.com/repos/{REPOSITORY}/releases?per_page=30'
+            auth = read_headers(url, actor_id='bootstrap-admin', workspace_id='admin-workspace') if windows else None
+            rows = json.loads(_read(client, url, auth_headers=auth))
             if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
                 raise ValueError('Invalid GitHub response')
             return rows

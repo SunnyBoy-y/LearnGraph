@@ -210,9 +210,7 @@ describe('groupPartsForDisplay chain/answer split', () => {
     ])
   })
 
-  it('keeps narration that anchors an artifact in the answer body, in stream order', () => {
-    // "下面先看整体结构：" introduces the image: it must render ABOVE the
-    // image, not hidden inside the collapsed thinking chain.
+  it('keeps explicit progress separate even when followed by an image', () => {
     const parts: MessagePart[] = [
       part({
         id: 'n1',
@@ -236,9 +234,8 @@ describe('groupPartsForDisplay chain/answer split', () => {
     const chain = firstChain(segments)
     const answer = firstAnswer(segments)
 
-    expect(chain?.kind === 'chain' ? chain.parts.map((item) => item.id) : []).toEqual(['t1'])
+    expect(chain?.kind === 'chain' ? chain.parts.map((item) => item.id) : []).toEqual(['n1', 't1'])
     expect(answer?.kind === 'parts' ? answer.parts.map((item) => item.id) : []).toEqual([
-      'n1',
       'img1',
       'a1',
     ])
@@ -276,9 +273,7 @@ describe('groupPartsForDisplay chain/answer split', () => {
     expect(answer?.kind === 'parts' ? answer.parts.map((item) => item.id) : []).toEqual(['a1'])
   })
 
-  it('keeps post-artifact explanation narration in the answer body too', () => {
-    // "从图中可以看到…" explains the image that just appeared: backward
-    // adjacency also counts as anchoring.
+  it('keeps progress in the chain on both sides of an image', () => {
     const parts: MessagePart[] = [
       part({
         id: 'n1',
@@ -308,17 +303,14 @@ describe('groupPartsForDisplay chain/answer split', () => {
     const segments = groupPartsForDisplay(parts)
     const answer = firstAnswer(segments)
 
+    expect(firstChain(segments)?.parts.map(p => p.id)).toEqual(['n1', 't1', 'n2'])
     expect(answer?.kind === 'parts' ? answer.parts.map((item) => item.id) : []).toEqual([
-      'n1',
       'img1',
-      'n2',
       'a1',
     ])
   })
 
-  it('only lifts the narration directly adjacent to an artifact', () => {
-    // nA ("我先查一下文档…") is separated from the image by nB, so nA stays
-    // in the chain while nB (immediately before the image) moves to the body.
+  it('does not let artifact adjacency override either progress kind', () => {
     const parts: MessagePart[] = [
       part({
         id: 'nA',
@@ -351,10 +343,10 @@ describe('groupPartsForDisplay chain/answer split', () => {
 
     expect(chain?.kind === 'chain' ? chain.parts.map((item) => item.id) : []).toEqual([
       'nA',
+      'nB',
       't1',
     ])
     expect(answer?.kind === 'parts' ? answer.parts.map((item) => item.id) : []).toEqual([
-      'nB',
       'img1',
       'a1',
     ])

@@ -265,7 +265,10 @@ jobs:
         run: docker build -f sandboxd/Dockerfile -t sandboxd:ci .
 
       - name: Build app image
-        run: docker build -f Dockerfile -t learngraph:ci .
+        run: |
+          docker build -f Dockerfile -t learngraph:ci \
+            --build-arg APP_VERSION="$(cat VERSION)" \
+            --build-arg UPDATE_COMPATIBILITY="$(cat docker/update-compatibility)" .
 
       - name: Business image must not expose a Docker endpoint
         run: |

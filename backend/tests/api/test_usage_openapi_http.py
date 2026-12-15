@@ -47,10 +47,14 @@ SCOPED_STREAM_QUERY_PARAMS = {
     },
 }
 
-# Endpoints authenticated by an endpoint-specific secret header rather than a
-# user bearer token; anonymous requests must still be rejected with 403.
+# Probe OAuth with a well-formed but unknown state, not a missing query (422).
+SCOPED_AUTH_PARAMS = {
+    **SCOPED_STREAM_QUERY_PARAMS,
+    ("GET", "/api/v1/mcp/oauth/callback"): {"state": "invalid-auth-scan-state", "code": "invalid"},
+}
 SCOPED_AUTH_OPERATIONS = {
     ("POST", "/api/v1/scheduled-tasks/{task_id}/trigger"): 403,
+    ("GET", "/api/v1/mcp/oauth/callback"): 400,
     # Feishu redirects a browser without app headers; missing OAuth state is rejected.
     ("GET", "/api/v1/im/feishu/oauth/callback"): 400,
 }
@@ -110,7 +114,7 @@ def test_openapi_all_endpoints_reject_anonymous(client):
         # Media streams authenticate with a scoped ticket, rather than the
         # Authorization header. Supply all required query parameters and an
         # invalid ticket; missing parameters only test schema validation.
-        params = SCOPED_STREAM_QUERY_PARAMS.get((method, path))
+        params = SCOPED_AUTH_PARAMS.get((method, path))
         r = client.request(method, path, params=params)
         expected_status = SCOPED_AUTH_OPERATIONS.get((method, path), 401)
         if r.status_code != expected_status:
@@ -156,7 +160,8 @@ def test_openapi_workspace_endpoints_require_workspace_header(client, register_u
             "/api/v1/voice/ice-servers",
         )):
             continue  # 全局级端点不要求 workspace
-        r = client.request(method, path, headers={"Authorization": f"Bearer {token}"})
+        r = client.request(method, path, headers={"Authorization": f"Bearer {token}"},
+                           params=SCOPED_AUTH_PARAMS.get((method, path)))
         expected = SCOPED_AUTH_OPERATIONS.get((method, path))
         if r.status_code not in ((expected,) if expected is not None else (401, 403, 404, 422)):
             failures.append((method, path, r.status_code))

@@ -1380,6 +1380,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             with self._client() as client:
                 for attempt in (1, 2):
                     function_call_aggregates: dict[str, dict[str, Any]] = {}
+                    commentary_items = set()
                     citations = ResponseCitations()
                     completed = False
                     try:
@@ -1389,6 +1390,18 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                             for event in self._sse_payloads(response):
                                 citations.observe(event)
                                 event_type = event.get("type")
+                                if event_type == 'response.output_item.added':
+                                    item = event.get('item') or {}
+                                    if item.get('phase') == 'commentary':
+                                        if item.get('id'):
+                                            commentary_items.add(('id', item['id']))
+                                        if event.get('output_index') is not None:
+                                            commentary_items.add(('index', event['output_index']))
+                                if event_type == 'response.output_text.delta' and (
+                                    event.get('phase') == 'commentary' or ('id', event.get('item_id')) in commentary_items
+                                    or ('index', event.get('output_index')) in commentary_items
+                                ):
+                                    continue
                                 extracted_images: list[dict[str, Any]] = []
                                 if event_type == "response.output_item.done":
                                     extracted_images = self._merge_image_results(

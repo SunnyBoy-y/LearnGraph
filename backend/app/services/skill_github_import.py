@@ -824,6 +824,10 @@ class SkillGitHubImportService:
 
     def _headers(self, url: str, *, accept: str) -> dict[str, str]:
         headers = {"User-Agent": "LearnGraph-SkillGitHub/1.0", "Accept": accept}
+        from app.services import desktop_github, desktop_shell
+        if desktop_shell.is_native_host(self.settings):
+            headers.update(desktop_github.read_headers(url, actor_id=self.actor_id, workspace_id=self.workspace_id))
+            return headers
         token = (getattr(self.settings, "skill_market_github_token", None) or "").strip()
         host = urllib.parse.urlsplit(url).hostname or ""
         if token and (host == "github.com" or host.endswith((".github.com", ".githubusercontent.com"))):
@@ -836,6 +840,9 @@ class SkillGitHubImportService:
         )
         timeout = float(getattr(self.settings, "external_catalog_timeout_seconds", 12.0) or 12.0)
         try:
+            if request.has_header('Authorization'):
+                # urllib copies ordinary headers to redirected requests.
+                request.add_unredirected_header('Authorization', request.headers.pop('Authorization'))
             with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
                 data = response.read(limit + 1)
         except urllib.error.HTTPError as exc:

@@ -63,7 +63,7 @@ _PARAMETERS = {
 _DESCRIPTIONS = {
     WAIT: ('批量等待本会话后台任务。Wait for any/all of 1-8 commands, up to 120 seconds without stopping jobs. '
            'Returns bounded log tails; use offsets keyed by process_id from prior next_offset values. '
-           'Use running_ids for the next wait, desktop_get_command with read_from_offset for clipped logs.'),
+           'Use running_ids for the next wait, desktop_get_command with offset=read_from_offset for clipped logs.'),
     LIST: 'List running and recent desktop jobs for this session and project (up to 100 finished, 30 min).',
     RUN: (
         'Run a persistent CMD/PowerShell coding command automatically in the active EXE owner session '
@@ -111,7 +111,11 @@ def execute(runtime, name, args, session_id, turn_id=None, cancel_check=None):
             raise AppError(403, 'desktop_coding_unavailable', 'The active registered desktop owner is required')
         if not isinstance(name, str) or name not in TOOL_NAMES:
             raise AppError(422, 'desktop_coding_invalid', 'Unknown native coding tool')
-        if not Draft202012Validator(_PARAMETERS[name]).is_valid(args):
+        schema = _PARAMETERS[name]
+        if isinstance(args, dict):
+            optional = schema['properties'].keys() - set(schema['required'])
+            args = {k: v for k, v in args.items() if v is not None or k not in optional}
+        if not Draft202012Validator(schema).is_valid(args):
             raise AppError(422, 'desktop_coding_invalid', 'Invalid native coding command arguments')
         if name == GET and type(args.get('wait_seconds', 0)) is not int:
             raise AppError(422, 'desktop_coding_invalid', 'wait_seconds must be an integer from 0 to 30')

@@ -95,3 +95,22 @@ it('submits the selected retained deployment for rollback', async () => {
   fireEvent.click(await screen.findByRole('button', { name: '确认切换' }))
   await waitFor(() => expect(startUpdate).toHaveBeenCalledWith({ rollback_id: 'retained' }, expect.anything()))
 })
+
+it('allows system admin to toggle the Docker update service on and off', async () => {
+  vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, service_enabled: true })
+  mount()
+  const toggle = await screen.findByRole('switch', { name: 'Docker 更新服务' })
+  await waitFor(() => expect(toggle).toBeChecked())
+  fireEvent.click(toggle)
+  await waitFor(() => expect(setUpdatePolicy).toHaveBeenCalledWith({ service_enabled: false }, expect.anything()))
+})
+
+it('keeps the Docker update service switch interactive when disabled', async () => {
+  vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, enabled: false, service_enabled: false, check_only: true })
+  mount()
+  const toggle = await screen.findByRole('switch', { name: 'Docker 更新服务' })
+  expect(toggle).not.toBeChecked()
+  await waitFor(() => expect(toggle).toBeEnabled())
+  fireEvent.click(toggle)
+  await waitFor(() => expect(setUpdatePolicy).toHaveBeenCalledWith({ service_enabled: true }, expect.anything()))
+})

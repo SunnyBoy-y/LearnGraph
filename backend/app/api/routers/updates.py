@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import running_in_container
 from app.services.github_releases import docker_status
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from app.api.deps import AppSettings, SystemAdminContext
 from app.core.errors import AppError
@@ -51,7 +51,14 @@ class UpdateJobRequest(BaseModel):
 
 class UpdatePolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    auto_install: bool = Field(strict=True)
+    auto_install: StrictBool | None = None
+    service_enabled: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def at_least_one(self):
+        if self.auto_install is None and self.service_enabled is None:
+            raise ValueError("Choose auto_install or service_enabled")
+        return self
 
 
 async def call_agent(settings, method: Literal["GET", "POST"], path: str, body=None):
@@ -127,7 +134,7 @@ async def policy(payload: UpdatePolicy, context: SystemAdminContext, settings: A
         raise AppError(409, 'desktop_update_manual', '请使用桌面更新通道设置')
     lease = _update_lease(settings) if payload.auto_install else None
     try:
-        return await call_agent(settings, "POST", "/v1/policy", payload.model_dump())
+        return await call_agent(settings, "POST", "/v1/policy", payload.model_dump(exclude_none=True))
     finally:
         if lease:
             lease.close()

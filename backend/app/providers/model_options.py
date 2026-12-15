@@ -101,6 +101,11 @@ def _model_capabilities(capabilities: dict[str, Any], model_id: str) -> dict[str
         provider_type=str(capabilities.get("provider_family") or ""),
         dashscope_hosted=dashscope_hosted,
     )
+    merged.setdefault("hosted_web_search", True)
+    merged.setdefault("default_search_route", "auto")
+    merged.setdefault("image_input_mode", "auto")
+    merged.setdefault("chat_compaction_ratio", 0.9)
+    merged.setdefault("agent_compaction_ratio", 0.9)
     catalog_thinking = {key: merged[key] for key in (
         "reasoning_efforts", "thinking_mapping", "default_thinking_mode", "thinking_required",
         "reasoning_parameter", "thinking_mapping_version", "legacy_thinking_mapping", "reasoning_controls",
@@ -436,8 +441,8 @@ def validate_model_capability_update(payload: dict[str, Any]) -> dict[str, Any]:
         )
 
     try:
-        chat_compaction_ratio = float(payload.get("chat_compaction_ratio", 0.8))
-        agent_compaction_ratio = float(payload.get("agent_compaction_ratio", 0.78))
+        chat_compaction_ratio = float(payload.get("chat_compaction_ratio", 0.9))
+        agent_compaction_ratio = float(payload.get("agent_compaction_ratio", 0.9))
     except (TypeError, ValueError) as exc:
         raise ModelCapabilityError("compaction ratios must be numeric") from exc
     if context_window_tokens < 8_000 or context_window_tokens > 10_000_000:
@@ -462,7 +467,7 @@ def validate_model_capability_update(payload: dict[str, Any]) -> dict[str, Any]:
         "default_thinking_mode": default_mode,
         "reasoning_parameter": parameter,
         "thinking_required": thinking_required,
-        "hosted_web_search": payload.get("hosted_web_search") is True,
+        "hosted_web_search": payload.get("hosted_web_search", True) is True,
         "hosted_web_fetch": payload.get("hosted_web_fetch") is True,
         "hosted_image_search": payload.get("hosted_image_search") is True,
         "default_search_route": default_route,
@@ -490,7 +495,7 @@ _CATALOG_BASE_CAPABILITIES: dict[str, Any] = {
     "default_thinking_mode": "off",
     "reasoning_parameter": "reasoning_effort",
     "thinking_required": False,
-    "hosted_web_search": False,
+    "hosted_web_search": True,
     "hosted_web_fetch": False,
     "hosted_image_search": False,
     "supports_image_input": False,
@@ -505,8 +510,8 @@ _CATALOG_BASE_CAPABILITIES: dict[str, Any] = {
     "context_window_source": "conservative_default",
     "context_window_confidence": "unknown",
     "max_output_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
-    "chat_compaction_ratio": 0.8,
-    "agent_compaction_ratio": 0.78,
+    "chat_compaction_ratio": 0.9,
+    "agent_compaction_ratio": 0.9,
 }
 
 
@@ -551,7 +556,10 @@ def catalog_capability_snapshot(
                       default_thinking_mode="off", reasoning_parameter="reasoning_effort",
                       thinking_required=False)
     if dashscope_hosted is False:
+        keep_hosted_web_search = merged.get("hosted_web_search")
         strip_dashscope_private_capabilities(merged)
+        if keep_hosted_web_search is not None:
+            merged["hosted_web_search"] = keep_hosted_web_search
     efforts = [
         item
         for item in (merged.get("reasoning_efforts") or [])
@@ -595,10 +603,10 @@ def catalog_capability_snapshot(
     output = int(merged.get("max_output_tokens") or DEFAULT_MAX_OUTPUT_TOKENS)
     merged["max_output_tokens"] = clamp_max_output_tokens(output, window)
     merged["chat_compaction_ratio"] = min(
-        1.0, max(0.1, float(merged.get("chat_compaction_ratio", 0.8)))
+        1.0, max(0.1, float(merged.get("chat_compaction_ratio", 0.9)))
     )
     merged["agent_compaction_ratio"] = min(
-        1.0, max(0.1, float(merged.get("agent_compaction_ratio", 0.78)))
+        1.0, max(0.1, float(merged.get("agent_compaction_ratio", 0.9)))
     )
     merged.pop("legacy_thinking_mapping", None)
     return merged

@@ -99,9 +99,10 @@ class Agent:
         self.lock = threading.RLock()
         self.check_lock = threading.Lock()
         self.state = json.loads(self.state_file.read_text(encoding="utf-8")) if self.state_file.exists() else {
-            "auto_install": False, "releases": [], "checked_at": None,
+            "service_enabled": True, "auto_install": False, "releases": [], "checked_at": None,
             "etag": None, "check_error": None, "jobs": [], "failed_versions": [],
         }
+        self.state.setdefault("service_enabled", True)
         if self.state.get("repository", repository).casefold() != repository.casefold():
             raise ValueError("已有更新器状态属于其他 GitHub 仓库，请先在宿主机完成部署迁移")
         self.state["repository"] = repository
@@ -122,7 +123,10 @@ class Agent:
         atomic_json(self.state_file, self.state)
 
     def command_environment(self) -> dict[str, str]:
-        return os.environ.copy()
+        env = os.environ.copy()
+        if not env.get("COMPOSE_PROJECT_NAME"):
+            env.pop("COMPOSE_PROJECT_NAME", None)
+        return env
 
     def command_failed(self, result) -> None:
         pass  # Production diagnostics must not enter public job records.
@@ -200,10 +204,15 @@ class Agent:
             has_update = False
         if latest:
             latest['image'] = f"{self.image}:{latest['version']}"
-        return {"enabled": True, "runtime_mode": "docker", "repository": self.repository, "current": current,
-                "latest": latest, "has_update": has_update, "auto_install": state["auto_install"],
-                "checked_at": state["checked_at"], "check_error": state["check_error"],
-                "deployment_error": error, "jobs": list(reversed(state["jobs"]))}
+        service_enabled = bool(state.get("service_enabled", True))
+        result = {"enabled": service_enabled, "service_enabled": service_enabled, "check_only": not service_enabled,
+                  "runtime_mode": "docker", "repository": self.repository, "current": current,
+                  "latest": latest, "has_update": has_update, "auto_install": state["auto_install"],
+                  "checked_at": state["checked_at"], "check_error": state["check_error"],
+                  "deployment_error": error, "jobs": list(reversed(state["jobs"]))}
+        if not service_enabled:
+            result["message"] = "Docker 更新服务已关闭，可在「设置 → 关于 → 版本与更新」中重新开启。"
+        return result
 
     def latest_public_release(self) -> dict:
         # Never send API credentials to the public fallback.
@@ -269,11 +278,20 @@ class Agent:
     def active(self) -> bool:
         return any(job["status"] not in TERMINAL or job.get("maintenance_reserved", False) for job in self.state["jobs"])
 
-    def set_policy(self, enabled: bool) -> dict:
+    def set_policy(self, enabled: bool | None = None, *, auto_install: bool | None = None,
+                   service_enabled: bool | None = None) -> dict:
+        if enabled is not None and auto_install is None:
+            auto_install = enabled
         with self.lock:
-            self.state["auto_install"] = enabled
+            if auto_install is not None:
+                self.state["auto_install"] = auto_install
+            if service_enabled is not None:
+                self.state["service_enabled"] = service_enabled
             self.save()
-        return {"auto_install": enabled}
+            return {
+                "auto_install": self.state["auto_install"],
+                "service_enabled": self.state.get("service_enabled", True),
+            }
 
     def submit(self, target: str | None = None, rollback_id: str | None = None,
                request_id: str | None = None) -> dict:
@@ -282,6 +300,8 @@ class Agent:
                 existing = next((j for j in self.state["jobs"] if j.get("request_id") == request_id), None)
                 if existing:
                     return json.loads(json.dumps(existing))
+            if not self.state.get("service_enabled", True):
+                raise UpdateError("Docker 更新服务已关闭，请在「设置 → 关于 → 版本与更新」中开启", 503)
             if self.active():
                 raise UpdateError("已有更新任务正在运行")
             rollback = None
@@ -539,15 +559,19 @@ finally:
     def poll(self, stop: threading.Event, interval: int) -> None:
         while not stop.is_set():
             try:
-                self.check()
-                data = self.snapshot()
                 with self.lock:
-                    target = data["latest"]["version"] if data["latest"] else None
-                    should_install = (self.state["auto_install"] and data["has_update"]
-                                      and not self.state["check_error"] and not self.active()
-                                      and target not in self.state["failed_versions"])
-                if should_install:
-                    self.submit(target=target)
+                    service_enabled = bool(self.state.get("service_enabled", True))
+                if service_enabled:
+                    self.check()
+                    data = self.snapshot()
+                    with self.lock:
+                        target = data["latest"]["version"] if data["latest"] else None
+                        should_install = (self.state.get("service_enabled", True)
+                                          and self.state["auto_install"] and data["has_update"]
+                                          and not self.state["check_error"] and not self.active()
+                                          and target not in self.state["failed_versions"])
+                    if should_install:
+                        self.submit(target=target)
             except Exception:
                 # A transient Docker/GitHub error must not kill the scheduler.
                 pass
@@ -580,8 +604,15 @@ def handler(agent: Agent):
                 if self.path == "/v1/check":
                     agent.check()
                     return 200, agent.snapshot()
-                if self.path == "/v1/policy" and type(body.get("auto_install")) is bool:
-                    return 200, agent.set_policy(body["auto_install"])
+                if self.path == "/v1/policy":
+                    auto_install = body.get("auto_install")
+                    service_enabled = body.get("service_enabled")
+                    if ((auto_install is None and service_enabled is None)
+                            or (auto_install is not None and type(auto_install) is not bool)
+                            or (service_enabled is not None and type(service_enabled) is not bool)
+                            or not set(body).issubset({"auto_install", "service_enabled"})):
+                        raise UpdateError("Invalid policy payload", 422)
+                    return 200, agent.set_policy(auto_install=auto_install, service_enabled=service_enabled)
                 if self.path == "/v1/jobs":
                     request_id = body.get("request_id")
                     if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{16,64}", request_id):

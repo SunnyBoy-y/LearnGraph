@@ -12,6 +12,7 @@ from app.services.context_compaction import (
     IN_LOOP_SUMMARY_PREFIX,
     MICROCOMPACT_MARKER,
     REHYDRATION_PREFIX,
+    _extract_offload_metadata,
     build_rehydration_note,
     build_structured_handoff_prompt,
     build_structured_mechanical_summary,
@@ -105,21 +106,22 @@ def test_compaction_keeps_goal_continuation_distinct_from_user_speech():
     assert "[runtime goal_continuation]" in transcript
 
 
-def test_default_agent_compaction_ratio_is_078_and_preserves_explicit():
-    assert DEFAULT_AGENT_COMPACTION_RATIO == 0.78
+def test_default_compaction_ratios_are_090_and_preserve_explicit():
+    assert DEFAULT_AGENT_COMPACTION_RATIO == 0.9
     snapshot = catalog_capability_snapshot("unknown-test-model")
-    assert snapshot["agent_compaction_ratio"] == 0.78
-    assert snapshot["chat_compaction_ratio"] == 0.8
+    assert snapshot["agent_compaction_ratio"] == 0.9
+    assert snapshot["chat_compaction_ratio"] == 0.9
 
     validated_default = validate_model_capability_update({})
-    assert validated_default["agent_compaction_ratio"] == 0.78
-    assert validated_default["chat_compaction_ratio"] == 0.8
+    assert validated_default["agent_compaction_ratio"] == 0.9
+    assert validated_default["chat_compaction_ratio"] == 0.9
 
     validated_custom = validate_model_capability_update({"agent_compaction_ratio": 0.42})
     assert validated_custom["agent_compaction_ratio"] == 0.42
 
     schema_default = ProviderModelCapabilityUpdateRequest()
-    assert schema_default.agent_compaction_ratio == 0.78
+    assert schema_default.agent_compaction_ratio == 0.9
+    assert schema_default.chat_compaction_ratio == 0.9
 
 
 def test_tool_definitions_accounted_in_provider_token_estimate():
@@ -371,3 +373,13 @@ def test_structured_handoff_prompt_and_mechanical_summary_preserve_execution_and
     assert "tool:sandbox_bash(command=pytest) [failed | ref=result_abc]" in summary
     assert "file:trace.log(id=f-99)" in summary
     assert "[sticker:thumbs_up]" in summary
+
+
+def test_file_metadata_summary_with_optional_chunks():
+    payload = {"filename": "menu.png"}
+    for extra in ({}, {"chunks": None}, {"chunks": []}, {"chunks": "invalid"}):
+        assert _extract_offload_metadata(json.dumps(payload | extra))["summary"] == "menu.png"
+    payload["chunks"] = [{"locator": "a"}, {"locator": "b"}]
+    metadata = _extract_offload_metadata(json.dumps(payload))
+    assert metadata["summary"] == "menu.png (2 chunks)"
+    assert metadata["locators"] == ["a", "b"]

@@ -386,6 +386,8 @@ class InlineUIParser:
 
 
 def rich_events(events, *, tool_names=(), allow_tool_calls=True):
+    from app.services.tagged_output import route_tagged_output
+    events = route_tagged_output(events)
     parser = InlineUIParser()
     from app.services.tool_protocol_guard import ToolProtocolGuard
     guard = None if allow_tool_calls else ToolProtocolGuard()

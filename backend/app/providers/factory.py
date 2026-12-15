@@ -531,7 +531,7 @@ def model_provider_for_workspace(
                 },
                 "default_thinking_mode": "off",
                 "reasoning_parameter": "reasoning_effort",
-                "hosted_web_search": False,
+                "hosted_web_search": True,
                 "default_search_route": "auto",
                 **capabilities,
             }

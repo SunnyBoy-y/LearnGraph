@@ -387,6 +387,20 @@ class AgentTests(unittest.TestCase):
         with urlopen(Request(url + "/v1/policy", data=b'{"auto_install":true}', headers=headers), timeout=5) as response:
             self.assertTrue(json.load(response)["auto_install"])
 
+    def test_service_enabled_defaults_true_and_can_be_toggled(self):
+        self.assertTrue(self.agent.snapshot()["enabled"])
+        self.assertTrue(self.agent.snapshot()["service_enabled"])
+        res = self.agent.set_policy(service_enabled=False)
+        self.assertFalse(res["service_enabled"])
+        snap = self.agent.snapshot()
+        self.assertFalse(snap["enabled"])
+        self.assertFalse(snap["service_enabled"])
+        self.assertTrue(snap["check_only"])
+        with self.assertRaises(UpdateError):
+            self.agent.submit(target="v1.1.0", request_id="a" * 16)
+        self.agent.set_policy(service_enabled=True)
+        self.assertTrue(self.agent.snapshot()["enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

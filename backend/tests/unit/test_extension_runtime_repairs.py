@@ -171,7 +171,7 @@ def test_public_mcp_never_receives_host_bridge_token(monkeypatch):
     monkeypatch.setattr('app.services.mcp_skills.StreamableHTTPMCPAdapter', lambda endpoint, **kwargs: calls.append((endpoint,kwargs)))
     token = Mock(return_value='bridge-private-token')
     monkeypatch.setattr('app.services.mcp_skills.read_bridge_token', token)
-    server = SimpleNamespace(transport='streamable_http',endpoint_url='https://public.example/mcp',server_key='public',timeout_ms=1000,max_result_bytes=10000)
+    server = SimpleNamespace(transport='streamable_http',endpoint_url='https://public.example/mcp',server_key='public',headers_ciphertext=None,timeout_ms=1000,max_result_bytes=10000)
     manager._adapter(server)
     assert calls[-1][1]['extra_headers'] == {}
     token.assert_not_called()
@@ -187,7 +187,7 @@ def test_bridge_resolution_is_not_persisted_and_remains_repeatable(monkeypatch):
     calls = []
     monkeypatch.setattr('app.services.mcp_skills.StreamableHTTPMCPAdapter', lambda endpoint, **kwargs: calls.append((endpoint,kwargs)))
     monkeypatch.setattr('app.services.mcp_skills.read_bridge_token', lambda _: 'bridge-private-token')
-    server = SimpleNamespace(transport='streamable_http',endpoint_url='http://127.0.0.1:8080/mcp',server_key='local',timeout_ms=1000,max_result_bytes=10000)
+    server = SimpleNamespace(transport='streamable_http',endpoint_url='http://127.0.0.1:8080/mcp',server_key='local',headers_ciphertext=None,timeout_ms=1000,max_result_bytes=10000)
     manager._adapter(server); manager._adapter(server)
     assert server.endpoint_url == 'http://127.0.0.1:8080/mcp'
     assert calls[0] == calls[1]

@@ -14,6 +14,8 @@ description: 离线创建 Vite/React/Vue 项目（可直接使用 Three.js）、
 
 ## 决策顺序
 
+已有本地模块项目要交付单文件时，先读入口，使用 `build_frontend.py --dir 项目 --single-html --verify`（需 Vite 和 Python Playwright，可加 `--ready '#start' --action 'click:#start' --action 'key:Enter' --action 'visible:#game'`）。交付 `single/index.html`，将验证的 sha256 作为 `expected_sha256` 传给发布工具。不要重写场景。离线冒烟和短时帧采样不代表已通过视觉或完整流程验收；检查实际截图、错误、警告，报告未测项。
+
 1. 有源码：`build_frontend.py` 在项目目录执行构建（Vite/React/Vue/HTML 均可），产物在 `dist/`。
 2. 无源码但只有想法：`scaffold_vite.py` 生成最小可构建项目（react/vue/html 模板），再构建。
 3. 构建后：`render_preview.py` 把 `dist/index.html` 渲染为 PNG/PDF 视觉验收。

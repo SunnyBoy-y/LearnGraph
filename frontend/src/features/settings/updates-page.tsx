@@ -83,6 +83,17 @@ function ServerUpdatesPage() {
             <RefreshCw className="size-3.5" />{check.isPending ? '检查中' : translateUi("检查更新", "Check for updates")}
           </Button>
         </SettingRow>
+        <SettingRow
+          title={translateUi("Docker 更新服务", "Docker update service")}
+          description={translateUi("默认开启。开启后可在应用内检测版本、拉取镜像、切换版本与回退；关闭后仅保留手动版本检查。", "Enabled by default. Allows checking versions, pulling images, updating, and rolling back in-app; when disabled, only manual version checks remain.")}
+        >
+          <Switch
+            aria-label={translateUi("Docker 更新服务", "Docker update service")}
+            checked={Boolean(data?.service_enabled ?? data?.enabled)}
+            disabled={policy.isPending || status.isPending || status.isError || busy || (data?.service_enabled === undefined && !data?.enabled)}
+            onCheckedChange={value => policy.mutate({ service_enabled: value })}
+          />
+        </SettingRow>
         <p className="p-3 text-xs text-muted-foreground">最近检查：{formatTime(data?.checked_at)}</p>
         {!data?.enabled && data ? <p role="status" className="p-3 text-sm">{data.message}</p> : null}
         {data?.check_only && data.latest && <p className="p-3 text-sm break-all">{data.has_update ? '发现新版本' : '最新正式版'}：<a href={data.latest.url} target="_blank" rel="noreferrer" className="underline">{data.latest.version}</a> · {data.latest.image}</p>}

@@ -1122,7 +1122,8 @@ class ChatService:
             )
             # Release any read/write transaction before waiting on the remote model stream.
             self.db.commit()
-            stream = provider.stream_chat(messages, tools=None)
+            from app.services.tagged_output import route_tagged_output
+            stream = route_tagged_output(provider.stream_chat(messages, tools=None))
 
             for provider_event in self._yield_without_write_lock(stream):
                 if cancelled():
@@ -3694,6 +3695,7 @@ class ChatService:
                     or isinstance((part.data or {}).get("deepseek_assistant"), dict)
                 )
             ]
+            from app.services.tagged_output import answer_text
             for step in tool_steps if include_execution_state else []:
                 data = step.data or {}
                 assistant_payload = (
@@ -3715,7 +3717,7 @@ class ChatService:
                 messages.append(
                     ProviderChatMessage(
                         role="assistant",
-                        content=content if isinstance(content, str) else "",
+                        content=answer_text(content) if isinstance(content, str) else "",
                         reasoning_content=reasoning or None,
                         tool_calls=[item for item in tool_calls if isinstance(item, dict)],
                         response_items=[
@@ -3742,12 +3744,8 @@ class ChatService:
                             )
                         )
 
-            text_parts = [
-                part
-                for part in parts
-                if part.part_type == "text" and part.status == "completed"
-            ]
-            final_content = "".join(part.content for part in text_parts) or message.content
+            from app.services.tagged_output import answer_projection
+            final_content = answer_projection(parts, message.content, completed_only=True)
             final_content += self._sticker_history_stub(message.parts)
             final_content += visible_output_context([
                 {"id": part.id, "type": part.part_type, "status": part.status, "data": part.data}
@@ -4070,6 +4068,24 @@ class ChatService:
                 )
                 if hint := magic_card_runtime_capabilities_prompt(self.settings):
                     dynamic_turn_parts.append(hint)
+        from app.services.execution_control import Control, intent, recent_paths
+        self._turn_control = None
+        if agent_mode_enabled:
+            paths = []
+            if intent(current_content) in {'resume', 'transform', 'deliver'}:
+                paths = recent_paths(self.db, self.workspace_id, session_id, history_before_message_id)
+            from app.services.execution_control import task_directory
+            self._turn_control = Control(current_content, paths, task_directory(self.settings, self.workspace_id, self.actor_id, session_id))
+            if self._turn_control.frozen:
+                dynamic_turn_parts.append('Delivery only: read current entry, use frontend_build for module projects, frontend_verify on exact HTML then publish with verification_id. No shell, edits or replacement projects.')
+            dynamic_turn_parts.append(
+                'Follow-up delivery: inspect existing sources first, preserve work, package rather than rewrite. '
+                'Use current chat attachments unless external sending was explicitly authorized. '
+                'Use frontend_build for module projects. HTML requires frontend_verify then publish the same path with verification_id. '
+                'Report only measured checks, distinguish console errors/warnings, interactions, visual review, FPS/p95, '
+                'full lifecycle, offline and untested items. A screenshot or boot alone is not acceptance. '
+                'Short-lived commands cannot keep servers alive; use persistent preview/jobs.'
+            )
         if require_stream_svg and not is_im:
             from app.services.rich_response import REQUIRED_STREAM_SVG_PROMPT
             dynamic_turn_parts.append(REQUIRED_STREAM_SVG_PROMPT)
@@ -4091,6 +4107,8 @@ class ChatService:
             if web_search_results_present or not durable_clock else "",
         ) if part)
         turn_blocks = [evidence_block("turn_runtime_facts", request_facts)] if request_facts else []
+        if self._turn_control:
+            turn_blocks.append(evidence_block('task_state', json.dumps(self._turn_control.state(self._prompt_origin()), ensure_ascii=False)))
         if authorized_context:
             turn_blocks.append(evidence_block("turn_evidence", authorized_context))
         if rehydration_note:
@@ -4295,6 +4313,11 @@ class ChatService:
 
     def _stream_agent_chat(self, messages, *, tools, session_id, provider_trace=None, attempt_no=None, on_start=None):
         from app.services.rich_response import rich_events
+        controller = getattr(self, '_turn_control', None)
+        if controller and controller.limited():
+            tools = None
+        elif controller and controller.frozen and tools:
+            tools = [t for t in tools if t['function']['name'] not in {'sandbox_write_file','desktop_write_file','sandbox_exec','desktop_shell_exec','desktop_run_command'}]
         self._check_execution_guard()
         if on_start is not None:
             on_start()
@@ -4369,6 +4392,9 @@ class ChatService:
                 rich_events(completion_events(), tool_names={tool.get("function", {}).get("name") for tool in (tools or [])}, allow_tool_calls=bool(tools))
             )
         finally:
+            if controller:
+                usage = getattr(self.model_provider,'last_usage',None) or {}
+                controller.tokens += sum(v for k,v in usage.items() if k in ('input_tokens','output_tokens') and isinstance(v,int) and v>0)
             diagnostics = getattr(self.model_provider, "last_prompt_cache_diagnostics", None)
             if provider_trace is not None and isinstance(diagnostics, dict) and diagnostics is not previous_diagnostics:
                 recent = provider_trace.get("prompt_cache_diagnostics", [])[-7:]
@@ -7010,6 +7036,9 @@ class ChatService:
         dependencies are preserved while adjacent read-only calls overlap.
         """
 
+        controller = getattr(self, '_turn_control', None)
+        if controller and (controller.frozen or controller.limited() or controller.count + len(tool_calls) >= 120 or len(controller.calls) >= 4):
+            return {}
         if not self.settings.agent_parallel_tools_enabled:
             return {}
         if self.tool_worker_factory is None:
@@ -7184,6 +7213,12 @@ class ChatService:
         #    stream, never other chats' tool execution. ──
         function = tool_call.get("function") if isinstance(tool_call.get("function"), dict) else {}
         name = function.get("name")
+        control = getattr(self, '_turn_control', None)
+        if control and isinstance(name, str):
+            from app.services.execution_control import arguments
+            reason = control.block(name, arguments(function))
+            if reason:
+                return self._tool_guard_failure('preserve_current_project', reason)
         if not hasattr(self, "_tool_failure_tracker"):
             self._tool_failure_tracker: dict[tuple[str, str, str], int] = {}
         failure_key = self._tool_failure_key(
@@ -7381,6 +7416,8 @@ class ChatService:
                 raise
             output, meta, sources = result
             self._record_tool_outcome_for_guard(failure_key, meta)
+            from app.services.execution_control import model_result
+            output = model_result(self, chat_session_id, tool_call, output, meta)
             output = self._register_image_tool_result(tool_call, output, meta)
             if function.get("name") == "ui_stream":
                 output = self._ui_tool_resource_feedback(output, meta)
@@ -13230,9 +13267,11 @@ class ChatService:
             .order_by(MessageStreamEvent.sequence.desc())
         )
         text_parts = [part for part in part_records if part.part_type == "text"]
-        version_content = (
-            "".join(part.content for part in text_parts) if text_parts else message.content
-        )
+        if message.role == 'assistant':
+            from app.services.tagged_output import answer_projection
+            version_content = answer_projection(part_records, message.content)
+        else:
+            version_content = ''.join(part.content for part in text_parts) if text_parts else message.content
         return MessageSnapshotView(
             id=message.id,
             workspace_id=message.workspace_id,
@@ -15439,6 +15478,8 @@ class ChatService:
                 ):
                     sequence += 1
                     yield ui_event
+                if getattr(self, '_turn_control', None):
+                    final_text = self._turn_control.finish(final_text, provider_trace)
                 first_segment, clean_full_text, extra_records, moved_records = self._splice_answer_parts(
                     final_text=final_text, text_record=text_record, message_version_id=version.id,
                 )
@@ -19313,6 +19354,8 @@ class ChatService:
                 ):
                     sequence += 1
                     yield ui_event
+                if getattr(self, '_turn_control', None):
+                    final_text = self._turn_control.finish(final_text, provider_trace)
                 first_segment, clean_full_text, extra_records, moved_records = self._splice_answer_parts(
                     final_text=final_text, text_record=text_record, message_version_id=assistant_version.id,
                 )

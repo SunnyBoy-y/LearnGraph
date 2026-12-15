@@ -112,7 +112,9 @@ def _run(shell: Path, arguments: list[str], cwd: Path, *, cwd_info=None, cancel_
     from app.core.errors import AppError
     from app.services.desktop_commands import run_command
     try:
-        result = run_command(shell, arguments, cwd, 8, output_limit=16384,
+        # Cold Windows PowerShell startup can take ~20s on a hosted VM.
+        timeout = 30 if shell.name.casefold() == 'powershell.exe' else 8
+        result = run_command(shell, arguments, cwd, timeout, output_limit=16384,
                              cwd_info=cwd_info, cancel_check=cancel_check)
     except AppError as error:
         if error.code == 'desktop_shell_launch_failed':

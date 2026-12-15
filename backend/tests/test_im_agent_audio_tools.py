@@ -63,13 +63,16 @@ def test_im_catalog_keeps_processing_tools_and_deferred_discovery(tmp_path, plat
         workspace_id=ctx.workspace_id, origin=platform))
     definitions = service._agent_tool_definitions(True, False, capability_families=set())
     names = {tool["function"]["name"] for tool in definitions}
-    assert {"transcribe_audio", "analyze_image", "create_chart", "ui_stream",
+    assert "transcribe_audio" not in names
+    assert {"analyze_image", "create_chart", "ui_stream",
             "canvas_emit_magic_card", "canvas_emit_trusted_component", "list_session_files",
             "lg_capability_search", "lg_capability_activate", "send_im_message"} <= names
     assert "show_native_widget" not in names
     assert "sandbox_exec" not in names  # No sandbox was authorized in this fixture.
     result = extensions.search_capabilities("ASR 音频转录")
-    assert any(item["descriptor"]["function_name"] == "transcribe_audio" for item in result["results"])
+    asr = next(item["descriptor"] for item in result["results"]
+               if item["descriptor"]["function_name"] == "transcribe_audio")
+    assert asr["activation_required"] and asr["capability_id"] == "runtime:transcribe_audio"
     assert runtime._execution_context.origin == platform
     service.set_execution_context(AgentExecutionContext(user_id=ctx.principal.user_id, workspace_id=ctx.workspace_id))
     app_names = {tool["function"]["name"] for tool in service._agent_tool_definitions(True, False, capability_families=set())}
@@ -153,8 +156,15 @@ def test_im_audio_runs_through_agent_tool_loop_after_automatic_asr_failure(tmp_p
 
         def stream_chat(self, messages, *args, tools=None, **kwargs):
             calls.append(messages)
-            assert "transcribe_audio" in {tool["function"]["name"] for tool in tools}
+            names = {tool["function"]["name"] for tool in tools}
             if len(calls) == 1:
+                assert "transcribe_audio" not in names and "lg_capability_activate" in names
+                yield ProviderStreamEvent("tool_calls", tool_calls=[{"id": "activate-asr", "type": "function",
+                    "function": {"name": "lg_capability_activate",
+                                 "arguments": json.dumps({"capability_ids": ["runtime:transcribe_audio"]})}}])
+                yield ProviderStreamEvent("completed", finish_reason="tool_calls")
+            elif len(calls) == 2:
+                assert "transcribe_audio" in names
                 audio = db.scalar(select(FileRecord).where(FileRecord.original_name == "voice.wav"))
                 assert audio is not None
                 assert any(audio.id in str(message.content) for message in messages)
@@ -186,7 +196,7 @@ def test_im_audio_runs_through_agent_tool_loop_after_automatic_asr_failure(tmp_p
           patch("app.services.agent_runtime.BillingService"),
           patch("app.services.durable_queue.enqueue_memory_extraction")):
         assert im.process(db, settings, row.id)
-    assert len(calls) == 2
+    assert len(calls) == 3
     asr.transcribe.assert_called_once()
     assert "测试录音转写结果" in db.get(IMOutbound, row.id).text
     db.close()

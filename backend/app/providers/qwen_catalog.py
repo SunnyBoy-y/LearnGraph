@@ -489,6 +489,7 @@ def qwen_model_defaults(
     result = _qwen_model_defaults_raw(model_id)
     if not dashscope_hosted:
         strip_dashscope_private_capabilities(result)
+        result["hosted_web_search"] = False
     return result
 
 

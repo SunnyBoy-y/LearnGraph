@@ -20,6 +20,7 @@ export interface UpdateStatus {
   package?: 'setup' | 'portable'
   check_only?: boolean
   enabled: boolean
+  service_enabled?: boolean
   current: { version: string; image?: string; compatibility?: string | null }
   repository?: string
   latest?: { version: string; notes: string; url: string; published_at: string | null; download_url?: string; prerelease?: boolean; image?: string } | null
@@ -36,7 +37,9 @@ export const getUpdateStatus = () => apiClient.get<UpdateStatus>('/updates/statu
 export const getAppVersion = () => apiClient.get<{ version: string; runtime_mode?: 'desktop' | 'docker' | 'source' }>('/version', { auth: false, workspace: false })
 export const setDesktopUpdatePolicy = (channel: 'stable' | 'prerelease', auto_check: boolean) => apiClient.post<UpdateStatus>('/updates/desktop-policy', { channel, auto_check })
 export const checkUpdates = () => apiClient.post<UpdateStatus>('/updates/check', {})
-export const setUpdatePolicy = (auto_install: boolean) => apiClient.post('/updates/policy', { auto_install })
+export type UpdatePolicyPatch = { auto_install?: boolean; service_enabled?: boolean }
+export const setUpdatePolicy = (patch: boolean | UpdatePolicyPatch) =>
+  apiClient.post('/updates/policy', typeof patch === 'boolean' ? { auto_install: patch } : patch)
 export const startUpdate = (target: { version: string } | { rollback_id: string }) =>
   apiClient.post<UpdateJob>('/updates/jobs', { ...target, request_id: createUuid() })
 

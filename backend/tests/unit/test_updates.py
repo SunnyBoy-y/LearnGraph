@@ -184,3 +184,14 @@ def test_pending_activation_still_blocks_updates(api):
         assert client.post("/api/v1/updates/jobs", json={"request_id": "a" * 16, "version": "v0.5"}).status_code == 409
         assert client.post("/api/v1/updates/policy", json={"auto_install": True}).status_code == 409
         proxy.assert_not_called()
+
+
+def test_service_enabled_policy_forwards_to_agent_without_migration_lease(api):
+    client, _, _ = api
+    with patch.object(updates, "call_agent", new_callable=AsyncMock) as proxy:
+        proxy.return_value = {"auto_install": False, "service_enabled": False}
+        response = client.post("/api/v1/updates/policy", json={"service_enabled": False})
+    assert response.status_code == 200
+    assert response.json()["service_enabled"] is False
+    proxy.assert_awaited_once_with(proxy.call_args.args[0], "POST", "/v1/policy", {"service_enabled": False})
+    assert client.post("/api/v1/updates/policy", json={}).status_code == 422

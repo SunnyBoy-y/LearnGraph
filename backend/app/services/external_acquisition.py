@@ -284,6 +284,7 @@ class PublicImageDownloadClient:
         max_bytes: int,
         timeout: float,
         referer: str | None = None,
+        github_metadata: bool = False,
     ) -> tuple[int, dict[str, str], bytes]:
         """Perform one pinned HTTP GET hop, reusing a keep-alive connection.
 
@@ -326,6 +327,10 @@ class PublicImageDownloadClient:
                     "Accept": accept,
                     "Accept-Encoding": "identity",
                 }
+                if github_metadata and host == 'api.github.com':
+                    from app.services.desktop_github import read_headers
+                    request_headers.update(read_headers('https://' + host + path, actor_id=self.actor_id,
+                                                        workspace_id=self.workspace_id))
                 if referer:
                     request_headers["Referer"] = referer
                 connection.request(
@@ -411,6 +416,8 @@ class PublicImageDownloadClient:
                 max_bytes=max_bytes,
                 timeout=float(self.settings.external_download_timeout_seconds),
                 **({"referer": referer} if referer else {}),
+                **({'github_metadata': True} if not redirects and accept == 'application/vnd.github+json'
+                   and getattr(self.settings, 'deployment_profile', None) == 'personal_desktop' else {}),
             )
             if status in REDIRECT_STATUSES:
                 location = headers.get("location")

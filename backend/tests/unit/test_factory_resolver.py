@@ -126,21 +126,19 @@ class TestMCPAdapterDirect:
         from app.services.mcp_skills import MCPAndSkillService
 
         service = MCPAndSkillService.__new__(MCPAndSkillService)
-        service.settings = SimpleNamespace(
-            effective_host_bridge_url=None,
-            effective_host_access_mode="direct",
-            deployment_profile="self_hosted_team",
-            host_bridge_token_file=None,
-            mcp_stdio_runner_enabled=False,
-        )
+        service.settings = Settings(_env_file=None, deployment_profile="self_hosted_team",
+                                    host_access_mode="direct", mcp_allowed_private_hosts=[])
         return service
 
-    def test_http_mcp_endpoint_rewritten_to_host_docker(self, docker_host_dns) -> None:
+    def test_http_mcp_endpoint_rewritten_to_host_docker(self, docker_host_dns, monkeypatch) -> None:
+        monkeypatch.setattr("app.core.config.running_in_container", lambda: True)
         service = self._service()
         server = SimpleNamespace(
             id="srv-test",
             server_key="local-mcp",
             auth_reference=None,
+            headers_ciphertext=None,
+            connection_json={},
             endpoint_url="http://127.0.0.1:34871/mcp",
             transport="streamable_http",
             timeout_ms=5000,

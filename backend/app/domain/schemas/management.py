@@ -954,7 +954,7 @@ class ProviderModelCapabilityUpdateRequest(BaseModel):
         "thinking",
     ] = "reasoning_effort"
     thinking_required: bool = False
-    hosted_web_search: bool = False
+    hosted_web_search: bool = True
     hosted_web_fetch: bool = False
     hosted_image_search: bool = False
     supports_image_input: bool = False
@@ -975,8 +975,8 @@ class ProviderModelCapabilityUpdateRequest(BaseModel):
     ] = "user_declared"
     context_window_confidence: Literal["confirmed", "inferred", "unknown"] = "unknown"
     max_output_tokens: int = Field(default=4_096, ge=1, le=1_000_000)
-    chat_compaction_ratio: float = Field(default=0.8, ge=0.1, le=1.0)
-    agent_compaction_ratio: float = Field(default=0.78, ge=0.1, le=1.0)
+    chat_compaction_ratio: float = Field(default=0.9, ge=0.1, le=1.0)
+    agent_compaction_ratio: float = Field(default=0.9, ge=0.1, le=1.0)
 
     @model_validator(mode="after")
     def validate_context_limits(self) -> "ProviderModelCapabilityUpdateRequest":

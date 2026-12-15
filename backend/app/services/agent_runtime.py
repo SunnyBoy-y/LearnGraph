@@ -419,6 +419,8 @@ class AgentToolRuntime:
             definitions.extend(native_preview_definitions())
             from app.services.desktop_code_files import definitions as native_code_definitions
             definitions.extend(native_code_definitions())
+            from app.services.code_symbols import definitions as symbol_definitions
+            definitions.extend(symbol_definitions())
             from app.services.desktop_coding import definitions as coding_command_definitions
             definitions.extend(coding_command_definitions(self.settings))
         # Result recovery also applies to large non-sandbox tool results and
@@ -533,6 +535,8 @@ class AgentToolRuntime:
             definitions.append(BROWSER_READ_TOOL)
             definitions.extend(self.sandbox.agent_tool_definitions())
         if (self.sandbox is not None and self.sandbox_authorized) or desktop_shell.enabled(self):
+            from app.services.frontend_evidence import definitions as frontend_definitions
+            definitions.extend(frontend_definitions())
             from app.services.skill_script_runtime import skill_script_tool_definition
             if any(item.has_scripts for item in getattr(self.extensions, "_authorized_packages", lambda: [])()):
                 definitions.append(skill_script_tool_definition(native=desktop_shell.enabled(self)))
@@ -3639,6 +3643,12 @@ class AgentToolRuntime:
 
             if assistant_version_id and name.startswith("desktop_") and desktop_turn_cancelled():
                 return json.dumps({"error": "desktop_turn_cancelled"}), {"status": "cancelled"}, []
+            from app.services import code_symbols
+            if name in code_symbols.NAMES:
+                return code_symbols.execute(self,name,arguments,chat_session_id,source_message_id)
+            if name in {'frontend_build','frontend_verify'}:
+                from app.services.frontend_evidence import execute as frontend_execute
+                return frontend_execute(self,name,arguments,chat_session_id,source_message_id,desktop_turn_cancelled)
             if name == desktop_shell.TOOL:
                 return desktop_shell.execute(self, arguments, turn_id=source_message_id)
             if name == desktop_commands.TOOL:
@@ -4197,6 +4207,8 @@ class AgentToolRuntime:
                     meta["summary"] = result["summary"]
                 if result.get("file_id"):
                     meta["file_id"] = result.get("file_id")
+                if name == 'sandbox_publish_file' and result.get('verification'):
+                    meta['verification'] = result['verification']
                 if name == "sandbox_search_web":
                     from app.services.web_evidence import normalize_web_evidence
                     sources = normalize_web_evidence(result.get("results", []),
@@ -7546,6 +7558,9 @@ class AgentToolRuntime:
 
         if name == "canvas_get_render_contract":
             contract = get_render_contract(arguments if isinstance(arguments, dict) else None)
+            from app.services import desktop_shell
+            contract['runtime'] = 'desktop_native' if desktop_shell.enabled(self) else (
+                'docker_sandbox' if self.sandbox is not None and self.sandbox_authorized else 'web')
             return self._success(
                 contract,
                 {

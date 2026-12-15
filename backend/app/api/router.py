@@ -12,6 +12,7 @@ from app.api.routers import (
     components,
     dashboard,
     deployment,
+    desktop_github,
     document_learning,
     fetch_authorizations,
     egress_approvals,
@@ -69,6 +70,7 @@ api_router = APIRouter(prefix=API_PREFIX)
 api_groups = (
     health.router,
     deployment.router,
+    desktop_github.router,
     updates.router,
     workspace_search.router,
     artifact_gateway.router,

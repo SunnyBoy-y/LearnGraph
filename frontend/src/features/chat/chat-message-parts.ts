@@ -1,4 +1,5 @@
 import { tx as translateUi } from '@/lib/i18n'
+import { splitLegacyOutput } from "./legacy-tagged-output";
 import { webActivityLabel } from "@/lib/web-activity";
 import { recoverDesktopDiagrams } from "./desktop-diagrams";
 import {
@@ -192,7 +193,8 @@ export function isHostAgentBoilerplate(part: MessagePart): boolean {
 
 /** Model-authored intermediate narration promoted before tool rounds. */
 export function isPlanNarrationPart(part: MessagePart): boolean {
-  return part.type === "text" && part.data?.kind === "plan_narration";
+  return part.type === "text" && ["plan_narration", "progress", "commentary"]
+    .includes(String(part.data?.kind));
 }
 
 /** Text part explicitly marked by the backend as the final answer start. */
@@ -279,7 +281,7 @@ export function partitionMessageParts(parts: MessagePart[]): {
   answerParts: MessagePart[];
 } {
   const { parts: reconciled, entriesByPartId } = reconcileArtifacts(
-    parts.filter((part) => !isEmptyFileArtifactPart(part)),
+    parts.filter((part) => !isEmptyFileArtifactPart(part)).flatMap(splitLegacyOutput),
   );
   const ordered = orderedMessageParts(reconciled);
   const chainParts: MessagePart[] = [];
@@ -289,7 +291,7 @@ export function partitionMessageParts(parts: MessagePart[]): {
     if (isPlaceholderAcknowledgement(part) || isHostAgentBoilerplate(part)) {
       continue;
     }
-    if (isChainPart(part)) {
+    if (isChainPart(part) || isPlanNarrationPart(part)) {
       chainParts.push(part);
       continue;
     }
@@ -498,7 +500,7 @@ export function groupPartsForDisplay(
   options?: DisplayGroupOptions,
 ): DisplaySegment[] {
   const { parts: reconciled, entriesByPartId } = reconcileArtifacts(
-    parts.filter((part) => !isEmptyFileArtifactPart(part)),
+    parts.filter((part) => !isEmptyFileArtifactPart(part)).flatMap(splitLegacyOutput),
   );
   const ordered = placeRichResponseParts(orderedMessageParts(reconciled));
   const ordinalFlow = options?.live || ordered.some(part => part.data?.answer_flow === "ordinal");
@@ -533,7 +535,7 @@ export function groupPartsForDisplay(
     // Reasoning + tools + agent steps always fold into the thinking chain,
     // no matter where in the stream they were emitted (trailing reasoning
     // summaries included).
-    if (isChainPart(part)) {
+    if (isChainPart(part) || isPlanNarrationPart(part)) {
       processParts.push(part);
       continue;
     }

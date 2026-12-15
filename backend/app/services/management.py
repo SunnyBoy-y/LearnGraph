@@ -409,7 +409,7 @@ class ProviderService:
                 "thinking_mapping": {"off": None},
                 "default_thinking_mode": "off",
                 "reasoning_parameter": "reasoning_effort",
-                "hosted_web_search": False,
+                "hosted_web_search": True,
                 "default_search_route": "auto",
                 "capability_source": "official_catalog",
                 "supports_agent_tools": True,
@@ -423,7 +423,7 @@ class ProviderService:
                 "thinking_mapping": {"off": None},
                 "default_thinking_mode": "off",
                 "reasoning_parameter": "reasoning_effort",
-                "hosted_web_search": False,
+                "hosted_web_search": True,
                 "default_search_route": "auto",
                 "capability_source": "official_catalog",
                 "supports_agent_tools": True,
@@ -3630,7 +3630,7 @@ class ProviderService:
             "reasoning_parameter": capabilities.get(
                 "reasoning_parameter", "reasoning_effort"
             ),
-            "hosted_web_search": False,
+            "hosted_web_search": capabilities.get("hosted_web_search", True) is True,
             "supports_image_input": capabilities.get("supports_image_input") is True,
             "default_search_route": capabilities.get("default_search_route", "auto"),
             "capability_source": capabilities.get("capability_source", "official_catalog"),
