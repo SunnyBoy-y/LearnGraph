@@ -5,8 +5,6 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-val webShell = providers.gradleProperty("webShell").orNull == "true"
-
 android {
     namespace = "com.learngraph.mobile"
     compileSdk = 35
@@ -16,9 +14,8 @@ android {
         minSdk = 23
         targetSdk = 35
         // Camera WebShell releases increment both values independently of the desktop VERSION.
-        versionCode = if (webShell) 45 else 38
-        versionName = if (webShell) "0.16.7" else "0.18.5"
-        buildConfigField("boolean", "WEB_SHELL", webShell.toString())
+        versionCode = 45
+        versionName = "0.16.7"
     }
 
     buildTypes {
@@ -56,9 +53,7 @@ android {
         compose = true
         buildConfig = true
     }
-    if (webShell) {
-        androidResources.ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!*~:renderer"
-    }
+    androidResources.ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!*~:renderer"
 }
 
 dependencies {
@@ -68,7 +63,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.navigation:navigation-compose:2.8.5")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
@@ -90,17 +84,4 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
-}
-
-val verifySharedRendererAssets by tasks.registering {
-    doLast {
-        if (webShell) return@doLast
-        val renderer = file("src/main/assets/renderer")
-        check(renderer.resolve("native-renderer.html").isFile && renderer.resolve("native-app.html").isFile && renderer.resolve("manifest-native.json").isFile) {
-            "Build the shared renderer first: node mobile/scripts/build-native-renderer.mjs (install frontend dependencies with npm ci)."
-        }
-    }
-}
-tasks.configureEach {
-    if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(verifySharedRendererAssets)
 }

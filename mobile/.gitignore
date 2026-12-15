@@ -13,14 +13,10 @@ dist/
 .externalNativeBuild/
 .cxx/
 
-# Capacitor / Android 构建产物（android/ 原生壳本身入库，只忽略生成物）
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
-android/capacitor-cordova-android-plugins/build/
+# 旧工作区残留的本地 Gradle 缓存和产物
+/android/
 
-# 原生版（mobile/native/）构建产物
+# Android 相机版构建产物
 native/.gradle/
 native/.kotlin/
 native/build/

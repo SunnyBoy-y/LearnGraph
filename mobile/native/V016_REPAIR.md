@@ -35,13 +35,13 @@
 ./gradlew.bat :app:testDebugUnitTest :app:assembleCompact
 ```
 
-Compact 产物是 `app/build/outputs/apk/compact/app-compact.apk`，使用本机 Debug key，仅供本地测试；正式发布应使用自己的发布密钥。
+Compact 产物是 `app/build/outputs/apk/compact/app-arm64-v8a-compact.apk`，使用本机 Debug key，仅供本地测试；正式发布应使用自己的发布密钥。
 
 ## 独立真机回归
 
 ```powershell
 ./gradlew.bat :app:assembleDebug '-PvalidationApplicationIdSuffix=.v016repair'
-adb install -r -g app/build/outputs/apk/debug/app-debug.apk
+adb install -r -g app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
 ```
 
 回仓库根目录运行：

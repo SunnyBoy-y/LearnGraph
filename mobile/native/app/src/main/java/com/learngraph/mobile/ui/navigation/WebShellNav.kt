@@ -22,7 +22,7 @@ import com.learngraph.mobile.util.ShortcutActions
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-/** The 0.16 web client remains independent from the native conversation UI. */
+/** Start on the saved server or show the connection screen. */
 @Composable
 fun WebShellNav(startAtConnect: Boolean) {
     val context = LocalContext.current
@@ -80,12 +80,11 @@ fun WebShellNav(startAtConnect: Boolean) {
         composable("web") {
             WebAppScreen(
                 initialAuth = auth,
-                remoteOnly = true,
                 navigationEpoch = epoch,
                 onOpenConnectionSettings = { openConnection() },
                 onConnectionError = { openConnection(it) },
                 onLoadFailed = { openConnection("网页加载失败，请检查网络或修改服务器地址") },
-                onBackToNative = { (context as? android.app.Activity)?.finish() },
+                onExit = { (context as? android.app.Activity)?.finish() },
                 onOpenDownloads = { nav.navigate("downloads") },
             )
         }

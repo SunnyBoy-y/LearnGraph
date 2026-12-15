@@ -105,12 +105,8 @@ import java.util.UUID
 fun WebAppScreen(
     onOpenDownloads: () -> Unit,
     onLoadFailed: () -> Unit,
-    onBackToNative: () -> Unit,
-    sessionId: String? = null,
-    initialFeature: String? = null,
+    onExit: () -> Unit,
     initialAuth: AuthStore.AuthState = AuthStore.AuthState(),
-    resumeCheckEpoch: Int = 0,
-    remoteOnly: Boolean = false,
     navigationEpoch: Int = 0,
     onOpenConnectionSettings: (() -> Unit)? = null,
     onConnectionError: ((String) -> Unit)? = null,
@@ -159,8 +155,8 @@ fun WebAppScreen(
         loadingDocument = false
         if (onConnectionError != null) onConnectionError(message) else onLoadFailed()
     }
-    LaunchedEffect(remoteOnly, authState.baseUrl) {
-        if (!remoteOnly || authState.baseUrl.isBlank()) return@LaunchedEffect
+    LaunchedEffect(authState.baseUrl) {
+        if (authState.baseUrl.isBlank()) return@LaunchedEffect
         try {
             // A service worker can serve a cached HTTP 200 while the server is down.
             // Probe outside WebView's cache without delaying the saved webpage.
@@ -176,7 +172,7 @@ fun WebAppScreen(
         }
     }
     LaunchedEffect(loadGeneration) {
-        if (remoteOnly && loadingDocument) {
+        if (loadingDocument) {
             delay(25_000)
             if (loadingDocument) failConnection("连接超时，请检查网络或修改服务器地址")
         }
@@ -213,13 +209,12 @@ fun WebAppScreen(
     val hapticOwner = remember { Haptics.newOwnerToken("web") }
     DisposableEffect(hapticOwner) { onDispose { Haptics.releaseOwner(context, hapticOwner) } }
 
-    var offlineDocumentActive by remember { mutableStateOf(false) }
     var knownWebClientVersion by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(resumeCheckEpoch, webViewRef.value) {
+    LaunchedEffect(webViewRef.value) {
         val view = webViewRef.value ?: return@LaunchedEffect
         val current = authState
         val currentUrl = view.url ?: return@LaunchedEffect
-        if (!NativeRendererPolicy.shouldRevalidateOnResume(currentUrl, current.baseUrl, offlineDocumentActive)) return@LaunchedEffect
+        if (!NativeRendererPolicy.shouldRevalidateOnResume(currentUrl, current.baseUrl, false)) return@LaunchedEffect
         val response = runCatching { app.api.getWebClientVersion() }.getOrNull() ?: return@LaunchedEffect
         val prior = knownWebClientVersion
         val version = runCatching {
@@ -313,7 +308,7 @@ fun WebAppScreen(
         val wv = webViewRef.value
         if (wv != null && wv.canGoBack()) {
             wv.goBack()        } else {
-            leaveWeb(onBackToNative)
+            leaveWeb(onExit)
         }
     }
 
@@ -472,22 +467,9 @@ fun WebAppScreen(
                             sessionState.install(this, app.api.baseUrl) { authState }
                             webViewClient = object : WebViewClient() {
                                 private var loadFailed = false
-                                private var offlineFallbackUrl: String? = null
 
                                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                                    publicAssets.intercept(request)?.let { return it }
-                                    if (remoteOnly) return null
-                                    val current = authState
-                                    if (current.token != app.api.token || current.workspaceId != app.api.workspaceId ||
-                                        !NativeRendererPolicy.sameOrigin(current.baseUrl, app.api.baseUrl)) return null
-                                    val requested = request.url.toString()
-                                    return NativeWebAssets.response(
-                                        ctx,
-                                        request,
-                                        app.api.baseUrl,
-                                        current,
-                                        offlineDocument = request.isForMainFrame && requested == offlineFallbackUrl,
-                                    )
+                                    return publicAssets.intercept(request)
                                 }
 
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -522,17 +504,13 @@ fun WebAppScreen(
                                         wakeShareConsumer(view)
                                     }
                                     try {
-                                        if (!offlineDocumentActive) {
-                                            NativeRendererPolicy.recordServedWebShell(url, app.api.baseUrl)
-                                        }
-                                        if (!offlineDocumentActive) {
-                                            scope.launch {
-                                                runCatching { app.api.getWebClientVersion() }.getOrNull()
-                                                    ?.body?.let { body ->
-                                                        org.json.JSONObject(body).optString("version")
-                                                            .takeIf { it.isNotBlank() }
-                                                    }?.let { knownWebClientVersion = it }
-                                            }
+                                        NativeRendererPolicy.recordServedWebShell(url, app.api.baseUrl)
+                                        scope.launch {
+                                            runCatching { app.api.getWebClientVersion() }.getOrNull()
+                                                ?.body?.let { body ->
+                                                    org.json.JSONObject(body).optString("version")
+                                                        .takeIf { it.isNotBlank() }
+                                                }?.let { knownWebClientVersion = it }
                                         }
                                         syncLoginState(view)
                                         if (url != null && NativeRendererPolicy.workspaceDestination(url, app.api.baseUrl, app.api.workspaceId.orEmpty()) != null) {
@@ -567,11 +545,9 @@ fun WebAppScreen(
                                     super.onPageStarted(view, url, favicon)
                                     loadingDocument = true
                                     loadGeneration++
-                                    offlineDocumentActive = url != null && url == offlineFallbackUrl
                                     activityScope?.let { sidebarActivity.releaseOwner(it, documentOwner) }
                                     documentOwner = UUID.randomUUID().toString()
                                     loadFailed = false
-                                    if (url != offlineFallbackUrl) offlineFallbackUrl = null
                                     documentFailed = false
                                     nativeSpeech.pageStarted()
                                     micBridge.dispose()
@@ -589,41 +565,13 @@ fun WebAppScreen(
                                         loadFailed = true
                                         documentFailed = true
                                         offline = true
-                                        if (remoteOnly) {
-                                            failConnection("无法打开网页，请检查网络和服务器地址（${error.errorCode}）")
-                                            return
-                                        }
-                                        val failedUrl = request.url.toString()
-                                        val current = authState
-                                        if (error.errorCode !in setOf(
-                                                WebViewClient.ERROR_UNSUPPORTED_SCHEME,
-                                                WebViewClient.ERROR_HOST_LOOKUP,
-                                            ) &&
-                                            NativeRendererPolicy.canUseOfflineApplication(
-                                                failedUrl, app.api.baseUrl, current.workspaceId.orEmpty(),
-                                            )
-                                        ) {
-                                            offlineFallbackUrl = failedUrl
-                                            offlineDocumentActive = true
-                                            view.postDelayed({
-                                                if (offlineFallbackUrl == failedUrl && view.url == failedUrl) {
-                                                    android.widget.Toast.makeText(
-                                                        ctx,
-                                                        "服务器暂不可达，已打开离线界面",
-                                                        android.widget.Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                }
-                                            }, 1_500)
-                                            view.loadUrl(failedUrl)
-                                        } else {
-                                            onLoadFailed()
-                                        }
+                                        failConnection("无法打开网页，请检查网络和服务器地址（${error.errorCode}）")
                                     }
                                 }
 
                                 override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                                     super.onReceivedHttpError(view, request, response)
-                                    if (remoteOnly && request.isForMainFrame && !loadFailed) {
+                                    if (request.isForMainFrame && !loadFailed) {
                                         loadFailed = true
                                         failConnection("服务器返回 HTTP ${response.statusCode}，请检查或更改地址")
                                     }
@@ -631,7 +579,7 @@ fun WebAppScreen(
 
                                 override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                                     handler.cancel()
-                                    if (remoteOnly && !loadFailed && error.url == view.url) {
+                                    if (!loadFailed && error.url == view.url) {
                                         loadFailed = true
                                         failConnection("服务器安全证书异常，请检查 HTTPS 地址和证书")
                                     }
@@ -810,31 +758,7 @@ fun WebAppScreen(
                             knownWebClientVersion = null
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
                             PhotoCapture.setWebView(this)
-                            val workspace = app.api.workspaceId
-                            val featureTarget = if (!workspace.isNullOrBlank() && initialFeature != null) NativeRendererPolicy.featureUrl(app.api.baseUrl, workspace, initialFeature) else null
-                            val target = if (featureTarget != null) {
-                                featureTarget
-                            } else if (!sessionId.isNullOrBlank() && !workspace.isNullOrBlank()) {
-                                Uri.parse(app.api.baseUrl).buildUpon().appendPath("w").appendPath(workspace)
-                                    .appendPath("chat").appendPath(sessionId).build().toString()
-                            } else resumeUrl ?: sessionState.restore(authState) ?: app.api.baseUrl
-                            // Establish native identity before remote application JavaScript can run.
-                            // Both stores are required: the web auth store reads sessionStorage first.
-                            val handoff = org.json.JSONObject().apply {
-                                put("learngraph.access_token", app.api.token ?: org.json.JSONObject.NULL)
-                                put("learngraph.workspace_id", app.api.workspaceId ?: org.json.JSONObject.NULL)
-                                put("learngraph.device_id", app.api.deviceId)
-                                put("learngraph.user_id", authState.userId ?: org.json.JSONObject.NULL)
-                                put("learngraph.username", authState.username ?: org.json.JSONObject.NULL)
-                                put("learngraph.display_name", authState.displayName ?: org.json.JSONObject.NULL)
-                                put("learngraph.session_id", authState.sessionId ?: org.json.JSONObject.NULL)
-                                put("learngraph.avatar_url", org.json.JSONObject.NULL)
-                                put("learngraph.must_change_password", org.json.JSONObject.NULL)
-                            }.toString().replace("<", "\\u003c")
-                            val quotedTarget = org.json.JSONObject.quote(target).replace("<", "\\u003c")
-                            val bootstrap = """<!doctype html><meta charset="utf-8"><script>(function(){var a=$handoff;Object.keys(a).forEach(function(k){[localStorage,sessionStorage].forEach(function(s){if(a[k]===null)s.removeItem(k);else s.setItem(k,a[k]);});});location.replace($quotedTarget);})()</script>"""
-                            if (remoteOnly) loadUrl(target)
-                            else loadDataWithBaseURL(app.api.baseUrl, bootstrap, "text/html", "UTF-8", null)
+                            loadUrl(resumeUrl ?: sessionState.restore(authState) ?: app.api.baseUrl)
                         }
                     },
                     update = { },

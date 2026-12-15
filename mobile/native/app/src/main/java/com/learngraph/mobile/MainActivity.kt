@@ -13,7 +13,7 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.edit
 import androidx.fragment.app.FragmentActivity
 import com.learngraph.mobile.notify.ReplyNotifier
-import com.learngraph.mobile.ui.navigation.AppNav
+import com.learngraph.mobile.ui.navigation.WebShellNav
 import com.learngraph.mobile.ui.theme.LearnGraphTheme
 import com.learngraph.mobile.ui.components.WebMotionConfig
 import com.learngraph.mobile.ui.components.installWebCssMotionClock
@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import androidx.core.content.ContextCompat
 
 /**
- * LearnGraph 原生版入口。
+ * LearnGraph 相机版入口。
  *
  * 异形屏适配：
  *  - enableEdgeToEdge()：状态栏/导航栏透明，内容全屏延伸（API 35 起系统强制）
@@ -74,12 +74,12 @@ class MainActivity : FragmentActivity() {
 
         val shortcut = intent?.getStringExtra("lg.shortcut")
         if (shortcut == ShortcutActions.ACTION_CONNECT) {
-            // 切换服务器：直接回连接页（AppNav 默认从 connect 开始）
+            // 切换服务器：直接回连接页（WebShellNav 默认从 connect 开始）
             ReplyNotifier.start(this)
             requestNotifPermissionIfNeeded()
             setContent {
                 LearnGraphTheme {
-                    WebMotionConfig { AppNav(startAtConnect = true) }
+                    WebMotionConfig { WebShellNav(startAtConnect = true) }
                 }
             }
             return
@@ -98,7 +98,7 @@ class MainActivity : FragmentActivity() {
         requestNotifPermissionIfNeeded()
         setContent {
             LearnGraphTheme {
-                WebMotionConfig { AppNav() }
+                WebMotionConfig { WebShellNav(startAtConnect = false) }
             }
         }
     }

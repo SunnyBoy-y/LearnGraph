@@ -3,37 +3,16 @@
   "private": true,
   "version": "0.16.7",
   "type": "module",
-  "description": "LearnGraph Android 原生客户端：Compose 聊天、本地缓存、条件同步与系统 WebView 功能兼容",
+  "description": "LearnGraph Android 相机优化版，使用服务器 Web 界面和本机相机、语音、下载能力",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "typecheck": "tsc -b",
-    "preview": "vite preview",
-    "cap:sync": "cap sync android",
-    "cap:add:android": "cap add android",
-    "cap:open:android": "cap open android",
-    "apk:camera": "node scripts/android-build.mjs camera",
+    "build": "node scripts/android-build.mjs compact",
+    "apk": "npm run build",
+    "apk:camera": "npm run build",
+    "apk:compact": "npm run build",
     "apk:debug": "node scripts/android-build.mjs debug",
-    "apk:compact": "node scripts/android-build.mjs compact",
+    "apk:webshell": "npm run apk:debug",
     "apk:release": "node scripts/android-build.mjs release",
-    "test:native": "node scripts/android-build.mjs test",
-    "apk:legacy": "cd android && ./gradlew assembleDebug",
-    "apk:webshell": "node scripts/android-build.mjs webshell"
-  },
-  "dependencies": {
-    "@capacitor/android": "^7.0.0",
-    "@capacitor/core": "^7.0.0",
-    "@capacitor/preferences": "^7.0.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "zustand": "^5.0.5"
-  },
-  "devDependencies": {
-    "@capacitor/cli": "^7.0.0",
-    "@types/react": "^19.1.0",
-    "@types/react-dom": "^19.1.0",
-    "@vitejs/plugin-react": "^4.5.0",
-    "typescript": "~5.8.3",
-    "vite": "^6.3.5"
+    "test": "node scripts/android-build.mjs test",
+    "test:native": "npm test"
   }
 }
