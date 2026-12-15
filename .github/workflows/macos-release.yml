@@ -123,8 +123,11 @@ jobs:
             -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "$keychain_password" "$keychain"
-          security list-keychains -d user -s "$keychain" \
-            $(security list-keychains -d user | tr -d '"')
+          keychains=("$keychain")
+          while IFS= read -r path; do
+            if [[ -n "$path" ]]; then keychains+=("$path"); fi
+          done < <(security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"$//')
+          security list-keychains -d user -s "${keychains[@]}"
           security default-keychain -s "$keychain"
           security find-identity -v -p codesigning "$keychain"
 
