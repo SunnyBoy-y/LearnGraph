@@ -11,7 +11,7 @@ import datetime as dt
 import hmac
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import secrets
 import subprocess
@@ -64,7 +64,7 @@ root=Path(os.environ.get('LEARNGRAPH_DATABASE_MIGRATION_STATE_DIR') or '/data/da
 if (root/'active.json').exists():
     raise RuntimeError('PostgreSQL activation forbids the legacy SQLite updater')
 job=json.loads((root/'job.json').read_text()) if (root/'job.json').exists() else {}
-if job and job.get('state') not in ('CANCELLED','COMPLETED'):
+if job and job.get('state') not in ('CANCELLED','COMPLETED','FAILED'):
     raise RuntimeError('Database migration is in progress')
 url=os.environ.get('LEARNGRAPH_DATABASE_URL','sqlite:////data/learngraph.db')
 if not url.startswith('sqlite:///'):
@@ -73,6 +73,9 @@ src=sqlite3.connect(Path(url[10:]).resolve().as_uri()+'?mode=ro',uri=True)
 try:
     fenced=src.execute("SELECT 1 FROM sqlite_master WHERE name='_lg_database_fence'").fetchone()
     row=src.execute('SELECT sealed FROM _lg_database_fence WHERE singleton=1').fetchone() if fenced else None
+    if job.get('state') == 'FAILED':
+        if fenced and not row or src.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name GLOB '_lg_capture_*'").fetchone():
+            raise RuntimeError('SQLite capture is still active')
     if row and row[0]:
         raise RuntimeError('Sealed SQLite cannot be used as the primary database')
 except BaseException:
@@ -89,6 +92,7 @@ class Agent:
         if not re.fullmatch(r"[a-z0-9][a-z0-9./_-]*", image):
             raise ValueError("Image must be a registry/repository without a tag")
         self.root = root.resolve()
+        self.host_root: Path | PureWindowsPath | None = None
         self.repository, self.image, self.timeout = repository, image, timeout
         self.backup_timeout = backup_timeout
         self.state_dir = self.root / "data" / "updater"
@@ -122,10 +126,41 @@ class Agent:
     def save(self) -> None:
         atomic_json(self.state_file, self.state)
 
+    def configure_sidecar(self) -> None:
+        self.override = self.state_dir / "images.json"
+        own = json.loads(self.command(["inspect", os.environ["HOSTNAME"]]))[0]
+        labels = own["Config"]["Labels"]
+        project = labels.get("com.docker.compose.project")
+        directory = labels.get("com.docker.compose.project.working_dir", "")
+        host = PureWindowsPath(directory) if PureWindowsPath(directory).drive else Path(directory)
+        if (not host.is_absolute() or not project or project != os.environ.get("COMPOSE_PROJECT_NAME")
+                or labels.get("com.docker.compose.service") != "release-updater"):
+            raise UpdateError("无法确认更新器所属的 Compose 项目")
+        mounts = {item["Destination"]: item["Source"] for item in own["Mounts"] if item["Type"] == "bind"}
+        for name in self.compose_files:
+            source = mounts.get(str(self.root / name))
+            expected = host / name
+            if source and type(host)(source) == expected:
+                continue
+            # Docker Desktop may expose the VM path instead of the drive path.
+            if isinstance(expected, PureWindowsPath) and re.fullmatch(r"[A-Za-z]:", expected.drive):
+                vm_path = Path("/run/desktop/mnt/host", expected.drive[0].lower(), *expected.parts[1:])
+                if source == vm_path.as_posix():
+                    continue
+            raise UpdateError("更新器挂载的 Compose 文件与部署目录不一致")
+        self.host_root = host
+
     def command_environment(self) -> dict[str, str]:
         env = os.environ.copy()
         if not env.get("COMPOSE_PROJECT_NAME"):
             env.pop("COMPOSE_PROJECT_NAME", None)
+        if self.host_root:
+            # Relative bind sources belong to the daemon host, not the sidecar.
+            token = env.get("LEARNGRAPH_HOST_BRIDGE_TOKEN_FILE") or "data/host-bridge/token"
+            env["LEARNGRAPH_HOST_BRIDGE_TOKEN_FILE"] = str(self.host_root / token)
+            data = env.get("LEARNGRAPH_DATA_DIR", "")
+            if data.startswith(("./", "../", ".\\", "..\\")):
+                env["LEARNGRAPH_DATA_DIR"] = str(self.host_root / data)
         return env
 
     def command_failed(self, result) -> None:
@@ -144,6 +179,8 @@ class Agent:
             raise UpdateError("Docker 命令不可用或超时，请检查更新器宿主机日志", 503) from exc
         if result.returncode:
             self.command_failed(result)
+            if args[:2] == ["manifest", "inspect"] and re.search(r"manifest unknown|no such manifest", result.stderr, re.I):
+                raise UpdateError("镜像尚未发布", 404)
             # Docker diagnostics can contain environment values. Do not return
             # stderr to the browser or persist it in a public job record.
             raise UpdateError(f"Docker {args[0]} 执行失败，请在宿主机检查 Docker/镜像权限", 503)
@@ -204,10 +241,12 @@ class Agent:
             has_update = False
         if latest:
             latest['image'] = f"{self.image}:{latest['version']}"
+        image_pending = bool(has_update and latest["version"] == state.get("pending_image"))
         service_enabled = bool(state.get("service_enabled", True))
         result = {"enabled": service_enabled, "service_enabled": service_enabled, "check_only": not service_enabled,
-                  "runtime_mode": "docker", "repository": self.repository, "current": current,
-                  "latest": latest, "has_update": has_update, "auto_install": state["auto_install"],
+                  "runtime_mode": "docker", "optional_backup": True, "repository": self.repository, "current": current,
+                  "latest": latest, "has_update": has_update and not image_pending, "image_pending": image_pending,
+                  "auto_install": state["auto_install"],
                   "checked_at": state["checked_at"], "check_error": state["check_error"],
                   "deployment_error": error, "jobs": list(reversed(state["jobs"]))}
         if not service_enabled:
@@ -271,8 +310,21 @@ class Agent:
                     self.state.update(check_error="GitHub Release 检查失败，请检查网络", checked_at=now())
                     self.save()
                 return
+            pending = None
+            if self.state["releases"]:
+                tag = self.state["releases"][0]["version"]
+                try:
+                    if version(tag) > version(self.current()["version"]):
+                        self.command(["manifest", "inspect", f"{self.image}:{tag}"], 12)
+                except UpdateError as exc:
+                    # Only a definitive missing tag should suppress installation.
+                    # Registry timeouts may still allow a pull via the daemon.
+                    if exc.status == 404:
+                        pending = tag
+                except ValueError:
+                    pass
             with self.lock:
-                self.state.update(check_error=None, checked_at=now())
+                self.state.update(check_error=None, checked_at=now(), pending_image=pending)
                 self.save()
 
     def active(self) -> bool:
@@ -294,7 +346,9 @@ class Agent:
             }
 
     def submit(self, target: str | None = None, rollback_id: str | None = None,
-               request_id: str | None = None) -> dict:
+               request_id: str | None = None, *, backup_before_update: bool = True) -> dict:
+        if type(backup_before_update) is not bool or (rollback_id and not backup_before_update):
+            raise UpdateError("Invalid backup_before_update", 422)
         with self.lock:
             if request_id:
                 existing = next((j for j in self.state["jobs"] if j.get("request_id") == request_id), None)
@@ -312,13 +366,15 @@ class Agent:
                 target = rollback["previous_version"]
                 # A deliberate downgrade must not be undone by the next poll.
                 self.state["auto_install"] = False
+            elif target and target == self.state.get("pending_image"):
+                raise UpdateError("该版本的 Docker 镜像尚未就绪，请稍后重新检查更新")
             elif self.state.get('check_error'):
                 raise UpdateError('请先重新检查 GitHub Release，不能使用过期的版本列表升级')
             elif not any(release["version"] == target for release in self.state["releases"]):
                 raise UpdateError("目标必须是已检测到的正式 GitHub Release", 422)
             job = {"id": secrets.token_hex(12), "request_id": request_id, "target_version": target,
                    "kind": "rollback" if rollback else "update", "status": "queued", "created_at": now(),
-                   "message": "任务已排队", "rollback_id": rollback_id}
+                   "message": "任务已排队", "rollback_id": rollback_id, "backup_before_update": backup_before_update}
             self.state["jobs"].append(job)
             self.save()  # Persist acceptance before the HTTP response / worker.
             threading.Thread(target=self.execute, args=(job["id"],), daemon=True).start()
@@ -350,7 +406,10 @@ class Agent:
         for service, container in containers.items():
             labels = container["Config"].get("Labels", {})
             directory = labels.get("com.docker.compose.project.working_dir", "")
-            if not directory or Path(directory).resolve() != self.root:
+            # Compose stamps the caller's directory, which changes after the
+            # first sidecar replacement. Both must still pass config-hash.
+            from_host = self.host_root and type(self.host_root)(directory) == self.host_root
+            if not directory or (not from_host and Path(directory).resolve() != self.root):
                 raise UpdateError("Compose 工作目录与运行中的部署不一致，已拒绝更新")
             if hashes.get(service) != labels.get("com.docker.compose.config-hash"):
                 raise UpdateError(f"{service} 的 Compose 配置与运行中容器不同；请恢复原文件/环境并先同步部署")
@@ -467,7 +526,7 @@ finally:
             self.verify_database(job)
             self.phase(job, "rolled_back", "更新失败，已恢复原版本并通过健康检查")
         except Exception:
-            self.phase(job, "rollback_failed", "回滚失败，需要管理员在宿主机检查；备份和原镜像已保留")
+            self.phase(job, "rollback_failed", "回滚失败，已保留原镜像，请管理员在宿主机检查")
 
     def execute(self, job_id: str) -> None:
         job = next(item for item in self.state["jobs"] if item["id"] == job_id)
@@ -511,9 +570,10 @@ finally:
                 job["maintenance_reserved"] = True
                 self.save()
                 self.maintenance(containers["app"]["Id"], "reserve", "--owner", job["id"])
-            self.phase(job, "backing_up", "正在创建并验证主数据库一致性备份", previous_images=previous,
-                       target_images=images, previous_version=old_version, retained_tags=pins)
-            self.backup(job, containers["app"]["Id"])
+            job.update(previous_images=previous, target_images=images, previous_version=old_version, retained_tags=pins)
+            if job.get("backup_before_update", True):
+                self.phase(job, "backing_up", "正在创建并验证主数据库一致性备份")
+                self.backup(job, containers["app"]["Id"])
             self.verify_configuration(self.containers())
             # Journal BEFORE changing the override or replacing any container.
             self.phase(job, "applying", "正在替换应用（含预览）和出网代理，连接将短暂中断")
@@ -624,7 +684,8 @@ def handler(agent: Agent):
                         raise UpdateError("Invalid version", 422)
                     if rollback_id is not None and (not isinstance(rollback_id, str) or not re.fullmatch(r"[a-f0-9]{24}", rollback_id)):
                         raise UpdateError("Invalid rollback_id", 422)
-                    return 202, agent.submit(target, rollback_id, request_id)
+                    return 202, agent.submit(target, rollback_id, request_id,
+                                             backup_before_update=body.get("backup_before_update", True))
                 raise UpdateError("Not found or invalid payload", 422)
             except UpdateError as exc:
                 return exc.status, {"error": str(exc)}
@@ -698,7 +759,7 @@ def main():
     with process_lock(state_dir / "agent.lock"):
         agent = Agent(args.project_dir, args.repository, args.image, args.compose_file, backup_timeout=args.backup_timeout)
         if args.sidecar:
-            agent.override = state_dir / 'images.json'
+            agent.configure_sidecar()
         if args.init_only:
             print("Updater credential initialized at data/updater/token; no container was changed.")
             return

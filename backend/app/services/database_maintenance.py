@@ -23,13 +23,41 @@ from app.services.postgresql_backup import effective_url, snapshot
 CAPABILITY = "sqlite-postgresql-v1"
 
 
+def migration_blocks_update(settings) -> bool:
+    root = state_root(settings)
+    job = read_json(root / "job.json")
+    active = read_json(root / "active.json")
+    if active and active.get("phase") != "postgresql_active":
+        return True
+    if not job or job.get("state") in {"COMPLETED", "CANCELLED"}:
+        return False
+    if active or job.get("state") != "FAILED":
+        return True
+
+    # Failed copies can still have live change-capture triggers. Check the
+    # configured source under OperationLease, never a path from the journal.
+    url = make_url(settings.database_url)
+    if url.get_backend_name() != "sqlite" or not url.database:
+        return True
+    path = Path(url.database).resolve()
+    if job.get("source_path") and Path(job["source_path"]).resolve() != path:
+        return True
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source:
+            if source.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name GLOB '_lg_capture_*'").fetchone():
+                return True
+            if source.execute("SELECT 1 FROM sqlite_master WHERE name='_lg_database_fence'").fetchone():
+                return source.execute("SELECT sealed FROM _lg_database_fence WHERE singleton=1").fetchone() != (0,)
+    except sqlite3.Error:
+        return True
+    return False
+
+
 def ensure_available(settings, *, owner=None) -> None:
     root = state_root(settings)
-    job, active = read_json(root / "job.json"), read_json(root / "active.json")
     update = read_json(root / "update.json")
     pending = read_json(root / "site-restore.json")
-    if (job and job.get("state") not in {"COMPLETED", "CANCELLED"}
-        or active and active.get("phase") != "postgresql_active"
+    if (migration_blocks_update(settings)
         or pending and pending.get("state") not in {"COMPLETED", "ROLLED_BACK"}
         or update and update.get("id") != owner):
         raise AppError(409, "database_maintenance_busy", "主业务库迁移、恢复或更新尚未结束")

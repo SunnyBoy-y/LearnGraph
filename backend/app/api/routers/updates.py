@@ -24,15 +24,16 @@ def _update_lease(settings):
         lease = OperationLease(root)
     except BlockingIOError as exc:
         raise AppError(409, "database_update_interlock", "主业务库迁移正在执行，不能同时更新服务") from exc
-    job = read_json(root / "job.json")
-    active = read_json(root / "active.json")
-    if active and active.get("phase") != "postgresql_active" or job and job.get("state") not in {"COMPLETED", "CANCELLED"}:
+    try:
+        from app.services.database_maintenance import migration_blocks_update
+        if migration_blocks_update(settings):
+            raise AppError(409, "database_update_interlock", "请在「存储与数据迁移」中完成或取消主业务库迁移后再更新")
+        pending = read_json(root / "site-restore.json")
+        if pending and pending.get("state") not in {"COMPLETED", "ROLLED_BACK"}:
+            raise AppError(409, "database_update_interlock", "请先完成全站恢复")
+    except BaseException:
         lease.close()
-        raise AppError(409, "database_update_interlock", "主业务库迁移尚未结束，不能同时更新服务")
-    pending = read_json(root / "site-restore.json")
-    if pending and pending.get("state") not in {"COMPLETED", "ROLLED_BACK"}:
-        lease.close()
-        raise AppError(409, "database_update_interlock", "请先完成全站恢复")
+        raise
     return lease
 
 
@@ -40,12 +41,15 @@ class UpdateJobRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: str = Field(pattern=r"^[A-Za-z0-9-]{16,64}$")
     version: str | None = Field(default=None, pattern=r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?$")
+    backup_before_update: StrictBool = True
     rollback_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{24}$")
 
     @model_validator(mode="after")
     def one_target(self):
         if bool(self.version) == bool(self.rollback_id):
             raise ValueError("Choose one version or rollback_id")
+        if self.rollback_id and not self.backup_before_update:
+            raise ValueError("Rollback requires a backup")
         return self
 
 
@@ -123,7 +127,7 @@ async def create_job(payload: UpdateJobRequest, context: SystemAdminContext, set
         raise AppError(409, 'desktop_update_manual', '请下载本机安装包，桌面端不会执行容器更新任务')
     lease = _update_lease(settings)
     try:
-        return await call_agent(settings, "POST", "/v1/jobs", payload.model_dump(exclude_none=True))
+        return await call_agent(settings, "POST", "/v1/jobs", payload.model_dump(exclude_defaults=True))
     finally:
         lease.close()
 

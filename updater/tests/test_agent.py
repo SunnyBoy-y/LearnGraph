@@ -141,6 +141,45 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(job["status"], "failed")
         self.assertFalse(any(op[0] == "replace" for op in self.agent.operations))
 
+    def test_explicit_skip_only_skips_backup(self):
+        self.agent.break_backup = True
+        job = self.submit_sync(target="v1.1.0", backup_before_update=False)
+        self.assertEqual(job["status"], "succeeded")
+        self.assertNotIn(["backup"], self.agent.operations)
+        self.assertIn(["replace", "new"], self.agent.operations)
+        self.assertIn("previous_images", job)
+        with self.assertRaises(UpdateError):
+            self.agent.submit(rollback_id=job["id"], backup_before_update=False)
+
+    def test_windows_sidecar_requires_matching_mount_and_config(self):
+        host = r"C:\Projects\LearnGraph"
+        agent = self.agent
+        agent.compose_files = ["docker-compose.yml"]
+        mount = {"Destination": str(agent.root / "docker-compose.yml"), "Type": "bind",
+                 "Source": host + r"\docker-compose.yml"}
+        labels = {"com.docker.compose.project": "learngraph", "com.docker.compose.service": "release-updater",
+                  "com.docker.compose.project.working_dir": host}
+        own = {"Config": {"Labels": labels}, "Mounts": [mount]}
+        with patch.dict(os.environ, {"HOSTNAME": "sidecar", "COMPOSE_PROJECT_NAME": "learngraph"}, clear=True), \
+             patch.object(agent, "command", return_value=json.dumps([own])) as command:
+            agent.configure_sidecar()
+            self.assertEqual(agent.command_environment()["LEARNGRAPH_HOST_BRIDGE_TOKEN_FILE"],
+                             host + r"\data\host-bridge\token")
+            container = {"Config": {"Labels": {**labels, "com.docker.compose.config-hash": "original"}},
+                         "State": {"Health": {"Status": "healthy"}}}
+            with patch.object(agent, "compose", return_value="app original"):
+                Agent.verify_configuration(agent, {"app": container})
+                container["Config"]["Labels"]["com.docker.compose.config-hash"] = "changed"
+                with self.assertRaises(UpdateError):
+                    Agent.verify_configuration(agent, {"app": container})
+            mount["Source"] = "/run/desktop/mnt/host/c/Projects/LearnGraph/docker-compose.yml"
+            command.return_value = json.dumps([own])
+            agent.configure_sidecar()
+            mount["Source"] = r"C:\Other\docker-compose.yml"
+            command.return_value = json.dumps([own])
+            with self.assertRaises(UpdateError):
+                agent.configure_sidecar()
+
     def test_failed_backup_never_replaces_containers(self):
         self.agent.break_backup = True
         job = self.submit_sync(target="v1.1.0")
@@ -289,6 +328,18 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn('v1.1.0', self.agent.state['failed_versions'])
         self.assertNotIn(['backup'], self.agent.operations)
         self.assertEqual(self.agent.running, 'old')
+
+    def test_missing_manifest_rechecked_even_after_304(self):
+        with patch("updater.agent.urlopen", side_effect=HTTPError("url", 304, "unchanged", {}, None)):
+            with patch.object(self.agent, "command", side_effect=UpdateError("missing", 404)):
+                self.agent.check()
+            self.assertTrue(self.agent.snapshot()["image_pending"])
+            self.assertFalse(self.agent.snapshot()["has_update"])
+            with self.assertRaises(UpdateError):
+                self.agent.submit(target="v1.1.0")
+            self.agent.check()
+            self.assertTrue(self.agent.snapshot()["has_update"])
+            self.assertFalse(self.agent.snapshot()["image_pending"])
 
     def test_rate_limit_preserves_cache_and_prevents_automatic_install(self):
         with patch("updater.agent.urlopen", side_effect=HTTPError("url", 403, "limit", {}, None)):

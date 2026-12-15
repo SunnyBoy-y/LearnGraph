@@ -396,6 +396,10 @@ services:
     security_opt: [no-new-privileges:true]
     tmpfs: [/tmp]
     working_dir: ${LG_DEPLOY_DIR:-/opt/learngraph/deploy}
+    # Reproduce the host's interpolation when the sidecar runs Compose.
+    env_file:
+      - path: ./.env
+        required: false
     environment:
       LG_DEPLOY_DIR: ${LG_DEPLOY_DIR:-}
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-}

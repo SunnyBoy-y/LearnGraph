@@ -195,3 +195,39 @@ def test_service_enabled_policy_forwards_to_agent_without_migration_lease(api):
     assert response.json()["service_enabled"] is False
     proxy.assert_awaited_once_with(proxy.call_args.args[0], "POST", "/v1/policy", {"service_enabled": False})
     assert client.post("/api/v1/updates/policy", json={}).status_code == 422
+
+
+def test_failed_migration_requires_idle_unsealed_source(api, tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from app.core.database_routing import atomic_json, state_root
+    from app.services.database_maintenance import ensure_available
+    from app.core.errors import AppError
+
+    client, _, settings = api
+    source = tmp_path / 'source.db'
+    settings.database_url = f'sqlite:///{source.as_posix()}'
+    root = state_root(settings)
+    atomic_json(root / 'job.json', {'state': 'FAILED', 'source_path': str(source)})
+    payload = {'request_id': 'a' * 16, 'version': 'v0.8.3', 'backup_before_update': False}
+    with closing(sqlite3.connect(source)) as db, patch.object(updates, 'call_agent', new_callable=AsyncMock) as proxy:
+        proxy.return_value = {'status': 'queued'}
+        db.executescript('CREATE TABLE _lg_database_fence(singleton INTEGER, sealed INTEGER);'
+                         'INSERT INTO _lg_database_fence VALUES(1, 0);')
+        ensure_available(settings)
+        assert client.post('/api/v1/updates/jobs', json=payload).status_code == 202
+        assert proxy.call_args.args[-1] == payload
+        for sql in ('CREATE TRIGGER _lg_capture_test AFTER INSERT ON _lg_database_fence BEGIN SELECT 1; END;',
+                    'DROP TRIGGER _lg_capture_test; UPDATE _lg_database_fence SET sealed=1;'):
+            db.executescript(sql)
+            with pytest.raises(AppError):
+                ensure_available(settings)
+            assert client.post('/api/v1/updates/jobs', json=payload).status_code == 409
+        proxy.assert_awaited_once()
+
+
+@pytest.mark.parametrize('value', ['false', 0, None])
+def test_update_backup_requires_boolean(api, value):
+    client, _, _ = api
+    payload = {'request_id': 'a' * 16, 'version': 'v1.1', 'backup_before_update': value}
+    assert client.post('/api/v1/updates/jobs', json=payload).status_code == 422
