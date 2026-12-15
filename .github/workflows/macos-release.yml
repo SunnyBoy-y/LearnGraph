@@ -34,7 +34,10 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     env:
-      TEST_BUILD: ${{ inputs.ad_hoc || (github.event_name == 'push' && github.ref_type == 'branch') }}
+      TEST_BUILD: >-
+        ${{ inputs.ad_hoc || (github.event_name == 'push' &&
+            (github.ref_type == 'branch' || secrets.APPLE_CERTIFICATE_P12 == '' ||
+             secrets.APPLE_CERTIFICATE_PASSWORD == '')) }}
     steps:
       - name: Reject release tags for test builds
         if: inputs.ad_hoc && inputs.release_tag != ''

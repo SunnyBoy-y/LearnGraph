@@ -139,7 +139,7 @@ git tag v0.8.2
 git push origin v0.8.2
 ```
 
-tag 必须以 `v` 开头，并且与根目录 `VERSION` 完全一致；不一致会在构建前失败。workflow 会创建（或复用）同名 GitHub Release，并上传 DMG 和 `.sha256`。
+tag 必须以 `v` 开头，并且与根目录 `VERSION` 完全一致；不一致会在构建前失败。自动标签构建在缺少 Developer ID 证书或证书密码时生成临时签名的 Actions 测试附件。正式签名并通过公证后，工作流才会创建或复用同名 GitHub Release 并上传 DMG 和 `.sha256`。
 
 ### 流水线做了什么
 

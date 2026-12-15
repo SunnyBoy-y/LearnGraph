@@ -162,6 +162,7 @@ jobs:
 
       - name: Smoke Compose stack
         env:
+          LEARNGRAPH_UPDATER_IMAGE: learngraph-updater:ci
           LEARNGRAPH_IMAGE: learngraph:ci
           LEARNGRAPH_ENV: development
           COMPOSE_PROJECT_NAME: lg-ci-${{ github.run_id }}-${{ github.run_attempt }}
@@ -210,8 +211,8 @@ jobs:
               exit 1
             fi
           done
-          # Exactly three resident roles; provisioning is an explicit profile.
-          [ "$(docker compose ps --status running --services | wc -l)" -eq 3 ]
+          # Verify the default stack including the updater. Provisioning is opt-in.
+          diff -u <(printf '%s\n' app egress-proxy release-updater sandboxd) <(docker compose ps --status running --services | sort)
           if docker compose ps --status running --services | grep -qx database-migration-agent; then
             echo "database-migration-agent must not run in the default profile" >&2
             exit 1
