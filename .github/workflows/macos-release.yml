@@ -18,9 +18,6 @@ on:
         default: false
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/macos-release.yml'
-      - 'desktop/*-macos.sh'
     tags:
       - 'v*'
 
