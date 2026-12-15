@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import json
 import os
+import platform
 from pathlib import Path
 import tempfile
 import threading
@@ -21,9 +22,6 @@ _lock = threading.Lock()
 
 
 def _path(context, settings):
-    if desktop_platform.runtime() == desktop_platform.MACOS:
-        raise AppError(404, 'desktop_update_unsupported',
-                       'macOS 构建暂未提供应用内更新；请从 Releases 重新下载完整应用')
     runtime = NS(settings=settings, workspace_id=context.workspace_id, actor_id=context.principal.user_id,
                  extensions=NS(principal=context.principal))
     if not desktop_shell.enabled(runtime):
@@ -65,13 +63,19 @@ def _save(path, data):
 
 
 def _package():
+    if desktop_platform.runtime() == desktop_platform.MACOS:
+        return 'dmg'
     return 'portable' if os.environ.get('LEARNGRAPH_DESKTOP_PACKAGE') == 'portable' else 'setup'
 
 
 def _matches(tag, name, url):
     if not isinstance(tag, str) or not re.fullmatch(r'[vV]?\d[0-9a-zA-Z.+-]{0,126}', tag):
         return False
-    suffix = r'(?:Setup|Installer)-v?{}-(?:x64|amd64)\.exe' if _package() == 'setup' else r'Portable-v?{}-(?:x64|amd64)\.zip'
+    suffix = {
+        'setup': r'(?:Setup|Installer)-v?{}-(?:x64|amd64)\.exe',
+        'portable': r'Portable-v?{}-(?:x64|amd64)\.zip',
+        'dmg': r'{}-macos-' + re.escape(platform.machine()) + r'\.dmg',
+    }[_package()]
     pattern = 'LearnGraph-' + suffix.format(re.escape(tag.lstrip('vV')))
     return bool(isinstance(name, str) and re.fullmatch(pattern, name, re.I | re.ASCII)
                 and url == f'{BASE}/download/{tag}/{name}')
@@ -133,7 +137,7 @@ def _view(data, settings):
             'repository': REPOSITORY, 'channel': data['channel'], 'auto_check': data['auto_check'],
             'package': _package(), 'manual_download': True, 'auto_install': False, 'has_update': bool(latest),
             'latest': latest, 'checked_at': data.get('checked_at'), 'check_error': data.get('check_error'),
-            'message': 'Windows安装包更新；不会调用Docker更新器。下载后由用户确认安装。', 'jobs': []}
+            'message': '桌面安装包更新；不会调用Docker更新器。下载后由用户确认安装。', 'jobs': []}
 
 
 def status(context, settings, *, check=False):
@@ -155,7 +159,7 @@ def status(context, settings, *, check=False):
                     raise ValueError('Prerelease feed unavailable')
                 latest = choose_release(rows, settings.app_version, data['channel'])
                 if rows and rows[0].get('fallback') and not latest and Version(rows[0]['tag_name']) > Version(settings.app_version):
-                    raise ValueError('Windows asset not published yet')
+                    raise ValueError('Desktop asset not published yet')
                 data['latest'] = latest
                 data['checked_at'] = datetime.now(timezone.utc).isoformat()
                 data['check_error'] = None

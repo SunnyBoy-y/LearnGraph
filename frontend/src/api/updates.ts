@@ -17,7 +17,7 @@ export interface UpdateStatus {
   channel?: 'stable' | 'prerelease'
   auto_check?: boolean
   manual_download?: boolean
-  package?: 'setup' | 'portable'
+  package?: 'setup' | 'portable' | 'dmg'
   check_only?: boolean
   enabled: boolean
   current: { version: string; image?: string; compatibility?: string | null }

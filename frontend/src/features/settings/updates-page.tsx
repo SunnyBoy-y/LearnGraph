@@ -15,7 +15,7 @@ import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescripti
 import { SettingRow, SettingsSection } from './settings-primitives'
 import { useDesktopDeployment } from './runtime-administration'
 import { DesktopUpdatesPage } from './desktop-updates-page'
-import { isWindowsDesktop } from '@/lib/deployment-profile'
+import { isNativeDesktop } from '@/lib/deployment-profile'
 
 const labels: Record<string, string> = {
   queued: '已排队', preparing: '准备中', pulling: '下载镜像', backing_up: '备份数据',
@@ -31,10 +31,7 @@ export function UpdatesPage() {
   const deployment = useDesktopDeployment()
   if (deployment.isPending) return <LoadingState />
   if (deployment.isError) return <p role="alert">{translateUi('无法检查部署类型','Unable to check deployment type')}</p>
-  if (deployment.data?.native_runtime === 'macos') {
-    return <p>{translateUi('macOS 桌面版的更新通道尚未提供，请从发布页重新下载完整应用。','The macOS desktop build has no in-app update channel yet. Download a new build from the releases page.')}</p>
-  }
-  return isWindowsDesktop(deployment.data) ? <DesktopUpdatesPage /> : <ServerUpdatesPage />
+  return isNativeDesktop(deployment.data) ? <DesktopUpdatesPage /> : <ServerUpdatesPage />
 }
 
 function ServerUpdatesPage() {

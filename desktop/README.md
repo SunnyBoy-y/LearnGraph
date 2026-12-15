@@ -27,7 +27,7 @@ macOS 构建**不启用 App Sandbox**：`Release.entitlements` 为空，调试�
 - 工具参数使用 `shell=auto|zsh|bash`，没有 PowerShell/CMD 的 `then` 多步参数；多行命令可直接写在 zsh 脚本里。
 - 文件夹选择使用系统 `choose folder` 对话框，文件管理器是访达。
 - 进程清理使用进程组；Job Object、CMD 长路径别名和 `cmd.exe` 限制在 macOS 不适用。
-- 应用内更新通道不可用，接口明确返回 404 `desktop_update_unsupported`；升级需替换 `.app`，且保留上面的数据目录。
+- 应用内检查更新并下载匹配本机架构的 DMG，退出后替换 `.app`。
 - 公开分发仍需要开发者签名和公证。
 
 ## 使用
@@ -137,7 +137,7 @@ EXE 版新建项目只需提供「项目目录」：可以输入新目录的绝�
 
 左上角版本标签（收起时为下载图标）可检查更新、查看发布说明并下载新版。首次使用默认开启稳定版自动检查，保留已有关闭设置；运行期间约每 20 分钟检查。可在「桌面版本与更新」关闭或选择预发布通道。GitHub API 不可用时，稳定版从同仓库最新正式发布页读取实际附件。安装版只匹配 `LearnGraph-Setup-<版本>-x64.exe`，便携版只匹配 `LearnGraph-Portable-<版本>-x64.zip`。在系统浏览器下载后由用户安装，不自动执行、重启或调用 Docker。便携版请先退出并备份完整 `LearnGraphData`，再将其迁移到新版目录。
 
-macOS 不提供应用内更新通道，接口返回 `desktop_update_unsupported`；升级时替换 `.app` 并保留 `~/Library/Application Support/LearnGraphDesktop`。
+macOS 仅匹配 `LearnGraph-<版本>-macos-<架构>.dmg`，升级时替换 `.app` 并保留 `~/Library/Application Support/LearnGraphDesktop`。
 
 
 ## 安装、升级和卸载（Windows）

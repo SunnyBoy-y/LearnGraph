@@ -4,8 +4,12 @@ from types import SimpleNamespace as NS
 import httpx
 import pytest
 
-from app.core.errors import AppError
 from app.services import desktop_platform, desktop_shell,desktop_updates as updates
+
+
+@pytest.fixture(autouse=True)
+def windows_package(monkeypatch):
+    monkeypatch.setattr(desktop_platform, 'runtime', lambda: desktop_platform.WINDOWS)
 
 
 def release(version,prerelease=False,*,exe=True):
@@ -107,9 +111,16 @@ def test_failed_check_keeps_existing_update_and_does_not_report_success(native,m
     assert not updates.status(context,settings)['has_update']
 
 
-@pytest.mark.skipif(desktop_platform.runtime() != desktop_platform.MACOS, reason='macOS update channel')
-def test_macos_reports_no_in_app_update_channel(native):
+def test_macos_only_offers_matching_dmg(native, monkeypatch):
     context, settings = native
-    with pytest.raises(AppError) as error:
-        updates.status(context, settings, check=True)
-    assert error.value.code == 'desktop_update_unsupported'
+    monkeypatch.setattr(desktop_platform, 'runtime', lambda: desktop_platform.MACOS)
+    monkeypatch.setattr(updates.platform, 'machine', lambda: 'arm64')
+    row = release('0.8.0')
+    for arch in ('x86_64', 'arm64'):
+        name = f'LearnGraph-0.8.0-macos-{arch}.dmg'
+        row['assets'].append({'name': name, 'size': 123,
+                              'browser_download_url': f'{updates.BASE}/download/v0.8.0/{name}'})
+    monkeypatch.setattr(updates, 'fetch_releases', lambda: [row])
+    result = updates.status(context, settings, check=True)
+    assert result['package'] == 'dmg'
+    assert result['latest']['name'] == 'LearnGraph-0.8.0-macos-arm64.dmg'

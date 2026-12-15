@@ -98,9 +98,10 @@ it('submits the selected retained deployment for rollback', async () => {
   await waitFor(() => expect(startUpdate).toHaveBeenCalledWith({ rollback_id: 'retained' }, expect.anything()))
 })
 
-it('points macOS builds to the releases page instead of the updater', async () => {
+it('shows the native DMG updater on macOS', async () => {
   deployment.data = { native_runtime: 'macos' }
+  vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, package: 'dmg', runtime_mode: 'desktop' })
   mount()
-  expect(await screen.findByText(/macOS 桌面版的更新通道尚未提供/)).toBeInTheDocument()
-  expect(getUpdateStatus).not.toHaveBeenCalled()
+  expect(await screen.findByText('macOS 应用')).toBeInTheDocument()
+  expect(screen.queryByText(/Windows/)).toBeNull()
 })
