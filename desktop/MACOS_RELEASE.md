@@ -130,7 +130,7 @@ Actions → **macOS release** → Run workflow：
 
 - `ad_hoc` 保持 `false`
 - `ref` 填分支、tag 或 SHA；留空则用当前分支
-- `release_tag` 可选：填已存在的 release tag，或让 workflow 新建并上传
+- `release_tag` 可选：仅限与构建提交一致的已有 Git 标签，缺少 Release 时自动创建。测试包仅保存为 artifact，已有附件不会被覆盖
 
 **方式 B：推 tag**
 

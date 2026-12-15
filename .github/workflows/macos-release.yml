@@ -8,7 +8,7 @@ on:
         required: false
         type: string
       release_tag:
-        description: Release tag to create or attach the DMG to (optional)
+        description: Existing release tag to attach the DMG to (optional)
         required: false
         type: string
       ad_hoc:
@@ -17,6 +17,10 @@ on:
         type: boolean
         default: false
   push:
+    branches: [main]
+    paths:
+      - '.github/workflows/macos-release.yml'
+      - 'desktop/*-macos.sh'
     tags:
       - 'v*'
 
@@ -33,17 +37,16 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     env:
-      MACOS_SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-      NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-      NOTARY_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-      NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
-      NOTARY_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-      NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      TEST_BUILD: ${{ inputs.ad_hoc || (github.event_name == 'push' && github.ref_type == 'branch') }}
     steps:
+      - name: Reject release tags for test builds
+        if: inputs.ad_hoc && inputs.release_tag != ''
+        run: exit 1
+
       - name: Check out the requested ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -97,7 +100,7 @@ jobs:
           cache: true
 
       - name: Import the Developer ID certificate
-        if: inputs.ad_hoc != true
+        if: env.TEST_BUILD != 'true'
         shell: bash
         env:
           CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
@@ -126,7 +129,7 @@ jobs:
           security find-identity -v -p codesigning "$keychain"
 
       - name: Prepare the notarization API key
-        if: inputs.ad_hoc != true
+        if: env.TEST_BUILD != 'true'
         shell: bash
         env:
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
@@ -149,14 +152,19 @@ jobs:
       - name: Build, sign and notarize
         shell: bash
         env:
-          AD_HOC: ${{ inputs.ad_hoc }}
+          MACOS_SIGN_IDENTITY: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          NOTARY_KEY_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_API_KEY_ID || '' }}
+          NOTARY_ISSUER_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_API_ISSUER_ID || '' }}
+          NOTARY_APPLE_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_ID || '' }}
+          NOTARY_PASSWORD: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_APP_PASSWORD || '' }}
+          NOTARY_TEAM_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_TEAM_ID || '' }}
         run: |
           set -euo pipefail
-          args=()
-          if [[ "$AD_HOC" == "true" ]]; then
-            args+=(--ad-hoc)
+          set --
+          if [[ "$TEST_BUILD" == "true" ]]; then
+            set -- --ad-hoc
           fi
-          desktop/release-macos.sh "${args[@]}"
+          desktop/release-macos.sh "$@"
 
       - name: Verify the produced artifacts
         shell: bash
@@ -176,19 +184,24 @@ jobs:
           retention-days: 30
 
       - name: Attach the DMG to a GitHub Release
-        if: github.ref_type == 'tag' || inputs.release_tag != ''
+        if: env.TEST_BUILD != 'true' && (github.ref_type == 'tag' || inputs.release_tag != '')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
+          git check-ref-format "refs/tags/$RELEASE_TAG"
+          tag_sha=$(git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}" | awk 'END {print $1}')
+          if [[ "$tag_sha" != "${{ steps.revision.outputs.sha }}" ]]; then
+            echo "Release tag and build commit differ" >&2
+            exit 1
+          fi
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --target "$(git rev-parse HEAD)" \
-              --title "$RELEASE_TAG" --generate-notes
+            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --generate-notes
           fi
           gh release upload "$RELEASE_TAG" \
-            desktop/build/release/*.dmg desktop/build/release/*.sha256 --clobber
+            desktop/build/release/*.dmg desktop/build/release/*.sha256
 
       - name: Remove the temporary keychain
         if: always()

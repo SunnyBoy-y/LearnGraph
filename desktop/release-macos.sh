@@ -77,9 +77,9 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ -z "$app_path" ]]; then
-  args=()
-  if [[ "$reuse_frontend" -eq 1 ]]; then args+=(--reuse-frontend); fi
-  "$DESKTOP/package-macos.sh" "${args[@]}"
+  set --
+  if [[ "$reuse_frontend" -eq 1 ]]; then set -- --reuse-frontend; fi
+  "$DESKTOP/package-macos.sh" "$@"
 fi
 [[ -d "$APP" ]] || { echo "App not found after build: $APP" >&2; exit 1; }
 
