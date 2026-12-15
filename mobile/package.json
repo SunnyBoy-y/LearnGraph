@@ -12,6 +12,7 @@
     "cap:sync": "cap sync android",
     "cap:add:android": "cap add android",
     "cap:open:android": "cap open android",
+    "apk:camera": "node scripts/android-build.mjs camera",
     "apk:debug": "node scripts/android-build.mjs debug",
     "apk:compact": "node scripts/android-build.mjs compact",
     "apk:release": "node scripts/android-build.mjs release",
