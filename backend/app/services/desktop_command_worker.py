@@ -52,7 +52,7 @@ def run(payload):
     if not 1<=limit<=1024*1024: raise ValueError('Invalid output bound')
     try:
         process=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-            env=environment,shell=False,bufsize=0,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+            env=environment,shell=False,bufsize=0,**helpers['command_window_options'](payload['binary']))
     except OSError as error:
         raise helpers['FileFailure']('desktop_shell_launch_failed','Could not start the approved native executable',503) from error
     def capture():

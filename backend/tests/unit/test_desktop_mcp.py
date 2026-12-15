@@ -455,6 +455,19 @@ def test_mcp_python_inherits_the_selected_long_directory(tmp_path):
     script=tmp_path/'long-cwd-server.py'
     expression='str(os.path.samefile(os.getcwd(),'+repr('\\\\?\\'+str(root))+'))'
     script.write_text(SERVER.replace("'NATIVE:'+os.environ.get('PROOF_SECRET','missing')+':'+str(os.getpid())",expression),encoding='utf-8')
+    # NTFS volumes may disable 8.3 names. In that case the launcher must
+    # reject this path explicitly instead of using a different directory.
+    from app.services.desktop_file_worker import command_directory, FileFailure
+    try:
+        command_directory(sys.executable, str(root))
+    except FileFailure as exc:
+        assert exc.code == 'desktop_working_directory_too_long'
+        with pytest.raises(AppError) as error:
+            execute_native([sys.executable, '-u', str(script)],
+                           {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+                           cwd=root, environment={}, timeout=5, max_bytes=65536)
+        assert error.value.code == exc.code
+        return
     result=execute_native([sys.executable,'-u',str(script)],
         {'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'proof','arguments':{}}},
         cwd=root,environment={},timeout=5,max_bytes=65536)

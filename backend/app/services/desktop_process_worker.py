@@ -22,7 +22,7 @@ def main():
     command = helpers['command_launch_args'](payload['binary'], payload['arguments'])
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=payload['environment'], shell=False, bufsize=0,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        **helpers['command_window_options'](payload['binary']))
     sys.stdout.buffer.write(json.dumps({'ok': True, 'pid': process.pid}).encode('utf-8') + b'\n')
     sys.stdout.buffer.flush()
     while chunk := os.read(process.stdout.fileno(), 8192):

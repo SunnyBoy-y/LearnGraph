@@ -88,6 +88,19 @@ def command_directory(binary, directory):
     return alias
 
 
+def command_window_options(binary):
+    if os.name != 'nt':
+        return {}
+    if Path(binary).name.casefold() != 'cmd.exe':
+        return {'creationflags': subprocess.CREATE_NO_WINDOW}
+    # CMD needs a console for chcp to select UTF-8 even with stdout piped.
+    # Give it an independent hidden console so the parent code page is untouched.
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    return {'startupinfo': startup, 'creationflags': subprocess.CREATE_NEW_CONSOLE}
+
+
 def command_launch_args(binary, arguments):
     """Keep CMD's approved script raw through CreateProcess command-line parsing."""
     command = [str(binary), *arguments]

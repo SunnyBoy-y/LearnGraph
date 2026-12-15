@@ -138,7 +138,7 @@ def execute(runtime, name, args, session_id, turn_id=None, cancel_check=None):
             raise AppError(422, 'desktop_coding_invalid', 'Unknown native coding tool')
         schema = _parameters(name)
         if isinstance(args, dict):
-            optional = schema['properties'].keys() - set(schema['required'])
+            optional = schema['properties'].keys() - set(schema.get('required', ()))
             args = {k: v for k, v in args.items() if v is not None or k not in optional}
         if not Draft202012Validator(schema).is_valid(args):
             raise AppError(422, 'desktop_coding_invalid', 'Invalid native coding command arguments')

@@ -36,4 +36,5 @@ def test_definition_only_offers_the_platform_shells():
         assert shells == ["auto", "zsh", "bash"]
         assert "then" not in definition["function"]["parameters"]["properties"]
     elif os.name == "nt":
-        assert shells == ["auto", "powershell", "cmd"]
+        assert shells == ["auto", "powershell", "cmd", "python", "javascript"]
+    assert shells == list(desktop_commands.shells())
