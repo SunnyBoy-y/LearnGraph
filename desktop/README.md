@@ -11,7 +11,7 @@ desktop/package-macos.sh                 # 重建 React 前端并打包
 desktop/package-macos.sh --reuse-frontend # 复用 desktop/build/macos-ui
 ```
 
-脚本生成 `desktop/build/macos/Build/Products/Release/LearnGraph.app`，并把固定版本 CPython、FastAPI 服务、前端 React 资源和运行库放进应用内的 `Contents/Resources/desktop-host/`，同时带上仓库的 `VERSION` 文件。产物按构建机的 CPU 架构生成，不是通用二进制；默认只做临时签名。公开分发需要 Developer ID 签名和 Apple 公证。`flutter run -d macos` 只启动 Flutter 外壳，缺少 `desktop-host` 时会在启动页提示。
+脚本生成 `desktop/build/macos/Build/Products/Release/LearnGraph.app`，并把固定版本 CPython、FastAPI 服务、前端 React 资源和运行库放进应用内的 `Contents/Resources/desktop-host/`，同时带上仓库的 `VERSION` 文件。产物按构建机的 CPU 架构生成，不是通用二进制；默认只做临时签名。公开分发需要 Developer ID 签名和 Apple 公证，完整流程（没有 Mac 也可用 GitHub Actions）见 [`MACOS_RELEASE.md`](MACOS_RELEASE.md)。`flutter run -d macos` 只启动 Flutter 外壳，缺少 `desktop-host` 时会在启动页提示。
 
 macOS 构建**不启用 App Sandbox**：`Release.entitlements` 为空，调试配置只保留 JIT 权限。应用以当前登录用户身份运行，因此和 Windows 桌面一样具备本机能力：
 

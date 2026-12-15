@@ -38,6 +38,7 @@ jobs:
         shell: bash
         run: |
           bash -n desktop/package-macos.sh
+          bash -n desktop/release-macos.sh
 
   updater:
     name: Independent updater recovery and authorization

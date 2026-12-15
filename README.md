@@ -97,7 +97,7 @@ Run the Windows EXE and select a local file, such as your lecture notes. Try ask
 
 ### macOS desktop (source build)
 
-On a Mac with Flutter 3.50+, Node.js 20+, npm 10+ and `uv`, run `desktop/package-macos.sh`, then open `desktop/build/macos/Build/Products/Release/LearnGraph.app`. The app starts the same local single-user service on `127.0.0.1`, stores data under `~/Library/Application Support/LearnGraphDesktop`, and runs the same native tools as the Windows desktop: zsh commands, local project folders, file tree/reveal, previews, Skills, MCP and file delivery. App Sandbox is disabled so those tools can reach your files and network; the package uses a temporary signature, and in-app updates are not available. See also [`desktop/README.md`](desktop/README.md).
+On a Mac with Flutter 3.50+, Node.js 20+, npm 10+ and `uv`, run `desktop/package-macos.sh`, then open `desktop/build/macos/Build/Products/Release/LearnGraph.app`. The app starts the same local single-user service on `127.0.0.1`, stores data under `~/Library/Application Support/LearnGraphDesktop`, and runs the same native tools as the Windows desktop: zsh commands, local project folders, file tree/reveal, previews, Skills, MCP and file delivery. App Sandbox is disabled so those tools can reach your files and network; the package uses a temporary signature, and in-app updates are not available. Signed and notarized distribution, including the no-Mac GitHub Actions flow, is documented in [`desktop/MACOS_RELEASE.md`](desktop/MACOS_RELEASE.md). See also [`desktop/README.md`](desktop/README.md).
 
 ### Android client (APK)
 
