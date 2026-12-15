@@ -35,6 +35,10 @@
   <a href="./README.md">English</a> · <strong>简体中文</strong>
 </p>
 
+<p align="center">
+  <img src=".github/assets/product-question-to-notes.gif" alt="在 LearnGraph 中提问「为什么天空是蓝的，晚霞是红的」，再把图解整理成学习笔记" width="100%">
+</p>
+
 ## 选择适合你的运行方式
 
 | 版本 | 适用场景 | 使用方式 |
@@ -78,6 +82,10 @@
 > - 从零搭建一个 RAG 项目
 > - 根据一份 PDF 复习考试
 > - 从零看懂某个开源项目
+
+<p align="center">
+  <img src=".github/assets/product-codebase-walkthrough.gif" alt="用 LearnGraph 桌面版梳理代码架构，逐步追踪一条聊天请求从前端到后端的处理过程" width="704">
+</p>
 
 ### 🧭 一门课的最简学习范式
 

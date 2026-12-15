@@ -35,6 +35,10 @@
   <strong>English</strong> · <a href="./README_zh.md">简体中文</a>
 </p>
 
+<p align="center">
+  <img src=".github/assets/product-question-to-notes.gif" alt="LearnGraph explains why the sky is blue and sunsets are red, then shows how to save the illustrations in a study note" width="100%">
+</p>
+
 ## Which version should I use?
 
 | Version | Best for | How it works |
@@ -78,6 +82,10 @@
 > - Build a RAG project from scratch
 > - Review for an exam from a PDF
 > - Understand an unfamiliar open-source repo from zero
+
+<p align="center">
+  <img src=".github/assets/product-codebase-walkthrough.gif" alt="LearnGraph Desktop maps a codebase and traces a chat request from the interface to the backend" width="704">
+</p>
 
 ### A Minimal Course Workflow
 
