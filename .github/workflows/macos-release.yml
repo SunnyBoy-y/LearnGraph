@@ -22,7 +22,7 @@ on:
       - 'v*'
 
 concurrency:
-  group: macos-release-${{ github.ref }}
+  group: macos-release-${{ github.ref }}-${{ inputs.ad_hoc && github.run_id || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -178,31 +178,25 @@ jobs:
           [[ "$(uname -m)" == "${{ matrix.arch }}" ]]
           desktop/release-macos.sh "$@"
 
+      - name: Save Intel test image for local diagnostics
+        if: inputs.ad_hoc && matrix.arch == 'x86_64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: LearnGraph-diagnostic-x86_64-${{ steps.revision.outputs.sha }}
+          path: |
+            desktop/build/release/*.dmg
+            desktop/build/release/*.sha256
+          if-no-files-found: error
+          retention-days: 2
+
       - name: Launch the signed macOS app and verify workspace startup
+        timeout-minutes: 6
         shell: bash
         run: |
           set -euo pipefail
           app=desktop/build/macos/Build/Products/Release/LearnGraph.app
-          # Keep the temporary profile alive long enough to capture native Python faults.
-          python3 - "$app" <<'PY'
-          from pathlib import Path
-          import sys
-          sys.path.insert(0, 'desktop/host')
-          import smoke_macos
-          wait = smoke_macos.wait_for_workspace
-          def diagnose(process, log):
-              try:
-                  wait(process, log)
-              except Exception:
-                  if log.is_file():
-                      lines = log.read_text(errors='replace').splitlines()
-                      for line in lines:
-                          if line.startswith(('Fatal Python error:', '  File ', 'Current thread ', 'Thread ')):
-                              print(line)
-                  raise
-          smoke_macos.wait_for_workspace = diagnose
-          smoke_macos.smoke(Path(sys.argv[1]))
-          PY
+          python3 -u desktop/host/smoke_macos.py "$app"
+          echo 'Workspace startup passed, verifying signature'
           codesign --verify --deep --strict "$app"
 
       - name: Verify the produced artifacts
