@@ -9,8 +9,9 @@ import threading
 import weakref
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import (
@@ -27,6 +28,7 @@ from fastapi import (
     WebSocket,
     status,
 )
+from pydantic import BaseModel, Field
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
@@ -36,6 +38,7 @@ from app.api.deps import AppSettings, CurrentWorkspace, DB, WorkspaceContext, au
 from app.core.admission import (
     AdmissionTicket,
     acquire_agent_stream_slot,
+    agent_stream_gate,
     snapshot_admission_metrics,
 )
 from app.core.errors import AppError
@@ -78,6 +81,8 @@ from app.domain.schemas.chat import (
 from app.domain.schemas.common import ActionResponse
 from app.domain.schemas.chat_goals import ChatGoalControl, ChatGoalStart, ChatGoalView
 from app.domain.schemas.queued_turns import (
+    ClaimedQueuedTurnView,
+    QueuedTurnClaimRequest,
     QueuedTurnCompleteRequest,
     QueuedTurnCreateRequest,
     QueuedTurnListResponse,
@@ -128,36 +133,13 @@ from app.services.authorization import AuthorizationService
 
 
 router = APIRouter(prefix="/sessions", tags=["chat"])
+project_files_router = APIRouter(prefix='/projects/{project_id}/files', tags=['projects'])
 SSE_TRANSPORT_READY_COMMENT = ": learngraph-stream-ready\n\n"
 logger = logging.getLogger(__name__)
 
 
 def _admit_agent_generation() -> Iterator[AdmissionTicket]:
-    """Admission dependency for the three generation endpoints.
-
-    Declared as the FIRST dependency of each endpoint — ordered ahead of
-    ``db: DB`` / ``context: CurrentWorkspace`` — so FastAPI resolves it before
-    creating any database session. That ordering is the entire point. Those
-    dependencies run DB queries, and a gate that ran later (in the handler
-    body) would already have spent a pooled connection on the very request it
-    is about to reject: under a burst of simultaneous requests the pool could
-    still time out before the gate ever saw them, which is exactly the opaque
-    failure this module exists to replace.
-
-    Being a dependency also means a rejection consumes no connection at all
-    and skips auth/preflight, so the cost is that a saturated deployment
-    answers 429 even for a session id that does not exist. That is an
-    acceptable trade for an immediate, legible reason instead of a 10-second
-    stall followed by an unreadable ``QueuePool limit ... reached``.
-
-    It is a *generator* dependency on purpose. A plain function dependency
-    would only be able to release inside the handler, and the handler never
-    runs when a later dependency (auth / workspace) rejects the request — so
-    every 403/404 raised after admission would leak one slot until the gate
-    wedged. FastAPI guarantees a yield dependency's ``finally`` runs even when
-    a later dependency or the endpoint raises, which is the one place that
-    covers every non-handoff outcome.
-    """
+    """Fixed operator limits keep the immediate, retryable 429 contract."""
     lease = acquire_agent_stream_slot()
     if lease is None:
         raise AppError(
@@ -175,9 +157,47 @@ def _admit_agent_generation() -> Iterator[AdmissionTicket]:
         lease.release_if_unclaimed()
 
 
-# Placed ahead of ``db: DB`` in the signature so it is solved first; see the
-# dependency's docstring for why the ordering is load-bearing.
-AgentStreamLease = Annotated[AdmissionTicket, Depends(_admit_agent_generation)]
+def _queue_owner(credentials):
+    # Only resolve the scheduling identity. Normal auth and permissions are
+    # checked after waiting, including revocations while a request was queued.
+    from sqlalchemy import select
+    from app.core.database import engine
+    from app.core.security import hash_session_token
+    from app.domain.models import AuthSession
+
+    if credentials is None:
+        return "anonymous"
+    with engine.connect(read_only=True) as conn:
+        identity = conn.scalar(select(AuthSession.user_id).where(
+            AuthSession.token_hash == hash_session_token(credentials.credentials),
+            AuthSession.revoked_at.is_(None),
+        ))
+    return identity or "anonymous"
+
+
+async def _queue_generation(request: Request, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+    gate = agent_stream_gate()
+    if not gate.queue_seconds and not gate.cluster:
+        with contextmanager(_admit_agent_generation)() as lease:
+            yield lease
+        return
+    user = await asyncio.to_thread(_queue_owner, credentials) if gate.queue_seconds else None
+    owner = (user, request.path_params.get("session_id", ""))
+    lease = await gate.wait_for_ticket(owner, request.is_disconnected)
+    if lease is None:
+        raise AppError(429, "agent_stream_capacity_exceeded", "当前排队请求过多，请稍后重试。",
+                       details=snapshot_admission_metrics())
+    try:
+        yield lease
+    finally:
+        if gate.cluster:
+            await asyncio.to_thread(lease.release_if_unclaimed)
+        else:
+            lease.release_if_unclaimed()
+
+
+# Solve before get_db and the write-capable WorkspaceContext dependency.
+AgentStreamLease = Annotated[AdmissionTicket, Depends(_queue_generation)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,16 +219,23 @@ def _detached_sse_transport(
     lease: AdmissionTicket | None = None,
     keepalive_interval_seconds: float | None = None,
 ):
-    output: queue.Queue[str | object | _DetachedStreamFailure] = queue.Queue(
-        maxsize=2048
-    )
+    output: queue.Queue[tuple[object, int]] = queue.Queue(maxsize=2048)
+    capacity = threading.Condition()
+    buffered_bytes = 0
     subscriber_active = threading.Event()
     subscriber_active.set()
 
     def publish(item: str | object | _DetachedStreamFailure) -> None:
+        nonlocal buffered_bytes
+        size = len(item.encode()) if isinstance(item, str) else 0
+        with capacity:
+            # Allow one oversize terminal snapshot through an empty queue.
+            capacity.wait_for(lambda: not subscriber_active.is_set() or not buffered_bytes
+                              or buffered_bytes + size <= 2 * 1024 * 1024)
+            buffered_bytes += size
         while subscriber_active.is_set():
             try:
-                output.put(item, timeout=0.1)
+                output.put((item, size), timeout=0.1)
                 return
             except queue.Full:
                 continue
@@ -256,6 +283,7 @@ def _detached_sse_transport(
     )
 
     def events():
+        nonlocal buffered_bytes
         worker_started = False
         heartbeat_interval = (
             SSE_KEEPALIVE_INTERVAL_SECONDS
@@ -269,9 +297,12 @@ def _detached_sse_transport(
             while True:
                 try:
                     if heartbeat_interval > 0:
-                        item = output.get(timeout=heartbeat_interval)
+                        item, size = output.get(timeout=heartbeat_interval)
                     else:
-                        item = output.get()
+                        item, size = output.get()
+                    with capacity:
+                        buffered_bytes -= size
+                        capacity.notify()
                 except queue.Empty:
                     yield SSE_KEEPALIVE_COMMENT
                     continue
@@ -317,6 +348,8 @@ def _detached_sse_transport(
             # Do not stop the worker. Clearing this flag only disables the
             # abandoned transport queue, preventing disconnect backpressure.
             subscriber_active.clear()
+            with capacity:
+                capacity.notify_all()
             # The worker owns the slot once it has started. If it never did
             # (the client aborted before the response body was iterated at
             # all), its own finally will never run, so hand the slot back here
@@ -1473,12 +1506,78 @@ def list_session_files(
     ]
 
 
+def require_workspace_file_access(scope: str, db: DB, context: CurrentWorkspace, settings: AppSettings) -> None:
+    if not scope.startswith('project:'):
+        require_session_access(scope, 'read', db, context)
+        return
+
+    from app.services import desktop_projects
+    desktop_projects.require_owner(settings, context.workspace_id, context.principal)
+    project_id = scope.removeprefix('project:')
+    if not AuthorizationService(db, context.principal).can_access_resource(
+        context.workspace, 'project', project_id, 'read',
+    ):
+        raise AppError(404, 'project_not_found', 'Project was not found')
+
+
+class NativeFileAction(BaseModel):
+    path: str = Field(min_length=1, max_length=2048)
+    operation: Literal['open', 'rename', 'delete']
+    revision: str = Field(pattern=r'^[0-9a-f]{64}$')
+    new_name: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class CreateNativeFolder(BaseModel):
+    operation: Literal['mkdir']
+    path: str = Field(max_length=2048)
+    new_name: str = Field(min_length=1, max_length=255)
+
+
+class ReadNativeText(BaseModel):
+    operation: Literal['read_text']
+    path: str = Field(min_length=1, max_length=2048)
+
+
+class SaveNativeText(BaseModel):
+    operation: Literal['save_text']
+    path: str = Field(min_length=1, max_length=2048)
+    expected_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+    content: str = Field(max_length=1024 * 1024)
+
+
+NativeAction = Annotated[NativeFileAction | CreateNativeFolder | ReadNativeText | SaveNativeText, Body(discriminator='operation')]
+
+
+def apply_native_file_action(scope: str, payload: NativeAction, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    from types import SimpleNamespace
+    from app.services.desktop_files import perform_file_action, read_editable_text, save_editable_text
+
+    require_workspace_file_access(scope, db, context, settings)
+    runtime = SimpleNamespace(settings=settings, workspace_id=context.workspace_id, actor_id=context.principal.user_id,
+                              extensions=SimpleNamespace(db=db, principal=context.principal))
+    if isinstance(payload, ReadNativeText):
+        return read_editable_text(runtime, scope, payload.path)
+    if isinstance(payload, SaveNativeText):
+        return save_editable_text(runtime, scope, payload.path, payload.expected_sha256, payload.content)
+    return perform_file_action(runtime, scope, **payload.model_dump())
+
+
+@router.post('/{session_id}/files/native-action')
+def session_file_action(session_id: str, payload: NativeAction, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    return apply_native_file_action(session_id, payload, db, context, settings)
+
+
+@project_files_router.post('/native-action')
+def project_file_action(project_id: str, payload: NativeAction, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    return apply_native_file_action(f'project:{project_id}', payload, db, context, settings)
+
+
 @router.get('/{session_id}/files/native-directory')
 def native_directory(session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
                      path: str = '', show_hidden: bool = False, offset: Annotated[int, Query(ge=0,le=100000)] = 0):
     from types import SimpleNamespace as NS
     from app.services.desktop_files import list_directory
-    require_session_access(session_id,'read',db,context)
+    require_workspace_file_access(session_id, db, context, settings)
     runtime=NS(settings=settings,workspace_id=context.workspace_id,actor_id=context.principal.user_id,
                extensions=NS(db=db,principal=context.principal))
     return list_directory(runtime,session_id,path,show_hidden=show_hidden,offset=offset)
@@ -1489,7 +1588,7 @@ def open_native_directory(session_id: str, db: DB, context: CurrentWorkspace, se
                           path: Annotated[str, Body(embed=True, max_length=1024)] = ''):
     from types import SimpleNamespace as NS
     from app.services.desktop_files import open_directory
-    require_session_access(session_id, 'read', db, context)
+    require_workspace_file_access(session_id, db, context, settings)
     runtime = NS(settings=settings, workspace_id=context.workspace_id, actor_id=context.principal.user_id,
                  extensions=NS(db=db, principal=context.principal))
     return open_directory(runtime, session_id, path)
@@ -1503,7 +1602,7 @@ def session_workspace_content(
 ) -> Response:
     from app.services.session_file_content import session_file_object, range_response
 
-    require_session_access(session_id, "read", db, context)
+    require_workspace_file_access(session_id, db, context, settings)
     item = session_file_object(db, context, settings, session_id, path=path)
     limit=None if download else (5*1024*1024 if item.name.lower().endswith('.svg') else 16*1024*1024)
     return range_response(request,item,preview_limit=limit,media_type='application/octet-stream')
@@ -1517,7 +1616,7 @@ def session_workspace_stream_ticket(
 ) -> dict:
     from app.services.file_stream_tickets import issue_file_stream_ticket
     from app.services.session_file_content import session_file_object,workspace_stream_key
-    require_session_access(session_id,'read',db,context)
+    require_workspace_file_access(session_id, db, context, settings)
     if credentials is None: raise AppError(401,'unauthorized','A bearer token is required')
     item=session_file_object(db,context,settings,session_id,path=path)
     # The public path is canonical; a ticket never authorizes another path/revision.
@@ -1539,7 +1638,7 @@ def session_workspace_stream(
     value=read_file_stream_ticket(settings,workspace_stream_key(session_id,path,revision),ticket,purpose='workspace-stream-v1')
     principal=authenticate_principal(HTTPAuthorizationCredentials(scheme='Bearer',credentials=value['bearer']),db,update_last_seen=False)
     context=workspace_context(request,value['workspace'],principal,db)
-    require_session_access(session_id,'read',db,context)
+    require_workspace_file_access(session_id, db, context, settings)
     item=session_file_object(db,context,settings,session_id,path=path)
     if item.revision!=revision:
         raise AppError(409,'session_file_changed','文件内容或目录已变化，请刷新预览。')
@@ -1556,9 +1655,53 @@ def session_file_archive(
 ) -> Response:
     from app.services.session_file_content import archive_response, session_file_object
 
-    require_session_access(session_id, "read", db, context)
+    if file_id is not None:
+        require_session_access(session_id, 'read', db, context)
+    else:
+        require_workspace_file_access(session_id, db, context, settings)
     item = session_file_object(db, context, settings, session_id, path=path, file_id=file_id)
     return archive_response(item, entry, revision, settings)
+
+
+@project_files_router.get('/native-directory')
+def project_directory(project_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+                      path: str = '', show_hidden: bool = False, offset: Annotated[int, Query(ge=0, le=100000)] = 0):
+    return native_directory(f'project:{project_id}', db, context, settings, path, show_hidden, offset)
+
+
+@project_files_router.post('/native-directory/open')
+def open_project_directory(project_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+                           path: Annotated[str, Body(embed=True, max_length=1024)] = ''):
+    return open_native_directory(f'project:{project_id}', db, context, settings, path)
+
+
+@project_files_router.get('/workspace-content')
+def project_file_content(project_id: str, request: Request, db: DB, context: CurrentWorkspace, settings: AppSettings,
+                         path: Annotated[str, Query(min_length=1, max_length=1024)], download: bool = False) -> Response:
+    return session_workspace_content(f'project:{project_id}', request, db, context, settings, path, download)
+
+
+@project_files_router.get('/workspace-stream-ticket')
+def project_file_ticket(project_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+                        credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+                        path: Annotated[str, Query(min_length=1, max_length=1024)]) -> dict:
+    return session_workspace_stream_ticket(f'project:{project_id}', db, context, settings, credentials, path)
+
+
+@project_files_router.get('/workspace-stream')
+def project_file_stream(project_id: str, request: Request, db: DB, settings: AppSettings,
+                        path: Annotated[str, Query(min_length=1, max_length=1024)],
+                        revision: Annotated[str, Query(min_length=1, max_length=128)],
+                        ticket: Annotated[str, Query(min_length=1, max_length=4096)]) -> Response:
+    return session_workspace_stream(f'project:{project_id}', request, db, settings, path, revision, ticket)
+
+
+@project_files_router.get('/archive')
+def project_file_archive(project_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+                         path: Annotated[str, Query(min_length=1, max_length=1024)],
+                         entry: Annotated[int | None, Query(ge=0, lt=10_000)] = None,
+                         revision: Annotated[str | None, Query(max_length=64)] = None) -> Response:
+    return session_file_archive(f'project:{project_id}', db, context, settings, path, entry=entry, revision=revision)
 
 
 @router.get(
@@ -1706,7 +1849,7 @@ def stream_message(
     # guard or the generator's GC finalizer releases it. Nothing in this
     # handler releases it any more — the admission dependency's ``finally`` is
     # the single lifecycle owner for every non-handoff outcome.
-    return StreamingResponse(
+    response = StreamingResponse(
         _detached_message_stream(
             context=context,
             settings=settings,
@@ -1731,6 +1874,10 @@ def stream_message(
             "X-SSE-Schema-Version": "1.0",
         },
     )
+    # Detached generation owns a fresh Session. Release the preflight
+    # transaction before the first byte, including replay and retry paths.
+    db.close()
+    return response
 
 
 @router.post("/{session_id}/messages/async")
@@ -1809,6 +1956,8 @@ def async_message(
         ),
         lease=lease,
     )
+
+    db.close()
 
     def drain() -> None:
         # 消费 detached 流到完成：events() 会启动 worker 线程并持续
@@ -2016,7 +2165,7 @@ def promote_queued_turn(
     )
 
 
-@router.post("/{session_id}/queued-turns/{turn_id}/claim", response_model=QueuedTurnView)
+@router.post("/{session_id}/queued-turns/{turn_id}/claim", response_model=ClaimedQueuedTurnView)
 def claim_queued_turn(
     session_id: str,
     turn_id: str,
@@ -2028,7 +2177,7 @@ def claim_queued_turn(
     claimed = svc.claim_turn(session_id, turn_id)
     if claimed is None:
         raise AppError(409, "queued_turn_already_claimed", "该待发消息已被其他端或后台任务接管。")
-    return QueuedTurnView.model_validate(claimed)
+    return ClaimedQueuedTurnView.model_validate(claimed)
 
 
 @router.post("/{session_id}/queued-turns/{turn_id}/complete", response_model=QueuedTurnView)
@@ -2041,9 +2190,10 @@ def complete_queued_turn(
 ) -> QueuedTurnView:
     require_session_access(session_id, "write", db, context)
     svc = QueuedTurnService(db, context.workspace_id, context.principal.user_id)
-    turn = svc.mark_dispatched(
+    turn = svc.settle_claim(
         session_id,
         turn_id,
+        payload.claim_token if payload else None,
         dispatched_message_id=payload.dispatched_message_id if payload else None,
     )
     return QueuedTurnView.model_validate(turn)
@@ -2055,10 +2205,13 @@ def requeue_queued_turn(
     turn_id: str,
     db: DB,
     context: CurrentWorkspace,
+    payload: QueuedTurnClaimRequest | None = None,
 ) -> QueuedTurnView:
     require_session_access(session_id, "write", db, context)
     svc = QueuedTurnService(db, context.workspace_id, context.principal.user_id)
-    return QueuedTurnView.model_validate(svc.requeue_turn(session_id, turn_id))
+    return QueuedTurnView.model_validate(svc.settle_claim(
+        session_id, turn_id, payload.claim_token if payload else None, requeue=True,
+    ))
 
 
 @router.get("/{session_id}/checkpoints", response_model=CheckpointTurnListResponse)
@@ -2159,7 +2312,7 @@ def retry_message(
         retry_payload,
     )
 
-    return StreamingResponse(
+    response = StreamingResponse(
         _detached_retry_stream(
             context=context,
             settings=settings,
@@ -2183,3 +2336,7 @@ def retry_message(
             "X-SSE-Schema-Version": "1.0",
         },
     )
+    # Detached generation owns a fresh Session. Release the preflight
+    # transaction before the first byte, including replay and retry paths.
+    db.close()
+    return response

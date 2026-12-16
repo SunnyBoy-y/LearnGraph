@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import ipaddress
 import json
 import socket
@@ -191,11 +193,27 @@ class StreamableHTTPMCPAdapter:
     def get_prompt(self, name: str, arguments: dict[str, str]) -> MCPToolCallResult:
         return self._call_method("prompts/get", {"name": name, "arguments": arguments})
 
-    def _call_method(self, method: str, params: dict[str, Any]) -> MCPToolCallResult:
+    def call_reviewed_tool(self, name, arguments, schema):
+        # The modern protocol is stateless. This call follows a successful
+        # discovery and authorization check for this exact schema and endpoint.
+        return self._call_method("tools/call", {"name": name, "arguments": arguments}, schema=schema)
+
+    @contextmanager
+    def _reviewed_session(self):
+        from app.providers.mcp_metadata import MODERN_PROTOCOL_VERSION
+        import time
+        with self._client() as client:
+            self._deadline = time.monotonic() + self.timeout_seconds
+            yield client, MODERN_PROTOCOL_VERSION, None, {}
+
+    def _call_method(self, method: str, params: dict[str, Any], *, schema=None) -> MCPToolCallResult:
         try:
-            with self._session() as (client, protocol_version, session_id, _):
+            session = self._reviewed_session() if schema is not None else self._session()
+            with session as (client, protocol_version, session_id, _):
                 from app.providers.mcp_metadata import MODERN_PROTOCOL_VERSION
-                if protocol_version == MODERN_PROTOCOL_VERSION and method == "tools/call":
+                if schema is not None:
+                    self._tool_schema = schema
+                elif protocol_version == MODERN_PROTOCOL_VERSION and method == "tools/call":
                     tools = self._list_all(client, "tools/list", "tools", protocol_version, session_id)
                     selected = next((tool for tool in tools if tool.get("name") == params["name"]), None)
                     if selected is None:
@@ -226,7 +244,6 @@ class StreamableHTTPMCPAdapter:
         except httpx.HTTPError as exc:
             raise MCPTransportUnavailable("MCP HTTP endpoint is unavailable") from exc
 
-    from contextlib import contextmanager
 
     @contextmanager
     def _session(self):
@@ -418,6 +435,9 @@ class StreamableHTTPMCPAdapter:
             raise MCPTransportTimeout("MCP session exceeded its total deadline")
         with client.stream("POST", self.endpoint_url, headers=headers, json=payload, timeout=remaining) as response:
             self._last_status = response.status_code
+            if response.status_code == 429:
+                from app.providers.ports.mcp import MCPRateLimited
+                raise MCPRateLimited("MCP endpoint rate limit reached")
             if response.status_code != 400:
                 response.raise_for_status()
             import codecs

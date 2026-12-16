@@ -41,6 +41,20 @@ dependencies = [
 
 [project.optional-dependencies]
 feishu = ["lark-oapi>=1.7.3,<2"]
+# Python dependencies imported by the bundled Skill scripts. The Docker
+# runner installs these separately in sandbox/Dockerfile.
+desktop-skills = [
+  "beautifulsoup4>=4.13.5,<5",
+  "mammoth==1.9.0",
+  "markdown-it-py>=4,<5",
+  "odfpy==1.4.1",
+  "openpyxl==3.1.5",
+  "pandas==2.3.2",
+  "pymupdf==1.26.7",
+  "python-pptx==1.0.2",
+  "pyxlsb==1.0.10",
+  "striprtf==0.0.29",
+]
 test = [
   "pytest>=8.3,<10",
   "pytest-cov>=6,<8",

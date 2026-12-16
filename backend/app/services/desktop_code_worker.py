@@ -52,6 +52,19 @@ def run(payload):
             if '\r\n' in content and '\r' not in after:
                 after = after.replace('\n', '\r\n')
             data = bom + content.replace(before, after, 1).encode('utf-8')
+        elif payload['action'] == 'save_text':
+            if not exists or b'\0' in old or '\0' in payload['content']:
+                raise fail('native_code_encoding', 'Only UTF-8 text files can be edited', 422)
+            try:
+                original = old.decode('utf-8-sig')
+            except UnicodeError as error:
+                raise fail('native_code_encoding', 'Only UTF-8 text files can be edited', 422) from error
+            text = payload['content'].replace('\r\n', '\n').replace('\r', '\n')
+            if '\r\n' in original:
+                text = text.replace('\n', '\r\n')
+            elif '\r' in original and '\n' not in original:
+                text = text.replace('\n', '\r')
+            data = text.encode('utf-8-sig' if old.startswith(b'\xef\xbb\xbf') else 'utf-8')
         elif payload['action'] == 'write':
             data = payload['content'].encode('utf-8')
         else:

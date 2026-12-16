@@ -34,10 +34,14 @@ def test_queued_turn_idempotent_enqueue_edit_promote_and_cancel(client, register
     r1_replay = client.post(
         f"/api/v1/sessions/{session_id}/queued-turns",
         headers=headers,
-        json={"client_request_id": "req-1", "content": "first follow-up"},
+        json={"client_request_id": "req-1", "content": "first follow-up", "payload": {"agent_mode": True}},
     )
     assert r1_replay.status_code == 201
     assert r1_replay.json()["id"] == turn1["id"]
+    for content, payload in [("other", {"agent_mode": True}), ("first follow-up", {"file_ids": ["other"]})]:
+        conflict = client.post(f"/api/v1/sessions/{session_id}/queued-turns", headers=headers,
+                               json={"client_request_id": "req-1", "content": content, "payload": payload})
+        assert conflict.status_code == 409
 
     # Enqueue second turn
     r2 = client.post(
@@ -83,7 +87,7 @@ def test_queued_turn_idempotent_enqueue_edit_promote_and_cancel(client, register
 
 
 def test_queued_turn_atomic_claim_prevents_double_dispatch_and_supports_requeue(
-    client, register_user, auth_headers
+    client, register_user, auth_headers, stub_chat_service
 ):
     token, ws, _, _ = register_user()
     headers = auth_headers(token, ws)
@@ -115,6 +119,7 @@ def test_queued_turn_atomic_claim_prevents_double_dispatch_and_supports_requeue(
     requeued = client.post(
         f"/api/v1/sessions/{session_id}/queued-turns/{turn_id}/requeue",
         headers=headers,
+        json={"claim_token": claim1.json()["claim_token"]},
     )
     assert requeued.status_code == 200
     assert requeued.json()["status"] == "queued"
@@ -125,14 +130,23 @@ def test_queued_turn_atomic_claim_prevents_double_dispatch_and_supports_requeue(
     )
     assert claim3.status_code == 200
 
-    completed = client.post(
+    premature = client.post(
         f"/api/v1/sessions/{session_id}/queued-turns/{turn_id}/complete",
         headers=headers,
         json={"dispatched_message_id": "msg-123"},
     )
+    assert premature.status_code == 409
+    stale = client.post(f"/api/v1/sessions/{session_id}/queued-turns/{turn_id}/requeue",
+                        headers=headers, json={"claim_token": claim1.json()["claim_token"]})
+    assert stale.status_code == 409
+    response = client.post(f"/api/v1/sessions/{session_id}/messages/stream",
+                           headers={**headers, "Idempotency-Key": f"queued-turn:{turn_id}"},
+                           json={"content": "only send once", "queued_turn_token": claim3.json()["claim_token"]})
+    assert "event: message.completed" in response.text, response.text
+    completed = client.post(f"/api/v1/sessions/{session_id}/queued-turns/{turn_id}/complete", headers=headers)
     assert completed.status_code == 200
     assert completed.json()["status"] == "dispatched"
-    assert completed.json()["dispatched_message_id"] == "msg-123"
+    assert completed.json()["dispatched_message_id"]
 
     # Dispatched turns no longer appear in active queue
     listed = client.get(f"/api/v1/sessions/{session_id}/queued-turns", headers=headers)
@@ -148,3 +162,40 @@ def test_queued_turn_atomic_claim_prevents_double_dispatch_and_supports_requeue(
         )
         assert job is not None
         assert job.payload["session_id"] == session_id
+
+
+def test_worker_reclaims_after_crash_without_duplicate_send(client, register_user, auth_headers,
+                                                             stub_chat_service, monkeypatch):
+    from datetime import timedelta
+    from app.domain.models import Message
+    from app.domain.queued_turn_models import QueuedChatTurn
+    from app.services import chat_service_factory
+    from app.services.durable_queue import DurableQueue, utc_now
+    from app.services.queued_turns import QueuedTurnService, run_queued_turn_dispatch
+
+    token, ws, *_ = register_user()
+    headers = auth_headers(token, ws)
+    sid = _create_session(client, headers)
+    turn = client.post(f"/api/v1/sessions/{sid}/queued-turns", headers=headers,
+                       json={"client_request_id": "crash", "content": "resumable"}).json()
+    tid = turn["id"]
+    with SessionLocal() as db:
+        job_id = db.scalar(select(DurableJob.id).where(DurableJob.dedupe_key == f"queued-turn-drain:{tid}"))
+        first = DurableQueue(db, worker_id="first", lease_seconds=1).claim_next(
+            now=utc_now()+timedelta(seconds=10), job_id=job_id)
+        claimed = QueuedTurnService(db, ws, turn["created_by"]).claim_turn(sid, tid, job=first)
+        assert claimed.status == "dispatching"
+    with SessionLocal() as db:
+        second = DurableQueue(db, worker_id="second").claim_next(now=utc_now()+timedelta(seconds=20), job_id=job_id)
+        assert second.attempt_count == 2
+        db.expunge(second)
+    def factory(db, workspace_context, settings, **kwargs):
+        return stub_chat_service(db, workspace_context, settings, **kwargs)
+    monkeypatch.setattr(chat_service_factory, "build_chat_service", factory)
+    run_queued_turn_dispatch(second, "second")
+    run_queued_turn_dispatch(second, "second")
+    with SessionLocal() as db:
+        assert db.get(DurableJob, job_id).status == "completed"
+        saved = db.get(QueuedChatTurn, tid)
+        assert saved.status == "dispatched"
+        assert list(db.scalars(select(Message.id).where(Message.session_id == sid, Message.role == "user"))) == [saved.dispatched_message_id]

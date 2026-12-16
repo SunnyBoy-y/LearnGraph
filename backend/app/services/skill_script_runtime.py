@@ -32,8 +32,10 @@ def skill_script_tool_definition(*, native=False) -> dict[str, Any]:
         ),
         "parameters": {"type": "object", "properties": {
             "skill_key": {"type": "string", "minLength": 1, "maxLength": 80},
-            "script_path": {"type": "string", "minLength": 1, "maxLength": 500},
-            "argv_extra": {"type": "array", "maxItems": 16, "items": {"type": "string", "maxLength": 4096}},
+            "script_path": {"type": "string", "minLength": 1, "maxLength": 500,
+                            "description": "Use the exact scripts/ path from lg_skill_read, e.g. scripts/run.py (.py/.js/.mjs/.cjs)."},
+            "argv_extra": {"type": "array", "maxItems": 16, "items": {"type": "string", "maxLength": 4096},
+                           "description": "Pass required options and values as separate strings, e.g. [\"--input\", \"outputs/sample.csv\"]. Omit the interpreter and script name."},
             "cwd_mode": {"type": "string", "enum": ["package", "workspace"]},
         }, "required": ["skill_key", "script_path"], "additionalProperties": False},
     }}

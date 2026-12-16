@@ -99,10 +99,13 @@ from app.services.mcp_secret_store import decrypt_mcp_secret, encrypt_mcp_secret
 from app.services.desktop_mcp import operation as native_mcp_operation
 from app.services.skill_package import (
     CONTEXTUAL_OFFICIAL_SKILL_KEYS,
+    DISCOVERY_LISTS,
     MAX_SKILL_FILE_BYTES,
     assert_skill_identity_not_reserved,
     is_official_skill_record,
+    is_skill_script,
     normalize_skill_relative_path,
+    parse_skill_md_frontmatter,
 )
 from app.services.workflow import WorkflowService
 
@@ -451,9 +454,8 @@ BUILTIN_TOOL_SPECS: dict[str, dict[str, Any]] = {
     "builtin.skills.announce_usage": {
         "function_name": "lg_skill_used",
         "description": (
-            "Announce that you are now following an installed Agent Skill package. "
-            "Call this FIRST, before applying a skill's instructions, so the user "
-            "sees which skill was triggered in the conversation."
+            "Announce an inlined or activated Skill before using it. Skip this call after "
+            "lg_skill_read, which already announced the Skill."
         ),
         "parameters": {
             "type": "object",
@@ -658,7 +660,7 @@ BUILTIN_TOOL_SPECS: dict[str, dict[str, Any]] = {
                     "minimum": 1024,
                     "maximum": 1048576,
                 },
-                "max_concurrency": {"type": "integer", "minimum": 1, "maximum": 8},
+                "max_concurrency": {"type": "integer", "minimum": 1, "maximum": 2147483647},
             },
             "required": ["server"],
             "additionalProperties": False,
@@ -717,7 +719,7 @@ BUILTIN_TOOL_DESCRIPTION_ZH: dict[str, str] = {
     "builtin.usage.summary": "读取已持久化的 Token 与成本用量，保持美元与人民币数值各自独立。",
     "builtin.usage.budget.create": "创建工作区 Token 成本预算策略；用量历史本身保持不可变。",
     "builtin.usage.budget.update": "更新既有工作区 Token 成本预算策略；不能改写用量历史。",
-    "builtin.skills.announce_usage": "声明当前正在使用某个已安装的 Agent Skill 包。请在应用 skill 指令之前首先调用，以便用户在对话中看到触发了哪个 skill。",
+    "builtin.skills.announce_usage": "声明使用已内联或激活的技能。lg_skill_read 已自动声明，读过后跳过本工具。",
     "builtin.skills.list": "列出工作区已安装的全部 Skill，包含 key、类型、启用状态与来源。",
     "builtin.skills.install": "从 GitHub 或 skills.sh 安装 Agent Skill —— 等价于 `npx skills add <source> --skill <name>` 的服务端实现。接受 owner/repo、github.com URL、skills.sh URL 或完整 `npx skills add …` 命令字符串。内容按固定 commit 拉取，不运行 npx 或 shell。安装后初始为未授权，需通过 lg_skill_set_enabled 或用户启用。",
     "builtin.skills.create": "用你编写的 SKILL.md 内容创建新的 Agent Skill 包。包仅以工作区文件形式存储，脚本从不在宿主执行。新 skill 初始为未授权，启用后生效。",
@@ -864,6 +866,7 @@ class MCPAndSkillService:
         self.snapshots = MCPCapabilitySnapshotRepository(db, workspace_id)
         self.credentials = MCPServerCredentialRepository(db, workspace_id)
         self.skills = SkillRepository(db, workspace_id)
+        self._legacy_skill_metadata: dict[tuple[str, str], dict[str, Any]] = {}
         self.grants = ExtensionPermissionGrantRepository(db, workspace_id)
         self.invocations = ExtensionInvocationRepository(db, workspace_id)
         self.audit = AuditRepository(db, workspace_id)
@@ -924,21 +927,27 @@ class MCPAndSkillService:
         ) == "declarative_json"
 
     def _authorized_packages(self) -> list[SkillRecord]:
+        snapshot = getattr(self, '_prompt_packages', None)
+        if snapshot is not None:
+            return snapshot
+        return self._load_authorized_packages()
+
+    def _load_authorized_packages(self) -> list[SkillRecord]:
         """Enabled file-package skills holding a durable ``always`` grant."""
 
-        result: list[SkillRecord] = []
-        for skill in self.list_skills():
-            if not skill.enabled or skill.status != "enabled":
-                continue
-            if not self._is_agent_skill_package(skill):
-                continue
-            grant = self._usable_grant(
-                "skill", skill.id, self._skill_authorization_hash(skill)
-            )
-            if grant is None or grant.decision != "always":
-                continue
-            result.append(skill)
-        return result
+        packages = [skill for skill in self.list_skills()
+                    if skill.enabled and skill.status == 'enabled' and self._is_agent_skill_package(skill)]
+        if not packages:
+            return []
+        grants = self.db.scalars(self.grants.query().where(
+            ExtensionPermissionGrant.subject_type == 'skill',
+            ExtensionPermissionGrant.status == 'active',
+        ).order_by(ExtensionPermissionGrant.created_at.desc()))
+        decisions = {}
+        for grant in grants:
+            decisions.setdefault((grant.subject_id, grant.authorization_hash), grant.decision)
+        return [skill for skill in packages
+                if decisions.get((skill.id, self._skill_authorization_hash(skill))) == 'always']
 
     def _authorized_declarative_skills(self) -> list[tuple[SkillRecord, SkillManifest]]:
         """Enabled declarative Skills holding a durable ``always`` grant."""
@@ -960,32 +969,68 @@ class MCPAndSkillService:
             result.append((skill, manifest))
         return result
 
-    def _eligible_mcp_tools(
-        self, server: MCPServer
-    ) -> list[tuple[MCPCapabilitySnapshot, dict[str, Any]]]:
-        """Reviewed requested MCP tools that are currently agent-eligible."""
+    def _agent_mcp_snapshot(self, server: MCPServer) -> MCPCapabilitySnapshot | None:
         if not server.enabled or not server.agent_auto_invoke:
-            return []
+            return None
         snapshot = self._current_snapshot(server)
         if snapshot is None:
-            return []
+            return None
         grant = self._usable_grant(
             "mcp_server", server.id, self._server_authorization_hash(server, snapshot)
         )
-        if grant is None or grant.decision != "always":
-            return []
-        result: list[tuple[MCPCapabilitySnapshot, dict[str, Any]]] = []
+        return snapshot if grant and grant.decision == "always" else None
+
+    def parallel_mcp_tools(self, names: set[str]):
+        from app.services.extension_capacity import MCPBatch, parallel_read
+
+        plans = {}
+        for server in self.list_servers():
+            snapshot = self._agent_mcp_snapshot(server)
+            if snapshot is None:
+                continue
+            batch = MCPBatch(server.id, self._server_authorization_hash(server, snapshot), server.max_concurrency)
+            for tool in self._eligible_mcp_tools(server, snapshot):
+                function = self._agent_mcp_function_name(server.id, tool['name'])
+                if function in names and parallel_read(server, tool):
+                    plans[function] = batch
+        return plans
+
+    def _invocation_snapshot(self, server: MCPServer) -> MCPCapabilitySnapshot:
+        batch = getattr(self, 'parallel_batch', None)
+        if batch is None:
+            return self._refresh_server(server)
+        if batch.server_id != server.id:
+            raise AppError(409, 'mcp_configuration_changed', 'MCP scheduling identity changed')
+        # Persist pending invocation evidence before waiting on a sibling probe.
+        self.db.commit()
+        with batch.lock:
+            self.db.refresh(server)
+            snapshot = self._agent_mcp_snapshot(server)
+            if snapshot is None or self._server_authorization_hash(server, snapshot) != batch.authorization_hash:
+                raise AppError(409, 'extension_authorization_required', 'MCP authorization changed while queued')
+            if batch.snapshot_id != snapshot.id:
+                snapshot = self._refresh_server(server)
+                batch.snapshot_id = snapshot.id
+            if self._server_authorization_hash(server, snapshot) != batch.authorization_hash:
+                raise AppError(409, 'extension_authorization_required', 'MCP capabilities changed during discovery')
+            return snapshot
+
+    def _eligible_mcp_tools(
+        self, server: MCPServer, snapshot: MCPCapabilitySnapshot
+    ) -> list[dict[str, Any]]:
+        """Apply the same route policy to catalog entries and callable schemas."""
+        from app.services.web_tool_policy import mcp_route_allowed, mcp_tool_contract
+        route = getattr(self, "web_search_route", "auto")
+        requested = set(server.requested_tools)
+        result = []
         for tool in snapshot.tools:
             name = str(tool.get("name") or "")
-            if name not in server.requested_tools:
+            if name not in requested:
                 continue
             if not isinstance(tool.get("inputSchema"), dict):
                 continue
-            from types import SimpleNamespace
-            from app.services.web_tool_policy import web_tool_allowed
-            if not web_tool_allowed(SimpleNamespace(extensions=self, search_route=getattr(self, "web_search_route", "auto")), self._agent_mcp_function_name(server.id, name)):
-                continue
-            result.append((snapshot, tool))
+            if mcp_route_allowed(mcp_tool_contract(server, name), route):
+                result.append(tool)
         return result
 
     @staticmethod
@@ -1003,6 +1048,8 @@ class MCPAndSkillService:
                     "schemas, full Skill instructions, or secrets. Supports Chinese "
                     "task phrases and approximate tool names. Resident tools are also "
                     "searchable: call them directly when activation_required is false. "
+                    "For MCP use family=mcp and query by service or tool name. The host "
+                    "supplies saved credentials; never ask for them as tool arguments. "
                     "If nothing matches, retry with shorter task keywords before "
                     "concluding the capability is unavailable. Discovery is not "
                     "authorization: activating a capability never grants permissions, and "
@@ -1148,6 +1195,27 @@ class MCPAndSkillService:
             "function_name": spec["function_name"],
         }
 
+    def _discovery_metadata(self, skill: SkillRecord) -> dict[str, Any]:
+        manifest = skill.manifest_json if isinstance(skill.manifest_json, dict) else {}
+        if is_official_skill_record(skill) or not skill.content_hash or all(key in manifest for key in DISCOVERY_LISTS):
+            return manifest
+        # Older imports indexed only name and description. Recover declared
+        # metadata without changing the authorized bytes or granting new tools.
+        version = (skill.id, skill.content_hash)
+        if version not in self._legacy_skill_metadata:
+            from app.services.skill_package import SkillPackageService
+
+            packages = SkillPackageService(self.db, self.workspace_id, self.actor_id, self.settings)
+            try:
+                document = packages.read_file(skill.id, 'SKILL.md')
+                metadata, _ = parse_skill_md_frontmatter(document.content)
+            except (AppError, OSError):
+                metadata = {}
+            self._legacy_skill_metadata[version] = {
+                key: metadata[key] for key in (*DISCOVERY_LISTS, 'description') if key in metadata
+            }
+        return {**manifest, **self._legacy_skill_metadata[version]}
+
     def _skill_package_descriptor(self, skill: SkillRecord) -> dict[str, Any]:
         description = ""
         category = ""
@@ -1156,27 +1224,28 @@ class MCPAndSkillService:
         trigger_phrases: list[str] = []
         negative_phrases: list[str] = []
         precedence = 0
-        if isinstance(skill.manifest_json, dict):
-            raw = skill.manifest_json.get("description")
+        manifest = self._discovery_metadata(skill)
+        if manifest:
+            raw = manifest.get("description")
             if isinstance(raw, str):
                 description = raw.strip()
-            raw_cat = skill.manifest_json.get("category")
+            raw_cat = manifest.get("category")
             if isinstance(raw_cat, str):
                 category = raw_cat.strip()
-            raw_caps = skill.manifest_json.get("capability_ids")
+            raw_caps = manifest.get("capability_ids")
             if isinstance(raw_caps, list):
                 capability_ids = [str(item) for item in raw_caps if isinstance(item, str)]
-            raw_kw = skill.manifest_json.get("keywords")
+            raw_kw = manifest.get("keywords")
             if isinstance(raw_kw, list):
                 extra_keywords = [str(item) for item in raw_kw if isinstance(item, str)]
-            raw_triggers = skill.manifest_json.get("trigger_phrases")
+            raw_triggers = manifest.get("trigger_phrases")
             if isinstance(raw_triggers, list):
                 trigger_phrases = [str(item) for item in raw_triggers if isinstance(item, str)]
-            raw_negative = skill.manifest_json.get("negative_phrases")
+            raw_negative = manifest.get("negative_phrases")
             if isinstance(raw_negative, list):
                 negative_phrases = [str(item) for item in raw_negative if isinstance(item, str)]
             try:
-                precedence = int(skill.manifest_json.get("precedence") or 0)
+                precedence = int(manifest.get("precedence") or 0)
             except (TypeError, ValueError):
                 precedence = 0
         # Discovery metadata must never be synthesized from untrusted SKILL.md
@@ -1185,6 +1254,7 @@ class MCPAndSkillService:
         when_to_use = description
         return {
             "capability_id": f"skill:{skill.skill_key}",
+            "skill_key": skill.skill_key,
             "kind": "skill_package",
             "family": "skill",
             "category": category,
@@ -1194,14 +1264,14 @@ class MCPAndSkillService:
             "when_to_use": _short_summary(when_to_use),
             "capability_ids": capability_ids,
             "trigger_phrases": trigger_phrases,
+            "declared_keywords": [] if is_official_skill_record(skill) else extra_keywords,
             "negative_phrases": negative_phrases,
             "precedence": precedence,
             "keywords": [
                 part
                 for part in re.split(
                     r"[^a-z0-9_一-鿿]+",
-                    f"{skill.skill_key} {skill.name} {description} {when_to_use} "
-                    f"{category} {' '.join(extra_keywords)}".lower(),
+                    f"{skill.skill_key} {skill.name} {' '.join(extra_keywords)} {category} {description}".lower(),
                 )
                 if part
             ][:40],
@@ -1225,6 +1295,7 @@ class MCPAndSkillService:
         description = _short_summary(manifest.instructions_markdown)
         return {
             "capability_id": f"skill:{skill.skill_key}",
+            "skill_key": skill.skill_key,
             "kind": "declarative_skill",
             "family": "skill",
             "name": skill.name,
@@ -1268,24 +1339,21 @@ class MCPAndSkillService:
             "summary": _short_summary(description or server.display_name),
             "when_to_use": _short_summary(description),
             "keywords": [
-                part
-                for part in re.split(
-                    r"[^a-z0-9_一-鿿]+",
-                    f"{server.server_key} {server.display_name} {description}".lower(),
-                )
-                if part
-            ][:32],
+                "MCP 服务", "MCP server", str(snapshot.server_identity.get("name") or "")[:160],
+                *capability_query_tokens(f"{server.server_key} {server.display_name} {description}")[:32],
+            ],
             "source": server.source,
             "version": server.version,
             "hash": snapshot.snapshot_hash,
             "status": server.status,
             "authorized": True,
             "activation_required": True,
-            "permissions": list(server.required_permissions or []),
+            "permissions": list(manifest.get("permissions") or []),
             "tool_count": tool_count,
             "resource_uris": list(manifest.get("requested_resources") or []),
             "prompt_names": list(manifest.get("requested_prompts") or []),
-            "content_tools": ["lg_mcp_read_resource", "lg_mcp_get_prompt"],
+            "content_tools": [name for field, name in (("requested_resources", "lg_mcp_read_resource"),
+                                                      ("requested_prompts", "lg_mcp_get_prompt")) if manifest.get(field)],
             "function_name": None,
         }
 
@@ -1299,14 +1367,15 @@ class MCPAndSkillService:
             "kind": "mcp_tool",
             "family": "mcp",
             "name": tool_name,
-            "title": tool_name,
+            "title": _short_summary(tool.get("title") or tool_name),
+            "server_name": server.display_name,
             "summary": description,
             "when_to_use": description,
             "keywords": [
                 part
                 for part in re.split(
                     r"[^a-z0-9_一-鿿]+",
-                    f"{tool_name} {description}".lower(),
+                    f"{server.display_name} {tool_name} {description}".lower(),
                 )
                 if part
             ][:24],
@@ -1316,10 +1385,23 @@ class MCPAndSkillService:
             "status": server.status,
             "authorized": True,
             "activation_required": True,
-            "permissions": list(server.required_permissions or []),
+            "permissions": [*(server.manifest_json.get("permissions") or []), f"mcp.tool:{tool_name}"],
             "parent_capability_id": f"mcp:{server.server_key}",
             "function_name": self._agent_mcp_function_name(server.id, tool_name),
         }
+
+    @staticmethod
+    def _package_runtime_tools(skill, native: bool) -> set[str]:
+        required = {name.removeprefix('runtime:') for name in skill.required_tools or []}
+        aliases = {'skill.sandbox_run': 'lg_skill_run_script'}
+        if skill.has_scripts:
+            required.add('lg_skill_run_script')
+        if native and is_official_skill_record(skill):
+            if skill.has_scripts:
+                aliases['sandbox_exec'] = 'lg_skill_run_script'
+            for action in ('write_file', 'publish_file', 'validate_web_app', 'validate_interaction_contract', 'publish_web_app'):
+                aliases[f'sandbox_{action}'] = f'desktop_{action}'
+        return {aliases.get(name, name) for name in required}
 
     def _package_readiness(self, skill) -> dict[str, Any]:
         # Runtime descriptors include deferred tools, but exclude policy-denied tools.
@@ -1328,16 +1410,8 @@ class MCPAndSkillService:
             return {'executable': None, 'missing_tools': [], 'runtime': 'unknown'}
         available = {item['name'] for item in catalog if item.get('authorized', True)}
         native = 'desktop_run_command' in available
-        aliases = {'skill.sandbox_run': 'lg_skill_run_script'}
-        if native and skill.has_scripts and is_official_skill_record(skill):
-            from app.services.skill_script_runtime import skill_script_tool_definition
-            if skill_script_tool_definition(native=True)['function']['name'] in available:
-                aliases['sandbox_exec'] = 'lg_skill_run_script'
-        required = set(skill.required_tools or [])
-        if skill.has_scripts:
-            required.add('lg_skill_run_script')
-        missing = sorted(tool for tool in required if aliases.get(tool, tool).removeprefix('runtime:') not in available
-                         and tool not in BUILTIN_TOOL_SPECS)
+        required = self._package_runtime_tools(skill, native)
+        missing = sorted(required.difference(available, BUILTIN_TOOL_SPECS))
         return {'runtime': 'desktop_native' if native else 'sandbox' if 'sandbox_exec' in available else 'agent',
                 'executable': not missing, 'missing_tools': missing,
                 **({'reason': 'required_tools_unavailable'} if missing else {})}
@@ -1361,6 +1435,8 @@ class MCPAndSkillService:
             and not re.fullmatch(r"lg_(?:skill|mcp)_[0-9a-f]{20}", descriptor["name"])
         ]
         for tool, spec in BUILTIN_TOOL_SPECS.items():
+            if tool in MANAGEMENT_TOOL_NAMES and not getattr(self.settings, "agent_extension_self_service_enabled", True):
+                continue
             descriptors.append(self._builtin_descriptor(tool, spec))
         native_files = any(d['name'] == 'desktop_grep' for d in descriptors)
         for skill in self._authorized_packages():
@@ -1370,16 +1446,17 @@ class MCPAndSkillService:
         for skill, manifest in self._authorized_declarative_skills():
             descriptors.append(self._declarative_skill_descriptor(skill, manifest))
         for server in self.list_servers():
-            eligible = self._eligible_mcp_tools(server)
-            if not eligible:
-                snapshot = self._current_snapshot(server)
-                manifest = server.manifest_json or {}
-                grant = self._usable_grant("mcp_server", server.id, self._server_authorization_hash(server, snapshot)) if snapshot else None
-                if server.enabled and server.agent_auto_invoke and grant and grant.decision == "always" and (manifest.get("requested_resources") or manifest.get("requested_prompts")):
-                    descriptors.append(self._mcp_server_descriptor(server, snapshot, 0))
+            snapshot = self._agent_mcp_snapshot(server)
+            if snapshot is None:
                 continue
-            descriptors.append(self._mcp_server_descriptor(server, eligible[0][0], len(eligible)))
-            for _snapshot, tool in eligible:
+            eligible = self._eligible_mcp_tools(server, snapshot)
+            descriptor = self._mcp_server_descriptor(server, snapshot, len(eligible))
+            if not eligible and not descriptor["content_tools"]:
+                if not server.requested_tools:
+                    continue
+                descriptor.update(executable=False, reason="web_search_route_denied")
+            descriptors.append(descriptor)
+            for tool in eligible:
                 descriptors.append(self._mcp_tool_descriptor(server, tool))
         return descriptors
 
@@ -1412,9 +1489,13 @@ class MCPAndSkillService:
         if kinds:
             allowed = set(kinds)
             descriptors = [d for d in descriptors if d["kind"] in allowed]
+        return self._rank_capabilities(query, descriptors, limit)
+
+    @staticmethod
+    def _rank_capabilities(query: str, descriptors: list[dict[str, Any]], limit: int) -> dict[str, Any]:
         text_query = normalize_capability_text(query or "").strip()
         if not text_query:
-            ordered = sorted(descriptors, key=lambda d: (d["family"], d["name"]))
+            ordered = sorted(descriptors, key=lambda d: (d["family"], d["kind"] != "mcp_server", d["name"]))
             return {
                 "query": query or "",
                 "results": [
@@ -1440,24 +1521,38 @@ class MCPAndSkillService:
             haystack = normalize_capability_text(haystack)
             compact_haystack = compact_capability_phrase(haystack)
             score, matched = fuzzy_capability_match(text_query, d)
+            if d["kind"] == "mcp_server" and compact_query in {"mcp", "mcp服务", "mcp服务器", "mcpserver", "mcpservers"}:
+                score += 40
+                matched.append("mcp-server")
             exact_names = {
                 normalize_capability_text(str(d.get(key) or ""))
-                for key in ("capability_id", "name", "function_name")
+                for key in ("capability_id", "name", "function_name", "skill_key")
             }
             if text_query in exact_names:
                 score += 100
                 matched.append("exact")
+            elif d.get('skill_key') and re.search(
+                rf"(?<![a-z0-9_.-]){re.escape(d['skill_key'])}(?![a-z0-9_.-])", text_query
+            ):
+                score += 60
+                matched.append('skill-key')
             for phrase in d.get("trigger_phrases") or []:
                 compact_phrase = compact_capability_phrase(str(phrase))
                 if compact_phrase and compact_phrase in compact_query:
                     score += 12
                     matched.append(f"trigger:{phrase}")
+            for keyword in d.get('declared_keywords') or []:
+                term = normalize_capability_text(keyword).strip()
+                if len(term) >= 2 and (term in tokens or (not term.isascii() and term in text_query)):
+                    score += 5
+                    matched.append(f'keyword:{term}')
+                    break
             for phrase in d.get("negative_phrases") or []:
                 compact_phrase = compact_capability_phrase(str(phrase))
                 if compact_phrase and compact_phrase in compact_query:
                     score -= 16
                     matched.append(f"negative:{phrase}")
-            for token in tokens:
+            for token in dict.fromkeys(tokens):
                 if token in haystack:
                     score += 2
                     if token not in matched:
@@ -1484,6 +1579,27 @@ class MCPAndSkillService:
             "results": results,
             "total": len(scored),
         }
+
+    def suggested_custom_skills(self, user_message: str) -> list[dict[str, Any]]:
+        """Find turn-local candidates without promoting package text to system policy."""
+        query = user_message.strip()[:CAPABILITY_SEARCH_MAX_QUERY_CHARS]
+        if not query:
+            return []
+        descriptors = [self._skill_package_descriptor(skill) for skill in self._authorized_packages()
+                       if not is_official_skill_record(skill)]
+        descriptors.extend(self._declarative_skill_descriptor(skill, manifest)
+                           for skill, manifest in self._authorized_declarative_skills())
+        ranked = self._rank_capabilities(query, descriptors, CAPABILITY_SEARCH_MAX_RESULTS)
+        candidates = []
+        for result in ranked['results']:
+            matched = result['matched']
+            if any(item.startswith('negative:') for item in matched):
+                continue
+            # A bare short fragment is weak evidence. Exact names, configured
+            # phrases and multilingual fuzzy matches carry their own labels.
+            if any(len(item) >= 4 for item in matched):
+                candidates.append(result['descriptor'])
+        return candidates[:3]
 
     def activate_capabilities(
         self,
@@ -1525,8 +1641,8 @@ class MCPAndSkillService:
                 denied.append({"capability_id": cid, "reason": "not_authorized"})
                 continue
             if descriptor.get('executable') is False:
-                denied.append({'capability_id': cid, 'reason': 'required_tools_unavailable',
-                               'missing_tools': descriptor['missing_tools']})
+                denied.append({'capability_id': cid, 'reason': descriptor.get('reason', 'required_tools_unavailable'),
+                               'missing_tools': descriptor.get('missing_tools', [])})
                 continue
             resolved.append(cid)
         active_families = sorted(
@@ -1558,6 +1674,11 @@ class MCPAndSkillService:
             )
             if skill is None:
                 continue
+            native = descriptor.get('runtime') == 'desktop_native'
+            for name in self._package_runtime_tools(skill, native):
+                tool_id = 'runtime:' + name
+                if by_id.get(tool_id, {}).get('authorized'):
+                    resolved.append(tool_id)
             content = (skill.instructions_markdown or "").strip()
             loaded_content = content[:contract_limit]
             loaded_skill_contracts.append(
@@ -1779,6 +1900,10 @@ class MCPAndSkillService:
                                     "maxLength": 2048,
                                     "description": "Use next_cursor from the previous page; bound to the file version.",
                                 },
+                                "file_offset": {
+                                    "type": "integer", "minimum": 0,
+                                    "description": "For more package paths, pass next_file_offset from the previous result. Independent of the text cursor.",
+                                },
                                 "max_chars": {
                                     "type": "integer",
                                     "minimum": 1,
@@ -1839,32 +1964,17 @@ class MCPAndSkillService:
                 }
             )
         for server in self.list_servers():
-            if not server.enabled or not server.agent_auto_invoke:
-                continue
-            snapshot = self._current_snapshot(server)
+            snapshot = self._agent_mcp_snapshot(server)
             if snapshot is None:
-                continue
-            grant = self._usable_grant(
-                "mcp_server", server.id, self._server_authorization_hash(server, snapshot)
-            )
-            if grant is None or grant.decision != "always":
                 continue
             # Discovery responses can reorder unchanged tools. Keep the model's
             # serialized schemas stable across snapshots of the same toolset.
-            for tool in sorted(snapshot.tools, key=lambda item: str(item.get("name") or "")):
-                name = str(tool.get("name") or "")
-                if name not in server.requested_tools:
-                    continue
-                input_schema = tool.get("inputSchema")
-                if not isinstance(input_schema, dict):
-                    continue
+            for tool in sorted(self._eligible_mcp_tools(server, snapshot), key=lambda item: item["name"]):
+                name = tool["name"]
+                input_schema = tool["inputSchema"]
                 if progressive and not self._mcp_tool_activated(
                     server, name, active_ids, active_families
                 ):
-                    continue
-                from types import SimpleNamespace
-                from app.services.web_tool_policy import web_tool_allowed
-                if not web_tool_allowed(SimpleNamespace(extensions=self, search_route=getattr(self, "web_search_route", "auto")), self._agent_mcp_function_name(server.id, name)):
                     continue
                 definitions.append(
                     {
@@ -1873,6 +1983,7 @@ class MCPAndSkillService:
                             "name": self._agent_mcp_function_name(server.id, name),
                             "description": (
                                 f"Run enabled MCP tool {name} from {server.display_name}. "
+                                f"{tool.get('title') or ''} "
                                 f"{str(tool.get('description') or '')[:1500]}"
                             ),
                             "parameters": input_schema,
@@ -1919,6 +2030,8 @@ class MCPAndSkillService:
         *,
         activated_skill_keys: set[str] | None = None,
         excluded_skill_keys: set[str] | None = None,
+        suggested_skill_keys: tuple[str, ...] = (),
+        script_execution_available: bool | None = None,
     ) -> str:
         """Return authorized Agent Skill package instructions for prompt injection.
 
@@ -1942,19 +2055,19 @@ class MCPAndSkillService:
         sections: list[str] = []
         catalog_lines: list[str] = []
         used_budget = 0
-        # LRU ordering: activated first, then most-recently-used (lg_skill_used),
-        # then install order. Cold-start rows (no usage yet) fall back to
-        # created_at, keeping the historical behavior for new workspaces.
+        priority = {key: index for index, key in enumerate(suggested_skill_keys)}
         skills = sorted(
             self._authorized_packages(),
             key=lambda skill: (
                 skill.skill_key not in activated,
+                priority.get(skill.skill_key, len(priority)),
                 skill.last_used_at is None,
                 -(
                     skill.last_used_at.timestamp()
                     if skill.last_used_at is not None
                     else 0.0
                 ),
+                is_official_skill_record(skill),
                 skill.created_at,
                 skill.id,
             ),
@@ -1965,7 +2078,9 @@ class MCPAndSkillService:
                 continue
             if excluded_skill_keys and skill.skill_key in excluded_skill_keys:
                 continue
-            if skill.skill_key not in activated and self._package_readiness(skill)['executable'] is False:
+            readiness = self._package_readiness(skill)
+            if (skill.skill_key not in activated and is_official_skill_record(skill)
+                    and (readiness['executable'] is False or (skill.has_scripts and script_execution_available is False))):
                 continue
             # Contextual official skills are installed durably but injected only
             # when the user explicitly activates the matching composer mode.
@@ -1980,21 +2095,22 @@ class MCPAndSkillService:
             description = ""
             category = ""
             requires_runtime = ""
-            if isinstance(skill.manifest_json, dict):
-                raw = skill.manifest_json.get("description")
+            manifest = self._discovery_metadata(skill)
+            if manifest:
+                raw = manifest.get("description")
                 if isinstance(raw, str):
                     description = raw.strip()
-                raw_cat = skill.manifest_json.get("category")
+                raw_cat = manifest.get("category")
                 if isinstance(raw_cat, str):
                     category = raw_cat.strip()
-                raw_runtime = skill.manifest_json.get("requires_runtime")
+                raw_runtime = manifest.get("requires_runtime")
                 if isinstance(raw_runtime, str):
                     requires_runtime = raw_runtime.strip()
             if not instructions:
                 # Fall back to the package description when the body is empty.
                 instructions = description
             if not instructions:
-                continue
+                instructions = skill.name
             is_activated = skill.skill_key in activated
             # Strict progressive disclosure: cold Skills stay metadata-only.
             # Explicit/contextual activation loads the body; legacy preload mode
@@ -2006,7 +2122,7 @@ class MCPAndSkillService:
             )
             category_tag = f"[{category}] " if category else ""
             if native and skill.has_scripts and requires_runtime == 'sandbox':
-                requires_runtime = 'windows_native'
+                requires_runtime = desktop_platform.runtime_mode()
             runtime_note = f" runtime={requires_runtime}" if requires_runtime else ""
             if inline:
                 body = instructions[:8_000]
@@ -2030,8 +2146,12 @@ class MCPAndSkillService:
                 )
             elif len(catalog_lines) < catalog_max:
                 summary = " ".join((description or skill.name).split())[:200]
-                scripts_note = (" · bundled scripts (automatic Windows desktop execution)" if native
-                                else " · bundled scripts (sandbox-only)") if skill.has_scripts else ""
+                scripts_note = ''
+                if skill.has_scripts:
+                    if script_execution_available is False or readiness['executable'] is False:
+                        scripts_note = ' · read only, script execution unavailable'
+                    else:
+                        scripts_note = f' · bundled scripts ({desktop_platform.display_name() if native else "sandbox-only"})'
                 catalog_lines.append(
                     f"- `{skill.skill_key}` · {category_tag}{skill.name}: "
                     f"{summary}{scripts_note}{runtime_note}"
@@ -2047,6 +2167,8 @@ class MCPAndSkillService:
             "sees which skill was triggered. Loading a skill with `lg_skill_read` "
             "already announces it; do not make a second announcement call. Apply its "
             "instructions. " + (
+                "Script execution is unavailable this turn. Read instructions only and explain any missing runtime."
+                if script_execution_available is False else
                 f"Use `lg_skill_run_script` for authorized stored package code on {desktop_platform.display_name()}. The active app owner session "
                 "runs it automatically with current-user filesystem/network permissions, NOT in an isolated sandbox. "
                 "It returns a final result directly; do not use sandbox job tools. The original package bytes "
@@ -2242,6 +2364,7 @@ class MCPAndSkillService:
         raw_path = str(arguments.get("path") or "SKILL.md").strip() or "SKILL.md"
         input_json = {"skill_key": skill_key, "path": raw_path,
                       "cursor": arguments.get("cursor"),
+                      "file_offset": arguments.get('file_offset', 0),
                       "max_chars": arguments.get("max_chars", SKILL_READ_MAX_CONTENT_CHARS)}
         invocation = self._create_invocation(
             target_type="skill",
@@ -2343,6 +2466,9 @@ class MCPAndSkillService:
         try:
             max_chars = arguments.get("max_chars", SKILL_READ_MAX_CONTENT_CHARS)
             cursor = arguments.get("cursor")
+            file_offset = input_json['file_offset']
+            if type(file_offset) is not int or file_offset < 0:
+                raise AppError(422, 'invalid_file_offset', 'Use next_file_offset from the previous package listing')
             if type(max_chars) is not int or not 1 <= max_chars <= SKILL_READ_MAX_CONTENT_CHARS:
                 raise AppError(422, "invalid_page_size", "max_chars is outside the skill read budget")
             if cursor is not None and (not isinstance(cursor, str) or len(cursor) > 2048):
@@ -2365,17 +2491,22 @@ class MCPAndSkillService:
                 ).order_by(SkillPackageFile.relative_path)
             ).all()
         ]
+        files.sort(key=lambda name: (not is_skill_script(name), name))
         result = {
             "skill_key": skill.skill_key,
+            "skill_id": skill.id,
+            "skill_name": skill.name,
             "name": skill.name,
             "path": path,
             **page,
-            "package_files": files[:64],
+            "package_files": files[file_offset:file_offset + 64],
             "package_files_total": len(files),
-            "package_files_truncated": len(files) > 64,
         }
 
         def model_payload() -> dict[str, Any]:
+            next_offset = file_offset + len(result['package_files'])
+            result['package_files_truncated'] = next_offset < len(files)
+            result['next_file_offset'] = next_offset if next_offset < len(files) else None
             # Match invoke_agent_function -> _invocation_data -> runtime._success.
             return {
                 "invocation_id": invocation.id,
@@ -2385,8 +2516,8 @@ class MCPAndSkillService:
                 "result": result,
                 "skill_trigger": {
                     "skill_key": skill.skill_key,
-                    "skill_name": skill.skill_key,
-                    "skill_id": None,
+                    "skill_name": skill.name,
+                    "skill_id": skill.id,
                     "origin": "catalog_read",
                 },
             }
@@ -2395,9 +2526,8 @@ class MCPAndSkillService:
         while len(canonical_json(model_payload()).encode("utf-8")) > AGENT_TOOL_RESULT_MAX_BYTES:
             visible_files = result["package_files"]
             directory_bytes = len(canonical_json(visible_files).encode("utf-8"))
-            if visible_files and (directory_bytes > AGENT_TOOL_RESULT_MAX_BYTES // 3 or page_chars == 1):
+            if len(visible_files) > 1 and (directory_bytes > AGENT_TOOL_RESULT_MAX_BYTES // 3 or page_chars == 1):
                 result["package_files"] = visible_files[:len(visible_files) // 2]
-                result["package_files_truncated"] = True
             elif page_chars > 1:
                 page_chars = max(1, page_chars // 2)
                 page = text_page(
@@ -2411,6 +2541,8 @@ class MCPAndSkillService:
                     "Skill metadata exceeds the tool result byte budget",
                     status="failed", http_status=422,
                 )
+        if path == 'SKILL.md' and not cursor:
+            skill.last_used_at = utc_now()
         invocation.status = "succeeded"
         invocation.result_json = result
         invocation.result_size_bytes = len(_canonical_bytes(result))
@@ -2540,8 +2672,10 @@ class MCPAndSkillService:
             "scope": config.get("scope"),
             "client_id": config.get("client_id"),
             "header_names": config.get("header_names", []),
+            "parallel_policy": config.get("parallel_policy", {}),
             "oauth_pending": bool(credential and credential.status == "pending"),
-            "auth_configured": bool(credential and credential.status == "active"),
+            "auth_configured": bool(credential and credential.status == "active"
+                                    or server.headers_ciphertext and config.get("auth_mode") != "oauth2.1"),
             "auth_masked": credential.secret_masked if credential else None,
             "discovered_tools": [
                 str(tool.get("name") or "")
@@ -2575,7 +2709,7 @@ class MCPAndSkillService:
             payload.version,
             payload.transport,
             payload.endpoint_url,
-            {**manifest, "connection": config} if not payload.manifest or ciphertext or payload.auth_mode else manifest,
+            {**manifest, "connection": config} if not payload.manifest or ciphertext or config["auth_mode"] != "none" or config.get("parallel_policy") else manifest,
             secret_fingerprint,
             payload.timeout_ms,
             payload.max_input_bytes,
@@ -2632,7 +2766,7 @@ class MCPAndSkillService:
                 "server_key": server.server_key,
                 "transport": server.transport,
                 "manifest_hash": server.manifest_hash,
-                "auth_configured": bool(secret),
+                "auth_configured": bool(secret or ciphertext and config["auth_mode"] == "none"),
                 "host_execution": False,
             },
         )
@@ -2657,17 +2791,17 @@ class MCPAndSkillService:
         endpoint = endpoint.strip() if endpoint else endpoint
         self._validate_endpoint_shape(transport, endpoint)
         config, ciphertext = mcp_connection.connection_settings(self.settings, payload, transport, endpoint, server)
-        launch = None
-        if payload.command and (payload.command != server.launch_command or not server.launch_spec_hash):
-            launch = mcp_connection.launch_settings(self, payload.command)
+        launch = mcp_connection.launch_settings(self, payload.command, server) if payload.command else None
         credential = self._credential(server)
         secret_fingerprint = credential.secret_fingerprint if credential else None
         reset_auth = endpoint != server.endpoint_url
         if credential and credential.auth_kind == "oauth_authorization_code":
             managed = (server.connection_json or {}).get("oauth") or payload.auth_mode is not None
-            reset_auth |= bool(managed and not config.get("oauth"))
+            reset_auth |= bool(payload.bearer_token is not None or managed and not config.get("oauth"))
         elif credential:
-            reset_auth |= payload.headers is not None or config["auth_mode"] != "none"
+            reset_auth |= config["auth_mode"] != "none" or any(
+                name.lower() == "authorization" for name in config["header_names"]
+            )
         if (payload.clear_bearer_token or reset_auth) and credential:
             self.credentials.delete(credential)
             self.db.flush()
@@ -2678,6 +2812,11 @@ class MCPAndSkillService:
             secret = payload.bearer_token.get_secret_value()
             masked, fingerprint = mask_secret(secret)
             if credential is None:
+                revoked = self.db.scalar(self.credentials.query().where(
+                    MCPServerCredential.server_id == server.id, MCPServerCredential.status == "revoked"))
+                if revoked is not None:
+                    self.credentials.delete(revoked)
+                    self.db.flush()
                 credential = self.credentials.add(
                     MCPServerCredential(
                         workspace_id=self.workspace_id,
@@ -2697,8 +2836,12 @@ class MCPAndSkillService:
         source, version = payload.source or server.source, payload.version or server.version
         hash_manifest = dict(manifest)
         if config["auto_discover"]:
+            # The connection hash covers configuration. Discovered capabilities
+            # belong to the snapshot, including on servers saved before content discovery.
             hash_manifest["requested_tools"] = []
-        if config["auto_discover"] or ciphertext or payload.auth_mode:
+            hash_manifest.pop("requested_resources", None)
+            hash_manifest.pop("requested_prompts", None)
+        if config["auto_discover"] or ciphertext or config["auth_mode"] != "none" or config.get("parallel_policy"):
             hash_manifest["connection"] = {k: v for k, v in config.items() if k != "oauth"}
         if config["auth_mode"] == "oauth2.1":
             secret_fingerprint = None
@@ -2755,7 +2898,7 @@ class MCPAndSkillService:
             server.current_snapshot_id = None
             if config["auto_discover"]:
                 server.requested_tools = []
-                server.manifest_json = {**manifest, "requested_tools": []}
+                server.manifest_json = {**manifest, "requested_tools": [], "requested_resources": [], "requested_prompts": []}
                 server.required_permissions = self._mcp_permissions([], manifest.get("permissions", []))
             server.authorization_generation += 1
             server.enabled = False
@@ -2773,7 +2916,8 @@ class MCPAndSkillService:
             details={
                 "manifest_hash": new_hash,
                 "authorization_invalidated": changed,
-                "auth_configured": credential is not None,
+                "auth_configured": bool(credential and credential.status == "active"
+                                        or ciphertext and config["auth_mode"] == "none"),
             },
         )
         self.db.commit()
@@ -2796,18 +2940,35 @@ class MCPAndSkillService:
         return self._refresh_server(server)
 
     def _refresh_server(self, server: MCPServer) -> MCPCapabilitySnapshot:
-        server.status = "probing"
-        server.enabled = False
-        self.db.flush()
         try:
             adapter = self._adapter(server)
-            probe = adapter.probe()
+            if isinstance(adapter, (StdioIsolatedMCPAdapter, StreamableHTTPMCPAdapter)):
+                # Keep the network call and schema validation outside the writer.
+                generation = server.authorization_generation
+                snapshot_id = server.current_snapshot_id
+                launch_hash = server.launch_spec_hash
+                manifest_hash = server.manifest_hash
+                self.db.commit()
+                try:
+                    probe = adapter.probe()
+                finally:
+                    # Fence failures as well as successful probes against edits or revocation.
+                    self.db.refresh(server)
+                    if (server.authorization_generation != generation or server.launch_spec_hash != launch_hash
+                            or server.manifest_hash != manifest_hash or server.current_snapshot_id != snapshot_id):
+                        self.db.rollback()
+                        raise AppError(409, 'mcp_configuration_changed', 'MCP configuration changed during discovery')
+            else:
+                server.status = "probing"
+                server.enabled = False
+                self.db.flush()
+                probe = adapter.probe()
             if server.headers_ciphertext or server.auth_reference:
-                from app.services.mcp_result import redact_echoes
+                from app.services.mcp_result import header_secrets, redact_echoes
                 from dataclasses import asdict
                 if isinstance(adapter, StreamableHTTPMCPAdapter):
                     data = asdict(probe)
-                    secrets = [v for v in adapter.extra_headers.values() if len(v) >= 8]
+                    secrets = header_secrets(adapter.extra_headers)
                     cleaned = redact_echoes(data, secrets, adapter.bearer_token)
                     if cleaned != data:
                         raise MCPProtocolFailure("MCP discovery returned sensitive connection data")
@@ -2823,13 +2984,37 @@ class MCPAndSkillService:
                 "prompts": prompts,
             }
             snapshot_hash = _hash(snapshot_payload)
+            if isinstance(adapter, (StdioIsolatedMCPAdapter, StreamableHTTPMCPAdapter)):
+                claimed = self.db.execute(update(MCPServer).where(
+                    MCPServer.id == server.id, MCPServer.workspace_id == self.workspace_id,
+                    MCPServer.authorization_generation == generation,
+                    MCPServer.current_snapshot_id == snapshot_id,
+                    MCPServer.launch_spec_hash == launch_hash,
+                    MCPServer.manifest_hash == manifest_hash,
+                ).values(last_checked_at=utc_now()).execution_options(synchronize_session=False))
+                if claimed.rowcount != 1:
+                    self.db.rollback()
+                    raise AppError(409, 'mcp_configuration_changed', 'MCP configuration changed during discovery')
             previous = self._current_snapshot(server)
             changed = previous is None or previous.snapshot_hash != snapshot_hash
             if (server.connection_json or {}).get("auto_discover"):
                 names = [item["name"] for item in tools]
+                content = {
+                    "requested_resources": [item["uri"] for item in resources],
+                    "requested_prompts": [item["name"] for item in prompts],
+                }
+                # Older snapshots already listed content, but the user only
+                # authorized tools. Require a fresh grant when adding that scope.
+                if any(server.manifest_json.get(key, []) != values for key, values in content.items()):
+                    changed = True
                 server.requested_tools = names
-                server.manifest_json = {**server.manifest_json, "requested_tools": names}
+                server.manifest_json = {**server.manifest_json, "requested_tools": names, **content}
                 server.required_permissions = self._mcp_permissions(names, server.manifest_json.get("permissions", []))
+            # Concurrent reviewed reads of an unchanged server may share its
+            # current immutable snapshot. Each invocation still has its own audit.
+            if not changed and getattr(self, 'parallel_batch', None) is not None:
+                self.db.commit()
+                return previous
             sequence = (
                 self.db.scalar(
                     select(func.coalesce(func.max(MCPCapabilitySnapshot.sequence), 0)).where(
@@ -2918,6 +3103,9 @@ class MCPAndSkillService:
         except AppError:
             raise
         except MCPTransportFailure as exc:
+            if exc.code == "mcp_rate_limited":
+                self.db.rollback()
+                raise AppError(429, exc.code, str(exc)) from exc
             server.status = "unavailable"
             server.enabled = False
             server.last_checked_at = utc_now()
@@ -2931,7 +3119,7 @@ class MCPAndSkillService:
                 details={"error_code": exc.code, "transport": server.transport},
             )
             self.db.commit()
-            status_code = 504 if isinstance(exc, MCPTransportTimeout) else 503
+            status_code = 504 if isinstance(exc, (MCPTransportTimeout, MCPRunnerTimeout)) else 503
             raise AppError(status_code, exc.code, str(exc), {"server_id": server.id}) from exc
 
     def authorize_server(
@@ -2963,9 +3151,8 @@ class MCPAndSkillService:
     @native_mcp_operation
     def invoke_mcp(self, server_id: str, payload: MCPInvokeRequest) -> ExtensionInvocation:
         server = self.require_server(server_id)
-        from types import SimpleNamespace
-        from app.services.web_tool_policy import web_tool_allowed
-        if not web_tool_allowed(SimpleNamespace(extensions=self, search_route=getattr(self, "web_search_route", "auto")), self._agent_mcp_function_name(server.id, payload.tool_name)):
+        from app.services.web_tool_policy import mcp_route_allowed, mcp_tool_contract
+        if not mcp_route_allowed(mcp_tool_contract(server, payload.tool_name), getattr(self, "web_search_route", "auto")):
             raise AppError(403, "web_search_route_denied", "The current search route does not authorize this MCP network tool")
         arguments = dict(payload.arguments)
         self._native_mcp_action = {'method':'tools/call', 'name':payload.tool_name, 'arguments':arguments}
@@ -2974,7 +3161,7 @@ class MCPAndSkillService:
             target_type="mcp_tool",
             target_id=server.id,
             tool_name=payload.tool_name,
-            input_json=arguments if input_size <= server.max_input_bytes else {},
+            input_json=_redact_sensitive_keys(arguments) if input_size <= server.max_input_bytes else {},
             input_size=input_size,
             timeout_ms=server.timeout_ms,
         )
@@ -3004,7 +3191,7 @@ class MCPAndSkillService:
                 http_status=413,
             )
         try:
-            snapshot = self._refresh_server(server)
+            snapshot = self._invocation_snapshot(server)
         except AppError as exc:
             self._fail_invocation(
                 invocation,
@@ -3072,9 +3259,17 @@ class MCPAndSkillService:
         self.db.commit()
         try:
             from app.services.extension_capacity import guarded_mcp_call
-            result = guarded_mcp_call(self, server, lambda: self._adapter(server).call_tool(payload.tool_name, arguments)).result
+            adapter = self._adapter(server)
+            from app.providers.mcp_metadata import MODERN_PROTOCOL_VERSION
+
+            def call():
+                if type(adapter) is StreamableHTTPMCPAdapter and snapshot.protocol_version == MODERN_PROTOCOL_VERSION:
+                    return adapter.call_reviewed_tool(payload.tool_name, arguments, tool["inputSchema"])
+                return adapter.call_tool(payload.tool_name, arguments)
+
+            result = guarded_mcp_call(self, server, call).result
             from app.services.mcp_result import redact_result
-            persisted = redact_result(self, server, result)
+            persisted = redact_result(self, server, result, adapter=adapter)
             result_bytes = _canonical_bytes(persisted)
             if len(result_bytes) > server.max_result_bytes:
                 raise MCPResponseTooLarge(
@@ -3109,10 +3304,12 @@ class MCPAndSkillService:
             self.db.commit()
             self.db.refresh(invocation)
             return invocation
+        except AppError as exc:
+            self._fail_invocation(invocation, exc.code, exc.message, status="failed", http_status=exc.status_code)
         except MCPTransportFailure as exc:
             if isinstance(exc, (MCPRunnerTimeout, MCPTransportTimeout)):
                 status, http_status = "timed_out", 504
-            elif isinstance(exc, MCPRunnerResourceExceeded):
+            elif isinstance(exc, MCPRunnerResourceExceeded) or exc.code == "mcp_rate_limited":
                 status, http_status = "quota_exceeded", 429
             elif isinstance(exc, MCPResponseTooLarge):
                 status, http_status = "result_too_large", 413
@@ -3311,6 +3508,8 @@ class MCPAndSkillService:
     def update_skill(self, skill_id: str, payload: SkillUpdateRequest) -> SkillRecord:
         skill = self.require_skill(skill_id)
         self._require_not_official_skill(skill)
+        if self._is_agent_skill_package(skill):
+            raise AppError(409, 'skill_package_manifest', 'Edit SKILL.md and package files through the package editor')
         report = self._validate_skill_manifest(payload.manifest)
         manifest_json = payload.manifest.model_dump(mode="json")
         manifest_hash = self._skill_manifest_hash(payload.source, payload.version, manifest_json)
@@ -3512,7 +3711,7 @@ class MCPAndSkillService:
             target_type="builtin_tool",
             target_id=tool_name,
             tool_name=tool_name,
-            input_json=input_json if input_size <= SKILL_MAX_INPUT_BYTES else {},
+            input_json=_redact_sensitive_keys(input_json) if input_size <= SKILL_MAX_INPUT_BYTES else {},
             input_size=input_size,
             timeout_ms=0,
         )
@@ -4251,7 +4450,7 @@ class MCPAndSkillService:
         instance = adapter(
             endpoint_url,
             bearer_token=self._credential_secret(server),
-            timeout_ms=min(server.timeout_ms, getattr(self, "execution_timeout_ms", server.timeout_ms)),
+            timeout_ms=timeout_ms,
             max_response_bytes=server.max_result_bytes,
             allow_private_hosts=allow_private_hosts,
             allow_private_networks=allow_private_networks,
@@ -4485,6 +4684,14 @@ class MCPAndSkillService:
 
         server = self.require_server(server_id)
         lifecycle = self.oauth_lifecycle()
+        current = self._credential(server)
+        if current is None or current.auth_kind != "oauth_authorization_code":
+            return None
+        self._supersede_grants("mcp_server", server.id, revoked=True)
+        server.enabled = False
+        server.status = "authorization_required"
+        server.authorization_generation += 1
+        server.current_snapshot_id = None
         credential = lifecycle.revoke(server, reason=reason)
         view = lifecycle.redact_for_api(credential)
         if view is not None:
@@ -4549,6 +4756,8 @@ class MCPAndSkillService:
     def _server_authorization_hash(
         server: MCPServer, snapshot: MCPCapabilitySnapshot
     ) -> str:
+        manifest = server.manifest_json or {}
+        content_scope = {key: manifest[key] for key in ("requested_resources", "requested_prompts") if manifest.get(key)}
         return _hash(
             {
                 "subject_type": "mcp_server",
@@ -4557,6 +4766,7 @@ class MCPAndSkillService:
                 "snapshot_hash": snapshot.snapshot_hash,
                 "launch_spec_hash": server.launch_spec_hash if server.transport == "stdio" else None,
                 "permissions": server.required_permissions,
+                **({"content": content_scope} if content_scope and (server.connection_json or {}).get("auto_discover") else {}),
             }
         )
 
@@ -4603,9 +4813,11 @@ class MCPAndSkillService:
     def _normalize_tools(values: list[dict[str, Any]]) -> list[dict[str, Any]]:
         normalized: list[dict[str, Any]] = []
         seen: set[str] = set()
+        if not isinstance(values, list):
+            raise MCPProtocolFailure('MCP tools/list must return a list of tools')
         for raw in values:
-            name = str(raw.get("name") or "")
-            if not TOOL_NAME_RE.fullmatch(name) or name in seen:
+            name = raw.get('name') if isinstance(raw, dict) else None
+            if not isinstance(name, str) or not TOOL_NAME_RE.fullmatch(name) or name in seen:
                 raise MCPProtocolFailure("MCP tools/list returned an invalid or duplicate tool name")
             input_schema = raw.get("inputSchema")
             if not isinstance(input_schema, dict):
@@ -4646,6 +4858,8 @@ class MCPAndSkillService:
         key = "uri" if item_type == "resource" else "name"
         normalized = []
         seen = set()
+        if not isinstance(values, list):
+            raise MCPProtocolFailure('MCP content list must be an array')
         if len(values) > 1000:
             raise MCPProtocolFailure("MCP content list exceeds its safety limit")
         for item in values:
@@ -4818,7 +5032,8 @@ class MCPAndSkillService:
 
         if tool_name == "builtin.skills.announce_usage":
             skill = self._resolve_skill_by_key(str(arguments["skill_key"]))
-            if not skill.enabled or skill.status != "enabled":
+            grant = self._usable_grant('skill', skill.id, self._skill_authorization_hash(skill))
+            if not skill.enabled or skill.status != "enabled" or grant is None or grant.decision != 'always':
                 raise AppError(403, "skill_not_enabled", "该 Skill 未启用或未授权")
             # LRU ordering signal for prompt-level progressive disclosure; purely
             # informational, never an authorization input.
@@ -5077,37 +5292,28 @@ class MCPAndSkillService:
                     endpoint_url=endpoint,
                     manifest=MCPServerManifest(
                         identity=name,
-                        requested_tools=requested or ["pending-discovery"],
+                        requested_tools=requested,
                         permissions=["network"],
-                    ),
+                    ) if requested else None,
                     agent_auto_invoke=True,
                 )
             except PydanticValidationError as exc:
                 raise AppError(422, "invalid_tool_arguments", str(exc)[:500]) from exc
             server = self.create_server(create_payload)
-            discovered: list[str] = []
-            probe_error: str | None = None
-            try:
-                snapshot = self.refresh_server(server.id)
-                discovered = [
-                    str(tool.get("name") or "")
-                    for tool in snapshot.tools
-                    if tool.get("name")
-                ][:40]
-                if not requested and discovered:
-                    server = self.require_server(server.id)
-                    server.requested_tools = discovered
-                    manifest_json = dict(server.manifest_json or {})
-                    manifest_json["requested_tools"] = discovered
-                    server.manifest_json = manifest_json
-                    self.db.commit()
-            except AppError as exc:
-                probe_error = f"{exc.code}: {exc.message}"
+            probe_error = server.last_error
+            if requested:
+                try:
+                    self.refresh_server(server.id)
+                except AppError as exc:
+                    probe_error = f"{exc.code}: {exc.message}"
+            snapshot = self._current_snapshot(server)
+            discovered = [item["name"] for item in snapshot.tools] if snapshot else []
             return {
                 "server_key": server_key,
                 "server_id": server.id,
                 "endpoint_url": endpoint,
-                "discovered_tools": discovered,
+                "discovered_tools": discovered[:40],
+                "tool_count": len(discovered),
                 "probe_error": probe_error,
                 "note": "已登记；调用 lg_mcp_set_enabled 授权启用，或由用户在扩展中心确认。",
             }
@@ -5120,31 +5326,17 @@ class MCPAndSkillService:
 
             server = self._resolve_server_reference(str(arguments["server"]))
             current_manifest = dict(server.manifest_json or {})
-            requested_tools = arguments.get("requested_tools")
-            if requested_tools is None:
-                requested_tools = list(server.requested_tools or [])
-            normalized_tools = [
-                str(item).strip()
-                for item in requested_tools
-                if str(item).strip()
-            ]
+            previous_endpoint = server.endpoint_url
+            had_credentials = bool(server.auth_reference or server.headers_ciphertext)
             try:
-                manifest = MCPServerManifest(
-                    schema_version="1.0",
-                    identity=str(
-                        arguments.get("name")
-                        or current_manifest.get("identity")
-                        or server.display_name
-                    ),
-                    requested_tools=normalized_tools,
-                    permissions=list(current_manifest.get("permissions") or []),
-                    requested_resources=list(
-                        current_manifest.get("requested_resources") or []
-                    ),
-                    requested_prompts=list(
-                        current_manifest.get("requested_prompts") or []
-                    ),
-                )
+                manifest = None
+                if "requested_tools" in arguments:
+                    requested = [name.strip() for name in arguments["requested_tools"]]
+                    manifest = MCPServerManifest.model_validate({
+                        **current_manifest, "requested_tools": requested,
+                        "web_tools": {key: value for key, value in (current_manifest.get("web_tools") or {}).items()
+                                      if key in requested},
+                    })
                 payload = MCPServerUpdateRequest(
                     display_name=(
                         str(arguments["name"]).strip()
@@ -5178,7 +5370,7 @@ class MCPAndSkillService:
                 "enabled": updated.enabled,
                 "status": updated.status,
                 "authorization_invalidated": not updated.enabled,
-                "credentials_changed": False,
+                "credentials_changed": had_credentials and updated.endpoint_url != previous_endpoint,
             }
 
         if tool_name == "builtin.mcp.set_enabled":

@@ -263,3 +263,38 @@ class TestWindowsCommands:
         result = dispatch(desktop, {"command": "python flood.py", "timeout_seconds": 5})
         assert result["truncated"] and len(result["output"].encode()) <= 65536, result
         assert not result["timed_out"]
+
+
+def test_native_queue_cancellation_and_deadline_reclaim_slots():
+    from time import monotonic
+    from app.core.errors import AppError
+    from app.services.desktop_file_io import NativeCommandQueue
+    queue = NativeCommandQueue(1)
+    slot = queue.acquire_slot('one', monotonic() + 5, None)
+    with pytest.raises(AppError) as canceled:
+        queue.acquire_slot('two', monotonic() + 1, lambda: True)
+    assert canceled.value.code == 'desktop_command_canceled'
+    with pytest.raises(AppError) as expired:
+        queue.acquire_slot('three', monotonic() + .01, None)
+    assert expired.value.code == 'native_file_timeout'
+    slot.release()
+    assert not queue.active and not queue.waiting
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows native execution')
+def test_parallel_native_commands_reach_workers_together(desktop, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from copy import copy
+    barrier = Barrier(2, timeout=15)
+    real = commands.run_command
+
+    def synchronized(*args, **kwargs):
+        barrier.wait()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(commands, 'run_command', synchronized)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda i: dispatch(copy(desktop),
+            {'shell': 'cmd', 'command': f'echo parallel-{i}'}, f'turn-{i}'), range(2)))
+    assert [row['output'].strip() for row in results] == ['parallel-0', 'parallel-1']

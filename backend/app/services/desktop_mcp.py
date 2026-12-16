@@ -280,7 +280,7 @@ class NativeMCPAdapter:
             if server.runner_image_digest or server.launch_status != 'approved':
                 raise MCPTransportUnavailable(self.unavailable_reason)
             bound = (server.launch_spec_hash, server.manifest_hash, server.authorization_generation, server.current_snapshot_id)
-            acquired = shell._approval.acquire(blocking=False)
+            acquired = shell._approval.acquire(timeout=5)
             if not acquired:
                 raise MCPTransportUnavailable('Another native command is starting')
             prepared = _private_request(manager, server, 'prepare', **_resolve_inputs())
@@ -312,6 +312,8 @@ class NativeMCPAdapter:
                     raise MCPTransportUnavailable('Native MCP was declined or timed out; do not retry automatically')
                 consent = {'key': consent_key, 'proof': proof, 'expires': time.monotonic()+180}
                 manager._native_mcp_consent = consent
+            shell._approval.release()
+            acquired = False
             manager.db.refresh(server)
             _require_owner(manager)
             if (bound != (server.launch_spec_hash, server.manifest_hash, server.authorization_generation, server.current_snapshot_id)

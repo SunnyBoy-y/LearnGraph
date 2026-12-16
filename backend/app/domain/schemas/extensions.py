@@ -127,9 +127,23 @@ class MCPServerManifest(BaseModel):
 MCPTransport = Literal["streamable_http", "stdio", "legacy_http_sse"]
 
 
+class MCPParallelPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["auto", "serial", "readonly", "custom"] = "auto"
+    allow: list[str] = Field(default_factory=list, max_length=100)
+    deny: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("allow", "deny")
+    @classmethod
+    def validate_names(cls, names):
+        return MCPServerManifest.validate_tool_names(names)
+
+
 class MCPConnectionFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    parallel_policy: MCPParallelPolicy | None = None
     headers: dict[str, SecretStr] | None = Field(default=None, max_length=64)
     auth_mode: Literal["none", "oauth2.1"] | None = None
     scope: str | None = Field(default=None, max_length=500)
@@ -157,7 +171,7 @@ class MCPServerCreateRequest(MCPConnectionFields):
     timeout_ms: int = Field(default=5_000, ge=100, le=30_000)
     max_input_bytes: int = Field(default=64 * 1024, ge=1_024, le=256 * 1024)
     max_result_bytes: int = Field(default=256 * 1024, ge=1_024, le=1024 * 1024)
-    max_concurrency: int = Field(default=1, ge=1, le=8)
+    max_concurrency: int = Field(default=1, ge=1, le=2_147_483_647)
 
     @field_validator("server_key")
     @classmethod
@@ -270,12 +284,13 @@ class MCPServerUpdateRequest(MCPConnectionFields):
     endpoint_url: str | None = Field(default=None, max_length=1000)
     bearer_token: SecretStr | None = None
     clear_bearer_token: bool = False
+    merge_headers: bool = False
     manifest: MCPServerManifest | None = None
     agent_auto_invoke: bool | None = None
     timeout_ms: int | None = Field(default=None, ge=100, le=30_000)
     max_input_bytes: int | None = Field(default=None, ge=1_024, le=256 * 1024)
     max_result_bytes: int | None = Field(default=None, ge=1_024, le=1024 * 1024)
-    max_concurrency: int | None = Field(default=None, ge=1, le=8)
+    max_concurrency: int | None = Field(default=None, ge=1, le=2_147_483_647)
 
     @model_validator(mode="after")
     def validate_secret_change(self) -> "MCPServerUpdateRequest":
@@ -312,6 +327,7 @@ class MCPServerView(ORMModel):
     max_input_bytes: int
     max_result_bytes: int
     max_concurrency: int
+    parallel_policy: MCPParallelPolicy = Field(default_factory=MCPParallelPolicy)
     current_snapshot_id: str | None
     authorization_generation: int
     last_error: str | None
@@ -787,8 +803,7 @@ class SkillManualImportRequest(BaseModel):
 class SkillArchiveImportRequest(BaseModel):
     """Import a skill package from an uploaded zip archive (base64-encoded).
 
-    Only UTF-8 text entries are imported; binary or oversized entries are
-    skipped and reported. The archive itself never touches the host shell.
+    SKILL.md must be UTF-8. Bundled resources retain their original bytes.
     """
 
     model_config = ConfigDict(extra="forbid")

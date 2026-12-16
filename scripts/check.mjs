@@ -49,7 +49,7 @@ function printHelp() {
 Run the frontend, backend, and sandboxd checks used by CI.
 
 Options:
-  --install          Install from the frontend and backend lockfiles first
+  --install          Install locked dependencies and build backend runtime libraries
   --skip-frontend    Skip frontend lint, tests, and production build
   --skip-backend     Skip backend and sandboxd checks
   -h, --help         Show this help`)
@@ -133,6 +133,16 @@ async function main() {
     requireFile(path.join(backendDir, 'pyproject.toml'))
     requireFile(path.join(backendDir, 'uv.lock'))
     if (options.install) {
+      const runtimeReady = await runCommand(
+        'Installing offline runtime dependencies',
+        npmCommand(['ci', '--prefix', 'runtime-libs']),
+        repoRoot,
+      ) && await runCommand(
+        'Building offline runtime libraries',
+        { command: process.execPath, args: ['scripts/sync-runtime-libs.mjs'] },
+        repoRoot,
+      )
+      if (!runtimeReady) failures.push('Offline runtime libraries')
       backendReady = await runCommand(
         'Synchronizing backend dependencies from uv.lock',
         { command: 'uv', args: ['sync', '--locked', '--extra', 'test', '--extra', 'voice'] },
@@ -149,7 +159,7 @@ async function main() {
       failures.push('Frontend lint')
     }
     if (
-      !(await runCommand('Frontend behavior tests', npmCommand(['run', 'test']), frontendDir))
+      !(await runCommand('Frontend behavior tests', npmCommand(['run', 'test', '--', '--maxWorkers=2']), frontendDir))
     ) {
       failures.push('Frontend behavior tests')
     }

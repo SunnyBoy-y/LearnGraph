@@ -74,7 +74,7 @@ def run(service, skill, payload, script_path, expected_hash, *, require_authoriz
         invocation.result_json = {'runtime_mode': desktop_platform.runtime_mode(), 'chat_session_id': chat_id,
                                   'package_root': package_relative, 'cwd_mode': payload.cwd_mode,'phase':'preparing'}
         service.db.commit()
-        acquired = desktop_shell._approval.acquire(blocking=False)
+        acquired = desktop_shell._approval.acquire(timeout=5)
         if not acquired:
             raise AppError(409, 'desktop_shell_busy', 'Another native command is running')
         if turn_id:
@@ -89,6 +89,8 @@ def run(service, skill, payload, script_path, expected_hash, *, require_authoriz
         approved = desktop_shell._approve(binary, cwd, confirmation)
         if not approved or not desktop_shell.enabled(runtime):
             raise AppError(403, 'desktop_skill_declined', 'Skill code was not run (declined, expired or revoked); do not retry automatically')
+        desktop_shell._approval.release()
+        acquired = False
         service.db.refresh(skill)
         if (skill.content_hash or skill.manifest_hash) != expected_hash:
             raise AppError(409, 'skill_package_version_changed', 'The Skill package changed during confirmation')

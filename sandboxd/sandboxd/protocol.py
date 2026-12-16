@@ -51,6 +51,7 @@ class CreateSandboxRequest(BaseModel):
     runtime_kind: Literal["python-node", "python-node-browser"] = "python-node"
     memory_bytes: int = Field(ge=8 * 1024 * 1024, le=64 * 1024**3)
     memory_swap_bytes: int = Field(ge=8 * 1024 * 1024, le=64 * 1024**3)
+    cpu_request: float | None = Field(default=None, gt=0, le=64)
     cpu_count: float = Field(ge=0.1, le=64.0)
     pids_max: int = Field(ge=8, le=1_000_000)
     disk_bytes: int = Field(ge=1024 * 1024, le=16 * 1024**3)
@@ -60,6 +61,7 @@ class CreateSandboxRequest(BaseModel):
 
 
 class SandboxView(BaseModel):
+    directories_ready: bool = False
     sandbox_id: str
     state: str
     runtime_kind: str
@@ -195,6 +197,18 @@ class Capacity(BaseModel):
     active_containers: int = 0
     # v1.1 neutral alias.
     active_sandboxes: int = 0
+    max_active: int = 0
+    allocated_memory_bytes: int = 0
+    allocated_cpu: float = 0
+    host_used_memory_bytes: int = 0
+    cpu_pressure: float = 0
+    memory_pressure: float = 0
+    io_pressure: float = 0
+    sample_time: float = 0
+    warm_available: int = 0
+    retained_sandboxes: int = 0
+    runner_metrics: dict[str, int] = Field(default_factory=dict)
+    memory_by_sandbox: dict[str, int] = Field(default_factory=dict)
 
 
 # Stable error codes (contract). Client maps them onto its own exceptions.

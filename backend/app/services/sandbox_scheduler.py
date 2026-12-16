@@ -9,6 +9,7 @@ QUEUED jobs as capacity frees up.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import secrets
@@ -55,7 +56,6 @@ CAPACITY_CODES = {
 RETRYABLE_CODES = {"sandbox_backend_unavailable"}
 
 MAX_JOB_ATTEMPTS = 5
-SCHEDULE_BATCH = 8
 CLAIM_WAIT_SECONDS = 30
 WORKER_LEASE_SECONDS = 90
 WORKER_HEARTBEAT_SECONDS = 15
@@ -99,6 +99,75 @@ def _worker_heartbeat(job_id: str, token: str, settings: Settings):
 _SCHEDULER_EXECUTOR_LOCK = threading.Lock()
 _SCHEDULER_EXECUTOR: ThreadPoolExecutor | None = None
 _JOB_CHANGED = threading.Condition()
+_DISPATCH_LOCK = threading.Lock()
+_IN_FLIGHT = {}
+# A child command must be able to complete even if every ordinary worker is waiting on a model turn.
+_NESTED_COMMAND = ThreadPoolExecutor(max_workers=1, thread_name_prefix='sandbox-child')
+_LAST_SWEEP = 0.0
+_WAKEUPS = set()
+_PRESSURE = {}
+
+
+def request_dispatch():
+    with _JOB_CHANGED:
+        for loop, event in _WAKEUPS:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(event.set)
+
+
+@contextmanager
+def dispatch_notifications():
+    pair = asyncio.get_running_loop(), asyncio.Event()
+    with _JOB_CHANGED:
+        _WAKEUPS.add(pair)
+    try:
+        yield pair[1]
+    finally:
+        with _JOB_CHANGED:
+            _WAKEUPS.discard(pair)
+
+
+def _completed(future):
+    with _JOB_CHANGED:
+        _IN_FLIGHT.pop(future, None)
+    request_dispatch()
+
+
+def host_pressure(sample):
+    memory = sample.get('memory_bytes') or sample.get('host_memory_bytes') or 1
+    used = max(sample.get('observed_memory_bytes') or 0, sample.get('host_used_memory_bytes') or 0)
+    return max(used / memory, (sample.get('observed_cpu_percent') or 0) / 100,
+               (sample.get('cpu_pressure') or 0) / 100, (sample.get('memory_pressure') or 0) / 25,
+               (sample.get('io_pressure') or 0) / 50)
+
+
+def pressure_limited(settings, sample):
+    ratio = host_pressure(sample)
+    if not sample.get('sample_time'):
+        return ratio >= settings.sandbox_probe_high_watermark
+    key = settings.sandboxd_url
+    with _JOB_CHANGED:
+        blocked, rounds, previous = _PRESSURE.get(key, (False, 0, 0))
+        if sample['sample_time'] > previous:
+            if ratio >= settings.sandbox_probe_high_watermark:
+                blocked, rounds = True, 0
+            elif blocked:
+                rounds = rounds + 1 if ratio <= settings.sandbox_probe_low_watermark else 0
+                blocked = rounds < settings.sandbox_probe_low_recovery_rounds
+            _PRESSURE[key] = blocked, rounds, sample['sample_time']
+        return blocked
+
+
+def instance_envelope(settings, runtime_kind, vector):
+    # Leave room for the interpreter and the supervisor. Browser workloads get the full limit.
+    memory = settings.sandbox_memory_bytes
+    if runtime_kind == 'python-node':
+        requested = int(vector.get('memory_bytes', 0))
+        baseline = 256 * 1024**2 if 0 < requested <= 128 * 1024**2 else 1024**3
+        memory = min(memory, max(baseline, requested + 128 * 1024**2))
+    return dict(cpu=settings.sandbox_cpu_count, cpu_request=min(settings.sandbox_cpu_count,
+                max(.1, float(vector.get('cpu', .5)))), memory_bytes=memory,
+                pids=settings.sandbox_pids_max, disk_bytes=settings.sandbox_disk_bytes)
 
 
 def notify_job_change() -> None:
@@ -156,9 +225,10 @@ def workload_request_vector(
         "pids": 64,
     }
     return {
-        "cpu": float(vector.get("cpu", 0.5)),
-        "memory_bytes": int(vector.get("memory_bytes", 512 * 1024 * 1024)),
-        "pids": int(vector.get("pids", 64)),
+        "cpu": min(settings.sandbox_cpu_count, max(.05, float(vector.get("cpu", 0.5)))),
+        "memory_bytes": min(settings.sandbox_memory_bytes, max(8 * 1024**2,
+                            int(vector.get("memory_bytes", 512 * 1024 * 1024)))),
+        "pids": min(settings.sandbox_pids_max, max(8, int(vector.get("pids", 64)))),
     }
 
 
@@ -253,6 +323,7 @@ def evaluate_capacity(
     workspace_id: str | None = None,
     runtime_kind: str | None = None,
     reuse_instance_id: str | None = None,
+    request_vector: dict | None = None,
 ) -> tuple[bool, str | None, int]:
     """Evaluate whether a new execution can be admitted for the actor.
 
@@ -272,10 +343,11 @@ def evaluate_capacity(
     # consume capacity merely because they still have a command lease.
     instances = list(db.scalars(select(SandboxInstance).where(
         SandboxInstance.state.in_(("PROVISIONING", "READY", "BUSY", "SATURATED")))))
-    refs = {i.backend_resource_ref for i in instances if i.backend_resource_ref}
-    sessions = list(db.scalars(select(SandboxSession).where(
-        SandboxSession.lifecycle_state.in_(active_states), SandboxSession.backend_session_ref.is_not(None))))
-    legacy = [s for s in sessions if s.backend_session_ref not in refs]
+    pooled_refs = select(SandboxInstance.backend_resource_ref).where(
+        SandboxInstance.backend_resource_ref.is_not(None), SandboxInstance.state != 'DESTROYED')
+    legacy = list(db.execute(select(SandboxSession.id, SandboxSession.owner_user_id).where(
+        SandboxSession.lifecycle_state.in_(active_states), SandboxSession.backend_session_ref.is_not(None),
+        SandboxSession.backend_session_ref.not_in(pooled_refs))))
     reusable = next((i for i in instances if i.id == reuse_instance_id), None)
     if reusable is None and runtime_kind and workspace_id and settings.sandbox_instance_pooling_enabled:
         reusable = next((i for i in instances if i.owner_user_id == actor_id
@@ -316,19 +388,23 @@ def evaluate_capacity(
             host_cpus, host_memory = backend.host_capacity()
     except Exception:  # noqa: BLE001 - probe is best-effort
         pass
-    requested_count = host_active + additional
-    if (
-        host_memory > 0
-        and requested_count * settings.sandbox_memory_bytes
-        > host_memory * settings.sandbox_host_max_allocated_memory_ratio
-    ):
-        return False, "waiting_capacity", 10
-    if (
-        host_cpus > 0
-        and requested_count * settings.sandbox_cpu_count
-        > host_cpus * settings.sandbox_host_max_allocated_cpu_ratio
-    ):
-        return False, "waiting_capacity", 10
+    vector = request_vector or {}
+    envelope = instance_envelope(settings, runtime_kind, vector) if runtime_kind and settings.sandbox_instance_pooling_enabled else {}
+    memory = (len(legacy) * settings.sandbox_memory_bytes +
+              sum((i.resource_envelope or {}).get('memory_bytes', settings.sandbox_memory_bytes) for i in instances))
+    cpu = (len(legacy) * settings.sandbox_cpu_count +
+           sum((i.resource_envelope or {}).get('cpu_request', settings.sandbox_cpu_count) for i in instances))
+    if additional:
+        memory += envelope.get('memory_bytes', settings.sandbox_memory_bytes)
+        cpu += envelope.get('cpu_request', settings.sandbox_cpu_count)
+    if vector and (vector.get('cpu', 0) > settings.sandbox_cpu_count or
+                   vector.get('memory_bytes', 0) > settings.sandbox_memory_bytes or
+                   vector.get('pids', 0) > settings.sandbox_pids_max):
+        return False, 'sandbox_request_too_large', 0
+    if host_memory > 0 and memory > host_memory * settings.sandbox_host_max_allocated_memory_ratio:
+        return False, 'waiting_capacity', 2
+    if host_cpus > 0 and cpu > host_cpus * settings.sandbox_host_max_allocated_cpu_ratio:
+        return False, 'waiting_capacity', 2
 
     import shutil
 
@@ -346,11 +422,8 @@ def evaluate_capacity(
             pressure_backend = get_sandbox_backend_registry().default(settings)
             probe = getattr(pressure_backend, "observed_pressure", None)
             pressure = probe() if callable(probe) else None
-        if pressure is not None:
-            host_mem = int(pressure.get("host_memory_bytes") or pressure.get("memory_bytes") or 0)
-            used_mem = int(pressure.get("observed_memory_bytes") or 0)
-            if host_mem > 0 and used_mem / host_mem > settings.sandbox_probe_high_watermark:
-                return False, "waiting_resource_pressure", 10
+        if pressure and pressure_limited(settings, pressure):
+            return False, 'waiting_resource_pressure', 2
     except Exception:  # noqa: BLE001 - probe is best-effort
         pass
 
@@ -386,6 +459,10 @@ class SandboxSchedulerService:
             SandboxJob.worker_lease_until > now,
         ).values(worker_lease_until=now + timedelta(seconds=WORKER_LEASE_SECONDS))
             .execution_options(synchronize_session=False))
+        if changed.rowcount == 1:
+            self.db.execute(update(SandboxReservation).where(SandboxReservation.job_id == job_id,
+                SandboxReservation.status.in_(('PENDING', 'HELD'))).values(
+                expires_at=now + timedelta(seconds=max(WORKER_LEASE_SECONDS, self.settings.sandbox_reservation_ttl_seconds))))
         self.db.commit()
         return changed.rowcount == 1
 
@@ -442,6 +519,12 @@ class SandboxSchedulerService:
         ):
             raise AppError(429, "sandbox_queue_depth_exceeded", "Sandbox job queue is full")
         deadline = deadline_seconds or self.settings.sandbox_queue_deadline_seconds
+        if kind == 'agent_command':
+            from app.services.sandbox import _workload_class_for_argv
+            if workload_class == 'default':
+                workload_class = _workload_class_for_argv(payload.get('argv') or ())
+            if payload.get('runtime') == 'python-node-browser':
+                workload_class = 'browser'
         job = SandboxJob(
             workspace_id=workspace_id,
             owner_user_id=owner_user_id,
@@ -460,6 +543,7 @@ class SandboxSchedulerService:
         if commit:
             self.db.commit()
             self.db.refresh(job)
+            request_dispatch()
         else:
             self.db.flush()
         return job
@@ -530,7 +614,8 @@ class SandboxSchedulerService:
                 last_schedule_at is None or (now_mono - last_schedule_at >= 0.75)
             ):
                 last_schedule_at = now_mono
-                self.schedule_once()
+                if not _WAKEUPS:
+                    self.schedule_once()
                 self.db.refresh(job)
                 if job.status not in {"QUEUED", "STARTING", "RUNNING"}:
                     return job
@@ -663,7 +748,50 @@ class SandboxSchedulerService:
             self.db.commit()
         return synced
 
-    def schedule_once(self) -> dict[str, int]:
+    def _fair_candidates(self, now, slots, *, commands_only=False):
+        # Rank within each user first so one long queue cannot hide a new tenant.
+        rank = func.row_number().over(partition_by=SandboxJob.owner_user_id,
+            order_by=(SandboxJob.priority.desc(), SandboxJob.queued_at, SandboxJob.id))
+        statement = select(SandboxJob.id, rank.label('position')).where(
+            SandboxJob.status == 'QUEUED', SandboxJob.available_at <= now,
+            or_(SandboxJob.kind == 'subagent', SandboxJob.deadline_at.is_(None), SandboxJob.deadline_at > now))
+        if commands_only:
+            statement = statement.where(SandboxJob.kind == 'agent_command')
+        ready = statement.subquery()
+        rows = self.db.execute(select(SandboxJob, ready.c.position).join(ready, ready.c.id == SandboxJob.id)
+            .order_by(ready.c.position, SandboxJob.queued_at).limit(max(64, slots * 4))).all()
+        if not rows:
+            return []
+        active = dict(self.db.execute(select(SandboxJob.owner_user_id, func.count()).where(
+            SandboxJob.status.in_(('STARTING', 'RUNNING'))).group_by(SandboxJob.owner_user_id)).all())
+        weights = {}
+        for job, _ in rows:
+            if job.workspace_id not in weights:
+                weight = workspace_scheduling_policy(self.db, job.workspace_id).get('user_weight', 1)
+                weights[job.workspace_id] = min(16, max(1, weight)) if isinstance(weight, int) else 1
+
+        def score(row):
+            job, position = row
+            age = max(0, (now - job.queued_at.replace(tzinfo=now.tzinfo)).total_seconds())
+            share = (active.get(job.owner_user_id, 0) + position - 1) / weights[job.workspace_id]
+            return (share - job.priority - int(age / 30), job.queued_at, job.id)
+        return [job for job, _ in sorted(rows, key=score)[:slots]]
+
+    def signal_or_dispatch(self):
+        if _WAKEUPS:
+            request_dispatch()
+        else:
+            self.schedule_once()
+
+    def schedule_once(self, *, maintain=True) -> dict[str, int]:
+        if not _DISPATCH_LOCK.acquire(blocking=False):
+            return {'claimed': 0}
+        try:
+            return self._dispatch(maintain)
+        finally:
+            _DISPATCH_LOCK.release()
+
+    def _dispatch(self, maintain) -> dict[str, int]:
         """Run one scheduling round. Returns counters for observability.
 
         The tick only expires stale jobs, releases expired reservations, and
@@ -673,63 +801,77 @@ class SandboxSchedulerService:
         """
         counters = {"expired": 0, "started": 0, "requeued": 0, "failed": 0, "claimed": 0}
         now = utc_now()
-        counters['commands_reconciled'] = self.reconcile_commands()
-        counters["recovered"] = self._recover_stale_starting_jobs(now)
-        # 1. Expire jobs past their queue deadline.
-        expired = self.db.execute(
-            update(SandboxJob)
-            .where(
-                SandboxJob.status == "QUEUED",
-                SandboxJob.kind != "subagent",
-                SandboxJob.deadline_at.is_not(None),
-                SandboxJob.deadline_at <= now,
-            )
-            .values(status="EXPIRED", reason="queue_deadline", finished_at=now)
-            .execution_options(synchronize_session=False)
-        )
-        counters["expired"] = int(expired.rowcount or 0)
-        self.db.commit()
-        counters["synced_expired_tasks"] = self._sync_expired_subagent_tasks(now)
-        # 2. Release expired reservations.
-        released = self.db.execute(
-            update(SandboxReservation)
-            .where(
-                SandboxReservation.status == "HELD",
-                SandboxReservation.expires_at <= now,
-            )
-            .values(status="EXPIRED", released_at=now)
-            .execution_options(synchronize_session=False)
-        )
-        if released.rowcount:
-            self.db.commit()
-        # 3. Claim candidate jobs with CAS.
-        candidates = list(
-            self.db.scalars(
-                select(SandboxJob)
+        if maintain:
+            counters['commands_reconciled'] = self.reconcile_commands()
+            counters["recovered"] = self._recover_stale_starting_jobs(now)
+            # 1. Expire jobs past their queue deadline.
+            expired = self.db.execute(
+                update(SandboxJob)
                 .where(
                     SandboxJob.status == "QUEUED",
-                    SandboxJob.available_at <= now,
+                    SandboxJob.kind != "subagent",
+                    SandboxJob.deadline_at.is_not(None),
+                    SandboxJob.deadline_at <= now,
                 )
-                .order_by(SandboxJob.priority.desc(), SandboxJob.queued_at.asc())
-                .limit(SCHEDULE_BATCH)
-            ).all()
-        )
+                .values(status="EXPIRED", reason="queue_deadline", finished_at=now)
+                .execution_options(synchronize_session=False)
+            )
+            counters["expired"] = int(expired.rowcount or 0)
+            self.db.commit()
+            counters["synced_expired_tasks"] = self._sync_expired_subagent_tasks(now)
+            # 2. Release expired reservations.
+            released = self.db.execute(
+                update(SandboxReservation)
+                .where(
+                    SandboxReservation.status.in_(('PENDING', 'HELD')),
+                    SandboxReservation.expires_at <= now,
+                    ~select(SandboxAgentCommand.id).where(SandboxAgentCommand.job_id == SandboxReservation.job_id,
+                        SandboxAgentCommand.status == 'running').exists(),
+                )
+                .values(status="EXPIRED", released_at=now)
+                .execution_options(synchronize_session=False)
+            )
+            if released.rowcount:
+                self.db.commit()
+        # 3. Claim candidate jobs with CAS.
         executor = _get_executor(self.settings.sandbox_scheduler_workers)
+        with _JOB_CHANGED:
+            slots = min(self.settings.sandbox_scheduler_workers,
+                        getattr(executor, '_max_workers', self.settings.sandbox_scheduler_workers)) - len(_IN_FLIGHT)
+            commands_only = slots == 0 and 'subagent' in _IN_FLIGHT.values() and 'nested' not in _IN_FLIGHT.values()
+        if commands_only:
+            executor = _NESTED_COMMAND
+            slots = 1
+        candidates = self._fair_candidates(now, slots, commands_only=commands_only) if slots > 0 else []
+        self.db.commit()
         for job in candidates:
             token = secrets.token_hex(24)
             claimed = self.db.execute(
                 update(SandboxJob)
-                .where(SandboxJob.id == job.id, SandboxJob.status == "QUEUED")
+                .where(SandboxJob.id == job.id, SandboxJob.status == "QUEUED", SandboxJob.available_at <= now,
+                       or_(SandboxJob.kind == 'subagent', SandboxJob.deadline_at.is_(None), SandboxJob.deadline_at > now))
                 .values(status="STARTING", attempt=SandboxJob.attempt + 1, available_at=now,
                         started_at=None, claim_token=token,
                         worker_lease_until=now + timedelta(seconds=CLAIM_WAIT_SECONDS))
+                .execution_options(synchronize_session="fetch")
             )
             if claimed.rowcount != 1:
                 self.db.rollback()
                 continue
             self.db.commit()
             counters["claimed"] += 1
-            executor.submit(self._run_job_isolated, job.id, token)
+            try:
+                future = executor.submit(self._run_job_isolated, job.id, token)
+            except RuntimeError:
+                self.db.execute(update(SandboxJob).where(SandboxJob.id == job.id,
+                    SandboxJob.claim_token == token, SandboxJob.status == 'STARTING').values(
+                    status='QUEUED', attempt=SandboxJob.attempt - 1, claim_token=None, worker_lease_until=None))
+                self.db.commit()
+                raise
+            if future is not None:
+                with _JOB_CHANGED:
+                    _IN_FLIGHT[future] = 'nested' if commands_only else job.kind
+                future.add_done_callback(_completed)
         return counters
 
     def reconcile_commands(self) -> int:
@@ -969,11 +1111,12 @@ class SandboxSchedulerService:
                 self.settings,
                 job.owner_user_id,
                 exclude_session_id=reusable_session_id,
+                **({'request_vector': job.request_vector} if getattr(job, 'request_vector', None) else {}),
                 workspace_id=job.workspace_id,
                 runtime_kind=(payload.get("runtime") or "python-node") if job.kind in {"agent_command", "subagent"} else None,
             )
             if not ok:
-                if reason == "sandbox_queue_depth_exceeded":
+                if reason in ("sandbox_queue_depth_exceeded", "sandbox_request_too_large"):
                     self._finish(job, "FAILED", reason)
                     return "failed"
                 job.status = "QUEUED"
@@ -982,14 +1125,9 @@ class SandboxSchedulerService:
                 job.available_at = utc_now() + timedelta(seconds=retry_after)
                 self.db.commit()
                 return "requeued"
-            reservation = self._reserve(job)
-            if reservation is None:
-                job.status = "QUEUED"
-                job.reason = "waiting_capacity"
-                job.attempt = max(0, int(job.attempt or 0) - 1)
-                job.available_at = utc_now() + timedelta(seconds=1)
-                self.db.commit()
-                return "requeued"
+            # Model/network phases consume no physical runner. Nested commands reserve their own resources.
+            if job.kind != 'subagent':
+                reservation = self._reserve(job)
         try:
             if isinstance(job, SandboxJob):
                 self.db.refresh(job)
@@ -1028,16 +1166,12 @@ class SandboxSchedulerService:
             self._finish(job, "FAILED", "sandbox_job_failed", " ".join(str(exc).split())[:300])
             return "failed"
         finally:
-            if reservation is not None:
+            if reservation is not None and not (job.kind == 'agent_command' and job.status == 'RUNNING'):
                 self._release_reservation(reservation.id)
             notify_job_change()
 
-    def _reserve(self, job: SandboxJob) -> SandboxReservation | None:
-        """Create a bounded capacity reservation for a claimed job.
-
-        Returns None when the reservation could not be placed (capacity moved
-        between evaluate_capacity and here — the caller requeues).
-        """
+    def _reserve(self, job: SandboxJob) -> SandboxReservation:
+        """Record intent. Only instance binding under the row lock promotes it to HELD."""
         now = utc_now()
         reservation = SandboxReservation(
             workspace_id=job.workspace_id,
@@ -1046,15 +1180,11 @@ class SandboxSchedulerService:
             resource_vector=dict(job.request_vector or {}),
             token_hash=secrets.token_hex(16),
             generation=0,
-            status="HELD",
+            status="PENDING",
             expires_at=now + timedelta(seconds=self.settings.sandbox_reservation_ttl_seconds),
         )
         self.db.add(reservation)
-        try:
-            self.db.commit()
-        except Exception:  # noqa: BLE001 - concurrent reservation conflict
-            self.db.rollback()
-            return None
+        self.db.commit()
         self.db.refresh(reservation)
         return reservation
 
@@ -1066,7 +1196,7 @@ class SandboxSchedulerService:
                 update(SandboxReservation)
                 .where(
                     SandboxReservation.id == reservation_id,
-                    SandboxReservation.status == "HELD",
+                    SandboxReservation.status.in_(('PENDING', 'HELD')),
                 )
                 .values(status="RELEASED", released_at=utc_now())
             )
@@ -1284,6 +1414,7 @@ class SandboxSchedulerService:
             job.owner_user_id,
             self.settings,
         )
+        svc._scheduled_job_id = job.id
         idempotency_key = job.idempotency_key_hash or f"job:{job.id}"
         claimed = self.db.execute(update(SandboxJob).where(
             SandboxJob.id==job.id,SandboxJob.status=='STARTING',SandboxJob.cancel_requested.is_(False)
@@ -1350,8 +1481,16 @@ def run_scheduler_tick() -> dict[str, int]:
     """Entry point for the periodic scheduler loop (see scheduler.py)."""
     from app.core.database import SessionLocal
 
+    global _LAST_SWEEP
+    settings = get_settings_cached()
+    # A completion burst only refills free workers. Reconciliation runs at the periodic cadence.
+    now = time.monotonic()
+    maintain = now - _LAST_SWEEP >= min(5, settings.sandbox_scheduler_interval_seconds)
     with SessionLocal() as db:
-        return SandboxSchedulerService(db, get_settings_cached()).schedule_once()
+        result = SandboxSchedulerService(db, settings).schedule_once(maintain=maintain)
+        if 'commands_reconciled' in result:
+            _LAST_SWEEP = now
+        return result
 
 
 def get_settings_cached():

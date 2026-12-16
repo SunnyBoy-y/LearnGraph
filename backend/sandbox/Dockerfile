@@ -52,6 +52,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     XDG_CONFIG_HOME=/tmp/.config \
     XDG_CACHE_HOME=/tmp/.cache \
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+    PLAYWRIGHT_NODEJS_PATH=/usr/local/bin/node \
     PLAYWRIGHT_BROWSERS_PATH=0 \
     PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/local/bin/chromium
 
@@ -132,6 +133,7 @@ RUN set -eu; \
         openpyxl==3.1.5 \
         Pillow==11.1.0 \
         pydub==0.25.1 \
+        playwright==1.66.0 \
         httpx==0.28.1 \
         trafilatura==2.2.0; \
     pip_retry documents \
@@ -195,7 +197,8 @@ RUN chmod 0555 /opt/learngraph/runner.py /opt/learngraph/browser-launch.js /opt/
     && command -v catppt >/dev/null \
     && command -v 7z >/dev/null \
     && command -v rg >/dev/null \
-    && python -c "import av, bs4, docx, fitz, mammoth, markdown_it, numpy, odf, openpyxl, pandas, pdfplumber, PIL, pydub, pypdf, pptx, pyxlsb, trafilatura, xlsxwriter, learngraph_tasks" \
+    && python -c "import av, bs4, docx, fitz, mammoth, markdown_it, numpy, odf, openpyxl, pandas, pdfplumber, PIL, playwright.sync_api, pydub, pypdf, pptx, pyxlsb, trafilatura, xlsxwriter, learngraph_tasks" \
+    && python -c "from playwright.sync_api import sync_playwright; driver = sync_playwright().start(); driver.stop()" \
     && cd /tmp && node -e "require('playwright-core'); require.resolve('p5'); Promise.all(['vite','vue','react','react-dom','three','echarts','d3','matter-js','lucide-react','typescript','tsx','pptxgenjs','@vitejs/plugin-vue','@vitejs/plugin-react','vite-plugin-singlefile'].map((m) => import(m))).then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); })"
 
 USER 65532:65532

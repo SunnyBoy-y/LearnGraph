@@ -6,8 +6,7 @@ list the tree (git trees API, one request) → fetch candidate files from
 their full provenance (owner/repo/path/ref/commit) in ``manifest_json`` so
 update checks can compare the upstream commit later.
 
-Only text files are imported (same suffix policy as the local probe); binary
-assets are counted and reported as skipped, never silently pretended present.
+Package resources are stored as bytes alongside text instructions and scripts.
 """
 
 from __future__ import annotations
@@ -49,6 +48,8 @@ from app.services.skill_package import (
     SkillPackageService,
     assert_skill_identity_not_reserved,
     guess_mime,
+    is_skill_resource,
+    is_skill_script,
     normalize_skill_relative_path,
     parse_skill_md_frontmatter,
 )
@@ -315,7 +316,7 @@ class SkillGitHubImportService:
             candidates=views,
         )
 
-    def install(self, payload: SkillGitHubInstallRequest) -> SkillRecord:
+    def install(self, payload: SkillGitHubInstallRequest, *, market_id: str | None = None) -> SkillRecord:
         ref = parse_github_reference(payload.reference)
         if payload.path is not None:
             path = payload.path.strip("/")
@@ -339,27 +340,7 @@ class SkillGitHubImportService:
             )
         skill_dir = ref.path if ref.path in candidates else candidates[0]
 
-        files, skipped = self._collect_files(tree, skill_dir)
-        contents: list[tuple[str, bytes]] = []
-        total = 0
-        for rel_path, size in files:
-            data = self._fetch_raw(ref.owner, ref.repo, commit, self._join(skill_dir, rel_path))
-            if len(data) > MAX_SKILL_FILE_BYTES:
-                skipped.append(rel_path)
-                continue
-            try:
-                data.decode("utf-8")
-            except UnicodeDecodeError:
-                skipped.append(rel_path)
-                continue
-            total += len(data)
-            if total > MAX_SKILL_PACKAGE_BYTES:
-                raise AppError(400, "skill_package_too_large", "Package exceeds 20 MB limit")
-            contents.append((rel_path, data))
-        if not any(p == "SKILL.md" for p, _ in contents):
-            raise AppError(400, "skill_md_required", "SKILL.md could not be fetched as UTF-8 text")
-
-        skill_md_text = next(d for p, d in contents if p == "SKILL.md").decode("utf-8")
+        contents, skipped, skill_md_text = self._download_package(ref, commit, tree, skill_dir)
         meta, body = parse_skill_md_frontmatter(skill_md_text)
         default_key = str(meta.get("name") or skill_dir.rsplit("/", 1)[-1] or ref.repo).lower()
         skill_key = payload.skill_key or re.sub(r"[^a-z0-9._-]+", "-", default_key).strip("-")[:80]
@@ -388,13 +369,13 @@ class SkillGitHubImportService:
                 workspace_id=self.workspace_id,
                 skill_key=skill_key,
                 name=str(meta.get("name") or skill_key)[:160],
-                source=f"github:{ref.owner}/{ref.repo}/{skill_dir}"[:255],
+                source=f"skills.sh:{market_id}" if market_id else f"github:{ref.owner}/{ref.repo}/{skill_dir}"[:255],
                 version=commit[:12],
-                generated_by="github_import",
+                generated_by="market_install" if market_id else "github_import",
                 kind="agent_skill_package",
                 package_format="skill_md_v1",
-                origin_type="github_import",
-                origin_ref=f"{ref.owner}/{ref.repo}/{skill_dir}@{commit}"[:500],
+                origin_type="skills_sh_market" if market_id else "github_import",
+                origin_ref=market_id or f"{ref.owner}/{ref.repo}/{skill_dir}@{commit}"[:500],
                 origin_hash=origin_hash,
                 has_scripts=False,
                 locale_source="",
@@ -406,6 +387,7 @@ class SkillGitHubImportService:
                     "description": str(meta.get("description") or "")[:4000],
                     "license": str(meta.get("license") or ""),
                     "github": provenance,
+                    **({'market_id': market_id} if market_id else {}),
                 },
                 manifest_hash="",
                 instructions_markdown=(body or skill_md_text)[:20_000],
@@ -594,25 +576,7 @@ class SkillGitHubImportService:
         if latest == str(provenance.get("commit") or ""):
             return skill
         tree, truncated = self._fetch_tree(ref.owner, ref.repo, latest)
-        files, skipped = self._collect_files(tree, ref.path)
-        contents: list[tuple[str, bytes]] = []
-        total = 0
-        for rel_path, _size in files:
-            data = self._fetch_raw(ref.owner, ref.repo, latest, self._join(ref.path, rel_path))
-            if len(data) > MAX_SKILL_FILE_BYTES:
-                skipped.append(rel_path)
-                continue
-            try:
-                data.decode("utf-8")
-            except UnicodeDecodeError:
-                skipped.append(rel_path)
-                continue
-            total += len(data)
-            if total > MAX_SKILL_PACKAGE_BYTES:
-                raise AppError(400, "skill_package_too_large", "Package exceeds 20 MB limit")
-            contents.append((rel_path, data))
-        if not any(p == "SKILL.md" for p, _ in contents):
-            raise AppError(400, "skill_md_required", "Upstream no longer provides a readable SKILL.md")
+        contents, skipped, _ = self._download_package(ref, latest, tree, ref.path)
 
         previous_commit = str(provenance.get("commit") or "")
         rows = list(
@@ -721,7 +685,7 @@ class SkillGitHubImportService:
             if not isinstance(item, dict) or item.get("type") != "blob":
                 continue
             item_path = str(item.get("path") or "")
-            if not item_path.endswith("/SKILL.md") and item_path != "SKILL.md":
+            if item_path.rsplit('/', 1)[-1].casefold() != 'skill.md':
                 continue
             if path and not (item_path == f"{path}/SKILL.md" or item_path.startswith(prefix)):
                 continue
@@ -752,7 +716,7 @@ class SkillGitHubImportService:
             if self._importable(rel):
                 file_count += 1
                 total += int(item.get("size") or 0)
-                if rel.startswith("scripts/"):
+                if is_skill_script(rel):
                     has_scripts = True
             else:
                 skipped += 1
@@ -769,7 +733,32 @@ class SkillGitHubImportService:
         if lower == "skill.md" or lower.endswith("/skill.md"):
             return True
         suffix = "." + lower.rsplit(".", 1)[-1] if "." in lower.rsplit("/", 1)[-1] else ""
-        return suffix in TEXT_SUFFIXES
+        return suffix in TEXT_SUFFIXES or is_skill_resource(rel_path)
+
+    def _download_package(self, ref: GitHubRef, commit: str, tree: list[dict[str, Any]], directory: str):
+        files, skipped = self._collect_files(tree, directory)
+        contents: list[tuple[str, bytes]] = []
+        total = 0
+        instructions = None
+        for path, _ in files:
+            data = self._fetch_raw(ref.owner, ref.repo, commit, self._join(directory, path))
+            if len(data) > MAX_SKILL_FILE_BYTES:
+                raise AppError(400, 'skill_file_too_large', f'File {path} exceeds size limit')
+            total += len(data)
+            if total > MAX_SKILL_PACKAGE_BYTES:
+                raise AppError(400, 'skill_package_too_large', 'Package exceeds 20 MB limit')
+            if path.casefold() == 'skill.md':
+                if instructions is not None:
+                    raise AppError(400, 'duplicate_skill_path', 'Duplicate SKILL.md')
+                path = 'SKILL.md'
+                try:
+                    instructions = data.decode('utf-8')
+                except UnicodeDecodeError as exc:
+                    raise AppError(415, 'skill_file_not_text', 'SKILL.md must be UTF-8 text') from exc
+            contents.append((path, data))
+        if instructions is None:
+            raise AppError(400, 'skill_md_required', 'Upstream no longer provides a readable SKILL.md')
+        return contents, skipped, instructions
 
     def _collect_files(
         self, tree: list[dict[str, Any]], directory: str
@@ -791,15 +780,15 @@ class SkillGitHubImportService:
             except AppError:
                 skipped.append(rel)
                 continue
-            if rel.casefold() == "skill.md":
-                rel = "SKILL.md"
             size = int(item.get("size") or 0)
-            if not self._importable(rel) or size > MAX_SKILL_FILE_BYTES:
+            if not self._importable(rel):
                 skipped.append(rel)
                 continue
+            if size > MAX_SKILL_FILE_BYTES:
+                raise AppError(400, 'skill_file_too_large', f'File {rel} exceeds size limit')
             files.append((rel, size))
-            if len(files) >= MAX_SKILL_FILES:
-                break
+            if len(files) > MAX_SKILL_FILES:
+                raise AppError(400, 'skill_too_many_files', 'Package exceeds file count limit')
         return files, skipped
 
     def _write_package_files(

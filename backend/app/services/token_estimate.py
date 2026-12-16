@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import re
+
+# Count the original CJK ranges in C, without retaining user prompts in a cache.
+_CJK = re.compile(r"[\u2e80-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff00-\uffef\U00020000-\U0002ffff]+")
+
 
 def estimate_tokens(text: str) -> int:
     """CJK-aware heuristic token estimate (no tokenizer dependency).
@@ -14,16 +19,8 @@ def estimate_tokens(text: str) -> int:
 
     if not text:
         return 1
-    cjk = 0
-    for ch in text:
-        code = ord(ch)
-        if (
-            0x2E80 <= code <= 0x9FFF  # CJK radicals, kana, unified ideographs
-            or 0xAC00 <= code <= 0xD7A3  # hangul syllables
-            or 0xF900 <= code <= 0xFAFF  # compatibility ideographs
-            or 0xFF00 <= code <= 0xFFEF  # fullwidth/halfwidth forms
-            or 0x20000 <= code <= 0x2FFFF  # extension planes
-        ):
-            cjk += 1
+    if text.isascii():
+        return (len(text) + 3) // 4
+    cjk = len(text) - len(_CJK.sub("", text))
     other = len(text) - cjk
     return max(1, cjk + (other + 3) // 4)

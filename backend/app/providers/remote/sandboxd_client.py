@@ -145,6 +145,7 @@ class SandboxdClient:
         headers: dict[str, str] | None = None,
         params: dict[str, Any] | None = None,
         admin: bool = False,
+        timeout: float | None = None,
     ) -> httpx.Response:
         token = self._admin_token if admin else self._token
         request_headers = {
@@ -165,6 +166,7 @@ class SandboxdClient:
                 json=json_body,
                 content=content,
                 params=params,
+                **({"timeout": timeout} if timeout else {}),
             )
         except httpx.TimeoutException as exc:
             raise SandboxdUnavailable(f"sandboxd request timed out: {type(exc).__name__}") from exc
@@ -207,15 +209,24 @@ class SandboxdClient:
         return response.json()
 
     def capacity(self) -> tuple[int, int]:
-        response = self._request("GET", "/v1/capacity")
+        response = self._request("GET", "/v1/capacity", timeout=max(1.0, self._connect_timeout))
         body = response.json()
         return int(body.get("cpu_count") or 0), int(body.get("memory_bytes") or 0)
 
     def capacity_detail(self) -> dict[str, Any]:
-        response = self._request("GET", "/v1/capacity")
+        response = self._request("GET", "/v1/capacity", timeout=max(1.0, self._connect_timeout))
         return response.json()
 
     # --- sandbox lifecycle -------------------------------------------------
+
+    def prewarm(self, payload):
+        return self._request('POST', '/v1/prewarm', json_body=payload, timeout=10).json()
+
+    def prepare_workspace(self, sandbox_id, session_id, prefix):
+        reply = self._request('POST', f'/v1/sandboxes/{sandbox_id}/resume', session_id=session_id,
+                              params={'prefix': prefix}).json()
+        if not reply.get('directories_ready'):
+            self.ensure_directories(sandbox_id, session_id, prefix)
 
     def create_sandbox(self, payload: dict[str, Any]) -> dict[str, Any]:
         response = self._request("POST", "/v1/sandboxes", json_body=payload)
@@ -230,6 +241,14 @@ class SandboxdClient:
             "POST", f"/v1/sandboxes/{sandbox_id}/resume", session_id=session_id
         )
         return response.json()
+
+    def grow(self, sandbox_id, session_id, memory_bytes, cpu_request):
+        return self._request('POST', f'/v1/sandboxes/{sandbox_id}/grow', session_id=session_id,
+                             params=dict(memory_bytes=memory_bytes, cpu_request=cpu_request)).json()
+
+    def suspend_idle(self, sandbox_id: str, session_id: str) -> dict[str, Any]:
+        return self._request('POST', f'/v1/sandboxes/{sandbox_id}/stop', session_id=session_id,
+                             params={'idle': '1'}).json()
 
     def stop_sandbox(self, sandbox_id: str, session_id: str) -> dict[str, Any]:
         response = self._request(
@@ -322,8 +341,8 @@ class SandboxdClient:
     def cancel_execution(self, execution_id: str, session_id: str) -> dict[str, Any]:
         return self._request('POST', f'/v1/executions/{execution_id}/cancel',session_id=session_id).json()
 
-    def get_execution(self, execution_id: str, session_id: str | None = None) -> dict[str, Any]:
-        response = self._request("GET", f"/v1/executions/{execution_id}", session_id=session_id)
+    def get_execution(self, execution_id: str, session_id: str | None = None, *, wait_ms=0) -> dict[str, Any]:
+        response = self._request("GET", f"/v1/executions/{execution_id}", session_id=session_id, params={"wait_ms": wait_ms})
         return response.json()
 
     # --- kernels -------------------------------------------------------------

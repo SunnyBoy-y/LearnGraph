@@ -1414,3 +1414,39 @@ def test_resume_recovers_completed_submission_before_changing_dispatch_identity(
     with pg_goal.factory() as db:
         assert db.get(ChatGoalRun, "pg-session").status == "completed"
         assert db.scalar(select(func.count()).select_from(Message)) == 2
+
+
+def test_cluster_generation_budget_is_atomic_and_reclaims_crashed_workers(pg_goal):
+    from app.core.admission import AgentStreamAdmissionGate
+    from app.core.cluster_admission import ClusterAdmission
+
+    with pg_goal.engine.connect() as connection:
+        slots = connection.exec_driver_sql("""SELECT current_setting('max_connections')::int
+            - current_setting('superuser_reserved_connections')::int
+            - coalesce(current_setting('reserved_connections', true)::int, 0)""").scalar_one()
+    settings = SimpleNamespace(agent_stream_pool_reserve=slots - 2, agent_stream_connections_per_stream=1)
+    other = postgres_engine(pg_goal.engine.url.render_as_string(hide_password=False))
+    gates = [AgentStreamAdmissionGate(8, cluster=ClusterAdmission(engine, settings))
+             for engine in (pg_goal.engine, other)]
+    try:
+        with ThreadPoolExecutor(8) as executor:
+            tickets = list(executor.map(lambda i: gates[i % 2].try_acquire(), range(8)))
+        admitted = [ticket for ticket in tickets if ticket]
+        assert len(admitted) == 2
+        assert sum(g.in_flight() for g in gates) == 2
+        assert gates[0].try_acquire() is None
+        admitted[0].release()
+        admitted[0].release()
+        replacement = gates[1].try_acquire()
+        assert replacement and gates[0].try_acquire() is None
+        with pg_goal.engine.begin() as connection:
+            connection.execute(text("UPDATE lg_stream_leases SET expires_at=now() WHERE token=:token"),
+                               {"token": admitted[1]._cluster_token})
+        recovered = gates[0].try_acquire()
+        assert recovered
+        for ticket in (recovered, replacement, admitted[1]):
+            ticket.release()
+        with pg_goal.engine.connect() as connection:
+            assert connection.exec_driver_sql("SELECT count(*) FROM lg_stream_leases").scalar_one() == 0
+    finally:
+        other.dispose()

@@ -33,6 +33,7 @@ from app.services.skill_package import (
     MAX_SKILL_FILES,
     MAX_SKILL_PACKAGE_BYTES,
     assert_skill_identity_not_reserved,
+    is_skill_script,
     normalize_skill_relative_path,
     parse_skill_md_frontmatter,
     guess_mime,
@@ -318,7 +319,7 @@ class SkillMarketService:
     def _card(self, row: SkillMarketCacheEntry) -> SkillMarketCardView:
         files = list(row.files_json or [])
         has_scripts = any(
-            str(item.get("path") or "").startswith("scripts/") for item in files if isinstance(item, dict)
+            is_skill_script(str(item.get("path") or "")) for item in files if isinstance(item, dict)
         )
         return SkillMarketCardView(
             market_id=row.market_id,
@@ -410,10 +411,21 @@ class SkillMarketService:
         )
         if row is None:
             raise AppError(404, "market_skill_not_found", "Market skill was not found in cache")
+        seed = next((s for s in MARKET_SEEDS if s['market_id'] == row.market_id), None)
+        if seed and seed.get('github_owner'):
+            # Cached market previews contain only SKILL.md. Resolve the reviewed
+            # source tree for installation so scripts and helpers travel together.
+            from app.domain.schemas.extensions import SkillGitHubInstallRequest
+            from app.services.skill_github_import import SkillGitHubImportService
+
+            importer = SkillGitHubImportService(self.db, self.workspace_id, self.actor_id, self.settings)
+            return importer.install(SkillGitHubInstallRequest(
+                reference=f"{seed['github_owner']}/{seed['github_repo']}",
+                path=seed['github_path'], skill_key=payload.skill_key or row.slug,
+            ), market_id=row.market_id)
         files = list(row.files_json or [])
         if not files:
             # try one-shot fetch
-            seed = next((s for s in MARKET_SEEDS if s["market_id"] == row.market_id), None)
             if seed is None:
                 raise AppError(409, "market_skill_empty", "Market skill has no cached files yet")
             try:
@@ -538,23 +550,34 @@ class SkillMarketService:
     ) -> SkillRecord:
         """Install a user-edited multi-file package (must include SKILL.md)."""
 
-        assert_skill_identity_not_reserved(payload.skill_key, payload.source)
-        if self.db.scalar(self.skills.query().where(SkillRecord.skill_key == payload.skill_key)):
+        return self.import_package_files(
+            [(item.path, item.contents.encode('utf-8')) for item in payload.files],
+            skill_key=payload.skill_key, name=payload.name, source=payload.source, version=payload.version,
+            origin_type=origin_type, origin_ref=origin_ref, report_extra=report_extra,
+        )
+
+    def import_package_files(
+        self, files: list[tuple[str, bytes]], *, skill_key: str, name: str | None,
+        source: str, version: str, origin_type: str, origin_ref: str,
+        report_extra: dict[str, Any] | None = None,
+    ) -> SkillRecord:
+        """Store package bytes directly. Only SKILL.md must decode as text."""
+        assert_skill_identity_not_reserved(skill_key, source)
+        if self.db.scalar(self.skills.query().where(SkillRecord.skill_key == skill_key)):
             raise AppError(409, "skill_key_exists", "Skill key already exists in this workspace")
-        if len(payload.files) > MAX_SKILL_FILES:
+        if len(files) > MAX_SKILL_FILES:
             raise AppError(400, "skill_too_many_files", "Package exceeds file count limit")
 
         normalized_files: list[tuple[str, bytes]] = []
         total = 0
         seen: set[str] = set()
-        for item in payload.files:
-            path = normalize_skill_relative_path(item.path)
+        for raw_path, data in files:
+            path = normalize_skill_relative_path(raw_path)
             if path.casefold() == "skill.md":
                 path = "SKILL.md"
             if path in seen:
                 raise AppError(400, "duplicate_skill_path", f"Duplicate path: {path}")
             seen.add(path)
-            data = item.contents.encode("utf-8")
             total += len(data)
             if len(data) > MAX_SKILL_FILE_BYTES:
                 raise AppError(400, "skill_file_too_large", f"File {path} exceeds size limit")
@@ -570,16 +593,17 @@ class SkillMarketService:
         except UnicodeDecodeError as exc:
             raise AppError(415, "skill_file_not_text", "SKILL.md must be UTF-8 text") from exc
         meta, body = parse_skill_md_frontmatter(text)
-        name = (payload.name or str(meta.get("name") or payload.skill_key)).strip()[:160]
+        display_name = name.strip() if name else ''
+        name = (display_name or str(meta.get("name") or skill_key)).strip()[:160]
         description = str(meta.get("description") or "")[:4000]
 
         skill = self.skills.add(
             SkillRecord(
                 workspace_id=self.workspace_id,
-                skill_key=payload.skill_key,
+                skill_key=skill_key,
                 name=name,
-                source=payload.source.strip(),
-                version=payload.version.strip(),
+                source=source.strip(),
+                version=version.strip(),
                 generated_by=origin_type,
                 kind="agent_skill_package",
                 package_format="skill_md_v1",
@@ -597,6 +621,7 @@ class SkillMarketService:
                     "kind": "agent_skill_package",
                     "name": name,
                     "description": description,
+                    **({'display_name': display_name} if display_name else {}),
                     "origin": origin_type,
                 },
                 manifest_hash="",

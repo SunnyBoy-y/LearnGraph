@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.domain.models import utc_now
 from app.domain.rsi_models import BehavioralSignal
 from app.domain.schemas.rsi import BehavioralSignalView
+from app.services import sqlite_telemetry
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +189,12 @@ def observe_chat_turn_signal(
     # Optional telemetry must not invalidate the caller's chat transaction.
     # Roll back only this savepoint, never the pending user message/history.
     try:
+        if sqlite_telemetry.enabled(db) and not db.in_nested_transaction():
+            row = BehavioralSignal(workspace_id=workspace_id, user_id=user_id, event_type=event_type,
+                                   observed_action=observed_action, context_json=ctx,
+                                   metadata_json={"message_length": len(text)}, occurred_at=utc_now())
+            sqlite_telemetry.stage_observation(db, row)
+            return row
         with db.begin_nested():
             return record_behavioral_signal(
                 db,
@@ -222,7 +229,10 @@ def list_behavioral_signals(
     if event_type:
         stmt = stmt.where(BehavioralSignal.event_type == event_type)
     stmt = stmt.order_by(BehavioralSignal.occurred_at.desc()).limit(max(1, min(limit, 500)))
-    return list(db.scalars(stmt).all())
+    rows = list(db.scalars(stmt).all()) + sqlite_telemetry.read_signals(db, stmt)
+    rows.sort(key=lambda row: row.occurred_at.replace(tzinfo=timezone.utc)
+              if row.occurred_at.tzinfo is None else row.occurred_at, reverse=True)
+    return rows[:max(1, min(limit, 500))]
 
 
 def count_behavioral_signals(
@@ -235,7 +245,7 @@ def count_behavioral_signals(
         BehavioralSignal.workspace_id == workspace_id,
         BehavioralSignal.user_id == user_id,
     )
-    return int(db.scalar(stmt) or 0)
+    return int(db.scalar(stmt) or 0) + sum(sqlite_telemetry.read_signals(db, stmt))
 
 
 def serialize_signal(row: BehavioralSignal) -> BehavioralSignalView:

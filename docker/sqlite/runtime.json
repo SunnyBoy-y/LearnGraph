@@ -1,0 +1,23 @@
+{
+  "version": "3.55.0",
+  "source_id": "2026-12-07 14:18:39 c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985",
+  "amalgamation": {
+    "url": "https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip",
+    "sha256": "c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+  },
+  "options": [
+    "THREADSAFE=1",
+    "ENABLE_FTS3",
+    "ENABLE_FTS4",
+    "ENABLE_FTS5",
+    "ENABLE_RTREE",
+    "ENABLE_MATH_FUNCTIONS",
+    "ENABLE_DBSTAT_VTAB",
+    "ENABLE_COLUMN_METADATA",
+    "ENABLE_UNLOCK_NOTIFY"
+  ],
+  "macos_binding": {
+    "url": "https://www.python.org/ftp/python/3.12.15/Python-3.12.15.tar.xz",
+    "sha256": "c2c4321961fab0fb999d66e0cecf521c2ab3994c7992873ea99e306c1094fd5a"
+  }
+}

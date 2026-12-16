@@ -14,6 +14,7 @@ from __future__ import annotations
 import html as _html
 import json
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -47,12 +48,40 @@ def _run(argv: list[str], *, timeout: int = 150) -> None:
         raise RuntimeError(f"{argv[0]} failed (exit {completed.returncode}): {detail}")
 
 
+def _desktop_render(source: str | Path, target: Path, *, viewport=None, full_page=True) -> None:
+    """Use an installed desktop browser with a temporary, offline context."""
+    from playwright.sync_api import Error, sync_playwright
+
+    channels = ('msedge', 'chrome') if sys.platform == 'win32' else ('chrome', 'msedge')
+    with sync_playwright() as playwright:
+        for channel in (*channels, None):
+            try:
+                browser = playwright.chromium.launch(channel=channel, timeout=8000)
+                break
+            except Error:
+                continue
+        else:
+            raise RuntimeError('HTML rendering requires Chrome, Edge or Playwright Chromium')
+        try:
+            page = browser.new_page(viewport=viewport, offline=True, service_workers='block')
+            page.goto(Path(source).resolve(strict=True).as_uri(), wait_until='networkidle')
+            if viewport is None:
+                page.pdf(path=target, format='A4', print_background=True)
+            else:
+                page.screenshot(path=target, full_page=full_page)
+        finally:
+            browser.close()
+
+
 def html_to_pdf(source: str | Path, target: str | Path) -> Path:
     """Render a local HTML file to PDF with the image's headless Chromium."""
 
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    _run(["node", _RENDER_HELPER, "pdf", str(source), str(target)])
+    if sys.platform in {'win32', 'darwin'}:
+        _desktop_render(source, target)
+    else:
+        _run(["node", _RENDER_HELPER, "pdf", str(source), str(target)])
     return target
 
 
@@ -68,6 +97,10 @@ def html_to_png(
 
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform in {'win32', 'darwin'}:
+        viewport = {'width': min(3840, width), 'height': min(2160, height)}
+        _desktop_render(source, target, viewport=viewport, full_page=full_page)
+        return target
     _run(
         [
             "node",

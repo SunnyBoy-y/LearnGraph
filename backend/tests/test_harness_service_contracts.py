@@ -183,6 +183,15 @@ class SkillReadPagingTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 422)
         self.assertEqual(self.invocation.status, "failed")
 
+    def test_package_files_page_independently_and_prioritize_runnable_scripts(self):
+        names = [f'assets/{index:03}.bin' for index in range(90)] + ['scripts/run.py']
+        self.service.db.scalars.return_value.all.return_value = [SimpleNamespace(relative_path=n) for n in names]
+        first = self.read(max_chars=5)
+        assert first['package_files'][0] == 'scripts/run.py'
+        second = self.read(max_chars=5, file_offset=first['next_file_offset'])
+        assert second['next_file_offset'] is None and first['content'] == second['content']
+        assert sorted(first['package_files'] + second['package_files']) == names
+
     def test_dispatch_and_final_model_json_keep_cursor_within_byte_budget(self):
         import json
         from app.services.agent_runtime import AgentToolRuntime, AGENT_TOOL_RESULT_MAX_BYTES

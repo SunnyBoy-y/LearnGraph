@@ -75,10 +75,14 @@ def _open(data, mobile):
         try:
             _browser = _driver.chromium.launch(timeout=10000)
         except Error:
-            exe = shutil.which('chromium') or shutil.which('chromium-browser')
-            if not exe and sys.platform != 'win32':
+            from app.services.desktop_browser import available_browser
+            exe = available_browser() or shutil.which('chromium') or shutil.which('chromium-browser')
+            if exe:
+                _browser = _driver.chromium.launch(timeout=10000, executable_path=str(exe))
+            elif sys.platform == 'win32':
+                _browser = _driver.chromium.launch(timeout=10000, channel='msedge')
+            else:
                 raise
-            _browser = _driver.chromium.launch(timeout=10000, **({'executable_path':exe} if exe else {'channel':'msedge'}))
     context = _browser.new_context(service_workers='block',offline=True,accept_downloads=False,
         viewport={'width':390,'height':844} if mobile else {'width':1280,'height':720},has_touch=mobile,is_mobile=mobile)
     try:

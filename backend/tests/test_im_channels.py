@@ -674,6 +674,34 @@ class TestIMChannels(TestCase):
         self.assertEqual(err.exception.code, 'feishu_qr_failed')
         self.assertIn('Too many requests', err.exception.message)
 
+    def test_desktop_feishu_listener_starts_from_profile(self):
+        import os
+        import subprocess
+        import tempfile
+
+        from app.services.im_feishu_manager import FeishuListenerManager
+
+        config = NS(id='cfg-desktop', app_id='cli_desktop', updated_at=None)
+        with tempfile.TemporaryDirectory() as profile:
+            with (
+                patch.dict(os.environ, LEARNGRAPH_DESKTOP_PACKAGE='setup', PYTHONPATH=''),
+                patch('app.services.im_feishu_manager.SessionLocal') as session,
+                patch('app.services.im_feishu_manager.subprocess.Popen') as launch,
+                patch.object(FeishuListenerManager, '_has_sdk', return_value=True),
+            ):
+                session.return_value.__enter__.return_value.scalars.side_effect = [[config], []]
+                FeishuListenerManager().reconcile_once()
+
+            # Exercise the actual child entry point without contacting Feishu.
+            command = launch.call_args.args[0]
+            self.assertEqual(command[-2:], ['--config-id', config.id])
+            result = subprocess.run(
+                [*command, '--help'], cwd=profile, env=launch.call_args.kwargs['env'],
+                capture_output=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b'--config-id', result.stdout)
+
     def test_channel_connection_status_and_reconnect(self):
         import asyncio
         import tempfile

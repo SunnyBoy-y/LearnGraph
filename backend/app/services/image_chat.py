@@ -426,6 +426,8 @@ class ImageChatService:
                     "No image generation exists for this replay cursor",
                 )
 
+        from app.services.queued_turns import validate_queued_claim
+        validate_queued_claim(self.db, self.workspace_id, session_id, normalized_key, payload)
         session = self.sessions.require(session_id, "session")
         has_user_message = self.db.scalar(
             self.messages.query()
@@ -574,6 +576,9 @@ class ImageChatService:
         )
         submission = None
         if key_hash:
+            from app.services.queued_turns import bind_queued_submission
+            bind_queued_submission(self.db, self.workspace_id, session_id, normalized_key,
+                                   payload.queued_turn_token, user.id)
             submission = self.submissions.add(
                 MessageSubmission(
                     workspace_id=self.workspace_id,

@@ -301,6 +301,7 @@ class WebFetchContainerPool:
                     memory_bytes=self.settings.sandbox_memory_bytes,
                     memory_swap_bytes=self.settings.sandbox_memory_swap_bytes,
                     cpu_count=self.settings.sandbox_cpu_count,
+                    cpu_request=min(0.5, self.settings.sandbox_cpu_count),
                     pids_max=self.settings.sandbox_pids_max,
                     disk_bytes=self.settings.sandbox_disk_bytes,
                     workspace_path=str(workspace_path),

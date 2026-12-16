@@ -489,7 +489,7 @@ def revoke_mcp_oauth(
     context: CurrentWorkspace,
     settings: AppSettings,
 ) -> MCPOAuthCredentialView:
-    """Revoke the OAuth credential without disabling the MCP server."""
+    """Revoke the OAuth credential and its associated execution grant."""
     view = service(db, context, settings).revoke_server_oauth(
         server_id,
         reason=payload.reason,

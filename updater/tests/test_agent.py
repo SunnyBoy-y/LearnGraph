@@ -160,6 +160,7 @@ class AgentTests(unittest.TestCase):
              patch.dict(os.environ, {"HOSTNAME": "isolated"}, clear=True):
             main()
             original = token.read_bytes()
+            self.assertFalse((token.parent / 'state.json').exists())
             self.assertGreaterEqual(len(original), 32)
             main()
             self.assertEqual(token.read_bytes(), original)
@@ -361,6 +362,45 @@ class AgentTests(unittest.TestCase):
             self.assertTrue(self.agent.snapshot()["has_update"])
             self.assertFalse(self.agent.snapshot()["image_pending"])
 
+    def test_manual_release_build_is_pinned_and_never_used_by_auto_install(self):
+        revision = 'a' * 40
+        image_id = 'sha256:' + 'b' * 64
+        unchanged = HTTPError('url', 304, 'unchanged', {}, None)
+        with patch('updater.agent.urlopen', side_effect=[unchanged, io.BytesIO(revision.encode())]), \
+             patch.object(self.agent, 'command', side_effect=UpdateError('missing', 404)):
+            self.agent.check()
+        status = self.agent.snapshot()
+        self.assertEqual(status['latest']['source_revision'], revision)
+        self.assertFalse(status['has_update'])
+        for other in [None, 'b' * 40, '../main']:
+            with self.assertRaises(UpdateError):
+                self.agent.submit(target='v1.1.0', source_revision=other)
+
+        original = self.agent.image_info
+        def inspect(image):
+            info = original(image)
+            if image == image_id:
+                info['Config']['Labels']['org.opencontainers.image.revision'] = revision
+            return info
+
+        with patch.object(self.agent, 'release_revision', return_value=revision), \
+             patch.object(self.agent, 'image_info', side_effect=inspect), \
+             patch.object(self.agent, 'command', return_value=image_id) as command:
+            job = self.submit_sync(target='v1.1.0', source_revision=revision)
+        self.assertEqual(job['status'], 'succeeded', job)
+        build = next(c.args[0] for c in command.call_args_list if c.args[0][0] == 'build')
+        self.assertEqual(build[-1], 'https://github.com/SunnyBoy-y/LearnGraph.git#' + revision)
+        self.assertIn('APP_VERSION=v1.1.0', build)
+        self.assertIn(['backup'], self.agent.operations)
+
+    def test_changed_release_tag_stops_before_build_or_backup(self):
+        self.agent.state.update(pending_image='v1.1.0', source_revision='a' * 40)
+        with patch.object(self.agent, 'release_revision', return_value='b' * 40):
+            job = self.submit_sync(target='v1.1.0', source_revision='a' * 40)
+        self.assertEqual(job['status'], 'failed')
+        self.assertFalse(any(op[0] in ('build', 'backup', 'replace') for op in self.agent.operations))
+        self.assertEqual(self.agent.state['failed_versions'], [])
+
     def test_rate_limit_preserves_cache_and_prevents_automatic_install(self):
         with patch("updater.agent.urlopen", side_effect=HTTPError("url", 403, "limit", {}, None)):
             self.agent.check()
@@ -461,6 +501,7 @@ class AgentTests(unittest.TestCase):
     def test_service_enabled_defaults_true_and_can_be_toggled(self):
         self.assertTrue(self.agent.snapshot()["enabled"])
         self.assertTrue(self.agent.snapshot()["service_enabled"])
+        self.assertFalse(self.agent.snapshot()["auto_install"])
         res = self.agent.set_policy(service_enabled=False)
         self.assertFalse(res["service_enabled"])
         snap = self.agent.snapshot()
@@ -471,6 +512,17 @@ class AgentTests(unittest.TestCase):
             self.agent.submit(target="v1.1.0", request_id="a" * 16)
         self.agent.set_policy(service_enabled=True)
         self.assertTrue(self.agent.snapshot()["enabled"])
+
+    def test_initial_update_env_respects_saved_admin_choice(self):
+        for index, value in enumerate(('', 'true', 'false')):
+            with self.subTest(value=value), patch.dict(os.environ, {'LEARNGRAPH_UPDATE_SERVICE_ENABLED': value}):
+                root = Path(self.tmp.name) / str(index)
+                first = FakeAgent(root)
+                self.assertEqual(first.snapshot()['enabled'], value != 'false')
+                self.assertFalse(first.snapshot()['auto_install'])
+                first.set_policy(service_enabled=value == 'false')
+                restarted = FakeAgent(root)
+                self.assertEqual(restarted.snapshot()['enabled'], value == 'false')
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings
+from app.core.config import Settings, running_in_container
 from app.core.errors import AppError
 from app.domain.extension_models import SkillLocalProbePolicy, SkillPackageFile, SkillRecord
 from app.domain.models import new_id, utc_now
@@ -31,6 +32,8 @@ from app.services.skill_package import (
     MAX_SKILL_PACKAGE_BYTES,
     assert_skill_identity_not_reserved,
     guess_mime,
+    is_skill_resource,
+    is_skill_script,
     normalize_skill_relative_path,
     parse_skill_md_frontmatter,
 )
@@ -39,6 +42,7 @@ KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,79}$")
 MAX_SCAN_DEPTH = 4
 MAX_SCAN_DIRS = 200
 MAX_SCAN_FILES = 2000
+SKIP_DIRECTORIES = {'__pycache__', 'node_modules', 'venv'}
 TEXT_SUFFIXES = {
     ".md",
     ".txt",
@@ -113,15 +117,20 @@ def same_host_probe_available(settings: Settings) -> tuple[bool, str | None]:
 
     flag = str(getattr(settings, "skill_local_probe_mode", "") or os.environ.get("LEARNGRAPH_SKILL_LOCAL_PROBE", "")).strip().lower()
     if flag in {"0", "false", "off", "remote", "disabled", "unavailable"}:
-        return False, "本机探测已关闭或当前为远程 API 部署（仅前后端同机可用）"
+        return False, "本机扫描已关闭。请上传 Skill 压缩包，或在桌面端扫描。"
     if flag in {"1", "true", "on", "local", "same_host"}:
         return True, None
-    # Default: allow only when process appears local (not obviously containerized remote).
-    if Path("/.dockerenv").exists() and not flag:
-        # Dockerized API may still be same-machine Docker Desktop; do not hard-block,
-        # but require explicit allowed roots from the user after enable.
-        return True, None
+    if running_in_container() or settings.deployment_profile == 'cloud_saas':
+        return False, '当前服务无法扫描浏览器所在电脑的目录。请上传 Skill 压缩包，或在桌面端扫描。'
     return True, None
+
+
+def _local_skill_key(directory: Path, meta: dict[str, Any]) -> str:
+    name = str(meta.get('name') or directory.name).lower()
+    key = re.sub(r'[^a-z0-9._-]+', '-', name).strip('-')[:80]
+    if KEY_RE.fullmatch(key):
+        return key
+    return 'local-' + hashlib.sha256(str(directory).encode()).hexdigest()[:12]
 
 
 class SkillLocalProbeService:
@@ -194,6 +203,11 @@ class SkillLocalProbeService:
         self.db.commit()
         return self.get_policy()
 
+    @staticmethod
+    def _roots(row: SkillLocalProbePolicy) -> list[Path]:
+        roots = row.allowed_roots_json or [item['path'] for item in candidate_skill_roots() if item.get('exists')]
+        return [Path(path).expanduser().resolve() for path in roots]
+
     def scan(self) -> SkillLocalProbeScanResponse:
         available, reason = same_host_probe_available(self.settings)
         if not available:
@@ -208,10 +222,7 @@ class SkillLocalProbeService:
                 "local_probe_disabled",
                 "Local skill probe is disabled; enable it in Extensions Hub first",
             )
-        roots = [Path(p) for p in (row.allowed_roots_json or [])]
-        if not roots:
-            # Fall back to existing candidate roots that exist
-            roots = [Path(item["path"]) for item in candidate_skill_roots() if item.get("exists")]
+        roots = self._roots(row)
         items: list[SkillLocalProbeItem] = []
         scanned: list[str] = []
         dirs_seen = 0
@@ -230,8 +241,7 @@ class SkillLocalProbeService:
                 if rel_depth > MAX_SCAN_DEPTH:
                     dirnames[:] = []
                     continue
-                # skip hidden
-                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                dirnames[:] = [d for d in dirnames if not d.startswith('.') and d not in SKIP_DIRECTORIES]
                 skill_md = None
                 for name in filenames:
                     files_seen += 1
@@ -240,29 +250,26 @@ class SkillLocalProbeService:
                     if name.lower() in {"skill.md"}:
                         skill_md = Path(dirpath) / name
                         break
-                if skill_md is None:
+                if skill_md is None or skill_md.is_symlink():
                     continue
                 try:
+                    if skill_md.stat().st_size > MAX_SKILL_FILE_BYTES:
+                        continue
                     text = skill_md.read_text(encoding="utf-8")
-                except OSError:
+                except (OSError, UnicodeDecodeError):
                     continue
                 meta, _ = parse_skill_md_frontmatter(text)
                 rel_dir = str(Path(dirpath).relative_to(root)).replace("\\", "/")
-                if rel_dir == ".":
-                    rel_dir = skill_md.parent.name
-                skill_key = re.sub(
-                    r"[^a-z0-9._-]+",
-                    "-",
-                    str(meta.get("name") or Path(dirpath).name).lower(),
-                ).strip("-")[:80]
-                if not KEY_RE.match(skill_key):
-                    skill_key = f"local-{hash(dirpath) & 0xFFFFFFFF:x}"
-                has_scripts = (Path(dirpath) / "scripts").is_dir()
+                directory = Path(dirpath)
+                has_scripts = any(
+                    is_skill_script(path.relative_to(directory).as_posix()) and path.is_file()
+                    for path in (directory / 'scripts').rglob('*')
+                )
                 items.append(
                     SkillLocalProbeItem(
                         root_label=str(root),
                         root_path=str(root),
-                        skill_key=skill_key,
+                        skill_key=_local_skill_key(directory, meta),
                         name=str(meta.get("name") or Path(dirpath).name)[:160],
                         description=str(meta.get("description") or "")[:2000],
                         relative_dir=rel_dir,
@@ -299,12 +306,8 @@ class SkillLocalProbeService:
         if row is None or not row.enabled:
             raise AppError(400, "local_probe_disabled", "Local skill probe is disabled")
         root = Path(payload.root_path).expanduser().resolve()
-        allowed = {str(Path(p).expanduser().resolve()) for p in (row.allowed_roots_json or [])}
-        if allowed and str(root) not in allowed:
-            # also allow candidate roots that exist when user enabled without custom list
-            candidates = {str(Path(item["path"]).expanduser().resolve()) for item in candidate_skill_roots()}
-            if str(root) not in candidates:
-                raise AppError(403, "local_probe_root_not_allowed", "Root is not in the allowed probe list")
+        if root not in self._roots(row):
+            raise AppError(403, "local_probe_root_not_allowed", "Root is not in the allowed probe list")
         rel = payload.relative_dir.replace("\\", "/").strip("/")
         if ".." in Path(rel).parts:
             raise AppError(400, "invalid_skill_path", "relative_dir cannot escape root")
@@ -313,52 +316,50 @@ class SkillLocalProbeService:
             raise AppError(400, "invalid_skill_path", "Skill directory escapes allowed root")
         if not skill_dir.is_dir():
             raise AppError(404, "local_skill_not_found", "Local skill directory was not found")
-        skill_md = skill_dir / "SKILL.md"
-        if not skill_md.is_file():
-            skill_md = skill_dir / "skill.md"
-        if not skill_md.is_file():
-            raise AppError(400, "skill_md_required", "Local skill is missing SKILL.md")
-
-        skill_key = payload.skill_key or re.sub(
-            r"[^a-z0-9._-]+", "-", skill_dir.name.lower()
-        ).strip("-")[:80]
-        if not KEY_RE.match(skill_key):
-            raise AppError(400, "invalid_skill_key", "skill_key is invalid")
-        assert_skill_identity_not_reserved(skill_key)
-        if self.db.scalar(self.skills.query().where(SkillRecord.skill_key == skill_key)):
-            raise AppError(409, "skill_key_exists", "Skill key already exists")
 
         files: list[tuple[str, bytes]] = []
         total = 0
         for dirpath, dirnames, filenames in os.walk(skill_dir):
-            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            dirnames[:] = [d for d in dirnames if not d.startswith('.') and d not in SKIP_DIRECTORIES]
             for name in filenames:
                 if name.startswith("."):
                     continue
                 path = Path(dirpath) / name
                 rel_path = path.relative_to(skill_dir).as_posix()
-                if path.suffix.casefold() not in TEXT_SUFFIXES and path.name.lower() not in {
-                    "skill.md",
-                    "readme.md",
-                }:
+                if path.suffix.casefold() not in TEXT_SUFFIXES and not is_skill_resource(rel_path):
                     continue
+                if path.is_symlink() or not path.resolve().is_relative_to(skill_dir):
+                    continue
+                rel_path = normalize_skill_relative_path(rel_path)
                 try:
-                    data = path.read_bytes()
-                except OSError:
-                    continue
+                    with path.open('rb') as source:
+                        data = source.read(MAX_SKILL_FILE_BYTES + 1)
+                except OSError as exc:
+                    raise AppError(400, 'skill_file_unreadable', f'Cannot read {rel_path}') from exc
                 if len(data) > MAX_SKILL_FILE_BYTES:
-                    continue
+                    raise AppError(400, 'skill_file_too_large', f'File {rel_path} exceeds size limit')
                 total += len(data)
-                if total > MAX_SKILL_PACKAGE_BYTES or len(files) >= MAX_SKILL_FILES:
-                    break
-                files.append((rel_path if rel_path != "skill.md" else "SKILL.md", data))
-            if total > MAX_SKILL_PACKAGE_BYTES or len(files) >= MAX_SKILL_FILES:
-                break
+                if total > MAX_SKILL_PACKAGE_BYTES:
+                    raise AppError(400, 'skill_package_too_large', 'Package exceeds size limit')
+                if len(files) >= MAX_SKILL_FILES:
+                    raise AppError(400, 'skill_too_many_files', 'Package exceeds file count limit')
+                files.append(('SKILL.md' if rel_path.casefold() == 'skill.md' else rel_path, data))
+        if len({path for path, _ in files}) != len(files):
+            raise AppError(400, 'duplicate_skill_path', 'Duplicate package path')
         if not any(p == "SKILL.md" for p, _ in files):
             raise AppError(400, "skill_md_required", "Could not read SKILL.md as text")
 
-        text = next(d for p, d in files if p == "SKILL.md").decode("utf-8", errors="replace")
+        try:
+            text = next(d for p, d in files if p == "SKILL.md").decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise AppError(415, 'skill_file_not_text', 'SKILL.md must be UTF-8 text') from exc
         meta, body = parse_skill_md_frontmatter(text)
+        skill_key = payload.skill_key or _local_skill_key(skill_dir, meta)
+        if not KEY_RE.fullmatch(skill_key):
+            raise AppError(400, "invalid_skill_key", "skill_key is invalid")
+        assert_skill_identity_not_reserved(skill_key)
+        if self.db.scalar(self.skills.query().where(SkillRecord.skill_key == skill_key)):
+            raise AppError(409, "skill_key_exists", "Skill key already exists")
         skill = self.skills.add(
             SkillRecord(
                 workspace_id=self.workspace_id,

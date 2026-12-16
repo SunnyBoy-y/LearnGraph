@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Header, Query, status
 
@@ -427,7 +427,7 @@ def execute_agent_command(
     job=scheduler.submit_job(workspace_id=context.workspace_id,owner_user_id=context.principal.user_id,
         chat_session_id=payload.chat_session_id,kind='agent_command',payload=payload.model_dump(mode='json'),
         idempotency_key=idempotency_key)
-    scheduler.schedule_once()
+    scheduler.signal_or_dispatch()
     job=scheduler.wait_job(job,foreground_wait_seconds(settings))
     command=db.scalar(select(SandboxAgentCommand).where(SandboxAgentCommand.job_id==job.id))
     if command is None or command.status in {'created','running'}:
@@ -1063,6 +1063,7 @@ def cleanup_all_sessions(
 def get_sandbox_pool_summary(
     db: DB,
     context: CurrentWorkspace,
+    settings: AppSettings,
 ) -> dict[str, Any]:
     """Return active sandbox instances and queued/running job counts for observability."""
     from sqlalchemy import func, select
@@ -1098,16 +1099,33 @@ def get_sandbox_pool_summary(
         )
         or 0
     )
+    capacity = None
+    if include_all and settings.sandbox_enabled and settings.deployment_profile != 'personal_desktop':
+        from app.providers.sandbox_registry import get_sandbox_backend_registry
+        from app.providers.remote.sandbox import SandboxBackendUnavailable
+        if settings.sandbox_backend == 'sandboxd':
+            try:
+                capacity = dict(get_sandbox_backend_registry().default(settings).host_capacity_snapshot())
+            except SandboxBackendUnavailable:
+                capacity = {'available': False}
     return {
+        'capacity': {k: v for k, v in capacity.items() if k != 'memory_by_sandbox'} if capacity else None,
+        'suspended_instances': sum(item.state == 'SUSPENDED' for item in instances),
         "queued_jobs": queued_jobs,
         "running_jobs": running_jobs,
-        "active_instances": len(instances),
+        "active_instances": sum(item.state in ('PROVISIONING', 'BUSY', 'READY', 'SATURATED', 'SUSPENDING')
+                                for item in instances),
         "instances": [
             {
                 "id": item.id,
                 "owner_user_id": item.owner_user_id,
                 "state": item.state,
                 "runtime_profile": item.runtime_profile,
+                'memory_usage_bytes': (capacity or {}).get('memory_by_sandbox', {}).get(item.backend_resource_ref),
+                'rapid_resumes': (item.observed_metrics or {}).get('rebounds', 0),
+                'last_resume_ms': (item.observed_metrics or {}).get('resume_ms'),
+                'cpu_request': (item.resource_envelope or {}).get('cpu_request'),
+                'memory_limit_bytes': (item.resource_envelope or {}).get('memory_bytes'),
                 "active_executions": int(item.active_executions or 0),
                 "max_parallel_execs": int(item.max_parallel_execs or 1),
                 "idle_since": item.idle_since.isoformat() if item.idle_since else None,
@@ -1127,9 +1145,9 @@ def destroy_sandbox_pool_instance(
 ) -> dict[str, str]:
     """Manually destroy an idle/error shared sandbox instance."""
     from sqlalchemy import func, select, update
-    from app.core.exceptions import AppError
     from app.domain.models import SandboxInstance, SandboxReservation, SandboxSession
-    from app.providers.ports.sandbox import SandboxBackendError, SandboxSessionHandle
+    from app.providers.ports.sandbox import SandboxSessionHandle
+    from app.providers.remote.sandbox import SandboxBackendError
     from app.providers.sandbox_registry import get_sandbox_backend_registry
 
     instance = db.get(SandboxInstance, instance_id)
@@ -1153,13 +1171,24 @@ def destroy_sandbox_pool_instance(
     if held > 0:
         raise AppError(409, "sandbox_instance_busy", "Sandbox instance is reserved by a queued job")
 
+    if instance.state in ('PROVISIONING', 'SUSPENDING'):
+        raise AppError(409, 'sandbox_instance_busy', 'Sandbox lifecycle transition in progress')
+    claimed = db.execute(update(SandboxInstance).where(SandboxInstance.id == instance.id,
+        SandboxInstance.state == instance.state, SandboxInstance.active_executions == 0,
+        ~select(SandboxReservation.id).where(SandboxReservation.instance_id == instance.id,
+            SandboxReservation.status == 'HELD').exists()).values(state='DESTROYING'))
+    if not claimed.rowcount:
+        db.rollback()
+        raise AppError(409, 'sandbox_instance_busy', 'Sandbox is in use')
+    db.commit()
     if instance.backend_resource_ref:
         try:
             backend = get_sandbox_backend_registry().for_backend_id(
-                instance.backend_id, settings, instance.runtime_kind
+                instance.backend_id, settings, instance.runtime_profile
             )
             backend.delete(SandboxSessionHandle(instance.id, instance.backend_resource_ref))
         except SandboxBackendError as exc:
+            instance.state = 'ERROR'
             instance.cleanup_status = "cleanup_blocked"
             instance.cleanup_error_class = type(exc).__name__
             db.commit()

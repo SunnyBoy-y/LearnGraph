@@ -439,6 +439,10 @@ class MCPOAuthLifecycle:
         state = str(uuid4())
         nonce = str(uuid4())
         credential = self._credential(server)
+        if credential is None and not server.auth_reference:
+            # Revocation clears the reference but the server still owns its unique row.
+            credential = self.db.scalar(self.credentials.query().where(
+                MCPServerCredential.server_id == server.id, MCPServerCredential.status == "revoked"))
         if credential is None:
             credential = self.credentials.add(
                 MCPServerCredential(
@@ -450,9 +454,12 @@ class MCPOAuthLifecycle:
                     secret_fingerprint="",
                 )
             )
-            server.auth_reference = credential.id
         else:
             credential.auth_kind = "oauth_authorization_code"
+            credential.refresh_token_ciphertext = None
+            credential.ciphertext = credential.secret_masked = credential.secret_fingerprint = ""
+            credential.expires_at = None
+        server.auth_reference = credential.id
         credential.pending_state = state
         credential.pending_code_verifier_ciphertext = self._encrypt(code_verifier)
         credential.pending_scope = scope.strip()
@@ -801,6 +808,9 @@ class MCPOAuthLifecycle:
         if credential is None:
             return None
         credential.status = "revoked"
+        credential.pending_state = credential.pending_code_verifier_ciphertext = None
+        credential.refresh_token_ciphertext = None
+        credential.ciphertext = ""
         credential.revoked_at = _utc_now()
         credential.revoked_reason = (reason or "")[:500]
         server.auth_reference = None

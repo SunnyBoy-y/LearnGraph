@@ -83,8 +83,14 @@ def session_project_root(db, settings, workspace_id: str, session_id: str, *, ve
     scope = resolve_session_file_scope(db, workspace_id, session_id)
     if not scope.key.startswith("project:"):
         return None
-    project = db.scalar(select(Project).where(Project.workspace_id == workspace_id, Project.id == scope.key[8:]))
-    if project is not None and not project.local_path:
+    return bound_project_root(db, settings, workspace_id, scope.key[8:], verify=verify)
+
+
+def bound_project_root(db, settings, workspace_id: str, project_id: str, *, verify=True) -> Path:
+    project = db.scalar(select(Project).where(Project.workspace_id == workspace_id, Project.id == project_id))
+    if project is None or not native_enabled(settings):
+        raise AppError(404, 'project_not_found', 'Project was not found')
+    if not project.local_path:
         # Existing desktop projects predate local_path. Bind them once to the
         # same physical directory convention used by new projects.
         with _root_binding:
@@ -93,7 +99,10 @@ def session_project_root(db, settings, workspace_id: str, session_id: str, *, ve
                 principal = SimpleNamespace(user_id='bootstrap-admin', session_id=desktop_shell._login[0])
                 prepare_directory(db, settings, workspace_id, principal, project, None)
                 db.flush()
-    return project_root(project, settings, verify=verify) if project else None
+    root = project_root(project, settings, verify=verify)
+    if root is None:
+        raise AppError(409, 'project_directory_missing', 'The project folder is unavailable')
+    return root
 
 
 def local_file(root: Path, path: str) -> Path:

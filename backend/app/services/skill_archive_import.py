@@ -1,9 +1,6 @@
 """Zip archive skill import: decode, validate, and reuse the manual pipeline.
 
-The archive is unpacked entirely in memory. Only UTF-8 text entries become
-package files; binary, oversized, or path-escaping entries are skipped and
-reported in the validation report. Nothing from the archive is ever executed
-on the host.
+The archive is unpacked in memory and package assets retain their original bytes.
 """
 
 from __future__ import annotations
@@ -22,8 +19,6 @@ from app.core.errors import AppError
 from app.domain.extension_models import SkillRecord
 from app.domain.schemas.extensions import (
     SkillArchiveImportRequest,
-    SkillManualImportFile,
-    SkillManualImportRequest,
     SkillView,
 )
 from app.services.skill_market import SkillMarketService
@@ -82,7 +77,7 @@ class SkillArchiveImportService:
             if len(infos) > MAX_SKILL_FILES * 2:
                 raise AppError(400, "skill_too_many_files", "Archive contains too many entries")
             for info in infos:
-                name = info.filename.replace("\\", "/").strip("/")
+                name = info.filename.replace("\\", "/")
                 if not name or any(seg in IGNORED_SEGMENTS for seg in name.split("/")):
                     continue
                 try:
@@ -91,28 +86,24 @@ class SkillArchiveImportService:
                     skipped.append({"path": name[:200], "reason": "invalid_path"})
                     continue
                 if info.file_size > MAX_SKILL_FILE_BYTES:
-                    skipped.append({"path": path[:200], "reason": "file_too_large"})
-                    continue
+                    raise AppError(400, 'skill_file_too_large', f'File {path} exceeds size limit')
                 # Bounded read guards against zip-bomb size lies in the header.
-                with archive.open(info) as handle:
-                    data = handle.read(MAX_SKILL_FILE_BYTES + 1)
-                if len(data) > MAX_SKILL_FILE_BYTES:
-                    skipped.append({"path": path[:200], "reason": "file_too_large"})
-                    continue
                 try:
-                    text = data.decode("utf-8")
-                except UnicodeDecodeError:
-                    skipped.append({"path": path[:200], "reason": "not_utf8_text"})
-                    continue
+                    with archive.open(info) as handle:
+                        data = handle.read(MAX_SKILL_FILE_BYTES + 1)
+                except (zipfile.BadZipFile, RuntimeError, EOFError) as exc:
+                    raise AppError(400, 'invalid_archive', f'Cannot read archive entry {path}') from exc
+                if len(data) > MAX_SKILL_FILE_BYTES:
+                    raise AppError(400, 'skill_file_too_large', f'File {path} exceeds size limit')
                 total += len(data)
                 if total > MAX_SKILL_PACKAGE_BYTES:
                     raise AppError(400, "skill_package_too_large", "Archive exceeds the 20 MB limit")
-                entries.append((path, text.encode("utf-8")))
+                entries.append((path, data))
 
         entries = self._strip_common_prefix(entries)
         if len(entries) > MAX_SKILL_FILES:
             raise AppError(400, "skill_too_many_files", "Archive exceeds the file count limit")
-        skill_md = next((data for path, data in entries if path == "SKILL.md"), None)
+        skill_md = next((data for path, data in entries if path.casefold() == "skill.md"), None)
         if skill_md is None:
             raise AppError(
                 400,
@@ -120,20 +111,17 @@ class SkillArchiveImportService:
                 "Archive must contain SKILL.md (at its root or inside a single top-level folder)",
             )
 
-        meta, _ = parse_skill_md_frontmatter(skill_md.decode("utf-8"))
+        try:
+            meta, _ = parse_skill_md_frontmatter(skill_md.decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            raise AppError(415, "skill_file_not_text", "SKILL.md must be UTF-8 text") from exc
         skill_key = payload.skill_key or self._derive_key(meta, payload.filename, raw)
-        request = SkillManualImportRequest(
+        return self.market.import_package_files(
+            entries,
             skill_key=skill_key,
-            name=payload.name or (str(meta.get("name")) if meta.get("name") else None),
+            name=payload.name,
             source=source,
             version=version,
-            files=[
-                SkillManualImportFile(path=path, contents=data.decode("utf-8"))
-                for path, data in entries
-            ],
-        )
-        return self.market.import_manual(
-            request,
             origin_type=origin_type,
             origin_ref=origin_ref or f"zip:{(payload.filename or 'upload')[:200]}",
             report_extra={
@@ -149,7 +137,7 @@ class SkillArchiveImportService:
         """Re-root `pkg/SKILL.md` style archives so SKILL.md sits at the top."""
 
         current = entries
-        while current and not any(path == "SKILL.md" for path, _ in current):
+        while current and not any(path.casefold() == "skill.md" for path, _ in current):
             prefixes = {path.split("/", 1)[0] for path, _ in current}
             if len(prefixes) != 1 or not all("/" in path for path, _ in current):
                 break

@@ -289,19 +289,20 @@ def execute(runtime, arguments, *, turn_id, cancel_check=None):
     relative=Path(arguments.get('cwd','.'))
     if relative.is_absolute() or relative.drive or '..' in relative.parts or any(c in str(relative) for c in '\0:'):
         return runtime._failure('desktop_shell_invalid','cwd must be inside the current project or terminal workspace.')
-    if not shell._approval.acquire(blocking=False):
-        return runtime._failure("desktop_shell_busy", "Another desktop command is running.")
     try:
         session_id = getattr(runtime, "_result_session_id", None)
         prepared=desktop_preparation.directory(runtime,session_id,arguments.get('cwd','.'))
         cwd=Path(prepared['absolute_path'])
         binary, argv = shell_command(arguments["command"], arguments.get("shell", "auto"), shell._system_directory())
-        key = (shell._login[0], turn_id, hashlib.sha256(json.dumps([str(binary), str(cwd), argv]).encode()).hexdigest())
-        if key in shell._prompted:
-            return runtime._failure("desktop_shell_already_requested", "This command was already requested for this turn; do not retry.")
-        if not shell._approve(binary, cwd, argv[-1]) or not shell.enabled(runtime):
-            shell._prompted.append(key)  # Never re-prompt after denial; completed tests are repeatable.
-            return runtime._failure("desktop_shell_declined", "Command not run (declined or timed out). Do not retry.")
+        with shell._approval:
+            if not shell.enabled(runtime):
+                return runtime._failure('desktop_command_canceled', 'The native owner session changed.')
+            key = (shell._login[0], turn_id, hashlib.sha256(json.dumps([str(binary), str(cwd), argv]).encode()).hexdigest())
+            if key in shell._prompted:
+                return runtime._failure("desktop_shell_already_requested", "This command was already requested for this turn; do not retry.")
+            if not shell._approve(binary, cwd, argv[-1]) or not shell.enabled(runtime):
+                shell._prompted.append(key)  # Never re-prompt after denial; completed tests are repeatable.
+                return runtime._failure("desktop_shell_declined", "Command not run (declined or timed out). Do not retry.")
         prepared=desktop_preparation.directory(runtime,session_id,arguments.get('cwd','.'),initial=prepared,create=True)
         is_cancelled = lambda: (not shell.enabled(runtime)) or bool(cancel_check and cancel_check())
         result = run_command(binary, argv, cwd, arguments.get("timeout_seconds", 60),
@@ -310,7 +311,7 @@ def execute(runtime, arguments, *, turn_id, cancel_check=None):
             return json.dumps({"error": "desktop_turn_cancelled"}), {"status": "cancelled"}, []
         if not shell.enabled(runtime):
             return runtime._failure('desktop_command_canceled','The native owner session changed during execution.')
-        payload,meta,sources=runtime._success({**result,"shell":binary.name,"cwd":str(cwd)},{'tool':TOOL,'platform':'windows_native'},[])
+        payload,meta,sources=runtime._success({**result,"shell":binary.name,"cwd":str(cwd)},{'tool':TOOL,'platform':desktop_platform.runtime_mode()},[])
         overflow = result.get('termination_reason') == 'output_limit'
         if result['exit_code'] == 0xffffffff and desktop_platform.runtime() == desktop_platform.WINDOWS:
             # Windows PowerShell can stop an upstream program on Select-Object -First.
@@ -340,5 +341,3 @@ def execute(runtime, arguments, *, turn_id, cancel_check=None):
         return runtime._failure(code,error.message)
     except (OSError, ValueError, subprocess.SubprocessError):
         return runtime._failure("desktop_shell_failed", "Native command execution failed; no Docker fallback was attempted.")
-    finally:
-        shell._approval.release()

@@ -9,7 +9,9 @@ import time
 from collections import deque
 from collections.abc import Callable
 from collections.abc import Generator
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from enum import IntEnum
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -63,12 +65,6 @@ engine = create_engine(
     if is_sqlite
     else {"connect_timeout": 5, **({"options": (str(database_url.query.get("options", "")) + " -c default_transaction_read_only=on").strip()} if settings.sqlite_read_only else {})},
     **(
-        # Each active agent stream holds one connection for the whole SSE
-        # generation, so the SQLAlchemy default pool (5 + 10 overflow) can be
-        # exhausted by concurrent streams plus scheduler sweeps and block pool
-        # checkout for up to 30s. Raise the ceiling, shorten the checkout wait,
-        # and pre-ping so a stale pooled connection fails fast instead of
-        # stalling a request.
         {
             "pool_size": settings.sqlite_pool_size,
             "max_overflow": settings.sqlite_pool_max_overflow,
@@ -116,7 +112,7 @@ def _configure_sqlite_connection(dbapi_connection: Any, _: Any) -> None:
                     journal_mode,
                 )
             else:
-                cursor.execute("PRAGMA synchronous=NORMAL")
+                cursor.execute(f"PRAGMA synchronous={settings.sqlite_synchronous}")
                 # Cap persistent WAL file size at 64 MiB so checkpoints return
                 # excess pages to the OS instead of growing unboundedly.
                 cursor.execute("PRAGMA journal_size_limit=67108864")
@@ -158,9 +154,7 @@ if is_sqlite:
 # per-thread; a watchdog can force-reset a stranded hold without breaking
 # stale per-thread state (epoch invalidation).
 _SQLITE_WRITE_LOCK: _CrossThreadRLock | None = None  # instantiated below
-# A write that cannot get the gate within this window means the gate leaked
-# (connection died mid-transaction). Log loudly and proceed ungated — SQLite's
-# own busy_timeout still bounds the write — rather than wedging every writer.
+# Fail through the ordinary lock retry path instead of bypassing scheduling.
 _SQLITE_WRITE_GATE_TIMEOUT_SECONDS = 30.0
 _WRITE_GATE_MARKER = "_lg_sqlite_write_gate"
 _SQLITE_WRITE_STMT_PREFIXES = (
@@ -217,6 +211,7 @@ def _is_write_statement(statement: str) -> bool:
 # stream threads cannot corrupt the counters; purely observational.
 _sqlite_metrics: dict[str, float] = {
     "gate_contentions": 0.0,
+    "write_transactions": 0.0,
     "gate_wait_ms": 0.0,
     "write_ms": 0.0,
     "locked_retries": 0.0,
@@ -235,6 +230,12 @@ _METRICS_LOCK = threading.Lock()
 def _sqlite_metrics_bump(key: str, delta: float) -> None:
     with _METRICS_LOCK:
         _sqlite_metrics[key] = _sqlite_metrics.get(key, 0.0) + delta
+
+
+def sqlite_pressure_counters() -> tuple[float, float, float]:
+    with _METRICS_LOCK:
+        return (_sqlite_metrics["write_transactions"], _sqlite_metrics["gate_wait_ms"],
+                _sqlite_metrics["gate_timeouts"] + _sqlite_metrics["locked_retries"])
 
 
 def snapshot_sqlite_metrics() -> dict[str, Any]:
@@ -273,10 +274,29 @@ def reset_sqlite_metrics() -> None:
 # reentrancy for the original thread, preventing mutual-exclusion bypasses.
 # Watchdog resets record the evicted token so a late release (from any thread)
 # is a safe no-op and can never unlock a subsequent holder.
+class WritePriority(IntEnum):
+    # Bounded head start in milliseconds. Older work eventually wins over new arrivals.
+    CRITICAL = 0
+    CHECKPOINT = 75
+    BACKGROUND = 250
+
+
+_write_priority = ContextVar("sqlite_write_priority", default=WritePriority.CRITICAL)
+
+
+@contextmanager
+def sqlite_write_priority(priority: WritePriority):
+    token = _write_priority.set(priority)
+    try:
+        yield
+    finally:
+        _write_priority.reset(token)
+
+
 class _CrossThreadRLock:
     __slots__ = (
         "_state_lock",
-        "_mutex",
+        "_waiters",
         "_held",
         "_owner_tid",
         "_held_since",
@@ -290,8 +310,8 @@ class _CrossThreadRLock:
     _MAX_TRACKED_RESETS = 256
 
     def __init__(self) -> None:
-        self._state_lock = threading.Lock()
-        self._mutex = threading.Lock()
+        self._state_lock = threading.Condition(threading.Lock())
+        self._waiters: list[tuple[float, int]] = []
         self._held = 0
         self._owner_tid: int | None = None
         self._held_since: float | None = None
@@ -313,7 +333,7 @@ class _CrossThreadRLock:
             self._watchdog_reset_tokens.discard(evicted)
 
     def _mark_acquired(self, tid: int) -> int:
-        # Called with _state_lock held after _mutex is acquired.
+        # Called with the condition held and no current owner.
         self._generation += 1
         token = self._generation
         self._held = 1
@@ -330,30 +350,27 @@ class _CrossThreadRLock:
                 self._held += 1
                 self._tls.last_token = self._active_token
                 return self._active_token
+            if not self._held and not self._waiters:
+                return self._mark_acquired(tid)
             if not blocking:
-                if not self._mutex.acquire(blocking=False):
-                    return None
-                return self._mark_acquired(tid)
-            if self._held == 0 and self._mutex.acquire(blocking=False):
-                return self._mark_acquired(tid)
-        # Blocking wait WITHOUT holding _state_lock so releases and watchdog
-        # checks are never blocked by waiters.
-        wait = -1 if timeout is None or timeout < 0 else timeout
-        acquired = (
-            self._mutex.acquire(blocking=True)
-            if wait < 0
-            else self._mutex.acquire(blocking=True, timeout=wait)
-        )
-        if not acquired:
-            return None
-        with self._state_lock:
-            return self._mark_acquired(tid)
+                return None
+            order = (time.monotonic() + _write_priority.get() / 1000, tid)
+            self._waiters.append(order)
+            try:
+                ready = self._state_lock.wait_for(
+                    lambda: not self._held and min(self._waiters) == order,
+                    timeout=None if timeout is None or timeout < 0 else timeout,
+                )
+                return self._mark_acquired(tid) if ready else None
+            finally:
+                self._waiters.remove(order)
+                if not self._held:
+                    self._state_lock.notify_all()
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         return self.acquire_token(blocking=blocking, timeout=timeout) is not None
 
     def release_token(self, token: int) -> None:
-        release_mutex = False
         over_release = False
         with self._state_lock:
             if self._held > 0 and self._active_token == token:
@@ -364,7 +381,7 @@ class _CrossThreadRLock:
                     self._owner_tid = None
                     self._held_since = None
                     self._active_token = None
-                    release_mutex = True
+                    self._state_lock.notify_all()
             elif token in self._watchdog_reset_tokens:
                 self._watchdog_reset_tokens.discard(token)
                 if getattr(self._tls, "last_token", None) == token:
@@ -374,9 +391,7 @@ class _CrossThreadRLock:
                 over_release = True
                 held_snapshot = self._held
                 active_snapshot = self._active_token
-        if release_mutex:
-            self._mutex.release()
-        elif over_release:
+        if over_release:
             _sqlite_metrics_bump("release_failures", 1.0)
             logger.error(
                 "SQLite write gate token over-release by thread %s "
@@ -389,7 +404,6 @@ class _CrossThreadRLock:
 
     def release(self) -> None:
         tid = threading.get_ident()
-        release_mutex = False
         over_release = False
         with self._state_lock:
             last_token = getattr(self._tls, "last_token", None)
@@ -413,10 +427,8 @@ class _CrossThreadRLock:
                     self._owner_tid = None
                     self._held_since = None
                     self._active_token = None
-                    release_mutex = True
-        if release_mutex:
-            self._mutex.release()
-        elif over_release:
+                    self._state_lock.notify_all()
+        if over_release:
             _sqlite_metrics_bump("release_failures", 1.0)
             logger.error(
                 "SQLite write gate over-release by thread %s "
@@ -460,11 +472,8 @@ class _CrossThreadRLock:
             self._owner_tid = None
             self._active_token = None
             self._generation += 1
+            self._state_lock.notify_all()
         if reset:
-            try:
-                self._mutex.release()
-            except RuntimeError:  # pragma: no cover - defensive
-                pass
             _sqlite_metrics_bump("gate_watchdog_resets", 1.0)
             logger.error(
                 "SQLite write gate held %.0fs by thread %s; watchdog force-"
@@ -488,22 +497,12 @@ def sqlite_write_gate_busy() -> bool:
     return is_sqlite and _SQLITE_WRITE_LOCK.owner_thread_id() is not None
 
 
-def _sqlite_acquire_gate(conn: Any) -> int | None:
-    """Block for the single-writer gate; return ownership token or None on timeout.
-
-    On timeout the caller proceeds ungated — SQLite's own busy_timeout still
-    bounds the write — and MUST NOT record the connection as owning the gate.
-    """
+def _sqlite_acquire_gate() -> int:
     token = _SQLITE_WRITE_LOCK.acquire_token(timeout=_SQLITE_WRITE_GATE_TIMEOUT_SECONDS)
-    if token is not None:
-        return token
-    _sqlite_metrics_bump("gate_timeouts", 1.0)
-    logger.error(
-        "SQLite write gate not acquired within %.0fs (leaked?); "
-        "proceeding ungated for this statement",
-        _SQLITE_WRITE_GATE_TIMEOUT_SECONDS,
-    )
-    return None
+    if token is None:
+        _sqlite_metrics_bump("gate_timeouts", 1.0)
+        raise OperationalError(None, None, sqlite3.OperationalError("database is locked: write gate timeout"))
+    return token
 
 
 def _sqlite_release_gate(conn: Any) -> None:
@@ -537,6 +536,7 @@ def _sqlite_release_gate(conn: Any) -> None:
     else:
         _SQLITE_WRITE_LOCK.release()
     # Bump metrics only AFTER releasing the gate to keep lock ordering acyclic.
+    _sqlite_metrics_bump("write_transactions", 1.0)
     _sqlite_metrics_bump("write_ms", held_ms)
     if wait_ms > 0.0:
         _sqlite_metrics_bump("gate_wait_ms", wait_ms)
@@ -566,6 +566,26 @@ def _sqlite_ensure_tx_before_savepoint(conn: Any, cursor: Any, statement: str) -
         cursor.execute("BEGIN")
 
 
+def _record_statement_time(conn, cursor, statement, parameters, context, executemany):
+    started = getattr(context, '_lg_started_at', None)
+    if started is None:
+        return
+    elapsed = (time.monotonic() - started) * 1000
+    kind = context._lg_operation
+    with _METRICS_LOCK:
+        for key, amount in ((f'{kind}_count', 1), (f'{kind}_ms', elapsed)):
+            _sqlite_metrics[key] = _sqlite_metrics.get(key, 0) + amount
+        if elapsed >= 50:
+            _sqlite_metrics['slow_statements'] = _sqlite_metrics.get('slow_statements', 0) + 1
+
+
+def _start_statement(conn, cursor, statement, parameters, context, executemany):
+    # Record duration by operation only. SQL strings and parameters stay local.
+    operation = statement.lstrip().split(None, 1)[0].lower() if statement.strip() else ''
+    context._lg_operation = operation if operation in ('select', 'insert', 'update', 'delete') else 'other'
+    context._lg_started_at = time.monotonic()
+
+
 def _sqlite_before_cursor_execute(
     conn: Any,
     cursor: Any,
@@ -585,11 +605,8 @@ def _sqlite_before_cursor_execute(
     if token is None:
         _sqlite_metrics_bump("gate_contentions", 1.0)
         wait_started = time.monotonic()
-        token = _sqlite_acquire_gate(conn)
+        token = _sqlite_acquire_gate()
         wait_ms = (time.monotonic() - wait_started) * 1000.0
-        if token is None:
-            _sqlite_metrics_bump("gate_wait_ms", wait_ms)
-            return
     conn.info[_WRITE_GATE_MARKER] = (time.monotonic(), token, wait_ms)
     # Mirror token onto the pool record so checkin/invalidate safety nets can
     # release only this exact hold if the commit/rollback path was bypassed.
@@ -650,6 +667,9 @@ def install_sqlite_write_gate(target_engine: Any) -> None:
 
 if is_sqlite:
     install_sqlite_write_gate(engine)
+    if settings.sqlite_telemetry_enabled:
+        event.listen(engine, 'before_cursor_execute', _start_statement)
+        event.listen(engine, 'after_cursor_execute', _record_statement_time)
 
 # Keep the public Engine identity stable for every captured bind, including
 # ad-hoc Session(bind), telemetry, heartbeats and long-lived service objects.
@@ -661,6 +681,27 @@ else:
     sqlite_capture = None
     install_postgres_writer_order(source_engine)
 engine = PrimaryDatabaseEngine(source_engine, settings)
+
+if is_sqlite and database_url.database not in (None, "", ":memory:") and not settings.sqlite_read_only:
+    # Only explicitly read-only operations can use this pool. PRAGMA query_only
+    # enforces that contract even for raw SQL and implicit ORM flushes.
+    _reader = create_engine(
+        settings.database_url, connect_args={"check_same_thread": False, "timeout": SQLITE_BUSY_TIMEOUT_SECONDS},
+        pool_size=max(1, settings.sqlite_pool_size // 2), max_overflow=settings.sqlite_pool_max_overflow,
+        pool_timeout=settings.sqlite_pool_timeout_seconds,
+    )
+
+    @event.listens_for(_reader, "connect")
+    def _configure_reader(connection, _record):
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA query_only=ON")
+        connection.execute("PRAGMA cache_size=-4096")
+
+    if settings.sqlite_telemetry_enabled:
+        event.listen(_reader, 'before_cursor_execute', _start_statement)
+        event.listen(_reader, 'after_cursor_execute', _record_statement_time)
+    engine.set_reader(_reader)
+
 
 
 def run_sqlite_gate_watchdog(threshold_seconds: float | None = None) -> dict[str, Any]:
@@ -888,6 +929,14 @@ def commit_with_locked_retry(
         str(getattr(last_error, "orig", last_error))[:200],
     )
     raise last_error
+
+
+def release_idle_connection(db: Session) -> None:
+    """End a clean read transaction before an external wait, keeping loaded ORM data."""
+    if (isinstance(db, Session) and not db.expire_on_commit and db.is_active and db.in_transaction()
+            and not db.in_nested_transaction() and not db.new and not db.dirty and not db.deleted
+            and not session_holds_write_gate(db) and not db.info.get("native_pending_quotes")):
+        db.commit()
 
 
 def get_db() -> Generator[Session, None, None]:
@@ -1198,8 +1247,12 @@ def init_database() -> None:
     # A concurrently starting API/preview participant must finish all SQLite
     # schema checks before a different process can seal the source.
     with RouteLease(state_root(settings), exclusive=False):
-        with engine.connect():
-            pass  # refresh a route activated since module import
+        with engine.connect() as conn:
+            if conn.dialect.name == "sqlite":
+                logger.info("SQLite version=%s journal_mode=%s synchronous=%s busy_timeout_ms=%s",
+                            sqlite3.sqlite_version, conn.exec_driver_sql("PRAGMA journal_mode").scalar(),
+                            conn.exec_driver_sql("PRAGMA synchronous").scalar(),
+                            conn.exec_driver_sql("PRAGMA busy_timeout").scalar())
         _init_database_under_route_lease()
 
 
@@ -1361,8 +1414,8 @@ def _apply_sqlite_subapp_persistence_migration() -> None:
 # Current schema revision identifier.  Bump this whenever an additive or
 # destructive migration is applied (via apply_schema_migrations) so the startup
 # check catches stale databases before they cause data integrity issues.
-CURRENT_SCHEMA_REVISION = "v1.31.0"
-CURRENT_SCHEMA_DESCRIPTION = "MCP connection preferences and encrypted HTTP headers"
+CURRENT_SCHEMA_REVISION = "v1.32.0"
+CURRENT_SCHEMA_DESCRIPTION = "Queued chat request fingerprints and dispatch leases"
 
 
 def _compute_schema_checksum() -> str:

@@ -790,6 +790,11 @@ def run_sandbox_cleanup_sweep(*, now: datetime | None = None) -> dict[str, int]:
             )
             if not workspace_expired and not runtime_expired:
                 continue
+            if not workspace_expired and session.backend_session_ref and db.scalar(
+                select(SandboxInstance.id).where(SandboxInstance.backend_resource_ref == session.backend_session_ref,
+                                                 SandboxInstance.state != 'DESTROYED')):
+                # The pool owns idle suspension. Keep the namespace pinned to its volume.
+                continue
             session.cleanup_status = "running"
             commit_with_locked_retry(
                 db,
@@ -852,8 +857,7 @@ def run_execution_pool_sweep(*, now: datetime | None = None) -> dict[str, int]:
 
     - reservations past their TTL are released;
     - workspaces past retention TTL are cleaned (instance untouched);
-    - instances past warm-idle TTL with no active/reserved work are destroyed
-      (the real backend container is deleted too; failures quarantine);
+    - idle sandboxd instances release compute while retaining their volume;
     - instances past max age are drained (no new jobs), then destroyed once
       active work reaches zero. A running instance is never deleted by TTL.
     """
@@ -873,6 +877,7 @@ def run_execution_pool_sweep(*, now: datetime | None = None) -> dict[str, int]:
         "workspaces_cleaned": 0,
         "instances_destroyed": 0,
         "instances_drained": 0,
+        "instances_suspended": 0,
         "instances_blocked": 0,
     }
 
@@ -923,8 +928,10 @@ def run_execution_pool_sweep(*, now: datetime | None = None) -> dict[str, int]:
         released = db.execute(
             update(SandboxReservation)
             .where(
-                SandboxReservation.status == "HELD",
+                SandboxReservation.status.in_(('PENDING', 'HELD')),
                 SandboxReservation.expires_at <= current,
+                ~select(SandboxAgentCommand.id).where(SandboxAgentCommand.job_id == SandboxReservation.job_id,
+                    SandboxAgentCommand.status == 'running').exists(),
             )
             .values(status="EXPIRED", released_at=current)
         )
@@ -964,6 +971,22 @@ def run_execution_pool_sweep(*, now: datetime | None = None) -> dict[str, int]:
                 workspace.cleanup_status = "cleanup_blocked"
         db.commit()
 
+        from app.services.sandbox_scheduler import host_pressure, request_dispatch
+        from app.domain.models import SandboxJob
+        from app.services.sandbox_thermal import retention, eviction_score
+        pressure = .5
+        backlog = 0
+        memory = {}
+        if settings.sandbox_adaptive_idle and db.scalar(select(SandboxInstance.id).where(
+                SandboxInstance.state == 'READY').limit(1)):
+            backlog = db.scalar(select(func.count()).select_from(SandboxJob).where(SandboxJob.status == 'QUEUED',
+                SandboxJob.reason.in_(('waiting_capacity', 'waiting_resource_pressure')))) or 0
+            try:
+                snapshot = get_sandbox_backend_registry().default(settings).host_capacity_snapshot()
+                pressure = host_pressure(snapshot)
+                memory = snapshot.get('memory_by_sandbox', {})
+            except Exception:
+                logger.debug('No sandbox pressure sample during idle sweep', exc_info=True)
         # Instance lifecycle.
         instances = list(
             db.scalars(
@@ -972,6 +995,8 @@ def run_execution_pool_sweep(*, now: datetime | None = None) -> dict[str, int]:
                 )
             ).all()
         )
+        if settings.sandbox_adaptive_idle:
+            instances.sort(key=lambda row: eviction_score(row, current, memory), reverse=True)
         for instance in instances:
             if instance.active_executions and instance.active_executions > 0:
                 # A running instance is never removed by TTL.
@@ -984,26 +1009,58 @@ def run_execution_pool_sweep(*, now: datetime | None = None) -> dict[str, int]:
             )
             if held_reservation and held_reservation > 0:
                 continue
-            idle_since = instance.idle_since
+            idle_since = instance.idle_since or instance.updated_at or instance.created_at
             if idle_since is not None and getattr(idle_since, "tzinfo", None) is None:
                 idle_since = idle_since.replace(tzinfo=current.tzinfo)
             expires_at = instance.expires_at
             if expires_at is not None and getattr(expires_at, "tzinfo", None) is None:
                 expires_at = expires_at.replace(tzinfo=current.tzinfo)
+            idle_ttl = retention(settings, instance, pressure, backlog > totals['instances_suspended'])
             warm_idle = (
                 idle_since is not None
-                and idle_since + timedelta(seconds=settings.sandbox_container_idle_ttl_seconds) <= current
+                and idle_since + timedelta(seconds=idle_ttl) <= current
             )
             max_age = expires_at is not None and expires_at <= current
-            if max_age:
-                if instance.state in {"READY", "BUSY", "SATURATED", "PROVISIONING"}:
-                    instance.state = "DRAINING"
-                    totals["instances_drained"] += 1
-                elif instance.state == "DRAINING":
-                    # No active work remains and the instance is past max age.
-                    destroy_instance(instance)
-            elif warm_idle and instance.state in {"READY", "BUSY", "SATURATED"}:
+            if instance.state in ('SUSPENDING', 'PROVISIONING') and idle_since and idle_since < current - timedelta(minutes=5):
+                instance.state = 'READY' if instance.backend_resource_ref else 'ERROR'
+                continue
+            if max_age and instance.state in ('READY', 'BUSY', 'SATURATED', 'SUSPENDED'):
+                changed = db.execute(update(SandboxInstance).where(SandboxInstance.id == instance.id,
+                    SandboxInstance.state == instance.state, SandboxInstance.active_executions == 0,
+                    SandboxInstance.updated_at == instance.updated_at).values(state='DRAINING'))
+                totals['instances_drained'] += changed.rowcount
+            elif max_age and instance.state == 'DRAINING':
                 destroy_instance(instance)
+            elif warm_idle and instance.state in {'READY', 'BUSY', 'SATURATED'}:
+                if instance.backend_id != 'sandboxd' or not instance.backend_resource_ref:
+                    destroy_instance(instance)
+                    continue
+                claimed = db.execute(update(SandboxInstance).where(
+                    SandboxInstance.id == instance.id, SandboxInstance.active_executions == 0,
+                    SandboxInstance.state == instance.state, SandboxInstance.updated_at == instance.updated_at,
+                    ~select(SandboxReservation.id).where(SandboxReservation.instance_id == instance.id,
+                        SandboxReservation.status == 'HELD').exists()).values(state='SUSPENDING'))
+                db.commit()
+                if not claimed.rowcount:
+                    continue
+                try:
+                    backend = get_sandbox_backend_registry().for_backend_id(
+                        instance.backend_id, settings, instance.runtime_profile)
+                    stopped = backend.suspend_idle(SandboxSessionHandle(instance.id, instance.backend_resource_ref))
+                except Exception:
+                    logger.warning('Sandbox idle stop failed for %s', instance.id, exc_info=True)
+                    stopped = False
+                instance.state = 'SUSPENDED' if stopped else 'READY'
+                if stopped:
+                    instance.observed_metrics = {**(instance.observed_metrics or {}), 'stopped_at': current.timestamp()}
+                    totals['instances_suspended'] += 1
+                    db.execute(update(SandboxJob).where(SandboxJob.status == 'QUEUED',
+                        SandboxJob.reason == 'waiting_capacity').values(available_at=current))
+                else:
+                    instance.idle_since = current
+                db.commit()
+                if stopped:
+                    request_dispatch()
             elif instance.state == "ERROR":
                 error_since = instance.updated_at or instance.created_at
                 if error_since is not None and getattr(error_since, "tzinfo", None) is None:
@@ -1015,6 +1072,15 @@ def run_execution_pool_sweep(*, now: datetime | None = None) -> dict[str, int]:
             else:
                 continue
         db.commit()
+        if settings.sandboxd_scale_url and settings.sandboxd_nodes and settings.sandbox_backend == 'sandboxd':
+            waiting = bool(db.scalar(select(SandboxJob.id).where(SandboxJob.status == 'QUEUED',
+                SandboxJob.reason.in_(('waiting_capacity', 'waiting_resource_pressure')),
+                SandboxJob.queued_at < current - timedelta(seconds=30)).limit(1)))
+            db.commit()
+            try:
+                get_sandbox_backend_registry().default(settings).reconcile_node_scale(waiting)
+            except Exception:
+                logger.warning('Sandbox node scaling request failed')
     return totals
 
 
@@ -1077,19 +1143,23 @@ async def sandbox_execution_scheduler(
         if interval_seconds is not None
         else get_settings().sandbox_scheduler_interval_seconds,
     )
-    while not stop.is_set():
+    from app.services.sandbox_scheduler import dispatch_notifications, run_scheduler_tick
+    with dispatch_notifications() as wake:
+        stopping = asyncio.create_task(stop.wait())
         try:
-            from app.services.sandbox_scheduler import run_scheduler_tick
-
-            counters = await asyncio.to_thread(run_scheduler_tick)
-            if counters.get("claimed"):
-                logger.debug("sandbox execution tick counters=%s", counters)
-        except Exception:
-            logger.exception("Sandbox execution scheduler tick failed")
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=interval)
-        except TimeoutError:
-            continue
+            while not stop.is_set():
+                wake.clear()
+                try:
+                    await asyncio.to_thread(run_scheduler_tick)
+                except Exception:
+                    logger.exception("Sandbox execution scheduler tick failed")
+                signal = asyncio.create_task(wake.wait())
+                try:
+                    await asyncio.wait((signal, stopping), timeout=interval, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    signal.cancel()
+        finally:
+            stopping.cancel()
 
 
 def run_mcp_runner_cleanup_sweep(*, now: datetime | None = None) -> dict[str, int]:
@@ -1103,6 +1173,7 @@ def run_mcp_runner_cleanup_sweep(*, now: datetime | None = None) -> dict[str, in
     """
 
     from app.domain.extension_models import MCPRunnerSession
+    from app.providers.ports.sandbox import SandboxSessionHandle
 
     # P3-S1: defer while agent streams are generating.
     if _should_defer_sweep("sweep.mcp_runner_cleanup"):
@@ -1121,17 +1192,16 @@ def run_mcp_runner_cleanup_sweep(*, now: datetime | None = None) -> dict[str, in
             ).all()
         )
         for session in sessions:
-            totals["terminated"] += 1
             try:
                 backend = get_sandbox_backend_registry().for_backend_id(
                     session.backend_id, settings, "python-node"
                 )
-                backend.delete(
-                    backend.resume(session.session_id, session.backend_ref)
-                )
-                totals["deleted"] += 1
-            except Exception:  # noqa: BLE001 - the container may already be gone
+                backend.delete(SandboxSessionHandle(session.session_id, session.backend_ref))
+            except Exception:  # A transient daemon error should be retried next sweep.
                 totals["skipped"] += 1
+                continue
+            totals["deleted"] += 1
+            totals["terminated"] += 1
             session.status = "terminated"
         db.commit()
     _note_sweep_ran("sweep.mcp_runner_cleanup")
@@ -1289,6 +1359,8 @@ async def wal_checkpoint_scheduler(
             metrics_ticks = 0
             try:
                 metrics = await asyncio.to_thread(snapshot_sqlite_metrics)
+                from app.services.sqlite_telemetry import sample_metrics
+                await asyncio.to_thread(sample_metrics, metrics)
                 logger.info(
                     "SQLite metrics: write_gate_contentions=%s gate_wait_ms=%s "
                     "write_ms=%s locked_retries=%s gate_timeouts=%s "

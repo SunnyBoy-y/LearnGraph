@@ -344,3 +344,139 @@ def test_list_runtimes_checks_image_presence_per_kind(config, store, runtime, mo
     assert records["python-node"]["image_digest"] == code["image_digest"]
     assert records["python-node-browser"]["image_present"] is False
     assert records["python-node-browser"]["smoke_status"] == "passed"
+
+
+def test_parallel_create_is_bounded_across_controllers(config, store, runtime, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from threading import Barrier
+    from sandboxd.store import SandboxdStore
+
+    config = replace(config, max_active=2)
+    controllers = [_controller(config, SandboxdStore(config.state_path), runtime) for _ in range(4)]
+    overlap = Barrier(2, timeout=5)
+    actual_create = runtime.create
+
+    def create(spec):
+        overlap.wait()
+        return actual_create(spec)
+
+    def submit(index):
+        name = f'session-{index}'
+        try:
+            return controllers[index].create(_create_body(session_id=name, owner=_owner(session=name),
+                idempotency_key=name, workspace_key=name)).state
+        except SandboxdError as exc:
+            return exc.code
+
+    monkeypatch.setattr(runtime, 'create', create)
+    with ThreadPoolExecutor(4) as pool:
+        outcomes = list(pool.map(submit, range(4)))
+    assert outcomes.count('RUNNING') == outcomes.count('capacity_exceeded') == 2
+    assert store.count_active(config.deployment_id) == 2
+    assert len(runtime.created) == 2
+
+
+def test_sleep_and_retry_use_same_capacity_ledger(config, store, runtime):
+    from dataclasses import replace
+    ctrl = _controller(replace(config, max_active=1), store, runtime)
+    first = ctrl.create(_create_body())
+    scope = store.get_sandbox(first.sandbox_id).owner_scope
+    ctrl.write_file(first.sandbox_id, scope, 'report.txt', b'persist')
+    next_body = _create_body(session_id='next', owner=_owner(session='next'), idempotency_key='next')
+    with pytest.raises(SandboxdError, match='capacity'):
+        ctrl.create(next_body)
+    ctrl.stop(first.sandbox_id, scope, idle=True)
+    assert store.count_active(config.deployment_id) == 0
+    second = ctrl.create(next_body)
+    with pytest.raises(SandboxdError, match='capacity'):
+        ctrl.resume(first.sandbox_id, scope)
+    ctrl.delete(second.sandbox_id, store.get_sandbox(second.sandbox_id).owner_scope)
+    ctrl.resume(first.sandbox_id, scope)
+    assert ctrl.read_file(first.sandbox_id, scope, 'report.txt', 20) == b'persist'
+
+
+def test_clean_warm_claim_and_budget_growth(config, store, runtime):
+    from dataclasses import replace
+    ctrl = _controller(replace(config, warm_pool_size=1), store, runtime)
+    ctrl.maintain_warm_pool()
+    assert store.warm_count(config.deployment_id) == 1
+    body = _create_body(memory_bytes=1024**3, memory_swap_bytes=1024**3, cpu_count=2, cpu_request=.5,
+                        pids_max=512, disk_bytes=2*1024**3)
+    first = ctrl.create(body)
+    assert first.sandbox_id == runtime.created[0].sandbox_id and len(runtime.created) == 1
+    assert store.warm_count(config.deployment_id) == 0
+    scope = store.get_sandbox(first.sandbox_id).owner_scope
+    runtime.grow = lambda handle, limits: None
+    ctrl.grow(first.sandbox_id, scope, 2*1024**3, 1)
+    assert store.allocated(config.deployment_id) == (1, 2*1024**3, 1)
+    with pytest.raises(SandboxdError, match='Insufficient'):
+        ctrl.grow(first.sandbox_id, scope, 13*1024**3, 1)
+    assert store.allocated(config.deployment_id) == (1, 2*1024**3, 1)
+
+
+def test_idle_checkpoint_reserves_before_restore(config, store, runtime):
+    from dataclasses import replace
+    calls = []
+    runtime.checkpoint = lambda handle: calls.append('snapshot')
+    def restore(handle):
+        assert store.count_active(config.deployment_id) == 1
+        calls.append('restore')
+        return handle
+    runtime.restore = restore
+    ctrl = _controller(replace(config, checkpoint_enabled=True), store, runtime)
+    item = ctrl.create(_create_body())
+    scope = store.get_sandbox(item.sandbox_id).owner_scope
+    assert ctrl.stop(item.sandbox_id, scope, idle=True).state == 'CHECKPOINTED'
+    assert store.count_active(config.deployment_id) == 0
+    assert ctrl.resume(item.sandbox_id, scope).state == 'RUNNING'
+    assert calls == ['snapshot', 'restore']
+
+
+def test_idle_sweep_protects_kernel_and_busy_execution(config, store, runtime):
+    ctrl = _controller(config, store, runtime)
+    item = ctrl.create(_create_body())
+    scope = store.get_sandbox(item.sandbox_id).owner_scope
+    ctrl._kernels['kernel'] = {'sandbox_id': item.sandbox_id, 'scope': scope}
+    assert ctrl.stop(item.sandbox_id, scope, idle=True).state == 'RUNNING'
+    ctrl._kernels.clear()
+    store.create_execution(execution_id='demo', sandbox_id=item.sandbox_id, deployment_id=config.deployment_id,
+                           operation='agent', argv_digest='demo')
+    assert ctrl.stop(item.sandbox_id, scope, idle=True).state == 'RUNNING'
+    assert not runtime.stopped
+
+
+
+def test_predictive_pool_keeps_network_policies_separate(config, store, runtime):
+    from dataclasses import replace
+    from sandboxd.protocol import EgressRef
+    ctrl = _controller(replace(config, warm_pool_size=2, adaptive_pool=True), store, runtime)
+    assert not ctrl.maintain_warm_pool()
+    first = _create_body(egress=EgressRef(policy_digest='a'*64))
+    assert ctrl.prewarm(first)
+    warm = runtime.created[0]
+    assert not ctrl.prewarm(first)
+    other = _create_body(session_id='other', owner=_owner(session='other'), idempotency_key='other',
+                         egress=EgressRef(policy_digest='b'*64))
+    assert ctrl.create(other).sandbox_id != warm.sandbox_id
+    hit = ctrl.create(first)
+    assert hit.sandbox_id == warm.sandbox_id
+    assert store.get_sandbox(hit.sandbox_id).egress_network == warm.egress_network
+    assert store.warm_count(config.deployment_id) == 0
+    assert ctrl.maintain_warm_pool()
+    assert runtime.created[-1].policy_digest in {'a'*64, 'b'*64}
+
+
+def test_warm_pool_recovery_requires_distinct_samples(config, store, runtime):
+    from dataclasses import replace
+    ctrl = _controller(replace(config, warm_pool_size=2, adaptive_pool=True), store, runtime)
+    snapshot = ctrl.capacity()
+    assert ctrl._pool_target(snapshot, [], True) == 1
+    snapshot.observed_cpu_percent = 90
+    assert ctrl._pool_target(snapshot, [], True) == 0
+    snapshot.observed_cpu_percent = 10
+    for _ in range(4):
+        assert ctrl._pool_target(snapshot, [], True) == 0
+    for expected in (0, 0, 1):
+        snapshot.sample_time += 1
+        assert ctrl._pool_target(snapshot, [], True) == expected

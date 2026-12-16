@@ -12,6 +12,10 @@ class MCPTransportUnavailable(MCPTransportFailure):
     code = "mcp_transport_unavailable"
 
 
+class MCPRateLimited(MCPTransportFailure):
+    code = "mcp_rate_limited"
+
+
 class MCPTransportTimeout(MCPTransportFailure):
     code = "mcp_transport_timeout"
 

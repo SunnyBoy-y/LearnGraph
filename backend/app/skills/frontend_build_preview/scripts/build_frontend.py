@@ -45,7 +45,10 @@ def build(root: Path, overwrite: bool) -> Path:
         raise RuntimeError("no package.json; scaffold a project first (scaffold_vite.py)")
     if not (root / "node_modules").exists() and not Path("/node_modules").is_dir():
         raise RuntimeError("node_modules missing; cannot build offline (no npm install allowed)")
-    _run(["npm", "run", "build"], cwd=root)
+    npm = shutil.which('npm.cmd' if sys.platform == 'win32' else 'npm')
+    if not npm:
+        raise RuntimeError('Building a Vite project requires Node.js and npm on PATH')
+    _run([npm, 'run', 'build'], cwd=root)
     dist = root / "dist"
     if not (dist / "index.html").is_file():
         raise RuntimeError("build produced no dist/index.html")
@@ -100,7 +103,10 @@ writeFileSync('single/index.html',html);
 
 
 def verify(index, ready, actions):
-    from playwright.sync_api import sync_playwright, Error
+    try:
+        from playwright.sync_api import sync_playwright, Error
+    except ImportError as exc:
+        raise RuntimeError('Python Playwright is unavailable. Run frontend_verify on the generated single/index.html.') from exc
     path = index.resolve(strict=True)
     if not path.is_relative_to(Path.cwd().resolve()):
         raise RuntimeError('Expected a workspace entry')
@@ -112,10 +118,18 @@ def verify(index, ready, actions):
         if len(items) < 8:
             items.append(str(text)[:240])
     with sync_playwright() as pw:
-        try:
-            browser = pw.chromium.launch()
-        except Error:
-            browser = pw.chromium.launch(channel='msedge' if sys.platform=='win32' else 'chromium')
+        if sys.platform in {'win32', 'darwin'}:
+            channels = ('msedge', 'chrome') if sys.platform == 'win32' else ('chrome', 'msedge')
+            for channel in (*channels, None):
+                try:
+                    browser = pw.chromium.launch(channel=channel, timeout=8000)
+                    break
+                except Error:
+                    continue
+            else:
+                raise RuntimeError('Verification requires Chrome, Edge or Playwright Chromium')
+        else:
+            browser = pw.chromium.launch(executable_path=shutil.which('chromium'))
         try:
             page = browser.new_page(offline=True, service_workers='block')
             page.set_default_timeout(5000)

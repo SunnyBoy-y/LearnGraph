@@ -6,6 +6,7 @@ from datetime import datetime
 import importlib.util
 import logging
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -187,9 +188,15 @@ class FeishuListenerManager:
                     current_busy = 0
                 if current_busy < 10_000:
                     child_env["LEARNGRAPH_SQLITE_BUSY_TIMEOUT_MS"] = "10000"
+                command = [sys.executable, "-m", "app.services.im_feishu"]
+                if child_env.get("LEARNGRAPH_DESKTOP_PACKAGE") in ("setup", "portable"):
+                    # Keep the profile cwd for SQLite. The host's sys.path is process-local.
+                    listener = Path(__file__).resolve().with_name("im_feishu.py")
+                    command = [sys.executable, "-I", "-B", "-X", "utf8", str(listener)]
                 proc = subprocess.Popen(
-                    [sys.executable, "-m", "app.services.im_feishu", "--config-id", config_id],
+                    [*command, "--config-id", config_id],
                     env=child_env,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 )
                 self._children[config_id] = _ManagedListener(
                     config_id=config_id,

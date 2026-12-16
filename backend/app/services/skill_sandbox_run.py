@@ -24,7 +24,7 @@ from app.repositories.audit import AuditRepository
 from app.repositories.extensions import ExtensionInvocationRepository, SkillRepository
 from app.services.sandbox import SandboxAgentWorkspaceService
 from app.services.session_workspace import BlobStore
-from app.services.skill_package import MAX_SKILL_FILE_BYTES, MAX_SKILL_PACKAGE_BYTES, normalize_skill_relative_path
+from app.services.skill_package import MAX_SKILL_FILE_BYTES, MAX_SKILL_PACKAGE_BYTES, is_skill_script, normalize_skill_relative_path
 
 
 def _hash(value: Any) -> str:
@@ -72,18 +72,29 @@ def _skill_readme(skill: Any, script_paths: list[str]) -> str:
 def materialize_skill_package(agent, chat_session_id: str, sandbox_session_id: str,
                               package_root: str, files: list[tuple[str, bytes]]) -> None:
     """One byte-preserving path for both sandboxd pooling and Docker sessions."""
-    from app.providers.remote.sandbox import validate_agent_workspace_path
+    from app.providers.remote.sandbox import (
+        SandboxBackendError, SandboxBackendUnavailable, SandboxWorkspaceQuotaExceeded,
+        validate_agent_workspace_path,
+    )
 
     agent._require_chat_session(chat_session_id)
     root = validate_agent_workspace_path(package_root)
     session, handle = agent._resolve_file_session(sandbox_session_id, chat_session_id)
-    backend = agent._runtime_backend(session)
-    for relative_path, data in files:
-        path = validate_agent_workspace_path(f"{root}/{relative_path}")
-        if len(data) > agent.settings.sandbox_agent_file_bytes:
-            raise AppError(413, "sandbox_file_too_large", "Skill package file exceeds sandbox limits")
-        container_path = agent._container_path(chat_session_id, path) if agent._pooling_enabled(session) else path
-        backend.write_agent_file(handle, container_path, data)
+    if any(len(data) > agent.settings.sandbox_agent_file_bytes for _, data in files):
+        raise AppError(413, 'sandbox_file_too_large', 'Skill package file exceeds sandbox limits')
+    try:
+        backend = agent._runtime_backend(session)
+        pooled = agent._pooling_enabled(session)
+        for relative_path, data in files:
+            path = validate_agent_workspace_path(f'{root}/{relative_path}')
+            container_path = agent._container_path(chat_session_id, path) if pooled else path
+            backend.write_agent_file(handle, container_path, data)
+    except SandboxWorkspaceQuotaExceeded as exc:
+        raise AppError(413, 'sandbox_workspace_quota_exceeded', 'Skill package exceeds workspace quota') from exc
+    except SandboxBackendUnavailable as exc:
+        raise AppError(503, 'sandbox_backend_unavailable', 'Sandbox unavailable while staging Skill files') from exc
+    except SandboxBackendError as exc:
+        raise AppError(502, 'sandbox_execution_failed', 'Failed to stage Skill files in the sandbox') from exc
     agent._touch_session(session)
 
 
@@ -198,12 +209,11 @@ class SkillSandboxRunService:
                 "skill_script_path_invalid",
                 "Only scripts/ paths may be trial-run in the sandbox",
             )
-        suffix = PurePosixPath(path).suffix.casefold()
-        if suffix not in {".py", ".js", ".mjs", ".cjs"}:
+        if not is_skill_script(path):
             raise AppError(
                 400,
                 "skill_script_type_unsupported",
-                "Sandbox trial runs only support .py / .js / .mjs / .cjs scripts",
+                "Skill execution supports .py / .js / .mjs / .cjs under scripts/",
             )
         row = self.db.query(SkillPackageFile).filter_by(
             workspace_id=self.workspace_id,
@@ -291,7 +301,7 @@ class SkillSandboxRunService:
             from app.services.desktop_skill_runs import run
             return run(self, skill, payload, script_path, expected_hash, require_authorization=require_authorization,
                        turn_id=native_turn_id)
-        script_path, data = self._script_bytes(skill, payload.script_path)
+        script_path, _ = self._script_record(skill, payload.script_path)
         suffix = PurePosixPath(script_path).suffix.casefold()
         runner = "python" if suffix == ".py" else "node"
         sandbox_rel = f"skills/{skill.skill_key}/{script_path}"
@@ -391,17 +401,15 @@ class SkillSandboxRunService:
                 _, grant = require_authorized_skill(manager, skill.id)
                 invocation.grant_id = grant.id
                 invocation.authorization_hash = manager._skill_authorization_hash(skill)
-            run_rel = script_path if payload.cwd_mode == "package" else f"{package_root}/{script_path}"
             from app.domain.models import SandboxAgentCommand
+            from app.services.skill_launcher import LAUNCHER_BYTES
             from types import SimpleNamespace
-            execution_argv = [runner, run_rel, *list(payload.argv_extra or [])]
-            if payload.cwd_mode == "package":
-                from app.services.skill_launcher import LAUNCHER_BYTES
-                launcher_name = f"{invocation.id}.launcher.py"
-                launcher_parent = f"skills/{skill.id}"
-                materialize_skill_package(self.agent, chat_session_id, sandbox_session.id,
-                    launcher_parent, [(launcher_name, LAUNCHER_BYTES)])
-                execution_argv = ["python", f"{launcher_parent}/{launcher_name}", package_root, script_path, *payload.argv_extra]
+            launcher_name = f"{invocation.id}.launcher.py"
+            launcher_parent = f"skills/{skill.id}"
+            materialize_skill_package(self.agent, chat_session_id, sandbox_session.id,
+                launcher_parent, [(launcher_name, LAUNCHER_BYTES)])
+            execution_argv = ["python", f"{launcher_parent}/{launcher_name}", package_root,
+                              script_path, payload.cwd_mode, *payload.argv_extra]
             request = SandboxAgentCommandRequest(
                 chat_session_id=chat_session_id,
                 argv=execution_argv,

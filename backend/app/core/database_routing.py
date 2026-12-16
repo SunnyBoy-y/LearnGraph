@@ -119,8 +119,11 @@ class RouteLease:
     """Cross-process transaction barrier for API workers and the preview reader."""
 
     def __init__(self, root: Path, *, exclusive: bool, timeout: float | None = None):
-        root.mkdir(parents=True, exist_ok=True)
-        self.handle = (root / "route.lock").open("a+b")
+        try:
+            self.handle = (root / "route.lock").open("a+b")
+        except FileNotFoundError:
+            root.mkdir(parents=True, exist_ok=True)
+            self.handle = (root / "route.lock").open("a+b")
         if os.name == "nt":
             # Windows development uses one writer process. Linux Docker uses
             # shared flock leases across every worker, including preview.
@@ -287,18 +290,42 @@ class PrimaryDatabaseEngine(Engine):
         self._uncertain = False
         self._last_manifest_check = 0.0
         self._manifest_identity = ""
+        self.reader = None
         self._track(physical)
+        self._checkout_count = self._checkout_timeouts = 0
+        self._readers = 0
+        self._peak_borrowed = 0
+        self._checkout_seconds = 0.0
+
+    def set_reader(self, reader: Engine) -> None:
+        # Read connections participate in the same drain and route leases.
+        self._track(reader)
+        self.reader = reader
+
+    def pool_metrics(self):
+        with self._condition:
+            return dict(borrowed=self._borrowed, connecting=self._connecting,
+                        readers=self._readers, peak_borrowed=self._peak_borrowed,
+                        checkouts=self._checkout_count, checkout_seconds=self._checkout_seconds,
+                        checkout_timeouts=self._checkout_timeouts)
+
 
     def _track(self, physical: Engine) -> None:
         @event.listens_for(physical.pool, "checkout")
         def checkout(_dbapi, record, _proxy):
             with self._condition:
                 self._borrowed += 1
+                self._peak_borrowed = max(self._peak_borrowed, self._borrowed)
+                if physical is self.reader:
+                    self._readers += 1
+                    record.info['_lg_reader'] = True
                 record.info["_lg_primary_borrowed"] = True
 
         def release(_dbapi, record, *_args):
             with self._condition:
                 lease = record.info.pop("_lg_route_lease", None)
+                if record.info.pop('_lg_reader', False):
+                    self._readers -= 1
                 if record.info.pop("_lg_primary_borrowed", False):
                     self._borrowed -= 1
                     if self._borrowed == 0 and self._connecting == 0:
@@ -352,7 +379,7 @@ class PrimaryDatabaseEngine(Engine):
             if self._connecting == 0 and self._borrowed == 0:
                 self._condition.notify_all()
 
-    def connect(self):
+    def connect(self, *, read_only=False):
         # Release _condition before entering physical.connect() so pool checkin
         # callbacks (which also acquire _condition) cannot deadlock against a
         # waiter blocked on a full QueuePool.
@@ -368,7 +395,20 @@ class PrimaryDatabaseEngine(Engine):
             if physical.dialect.name != "sqlite" and lease is not None:
                 lease.close()
                 lease = None
-            connection = physical.connect()
+            if read_only and self.reader is not None and physical.dialect.name == "sqlite":
+                physical = self.reader
+            from sqlalchemy.exc import TimeoutError as PoolTimeout
+            start = time.monotonic()
+            try:
+                connection = physical.connect()
+            except PoolTimeout:
+                with self._condition:
+                    self._checkout_timeouts += 1
+                raise
+            finally:
+                with self._condition:
+                    self._checkout_count += 1
+                    self._checkout_seconds += time.monotonic() - start
             connection._lg_physical_dispatch = connection.dispatch
             connection.dispatch = type(connection.dispatch)(connection.dispatch, self.dispatch)
             connection._has_events = connection._has_events or self._has_events
@@ -456,11 +496,16 @@ class PrimaryDatabaseEngine(Engine):
             self._manifest_identity = job_id
             self._uncertain = False
             previous.dispose()
+            if self.reader is not None:
+                self.reader.dispose()
+                self.reader = None
 
     def activation_uncertain(self) -> None:
         self._uncertain = True
 
     def dispose(self, close: bool = True) -> None:
+        if self.reader is not None:
+            self.reader.dispose(close=close)
         self.physical.dispose(close=close)
         self.pool = self.physical.pool
 

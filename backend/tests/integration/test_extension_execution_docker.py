@@ -4,11 +4,14 @@ All DBs, daemon state, containers and volumes are owned by this test run.
 No production container, credentials or workspace is used.
 """
 from __future__ import annotations
+import base64
+import io
 import json
 import os
 from pathlib import Path
 import sys
 import uuid
+import zipfile
 import pytest
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
@@ -28,14 +31,14 @@ def test_original_skill_code_and_mcp_in_real_sandbox(tmp_path, monkeypatch, pool
     from app.core.database import Base
     from app.core.security import Principal
     from app.domain.models import ChatSession, Workspace, User
-    from app.domain.schemas.extensions import SkillPackageCreateRequest, PermissionDecisionRequest
+    from app.domain.schemas.extensions import MCPInvokeRequest, MCPServerCreateRequest, MCPServerUpdateRequest, SkillArchiveImportRequest, PermissionDecisionRequest
     from app.providers.remote.sandboxd_backend import SandboxdBackend
     from app.providers.remote.sandboxd_client import SandboxdClient
     from app.providers.sandbox_registry import get_sandbox_backend_registry
     from app.services.agent_runtime import AgentToolRuntime
     from app.services.mcp_skills import MCPAndSkillService
     from app.services.sandbox import SandboxAgentWorkspaceService
-    from app.services.skill_package import SkillPackageService
+    from app.services.skill_archive_import import SkillArchiveImportService
     from app.services.skill_sandbox_run import SkillSandboxRunService
 
     deployment = "extensions-test-"+uuid.uuid4().hex[:12]
@@ -55,7 +58,8 @@ def test_original_skill_code_and_mcp_in_real_sandbox(tmp_path, monkeypatch, pool
         'sandbox_backend':'sandboxd','sandbox_image':image,'sandbox_browser_image':image,
         'sandboxd_deployment_id':deployment,'sandbox_instance_pooling_enabled':pooled,
         'sandbox_egress_enabled':False,'sandbox_host_minimum_free_disk_bytes':0,
-        'sandbox_wall_time_seconds':30, 'sandbox_agent_enabled':True,
+        'sandbox_wall_time_seconds':30, 'sandbox_enabled':True, 'sandbox_agent_enabled':True,
+        'mcp_stdio_runner_enabled': True,
     })
     engine = create_engine(f"sqlite:///{(tmp_path/'backend.db').as_posix()}",connect_args={'check_same_thread':False})
     Base.metadata.create_all(engine)
@@ -75,12 +79,33 @@ def test_original_skill_code_and_mcp_in_real_sandbox(tmp_path, monkeypatch, pool
         db.add_all([workspace,User(id='actor-test',tenant_id='tenant-test',username='actor',username_normalized='actor',password_hash='unused'),
                     ChatSession(id='chat-extensions',workspace_id=workspace.id,title='Original skill execution')])
         db.commit()
-        packages = SkillPackageService(db,workspace.id,principal.user_id,settings)
-        skill = packages.create_package(SkillPackageCreateRequest(skill_key='real-code-proof',name='Original code proof',source='integration-test'))
-        code = b"from pathlib import Path\nimport sys\nsys.path.insert(0, '.')\nfrom helper import label\ndata=Path('assets/raw.bin').read_bytes()\nPath('proof.txt').write_text(label+':'+data.hex())\nprint('ORIGINAL:'+label+':'+data.hex())\n"
-        for path,body in [('scripts/run.py',code),('helper.py',b"label='package-helper'\n"),('assets/raw.bin',b'\x00\xff\x80'),('package.json',b'{"private":true}'),('scripts/run.mjs',b"import fs from 'node:fs'; console.log('ORIGINAL-NODE:'+fs.readFileSync('assets/raw.bin').toString('hex'));\n")]:
-            packages._write_file_bytes(skill,path,body,invalidate=False)
-        packages._recompute_package_state(skill);db.commit()
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, 'w') as package:
+            package.writestr('sample/skill.md', '\ufeff---\nname: real-code-proof\ndescription: 校验海星样本\n'
+                             'trigger_phrases:\n  - 样本质检\n---\nRun scripts/run.py')
+            package.writestr('sample/helper.py', "label='package-helper'\n")
+            package.writestr('sample/assets/raw.bin', b'\x00\xff\x80')
+            package.writestr('sample/package.json', '{"private":true}')
+            package.writestr('sample/scripts/run.py', '''from pathlib import Path
+import os, sys
+from helper import label
+root = Path(os.environ['LEARNGRAPH_SKILL_ROOT'])
+output = Path(os.environ['LEARNGRAPH_OUTPUT_DIR'])
+data = (root / 'assets/raw.bin').read_bytes()
+if len(sys.argv) > 1:
+    assert Path.cwd() == Path(os.environ['LEARNGRAPH_WORKSPACE_ROOT'])
+    assert Path(sys.argv[1]).read_text() == data.hex()
+else:
+    assert root == Path.cwd()
+    (output / 'input.txt').write_text(data.hex())
+Path('proof.txt').write_text(label + ':' + data.hex())
+print('ORIGINAL:' + label + ':' + data.hex())
+''')
+            package.writestr('sample/scripts/run.mjs', "import fs from 'node:fs'; console.log('ORIGINAL-NODE:'+fs.readFileSync('assets/raw.bin').toString('hex'));")
+        importer = SkillArchiveImportService(db, workspace.id, principal.user_id, settings)
+        skill = importer.import_archive(SkillArchiveImportRequest(archive_base64=base64.b64encode(archive.getvalue()).decode()))
+        assert skill.manifest_json['trigger_phrases'] == ['样本质检']
+        assert skill.validation_report['skipped_entry_count'] == 0
         extensions = MCPAndSkillService(db,workspace.id,principal.user_id,settings,workspace=workspace,principal=principal)
         extensions.authorize_skill(skill.id,PermissionDecisionRequest(decision='always',permissions=list(skill.required_permissions),reason='integration-test'))
         sandbox = SandboxAgentWorkspaceService(db,workspace.id,principal.user_id,settings,backend=backend,workspace=workspace,principal=principal)
@@ -102,6 +127,12 @@ def test_original_skill_code_and_mcp_in_real_sandbox(tmp_path, monkeypatch, pool
             output = sandbox.read_file(__import__('app.domain.schemas.sandbox',fromlist=['SandboxAgentFileReadRequest']).SandboxAgentFileReadRequest(
                 chat_session_id='chat-extensions',path=result['package_root']+'/proof.txt',sandbox_session_id=result['sandbox_session_id']))
             assert output['content']=='package-helper:00ff80'
+            workspace_text, _, _ = runtime.execute({'id': 'skill-workspace', 'function': {
+                'name': 'lg_skill_run_script', 'arguments': json.dumps({
+                    'skill_key': skill.skill_key, 'script_path': 'scripts/run.py', 'cwd_mode': 'workspace',
+                    'argv_extra': ['outputs/input.txt'],
+                })}}, allowed_domains=[], chat_session_id='chat-extensions', disclosed_tool_names={'lg_skill_run_script'})
+            assert 'ORIGINAL:package-helper:00ff80' in workspace_text, workspace_text
             node_text,node_meta,_ = runtime.execute({'id':'skill-node-proof','function':{'name':'lg_skill_run_script',
                 'arguments':json.dumps({'skill_key':skill.skill_key,'script_path':'scripts/run.mjs'})}},
                 allowed_domains=[],chat_session_id='chat-extensions',disclosed_tool_names={'lg_skill_run_script'})
@@ -129,18 +160,32 @@ def test_original_skill_code_and_mcp_in_real_sandbox(tmp_path, monkeypatch, pool
             assert db.get(ScheduledExtensionRun,scheduled.id).status=='succeeded'
             assert schedules.require(task.id).lease_token is None
             # Run the actual fixed MCP task in the same disposable offline container.
-            from app.providers.remote.mcp_stdio import DockerStdioMCPRunner
-            runner = DockerStdioMCPRunner(settings.model_copy(update={'mcp_stdio_runner_enabled':True}))
-            monkeypatch.setattr(runner,'_backend',lambda:backend)
-            monkeypatch.setattr(runner,'_persist_runner_session',lambda **kw:None)
-            monkeypatch.setattr(runner,'_mark_runner_session_terminated',lambda **kw:None)
+            monkeypatch.setattr('app.providers.remote.mcp_stdio.SessionLocal', factory)
             strict_server = "import sys,json\nready=False\nfor line in sys.stdin:\n m=json.loads(line)\n method=m['method']\n if method=='server/discover':\n  print(json.dumps({'jsonrpc':'2.0','id':m['id'],'error':{'code':-32601,'message':'Method not found'}}),flush=True);continue\n if method=='initialize': r={'protocolVersion':'2025-11-25','serverInfo':{'name':'real-docker','version':'1'},'capabilities':{'tools':{}}}\n elif method=='notifications/initialized': ready=True;continue\n elif not ready: raise RuntimeError('not initialized')\n elif method=='tools/list': r={'tools':[{'name':'proof','inputSchema':{'type':'object'}}]}\n elif method=='tools/call': r={'content':[{'type':'text','text':'REAL-DOCKER-MCP'}]}\n else: raise RuntimeError(method)\n print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':r}),flush=True)\n"
-            spec={'server_id':'mcp-proof','workspace_id':workspace.id,'command':['python','-u','-c',strict_server],
-                  'image_digest':image,'protocol_version':'2025-11-25'}
-            probe = runner.probe(spec)
-            assert probe.tools[0]['name']=='proof'
-            call = runner.invoke(spec,tool_name='proof',arguments={})
-            assert call.result['content'][0]['text']=='REAL-DOCKER-MCP'
+            server = extensions.create_server(MCPServerCreateRequest(
+                display_name='Docker proof', transport='stdio', timeout_ms=30000,
+                command=['python', '-u', '-c', f'exec({strict_server!r})']))
+            assert server.runner_image_digest == image and server.launch_status == 'unapproved'
+            # Re-save an unchanged command after switching to a new sandbox image.
+            previous = extensions.register_stdio_launch_spec(
+                server.id, command=server.launch_command, image_digest='sha256:' + 'b' * 64)
+            old_hash = previous.launch_spec_hash
+            extensions.approve_stdio_launch_spec(server.id, expected_hash=old_hash)
+            server = extensions.update_server(server.id, MCPServerUpdateRequest(command=server.launch_command))
+            assert server.runner_image_digest == image and server.launch_spec_hash != old_hash
+            assert server.launch_status == 'unapproved' and not server.enabled
+            extensions.approve_stdio_launch_spec(server.id, expected_hash=server.launch_spec_hash)
+            snapshot = extensions.refresh_server(server.id)
+            assert snapshot.tools[0]['name'] == 'proof'
+            extensions.authorize_server(server.id, PermissionDecisionRequest(
+                decision='always', permissions=server.required_permissions))
+            call = extensions.invoke_mcp(server.id, MCPInvokeRequest(tool_name='proof', arguments={}))
+            assert call.result_json['content'][0]['text'] == 'REAL-DOCKER-MCP'
+            from app.domain.extension_models import MCPRunnerSession
+            sessions = db.query(MCPRunnerSession).filter_by(server_id=server.id).all()
+            # Initial discovery, pre-invocation refresh and tool execution.
+            assert len(sessions) == 3
+            assert all(row.backend_id == 'sandboxd' and row.status == 'terminated' for row in sessions)
             print(json.dumps({'real_docker':True,'pooling':pooled,'original_bytes':True,'node_code':True,'binary_assets':True,
                 'relative_helper':True,'script_output_file':True,'scheduled_skill_execution':True,'mcp_handshake_discovery_call':True}))
         finally:

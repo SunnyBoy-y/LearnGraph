@@ -45,6 +45,9 @@ def _default_runtime(config: SandboxdConfig) -> RuntimeBackendPort:
         egress_proxy_container=config.egress_proxy_container,
         seccomp_dir=config.seccomp_dir,
         workspace_uid=config.workspace_uid,
+        cgroup_parent=config.cgroup_parent,
+        resident_enabled=config.resident_enabled,
+        preload_python=config.preload_python,
     )
 
 
@@ -93,7 +96,17 @@ def create_app(
                 logger.exception("startup reconciliation failed")
         sweep_thread: threading.Thread | None = None
         execution_thread: threading.Thread | None = None
+        sampler = None
         if start_workers:
+            def sample_load():
+                while not stop_event.wait(.4):
+                    try:
+                        controller.sample_active_node()
+                    except Exception:
+                        logger.debug('Capacity refresh failed', exc_info=True)
+            sampler = threading.Thread(target=sample_load, name='sandboxd-load', daemon=True)
+            sampler.start()
+
             def recover_executions():
                 while not stop_event.is_set():
                     try:
@@ -122,6 +135,10 @@ def create_app(
                 sweep_thread.join(timeout=2)
             if execution_thread is not None:
                 execution_thread.join(timeout=2)
+            if sampler is not None:
+                sampler.join(timeout=2)
+            if hasattr(runtime, "close"):
+                runtime.close()
 
     app.router.lifespan_context = _lifespan
 
@@ -154,6 +171,7 @@ def _ttl_sweep_loop(controller: SandboxController, interval_seconds: int, stop_e
             break
         try:
             deleted = controller.sweep_expired()
+            controller.maintain_warm_pool()
             if deleted:
                 logger.info("TTL sweep deleted %s expired sandboxes", deleted)
         except Exception:  # noqa: BLE001

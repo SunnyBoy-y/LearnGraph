@@ -86,11 +86,8 @@ class NativeProcess:
                 self.ready.put({'ok': False})
 
     def _watch(self):
-        while self.process.poll() is None:
-            if desktop_shell._login != self.login:
-                self.close()
-                return
-            time.sleep(.1)
+        # Login changes and host shutdown already close the entire process group.
+        self.process.wait()
         self.close(stopped=False)
 
     def close(self, *, stopped=True):
@@ -171,19 +168,20 @@ def start(runtime, command, *, session_id=None, shell='auto', cwd='.', turn_id=N
             or port is not None and (type(port) is not int or not 1 <= port <= 65535)):
         raise AppError(422, 'desktop_process_invalid', 'Provide a native command, relative cwd and shell')
     session_id = session_id or getattr(runtime, '_result_session_id', None)
-    if not desktop_shell._approval.acquire(blocking=False):
-        raise AppError(409, 'desktop_shell_busy', 'Another native command is starting')
     try:
         prepared = desktop_preparation.directory(runtime, session_id, cwd)
         binary, arguments = desktop_commands.shell_command(command, shell, desktop_shell._system_directory())
-        key = (desktop_shell._login[0], turn_id, hashlib.sha256(json.dumps(
-            [str(binary), prepared['absolute_path'], arguments, 'persistent']).encode()).hexdigest())
-        if key in desktop_shell._prompted:
-            raise AppError(409, 'desktop_shell_already_requested', 'This command was already requested for this turn')
-        confirmation = arguments[-1] + ('\n\n[Persistent native process. Stops when canceled or the desktop host stops.]')
-        if not desktop_shell._approve(binary, Path(prepared['absolute_path']), confirmation) or not desktop_shell.enabled(runtime):
-            desktop_shell._prompted.append(key)
-            raise AppError(403, 'desktop_shell_declined', 'Command declined or timed out')
+        with desktop_shell._approval:
+            if not desktop_shell.enabled(runtime):
+                raise AppError(409, 'desktop_command_canceled', 'The native owner changed during launch')
+            key = (desktop_shell._login[0], turn_id, hashlib.sha256(json.dumps(
+                [str(binary), prepared['absolute_path'], arguments, 'persistent']).encode()).hexdigest())
+            if key in desktop_shell._prompted:
+                raise AppError(409, 'desktop_shell_already_requested', 'This command was already requested for this turn')
+            confirmation = arguments[-1] + ('\n\n[Persistent native process. Stops when canceled or the desktop host stops.]')
+            if not desktop_shell._approve(binary, Path(prepared['absolute_path']), confirmation) or not desktop_shell.enabled(runtime):
+                desktop_shell._prompted.append(key)
+                raise AppError(403, 'desktop_shell_declined', 'Command declined or timed out')
         prepared = desktop_preparation.directory(runtime, session_id, cwd, initial=prepared, create=True)
         environment = desktop_commands.command_environment()
         if port is not None:
@@ -206,8 +204,6 @@ def start(runtime, command, *, session_id=None, shell='auto', cwd='.', turn_id=N
         return process.view()
     except queue.Empty as error:
         raise AppError(504, 'desktop_process_timeout', 'The native command exceeded its launch deadline') from error
-    finally:
-        desktop_shell._approval.release()
 
 
 def _owned(runtime, process_id, session_id):

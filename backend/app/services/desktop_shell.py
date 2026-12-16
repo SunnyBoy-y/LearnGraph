@@ -152,15 +152,16 @@ def execute(runtime, arguments, *, turn_id: str | None):
         return runtime._failure("desktop_shell_unavailable", "This action is only available in the signed-in local desktop session.")
     if not isinstance(arguments, dict) or set(arguments) != {"action"} or not isinstance(arguments["action"], str) or arguments["action"] not in _actions():
         return runtime._failure("desktop_shell_invalid", "Choose one of the predefined local actions.")
-    if not _approval.acquire(blocking=False):
-        return runtime._failure("desktop_shell_busy", "Another desktop action is running.")
     try:
         if not turn_id:
             return runtime._failure("desktop_shell_noninteractive", "An interactive user turn is required.")
-        key = (_login[0], turn_id, arguments["action"])
-        if key in _prompted:
-            return runtime._failure("desktop_shell_already_requested", "This action has already been requested for this turn.")
-        _prompted.append(key)
+        with _approval:
+            if not enabled(runtime):
+                return runtime._failure('desktop_command_canceled', 'The native owner session changed.')
+            key = (_login[0], turn_id, arguments["action"])
+            if key in _prompted:
+                return runtime._failure("desktop_shell_already_requested", "This action has already been requested for this turn.")
+            _prompted.append(key)
         session_id = getattr(runtime, "_result_session_id", None)
         prepared = desktop_preparation.directory(runtime, session_id)
         cwd = Path(prepared['absolute_path'])
@@ -191,5 +192,3 @@ def execute(runtime, arguments, *, turn_id: str | None):
         return runtime._failure(code, exc.message)
     except (OSError, subprocess.SubprocessError):
         return runtime._failure("desktop_shell_failed", "Local terminal unavailable or command failed.")
-    finally:
-        _approval.release()

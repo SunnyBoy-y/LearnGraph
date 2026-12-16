@@ -69,6 +69,8 @@ def execute(runtime, name, arguments, *, session_id, turn_id):
         if any(type(arguments[k]) is not int for k in ('offset', 'max_matches', 'context_lines', 'max_line_length', 'max_chars') if k in arguments):
             raise AppError(422, 'native_code_invalid', 'Expected integer search options')
         path = desktop_file_io.normalize(arguments.get('path', ''), allow_root=name in (GREP, GLOB, PATCH))
+        from app.core.database import release_idle_connection
+        release_idle_connection(runtime.extensions.db)
         result, _ = desktop_file_io.code_request({
             **arguments, 'path': path, 'action': ACTIONS[name],
             'root': str(root), 'require_root': scope != 'terminal-workspace',

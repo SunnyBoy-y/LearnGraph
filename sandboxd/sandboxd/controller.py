@@ -7,13 +7,14 @@ stable protocol contract (see protocol.ERROR_CODES).
 
 from __future__ import annotations
 
+from collections import Counter, deque
 import hashlib
 import json
 import logging
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -142,6 +143,14 @@ class SandboxController:
         self.runtime = runtime
         self._lock = threading.RLock()
         self._capacity_lock = threading.Lock()
+        self._last_capacity_read = 0.0
+        self._sampling = False
+        self._pool_lock = threading.Lock()
+        self._demand = deque(maxlen=128)
+        self._pool_paused = False
+        self._pool_recovery = 0
+        self._pool_sample = None
+        self._metrics = Counter()
         self._capacity_snapshot: tuple[float, Capacity] | None = None
         self._reconcile_status = "not_run"
         self._reconcile_reason: list[str] = []
@@ -174,19 +183,37 @@ class SandboxController:
         )
 
     def capacity(self) -> Capacity:
-        # Hard admission limits are enforced transactionally by the backend.
-        # This supplementary pressure sample can be shared for one second;
-        # single-flight refresh prevents concurrent callers sampling the same
-        # runners repeatedly. Never cache a failed refresh.
+        self._last_capacity_read = time.monotonic()
+        cached = self._capacity_snapshot
+        # During a refresh, recent pressure is advisory. SQLite still checks all hard limits.
+        if cached and self._sampling and self._last_capacity_read - cached[0] < 3:
+            return cached[1]
         with self._capacity_lock:
-            now = time.monotonic()
-            if self._capacity_snapshot is not None:
-                sampled_at, snapshot = self._capacity_snapshot
-                if now - sampled_at < 1.0:
-                    return snapshot
+            cached = self._capacity_snapshot
+            if cached and time.monotonic() - cached[0] < 1:
+                return cached[1]
+            return self._refresh_capacity()
+
+    def _refresh_capacity(self):
+        self._sampling = True
+        try:
             snapshot = self._read_capacity()
             self._capacity_snapshot = (time.monotonic(), snapshot)
             return snapshot
+        finally:
+            self._sampling = False
+
+    def sample_active_node(self):
+        # Stop sampling after the traffic burst. Only the daemon's background worker calls this.
+        cached = self._capacity_snapshot
+        now = time.monotonic()
+        if not cached or now - self._last_capacity_read > 15 or now - cached[0] < .8:
+            return
+        if self._capacity_lock.acquire(blocking=False):
+            try:
+                self._refresh_capacity()
+            finally:
+                self._capacity_lock.release()
 
     def _read_capacity(self) -> Capacity:
         observed: dict[str, Any] = {}
@@ -200,13 +227,36 @@ class SandboxController:
         memory = int(observed.get("host_memory_bytes") or 0)
         if not cpu or not memory:
             cpu, memory = self.runtime.capacity()
+        slots, allocated_memory, allocated_cpu = self.store.allocated(self.config.deployment_id)
         return Capacity(
+            max_active=self.config.max_active,
+            active_sandboxes=slots,
+            allocated_memory_bytes=allocated_memory,
+            allocated_cpu=allocated_cpu,
+            host_used_memory_bytes=observed.get('host_used_memory_bytes', 0),
+            cpu_pressure=observed.get('cpu_pressure', 0),
+            memory_pressure=observed.get('memory_pressure', 0),
+            io_pressure=observed.get('io_pressure', 0),
+            sample_time=time.time(),
+            warm_available=self.store.warm_count(self.config.deployment_id),
+            runner_metrics=dict(self._metrics),
+            memory_by_sandbox={row.sandbox_id: self.runtime.observed_memory(row.container_id)
+                               for row in self.store.list_sandboxes(self.config.deployment_id)
+                               if row.state == 'RUNNING' and row.container_id}
+                              if callable(getattr(self.runtime, 'observed_memory', None)) else {},
+            retained_sandboxes=self.store.retained_count(self.config.deployment_id),
             cpu_count=cpu,
             memory_bytes=memory,
             observed_memory_bytes=int(observed.get("observed_memory_bytes") or 0),
             observed_cpu_percent=float(observed.get("observed_cpu_percent") or 0.0),
             active_containers=int(observed.get("active_containers") or 0),
         )
+
+    def _budget(self):
+        snapshot = self.capacity()
+        return (self.config.max_active,
+                snapshot.memory_bytes * self.config.memory_budget_percent // 100,
+                snapshot.cpu_count * self.config.cpu_budget_percent / 100)
 
     # --- bootstrap ---------------------------------------------------------
 
@@ -352,14 +402,20 @@ class SandboxController:
                 expires = _utc_now()
             if (
                 expires > _utc_now()
-                and existing.state not in {"DELETING", "ERROR"}
+                and existing.state in {"RUNNING", "STOPPED", "CHECKPOINTED"}
+                and existing.runtime_kind == body.runtime_kind
                 and existing.owner_scope == owner_scope
                 and _limits_match(existing.limits, body)
                 and (existing.policy_digest or None)
                 == ((body.egress.policy_digest.casefold()) if body.egress else None)
             ):
+                if existing.state != 'RUNNING':
+                    return self.resume(existing.sandbox_id, owner_scope)
                 return self._view(existing)
-        payload_hash = _payload_hash(body.model_dump(mode="json"))
+        payload = body.model_dump(mode="json")
+        if body.cpu_request is None:
+            payload.pop('cpu_request')
+        payload_hash = _payload_hash(payload)
         proceed, replay = self.store.begin_idempotent(
             owner_scope, body.idempotency_key, "create", payload_hash
         )
@@ -374,33 +430,28 @@ class SandboxController:
                 # The sandbox record may have been swept by the TTL sweep while
                 # the idempotency ledger survived; re-create in that case
                 # instead of returning a dead resource id.
-                if self.store.get_sandbox(view.sandbox_id) is not None:
-                    return view
+                current = self.store.get_sandbox(view.sandbox_id)
+                if current and current.state in ('STOPPED', 'CHECKPOINTED'):
+                    return self.resume(current.sandbox_id, owner_scope)
+                if current and current.state == 'RUNNING':
+                    return self._view(current)
             raise SandboxdError(
                 "execution_indeterminate",
                 "create is still in progress or its outcome is unknown; retry with the same key",
                 retryable=True,
             )
 
-        if self.store.count_active(self.config.deployment_id) >= self.config.max_active:
-            raise SandboxdError("capacity_exceeded", "sandbox capacity exceeded", retryable=True)
-        runtime_image = self._runtime_image_for(body.runtime_kind)
-        if not runtime_image:
-            raise SandboxdError("runtime_unavailable", "no immutable runtime image is configured")
-
         try:
             view = self._create_impl(body, owner_scope)
         except Exception:
-            self.store.complete_idempotent(
-                owner_scope, body.idempotency_key, state="failed", error_code="execution_failed"
-            )
+            self.store.abandon_create(owner_scope, body.idempotency_key)
             raise
         self.store.complete_idempotent(
             owner_scope, body.idempotency_key, state="succeeded", result_json=view.model_dump_json()
         )
         return view
 
-    def _create_impl(self, body: CreateSandboxRequest, owner_scope: str) -> SandboxView:
+    def _create_impl(self, body: CreateSandboxRequest, owner_scope: str, *, warm=False) -> SandboxView:
         sandbox_id = f"{_SANDBOX_ID_PREFIX}{uuid.uuid4().hex[:12]}"
         volume_name = sanitize_name(f"{self.config.deployment_id}-sb-{sandbox_id}")
         egress = self._resolve_egress(body.egress, sandbox_id)
@@ -410,11 +461,15 @@ class SandboxController:
         now = _utc_now()
         expires_at = now + timedelta(seconds=body.ttl_seconds)
         runtime_image = self._runtime_image_for(body.runtime_kind)
+        if not runtime_image:
+            raise SandboxdError("runtime_unavailable", "no immutable runtime image is configured")
+        request = min(body.cpu_request or body.cpu_count, body.cpu_count)
         limits_json = _canonical_json(
             {
                 "memory_bytes": body.memory_bytes,
                 "memory_swap_bytes": body.memory_swap_bytes,
                 "cpu_count": body.cpu_count,
+                "cpu_request": request,
                 "pids_max": body.pids_max,
                 "disk_bytes": body.disk_bytes,
                 "wall_time_seconds": body.ttl_seconds,
@@ -431,13 +486,13 @@ class SandboxController:
             memory_bytes=body.memory_bytes,
             memory_swap_bytes=body.memory_swap_bytes,
             cpu_count=body.cpu_count,
+            cpu_request=request,
             pids_max=body.pids_max,
             disk_bytes=body.disk_bytes,
             policy_digest=policy_digest,
             egress_network=egress_network,
             egress_proxy_url=self.config.egress_proxy_url,
         )
-        handle = self.runtime.create(spec)
         record = SandboxRecord(
             sandbox_id=sandbox_id,
             deployment_id=self.config.deployment_id,
@@ -447,9 +502,9 @@ class SandboxController:
             session_id=body.session_id,
             workspace_key=body.workspace_key,
             runtime_kind=body.runtime_kind,
-            state="RUNNING",
+            state="STARTING",
             volume_name=volume_name,
-            container_id=handle.runtime_instance_id,
+            container_id=None,
             image_digest=runtime_image,
             runner_abi=DEFAULT_RUNNER_ABI,
             policy_digest=policy_digest,
@@ -461,8 +516,125 @@ class SandboxController:
             updated_at=now.isoformat(timespec="seconds"),
             last_used_at=now.isoformat(timespec="seconds"),
         )
-        self.store.insert_sandbox(record)
+        if not warm and self.config.warm_pool_size:
+            self._remember_template(body)
+            claimed = self.store.claim_warm(record)
+            if claimed:
+                self._metrics['warm_hits'] += 1
+                return self._view(claimed)
+            self._metrics['warm_misses'] += 1
+        budget = self._budget()
+        if not self.store.insert_sandbox(record, budget=budget):
+            while not warm and self.trim_warm_pool():
+                if self.store.insert_sandbox(record, budget=budget):
+                    break
+            else:
+                raise SandboxdError("capacity_exceeded", "sandbox capacity exceeded", retryable=True)
+        try:
+            started = time.monotonic()
+            handle = self.runtime.create(spec)
+            if warm and hasattr(self.runtime, 'prepare_runner'):
+                self.runtime.prepare_runner(handle)
+            self._metrics['warm_created' if warm else 'cold_created'] += 1
+            self._metrics['create_ms'] += round((time.monotonic() - started) * 1000)
+            record = replace(record, state='WARM' if warm else 'RUNNING', container_id=handle.runtime_instance_id)
+            self.store.update_sandbox(sandbox_id, state=record.state, container_id=record.container_id)
+        except Exception:
+            self.store.update_sandbox(sandbox_id, state='ERROR')
+            self.delete(sandbox_id, owner_scope)
+            raise
         return self._view(record)
+
+    def trim_warm_pool(self):
+        for record in self.store.list_sandboxes(self.config.deployment_id):
+            if record.state == 'WARM' and self.store.retire_warm(record.sandbox_id):
+                self.delete(record.sandbox_id, record.owner_scope)
+                return True
+        return False
+
+    def _remember_template(self, body):
+        # Keep only resource and policy information. No previous owner, session or path is reused.
+        template = body.model_dump(mode='json', include={'runtime_kind', 'cpu_count', 'cpu_request',
+            'memory_bytes', 'memory_swap_bytes', 'pids_max', 'disk_bytes', 'egress'})
+        with self._lock:
+            self._demand.append((time.monotonic(), _canonical_json(template)))
+
+    def _pool_target(self, sample, demand, predicted):
+        limit = self.config.warm_pool_size
+        pressure = max(sample.host_used_memory_bytes / max(1, sample.memory_bytes),
+                       sample.observed_cpu_percent / 100, sample.cpu_pressure / 100,
+                       sample.memory_pressure / 25, sample.io_pressure / 50)
+        if pressure >= .8:
+            self._pool_paused = True
+            self._pool_recovery = 0
+        elif self._pool_paused and sample.sample_time != self._pool_sample:
+            self._pool_recovery = self._pool_recovery + 1 if pressure <= .6 else 0
+            self._pool_paused = self._pool_recovery < 3
+        self._pool_sample = sample.sample_time
+        if self._pool_paused or pressure >= .6:
+            return 0
+        if not self.config.adaptive_pool:
+            return limit
+        # No background provisioning at zero demand. Reserve a slot for an incompatible real request.
+        spare = self.config.max_active - 1 - (sample.active_sandboxes - sample.warm_available)
+        target = max(int(predicted), min(2, len(demand) // 2))
+        return max(0, min(target, limit, spare))
+
+    def prewarm(self, body):
+        if body.owner.deployment_id != self.config.deployment_id:
+            raise SandboxdError('owner_mismatch', 'Incorrect sandbox deployment')
+        if body.egress:
+            _validate_policy_digest(body.egress.policy_digest)
+        return self.maintain_warm_pool(prediction=body)
+
+    def maintain_warm_pool(self, prediction=None):
+        if not self.config.warm_pool_size or not self._pool_lock.acquire(blocking=False):
+            return False
+        try:
+            with self._lock:
+                demand = [key for stamp, key in self._demand if stamp > time.monotonic() - 300]
+            if (self.config.adaptive_pool and not prediction and not demand
+                    and not self.store.warm_count(self.config.deployment_id)):
+                return False
+            sample = self.capacity()
+            target = self._pool_target(sample, demand, prediction is not None)
+            rows = [r for r in self.store.list_sandboxes(self.config.deployment_id) if r.state == 'WARM']
+            if len(rows) > target:
+                self.trim_warm_pool()
+                return False
+            if not target:
+                return False
+            if prediction:
+                template = prediction
+            else:
+                options = json.loads(Counter(demand).most_common(1)[0][0]) if demand else dict(
+                    runtime_kind='python-node', memory_bytes=1024**3, memory_swap_bytes=1024**3,
+                    cpu_count=2, cpu_request=.5, pids_max=512, disk_bytes=2 * 1024**3)
+                template = CreateSandboxRequest(protocol_version=PROTOCOL_MAX, session_id='warm', workspace_key='warm',
+                    owner=dict(deployment_id=self.config.deployment_id, workspace_id='', session_id='warm'),
+                    ttl_seconds=900, idempotency_key='warm', **options)
+            digest = template.egress.policy_digest.casefold() if template.egress else None
+            image = self._runtime_image_for(template.runtime_kind)
+            matches = [r for r in rows if r.policy_digest == digest and r.image_digest == image
+                       and r.runtime_kind == template.runtime_kind and _limits_match(r.limits, template)
+                       and r.limits.get('cpu_request') == min(template.cpu_count, template.cpu_request or template.cpu_count)]
+            if not image or (prediction and matches) or len(matches) >= target:
+                return False
+            if len(rows) >= target:
+                # Let unrelated speculative stock expire naturally. Never oscillate between policies.
+                return False
+            key = 'warm-' + uuid.uuid4().hex
+            owner = template.owner.model_copy(update={'workspace_id': '', 'session_id': key})
+            body = template.model_copy(update={'owner': owner, 'session_id': key, 'workspace_key': key,
+                'idempotency_key': key, 'ttl_seconds': 90 if prediction else 300})
+            self._create_impl(body, scope_key(self.config.deployment_id, key), warm=True)
+            return True
+        except SandboxdError as exc:
+            if exc.code == 'capacity_exceeded':
+                return False
+            raise
+        finally:
+            self._pool_lock.release()
 
     def _resolve_egress(self, egress: EgressRef | None, sandbox_id: str) -> tuple[str, str] | None:
         if egress is None:
@@ -483,6 +655,8 @@ class SandboxController:
             raise SandboxdError("owner_mismatch", "sandbox is owned by a different scope")
         if record.deployment_id != self.config.deployment_id:
             raise SandboxdError("owner_mismatch", "sandbox belongs to a different deployment")
+        if record.state in {'WARM', 'STARTING', 'STOPPING'}:
+            raise SandboxdError('capacity_exceeded', 'Sandbox lifecycle transition pending', retryable=True)
         # Fencing: once a sandbox enters DELETING its fence generation is
         # bumped, invalidating every in-flight RPC that still holds the old
         # generation. A caller without a fence header is only accepted while
@@ -493,6 +667,8 @@ class SandboxController:
                 "stale_fence",
                 "sandbox lease generation is stale; the sandbox is being reclaimed",
             )
+        if record.state in {'DELETING', 'ERROR'}:
+            raise SandboxdError('invalid_state', 'Sandbox teardown in progress')
         try:
             expires = datetime.fromisoformat(record.expires_at)
         except ValueError:
@@ -528,8 +704,34 @@ class SandboxController:
 
     def _ensure_runtime(self, record: SandboxRecord) -> RuntimeHandle:
         """Resume a runtime, recreating its container when it is missing."""
+        if record.state == 'RUNNING' and record.container_id:
+            handle = RuntimeHandle(record.sandbox_id, record.container_id)
+            if getattr(self.runtime, 'is_live', lambda _: False)(handle):
+                return handle
+        if record.state in {'STOPPED', 'CHECKPOINTED'}:
+            budget = self._budget()
+            if not self.store.reserve_resume(record, budget):
+                while self.trim_warm_pool():
+                    if self.store.reserve_resume(record, budget):
+                        break
+                else:
+                    raise SandboxdError('capacity_exceeded', 'No capacity to resume', retryable=True)
+            try:
+                if record.state == 'CHECKPOINTED':
+                    handle = self.runtime.restore(RuntimeHandle(record.sandbox_id, record.container_id))
+                else:
+                    handle = self._ensure_runtime(replace(record, state='STARTING'))
+            except Exception:
+                self.store.update_sandbox(record.sandbox_id, state=record.state)
+                raise
+            self.store.update_sandbox(record.sandbox_id, state='RUNNING', container_id=handle.runtime_instance_id,
+                                      last_used_at=_utc_now().isoformat(timespec='seconds'))
+            self._metrics['resumes'] += 1
+            return handle
         try:
             return self.runtime.resume(record.sandbox_id, record.container_id)
+        except DockerRuntimeUnavailable:
+            raise
         except DockerRuntimeError:
             # Container is missing: rebuild from the durable record (volume and
             # egress network are re-attached by the runtime adapter).
@@ -544,6 +746,7 @@ class SandboxController:
                 memory_bytes=int(record.limits.get("memory_bytes") or 512 * 1024 * 1024),
                 memory_swap_bytes=int(record.limits.get("memory_swap_bytes") or 512 * 1024 * 1024),
                 cpu_count=float(record.limits.get("cpu_count") or 1.0),
+                cpu_request=record.limits.get("cpu_request"),
                 pids_max=int(record.limits.get("pids_max") or 64),
                 disk_bytes=int(record.limits.get("disk_bytes") or 1024 * 1024 * 1024),
                 policy_digest=record.policy_digest,
@@ -570,32 +773,73 @@ class SandboxController:
             except Exception:  # noqa: BLE001 - teardown is best-effort
                 logger.debug("kernel %s teardown failed during sandbox %s cleanup", kernel_id, sandbox_id)
 
-    def resume(self, sandbox_id: str, scope: str, fence: int | None = None) -> SandboxView:
+    def grow(self, sandbox_id, scope, memory_bytes, cpu_request, fence=None):
+        with self._sandbox_lock(sandbox_id):
+            record = self._require(sandbox_id, scope, fence=fence)
+            if record.state != 'RUNNING':
+                raise SandboxdError('capacity_exceeded', 'Sandbox is not ready', retryable=True)
+            limits = record.limits
+            if not 0 < cpu_request <= limits['cpu_count'] or not 0 < memory_bytes <= 64 * 1024**3:
+                raise SandboxdError('invalid_request', 'Invalid growth request')
+            limits['cpu_request'] = max(cpu_request, limits.get('cpu_request') or limits['cpu_count'])
+            limits['memory_bytes'] = max(limits['memory_bytes'], memory_bytes)
+            limits['memory_swap_bytes'] = max(limits['memory_swap_bytes'], limits['memory_bytes'])
+            if not self.store.reserve_growth(record, limits, self._budget()):
+                raise SandboxdError('capacity_exceeded', 'Insufficient resources for growth', retryable=True)
+            # Keep the larger reservation on ambiguous Engine errors. Repeating the update is safe.
+            self.runtime.grow(RuntimeHandle(sandbox_id, record.container_id), limits)
+            return self._view(record)
+
+    def resume(self, sandbox_id: str, scope: str, fence: int | None = None, *, prefix=None) -> SandboxView:
         with self._sandbox_lock(sandbox_id):
             with self._lock:
                 record = self._require(sandbox_id, scope, fence=fence)
                 if record.state in {"DELETING", "ERROR"}:
                     raise SandboxdError("invalid_state", f"sandbox is in state {record.state}")
             handle = self._ensure_runtime(record)
+            ready = prefix is not None and callable(getattr(self.runtime, 'ensure_directories', None))
+            if ready:
+                self.runtime.ensure_directories(handle, _safe_path(prefix, allow_dot=True))
+            elif not prefix and record.state == 'STOPPED' and hasattr(self.runtime, 'prepare_runner'):
+                self.runtime.prepare_runner(handle)
             now = _utc_now().isoformat(timespec="seconds")
             with self._lock:
                 self.store.update_sandbox(
                     sandbox_id, state="RUNNING", container_id=handle.runtime_instance_id, last_used_at=now
                 )
-                return self._view(self.store.get_sandbox(sandbox_id))
+                view = self._view(self.store.get_sandbox(sandbox_id))
+                view.directories_ready = ready
+                return view
 
-    def stop(self, sandbox_id: str, scope: str, fence: int | None = None) -> SandboxView:
+    def stop(self, sandbox_id: str, scope: str, fence: int | None = None, *, idle=False) -> SandboxView:
         with self._sandbox_lock(sandbox_id):
             with self._lock:
                 record = self._require(sandbox_id, scope, fence=fence)
                 if record.state not in {"RUNNING", "STARTING"}:
                     return self._view(record)
-                detached_kernels = self._pop_kernels_for(sandbox_id, scope)
+                if idle:
+                    busy = any(item['sandbox_id'] == sandbox_id for item in
+                               self.store.active_executions(self.config.deployment_id))
+                    kernel = any(item['sandbox_id'] == sandbox_id for item in self._kernels.values())
+                    if busy or (kernel and not self.config.checkpoint_enabled):
+                        return self._view(record)
+                checkpoint = idle and self.config.checkpoint_enabled
+                detached_kernels = [] if checkpoint else self._pop_kernels_for(sandbox_id, scope)
+                self.store.update_sandbox(sandbox_id, state='STOPPING')
             self._stop_detached_kernels(sandbox_id, detached_kernels)
-            self.runtime.stop(RuntimeHandle(record.sandbox_id, record.container_id))
+            try:
+                handle = RuntimeHandle(record.sandbox_id, record.container_id)
+                if checkpoint:
+                    self.runtime.checkpoint(handle)
+                else:
+                    self.runtime.stop(handle)
+            except Exception:
+                self.store.update_sandbox(sandbox_id, state='RUNNING')
+                raise
             now = _utc_now().isoformat(timespec="seconds")
             with self._lock:
-                self.store.update_sandbox(sandbox_id, state="STOPPED", last_used_at=now)
+                self._metrics['stops'] += 1
+                self.store.update_sandbox(sandbox_id, state='CHECKPOINTED' if checkpoint else 'STOPPED', last_used_at=now)
                 return self._view(self.store.get_sandbox(sandbox_id))
 
     def delete(self, sandbox_id: str, scope: str) -> None:
@@ -616,13 +860,11 @@ class SandboxController:
                     fence_generation=int(record.fence_generation or 0) + 1,
                 )
                 detached_kernels = self._pop_kernels_for(sandbox_id, scope)
-            try:
-                self._stop_detached_kernels(sandbox_id, detached_kernels)
-                self.runtime.delete(RuntimeHandle(record.sandbox_id, record.container_id))
-            finally:
-                with self._lock:
-                    self.store.delete_sandbox(sandbox_id)
-                    self._sandbox_locks.pop(sandbox_id, None)
+            self._stop_detached_kernels(sandbox_id, detached_kernels)
+            self.runtime.delete(RuntimeHandle(record.sandbox_id, record.container_id))
+            with self._lock:
+                self.store.delete_sandbox(sandbox_id)
+                self._sandbox_locks.pop(sandbox_id, None)
 
     def _close_kernels_for(self, sandbox_id: str, scope: str) -> None:
         """Best-effort teardown of every kernel attached to a sandbox."""
@@ -668,9 +910,9 @@ class SandboxController:
                 raise SandboxdError("kernel_not_found", "kernel was not found or is not owned by this scope")
             sandbox_id = kernel["sandbox_id"]
             workspace_relative = kernel.get("workspace_relative") or "."
+        with self._sandbox_lock(sandbox_id):
             record = self._require(sandbox_id, scope)
             handle = self._ensure_runtime(record)
-        with self._sandbox_lock(sandbox_id):
             try:
                 result = self.runtime.exec_kernel_cell(
                     handle,
@@ -733,36 +975,31 @@ class SandboxController:
         safe_value = _safe_path(path)
         if len(data) > self.config.max_file_bytes:
             raise SandboxdError("file_too_large", "file exceeds the daemon file limit")
-        with self._lock:
+        with self._sandbox_lock(sandbox_id):
             record = self._require(sandbox_id, scope, fence=fence)
             handle = self._ensure_runtime(record)
-        with self._sandbox_lock(sandbox_id):
             try:
                 self.runtime.write_file(handle, safe_value, data, mode=mode)
             except DockerWorkspaceQuotaExceeded as exc:
                 raise SandboxdError("workspace_quota_exceeded", str(exc)) from exc
             except DockerOutputLimitExceeded as exc:
                 raise SandboxdError("output_limit_exceeded", str(exc)) from exc
-        with self._lock:
             self._touch(sandbox_id)
 
     def delete_file(self, sandbox_id: str, scope: str, path: str, *, fence: int | None = None) -> None:
         safe_value = _safe_path(path)
-        with self._lock:
+        with self._sandbox_lock(sandbox_id):
             record = self._require(sandbox_id, scope, fence=fence)
             handle = self._ensure_runtime(record)
-        with self._sandbox_lock(sandbox_id):
             self.runtime.delete_file(handle, safe_value)
-        with self._lock:
             self._touch(sandbox_id)
 
     def read_file(self, sandbox_id: str, scope: str, path: str, limit_bytes: int, *, fence: int | None = None) -> bytes:
         safe_value = _safe_path(path)
-        with self._lock:
+        with self._sandbox_lock(sandbox_id):
             record = self._require(sandbox_id, scope, fence=fence)
             handle = self._ensure_runtime(record)
-        data = self.runtime.read_file(handle, safe_value, limit_bytes)
-        with self._lock:
+            data = self.runtime.read_file(handle, safe_value, limit_bytes)
             self._touch(sandbox_id)
         return data
 
@@ -770,11 +1007,10 @@ class SandboxController:
         safe_prefix = _safe_path(prefix or ".", allow_dot=True)
         if safe_prefix == ".":
             safe_prefix = ""
-        with self._lock:
+        with self._sandbox_lock(sandbox_id):
             record = self._require(sandbox_id, scope, fence=fence)
             handle = self._ensure_runtime(record)
-        entries, next_cursor = self.runtime.list_files(handle, safe_prefix, limit, cursor)
-        with self._lock:
+            entries, next_cursor = self.runtime.list_files(handle, safe_prefix, limit, cursor)
             self._touch(sandbox_id)
         return FileIndex(
             entries=[FileListEntry(path=e.path, size_bytes=e.size_bytes) for e in entries],
@@ -811,11 +1047,10 @@ class SandboxController:
     ) -> ExecOutcome:
         validated_argv = self._validate_argv(argv)
         safe_cwd = _safe_path(cwd or ".", allow_dot=True)
-        # Short critical section: ownership/state/idempotency/record bookkeeping
-        # only. The actual Docker exec runs OUTSIDE the global lock so parallel
-        # executions (and other sandboxes) are not serialized by this daemon.
-        with self._lock:
+        # A cold resume must acquire capacity before claiming the execution key.
+        with self._sandbox_lock(sandbox_id):
             record = self._require(sandbox_id, scope, fence=fence)
+            handle = self._ensure_runtime(record)
             payload = {
                 "argv": argv,
                 "cwd": cwd,
@@ -863,7 +1098,6 @@ class SandboxController:
                 state="in_progress",
                 result_json=json.dumps({"execution_id": execution_id}),
             )
-            handle = self._ensure_runtime(record)
         # Outside the global lock: a slow/hung exec must not block other
         # sandboxes or executions.
         try:
@@ -927,19 +1161,20 @@ class SandboxController:
             self.store.complete_idempotent(
                 key_scope, idempotency_key, state="succeeded", result_json=exec_result.model_dump_json()
             )
-            self._forget_execution(handle, execution_id)
             return ExecOutcome(result=exec_result)
 
     def ensure_directories(self,sandbox_id,scope,prefix,*,fence=None):
         prefix=_safe_path(prefix,allow_dot=True)
-        record=self._require(sandbox_id,scope,fence=fence)
-        handle=self._ensure_runtime(record)
-        ensure=getattr(self.runtime,'ensure_directories',None)
-        if callable(ensure):
-            ensure(handle,prefix)
-        else:
-            for name in ('inputs','work','outputs'):
-                self.runtime.write_file(handle,(prefix+'/' if prefix!='.' else '')+name+'/.keep',b'')
+        with self._sandbox_lock(sandbox_id):
+            record = self._require(sandbox_id, scope, fence=fence)
+            handle = self._ensure_runtime(record)
+            ensure = getattr(self.runtime, 'ensure_directories', None)
+            if callable(ensure):
+                ensure(handle, prefix)
+            else:
+                for name in ('inputs', 'work', 'outputs'):
+                    self.runtime.write_file(handle, (prefix + '/' if prefix != '.' else '') + name + '/.keep', b'')
+            self._touch(sandbox_id)
 
     def start_agent_execution(self, sandbox_id: str, scope: str, body: AgentExecRequest, *, fence=None) -> dict:
         """Durable admission plus idempotent container-owned dispatch."""
@@ -947,7 +1182,7 @@ class SandboxController:
             raise SandboxdError('capability_missing', 'Durable execution requires a stable execution id and supervisor')
         argv = self._validate_argv(body.argv)
         cwd = _safe_path(body.cwd or '.', allow_dot=True)
-        with self._lock:
+        with self._sandbox_lock(sandbox_id):
             sandbox = self._require(sandbox_id, scope, fence=fence)
             key_scope = f'{scope}|{sandbox_id}'
             digest = _payload_hash(body.model_dump(exclude={'cancel_requested'}))
@@ -959,13 +1194,13 @@ class SandboxController:
                 raise SandboxdError('owner_mismatch', 'Execution belongs to a different sandbox')
             if old and old.get('result_json'):
                 return json.loads(old['result_json'])
+            handle = self._ensure_runtime(sandbox)
             if old is None:
                 self.store.create_execution(execution_id=body.execution_id, sandbox_id=sandbox_id,
                     deployment_id=self.config.deployment_id, operation='agent',
                     argv_digest=hashlib.sha256('\0'.join(argv).encode()).hexdigest())
             self.store.complete_idempotent(key_scope, body.idempotency_key, state='in_progress',
                 result_json=json.dumps({'execution_id':body.execution_id}))
-            handle = self._ensure_runtime(sandbox)
             cancelled = body.cancel_requested or bool(old and old.get('cancel_requested_at'))
             if cancelled:
                 self.store.cancel_execution(body.execution_id)
@@ -974,7 +1209,7 @@ class SandboxController:
         self.runtime.start_exec(handle, argv, execution_id=body.execution_id,
             cwd='/workspace' if cwd == '.' else '/workspace/' + cwd,
             timeout_seconds=body.timeout_seconds, output_limit=min(body.output_limit, self.config.max_stdout_bytes))
-        return self.get_execution(body.execution_id, scope)
+        return self.get_execution(body.execution_id, scope, wait_ms=80)
 
     def _execution_sandbox(self, execution_id: str, scope: str) -> tuple[dict, SandboxRecord]:
         record = self.store.get_execution(execution_id)
@@ -986,10 +1221,13 @@ class SandboxController:
             raise SandboxdError('owner_mismatch', 'Execution belongs to a different scope')
         return record, sandbox
 
-    def get_execution(self, execution_id: str, scope: str) -> dict:
+    def get_execution(self, execution_id: str, scope: str, *, wait_ms=0) -> dict:
         record, sandbox = self._execution_sandbox(execution_id, scope)
         if record.get('result_json'):
             return json.loads(record['result_json'])
+        wait = getattr(self.runtime, 'wait_execution', None)
+        if wait_ms and callable(wait):
+            wait(RuntimeHandle(sandbox.sandbox_id, sandbox.container_id), execution_id, min(500, wait_ms) / 1000)
         read = getattr(self.runtime, 'execution_result', None)
         native = read(RuntimeHandle(sandbox.sandbox_id, sandbox.container_id), execution_id) if callable(read) else None
         if native is None:
@@ -1001,7 +1239,6 @@ class SandboxController:
             self.store.finish_execution(execution_id=execution_id, status=result['status'],
                 exit_code=result['exit_code'], timed_out=result['timed_out'], truncated=result['truncated'],
                 latency_ms=result['latency_ms'], finished_reason=result['status'], result_json=json.dumps(result))
-            self._forget_execution(RuntimeHandle(sandbox.sandbox_id, sandbox.container_id), execution_id)
             return result
         # The backend can replay admission with the original stable id/payload.
         # An exclusive supervisor mkdir prevents a second native launch. Do not
@@ -1033,9 +1270,9 @@ class SandboxController:
                     logger.exception('Execution reconciliation failed for %s', record['execution_id'])
         for record in self.store.execution_cleanup_pending(self.config.deployment_id):
             sandbox=self.store.get_sandbox(record['sandbox_id'])
-            if sandbox is None:
+            if sandbox is None or sandbox.state == 'STOPPED':
                 self.store.mark_execution_cleaned(record['execution_id'])
-            else:
+            elif sandbox.state == 'RUNNING':
                 self._forget_execution(RuntimeHandle(sandbox.sandbox_id,sandbox.container_id),record['execution_id'])
 
     def _forget_execution(self, handle, execution_id):
@@ -1112,6 +1349,13 @@ class SandboxController:
         with self._lock:
             totals = {"adopted": 0, "orphan_deleted": 0, "missing_marked": 0, "errors": 0}
             try:
+                for record in self.store.list_sandboxes(self.config.deployment_id):
+                    if record.state in ('DELETING', 'ERROR') or (record.state == 'STARTING' and not record.container_id):
+                        self.delete(record.sandbox_id, record.owner_scope)
+                        self.store.clear_interrupted_create(record.owner_scope)
+                    elif record.state in ('STOPPING', 'STARTING'):
+                        # Count an ambiguous restart until its next explicit resume.
+                        self.store.update_sandbox(record.sandbox_id, state='RUNNING')
                 orphans = self.runtime_reconcile_orphans()
                 totals["orphan_deleted"] = orphans
                 self._reconcile_status = "done"
@@ -1161,20 +1405,20 @@ class SandboxController:
                     expires = datetime.fromisoformat(record.expires_at)
                 except ValueError:
                     expires = now
-                if expires <= now:
+                if record.state in ('DELETING', 'ERROR') or (expires <= now and record.state != 'STARTING'):
                     expired_records.append(record)
         deleted = 0
         for record in expired_records:
             try:
-                self.runtime.delete(RuntimeHandle(record.sandbox_id, record.container_id))
-            except Exception:  # noqa: BLE001
+                with self._sandbox_lock(record.sandbox_id):
+                    current = self.store.get_sandbox(record.sandbox_id)
+                    if current != record or any(row['sandbox_id'] == record.sandbox_id
+                            for row in self.store.active_executions(self.config.deployment_id)):
+                        continue
+                    self.delete(record.sandbox_id, record.owner_scope)
+                deleted += 1
+            except Exception:
                 logger.exception("TTL cleanup failed for sandbox %s", record.sandbox_id)
-                continue
-            with self._lock:
-                self._pop_kernels_for(record.sandbox_id, record.owner_scope)
-                self.store.delete_sandbox(record.sandbox_id)
-                self._sandbox_locks.pop(record.sandbox_id, None)
-            deleted += 1
         try:
             self.store.prune_stale_records()
         except Exception:  # noqa: BLE001

@@ -123,6 +123,8 @@ def test_proxy_keeps_credential_server_side_and_preserves_acceptance(api):
     {"version": "v1.1.0"}, {"version": "v1.1.0", "request_id": "a" * 16, "image": "evil"},
     {"request_id": "a" * 16}, {"request_id": "a" * 16, "version": "../1.0.0"},
     {"request_id": "a" * 16, "version": "v1.1.0", "rollback_id": "b" * 24},
+    {"request_id": "a" * 16, "version": "v1.1.0", "source_revision": "main"},
+    {"request_id": "a" * 16, "rollback_id": "b" * 24, "source_revision": "a" * 40},
 ])
 def test_invalid_update_requests_never_reach_agent(api, payload):
     client, _, _ = api

@@ -16,7 +16,7 @@ from sqlalchemy.exc import DisconnectionError, IntegrityError, OperationalError,
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.database import SessionLocal
+from app.core.database import SessionLocal, WritePriority, sqlite_write_priority
 from app.core.errors import AppError
 from app.domain.models import DurableJob
 from app.domain.task_reliability_models import DurableJobAttempt
@@ -352,7 +352,11 @@ def run_one_durable_job(
             fairness["workspace"] = job.workspace_id
         db.expunge(job)
         db.rollback()  # Don't leave the claim read transaction open across the handler.
-        _execute_claimed_job(queue, job, settings, on_heartbeat)
+        if job.kind in {"document.parse_index", "memory.extract", "sticker.index"}:
+            with sqlite_write_priority(WritePriority.BACKGROUND):
+                _execute_claimed_job(queue, job, settings, on_heartbeat)
+        else:
+            _execute_claimed_job(queue, job, settings, on_heartbeat)
         return True
 
 
@@ -557,12 +561,19 @@ async def durable_queue_worker(stop: asyncio.Event, worker_id: str, *, goal_lane
 
     settings = get_settings()
     lane = "goal" if goal_lane is True else "general"
-    next_sticker_sweep = next_document_sweep = next_history_sweep = 0.0
+    next_sticker_sweep = next_document_sweep = next_history_sweep = next_turn_sweep = 0.0
     failures = 0
     fairness: dict[str, str | None] = {}
     filters = ({"kind": CHAT_GOAL_JOB_KIND} if goal_lane is True else
                {"exclude_kind": CHAT_GOAL_JOB_KIND} if goal_lane is False else {})
     while not stop.is_set():
+        if goal_lane is not True and time.monotonic() >= next_turn_sweep:
+            try:
+                from app.services.queued_turns import reconcile_queued_turns
+                await asyncio.to_thread(reconcile_queued_turns)
+            except Exception:
+                logger.exception("Queued turn reconciliation failed")
+            next_turn_sweep = time.monotonic() + 30
         if goal_lane is not True and time.monotonic() >= next_sticker_sweep:
             try:
                 from app.services.stickers import reconcile_sticker_indexes

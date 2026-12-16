@@ -79,6 +79,14 @@ class SandboxdConfig:
     seccomp_dir: str
     managed_database_enabled: bool = False
     migration_agent_idle_seconds: int = 120
+    memory_budget_percent: int = 70
+    cpu_budget_percent: int = 80
+    warm_pool_size: int = 0
+    cgroup_parent: str | None = None
+    checkpoint_enabled: bool = False
+    resident_enabled: bool = True
+    preload_python: bool = False
+    adaptive_pool: bool = False
 
     @classmethod
     def from_env(cls) -> "SandboxdConfig":
@@ -124,6 +132,14 @@ class SandboxdConfig:
             max_file_bytes=_env_int("SANDBOXD_MAX_FILE_BYTES", 256 * 1024 * 1024, minimum=1024),
             max_stdout_bytes=_env_int("SANDBOXD_MAX_STDOUT_BYTES", 256 * 1024, minimum=16 * 1024),
             max_active=_env_int("SANDBOXD_MAX_ACTIVE", 20, minimum=1, maximum=1024),
+            memory_budget_percent=_env_int("SANDBOXD_MEMORY_BUDGET_PERCENT", 70, minimum=1, maximum=100),
+            cpu_budget_percent=_env_int("SANDBOXD_CPU_BUDGET_PERCENT", 80, minimum=1, maximum=100),
+            resident_enabled=os.getenv('SANDBOXD_RESIDENT_ENABLED', 'true').lower() == 'true',
+            preload_python=os.getenv('SANDBOXD_PRELOAD_PYTHON', 'false').lower() == 'true',
+            adaptive_pool=os.getenv('SANDBOXD_ADAPTIVE_POOL', 'true').lower() == 'true',
+            warm_pool_size=_env_int("SANDBOXD_WARM_POOL_SIZE", 0, maximum=32),
+            cgroup_parent=os.getenv("SANDBOXD_CGROUP_PARENT") or None,
+            checkpoint_enabled=os.getenv("SANDBOXD_CHECKPOINT_ENABLED", "false").lower() == "true",
             workspace_uid=(os.environ.get("SANDBOXD_WORKSPACE_UID") or "65532:65532").strip(),
             reconcile_on_start=os.environ.get("SANDBOXD_RECONCILE_ON_START", "true").strip().casefold() != "false",
             reconcile_grace_seconds=_env_int("SANDBOXD_RECONCILE_GRACE_SECONDS", 300, minimum=0),

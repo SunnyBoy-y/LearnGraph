@@ -28,6 +28,8 @@ DATABASE_LABEL = "io.learngraph.primary-database"
 DATABASE_CAPABILITY = "sqlite-postgresql-v1"
 TOPOLOGY_LABEL = "io.learngraph.app-topology"
 COMBINED_TOPOLOGY = "combined-preview-v1"
+OFFICIAL_REPOSITORY = "SunnyBoy-y/LearnGraph"
+OFFICIAL_IMAGE = "ghcr.io/sunnyboy-y/learngraph"
 
 
 def version(value: str) -> tuple[int, ...]:
@@ -102,11 +104,17 @@ class Agent:
         self.compose_files = compose_files or ["docker-compose.yml", "docker-compose.updater.yml"]
         self.lock = threading.RLock()
         self.check_lock = threading.Lock()
-        self.state = json.loads(self.state_file.read_text(encoding="utf-8")) if self.state_file.exists() else {
-            "service_enabled": True, "auto_install": False, "releases": [], "checked_at": None,
-            "etag": None, "check_error": None, "jobs": [], "failed_versions": [],
-        }
-        self.state.setdefault("service_enabled", True)
+        if self.state_file.exists():
+            self.state = json.loads(self.state_file.read_text(encoding="utf-8"))
+            self.state.setdefault("service_enabled", True)
+        else:
+            # Seed the first deployment only. The administrator owns subsequent changes.
+            initial = os.environ.get('LEARNGRAPH_UPDATE_SERVICE_ENABLED', '').strip().casefold()
+            self.state = {
+                "service_enabled": initial not in {"0", "false", "off", "no"},
+                "auto_install": False, "releases": [], "checked_at": None,
+                "etag": None, "check_error": None, "jobs": [], "failed_versions": [],
+            }
         if self.state.get("repository", repository).casefold() != repository.casefold():
             raise ValueError("已有更新器状态属于其他 GitHub 仓库，请先在宿主机完成部署迁移")
         self.state["repository"] = repository
@@ -124,7 +132,8 @@ class Agent:
         self.private.chmod(0o700)
 
     def save(self) -> None:
-        atomic_json(self.state_file, self.state)
+        with self.lock:
+            atomic_json(self.state_file, self.state)
 
     def configure_sidecar(self) -> None:
         self.override = self.state_dir / "images.json"
@@ -149,6 +158,7 @@ class Agent:
                     continue
             raise UpdateError("更新器挂载的 Compose 文件与部署目录不一致")
         self.host_root = host
+        self.timeout = max(self.timeout, int(os.environ.get('LEARNGRAPH_CONTAINER_STARTUP_TIMEOUT') or 600))
 
     def command_environment(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -243,6 +253,8 @@ class Agent:
             latest['image'] = f"{self.image}:{latest['version']}"
         image_pending = bool(has_update and latest["version"] == state.get("pending_image"))
         service_enabled = bool(state.get("service_enabled", True))
+        if image_pending and service_enabled and not state['check_error'] and state.get('source_revision'):
+            latest['source_revision'] = state['source_revision']
         result = {"enabled": service_enabled, "service_enabled": service_enabled, "check_only": not service_enabled,
                   "runtime_mode": "docker", "optional_backup": True, "repository": self.repository, "current": current,
                   "latest": latest, "has_update": has_update and not image_pending, "image_pending": image_pending,
@@ -263,13 +275,30 @@ class Agent:
                 raise ValueError('Invalid stable tag')
             return {'version': tag, 'url': url, 'notes': '', 'published_at': None}
 
+    def release_revision(self, tag: str) -> str | None:
+        # Only the default public channel supports a manual source build. Resolve
+        # the tag server-side so the confirmation identifies immutable content.
+        if (self.repository != OFFICIAL_REPOSITORY or self.image != OFFICIAL_IMAGE
+                or not VERSION.fullmatch(tag)):
+            return None
+        request = Request(f'https://api.github.com/repos/{self.repository}/commits/refs/tags/{tag}',
+                          headers={'Accept': 'application/vnd.github.sha', 'User-Agent': 'LearnGraph-Updater'})
+        try:
+            with urlopen(request, timeout=6) as response:
+                revision = response.read(64).decode('ascii').strip()
+            return revision if re.fullmatch('[0-9a-f]{40}', revision) else None
+        except (OSError, ValueError):
+            return None
+
     def check(self) -> None:
         # One conditional request at a time, including manual checks.
         with self.check_lock:
             headers = {"Accept": "application/vnd.github+json", "User-Agent": "LearnGraph-Updater",
                        "X-GitHub-Api-Version": "2022-11-28"}
-            if self.state.get("etag"):
-                headers["If-None-Match"] = self.state["etag"]
+            releases = self.state['releases']
+            etag = self.state.get('etag')
+            if etag:
+                headers["If-None-Match"] = etag
             if os.environ.get("LEARNGRAPH_UPDATE_GITHUB_TOKEN"):
                 headers["Authorization"] = "Bearer " + os.environ["LEARNGRAPH_UPDATE_GITHUB_TOKEN"]
             try:
@@ -290,8 +319,7 @@ class Agent:
                                          "url": f"https://github.com/{self.repository}/releases/tag/{tag}",
                                          "published_at": release.get("published_at")})
                     releases.sort(key=lambda item: version(item["version"]), reverse=True)
-                    with self.lock:
-                        self.state.update(releases=releases, etag=response.headers.get("ETag"))
+                    etag = response.headers.get("ETag")
             except HTTPError as exc:
                 if exc.code != 304:
                     try:
@@ -303,28 +331,33 @@ class Agent:
                             self.state.update(check_error=f"GitHub Release 检查失败（HTTP {exc.code}）", checked_at=now())
                             self.save()
                         return
-                    with self.lock:
-                        self.state.update(releases=[latest], etag=None)
+                    releases, etag = [latest], None
             except (URLError, OSError, ValueError, TypeError, AttributeError):
                 with self.lock:
                     self.state.update(check_error="GitHub Release 检查失败，请检查网络", checked_at=now())
                     self.save()
                 return
             pending = None
-            if self.state["releases"]:
-                tag = self.state["releases"][0]["version"]
+            if releases:
+                tag = releases[0]["version"]
                 try:
-                    if version(tag) > version(self.current()["version"]):
+                    probe = version(tag) > version(self.current()["version"])
+                except (UpdateError, ValueError):
+                    # The sidecar may start before the application on a fresh stack.
+                    probe = True
+                try:
+                    if probe:
                         self.command(["manifest", "inspect", f"{self.image}:{tag}"], 12)
                 except UpdateError as exc:
                     # Only a definitive missing tag should suppress installation.
                     # Registry timeouts may still allow a pull via the daemon.
                     if exc.status == 404:
                         pending = tag
-                except ValueError:
-                    pass
+            revision = self.release_revision(pending) if pending else None
             with self.lock:
-                self.state.update(check_error=None, checked_at=now(), pending_image=pending)
+                # Never expose the new tag with the previous release's readiness.
+                self.state.update(releases=releases, etag=etag, check_error=None, checked_at=now(),
+                                  pending_image=pending, source_revision=revision)
                 self.save()
 
     def active(self) -> bool:
@@ -346,7 +379,8 @@ class Agent:
             }
 
     def submit(self, target: str | None = None, rollback_id: str | None = None,
-               request_id: str | None = None, *, backup_before_update: bool = True) -> dict:
+               request_id: str | None = None, *, backup_before_update: bool = True,
+               source_revision: str | None = None) -> dict:
         if type(backup_before_update) is not bool or (rollback_id and not backup_before_update):
             raise UpdateError("Invalid backup_before_update", 422)
         with self.lock:
@@ -358,6 +392,12 @@ class Agent:
                 raise UpdateError("Docker 更新服务已关闭，请在「设置 → 关于 → 版本与更新」中开启", 503)
             if self.active():
                 raise UpdateError("已有更新任务正在运行")
+            if source_revision is not None:
+                if (rollback_id or not isinstance(source_revision, str) or not re.fullmatch('[0-9a-f]{40}', source_revision)
+                        or source_revision != self.state.get('source_revision') or target != self.state.get('pending_image')
+                        or not self.state['releases'] or self.state['releases'][0]['version'] != target
+                        or self.repository != OFFICIAL_REPOSITORY or self.image != OFFICIAL_IMAGE):
+                    raise UpdateError('Release 构建来源已变化，请重新检查更新')
             rollback = None
             if rollback_id:
                 rollback = next((j for j in self.state["jobs"] if j["id"] == rollback_id and j["status"] == "succeeded"), None)
@@ -366,7 +406,7 @@ class Agent:
                 target = rollback["previous_version"]
                 # A deliberate downgrade must not be undone by the next poll.
                 self.state["auto_install"] = False
-            elif target and target == self.state.get("pending_image"):
+            elif target and target == self.state.get("pending_image") and not source_revision:
                 raise UpdateError("该版本的 Docker 镜像尚未就绪，请稍后重新检查更新")
             elif self.state.get('check_error'):
                 raise UpdateError('请先重新检查 GitHub Release，不能使用过期的版本列表升级')
@@ -375,6 +415,8 @@ class Agent:
             job = {"id": secrets.token_hex(12), "request_id": request_id, "target_version": target,
                    "kind": "rollback" if rollback else "update", "status": "queued", "created_at": now(),
                    "message": "任务已排队", "rollback_id": rollback_id, "backup_before_update": backup_before_update}
+            if source_revision:
+                job['source_revision'] = source_revision
             self.state["jobs"].append(job)
             self.save()  # Persist acceptance before the HTTP response / worker.
             threading.Thread(target=self.execute, args=(job["id"],), daemon=True).start()
@@ -528,6 +570,33 @@ finally:
         except Exception:
             self.phase(job, "rollback_failed", "回滚失败，已保留原镜像，请管理员在宿主机检查")
 
+    def prepare_image(self, job: dict) -> dict:
+        tag = job['target_version']
+        revision = job.get('source_revision')
+        if not revision:
+            self.phase(job, 'pulling', '正在下载版本镜像（旧服务继续运行）')
+            reference = f'{self.image}:{tag}'
+            self.command(['pull', reference], 1800)
+            return self.image_info(reference)
+
+        self.phase(job, 'building', f'正在从 Release {tag} 构建镜像，原服务继续运行')
+        if self.release_revision(tag) != revision:
+            raise UpdateError('无法确认 Release 提交，请重新检查更新')
+        try:
+            image_id = self.command([
+                'build', '--load', '--quiet', '--build-arg', f'APP_VERSION={tag}',
+                '--label', f'org.opencontainers.image.revision={revision}',
+                f'https://github.com/{OFFICIAL_REPOSITORY}.git#{revision}',
+            ], 3600)
+        except UpdateError as exc:
+            raise UpdateError('Release 构建失败，请检查 Docker BuildKit、网络和磁盘空间，或等待发布镜像', 503) from exc
+        if not re.fullmatch('sha256:[0-9a-f]{64}', image_id):
+            raise UpdateError('构建未返回可验证的镜像 ID')
+        info = self.image_info(image_id)
+        if (info['Config'].get('Labels') or {}).get('org.opencontainers.image.revision') != revision:
+            raise UpdateError('构建镜像与确认的 Release 提交不匹配')
+        return info
+
     def execute(self, job_id: str) -> None:
         job = next(item for item in self.state["jobs"] if item["id"] == job_id)
         try:
@@ -546,10 +615,7 @@ finally:
             else:
                 if version(job["target_version"]) <= version(old_version):
                     raise UpdateError("升级目标必须高于当前版本；降级请使用部署历史回退")
-                self.phase(job, "pulling", "正在下载版本镜像（旧服务继续运行）")
-                reference = f"{self.image}:{job['target_version']}"
-                self.command(["pull", reference], 1800)
-                info = self.image_info(reference)
+                info = self.prepare_image(job)
                 labels = info["Config"].get("Labels") or {}
                 if labels.get("org.opencontainers.image.version") != job["target_version"]:
                     raise UpdateError("镜像版本标签与 Release 不匹配")
@@ -587,7 +653,7 @@ finally:
                 # before any mutation and never for a failed label validation.
                 if job['status'] == 'pulling' and isinstance(exc, UpdateError) and exc.status == 503:
                     message = '镜像尚未就绪或无法拉取，请检查仓库权限和网络。未切换服务，可稍后重试。'
-                elif job["kind"] == "update":
+                elif job["kind"] == "update" and job['status'] != 'building':
                     self.state["failed_versions"] = list(set(self.state["failed_versions"] + [job["target_version"]]))
                 job["error"] = message
                 self.save()
@@ -685,6 +751,7 @@ def handler(agent: Agent):
                     if rollback_id is not None and (not isinstance(rollback_id, str) or not re.fullmatch(r"[a-f0-9]{24}", rollback_id)):
                         raise UpdateError("Invalid rollback_id", 422)
                     return 202, agent.submit(target, rollback_id, request_id,
+                                             source_revision=body.get('source_revision'),
                                              backup_before_update=body.get("backup_before_update", True))
                 raise UpdateError("Not found or invalid payload", 422)
             except UpdateError as exc:
@@ -743,8 +810,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-dir", type=Path, default=Path.cwd())
     parser.add_argument('--sidecar', action='store_true', help='Keep image override in the updater state directory')
-    parser.add_argument("--repository", default="SunnyBoy-y/LearnGraph")
-    parser.add_argument("--image", default="ghcr.io/sunnyboy-y/learngraph")
+    parser.add_argument("--repository", default=OFFICIAL_REPOSITORY)
+    parser.add_argument("--image", default=OFFICIAL_IMAGE)
     parser.add_argument("--compose-file", action="append", help="Repeat in the original deployment order")
     parser.add_argument("--host", default="0.0.0.0", help="Container must reach this address; restrict with host firewall")
     parser.add_argument("--port", type=int, default=34116)
@@ -764,6 +831,8 @@ def main():
             return
         if args.sidecar:
             agent.configure_sidecar()
+        if not agent.state_file.exists():
+            agent.save()
         agent.recover()
         stop = threading.Event()
         server = ThreadingHTTPServer((args.host, args.port), handler(agent))

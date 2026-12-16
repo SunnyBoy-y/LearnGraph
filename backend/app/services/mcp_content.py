@@ -103,7 +103,7 @@ def invoke_content(manager, server_id: str, kind: str, identifier: str, argument
         if not isinstance(result, dict) or not isinstance(result.get("contents" if kind == "resource" else "messages"), list):
             raise AppError(502, "mcp_content_result_invalid", "MCP content result has an invalid shape")
         from app.services.mcp_result import redact_result
-        persisted = redact_result(manager, server, result)
+        persisted = redact_result(manager, server, result, adapter=adapter)
         result_bytes = _canonical_bytes(persisted)
         if len(result_bytes) > server.max_result_bytes:
             raise AppError(413, "mcp_result_too_large", "MCP content exceeds its result-size limit")

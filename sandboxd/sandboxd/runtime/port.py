@@ -33,6 +33,7 @@ class RuntimeCreateSpec:
     egress_network: str | None = None
     egress_proxy_url: str | None = None
     labels: dict[str, str] = field(default_factory=dict)
+    cpu_request: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

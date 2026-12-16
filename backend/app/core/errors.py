@@ -15,8 +15,10 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def handle_validation(request: Request, exc: RequestValidationError) -> JSONResponse:
         body = exc.body
-        if request.url.path.rstrip("/").endswith(("/location/weather", "/auth/register", "/native-launch-spec")) or isinstance(body, dict) and "client_location" in body:
-            # Invalid fields can echo a parent object containing position data.
+        path = request.url.path.rstrip("/")
+        if (path.endswith(("/location/weather", "/auth/register", "/mcp/servers", "/native-launch-spec"))
+                or "/mcp/servers/" in path or isinstance(body, dict) and "client_location" in body):
+            # Validation inputs can include a parent object with location or credentials.
             details = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]
             return JSONResponse(status_code=422, content={"detail": details}, headers={"Cache-Control": "no-store"})
         return await request_validation_exception_handler(request, exc)

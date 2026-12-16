@@ -30,7 +30,7 @@ const created = initializeEnvFile({ directory: repoRoot, label: 'root', repoRoot
 
 if (created) {
   console.log('')
-  console.log('📝 已自动生成根目录 .env（模板来自 .env.example，全部为注释掉的默认值）。')
+  console.log('📝 已从 .env.example 生成根目录 .env，Docker 更新服务默认开启。')
   console.log('   如需自定义（端口、LEARNGRAPH_HOST_ACCESS_MODE、LEARNGRAPH_MASTER_KEY 等），')
   console.log('   请编辑 .env 后重新运行；不编辑则继续使用 docker-compose.yml 内置默认值。')
   console.log('')

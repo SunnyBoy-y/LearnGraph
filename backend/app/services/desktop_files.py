@@ -32,6 +32,13 @@ def definitions():
 def root_for(runtime, session_id, *, verify=True):
     if not desktop_shell.enabled(runtime):
         raise AppError(403,'native_files_unavailable','Only the signed-in desktop owner can read native files')
+    # A project draft has no persisted session. Its file scope is the project itself.
+    if session_id.startswith('project:'):
+        root = desktop_projects.bound_project_root(
+            runtime.extensions.db, runtime.settings, runtime.workspace_id,
+            session_id.removeprefix('project:'), verify=verify,
+        )
+        return root, f'project:{root}'
     root = desktop_projects.session_project_root(runtime.extensions.db, runtime.settings, runtime.workspace_id, session_id, verify=verify)
     scope = f'project:{root}' if root is not None else 'terminal-workspace'
     return root or desktop_shell._login[1], scope
@@ -56,7 +63,8 @@ def list_directory(runtime, session_id, path='', *, show_hidden=False, offset=0,
 def worker_request(runtime,session_id,action,path='',**options):
     from app.services import desktop_file_io
     root,scope=root_for(runtime,session_id,verify=False)
-    name=desktop_file_io.normalize(path,allow_root=action in {'list','directory'})
+    allow_root = action in {'list', 'directory'} or (action == 'file_action' and options.get('operation') == 'mkdir')
+    name = desktop_file_io.normalize(path, allow_root=allow_root)
     db=getattr(runtime.extensions,'db',None)
     if db is not None: db.commit()
     value,data=desktop_file_io.request({'action':action,'root':str(root),'path':name,
@@ -117,6 +125,45 @@ def _reveal(path: str) -> None:
         subprocess.run(["/usr/bin/open", path], capture_output=True, timeout=30, check=True)
     else:
         os.startfile(path, 'explore')
+
+
+def read_editable_text(runtime, session_id, path):
+    metadata, data = worker_request(runtime, session_id, 'snapshot', path, limit_bytes=MAX_BYTES)
+    try:
+        content = data.decode('utf-8-sig')
+    except UnicodeError as exc:
+        raise AppError(422, 'native_code_encoding', 'Only UTF-8 text files can be edited') from exc
+    if '\0' in content:
+        raise AppError(422, 'native_code_encoding', 'Only UTF-8 text files can be edited')
+    return {'content': content, 'sha256': metadata['sha256']}
+
+
+def save_editable_text(runtime, session_id, path, expected_sha256, content):
+    from app.services import desktop_file_io
+    root, scope = root_for(runtime, session_id, verify=False)
+    runtime.extensions.db.commit()
+    result, _ = desktop_file_io.code_request({
+        'action': 'save_text', 'root': str(root), 'path': desktop_file_io.normalize(path),
+        'expected_sha256': expected_sha256, 'content': content,
+    })
+    if root_for(runtime, session_id, verify=False) != (root, scope):
+        raise AppError(409, 'native_workspace_changed', 'The selected project changed during editing')
+    return result
+
+
+def perform_file_action(runtime, session_id, path, operation, revision=None, new_name=None):
+    value, _ = worker_request(runtime, session_id, 'file_action', path, operation=operation,
+                              revision=revision, new_name=new_name)
+    if operation == 'open':
+        # Launch outside the short-lived worker job so the viewer stays open.
+        try:
+            if desktop_platform.runtime() == desktop_platform.MACOS:
+                subprocess.run(['/usr/bin/open', value['absolute_path']], capture_output=True, timeout=30, check=True)
+            else:
+                os.startfile(value['absolute_path'], 'open')
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise AppError(503, 'native_open_failed', 'Cannot open the file with the default application') from exc
+    return {'ok': True}
 
 
 def open_directory(runtime, session_id, path=''):

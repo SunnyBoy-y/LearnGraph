@@ -161,6 +161,22 @@ def test_skill_materialization_preserves_original_code_assets_and_binary(tmp_pat
     assert (cwd/'assets/data.bin').read_bytes() == b'\x00\xff\x80'
 
 
+def test_skill_staging_reports_quota_and_backend_failures():
+    from app.providers.remote.sandbox import SandboxBackendUnavailable, SandboxWorkspaceQuotaExceeded
+
+    agent = Mock()
+    agent.settings.sandbox_agent_file_bytes = 1024
+    agent._resolve_file_session.return_value = ('session', 'handle')
+    write = agent._runtime_backend.return_value.write_agent_file
+    for error, code in [(SandboxBackendUnavailable(), 'sandbox_backend_unavailable'),
+                        (SandboxWorkspaceQuotaExceeded(), 'sandbox_workspace_quota_exceeded')]:
+        write.side_effect = error
+        with pytest.raises(AppError) as failure:
+            materialize_skill_package(agent, 'chat', 'session', 'skills/package', [('scripts/run.py', b'pass')])
+        assert failure.value.code == code
+    agent._touch_session.assert_not_called()
+
+
 def test_public_mcp_never_receives_host_bridge_token(monkeypatch):
     from app.services.mcp_skills import MCPAndSkillService
     from app.core.config import Settings

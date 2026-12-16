@@ -6,7 +6,10 @@ import hashlib
 import json
 import mimetypes
 import re
+import threading
+import time
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -34,7 +37,9 @@ from app.services.session_workspace import BlobStore
 MAX_SKILL_FILE_BYTES = 2 * 1024 * 1024
 MAX_SKILL_PACKAGE_BYTES = 20 * 1024 * 1024
 MAX_SKILL_FILES = 200
-PATH_RE = re.compile(r"^[A-Za-z0-9._\-]+(?:/[A-Za-z0-9._\-]+)*$")
+SKILL_SCRIPT_SUFFIXES = frozenset({'.py', '.js', '.mjs', '.cjs'})
+DISCOVERY_LISTS = ('keywords', 'trigger_phrases', 'negative_phrases')
+PATH_RE = re.compile(r"[\w. -]+(?:/[\w. -]+)*")
 RESERVED_NAMES = {".", ".."}
 OFFICIAL_SKILL_FILE_SUFFIXES = frozenset(
     {
@@ -100,15 +105,17 @@ def normalize_skill_relative_path(path: str, *, allow_root: bool = False) -> str
             raise AppError(400, "invalid_skill_path", "Skill path may not contain '.' or '..'")
         if part.startswith("."):
             raise AppError(400, "invalid_skill_path", "Hidden path segments are not allowed")
+        if part.endswith((' ', '.')):
+            raise AppError(400, 'invalid_skill_path', 'Skill path segments cannot end with spaces or dots')
         parts.append(part)
     joined = "/".join(parts)
     if len(joined) > 500:
         raise AppError(400, "invalid_skill_path", "Skill path is too long")
-    if not PATH_RE.match(joined):
+    if not PATH_RE.fullmatch(joined):
         raise AppError(
             400,
             "invalid_skill_path",
-            "Skill path may only contain letters, digits, '.', '_', '-' and '/'",
+            "Skill paths support letters, digits, spaces, '.', '_', '-' and '/'",
         )
     # Reject Windows drive-like segments
     if ":" in joined:
@@ -122,16 +129,29 @@ def _strip_scalar_quotes(value: str) -> str:
     return value
 
 
+def is_skill_script(path: str) -> bool:
+    return path.startswith('scripts/') and PurePosixPath(path).suffix.casefold() in SKILL_SCRIPT_SUFFIXES
+
+
+def is_skill_resource(path: str) -> bool:
+    """Additional data files to retain alongside the importers' text formats."""
+    return path.startswith(('assets/', 'references/', 'templates/', 'data/')) or PurePosixPath(path).suffix.lower() in {
+        '.bin', '.csv', '.tsv', '.xml', '.toml', '.ini', '.css', '.html', '.svg', '.png', '.jpg',
+        '.jpeg', '.webp', '.gif', '.pdf', '.xlsx', '.docx', '.pptx', '.ttf', '.otf', '.woff', '.woff2',
+    }
+
+
 def parse_skill_md_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """Frontmatter reader for the common Agent Skills subset.
 
     Handles top-level ``key: value`` pairs, matched quotes, and folded/literal
     multi-line scalars (``>`` / ``|`` and their ``-``/``+`` chomping variants).
-    Nested mappings and lists (e.g. ``metadata:`` children) are skipped instead
+    Supports inline and block lists for discovery phrases. Nested mappings are skipped instead
     of being mis-read as top-level keys.  Full YAML is intentionally out of
     scope for this trusted parser.
     """
 
+    text = text.removeprefix('\ufeff')
     if not text.startswith("---"):
         return {}, text
     lines = text.splitlines()
@@ -155,6 +175,22 @@ def parse_skill_md_frontmatter(text: str) -> tuple[dict[str, Any], str]:
         key, _, value = line.partition(":")
         key = key.strip()
         value = value.strip()
+        if key in DISCOVERY_LISTS:
+            index += 1
+            if value:
+                items = re.split(r'[,，]', value.removeprefix('[').removesuffix(']'))
+            else:
+                items = []
+                while index < len(lines):
+                    item = lines[index].strip()
+                    if item and not item.startswith(('- ', '#')):
+                        break
+                    if item.startswith('- '):
+                        items.append(item[2:])
+                    index += 1
+            phrases = [_strip_scalar_quotes(item.strip()).strip()[:100] for item in items[:24]]
+            meta[key] = list(dict.fromkeys(phrase for phrase in phrases if phrase))
+            continue
         if value in {">", ">-", ">+", "|", "|-", "|+"}:
             style = value[0]
             block: list[str] = []
@@ -963,10 +999,16 @@ def _official_skill_source_dir(spec: OfficialSkillSpec) -> Path | None:
     return None
 
 
-# Bounded cache so per-turn official-skill refresh does not re-read the tree
-# on every Agent stream. Keyed by (resolved dir, newest file mtime); rebuilt
-# lazily and capped to a single entry.
-_OFFICIAL_PACKAGE_CACHE: dict[tuple[str, int], dict[str, bytes]] = {}
+@lru_cache(maxsize=512)
+def _read_official_file(path: Path, mtime_ns: int, size: int) -> bytes:
+    # Cache individual versions across all packages. A sibling's newer mtime
+    # must not mask changes or removals elsewhere in the tree.
+    data = path.read_bytes()
+    if len(data) != size or path.stat().st_mtime_ns != mtime_ns:
+        raise AppError(409, 'official_skill_changed', 'Official Skill changed while loading. Retry the refresh.')
+    if len(data) > MAX_SKILL_FILE_BYTES:
+        raise AppError(400, 'official_skill_file_too_large', f'Official skill file {path.name} exceeds the 2 MB limit')
+    return data
 
 
 def official_skill_package_files(spec: OfficialSkillSpec) -> dict[str, bytes]:
@@ -981,38 +1023,18 @@ def official_skill_package_files(spec: OfficialSkillSpec) -> dict[str, bytes]:
     root = _official_skill_source_dir(spec)
     if root is None:
         return {"SKILL.md": official_skill_md(spec).encode("utf-8")}
-    try:
-        source_files = [
-            path
-            for path in root.rglob("*")
-            if path.is_file()
-            and is_official_skill_package_path(path.relative_to(root).as_posix())
-        ]
-        mtime = max((path.stat().st_mtime_ns for path in source_files), default=0)
-    except OSError:
-        mtime = 0
-    key = (str(root), mtime)
-    cached = _OFFICIAL_PACKAGE_CACHE.get(key)
-    if cached is not None:
-        return dict(cached)
     files: dict[str, bytes] = {}
-    for path in sorted(source_files):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(root).as_posix()
-        data = path.read_bytes()
-        if len(data) > MAX_SKILL_FILE_BYTES:
-            raise AppError(
-                400,
-                "official_skill_file_too_large",
-                f"Official skill file {rel} exceeds the 2 MB limit",
-            )
-        files[rel] = data
+    try:
+        for path in sorted(root.rglob('*')):
+            rel = path.relative_to(root).as_posix()
+            if is_official_skill_package_path(rel) and path.is_file():
+                stat = path.stat()
+                files[rel] = _read_official_file(path, stat.st_mtime_ns, stat.st_size)
+    except OSError as exc:
+        raise AppError(503, 'official_skill_unreadable', f'Could not load official skill {spec.key}') from exc
     if "SKILL.md" not in files:
         files["SKILL.md"] = official_skill_md(spec).encode("utf-8")
-    _OFFICIAL_PACKAGE_CACHE.clear()
-    _OFFICIAL_PACKAGE_CACHE[key] = files
-    return dict(files)
+    return files
 
 
 def _official_package_hash(files: dict[str, bytes]) -> str:
@@ -1023,6 +1045,11 @@ def _official_package_hash(files: dict[str, bytes]) -> str:
     return hashlib.sha256(_canonical_bytes(payload)).hexdigest()
 
 
+def _content_hash(entries: list[tuple[str, str, int]]) -> str:
+    payload = [{'path': path, 'sha256': digest, 'size': size} for path, digest, size in sorted(entries)]
+    return hashlib.sha256(_canonical_bytes(payload)).hexdigest()
+
+
 def ensure_official_skill_package(
     db: Session,
     workspace_id: str,
@@ -1030,6 +1057,9 @@ def ensure_official_skill_package(
     *,
     actor_id: str = "system-policy",
     settings: Settings | None = None,
+    _installed=None,
+    _grants=None,
+    _source=None,
 ) -> SkillRecord:
     """Install/refresh one official skill and keep its durable system grant.
 
@@ -1046,8 +1076,7 @@ def ensure_official_skill_package(
         spec = official_skill_spec(spec)
     resolved_settings = settings or get_settings()
     service = SkillPackageService(db, workspace_id, actor_id, resolved_settings)
-    files = official_skill_package_files(spec)
-    package_hash = _official_package_hash(files)
+    files, package_hash, expected_hash = _source or _official_source(spec)
     script_basenames = sorted(
         path.rsplit("/", 1)[-1]
         for path in files
@@ -1067,7 +1096,7 @@ def ensure_official_skill_package(
         "required_tools": list(spec.required_tools),
         "scripts": script_basenames,
     }
-    existing = db.scalar(
+    existing = _installed.get(spec.key) if _installed is not None else db.scalar(
         select(SkillRecord).where(
             SkillRecord.workspace_id == workspace_id,
             SkillRecord.skill_key == spec.key,
@@ -1113,19 +1142,17 @@ def ensure_official_skill_package(
         skill.origin_hash = package_hash
     else:
         skill = existing
-        # Refresh only when any shipped file changes or the body was lost.
-        if skill.origin_hash != package_hash or not (skill.instructions_markdown or "").strip():
+        # Older updates could retain the new origin hash while dropping every
+        # file below a directory marker. Compare the actual installed tree too.
+        if (skill.origin_hash != package_hash or skill.content_hash != expected_hash
+                or not (skill.instructions_markdown or "").strip()):
             service.write_official_package_files(skill, files)
             skill.origin_hash = package_hash
-            # Merge capability metadata (category/keywords/scripts) so older
-            # rows created before these fields existed stay current.
-            manifest = dict(skill.manifest_json or {})
-            manifest.update({**manifest_meta, "description": spec.description})
-            skill.manifest_json = manifest
 
     # Keep curated metadata current even when the shipped package body did not
     # change. This matters when a new built-in tool is added to an already-
     # installed official skill.
+    skill.version = spec.version
     skill.required_tools = list(spec.required_tools)
     if spec.required_permissions:
         skill.required_permissions = list(spec.required_permissions)
@@ -1149,7 +1176,7 @@ def ensure_official_skill_package(
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-    active = list(
+    active = _grants.get(skill.id, []) if _grants is not None else list(
         db.scalars(
             select(ExtensionPermissionGrant).where(
                 ExtensionPermissionGrant.workspace_id == workspace_id,
@@ -1203,8 +1230,31 @@ def ensure_official_skill_package(
     if spec.category:
         report["category"] = spec.category
     skill.validation_report = report
-    db.flush()
+    if _installed is None:
+        db.flush()
     return skill
+
+
+def _official_source(spec):
+    files = official_skill_package_files(spec)
+    expected = _content_hash([(path, hashlib.sha256(data).hexdigest(), len(data))
+                              for path, data in files.items()])
+    return files, _official_package_hash(files), expected
+
+
+_source_lock = threading.Lock()
+_source_snapshot = None
+
+
+def _shipped_sources():
+    """Coalesce concurrent on-disk scans, never cache installed rows or grants."""
+    global _source_snapshot
+    with _source_lock:
+        if (_source_snapshot is None or time.monotonic() >= _source_snapshot[0]
+                or _source_snapshot[1] is not OFFICIAL_SKILLS):
+            packages = {spec.key: _official_source(spec) for spec in OFFICIAL_SKILLS}
+            _source_snapshot = time.monotonic() + 2, OFFICIAL_SKILLS, packages
+        return _source_snapshot[2]
 
 
 def ensure_official_skill_packages(
@@ -1216,12 +1266,31 @@ def ensure_official_skill_packages(
 ) -> list[SkillRecord]:
     """Install/refresh every official skill for a workspace (idempotent)."""
 
-    return [
+    from app.domain.extension_models import ExtensionPermissionGrant
+
+    sources = _shipped_sources()
+    installed = {row.skill_key: row for row in db.scalars(select(SkillRecord).where(
+        SkillRecord.workspace_id == workspace_id,
+        SkillRecord.skill_key.in_([spec.key for spec in OFFICIAL_SKILLS]),
+    ))}
+    grants = {}
+    if installed:
+        for grant in db.scalars(select(ExtensionPermissionGrant).where(
+            ExtensionPermissionGrant.workspace_id == workspace_id,
+            ExtensionPermissionGrant.subject_type == "skill",
+            ExtensionPermissionGrant.subject_id.in_([row.id for row in installed.values()]),
+            ExtensionPermissionGrant.status == "active",
+        )):
+            grants.setdefault(grant.subject_id, []).append(grant)
+    skills = [
         ensure_official_skill_package(
-            db, workspace_id, spec, actor_id=actor_id, settings=settings
+            db, workspace_id, spec, actor_id=actor_id, settings=settings,
+            _installed=installed, _grants=grants, _source=sources[spec.key],
         )
         for spec in OFFICIAL_SKILLS
     ]
+    db.flush()
+    return skills
 
 
 class SkillPackageService:
@@ -1260,16 +1329,8 @@ class SkillPackageService:
 
     def _recompute_package_state(self, skill: SkillRecord) -> None:
         files = [item for item in self._files_for_skill(skill.id) if not item.is_directory]
-        payload = [
-            {"path": item.relative_path, "sha256": item.blob_sha256, "size": item.size_bytes}
-            for item in sorted(files, key=lambda row: row.relative_path)
-        ]
-        content_hash = hashlib.sha256(_canonical_bytes(payload)).hexdigest()
-        has_scripts = any(
-            item.relative_path == "scripts"
-            or item.relative_path.startswith("scripts/")
-            for item in self._files_for_skill(skill.id)
-        )
+        content_hash = _content_hash([(item.relative_path, item.blob_sha256, item.size_bytes) for item in files])
+        has_scripts = any(is_skill_script(item.relative_path) for item in files)
         skill.content_hash = content_hash
         skill.has_scripts = has_scripts
         skill.package_format = "skill_md_v1"
@@ -1280,6 +1341,8 @@ class SkillPackageService:
             skill.required_permissions = list(
                 dict.fromkeys([*(skill.required_permissions or []), "sandbox.execute"])
             )
+        elif not has_scripts and not is_official_skill_record(skill):
+            skill.required_permissions = [p for p in skill.required_permissions or [] if p != 'sandbox.execute']
         skill_md = next((item for item in files if item.relative_path == "SKILL.md"), None)
         if skill_md is not None:
             try:
@@ -1289,16 +1352,17 @@ class SkillPackageService:
             except UnicodeDecodeError:
                 text = ""
             meta, body = parse_skill_md_frontmatter(text)
-            if meta.get("name"):
-                skill.name = str(meta["name"])[:160]
-            if body:
-                skill.instructions_markdown = body[:20_000]
-            elif text:
-                skill.instructions_markdown = text[:20_000]
+            display_name = (skill.manifest_json or {}).get('display_name') or meta.get('name')
+            if display_name:
+                skill.name = str(display_name)[:160]
+            skill.instructions_markdown = (body or text)[:20_000]
             description = str(meta.get("description") or "")
             # Merge instead of replace so provenance keys written at install
             # time (e.g. "github", "market_id") survive package recomputes.
             manifest = dict(skill.manifest_json or {})
+            if not is_official_skill_record(skill):
+                for key in DISCOVERY_LISTS:
+                    manifest[key] = meta.get(key, [])
             manifest.update(
                 {
                     "schema_version": "1.0",
@@ -1340,18 +1404,14 @@ class SkillPackageService:
         The caller recomputes ``origin_hash`` after this call.
         """
 
-        wanted = set(files)
-        existing = {row.relative_path for row in self._files_for_skill(skill.id)}
-        for rel, data in files.items():
-            self._write_file_bytes(skill, rel, data, invalidate=False)
-        for rel in sorted(existing - wanted):
-            for row in [
-                item
-                for item in self._files_for_skill(skill.id)
-                if item.relative_path == rel or item.relative_path.startswith(rel + "/")
-            ]:
+        directories = {str(parent) for path in files for parent in PurePosixPath(path).parents}
+        for row in self._files_for_skill(skill.id):
+            wanted = directories if row.is_directory else files
+            if row.relative_path not in wanted:
                 self.db.delete(row)
         self.db.flush()
+        for rel, data in files.items():
+            self._write_file_bytes(skill, rel, data, invalidate=False)
         self._recompute_package_state(skill)
 
     def create_package(self, payload: SkillPackageCreateRequest) -> SkillRecord:
@@ -1372,6 +1432,8 @@ class SkillPackageService:
         # Keep frontmatter single-line so the lightweight parser can read name/description.
         # Body uses the full Agent Skill layout (when-to-use / instructions / steps / examples).
         safe_description = " ".join(description.split())[:500]
+        first_step = ('Use `lg_skill_run_script` with `script_path="scripts/hello.py"` and `argv_extra=[]`.'
+                      if payload.with_sample_script else '...')
         skill_md = (
             f"---\n"
             f"name: {payload.skill_key}\n"
@@ -1388,7 +1450,7 @@ class SkillPackageService:
             f"3. Follow the steps below; {execution_rule}.\n"
             f"4. Summarize outcomes and remaining risks.\n\n"
             f"## Steps\n"
-            f"1. ...\n"
+            f"1. {first_step}\n"
             f"2. ...\n"
             f"3. ...\n\n"
             f"## Examples\n"
@@ -1418,6 +1480,7 @@ class SkillPackageService:
                     "schema_version": "1.0",
                     "kind": "agent_skill_package",
                     "name": name,
+                    "display_name": name,
                     "description": description,
                 },
                 manifest_hash="",
@@ -1620,18 +1683,7 @@ class SkillPackageService:
         )
         if existing is not None:
             raise AppError(409, "skill_path_exists", "Skill path already exists")
-        self.db.add(
-            SkillPackageFile(
-                workspace_id=self.workspace_id,
-                skill_id=skill.id,
-                relative_path=path,
-                blob_sha256="",
-                size_bytes=0,
-                mime_type="inode/directory",
-                is_directory=True,
-            )
-        )
-        self.db.flush()
+        self._ensure_dir_marker(skill, path)
         self._recompute_package_state(skill)
         self.db.commit()
         return self.list_files(skill.id)
@@ -1664,6 +1716,10 @@ class SkillPackageService:
             issues.append("Package exceeds 20 MB total size limit")
         if len([item for item in files if not item.is_directory]) > MAX_SKILL_FILES:
             issues.append("Package exceeds file count limit")
+        if not skill.has_scripts and any(item.relative_path.startswith('scripts/') and not item.is_directory for item in files):
+            issues.append('No supported entry point under scripts/. Use .py, .js, .mjs or .cjs.')
+        if (skill.validation_report or {}).get('skipped_entry_count') or (skill.validation_report or {}).get('skipped_file_count'):
+            issues.append('Import skipped files. Review the import report for missing package resources.')
         return SkillValidateResponse(
             skill_id=skill.id,
             ok=not issues,
@@ -1719,8 +1775,13 @@ class SkillPackageService:
         invalidate: bool,
     ) -> SkillPackageFile:
         path = normalize_skill_relative_path(relative_path)
-        files = [item for item in self._files_for_skill(skill.id) if not item.is_directory]
+        entries = self._files_for_skill(skill.id)
+        files = [item for item in entries if not item.is_directory]
         existing = next((item for item in files if item.relative_path == path), None)
+        if existing is None and any(
+            item.relative_path == path or item.relative_path.startswith(path + '/') for item in entries
+        ):
+            raise AppError(409, 'skill_path_exists', 'A directory already exists at this path')
         other_total = sum(item.size_bytes for item in files if item.relative_path != path)
         if other_total + len(data) > MAX_SKILL_PACKAGE_BYTES:
             raise AppError(400, "skill_package_too_large", "Skill package exceeds 20 MB limit")
@@ -1763,6 +1824,8 @@ class SkillPackageService:
             )
         )
         if existing is not None:
+            if not existing.is_directory:
+                raise AppError(409, 'skill_path_exists', 'A file already exists at this directory path')
             return
         parent = str(PurePosixPath(path).parent)
         if parent and parent != ".":

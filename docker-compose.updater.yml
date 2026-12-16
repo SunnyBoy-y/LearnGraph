@@ -1,6 +1,8 @@
 # First run `python -m updater --init-only` on the Docker host.
 # Add this override to the SAME Compose files used by the original deployment.
 services:
+  release-updater:
+    profiles: ["external-updater-disabled"]
   app:
     environment:
       LEARNGRAPH_UPDATE_AGENT_URL: ${LEARNGRAPH_UPDATE_AGENT_URL:-http://host.docker.internal:34116}

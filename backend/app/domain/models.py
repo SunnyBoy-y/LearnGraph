@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import json
+import zlib
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -779,6 +782,38 @@ class MessagePartRecord(Base, TimestampMixin, WorkspaceScopedMixin):
     data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
 
+class StreamReplayJSON(TypeDecorator):
+    """Compress large replay snapshots only. Legacy JSON rows remain directly readable."""
+
+    impl = JSON
+    cache_ok = True
+    marker = "_lg_event_zlib_v1"
+    max_bytes = 16 * 1024 * 1024
+
+    def process_bind_param(self, value, dialect):
+        if dialect.name != "sqlite" or not isinstance(value, dict):
+            return value
+        # Most records are small, frequent deltas. Skip a second JSON encoding for them.
+        if "answer_parts" not in value and "provider_trace" not in value and not (
+            isinstance(value.get("part"), dict) and "content" in value["part"]
+        ):
+            return value
+        raw = json.dumps(value, separators=(",", ":")).encode()
+        if not 8192 <= len(raw) <= self.max_bytes:
+            return value
+        packed = base64.b64encode(zlib.compress(raw, 1)).decode("ascii")
+        return {self.marker: packed} if len(packed) < len(raw) * 0.8 else value
+
+    def process_result_value(self, value, dialect):
+        if not isinstance(value, dict) or set(value) != {self.marker}:
+            return value
+        decoder = zlib.decompressobj()
+        raw = decoder.decompress(base64.b64decode(value[self.marker], validate=True), self.max_bytes + 1)
+        if not decoder.eof or decoder.unused_data or len(raw) > self.max_bytes:
+            raise ValueError("Invalid compressed stream snapshot")
+        return json.loads(raw)
+
+
 class MessageStreamEvent(Base, WorkspaceScopedMixin):
     __tablename__ = "message_stream_events"
     __table_args__ = (
@@ -801,7 +836,11 @@ class MessageStreamEvent(Base, WorkspaceScopedMixin):
     )
     sequence: Mapped[int] = mapped_column(Integer)
     event_type: Mapped[str] = mapped_column(String(80), index=True)
-    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # The migration and restore paths inspect the public JSON type, including
+    # archives. PostgreSQL also needs to decode transferred SQLite snapshots.
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(StreamReplayJSON(), "sqlite", "postgresql"), default=dict,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 

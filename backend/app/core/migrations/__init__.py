@@ -628,6 +628,21 @@ def _mcp_connection_settings(connection: Connection) -> None:
         connection.exec_driver_sql("ALTER TABLE mcp_servers ADD COLUMN connection_json JSON")
 
 
+def _queued_turn_leases(connection: Connection) -> None:
+    from app.domain.queued_turn_models import QueuedChatTurn
+
+    table = QueuedChatTurn.__table__
+    inspector = inspect(connection)
+    if not inspector.has_table(table.name):
+        table.create(connection)
+        return
+    columns = {column['name'] for column in inspector.get_columns(table.name)}
+    for name in ('request_hash', 'claim_token', 'claim_expires_at'):
+        if name not in columns:
+            type_sql = table.c[name].type.compile(dialect=connection.dialect)
+            connection.exec_driver_sql(f'ALTER TABLE queued_chat_turns ADD COLUMN {name} {type_sql}')
+
+
 MIGRATIONS = (
     SchemaMigration("0001_memory_foundation", "Create event-store FTS projection", _memory_foundation),
     SchemaMigration(
@@ -787,6 +802,7 @@ MIGRATIONS = (
         "v1.31.0", "MCP connection preferences and encrypted HTTP headers",
         _mcp_connection_settings,
     ),
+    SchemaMigration("v1.32.0", "Queued chat request fingerprints and dispatch leases", _queued_turn_leases),
 )
 
 # Two previously shipped images used v1.21.0 for unrelated migrations.

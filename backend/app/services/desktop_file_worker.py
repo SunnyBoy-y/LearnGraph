@@ -213,6 +213,7 @@ def stage_skill(root,request):
                 raise FileFailure('skill_package_integrity_failed','Skill package bytes failed integrity validation')
         target_in(root,package)
         if final.exists(): raise FileFailure('native_package_exists','Native Skill destination already exists')
+        create_input_parents(root, target_in(root, 'outputs'))
         temporary.rename(final)
         complete=True
         cwd=final if request.get('cwd_mode','package')=='package' else root
@@ -306,6 +307,88 @@ def file_range(root,name,request):
         raise FileFailure('native_file_snapshot_unavailable','The live file is busy, redirected or unreadable') from exc
 
 
+def trash_file(target):
+    if sys.platform == 'darwin':
+        script = 'on run argv\ntell application "Finder" to delete (POSIX file (item 1 of argv) as alias)\nend run'
+        subprocess.run(['/usr/bin/osascript', '-e', script, str(target)], check=True, capture_output=True, timeout=20)
+        return
+    if os.name != 'nt':
+        raise FileFailure('native_trash_unavailable', 'The system trash is unavailable')
+    from ctypes import wintypes
+
+    class FileOperation(ctypes.Structure):
+        _fields_ = [('hwnd', wintypes.HWND), ('operation', wintypes.UINT), ('source', wintypes.LPCWSTR),
+                    ('destination', wintypes.LPCWSTR), ('flags', wintypes.WORD), ('aborted', wintypes.BOOL),
+                    ('mappings', wintypes.LPVOID), ('title', wintypes.LPCWSTR)]
+
+    # SHFileOperation requires a double-NUL terminated list and a normal, absolute path.
+    path = display_path(str(target))
+    if path.startswith('\\\\') or len(path) >= 260:
+        raise FileFailure('native_trash_unavailable', 'The recycle bin is unavailable for this path')
+    source = ctypes.create_unicode_buffer(path + '\0')
+    # FO_DELETE, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI.
+    operation = FileOperation(operation=3, source=ctypes.cast(source, wintypes.LPCWSTR), flags=0x0054 | 0x400)
+    if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(operation)) or operation.aborted or target.exists():
+        raise FileFailure('native_trash_failed', 'Cannot move this file to the recycle bin')
+
+
+def validate_leaf_name(new_name):
+    try:
+        valid = new_name and relative_name(new_name) == new_name and '/' not in new_name
+    except FileFailure:
+        valid = False
+    if not valid:
+        raise FileFailure('native_name_invalid', 'Enter a single file name', 422)
+
+
+def rename_file(target, new_name):
+    validate_leaf_name(new_name)
+    destination = target.with_name(new_name)
+    if target.name == new_name:
+        return
+    if sys.platform == 'darwin':
+        # RENAME_EXCL prevents replacing a file created during the rename.
+        rename = ctypes.CDLL(None, use_errno=True).renamex_np
+        if rename(os.fsencode(target), os.fsencode(destination), 4):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+    elif os.name == 'nt':
+        target.rename(destination)  # Windows rename fails when the destination already exists.
+    else:
+        raise FileFailure('native_rename_unavailable', 'Native rename is unavailable')
+
+
+def file_action(root, name, request):
+    try:
+        target = target_in(root, name)
+        if request['operation'] == 'mkdir':
+            validate_leaf_name(request.get('new_name'))
+            if not target.is_dir():
+                raise FileFailure('native_directory_missing', 'The directory is unavailable', 404)
+            child = target / request['new_name']
+            child.mkdir()
+            return {'path': child.relative_to(root).as_posix()}, b''
+        info = target.lstat()
+        if not stat.S_ISREG(info.st_mode) or file_revision(info) != request.get('revision'):
+            raise FileFailure('session_file_changed', 'The file has changed. Refresh the file tree.')
+        action = request['operation']
+        if action == 'open':
+            return {'absolute_path': display_path(str(target))}, b''
+        if action == 'rename':
+            rename_file(target, request.get('new_name'))
+        elif action == 'delete':
+            trash_file(target)
+        else:
+            raise FileFailure('native_action_invalid', 'Unknown file action', 422)
+        return {}, b''
+    except FileExistsError as exc:
+        raise FileFailure('native_name_conflict', 'A file with this name already exists') from exc
+    except FileNotFoundError as exc:
+        raise FileFailure('session_file_not_found', 'The file no longer exists', 404) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise FileFailure('native_action_failed', 'Check file permissions and whether the file is in use') from exc
+
+
 def directory(root,name,request):
     target=target_in(root,name)
     if not root.exists() and not name:
@@ -332,7 +415,15 @@ def directory(root,name,request):
     if type(offset) is not int or not 0<=offset<=100000 or type(limit) is not int or not 1<=limit<=500:
         raise FileFailure('native_list_invalid','Invalid directory listing options',422)
     more=offset+limit<len(entries)
-    return {'path':name,'entries':entries[offset:offset+limit],'has_more':more,
+    page = entries[offset:offset+limit]
+    for row in page:
+        if row['kind'] == 'file':
+            # Windows DirEntry.stat omits the file identity. Stat only the displayed page.
+            try:
+                row['revision'] = file_revision((target / row['name']).lstat())
+            except OSError:
+                continue
+    return {'path':name,'entries':page,'has_more':more,
             'next_offset':offset+limit if more else None,'scan_truncated':truncated,'can_reveal':True},b''
 
 
@@ -411,7 +502,7 @@ def materialize(root,request):
 
 def dispatch(request):
     action=request.get('action')
-    if action not in {'snapshot','text','list','directory','materialize','stored_bytes','stat','range','prepare','runtime','stage_skill','prepare_skill'}:
+    if action not in {'file_action','snapshot','text','list','directory','materialize','stored_bytes','stat','range','prepare','runtime','stage_skill','prepare_skill'}:
         raise FileFailure('native_io_invalid','Unknown native file operation',422)
     limit=request.get('limit_bytes',MAX_FILE_BYTES)
     maximum=MAX_TRANSFER_BYTES if action=='materialize' else MAX_FILE_BYTES
@@ -426,13 +517,16 @@ def dispatch(request):
         return {},bytes(data)
     root=checked_root(request['root'],required=request.get('require_root',True),
         create=action=='materialize' or action in {'prepare','stage_skill'} and request.get('create_root',False))
-    name=relative_name(request.get('path',''),allow_root=action in {'list','directory','prepare','prepare_skill'}) if action not in {'materialize','stage_skill'} else ''
+    allow_root = action in {'list', 'directory', 'prepare', 'prepare_skill'} or (
+        action == 'file_action' and request.get('operation') == 'mkdir')
+    name = '' if action in {'materialize', 'stage_skill'} else relative_name(request.get('path', ''), allow_root=allow_root)
     if action=='materialize': return materialize(root,request)
     if action=='prepare': return prepare_directory(root,name,request)
     if action=='prepare_skill':
         value=prepare_directory(root,name,request)[0]
         return {**value,'runtime':runtime_info(request)[0]},b''
     if action=='stage_skill': return stage_skill(root,request)
+    if action == 'file_action': return file_action(root, name, request)
     if action=='list': return directory(root,name,request)
     if action=='directory':
         target=target_in(root,name)

@@ -42,6 +42,37 @@ def archive():
     return stream.getvalue()
 
 
+def test_seed_install_and_upgrade_include_the_versioned_package(market, monkeypatch):
+    from app.services.skill_github_import import SkillGitHubImportService
+    from app.services.skill_sandbox_run import SkillSandboxRunService
+
+    files = {'skill.md': b'---\nname: find-skills\ndescription: Demo\n---\nRun scripts/index.js',
+             'scripts/index.js': b'console.log(1)', 'assets/logo.png': b'\x89PNG\xff'}
+    prefix = 'skills/find-skills/'
+    commit = 'a' * 40
+    monkeypatch.setattr(SkillGitHubImportService, '_resolve_commit', lambda self, ref: commit)
+    monkeypatch.setattr(SkillGitHubImportService, '_fetch_tree', lambda *args: (
+        [{'type': 'blob', 'path': prefix + path, 'size': len(data)} for path, data in files.items()], False))
+
+    def fetch(self, owner, repo, version, path):
+        assert version == commit and path.startswith(prefix)
+        return files[path.removeprefix(prefix)]
+
+    monkeypatch.setattr(SkillGitHubImportService, '_fetch_raw', fetch)
+    args = market.db, 'test-workspace', 'test-user', market.settings
+    market_id = 'vercel-labs/skills/find-skills'
+    skill = SkillMarketService(*args).install(SkillMarketInstallRequest(market_id=market_id))
+    assert skill.has_scripts and skill.manifest_json['market_id'] == market_id
+    assert skill.manifest_json['github']['commit'] == commit
+    service = SkillSandboxRunService(*args)
+    assert dict(service.package_files(skill))['assets/logo.png'] == files['assets/logo.png']
+    commit = 'b' * 40
+    files['assets/logo.png'] = b'\xff\x00\xfe'
+    updated = SkillGitHubImportService(*args).upgrade(skill.id)
+    assert updated.status == 'authorization_required'
+    assert dict(service.package_files(updated))['assets/logo.png'] == files['assets/logo.png']
+
+
 def test_main_market_uses_clawhub_and_forwards_cursor(market, monkeypatch):
     calls = []
     def get(self, path, params, **kwargs):

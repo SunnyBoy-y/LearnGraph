@@ -55,3 +55,21 @@ def test_index_and_bundle():
     assert root=='app' and out.startswith('app/single-') and 'mkdirSync(' in script
     with pytest.raises(AppError):
         source('../other/index.html')
+
+
+@pytest.mark.parametrize('platform', ['macos', 'windows'])
+def test_skill_bundle_uses_supported_native_shell(monkeypatch, platform):
+    from app.services import desktop_commands, desktop_platform, frontend_pack
+
+    monkeypatch.setattr(desktop_platform, 'runtime', lambda: platform)
+    def execute(runtime, arguments, *, turn_id, cancel_check):
+        assert arguments['cwd'] == 'project' and turn_id == 'turn'
+        assert arguments['shell'] in desktop_commands.shells()
+        assert 'node --input-type=module' in arguments['command']
+        assert ('[Convert]' in arguments['command']) == (platform == 'windows')
+        return '', {'status': 'completed'}, []
+
+    monkeypatch.setattr(desktop_commands, 'execute', execute)
+    runtime = NS(_success=lambda data, meta, sources: data)
+    result = frontend_pack.package(runtime, 'session', 'project/index.html', True, 'turn', None)
+    assert result['entry'].startswith('project/single-')

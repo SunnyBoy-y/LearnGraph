@@ -12,6 +12,8 @@ description: 音视频元信息、转码、抽取音频、抽帧与媒体报告�
 
 ## 决策顺序
 
+调用 `lg_skill_run_script`，设置 `skill_key="media-processing"` 和 `cwd_mode="workspace"`。先确认会话中的实际文件路径。`script_path` 填完整包内路径，例如 `scripts/media_info.py`，`argv_extra` 填 `["--input", "outputs/sample.mp4"]`，将示例替换为真实路径。抽音频时用 `scripts/extract_audio.py` 并补齐 `--output` 和输出路径。
+
 1. 先 `media_info.py` 用 ffprobe 看格式/编码/时长/流，决定能否处理。
 2. 转录准备：`extract_audio.py --sample-rate 16000 --channels 1` 归一化，再走宿主 ASR（不在此 Skill 内联网）。
 3. 转码：`extract_audio.py --format mp3` 等。

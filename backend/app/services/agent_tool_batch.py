@@ -6,11 +6,10 @@ Concurrency safety contract
 ---------------------------
 * ``PARALLEL_SAFE_TOOL_NAMES`` lists tools proven free of any local side
   effect: no DB writes, no filesystem mutation, no sandbox mutation, and no
-  provider-instance mutable state shared with sibling calls.  These are the
-  only tools eligible for concurrent execution, and they must run on an
-  isolated SQLAlchemy Session (see ``build_agent_tool_worker_runtime``).
-* Every other tool keeps the legacy single-worker shared-executor path
-  (serialized), preserving the current transaction/audit semantics exactly.
+  provider-instance mutable state shared with sibling calls. Each runs on
+  an isolated SQLAlchemy Session (see ``build_agent_tool_worker_runtime``).
+* ChatService additionally plans reviewed MCP and scoped file operations.
+  The resource scheduler enforces conflicts across sessions.
 * Outcomes are always merged back in provider call order (position), never in
   completion order, so transcript replay matches the live SSE stream and
   tests are deterministic regardless of thread scheduling.
@@ -88,40 +87,21 @@ PARALLEL_SAFE_TOOL_NAMES: frozenset[str] = frozenset(
         "list_usage_events",
         "get_memory_policy",
         # M2（第二批审计扩展）：同上，纯读（catalog/get/status/budget 查询）。
-        # 架构决策：完整"记账异步化"（把 invoke_builtin_tool / invoke_mcp 的
-        # commit 改为 outbox 批量 flush）不做——那些 commit 是工具功能本身的
-        # DB 写（graph 落库、canvas 组件、skill 状态），不是纯记账，延后提交会
-        # 改变工具语义与失败回滚；且扩展工具（MCP/Skill）有副作用，本就不该
-        # 并行。并行白名单的策略就是"有记账的工具不并行"，已覆盖主要收益。
         "get_secret_store_status",
         "list_settings",
         "get_setting",
         "get_budget_status",
-        # M4（桌面只读与进程状态并行）：以下 desktop_* 工具经审计无 DB 写入、
-        # 无 audit.record、无文件系统修改、无跨调用可变状态共享，可在隔离
-        # Session 上并发执行。其中涉及 desktop_file_io._slots（BoundedSemaphore(4)）
-        # 的工具由调度层 _AGENT_NATIVE_FILE_IO_GATE 限制并发度，避免触发 429
-        # native_file_busy 并为 UI 文件树预留槽位。
+        # File IO has a separate resource budget shared with desktop previews.
         "desktop_read_file",
         "desktop_list_files",
         "desktop_glob",
         "desktop_grep",
         "desktop_list_processes",
         "desktop_get_command",
-        # M3（评估后不进白名单）：sandbox_read_file / sandbox_grep /
-        # sandbox_list_files 即使 _touch_session 已降频（60s 窗口，
-        # _touch_session_throttled），每次调用仍同步写 audit.record +
-        # commit（安全审计要求逐次记录），不满足"执行路径零写"的并行
-        # 准入门槛，保持串行。批量场景用 sandbox_read_file 的 paths 参数
-        # 一次读多个文件（一次 audit+commit），效果等价于并行而无需放宽
-        # 审计语义。
     }
 )
 
-# Subset of PARALLEL_SAFE_TOOL_NAMES that acquire desktop_file_io._slots
-# (BoundedSemaphore(4), non-blocking).  The chat coordinator gates concurrent
-# worker execution of these tools so batches > 3 queue cleanly instead of
-# failing with 429 native_file_busy.
+# File workers reserve a slot for interactive preview and tree reads.
 NATIVE_FILE_IO_PARALLEL_TOOLS: frozenset[str] = frozenset(
     {
         "desktop_read_file",

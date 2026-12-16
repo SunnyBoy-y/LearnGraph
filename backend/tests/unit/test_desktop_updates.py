@@ -124,3 +124,57 @@ def test_macos_only_offers_matching_dmg(native, monkeypatch):
     result = updates.status(context, settings, check=True)
     assert result['package'] == 'dmg'
     assert result['latest']['name'] == 'LearnGraph-0.8.0-macos-arm64.dmg'
+
+
+def test_dmg_download_verify_and_open(native, monkeypatch, tmp_path):
+    import hashlib
+    from app.services import desktop_download
+    context, settings = native
+    monkeypatch.setattr(desktop_platform, 'runtime', lambda: desktop_platform.MACOS)
+    monkeypatch.setattr(updates.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(updates, '_transfer', {})
+    monkeypatch.setattr(updates, '_ready', None)
+    name = 'LearnGraph-0.8.0-macos-arm64.dmg'
+    image = b'dmg-fixture'
+    row = release('0.8.0')
+    row['assets'].append({'name': name, 'size': len(image), 'digest': 'sha256:' + hashlib.sha256(image).hexdigest(),
+                          'browser_download_url': f'{updates.BASE}/download/v0.8.0/{name}'})
+    monkeypatch.setattr(updates, 'fetch_releases', lambda: [row])
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=image)))
+    monkeypatch.setattr(desktop_download.httpx, 'Client', lambda **kwargs: client)
+    assert updates.status(context, settings, check=True)['native_download']
+    updates._prepare(tmp_path, '0.8.0', 'stable', '0.7.0', 'dmg')
+    assert updates._transfer['state'] == 'ready'
+    opened = []
+    monkeypatch.setattr(updates.subprocess, 'run', lambda args, check: opened.append(args))
+    updates.action(context, settings, '0.8.0', 'install')
+    assert opened == [['/usr/bin/open', str(updates._ready[2])]]
+    assert updates._ready[2].read_bytes() == image
+
+
+def test_range_rebuild_and_corrupt_full_fallback(tmp_path):
+    import hashlib
+    import os
+    import zipfile
+    from app.services.desktop_download import download, InvalidPackage
+    unchanged = os.urandom(256 * 1024)
+    (tmp_path / 'same').write_bytes(unchanged)
+    path = tmp_path / 'release.zip'
+    with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        archive.writestr('LearnGraph/same', unchanged)
+        archive.writestr('LearnGraph/changed', b'new')
+    content = path.read_bytes()
+    asset = {'url': 'https://github.com/fixture', 'size': len(content), 'sha256': hashlib.sha256(content).hexdigest()}
+    result = tmp_path / 'download.zip'
+    def respond(request):
+        span = request.headers['Range'][6:]
+        start, end = map(int, span.split('-'))
+        return httpx.Response(206, headers={'Content-Range': f'bytes {span}/{len(content)}'}, content=content[start:end + 1])
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        assert download(client, asset, result, tmp_path, lambda *_: None)[0] == 'delta'
+        assert result.read_bytes() == content
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=content))) as client:
+        assert download(client, asset, result, tmp_path, lambda *_: None)[0] == 'full'
+        asset['sha256'] = '0' * 64
+        with pytest.raises(InvalidPackage):
+            download(client, asset, result, tmp_path, lambda *_: None)

@@ -23,6 +23,31 @@ SEARCH_TOOLS = frozenset({"search_web", "parallel_web_research", "sandbox_search
 READ_TOOLS = frozenset({"fetch_web_page", "browser_read_page", "web_monitor_check"})
 
 
+def mcp_tool_contract(server: Any, name: str) -> dict[str, Any] | None:
+    manifest = server.manifest_json if isinstance(server.manifest_json, dict) else {}
+    contracts = manifest.get("web_tools") or {}
+    contract = contracts.get(name) if isinstance(contracts, dict) else None
+    provider = {"provider_id": server.id, "provider_label": str(server.display_name)[:160]}
+    if isinstance(contract, dict) and contract.get("kind") in {"search", "fetch"}:
+        return {**contract, **provider}
+    # Automatic HTTP registration adds "network" for the transport itself.
+    # It does not make e.g. an order lookup a web search. Keep older opaque
+    # network manifests and malformed web contracts behind the route gate.
+    auto = (getattr(server, "connection_json", None) or {}).get("auto_discover") is True
+    network = "network" in (manifest.get("permissions") or []) or "network" in (getattr(server, "required_permissions", None) or [])
+    web_name = re.search(
+        r"web(?!hook)|crawl|browse|^(?:search|fetch)$|(?:search|fetch)[_-]?(?:url|page|internet)"
+        r"|(?:internet|google|bing|brave|tavily|duckduckgo)[_-]?search|网页|联网", name, re.I,
+    )
+    if contract is not None or web_name or (not auto and (network or re.search(r"search|fetch", name, re.I))):
+        return {"kind": "opaque", **provider}
+    return None
+
+
+def mcp_route_allowed(contract: dict[str, Any] | None, route: str) -> bool:
+    return not contract or contract["kind"] == "fetch" or route not in {"disabled", "model_native", "local"}
+
+
 def mcp_web_contract(extensions: Any, function_name: str) -> dict[str, Any] | None:
     if not function_name.startswith("lg_mcp_") or extensions is None:
         return None
@@ -30,15 +55,7 @@ def mcp_web_contract(extensions: Any, function_name: str) -> dict[str, Any] | No
         for name in server.requested_tools or []:
             if extensions._agent_mcp_function_name(server.id, name) != function_name:
                 continue
-            manifest = server.manifest_json if isinstance(server.manifest_json, dict) else {}
-            contracts = manifest.get("web_tools") or {}
-            contract = contracts.get(name) if isinstance(contracts, dict) else None
-            if isinstance(contract, dict) and contract.get("kind") in {"search", "fetch"}:
-                return {**contract, "provider_id": server.id, "provider_label": str(server.display_name)[:160]}
-            # Old network plugins are opaque. They may not bypass native-only
-            # policy through activation just because their public name is hashed.
-            if contract is not None or "network" in (manifest.get("permissions") or []) or "network" in (getattr(server, "required_permissions", None) or []) or re.search(r"search|crawl|browse|fetch", name, re.I):
-                return {"kind": "opaque", "provider_id": server.id, "provider_label": str(server.display_name)[:160]}
+            return mcp_tool_contract(server, name)
     return None
 
 
@@ -49,10 +66,11 @@ def web_tool_allowed(runtime: Any, name: str, *, search_route: str | None = None
     if name in {"search_papers", "read_paper"}:
         return route in {"auto", "external"}
     contract = mcp_web_contract(getattr(runtime, "extensions", None), name)
-    search = name in SEARCH_TOOLS or bool(contract and contract.get("kind") in {"search", "opaque"})
-    if not search:
+    if contract:
+        return mcp_route_allowed(contract, route)
+    if name not in SEARCH_TOOLS:
         return True
-    if route == "disabled" or (route == "local" and contract is not None):
+    if route == "disabled":
         return False
     if route == "model_native":
         # DashScope function-call turns need its official Responses companion.

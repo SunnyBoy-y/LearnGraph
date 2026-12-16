@@ -11,6 +11,13 @@ import time
 
 import httpx
 
+if __name__ == "__main__" and not __package__:
+    # The isolated desktop listener starts from the user profile, outside the bundle.
+    from pathlib import Path
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from app.core.errors import AppError
 
 logger = logging.getLogger(__name__)

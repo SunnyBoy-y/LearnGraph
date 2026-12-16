@@ -41,6 +41,7 @@ class UpdateJobRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: str = Field(pattern=r"^[A-Za-z0-9-]{16,64}$")
     version: str | None = Field(default=None, pattern=r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?$")
+    source_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
     backup_before_update: StrictBool = True
     rollback_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{24}$")
 
@@ -50,6 +51,8 @@ class UpdateJobRequest(BaseModel):
             raise ValueError("Choose one version or rollback_id")
         if self.rollback_id and not self.backup_before_update:
             raise ValueError("Rollback requires a backup")
+        if self.rollback_id and self.source_revision is not None:
+            raise ValueError("Rollback requires a retained image")
         return self
 
 
@@ -119,6 +122,23 @@ class DesktopUpdatePolicy(BaseModel):
 def desktop_policy(payload: DesktopUpdatePolicy, context: SystemAdminContext, settings: AppSettings):
     from app.services import desktop_updates
     return desktop_updates.set_policy(context, settings, payload.channel, payload.auto_check)
+
+
+class DesktopUpdateAction(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    operation: Literal['download', 'install', 'cancel']
+    version: str = Field(max_length=128)
+
+
+@router.post('/desktop-action')
+def desktop_action(payload: DesktopUpdateAction, context: SystemAdminContext, settings: AppSettings):
+    from app.services import desktop_updates
+    lease = _update_lease(settings) if payload.operation == 'install' else None
+    try:
+        return desktop_updates.action(context, settings, payload.version, payload.operation)
+    finally:
+        if lease:
+            lease.close()
 
 
 @router.post("/jobs", status_code=202)

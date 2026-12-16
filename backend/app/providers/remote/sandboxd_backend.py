@@ -15,6 +15,10 @@ Fail-closed rules:
 from __future__ import annotations
 
 import uuid
+import time
+from functools import wraps
+from concurrent.futures import ThreadPoolExecutor
+from app.core.errors import AppError
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +66,7 @@ _CORE_CAPABILITIES = (
 )
 
 
-def _map_protocol_error(exc: SandboxdProtocolError) -> SandboxBackendError:
+def _map_protocol_error(exc: SandboxdProtocolError) -> SandboxBackendError | AppError:
     code = exc.code
     if code == "workspace_quota_exceeded":
         return SandboxWorkspaceQuotaExceeded(exc.message)
@@ -70,9 +74,25 @@ def _map_protocol_error(exc: SandboxdProtocolError) -> SandboxBackendError:
         return SandboxOutputLimitExceeded(exc.message)
     if code == "destructive_authorization_required":
         return SandboxDestructiveAuthorizationRequired(exc.message)
-    if code in {"runtime_unavailable", "docker_unavailable", "capacity_exceeded", "protocol_incompatible"}:
+    if code == 'capacity_exceeded':
+        return AppError(429, 'sandbox_host_capacity_exhausted', 'Waiting for a sandbox slot')
+    if code in {"runtime_unavailable", "docker_unavailable", "protocol_incompatible"}:
         return SandboxBackendUnavailable(exc.message)
     return SandboxBackendError(exc.message)
+
+
+def _on_owner(method):
+    """Route a durable handle on every operation, including execution polling and kernels."""
+    @wraps(method)
+    def routed(self, session, *args, **kwargs):
+        node, local_ref = self._owner(session.backend_ref)
+        if node is self:
+            return method(self, session, *args, **kwargs)
+        return method(node, SandboxSessionHandle(session.session_id, local_ref), *args, **kwargs)
+    return routed
+
+
+_idle_nodes: dict[tuple[str, str], float] = {}
 
 
 class SandboxdBackend(SandboxBackendPort):
@@ -94,6 +114,101 @@ class SandboxdBackend(SandboxBackendPort):
         self._token: str | None = None
         if client is None:
             self._load_token()
+
+    def _node(self, name):
+        if name == 'local' and not self.settings.sandboxd_nodes:
+            return self
+        url = self.settings.sandboxd_url if name == 'local' else self.settings.sandboxd_nodes.get(name)
+        if not url:
+            raise SandboxBackendUnavailable('The sandbox owner node is unavailable')
+        settings = self.settings.model_copy(update={'sandboxd_nodes': {}, 'sandboxd_url': url})
+        return SandboxdBackend(settings, self.runtime_kind)
+
+    def _owner(self, ref):
+        if ':' not in ref:
+            return self, ref
+        name, local = ref.split(':', 1)
+        return self._node(name), local
+
+    def _samples(self):
+        def probe(name):
+            node = self._node(name)
+            try:
+                sample = node.host_capacity_snapshot()
+                if sample.get('memory_bytes') and sample.get('cpu_count'):
+                    return name, node, sample
+            except SandboxBackendUnavailable:
+                pass
+            return None
+        names = [name for name in ('local', *self.settings.sandboxd_nodes)
+                 if name not in self.settings.sandboxd_draining_nodes]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return [row for row in pool.map(probe, names) if row]
+
+    def reconcile_node_scale(self, waiting):
+        """Send idempotent desired state to a configured infrastructure controller."""
+        import httpx
+        from app.services.sandbox_scheduler import host_pressure
+        url = self.settings.sandboxd_scale_url
+        if not url or not self.settings.sandboxd_nodes:
+            return
+        samples = {name: sample for name, _, sample in self._samples()}
+        if 'local' not in samples:
+            return
+        now = time.monotonic()
+        candidates = []
+        offline = []
+        for name, endpoint in self.settings.sandboxd_nodes.items():
+            key = (name, endpoint)
+            if name in self.settings.sandboxd_draining_nodes:
+                _idle_nodes.pop(key, None)
+                continue
+            sample = samples.get(name)
+            if sample is None:
+                _idle_nodes.pop(key, None)
+                offline.append(name)
+            elif waiting or sample.get('retained_sandboxes') != 0 or sample.get('active_sandboxes'):
+                _idle_nodes.pop(key, None)
+            elif now - _idle_nodes.setdefault(key, now) >= self.settings.sandboxd_scale_idle_seconds:
+                candidates.append(name)
+        saturated = all(host_pressure(row) >= self.settings.sandbox_probe_high_watermark or
+                        row.get('active_sandboxes', 0) >= row.get('max_active', 0) > 0 or
+                        row.get('allocated_memory_bytes', 0) + 1024**3 > row['memory_bytes'] * .7 or
+                        row.get('allocated_cpu', 0) + .5 > row['cpu_count'] * .8 for row in samples.values())
+        if waiting and saturated and offline:
+            name, state = offline[0], 'running'
+        elif candidates and not waiting:
+            name, state = candidates[-1], 'drain_if_empty'
+        else:
+            return
+        response = httpx.put(url, json={'deployment_id': self.settings.sandboxd_deployment_id,
+            'node': name, 'desired_state': state}, timeout=3, follow_redirects=False)
+        response.raise_for_status()
+        _idle_nodes.pop((name, self.settings.sandboxd_nodes[name]), None)
+
+    def _place(self, spec, *, predict=False):
+        from app.services.sandbox_scheduler import host_pressure
+        candidates = []
+        for name, node, sample in self._samples():
+            if host_pressure(sample) >= self.settings.sandbox_probe_high_watermark:
+                continue
+            used = sample.get('allocated_memory_bytes', 0) / sample['memory_bytes']
+            warm = bool(sample.get('warm_available'))
+            candidates.append((not warm, -used, name, node))
+        for _, _, name, node in sorted(candidates):
+            if not node.probe().available:
+                continue
+            try:
+                if predict:
+                    return node.prewarm(spec)
+                handle = node.create(spec)
+            except AppError as exc:
+                if exc.code == 'sandbox_host_capacity_exhausted':
+                    continue
+                raise
+            ref = handle.backend_ref if name == 'local' else f'{name}:{handle.backend_ref}'
+            return SandboxSessionHandle(spec.session_id, ref)
+        raise AppError(429, 'sandbox_host_capacity_exhausted', 'Waiting for a ready sandbox node')
 
     def _load_token(self) -> None:
         token_file = (self.settings.sandboxd_token_file or "").strip()
@@ -164,6 +279,12 @@ class SandboxdBackend(SandboxBackendPort):
                 "Sandbox execution is disabled by deployment configuration",
             )
         try:
+            if self.settings.sandboxd_nodes:
+                for name, node, _ in self._samples():
+                    status = node.probe()
+                    if status.available:
+                        return status
+                raise SandboxBackendUnavailable('No ready sandbox node')
             daemon = self._daemon()
             capabilities = daemon.get_capabilities()
             ready = daemon.get_ready()
@@ -219,6 +340,13 @@ class SandboxdBackend(SandboxBackendPort):
 
     def host_capacity_snapshot(self) -> dict[str, Any]:
         """Host totals and pressure from the same daemon sample / HTTP call."""
+        if self.settings.sandboxd_nodes:
+            samples = [sample for _, _, sample in self._samples()]
+            if not samples:
+                raise SandboxBackendUnavailable('No sandbox node reported capacity')
+            return {key: sum(row.get(key, 0) for row in samples) for key in (
+                'memory_bytes', 'cpu_count', 'observed_memory_bytes', 'active_sandboxes',
+                'allocated_memory_bytes', 'host_used_memory_bytes', 'max_active')}
         try:
             return self._daemon().capacity_detail()
         except (SandboxdUnavailable, SandboxdProtocolError) as exc:
@@ -245,6 +373,18 @@ class SandboxdBackend(SandboxBackendPort):
     # --- lifecycle ---------------------------------------------------------
 
     def create(self, spec: SandboxCreateSpec) -> SandboxSessionHandle:
+        if self.settings.sandboxd_nodes:
+            return self._place(spec)
+        payload = self._creation_payload(spec)
+        try:
+            body = self._daemon().create_sandbox(payload)
+        except SandboxdUnavailable as exc:
+            raise SandboxBackendUnavailable(str(exc)) from exc
+        except SandboxdProtocolError as exc:
+            raise _map_protocol_error(exc) from exc
+        return SandboxSessionHandle(spec.session_id, str(body["sandbox_id"]))
+
+    def _creation_payload(self, spec):
         egress_payload = None
         if spec.egress and spec.egress.get("policy_digest"):
             egress_payload = {
@@ -264,6 +404,7 @@ class SandboxdBackend(SandboxBackendPort):
             "memory_bytes": spec.memory_bytes,
             "memory_swap_bytes": spec.memory_swap_bytes,
             "cpu_count": spec.cpu_count,
+            "cpu_request": spec.cpu_request,
             "pids_max": spec.pids_max,
             "disk_bytes": spec.disk_bytes,
             "egress": egress_payload,
@@ -276,23 +417,59 @@ class SandboxdBackend(SandboxBackendPort):
                 f"{egress_payload['policy_digest'] if egress_payload else 'offline'}"
             ),
         }
+        return payload
+
+    def prewarm(self, spec):
+        if self.settings.sandboxd_nodes:
+            return self._place(spec, predict=True)
+        return self._daemon().prewarm(self._creation_payload(spec))
+
+    def prepare_workspace(self, session_id, backend_ref, prefix):
         try:
-            body = self._daemon().create_sandbox(payload)
+            node, ref = self._owner(backend_ref)
+            node._daemon().prepare_workspace(ref, session_id, prefix)
         except SandboxdUnavailable as exc:
             raise SandboxBackendUnavailable(str(exc)) from exc
         except SandboxdProtocolError as exc:
-            raise _map_protocol_error(exc) from exc
-        return SandboxSessionHandle(spec.session_id, str(body["sandbox_id"]))
+            if exc.code == 'sandbox_not_found':
+                raise SandboxBackendError('sandbox_not_found') from exc
+            if exc.code == 'capacity_exceeded':
+                raise _map_protocol_error(exc) from exc
+            raise SandboxBackendUnavailable('Workspace preparation failed') from exc
+        return SandboxSessionHandle(session_id, backend_ref)
 
     def resume(self, session_id: str, backend_ref: str) -> SandboxSessionHandle:
         try:
-            self._daemon().resume_sandbox(backend_ref, session_id)
+            node, ref = self._owner(backend_ref)
+            node._daemon().resume_sandbox(ref, session_id)
         except SandboxdUnavailable as exc:
             raise SandboxBackendUnavailable(str(exc)) from exc
         except SandboxdProtocolError as exc:
             raise _map_protocol_error(exc) from exc
         return SandboxSessionHandle(session_id, backend_ref)
 
+    @_on_owner
+    def grow(self, session, memory_bytes, cpu_request):
+        try:
+            self._daemon().grow(session.backend_ref, session.session_id, memory_bytes, cpu_request)
+        except SandboxdUnavailable as exc:
+            raise SandboxBackendUnavailable(str(exc)) from exc
+        except SandboxdProtocolError as exc:
+            if exc.code == 'capacity_exceeded':
+                raise _map_protocol_error(exc) from exc
+            raise SandboxBackendUnavailable('Sandbox resize failed') from exc
+
+    @_on_owner
+    def suspend_idle(self, session: SandboxSessionHandle) -> bool:
+        try:
+            result = self._daemon().suspend_idle(session.backend_ref, session.session_id)
+            return result.get('state') in ('STOPPED', 'CHECKPOINTED')
+        except SandboxdUnavailable as exc:
+            raise SandboxBackendUnavailable(str(exc)) from exc
+        except SandboxdProtocolError as exc:
+            raise _map_protocol_error(exc) from exc
+
+    @_on_owner
     def stop(self, session: SandboxSessionHandle) -> None:
         try:
             self._daemon().stop_sandbox(session.backend_ref, session.session_id)
@@ -301,6 +478,7 @@ class SandboxdBackend(SandboxBackendPort):
         except SandboxdProtocolError as exc:
             raise _map_protocol_error(exc) from exc
 
+    @_on_owner
     def delete(self, session: SandboxSessionHandle) -> None:
         try:
             self._daemon().delete_sandbox(session.backend_ref, session.session_id)
@@ -321,6 +499,7 @@ class SandboxdBackend(SandboxBackendPort):
     def write_agent_file(self, session: SandboxSessionHandle, path: str, data: bytes) -> None:
         self._put(session, path, data, mode=0o644)
 
+    @_on_owner
     def _put(self, session: SandboxSessionHandle, path: str, data: bytes, *, mode: int) -> None:
         try:
             self._daemon().put_file(
@@ -331,6 +510,7 @@ class SandboxdBackend(SandboxBackendPort):
         except SandboxdProtocolError as exc:
             raise _map_protocol_error(exc) from exc
 
+    @_on_owner
     def delete_agent_file(self, session: SandboxSessionHandle, path: str) -> None:
         try:
             self._daemon().delete_file(session.backend_ref, session.session_id, path)
@@ -339,6 +519,7 @@ class SandboxdBackend(SandboxBackendPort):
         except SandboxdProtocolError as exc:
             raise _map_protocol_error(exc) from exc
 
+    @_on_owner
     def read(self, session: SandboxSessionHandle, path: str, limit_bytes: int) -> bytes:
         try:
             return self._daemon().get_file(
@@ -349,6 +530,7 @@ class SandboxdBackend(SandboxBackendPort):
         except SandboxdProtocolError as exc:
             raise _map_protocol_error(exc) from exc
 
+    @_on_owner
     def list_files(
         self, session: SandboxSessionHandle, limit_entries: int
     ) -> list[SandboxWorkspaceFile]:
@@ -376,6 +558,7 @@ class SandboxdBackend(SandboxBackendPort):
 
     # --- exec --------------------------------------------------------------
 
+    @_on_owner
     def exec_fixed(
         self,
         session: SandboxSessionHandle,
@@ -401,6 +584,7 @@ class SandboxdBackend(SandboxBackendPort):
             raise _map_protocol_error(exc) from exc
         return _exec_result(result)
 
+    @_on_owner
     def exec_agent(
         self,
         session: SandboxSessionHandle,
@@ -427,6 +611,7 @@ class SandboxdBackend(SandboxBackendPort):
             raise _map_protocol_error(exc) from exc
         return _exec_result(result)
 
+    @_on_owner
     def ensure_directories(self,session,prefix):
         try:
             return self._daemon().ensure_directories(session.backend_ref,session.session_id,prefix)
@@ -435,6 +620,7 @@ class SandboxdBackend(SandboxBackendPort):
         except SandboxdProtocolError as exc:
             raise _map_protocol_error(exc) from exc
 
+    @_on_owner
     def start_agent_execution(self, session, execution_id, argv, *, cwd, timeout_seconds, output_limit, cancel_requested=False):
         try:
             return self._daemon().start_agent_execution(session.backend_ref, session.session_id, {
@@ -457,9 +643,13 @@ class SandboxdBackend(SandboxBackendPort):
                 raise SandboxExecutionLost('The original sandbox was removed') from exc
             raise _map_protocol_error(exc) from exc
 
-    def execution_result(self, session, execution_id):
+    @_on_owner
+    def execution_result(self, session, execution_id, *, wait_ms=0):
         try:
-            return self._daemon().get_execution(execution_id, session.session_id)
+            client = self._daemon()
+            if wait_ms and isinstance(client, SandboxdClient):
+                return client.get_execution(execution_id, session.session_id, wait_ms=wait_ms)
+            return client.get_execution(execution_id, session.session_id)
         except SandboxdUnavailable as exc:
             raise SandboxBackendUnavailable(str(exc)) from exc
         except SandboxdProtocolError as exc:
@@ -469,6 +659,7 @@ class SandboxdBackend(SandboxBackendPort):
                 return None
             raise _map_protocol_error(exc) from exc
 
+    @_on_owner
     def cancel_execution(self, session, execution_id):
         try:
             return self._daemon().cancel_execution(execution_id, session.session_id)
@@ -479,6 +670,7 @@ class SandboxdBackend(SandboxBackendPort):
                 self._verify_execution_sandbox(session)
             raise _map_protocol_error(exc) from exc
 
+    @_on_owner
     def kernel_open(
         self,
         session: SandboxSessionHandle,
@@ -498,6 +690,7 @@ class SandboxdBackend(SandboxBackendPort):
             raise SandboxBackendError("sandboxd kernel_open returned no kernel_id")
         return kernel_id
 
+    @_on_owner
     def kernel_execute(
         self,
         session: SandboxSessionHandle,
@@ -526,6 +719,7 @@ class SandboxdBackend(SandboxBackendPort):
             "timed_out": bool(result.get("timed_out")),
         }
 
+    @_on_owner
     def kernel_close(self, session: SandboxSessionHandle, kernel_id: str) -> None:
         try:
             self._daemon().kernel_close(kernel_id, session.session_id)

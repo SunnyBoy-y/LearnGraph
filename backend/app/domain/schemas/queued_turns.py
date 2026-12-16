@@ -18,7 +18,11 @@ class QueuedTurnUpdateRequest(BaseModel):
     payload: dict[str, Any] | None = None
 
 
-class QueuedTurnCompleteRequest(BaseModel):
+class QueuedTurnClaimRequest(BaseModel):
+    claim_token: str | None = Field(default=None, max_length=36)
+
+
+class QueuedTurnCompleteRequest(QueuedTurnClaimRequest):
     dispatched_message_id: str | None = Field(default=None, max_length=64)
 
 
@@ -45,6 +49,10 @@ class QueuedTurnView(BaseModel):
 
 class QueuedTurnListResponse(BaseModel):
     items: list[QueuedTurnView]
+
+
+class ClaimedQueuedTurnView(QueuedTurnView):
+    claim_token: str
 
 
 class QueuedTurnPromoteResponse(BaseModel):

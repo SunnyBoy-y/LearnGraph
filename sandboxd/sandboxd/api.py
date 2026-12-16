@@ -150,6 +150,13 @@ class SandboxAPI:
         def capacity() -> Capacity:
             return self.controller.capacity()
 
+        @router.post('/prewarm', dependencies=[Depends(self.service_auth)])
+        def prewarm(body: CreateSandboxRequest, request: Request):
+            try:
+                return {'prepared': self.controller.prewarm(body)}
+            except SandboxdError as exc:
+                return _error_response(exc, request_id_header(request))
+
         @router.post("/sandboxes", dependencies=[Depends(self.service_auth)])
         def create_sandbox(body: CreateSandboxRequest, request: Request) -> SandboxView:
             try:
@@ -168,6 +175,15 @@ class SandboxAPI:
             except SandboxdError as exc:
                 return _error_response(exc, request_id_header(request))
 
+        @router.post('/sandboxes/{sandbox_id}/grow', dependencies=[Depends(self.service_auth)])
+        def grow_sandbox(sandbox_id: str, request: Request, memory_bytes: int, cpu_request: float,
+                         x_sandbox_scope: str | None = Header(default=None, alias='X-Sandbox-Scope')) -> SandboxView:
+            try:
+                return self.controller.grow(sandbox_id, self._scope(request, x_sandbox_scope),
+                                            memory_bytes, cpu_request, self._fence(request))
+            except SandboxdError as exc:
+                return _error_response(exc, request_id_header(request))
+
         @router.post("/sandboxes/{sandbox_id}/resume", dependencies=[Depends(self.service_auth)])
         def resume_sandbox(
             sandbox_id: str,
@@ -175,7 +191,8 @@ class SandboxAPI:
             x_sandbox_scope: str | None = Header(default=None, alias="X-Sandbox-Scope"),
         ) -> SandboxView:
             try:
-                return self.controller.resume(sandbox_id, self._scope(request, x_sandbox_scope), fence=self._fence(request))
+                return self.controller.resume(sandbox_id, self._scope(request, x_sandbox_scope),
+                    fence=self._fence(request), prefix=request.query_params.get('prefix'))
             except SandboxdError as exc:
                 return _error_response(exc, request_id_header(request))
 
@@ -186,7 +203,8 @@ class SandboxAPI:
             x_sandbox_scope: str | None = Header(default=None, alias="X-Sandbox-Scope"),
         ) -> SandboxView:
             try:
-                return self.controller.stop(sandbox_id, self._scope(request, x_sandbox_scope), fence=self._fence(request))
+                return self.controller.stop(sandbox_id, self._scope(request, x_sandbox_scope),
+                                            fence=self._fence(request), idle=request.query_params.get('idle') == '1')
             except SandboxdError as exc:
                 return _error_response(exc, request_id_header(request))
 
@@ -324,10 +342,10 @@ class SandboxAPI:
                 return _error_response(exc, request_id_header(request))
 
         @router.get("/executions/{execution_id}", dependencies=[Depends(self.service_auth)])
-        def get_execution(execution_id: str, request: Request,
+        def get_execution(execution_id: str, request: Request, wait_ms: int = 0,
                           x_sandbox_scope: str | None = Header(default=None, alias="X-Sandbox-Scope")) -> dict:
             try:
-                return self.controller.get_execution(execution_id, self._scope(request, x_sandbox_scope))
+                return self.controller.get_execution(execution_id, self._scope(request, x_sandbox_scope), wait_ms=max(0, wait_ms))
             except SandboxdError as exc:
                 return _error_response(exc, request_id_header(request))
 

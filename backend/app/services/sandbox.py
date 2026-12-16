@@ -117,33 +117,30 @@ def _workload_class_for_argv(argv: Iterable[str]) -> str:
     per-class resource vectors live in ``Settings.sandbox_workload_classes``.
     """
     lowered = [str(part).casefold() for part in argv]
-    joined = " ".join(lowered)
-    if any(
-        token in lowered
-        for token in (
-            "grep",
-            "rg",
-            "find",
-            "ls",
-            "cat",
-            "head",
-            "tail",
-            "wc",
-            "sed",
-            "awk",
-            "diff",
-            "file",
-            "stat",
-        )
-    ) and not any(token in joined for token in ("npm", "pip", "python", "node")):
-        return "read_only"
-    if any(token in lowered for token in ("npm", "pnpm", "yarn", "vite", "webpack", "tsc")):
-        return "build"
-    if any(token in lowered for token in ("chromium", "playwright", "puppeteer")):
-        return "browser"
-    if any(token in lowered for token in ("python", "node", "ffmpeg")):
-        return "python"
-    return "default"
+    if not lowered:
+        return 'default'
+    executable = lowered[0].rsplit('/', 1)[-1]
+    if executable in ('sh', 'bash') and len(lowered) == 3:
+        # Inspect command words for sizing only. Never rewrite the validated shell arguments.
+        words = re.findall(r'[a-z0-9_.-]+', lowered[2])
+        if not words:
+            return 'default'
+        executable = words[0]
+        if re.search(r'[;&|`$<>()\n]', lowered[2]):
+            executable = 'compound'
+    else:
+        words = [executable, *lowered[1:]]
+    if any(word in {'chromium', 'playwright', 'puppeteer'} for word in words):
+        return 'browser'
+    if any(word in {'npm', 'npx', 'pnpm', 'yarn', 'vite', 'webpack', 'tsc', 'pip', 'pip3'} for word in words):
+        return 'build'
+    if any(word in {'ffmpeg', 'libreoffice', 'soffice', 'convert', 'magick'} for word in words):
+        return 'media'
+    if executable in {'grep', 'rg', 'ls', 'cat', 'head', 'tail', 'wc', 'diff', 'file', 'stat', 'pwd'}:
+        return 'read_only'
+    if executable in {'python', 'python3', 'node', 'nodejs'}:
+        return 'python'
+    return 'default'
 
 
 def _runtime_image_pinned(backend: Any, settings: Settings, local_resolved: str, runtime_kind: str = "python-node") -> bool:
@@ -1513,70 +1510,48 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         return f"{self._container_prefix(chat_session_id)}/{path.lstrip('/')}"
 
     def _acquire_instance(self, runtime_kind: str) -> SandboxInstance:
-        """Find the user's pooled warm instance, or create one (bounded).
+        # Only selection and insertion are serialized. Docker startup runs outside this lock.
+        with _sandbox_capacity_lock, _sandbox_capacity_file_lock(self.settings):
+            if self.db.get_bind().dialect.name == 'postgresql':
+                from app.domain.models import User
+                self.db.execute(select(User.id).where(User.id == self.actor_id).with_for_update())
+            return self._select_instance(runtime_kind, getattr(self, '_preferred_ref', None))
 
-        Raises ``AppError(429, sandbox_user_concurrency_limit)`` when the
-        user's instance quota is exhausted so the unified scheduler queues the
-        job instead of failing the caller.
-        """
-        active_states = ("PROVISIONING", "READY", "BUSY", "SATURATED")
-        # Prefer an instance that still has free parallelism.
-        instance = self.db.scalar(
-            select(SandboxInstance)
-            .where(
-                SandboxInstance.workspace_id == self.workspace_id,
-                SandboxInstance.owner_user_id == self.actor_id,
-                SandboxInstance.runtime_profile == runtime_kind,
-                SandboxInstance.state.in_(active_states),
-                SandboxInstance.active_executions < SandboxInstance.max_parallel_execs,
-            )
-            .order_by(
-                SandboxInstance.active_executions.asc(),
-                SandboxInstance.created_at.asc(),
-            )
-            .limit(1)
-        )
-        if instance is not None:
-            return instance
-        # No free-parallelism instance: every active instance is saturated.
-        # Create another instance when the user's quota allows; otherwise the
-        # caller queues (429 → CAPACITY_CODES → SandboxJob).
-        count = int(
-            self.db.scalar(
-                select(func.count(SandboxInstance.id)).where(
-                    SandboxInstance.workspace_id == self.workspace_id,
-                    SandboxInstance.owner_user_id == self.actor_id,
-                    SandboxInstance.state.in_(active_states),
-                )
-            )
-            or 0
-        )
-        from app.services.sandbox_scheduler import (
-            effective_max_instances,
-            effective_max_parallel,
-            workspace_scheduling_policy,
-        )
-
-        policy = workspace_scheduling_policy(self.db, self.workspace_id)
-        effective_max = effective_max_instances(self.settings, policy)
-        if count >= effective_max:
-            raise AppError(
-                429,
-                "sandbox_user_concurrency_limit",
-                "The active sandbox limit for this user has been reached",
-            )
+    def _select_instance(self, runtime_kind, preferred_ref):
+        from app.services.sandbox_scheduler import instance_envelope
+        active_states = ('PROVISIONING', 'READY', 'BUSY', 'SATURATED', 'SUSPENDING')
+        scope = (SandboxInstance.workspace_id == self.workspace_id,
+                 SandboxInstance.owner_user_id == self.actor_id,
+                 SandboxInstance.runtime_profile == runtime_kind)
+        if preferred_ref:
+            pinned = self.db.scalar(select(SandboxInstance).where(*scope,
+                SandboxInstance.backend_resource_ref == preferred_ref,
+                SandboxInstance.state.not_in(('DESTROYED', 'ERROR'))))
+            if pinned:
+                if pinned.state in ('DRAINING', 'SUSPENDING') or pinned.active_executions >= pinned.max_parallel_execs:
+                    raise AppError(429, 'sandbox_instance_saturated', 'Waiting for the workspace runtime')
+                return pinned
+        candidates = self.db.scalars(select(SandboxInstance).where(*scope,
+            SandboxInstance.state.in_(('READY', 'BUSY', 'PROVISIONING', 'SUSPENDED')),
+            SandboxInstance.active_executions < SandboxInstance.max_parallel_execs)
+            .order_by((SandboxInstance.state == 'SUSPENDED').asc(),
+                      SandboxInstance.active_executions.desc(), SandboxInstance.created_at))
+        vector = getattr(self, '_job_vector', {})
+        for candidate in candidates:
+            held = list(self.db.scalars(select(SandboxReservation.resource_vector).where(
+                SandboxReservation.instance_id == candidate.id, SandboxReservation.status == 'HELD')))
+            if not vector or self._fits_instance(candidate, [*held, vector]):
+                return candidate
+        self._check_instance_quota(active_states)
+        from app.services.sandbox_scheduler import effective_max_parallel, workspace_scheduling_policy
         instance = SandboxInstance(
             workspace_id=self.workspace_id,
             owner_user_id=self.actor_id,
             backend_id="sandboxd",
             runtime_profile=runtime_kind,
             state="PROVISIONING",
-            resource_envelope={
-                "cpu": self.settings.sandbox_cpu_count,
-                "memory_bytes": self.settings.sandbox_memory_bytes,
-                "pids": self.settings.sandbox_pids_max,
-                "disk_bytes": self.settings.sandbox_disk_bytes,
-            },
+            resource_envelope=instance_envelope(self.settings, runtime_kind, getattr(self, '_job_vector', {})),
+            idle_since=utc_now(),
             max_parallel_execs=effective_max_parallel(
                 self.settings, workspace_scheduling_policy(self.db, self.workspace_id)
             ),
@@ -1586,6 +1561,20 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         self.db.commit()
         self.db.refresh(instance)
         return instance
+
+    def _check_instance_quota(self, active_states):
+        from app.services.sandbox_scheduler import effective_max_instances, workspace_scheduling_policy
+        policy = workspace_scheduling_policy(self.db, self.workspace_id)
+        count = self.db.scalar(select(func.count(SandboxInstance.id)).where(
+            SandboxInstance.owner_user_id == self.actor_id, SandboxInstance.state.in_(active_states)))
+        if count >= effective_max_instances(self.settings, policy):
+            raise AppError(429, 'sandbox_user_concurrency_limit', 'The active sandbox limit has been reached')
+
+    def _fits_instance(self, instance, vectors):
+        return (len(vectors) <= instance.max_parallel_execs
+                and sum(v.get('cpu', 0) for v in vectors) <= self.settings.sandbox_cpu_count + 1e-8
+                and sum(v.get('pids', 0) for v in vectors) <= self.settings.sandbox_pids_max
+                and sum(v.get('memory_bytes', 0) for v in vectors) <= self.settings.sandbox_memory_bytes)
 
     def _release_instance(self, instance_id: str) -> None:
         instance = self.db.get(SandboxInstance, instance_id)
@@ -1639,27 +1628,74 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                  state="BUSY", idle_since=None).execution_options(synchronize_session=False))
         if claimed.rowcount != 1:
             self.db.rollback()
-            # Reclaim stale BUSY slots left behind by crashed/restarted workers.
-            stale_cutoff = utc_now() - timedelta(minutes=15)
-            reclaimed = self.db.execute(
-                update(SandboxInstance)
-                .where(
-                    SandboxInstance.id == instance.id,
-                    SandboxInstance.state == "BUSY",
-                    SandboxInstance.updated_at < stale_cutoff,
-                )
-                .values(active_executions=1, state="BUSY", idle_since=None)
-                .execution_options(synchronize_session=False)
-            )
-            if reclaimed.rowcount == 1:
-                if command is not None:
-                    command.instance_id = instance.id
-                self.db.commit()
-                return
-            self.db.rollback()
             raise AppError(429, "sandbox_instance_saturated", "All execution slots are busy")
         if command is not None:
             command.instance_id = instance.id
+        self.db.commit()
+
+    def _bind_capacity(self, instance, session):
+        """Bind the pending job to its volume before any slow provisioning RPC."""
+        job_id = getattr(self, '_scheduled_job_id', None)
+        previous = instance.state
+        from app.services.sandbox_thermal import record_use
+        usage = record_use(instance, utc_now())
+        if previous == 'SUSPENDED':
+            self._ensure_runtime_capacity(session)
+            if self.db.get_bind().dialect.name == 'postgresql':
+                from app.domain.models import User
+                self.db.execute(select(User.id).where(User.id == self.actor_id).with_for_update())
+        # The conditional write locks the same row as the idle sweeper on both databases.
+        locked = self.db.execute(update(SandboxInstance).where(
+            SandboxInstance.id == instance.id, SandboxInstance.state == previous,
+            SandboxInstance.active_executions < SandboxInstance.max_parallel_execs,
+        ).values(idle_since=case((SandboxInstance.active_executions == 0, utc_now()), else_=None))
+            .execution_options(synchronize_session=False))
+        if not locked.rowcount:
+            self.db.rollback()
+            raise AppError(429, 'sandbox_instance_saturated', 'Instance changed during admission')
+        self.db.refresh(instance)
+        instance.observed_metrics = usage
+        if previous == 'SUSPENDED':
+            self._check_instance_quota(('PROVISIONING', 'READY', 'BUSY', 'SATURATED', 'SUSPENDING'))
+            instance.state = 'PROVISIONING'
+        held = list(self.db.scalars(select(SandboxReservation).where(
+            SandboxReservation.instance_id == instance.id, SandboxReservation.status == 'HELD')))
+        if job_id:
+            reservation = self.db.scalar(select(SandboxReservation).where(
+                SandboxReservation.job_id == job_id, SandboxReservation.status.in_(('PENDING', 'HELD')),
+                SandboxReservation.expires_at > utc_now()).order_by(SandboxReservation.created_at.desc()))
+            if not reservation:
+                self.db.rollback()
+                raise AppError(429, 'sandbox_instance_saturated', 'Reservation expired')
+            reservation.status = 'HELD'
+            reservation.instance_id = instance.id
+            reservation.generation = instance.generation
+            if reservation not in held:
+                held.append(reservation)
+        totals = {name: sum(row.resource_vector.get(name, 0) for row in held)
+                  for name in ('cpu', 'pids', 'memory_bytes')}
+        if not self._fits_instance(instance, [row.resource_vector for row in held]):
+            self.db.rollback()
+            raise AppError(429, 'sandbox_instance_saturated', 'Waiting for resources on the instance')
+        self.db.commit()
+        return totals
+
+    def _grow_instance(self, instance, backend, handle, totals):
+        from app.services.sandbox_scheduler import instance_envelope
+        if not any(totals.values()):
+            return
+        current = instance.resource_envelope or {}
+        target = instance_envelope(self.settings, instance.runtime_profile, totals)
+        memory = current.get('memory_bytes', self.settings.sandbox_memory_bytes)
+        cpu = current.get('cpu_request', self.settings.sandbox_cpu_count)
+        if target['memory_bytes'] <= memory and target['cpu_request'] <= cpu:
+            return
+        if not callable(getattr(backend, 'grow', None)):
+            return
+        target['memory_bytes'] = max(target['memory_bytes'], memory)
+        target['cpu_request'] = max(target['cpu_request'], cpu)
+        backend.grow(handle, target['memory_bytes'], target['cpu_request'])
+        instance.resource_envelope = {**current, **target}
         self.db.commit()
 
     def _ensure_pooled_backend_session(
@@ -1671,7 +1707,29 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         prefix inside the instance container (same-user chats are NOT security
         boundaries — the prefix prevents file pollution only).
         """
+        job = self.db.get(SandboxJob, self._scheduled_job_id) if getattr(self, '_scheduled_job_id', None) else None
+        self._job_vector = job.request_vector if job else {}
+        self._preferred_ref = session.backend_session_ref
         instance = self._acquire_instance(session.runtime_kind)
+        # Striped per-instance locks bound the number of lock files across restarts.
+        stripe = hashlib.sha256(instance.id.encode()).hexdigest()[:3]
+        self.db.commit()
+        with InterProcessFileLock(_sandbox_workspace_root(self.settings) / '.locks' / stripe):
+            self.db.refresh(instance)
+            if instance.state not in ('PROVISIONING', 'READY', 'BUSY', 'SUSPENDED'):
+                raise AppError(429, 'sandbox_instance_saturated', 'Instance is being reclaimed')
+            sleeping = instance.state == 'SUSPENDED'
+            totals = self._bind_capacity(instance, session)
+            try:
+                handle = self._attach_instance(instance, session, backend)
+                self._grow_instance(instance, backend, handle, totals)
+                return handle
+            finally:
+                if sleeping and instance.state == 'PROVISIONING':
+                    instance.state = 'SUSPENDED'
+                    self.db.commit()
+
+    def _attach_instance(self, instance, session, backend):
         desired_egress = self._egress_envelope()
         desired_network_policy = _effective_network_policy(desired_egress)
         if instance.backend_resource_ref:
@@ -1691,15 +1749,28 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                         self._verified_pooled_handles = verified_cache
                     cached_handle = verified_cache.get(cache_key)
                     if (
-                        cached_handle is not None
+                        cached_handle is not None and instance.state in ("READY", "BUSY")
                         and session.backend_session_ref == instance.backend_resource_ref
                     ):
                         return cached_handle
-                    handle = backend.resume(instance.id, instance.backend_resource_ref)
+                    resume_started = time.monotonic()
+                    prepare = getattr(backend, 'prepare_workspace', None)
+                    if callable(prepare):
+                        handle = prepare(instance.id, instance.backend_resource_ref, self._container_prefix(session.chat_session_id))
+                    else:
+                        handle = backend.resume(instance.id, instance.backend_resource_ref)
+                    if instance.state == 'PROVISIONING':
+                        instance.observed_metrics = {**(instance.observed_metrics or {}),
+                            'resume_ms': round(1000 * (time.monotonic() - resume_started))}
+                        instance.state = 'READY'
+                        instance.idle_since = utc_now()
                     session.backend_session_ref = instance.backend_resource_ref
                     session.network_policy = desired_network_policy
                     self.db.commit()
-                    self._ensure_chat_dir(backend, handle, session.chat_session_id, pooled=True)
+                    if callable(prepare):
+                        self._sync_chat_workspace_inputs(backend, handle, session.chat_session_id, pooled=True)
+                    else:
+                        self._ensure_chat_dir(backend, handle, session.chat_session_id, pooled=True)
                     verified_cache[cache_key] = handle
                     return handle
                 # The workspace egress switch changed while this pooled
@@ -1727,74 +1798,76 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 # The capacity-lock path refreshes this row. Commit the retired
                 # reference first so refresh cannot resurrect a missing runtime.
                 self.db.commit()
-        with _sandbox_capacity_lock, _sandbox_capacity_file_lock(self.settings):
-            self.db.refresh(instance)
-            if instance.backend_resource_ref:
-                handle = backend.resume(instance.id, instance.backend_resource_ref)
-            else:
-                try:
-                    self._ensure_runtime_capacity(session, reuse_instance_id=instance.id)
-                except AppError:
-                    instance.state = "ERROR"
-                    self.db.commit()
-                    raise
-                capability = backend.probe()
-                if not capability.available:
-                    instance.state = 'ERROR'
-                    self.db.commit()
-                    raise SandboxBackendUnavailable(
-                        capability.reason or "Sandbox backend is unavailable"
-                    )
-                image_ref = resolve_sandbox_image_for_runtime(
-                    self.settings, session.runtime_kind
-                )
-                instance.state = "PROVISIONING"
+        self.db.refresh(instance)
+        if instance.backend_resource_ref:
+            handle = backend.resume(instance.id, instance.backend_resource_ref)
+        else:
+            try:
+                self._ensure_runtime_capacity(session, reuse_instance_id=instance.id)
+            except AppError:
+                instance.state = "ERROR"
                 self.db.commit()
-                try:
-                    egress_envelope = desired_egress
-                    handle = backend.create(
-                        SandboxCreateSpec(
-                            session_id=instance.id,
-                            image_ref=image_ref or "",
-                            memory_bytes=self.settings.sandbox_memory_bytes,
-                            memory_swap_bytes=self.settings.sandbox_memory_swap_bytes,
-                            cpu_count=self.settings.sandbox_cpu_count,
-                            pids_max=self.settings.sandbox_pids_max,
-                            disk_bytes=self.settings.sandbox_disk_bytes,
-                            workspace_path=str(
-                                _sandbox_workspace_path(
-                                    self.settings, f"{self.actor_id}/{instance.id}"
-                                )
-                            ),
-                            runtime_kind=session.runtime_kind,
-                            egress=egress_envelope,
-                            workspace_key=instance.id,
-                        )
-                    )
-                    instance.backend_resource_ref = handle.backend_ref
-                    instance.resource_envelope = {
-                        **(instance.resource_envelope or {}),
-                        "network_policy": _effective_network_policy(egress_envelope),
-                    }
-                    instance.state = "READY"
-                    instance.expires_at = utc_now() + timedelta(
-                        seconds=self.settings.sandbox_container_absolute_ttl_seconds
-                    )
-                    self.db.commit()
-                except Exception:
-                    instance.state = "ERROR"
-                    instance.cleanup_status = "cleanup_blocked"
-                    self.db.commit()
-                    raise
-            session.backend_session_ref = handle.backend_ref
-            session.network_policy = (instance.resource_envelope or {}).get(
-                "network_policy", session.network_policy
+                raise
+            capability = backend.probe()
+            if not capability.available:
+                instance.state = 'ERROR'
+                self.db.commit()
+                raise SandboxBackendUnavailable(
+                    capability.reason or "Sandbox backend is unavailable"
+                )
+            image_ref = resolve_sandbox_image_for_runtime(
+                self.settings, session.runtime_kind
             )
-            session.lifecycle_state = "RUNNING"
-            session.runtime_started_at = utc_now()
-            session.runtime_last_used_at = utc_now()
-            session.status = "ready"
+            instance.state = "PROVISIONING"
             self.db.commit()
+            try:
+                egress_envelope = desired_egress
+                handle = backend.create(
+                    SandboxCreateSpec(
+                        session_id=instance.id,
+                        image_ref=image_ref or "",
+                        memory_bytes=instance.resource_envelope.get('memory_bytes', self.settings.sandbox_memory_bytes),
+                        memory_swap_bytes=instance.resource_envelope.get('memory_bytes', self.settings.sandbox_memory_bytes)
+                        + max(0, self.settings.sandbox_memory_swap_bytes - self.settings.sandbox_memory_bytes),
+                        cpu_request=instance.resource_envelope.get('cpu_request'),
+                        cpu_count=self.settings.sandbox_cpu_count,
+                        pids_max=self.settings.sandbox_pids_max,
+                        disk_bytes=self.settings.sandbox_disk_bytes,
+                        workspace_path=str(
+                            _sandbox_workspace_path(
+                                self.settings, f"{self.actor_id}/{instance.id}"
+                            )
+                        ),
+                        runtime_kind=session.runtime_kind,
+                        egress=egress_envelope,
+                        workspace_key=instance.id,
+                    )
+                )
+                instance.backend_resource_ref = handle.backend_ref
+                instance.resource_envelope = {
+                    **(instance.resource_envelope or {}),
+                    "network_policy": _effective_network_policy(egress_envelope),
+                }
+                instance.idle_since = utc_now()
+                instance.state = "READY"
+                instance.expires_at = utc_now() + timedelta(
+                    seconds=self.settings.sandbox_workspace_absolute_ttl_seconds
+                )
+                self.db.commit()
+            except Exception:
+                instance.state = "ERROR"
+                instance.cleanup_status = "cleanup_blocked"
+                self.db.commit()
+                raise
+        session.backend_session_ref = handle.backend_ref
+        session.network_policy = (instance.resource_envelope or {}).get(
+            "network_policy", session.network_policy
+        )
+        session.lifecycle_state = "RUNNING"
+        session.runtime_started_at = utc_now()
+        session.runtime_last_used_at = utc_now()
+        session.status = "ready"
+        self.db.commit()
         self._ensure_chat_dir(backend, handle, session.chat_session_id, pooled=True)
         if instance.backend_resource_ref:
             verified_cache = getattr(self, "_verified_pooled_handles", None)
@@ -2281,7 +2354,9 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         borrowed_instance = False
         durable_dispatched = False
         try:
+            prepare_started = time.monotonic()
             handle = self._ensure_backend_session(session)
+            prepare_ms = round(1000 * (time.monotonic() - prepare_started))
             if self._pooling_enabled(session):
                 prefix = self._container_prefix(payload.chat_session_id)
                 cwd_relative = (
@@ -2295,6 +2370,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
             backend = self._runtime_backend(session)
             if callable(getattr(backend, 'start_agent_execution', None)):
                 command.resource_usage = {'execution_id':'ex_' + command.id.replace('-',''),
+                    'prepare_ms': prepare_ms,
                     'backend_ref':handle.backend_ref,'owner_session_id':handle.session_id,
                     'cwd':cwd_relative,'timeout_seconds':min(timeout_seconds or payload.timeout_seconds or self.settings.sandbox_wall_time_seconds,
                         self.settings.sandbox_wall_time_seconds)}
@@ -2307,15 +2383,16 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 # From this commit onward the reconciler owns the slot until
                 # the original native execution reaches a durable terminal state.
                 durable_dispatched = True
+                initial_result = None
                 try:
                     cancel_requested=bool(self.db.scalar(select(SandboxJob.cancel_requested).where(SandboxJob.id==job_id))) if job_id else False
                     self.db.commit()
-                    backend.start_agent_execution(handle, command.resource_usage['execution_id'], argv,
+                    initial_result = backend.start_agent_execution(handle, command.resource_usage['execution_id'], argv,
                         cwd=cwd_relative,timeout_seconds=command.resource_usage['timeout_seconds'],
                         output_limit=self.settings.sandbox_output_bytes,cancel_requested=cancel_requested)
                 except SandboxBackendError:
                     pass  # Ambiguous dispatch: recover the same stable execution id.
-                return self._wait_durable_command(command)
+                return self._wait_durable_command(command, initial_result)
             if self._pooling_enabled(session):
                 self._borrow_instance(session)
                 borrowed_instance = True
@@ -2470,25 +2547,31 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
             if borrowed_instance and not durable_dispatched:
                 self._release_instance_for_session(session)
 
-    def _wait_durable_command(self, command):
+    def _wait_durable_command(self, command, initial_result=None):
         deadline = time.monotonic() + self.settings.sandbox_wall_time_seconds + 30
         poll_interval = 0.25
         while time.monotonic() < deadline:
             try:
-                self.reconcile_command(command)
+                started = time.monotonic()
+                received = initial_result is not None
+                self.reconcile_command(command, initial_result=initial_result, wait_ms=350)
             except SandboxBackendError:
                 self.db.rollback()
+            initial_result = None
             self.db.refresh(command)
             if command.status not in {'created','running'}:
                 return command
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            time.sleep(min(poll_interval, remaining))
-            poll_interval = min(1.5, poll_interval * 1.5)
+            self.db.commit()
+            # Long polls already waited for an event. Pace older daemons returning immediately.
+            if not received and time.monotonic() - started < .1:
+                time.sleep(min(poll_interval, remaining))
+                poll_interval = min(.5, poll_interval * 1.5)
         return command  # Periodic reconciliation continues without model polling.
 
-    def reconcile_command(self, command):
+    def reconcile_command(self, command, *, initial_result=None, wait_ms=0):
         """Join the original execution; terminal CAS releases its slot exactly once."""
         meta = dict(command.resource_usage or {})
         if not meta.get('execution_id') or command.status != 'running':
@@ -2498,7 +2581,13 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         handle = SandboxSessionHandle(meta['owner_session_id'],meta['backend_ref'])
         self.db.commit()
         try:
-            result = backend.execution_result(handle,meta['execution_id'])
+            result = initial_result
+            if result is None:
+                from app.providers.remote.sandboxd_backend import SandboxdBackend
+                if wait_ms and isinstance(backend, SandboxdBackend):
+                    result = backend.execution_result(handle, meta['execution_id'], wait_ms=wait_ms)
+                else:
+                    result = backend.execution_result(handle, meta['execution_id'])
             job = self.db.get(SandboxJob,command.job_id) if command.job_id else None
             if job is not None:
                 self.db.refresh(job)
@@ -2576,7 +2665,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 )
             self.db.execute(instance_update.values(
                 active_executions=case((count>0,count-1),else_=0),
-                state=instance_state,idle_since=utc_now()))
+                state=instance_state,idle_since=case((count <= 1, utc_now()), else_=None)))
         session_update = update(SandboxSession).where(
             SandboxSession.id==session.id, SandboxSession.active_command_id==command.id)
         session_values = dict(active_command_id=None, lease_token_hash=None, lease_expires_at=None)
@@ -4830,7 +4919,7 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 job = scheduler.submit_job(workspace_id=self.workspace_id,owner_user_id=self.actor_id,
                     chat_session_id=chat_session_id,kind='agent_command',payload=request.model_dump(mode='json'),
                     workload_class=_workload_class_for_argv(request.argv))
-                scheduler.schedule_once()
+                scheduler.signal_or_dispatch()
                 wait_args = {'job_id':job.id,'max_output_tokens':request.max_output_tokens}
                 if request.yield_time_ms is not None:
                     wait_args['wait_seconds'] = request.yield_time_ms / 1000

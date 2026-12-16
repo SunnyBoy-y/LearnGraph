@@ -40,6 +40,7 @@ from sandboxd.runtime.port import (
     RuntimeHandle,
 )
 from sandboxd.paths import validate_relative_path
+from sandboxd.runtime.resident import PROGRAM, ResidentRunner
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +152,9 @@ class DockerRuntimeBackend:
         egress_proxy_container: str | None = None,
         seccomp_dir: str = "",
         workspace_uid: str = RUNNER_UID,
+        cgroup_parent: str | None = None,
+        resident_enabled: bool = True,
+        preload_python: bool = False,
     ) -> None:
         self.deployment_id = deployment_id
         self.docker_host = docker_host
@@ -159,6 +163,13 @@ class DockerRuntimeBackend:
         self.egress_proxy_container = egress_proxy_container
         self.seccomp_dir = seccomp_dir
         self.workspace_uid = workspace_uid
+        self.cgroup_parent = cgroup_parent
+        self._cpu_sample = None
+        self.resident_enabled = resident_enabled
+        self.preload_python = preload_python
+        self._runners = {}
+        self._runner_lock = threading.Lock()
+        self._memory_samples = {}
         self._managed_labels = {
             "com.learngraph.managed": "true",
             "com.learngraph.deployment_id": deployment_id,
@@ -215,6 +226,12 @@ class DockerRuntimeBackend:
                 pass
 
     def close(self) -> None:
+        with self._runner_lock:
+            runners = list(self._runners.values())
+            self._runners.clear()
+        for runner in runners:
+            if runner:
+                runner.close()
         with self._client_lock:
             client = self._cached_client
             self._cached_client = None
@@ -277,6 +294,32 @@ class DockerRuntimeBackend:
         finally:
             self._close(client)
 
+    def _host_pressure(self, host_memory):
+        # /proc reflects the daemon host for a local Docker socket only.
+        result = {}
+        if self.docker_host and not self.docker_host.startswith('unix:'):
+            return result
+        try:
+            lines = Path('/proc/meminfo').read_text().splitlines()
+            available = next(int(line.split()[1]) * 1024 for line in lines if line.startswith('MemAvailable:'))
+            result['host_used_memory_bytes'] = max(0, host_memory - available)
+            ticks = [int(n) for n in Path('/proc/stat').read_text().splitlines()[0].split()[1:9]]
+            total, idle = sum(ticks), ticks[3] + ticks[4]
+            previous = self._cpu_sample
+            self._cpu_sample = total, idle
+            if previous and total > previous[0]:
+                busy = 1 - (idle - previous[1]) / (total - previous[0])
+                result['observed_cpu_percent'] = max(0, min(100, 100 * busy))
+        except (OSError, ValueError, IndexError, StopIteration):
+            pass
+        for resource in ('cpu', 'memory', 'io'):
+            try:
+                sample = Path('/proc/pressure', resource).read_text().splitlines()[0]
+                result[resource + '_pressure'] = float(sample.split()[1].split('=')[1])
+            except (OSError, ValueError, IndexError):
+                continue
+        return result
+
     def observe(self) -> dict[str, Any]:
         """Aggregate live resource usage of this deployment's managed
         containers (memory working-set). Host totals are returned alongside so
@@ -316,6 +359,7 @@ class DockerRuntimeBackend:
                     mems = list(pool.map(_sample_memory, containers))
             else:
                 mems = [_sample_memory(c) for c in containers]
+            self._memory_samples = {getattr(container, 'id', ''): size for container, size in zip(containers, mems)}
             for mem in mems:
                 if mem:
                     observed_memory += mem
@@ -324,7 +368,7 @@ class DockerRuntimeBackend:
                 "host_cpu_count": host_cpu,
                 "host_memory_bytes": host_memory,
                 "observed_memory_bytes": observed_memory,
-                "observed_cpu_percent": 0.0,
+                **self._host_pressure(host_memory),
                 "active_containers": active_containers,
             }
         finally:
@@ -496,6 +540,8 @@ class DockerRuntimeBackend:
                 memswap_limit=spec.memory_swap_bytes,
                 pids_limit=spec.pids_max,
                 nano_cpus=int(spec.cpu_count * 1_000_000_000),
+                cpu_shares=max(2, int((spec.cpu_request or spec.cpu_count) * 1024)),
+                cgroup_parent=self.cgroup_parent,
                 ulimits=[
                     Ulimit(name="fsize", soft=spec.disk_bytes, hard=spec.disk_bytes),
                 ],
@@ -525,15 +571,17 @@ class DockerRuntimeBackend:
             self._close(client)
 
     def _container(self, client: Any, handle: RuntimeHandle):
-        if not handle.runtime_instance_id:
-            raise DockerRuntimeError("sandbox runtime has no container reference")
         try:
-            container = client.containers.get(handle.runtime_instance_id)
+            container = client.containers.get(handle.runtime_instance_id or f'lg-sb-{handle.sandbox_id}')
         except Exception as exc:
-            raise DockerRuntimeError("sandbox runtime container is missing") from exc
-        if container.labels.get("com.learngraph.managed") != "true" or container.labels.get(
-            "com.learngraph.deployment_id"
-        ) != self.deployment_id:
+            from docker.errors import NotFound
+            if isinstance(exc, NotFound):
+                raise DockerRuntimeError("sandbox runtime container is missing") from exc
+            raise DockerRuntimeUnavailable("sandbox runtime inspection failed") from exc
+        if (container.labels.get('com.learngraph.managed') != 'true'
+                or container.labels.get('com.learngraph.deployment_id') != self.deployment_id
+                or container.labels.get('com.learngraph.sandbox_id', '') != handle.sandbox_id
+                or (not handle.sandbox_id and container.labels.get('com.learngraph.smoke') != 'true')):
             raise DockerRuntimeUnavailable(
                 "container is not managed by this sandboxd deployment"
             )
@@ -730,6 +778,71 @@ class DockerRuntimeBackend:
         finally:
             self._close(client)
 
+    def observed_memory(self, container_id):
+        return self._memory_samples.get(container_id, 0)
+
+    def _disconnect(self, handle):
+        with self._runner_lock:
+            runner = self._runners.pop(handle.runtime_instance_id, None)
+        if runner:
+            runner.close()
+
+    def _runner(self, handle):
+        with self._runner_lock:
+            runner = self._runners.get(handle.runtime_instance_id)
+            return runner if runner and not runner.closed else None
+
+    def is_live(self, handle):
+        runner = self._runner(handle)
+        return runner is not None and not runner.closed
+
+    def _connect_runner(self, container):
+        if not self.resident_enabled or not container.labels.get('com.learngraph.sandbox_id'):
+            return None
+        with self._runner_lock:
+            current = self._runners.get(container.id)
+            if current and not current.closed:
+                return current
+            if container.id in self._runners and current is None:
+                return None
+            self._runners[container.id] = None
+        runner = None
+        try:
+            stream = container.exec_run(['python', '-I', '-u', '-c', PROGRAM], stdin=True,
+                                        socket=True, user=RUNNER_UID).output
+            runner = ResidentRunner(stream, self._read_frame)
+            runner.call('ping')
+        except Exception:
+            if runner:
+                runner.close()
+            logger.warning('Resident runner unavailable, using detached supervisor', exc_info=True)
+            return None
+        with self._runner_lock:
+            if container.id in self._runners:
+                self._runners[container.id] = runner
+                return runner
+        runner.close()
+        return None
+
+    def prepare_runner(self, handle):
+        if not self.resident_enabled and not self.preload_python:
+            return
+        container = self._ensure_running(self._client(), handle)
+        self._connect_runner(container)
+        if self.preload_python:
+            # Only trusted image modules, before the first assignment. Warm filesystem pages
+            # without sharing mutable interpreter state or native thread pools with commands.
+            container.exec_run(['python', '-I', '-B', '-c',
+                'import importlib.util as u; [__import__(m) for m in ("openpyxl","numpy","pandas") if u.find_spec(m)]'],
+                user=RUNNER_UID, detach=True)
+
+    def wait_execution(self, handle, execution_id, seconds):
+        runner = self._runner(handle)
+        if runner:
+            runner.wait(execution_id, seconds)
+        else:
+            time.sleep(min(.08, seconds))
+
     def resume(self, sandbox_id: str, runtime_instance_id: str | None) -> RuntimeHandle:
         client = self._client()
         try:
@@ -740,12 +853,44 @@ class DockerRuntimeBackend:
         finally:
             self._close(client)
 
+    def grow(self, handle, limits):
+        container = self._container(self._client(), handle)
+        container.update(mem_limit=limits['memory_bytes'], memswap_limit=limits['memory_swap_bytes'],
+                         cpu_shares=max(2, int(limits['cpu_request'] * 1024)))
+
+    def checkpoint(self, handle: RuntimeHandle) -> None:
+        self._disconnect(handle)
+        client = self._client()
+        container = self._container(client, handle)
+        api = client.api
+        response = api._post_json(api._url('/containers/{0}/checkpoints', container.id),
+                                  data={'CheckpointID': 'lg-idle', 'Exit': True})
+        api._raise_for_status(response)
+
+    def restore(self, handle: RuntimeHandle) -> RuntimeHandle:
+        client = self._client()
+        container = self._container(client, handle)
+        api = client.api
+        if container.status != 'running':
+            response = api._post(api._url('/containers/{0}/start', container.id), params={'checkpoint': 'lg-idle'})
+            api._raise_for_status(response)
+        try:
+            response = api._delete(api._url('/containers/{0}/checkpoints/lg-idle', container.id))
+            if response.status_code not in (204, 404):
+                api._raise_for_status(response)
+        except Exception:
+            logger.warning('Could not prune checkpoint for %s', handle.sandbox_id, exc_info=True)
+        return handle
+
     def stop(self, handle: RuntimeHandle) -> None:
+        self._disconnect(handle)
         client = self._client()
         try:
             container = self._container(client, handle)
             if container.status == "running":
                 container.stop(timeout=10)
+        except DockerRuntimeUnavailable:
+            raise
         except DockerRuntimeError:
             # Already gone / never existed — stop is best-effort idempotent.
             return
@@ -753,6 +898,7 @@ class DockerRuntimeBackend:
             self._close(client)
 
     def delete(self, handle: RuntimeHandle) -> None:
+        self._disconnect(handle)
         if handle.runtime_instance_id:
             with self._usage_lock:
                 self._usage_cache.pop(handle.runtime_instance_id, None)
@@ -761,12 +907,15 @@ class DockerRuntimeBackend:
             try:
                 container = self._container(client, handle)
                 container.remove(force=True, v=True)
+            except DockerRuntimeUnavailable:
+                raise
             except DockerRuntimeError:
                 # Container already gone; nothing to remove.
                 pass
-            except Exception:
-                # Unknown container (missing) — continue with volume cleanup.
-                pass
+            except Exception as exc:
+                from docker.errors import NotFound
+                if not isinstance(exc, NotFound):
+                    raise
             # Remove the sandbox volume by managed label lookup (container id
             # may be stale after a recreate).
             labels = {
@@ -861,9 +1010,17 @@ class DockerRuntimeBackend:
             raise DockerRuntimeError("Invalid execution id")
         client = self._client()
         try:
-            container = self._ensure_running(client, handle)
             spec = {"id": execution_id, "argv": list(argv), "cwd": cwd,
                     "timeout": timeout_seconds, "limit": output_limit}
+            runner = self._runner(handle) or self._connect_runner(self._ensure_running(client, handle))
+            if runner:
+                try:
+                    runner.call('start', spec=spec)
+                    return
+                except OSError:
+                    # Replay with the same execution id. The supervisor owns the exclusive launch guard.
+                    self._disconnect(handle)
+            container = self._ensure_running(client, handle)
             # Detaching the watchdog from this daemon is the restart boundary.
             container.exec_run(["python", "-c", SUPERVISOR, json.dumps(spec)],
                                user=RUNNER_UID, detach=True,
@@ -874,6 +1031,12 @@ class DockerRuntimeBackend:
     def execution_result(self, handle, execution_id):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", execution_id):
             raise DockerRuntimeError("Invalid execution id")
+        runner = self._runner(handle)
+        if runner:
+            try:
+                return runner.call('read', id=execution_id)
+            except OSError:
+                self._disconnect(handle)
         client = self._client()
         try:
             container = self._container(client, handle)
@@ -889,7 +1052,7 @@ class DockerRuntimeBackend:
     def _run_exec(self, client, container, argv, *, workdir, timeout_seconds, output_limit, execution_id=None):
         ephemeral = execution_id is None
         execution_id = execution_id or ("ex_" + uuid.uuid4().hex)
-        handle = RuntimeHandle("", container.id)
+        handle = RuntimeHandle(container.labels.get('com.learngraph.sandbox_id', ''), container.id)
         self.start_exec(handle, argv, execution_id=execution_id, cwd=workdir,
                         timeout_seconds=timeout_seconds, output_limit=output_limit)
         deadline = time.monotonic() + timeout_seconds + 10
@@ -900,12 +1063,20 @@ class DockerRuntimeBackend:
                     self.forget_exec(handle,execution_id,retain_replay_guard=False)
                 return RuntimeExecResult(result["exit_code"], result["stdout"].encode(),
                     result["stderr"].encode(), result["timed_out"], result["truncated"], result["latency_ms"])
-            time.sleep(0.1)
+            self.wait_execution(handle, execution_id, .1)
         raise DockerRuntimeError("Execution supervisor did not report completion")
 
     def forget_exec(self, handle, execution_id, *, retain_replay_guard=True):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",execution_id):
             raise DockerRuntimeError('Invalid execution id')
+        runner = self._runner(handle)
+        if runner:
+            runner.forget(execution_id)
+            try:
+                runner.call('forget', id=execution_id, retain=retain_replay_guard)
+                return
+            except OSError:
+                self._disconnect(handle)
         client = self._client()
         try:
             container = self._container(client,handle)
@@ -1009,7 +1180,8 @@ class DockerRuntimeBackend:
     def _ensure_running(self, client: Any, handle: RuntimeHandle):
         container = self._container(client, handle)
         if container.status != "running":
-            container.start()
+            # Only the controller's budgeted resume path may start stopped containers.
+            raise DockerRuntimeUnavailable('Sandbox stopped during the operation')
         return container
 
     def exec_fixed(
@@ -1183,6 +1355,12 @@ class DockerRuntimeBackend:
     def cancel_exec(self, handle: RuntimeHandle, execution_id: str) -> bool:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", execution_id):
             raise DockerRuntimeError("Invalid execution id")
+        runner = self._runner(handle)
+        if runner:
+            try:
+                return runner.call('cancel', id=execution_id)
+            except OSError:
+                self._disconnect(handle)
         client = self._client()
         try:
             container = self._container(client, handle)
@@ -1200,7 +1378,14 @@ class DockerRuntimeBackend:
         root=WORKSPACE_MOUNT if safe=='.' else WORKSPACE_MOUNT+'/'+safe
         client=self._client()
         try:
-            container=self._ensure_running(client,handle)
+            runner = self._runner(handle) or self._connect_runner(self._ensure_running(client, handle))
+            if runner:
+                try:
+                    runner.call('dirs', root=root)
+                    return
+                except OSError:
+                    self._disconnect(handle)
+            container = self._ensure_running(client, handle)
             result=container.exec_run(['mkdir','-p','--',*(root+'/'+name for name in ('inputs','work','outputs'))],user=RUNNER_UID)
             if result.exit_code != 0:
                 raise DockerRuntimeError('Cannot initialize workspace directories')

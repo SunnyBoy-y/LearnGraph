@@ -100,20 +100,8 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Compose file is valid
-        run: docker compose -f docker-compose.yml config >/dev/null
-
-      - name: Sandbox override is valid
-        run: docker compose -f docker-compose.yml -f docker-compose.sandbox.yml config >/dev/null
-
-      - name: Updater override is valid
-        run: docker compose -f docker-compose.yml -f docker-compose.updater.yml config >/dev/null
-
-      - name: Check opt-in updater service and token bootstrap in isolation
-        run: |
-          LG_DEPLOY_DIR="$(pwd -P)" docker compose -f docker-compose.yml -f docker-compose.updater-service.yml config --quiet
-          docker build -t learngraph-updater:ci updater
-          docker run --rm --network none --read-only --cap-drop ALL --tmpfs /tmp -w /tmp learngraph-updater:ci --sidecar --init-only
+      - name: Validate Compose configurations and isolated updater token bootstrap
+        run: python -m updater.tests.docker_bootstrap --tag learngraph-updater:ci
 
       - name: Docker metadata
         id: meta

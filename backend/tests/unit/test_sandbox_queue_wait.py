@@ -356,3 +356,194 @@ def test_slot_release_wakes_only_this_users_capacity_waiters(context):
     for row in rows:db.refresh(row)
     assert rows[0].available_at.replace(tzinfo=None)<later.replace(tzinfo=None)-timedelta(seconds=20)
     assert all(r.available_at.replace(tzinfo=None)==later.replace(tzinfo=None) for r in rows[1:])
+
+
+def test_pressure_hysteresis_counts_distinct_samples(context):
+    _, settings, _ = context
+    settings = settings.model_copy(update={'sandboxd_url': 'test-pressure', 'sandbox_probe_low_recovery_rounds': 2})
+    assert scheduler.pressure_limited(settings, {'sample_time': 1, 'io_pressure': 48})
+    for _ in range(3):
+        assert scheduler.pressure_limited(settings, {'sample_time': 2, 'observed_cpu_percent': 10})
+    assert not scheduler.pressure_limited(settings, {'sample_time': 3, 'observed_cpu_percent': 10})
+
+
+def test_weighted_candidates_and_borrowing(context):
+    db, settings, _ = context
+    service = scheduler.SandboxSchedulerService(db, settings)
+    for owner in ('one', 'one', 'one', 'two'):
+        service.submit_job(workspace_id='ws', owner_user_id=owner, chat_session_id='chat',
+                           kind='agent_command', payload={})
+    assert [job.owner_user_id for job in service._fair_candidates(utc_now(), 3)] == ['one', 'two', 'one']
+
+
+def test_job_reservations_bind_release_and_protect_idle_volume(context, monkeypatch):
+    from app.core import scheduler as sweep
+    from app.providers.sandbox_registry import get_sandbox_backend_registry
+    db, settings, engine = context
+    instance = pool(db, active=0)
+    instance.state = 'READY'
+    db.commit()
+    scheduler_service = scheduler.SandboxSchedulerService(db, settings)
+    job = scheduler_service.submit_job(workspace_id='ws', owner_user_id='actor', chat_session_id='chat',
+                                       kind='agent_command', workload_class='build', payload={})
+    reservation = scheduler_service._reserve(job)
+    service = object.__new__(SandboxAgentWorkspaceService)
+    service.db, service.settings = db, settings
+    service._scheduled_job_id = job.id
+    session = db.get(SandboxSession, 'logical')
+    totals = service._bind_capacity(instance, session)
+    assert totals == job.request_vector and reservation.instance_id == instance.id
+    instance.idle_since = utc_now() - timedelta(minutes=10)
+    db.commit()
+    stops = []
+    backend = SimpleNamespace(suspend_idle=lambda handle: stops.append(handle.backend_ref) or True)
+    monkeypatch.setattr(sweep, 'SessionLocal', lambda: Session(engine))
+    monkeypatch.setattr(sweep, 'get_settings', lambda: settings)
+    monkeypatch.setattr(get_sandbox_backend_registry(), 'for_backend_id', lambda *args: backend)
+    assert sweep.run_execution_pool_sweep()['instances_suspended'] == 0
+    scheduler_service._release_reservation(reservation.id)
+    assert sweep.run_execution_pool_sweep()['instances_suspended'] == 1
+    db.refresh(instance)
+    assert instance.state == 'SUSPENDED' and stops == ['real-pool']
+    assert instance.backend_resource_ref == 'real-pool'
+    assert sweep.run_execution_pool_sweep()['instances_suspended'] == 0
+
+
+def test_node_routing_persists_after_drain(context, monkeypatch):
+    from app.providers.remote.sandboxd_backend import SandboxdBackend
+    from app.providers.ports.sandbox import SandboxSessionHandle
+    _, settings, _ = context
+    settings = settings.model_copy(update={'sandboxd_nodes': {'west': 'http://west'},
+                                           'sandboxd_draining_nodes': ['west']})
+    calls = []
+    def client(node):
+        return SimpleNamespace(resume_sandbox=lambda ref, owner: calls.append((node.settings.sandboxd_url, ref, owner)),
+                               get_execution=lambda execution, owner: {'status': 'running'},
+                               stop_sandbox=lambda ref, owner: calls.append((node.settings.sandboxd_url, ref, owner)))
+    monkeypatch.setattr(SandboxdBackend, '_daemon', client)
+    backend = SandboxdBackend(settings)
+    handle = backend.resume('owner', 'west:sb_id')
+    assert handle == SandboxSessionHandle('owner', 'west:sb_id')
+    assert backend.execution_result(handle, 'exec')['status'] == 'running'
+    backend.stop(handle)
+    assert calls == [('http://west', 'sb_id', 'owner')] * 2
+
+
+def test_node_scaling_never_drains_retained_volumes(context, monkeypatch):
+    from app.providers.remote import sandboxd_backend as remote
+    import httpx
+    _, settings, _ = context
+    settings = settings.model_copy(update={'sandboxd_nodes': {'west': 'http://west'},
+        'sandboxd_scale_url': 'https://scheduler.internal/desired', 'sandboxd_scale_idle_seconds': 120})
+    cluster = remote.SandboxdBackend(settings)
+    rows = [('local', None, {'active_sandboxes': 2, 'max_active': 2, 'memory_bytes': 8 * 1024**3, 'cpu_count': 8})]
+    monkeypatch.setattr(cluster, '_samples', lambda: rows)
+    calls = []
+    def record(url, *, json, **kwargs):
+        calls.append((json['node'], json['desired_state']))
+        return SimpleNamespace(raise_for_status=lambda: None)
+    monkeypatch.setattr(httpx, 'put', record)
+    monkeypatch.setattr(remote, '_idle_nodes', {})
+    cluster.reconcile_node_scale(True)
+    assert calls == [('west', 'running')]
+    west = {'retained_sandboxes': 1, 'active_sandboxes': 0, 'memory_bytes': 8 * 1024**3, 'cpu_count': 8}
+    rows.append(('west', None, west))
+    cluster.reconcile_node_scale(False)
+    assert not remote._idle_nodes
+    west['retained_sandboxes'] = 0
+    cluster.reconcile_node_scale(False)
+    remote._idle_nodes['west', 'http://west'] -= 121
+    cluster.reconcile_node_scale(False)
+    assert calls[-1] == ('west', 'drain_if_empty')
+
+
+def test_fuller_node_packs_first_and_retries_only_capacity(context, monkeypatch):
+    from app.providers.remote.sandboxd_backend import SandboxdBackend
+    from app.providers.ports.sandbox import SandboxSessionHandle
+    _, settings, _ = context
+    cluster = SandboxdBackend(settings)
+    calls = []
+    def make_node(name, used):
+        def create(spec):
+            calls.append(name)
+            if name == 'local':
+                raise AppError(429, 'sandbox_host_capacity_exhausted', 'full')
+            return SandboxSessionHandle('owner', 'sandbox')
+        return name, SimpleNamespace(probe=lambda: SimpleNamespace(available=True), create=create), {
+            'memory_bytes': 100, 'allocated_memory_bytes': used}
+    rows = [make_node('west', 10), make_node('local', 50)]
+    monkeypatch.setattr(cluster, '_samples', lambda: rows)
+    handle = cluster._place(SimpleNamespace(session_id='owner', runtime_kind='python-node', egress=None))
+    assert handle.backend_ref == 'west:sandbox' and calls == ['local', 'west']
+
+
+def test_model_waiters_leave_a_bounded_command_lane(context, monkeypatch):
+    from concurrent.futures import Future
+    db, settings, _ = context
+    settings = settings.model_copy(update={'sandbox_scheduler_workers': 1})
+    service = scheduler.SandboxSchedulerService(db, settings)
+    submitted = []
+    def dispatch(fn, job_id, token):
+        submitted.append(job_id)
+        return Future()
+    monkeypatch.setattr(scheduler, '_IN_FLIGHT', {Future(): 'subagent'})
+    monkeypatch.setattr(scheduler, '_NESTED_COMMAND', SimpleNamespace(submit=dispatch))
+    for kind in ('subagent', 'agent_command', 'agent_command'):
+        service.submit_job(workspace_id='ws', owner_user_id='actor', chat_session_id='chat', kind=kind, payload={})
+    assert service.schedule_once(maintain=False)['claimed'] == 1
+    assert db.get(scheduler.SandboxJob, submitted[0]).kind == 'agent_command'
+    assert service.schedule_once(maintain=False)['claimed'] == 0
+
+
+@pytest.mark.parametrize('command,expected', [
+    ('ls work', 'read_only'), ('ls work && npm run build', 'build'),
+    ('cat file | python work/main.py', 'default'), ('npx playwright test', 'browser'),
+    ('ffmpeg -i inputs/video.mp4 outputs/audio.mp3', 'media'),
+])
+def test_workload_classification_for_canonical_shell(command, expected):
+    from app.services.sandbox import _workload_class_for_argv
+    assert _workload_class_for_argv(['bash', '-lc', command]) == expected
+
+
+
+def test_rapid_resumes_extend_retention_and_backlog_wins(context):
+    from app.services.sandbox_thermal import record_use, retention
+    _, settings, _ = context
+    settings = settings.model_copy(update={'sandbox_container_idle_ttl_seconds': 120, 'sandbox_adaptive_idle': True})
+    now = utc_now()
+    row = SimpleNamespace(state='SUSPENDED', runtime_profile='python-node',
+        observed_metrics={'stopped_at': now.timestamp()-30, 'used_at': now.timestamp()-150})
+    row.observed_metrics = record_use(row, now)
+    assert retention(settings, row, .15, False) == 300
+    row.observed_metrics['stopped_at'] = now.timestamp()+305
+    row.observed_metrics = record_use(row, now+timedelta(seconds=330))
+    assert retention(settings, row, .15, False) == 600
+    assert retention(settings, row, .15, True) == 10
+    assert retention(settings, row, .85, False) == 5
+    assert retention(settings, row, .65, False) == 30
+    fixed = settings.model_copy(update={'sandbox_container_idle_ttl_seconds': 600, 'sandbox_adaptive_idle': False})
+    assert retention(fixed, row, .85, True) == 600
+
+
+def test_predictive_hint_only_for_authorized_cloud_work(context, monkeypatch):
+    from app.services import sandbox_thermal as heat
+    _, settings, _ = context
+    settings = settings.model_copy(update={'sandbox_enabled':True, 'sandbox_backend':'sandboxd',
+        'sandbox_agent_enabled':True, 'deployment_profile':'self_hosted_team'})
+    rt = SimpleNamespace(settings=settings, workspace_id='ws', actor_id='actor', sandbox_authorized=False,
+                         sandbox=object())
+    calls = []
+    monkeypatch.setattr(heat, '_PENDING', set())
+    monkeypatch.setattr(heat, '_WORKERS', SimpleNamespace(submit=lambda *args: calls.append(args)))
+    def send(text):
+        heat.hint(rt, 'chat', {'sandbox_exec'}, text=text)
+    send('分析 Excel')
+    rt.sandbox_authorized = True
+    send('你好')
+    rt.settings = settings.model_copy(update={'deployment_profile':'personal_desktop'})
+    send('分析 Excel')
+    assert not calls
+    rt.settings = settings
+    send('分析 Excel')
+    send('运行 Python')
+    assert len(calls) == 1

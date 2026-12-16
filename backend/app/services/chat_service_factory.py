@@ -45,26 +45,6 @@ def build_agent_tool_runtime(
     SQLAlchemy Session/transaction).
     """
     authorization = AuthorizationService(db, context.principal)
-    search_provider = (
-        search_provider_for_workspace(db, context.workspace_id, settings, **({"route": search_route} if search_route != "auto" else {}))
-        if external_web_search_enabled
-        else None
-    )
-    image_search_provider = image_search_provider_for_workspace(
-        db, context.workspace_id, settings
-    )
-    memory_service = MemoryService(
-        db,
-        context.workspace,
-        context.principal.user_id,
-        memory_provider_for_workspace(
-            db,
-            context.workspace,
-            context.principal.user_id,
-            settings,
-        ),
-        settings.memory_root,
-    )
     sandbox_authorized = "workspace.manage" in authorization.workspace_permissions(
         context.workspace
     )
@@ -89,6 +69,39 @@ def build_agent_tool_runtime(
         if (not desktop_shell.is_native_host(settings)
             and sandbox_authorized and settings.sandbox_agent_enabled)
         else None
+    )
+    # The isolated worker still resolves the active principal, permissions and
+    # native/sandbox capabilities. Local reads need no remote provider graph.
+    if db.info.get("local_read_worker"):
+        return AgentToolRuntime(
+            workspace_id=context.workspace_id,
+            actor_id=context.principal.user_id,
+            extensions=extension_service,
+            search_provider=None,
+            sandbox=sandbox,
+            sandbox_authorized=sandbox_authorized,
+            settings=settings,
+            can_manage_providers="workspace.manage" in context.permissions,
+        )
+    search_provider = (
+        search_provider_for_workspace(db, context.workspace_id, settings, **({"route": search_route} if search_route != "auto" else {}))
+        if external_web_search_enabled
+        else None
+    )
+    image_search_provider = image_search_provider_for_workspace(
+        db, context.workspace_id, settings
+    )
+    memory_service = MemoryService(
+        db,
+        context.workspace,
+        context.principal.user_id,
+        memory_provider_for_workspace(
+            db,
+            context.workspace,
+            context.principal.user_id,
+            settings,
+        ),
+        settings.memory_root,
     )
     runtime = AgentToolRuntime(
         workspace_id=context.workspace_id,

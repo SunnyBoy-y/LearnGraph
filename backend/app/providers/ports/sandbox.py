@@ -33,6 +33,7 @@ class SandboxCreateSpec:
     # the backend). Backends MUST NOT interpret it as a host path. The legacy
     # ``workspace_path`` above remains only for the pre-daemon Docker backend.
     workspace_key: str | None = None
+    cpu_request: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -47,6 +47,7 @@ def run(payload):
     total = 0
     # Separate the response budget from the runaway producer safety limit.
     flood = threading.Event()
+    done = threading.Event()
     hard_limit = 64 * 1024 * 1024
     limit=int(payload.get('output_limit',65536))
     if not 1<=limit<=1024*1024: raise ValueError('Invalid output bound')
@@ -67,19 +68,20 @@ def run(payload):
                     del tail[:max(0, len(tail) + len(head) - limit)]
                     if total > hard_limit:
                         flood.set()
+                        done.set()
                         return
         except OSError:
             pass
 
     reader = threading.Thread(target=capture, daemon=True)
     reader.start()
-    timed_out = False
-    while process.poll() is None:
-        if flood.wait(.02):
-            break
-        if time.monotonic() - started >= payload['timeout_seconds']:
-            timed_out = True
-            break
+    def watch_exit():
+        process.wait()
+        done.set()
+
+    threading.Thread(target=watch_exit, daemon=True).start()
+    remaining = max(0, payload['timeout_seconds'] - (time.monotonic() - started))
+    timed_out = not done.wait(remaining)
     reader.join(timeout=.2)  # descendants may inherit stdout
     with lock:
         count = total

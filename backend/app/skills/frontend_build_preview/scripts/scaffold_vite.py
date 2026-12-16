@@ -8,6 +8,7 @@ template is a single self-contained index.html.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import sys
 from pathlib import Path
@@ -37,18 +38,19 @@ h1{{color:#C4472E;}}</style></head><body><main>
 
 _REACT_MAIN = """import React from 'react'
 import { createRoot } from 'react-dom/client'
-function App() {{
+function App() {
   return <main style={{fontFamily:"'Noto Sans CJK SC',sans-serif",padding:"2rem"}}>
-    <h1>__TITLE__</h1><p>React + Vite 离线示例。</p></main>
-}}
+    <h1>{__TITLE__}</h1><p>React + Vite 离线示例。</p></main>
+}
 createRoot(document.getElementById('root')!).render(<App />)
 """
 
-_VUE_MAIN = """import { createApp } from 'vue'
-const App = {{
-  template: `<main style="font-family:'Noto Sans CJK SC',sans-serif;padding:2rem">
-    <h1>__TITLE__</h1><p>Vue + Vite 离线示例。</p></main>`,
-}}
+_VUE_MAIN = """import { createApp, h } from 'vue'
+const App = {
+  render: () => h('main', { style: { fontFamily: 'sans-serif', padding: '2rem' } }, [
+    h('h1', __TITLE__), h('p', 'Vue + Vite 离线示例。'),
+  ]),
+}
 createApp(App).mount('#root')
 """
 
@@ -58,21 +60,22 @@ def _write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def scaffold(root: Path, framework: str, title: str) -> int:
-    if root.exists() and any(root.iterdir()) and not (root / "scaffold.lg").exists():
-        raise RuntimeError("target directory is not empty; choose a new path or --overwrite")
+def scaffold(root: Path, framework: str, title: str, *, overwrite: bool = False) -> int:
+    if root.exists() and any(root.iterdir()) and not overwrite:
+        raise RuntimeError("target directory is not empty; choose a new path or use --overwrite")
     if framework == "plain-html":
-        _write_text(root / "index.html", _PLAIN_HTML.format(title=title))
+        _write_text(root / "index.html", _PLAIN_HTML.format(title=html.escape(title)))
         _write_text(root / "scaffold.lg", "plain-html\n")
     else:
+        title_literal = json.dumps(title, ensure_ascii=False)
         _write_text(root / "package.json", _VITE_PKG)
         if framework in ("react", "vite-ts"):
             _write_text(root / "index.html", '<div id="root"></div>\n<script type="module" src="/src/main.tsx"></script>\n')
-            _write_text(root / "src" / "main.tsx", _REACT_MAIN.replace("__TITLE__", title))
+            _write_text(root / "src" / "main.tsx", _REACT_MAIN.replace("__TITLE__", title_literal))
             _write_text(root / "vite.config.ts", "import react from '@vitejs/plugin-react'\nimport { defineConfig } from 'vite'\nexport default defineConfig({ base: './', plugins: [react()] })\n")
         elif framework == "vue":
             _write_text(root / "index.html", '<div id="root"></div>\n<script type="module" src="/src/main.ts"></script>\n')
-            _write_text(root / "src" / "main.ts", _VUE_MAIN.replace("__TITLE__", title))
+            _write_text(root / "src" / "main.ts", _VUE_MAIN.replace("__TITLE__", title_literal))
             _write_text(root / "vite.config.ts", "import vue from '@vitejs/plugin-vue'\nimport { defineConfig } from 'vite'\nexport default defineConfig({ base: './', plugins: [vue()] })\n")
         else:
             raise RuntimeError(f"unsupported framework: {framework}")
@@ -89,9 +92,7 @@ def main() -> int:
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
     root = _safe(args.dir)
-    if root.exists() and any(root.iterdir()) and not args.overwrite and not (root / "scaffold.lg").exists():
-        raise RuntimeError("target directory is not empty; pass --overwrite to replace")
-    count = scaffold(root, args.framework, args.title)
+    count = scaffold(root, args.framework, args.title, overwrite=args.overwrite)
     print(json.dumps({"status": "ok", "dir": str(root), "framework": args.framework, "files": count}, ensure_ascii=False))
     return 0
 

@@ -45,8 +45,7 @@ RUN LEARNGRAPH_RUNTIME_LIBS_OUT=/opt/learngraph/runtime-libs \
     LEARNGRAPH_RUNTIME_LIBS_NODE_MODULES=/opt/learngraph/runtime-libs-build/node_modules \
     node /tmp/sync-runtime-libs.mjs
 
-FROM ${PYTHON_IMAGE} AS backend
-
+FROM ${PYTHON_IMAGE} AS uv-base
 COPY --from=ghcr.io/astral-sh/uv:0.12@sha256:e85be844203885286c60ffad8a858d48afb6c5a5c237ca0e67f12e74b8f174b1 /uv /bin/uv
 
 WORKDIR /app
@@ -57,13 +56,16 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_CONCURRENT_DOWNLOADS=2 \
     UV_PROJECT_ENVIRONMENT=/app/.venv
 
+# Isolate application metadata from the expensive dependency installation.
+FROM uv-base AS backend-requirements
 COPY backend/pyproject.toml backend/uv.lock ./
-# ``--frozen`` is required so the lock stays authoritative: without it uv
-# silently re-resolves whenever the lock is out of date with pyproject.toml,
-# which previously left the optional voice stack (pipecat-ai) unpinned at
-# image build time.
+RUN uv export --frozen --no-dev --no-emit-project --no-header --no-annotate \
+    --extra voice --extra database-migration --extra feishu -o requirements.txt
+
+FROM uv-base AS backend
+COPY --from=backend-requirements /app/requirements.txt ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --no-install-project --no-dev --extra voice --extra database-migration --extra feishu --frozen
+    uv venv /app/.venv && uv pip sync --python /app/.venv/bin/python --require-hashes requirements.txt
 
 ARG SOURCE_CACHE_BUST=dev
 RUN echo "LearnGraph backend source cache: ${SOURCE_CACHE_BUST}"
@@ -71,9 +73,19 @@ COPY backend/app ./app
 COPY backend/sandbox ./sandbox
 
 FROM ${PYTHON_IMAGE} AS release-version
-ARG APP_VERSION=v0.8.2
+ARG APP_VERSION=v0.8.3
 COPY VERSION /VERSION
 RUN python -c "import os,pathlib; expected=pathlib.Path('/VERSION').read_text().strip(); assert os.environ['APP_VERSION']==expected, 'APP_VERSION must exactly match VERSION / GitHub Release tag'"
+
+# Build from the same verified source and options as the desktop packages.
+FROM ${PYTHON_IMAGE} AS sqlite-runtime
+ARG DEBIAN_MIRROR=deb.debian.org
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    sed -i "s|http://deb.debian.org|https://${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends gcc libc6-dev
+COPY docker/sqlite /sqlite
+RUN python -I -B /sqlite/runtime.py build
 
 FROM ${PYTHON_IMAGE} AS runtime
 
@@ -117,7 +129,7 @@ RUN set -eu; \
         done; \
         return 1; \
     }; \
-    apt_install tini ca-certificates curl ffmpeg chromium fonts-noto-cjk; \
+    apt_install tini ca-certificates curl ffmpeg chromium fonts-noto-cjk libatomic1; \
     install -d /usr/share/postgresql-common/pgdg; \
     pgdg_key_ok=0; \
     for key_url in \
@@ -150,7 +162,10 @@ RUN set -eu; \
 
 WORKDIR /app
 
+COPY --from=sqlite-runtime /libsqlite3.so.0 /usr/local/lib/libsqlite3.so.0
 COPY --from=backend --chown=learngraph:learngraph /app/.venv /app/.venv
+RUN --mount=type=bind,from=sqlite-runtime,source=/sqlite,target=/sqlite \
+    ldconfig && /app/.venv/bin/python -I -B /sqlite/runtime.py verify
 
 # Keep assets in independent layers so backend edits and new release metadata
 # do not cause the frontend or offline libraries to be repackaged.
@@ -169,7 +184,7 @@ ENV NLTK_DATA=/usr/local/share/nltk_data
 COPY --from=backend --chown=learngraph:learngraph /app/app /app/app
 COPY --from=backend --chown=learngraph:learngraph /app/sandbox /app/sandbox
 
-ARG APP_VERSION=v0.8.2
+ARG APP_VERSION=v0.8.3
 ARG UPDATE_COMPATIBILITY=1
 ARG SOURCE_REPOSITORY=https://github.com/SunnyBoy-y/LearnGraph
 LABEL org.opencontainers.image.version=$APP_VERSION \

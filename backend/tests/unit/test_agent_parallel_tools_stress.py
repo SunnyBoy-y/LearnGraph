@@ -311,4 +311,4 @@ class TestParallelToolsConfigWiring:
         monkeypatch.delenv("LEARNGRAPH_AGENT_PARALLEL_TOOLS_MAX_WORKERS", raising=False)
         settings = Settings(_env_file=None)
         assert settings.agent_parallel_tools_enabled is True
-        assert settings.agent_parallel_tools_max_workers == 10
+        assert settings.agent_parallel_tools_max_workers == 0  # auto

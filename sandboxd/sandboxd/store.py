@@ -186,8 +186,15 @@ class SandboxdStore:
 
     # --- sandboxes ---------------------------------------------------------
 
-    def insert_sandbox(self, record: SandboxRecord) -> None:
+    def insert_sandbox(self, record: SandboxRecord, *, budget=None) -> bool:
         with self._lock, self._connect() as conn:
+            if budget is not None:
+                conn.execute('BEGIN IMMEDIATE')
+                if not self._fits(conn, record, budget):
+                    return False
+                if conn.execute("SELECT 1 FROM sandboxes WHERE deployment_id=? AND session_id=? "
+                                "AND state='STARTING'", (record.deployment_id, record.session_id)).fetchone():
+                    return False
             conn.execute(
                 """
                 INSERT OR REPLACE INTO sandboxes (
@@ -211,6 +218,91 @@ class SandboxdStore:
                     record.runtime_backend,
                 ),
             )
+
+            return True
+
+    @staticmethod
+    def _allocated(conn, deployment_id):
+        return conn.execute("""
+            SELECT count(*), coalesce(sum(json_extract(limits_json,'$.memory_bytes')),0),
+                   coalesce(sum(coalesce(json_extract(limits_json,'$.cpu_request'),
+                                         json_extract(limits_json,'$.cpu_count'))),0)
+            FROM sandboxes WHERE deployment_id=? AND state NOT IN ('STOPPED','CHECKPOINTED')
+        """, (deployment_id,)).fetchone()
+
+    def allocated(self, deployment_id):
+        with self._connect() as conn:
+            return tuple(self._allocated(conn, deployment_id))
+
+    def _fits(self, conn, record, budget):
+        slots, memory, cpu = self._allocated(conn, record.deployment_id)
+        max_slots, max_memory, max_cpu = budget
+        limits = record.limits
+        return (slots < max_slots and memory + limits['memory_bytes'] <= max_memory
+                and cpu + (limits.get('cpu_request') or limits['cpu_count']) <= max_cpu + 1e-8)
+
+    def reserve_growth(self, record, limits, budget):
+        with self._lock, self._connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            _, used, cpu = self._allocated(conn, record.deployment_id)
+            old = record.limits
+            if (used + limits['memory_bytes'] - old['memory_bytes'] > budget[1] or
+                    cpu + limits['cpu_request'] - (old.get('cpu_request') or old['cpu_count']) > budget[2] + 1e-8):
+                return False
+            return conn.execute("UPDATE sandboxes SET limits_json=? WHERE sandbox_id=? AND state='RUNNING' "
+                                "AND limits_json=?", (json.dumps(limits), record.sandbox_id, record.limits_json)).rowcount == 1
+
+    def reserve_resume(self, record, budget) -> bool:
+        with self._lock, self._connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            if not self._fits(conn, record, budget):
+                return False
+            return conn.execute("UPDATE sandboxes SET state='STARTING', updated_at=? "
+                                "WHERE sandbox_id=? AND state=? AND fence_generation=?",
+                                (_utc_now(), record.sandbox_id, record.state, record.fence_generation)).rowcount == 1
+
+    def retained_count(self, deployment_id):
+        with self._connect() as conn:
+            return conn.execute("SELECT count(*) FROM sandboxes WHERE deployment_id=? AND state!='WARM'",
+                                (deployment_id,)).fetchone()[0]
+
+    def warm_count(self, deployment_id):
+        with self._connect() as conn:
+            return conn.execute("SELECT count(*) FROM sandboxes WHERE deployment_id=? AND state='WARM'",
+                                (deployment_id,)).fetchone()[0]
+
+    def retire_warm(self, sandbox_id):
+        with self._lock, self._connect() as conn:
+            return conn.execute("UPDATE sandboxes SET state='DELETING' WHERE sandbox_id=? AND state='WARM'",
+                                (sandbox_id,)).rowcount == 1
+
+    def claim_warm(self, record):
+        # Only never-assigned containers can enter WARM. Never recycle tenant volumes.
+        with self._lock, self._connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute("""SELECT sandbox_id FROM sandboxes WHERE deployment_id=? AND state='WARM'
+                AND runtime_kind=? AND image_digest=? AND policy_digest IS ? AND expires_at>?
+                AND json_remove(limits_json,'$.wall_time_seconds')=json_remove(?,'$.wall_time_seconds')
+                ORDER BY created_at LIMIT 1""", (record.deployment_id, record.runtime_kind,
+                    record.image_digest, record.policy_digest, _utc_now(), record.limits_json)).fetchone()
+            if not row:
+                return None
+            conn.execute("""UPDATE sandboxes SET state='RUNNING',owner_scope=?,owner_workspace_id=?,
+                owner_session_id=?,session_id=?,workspace_key=?,limits_json=?,ttl_seconds=?,expires_at=?,
+                updated_at=?,last_used_at=? WHERE sandbox_id=?""", (record.owner_scope, record.owner_workspace_id,
+                record.owner_session_id,record.session_id,record.workspace_key,record.limits_json,
+                record.ttl_seconds, record.expires_at, _utc_now(), _utc_now(), row[0]))
+            return self._row_to_sandbox(conn.execute('SELECT * FROM sandboxes WHERE sandbox_id=?', (row[0],)).fetchone())
+
+    def clear_interrupted_create(self, scope):
+        with self._connect() as conn:
+            conn.execute("DELETE FROM idempotency WHERE key_scope=? AND operation='create' AND state='in_progress'",
+                         (scope,))
+
+    def abandon_create(self, scope, key):
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM idempotency WHERE key_scope=? AND key=? AND operation='create' "
+                         "AND state='in_progress'", (scope, key))
 
     def get_sandbox(self, sandbox_id: str) -> SandboxRecord | None:
         with self._lock, self._connect() as conn:
@@ -241,7 +333,7 @@ class SandboxdStore:
         allowed = {
             "state", "container_id", "policy_digest", "egress_network",
             "expires_at", "updated_at", "last_used_at", "runner_abi",
-            "image_digest", "fence_generation",
+            "image_digest", "fence_generation", "limits_json",
         }
         unknown = set(fields) - allowed
         if unknown:
@@ -257,12 +349,10 @@ class SandboxdStore:
             conn.execute("DELETE FROM sandboxes WHERE sandbox_id = ?", (sandbox_id,))
 
     def count_active(self, deployment_id: str) -> int:
-        with self._lock, self._connect() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM sandboxes WHERE deployment_id = ? AND state NOT IN ('DELETING', 'ERROR')",
-                (deployment_id,),
-            ).fetchone()
-        return int(row[0]) if row else 0
+        with self._connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM sandboxes WHERE deployment_id=? "
+                                "AND state NOT IN ('STOPPED','CHECKPOINTED','DELETING','ERROR')",
+                                (deployment_id,)).fetchone()[0]
 
     @staticmethod
     def _row_to_sandbox(row: sqlite3.Row | None) -> SandboxRecord | None:
@@ -306,6 +396,7 @@ class SandboxdStore:
         """
         now = _utc_now()
         with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
                 "SELECT * FROM idempotency WHERE key_scope = ? AND key = ?",
                 (key_scope, key),

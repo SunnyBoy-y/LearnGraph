@@ -81,6 +81,7 @@ api_groups = (
     # Static browser endpoints precede the session-id detail route; legacy list stays intact.
     session_browser.router,
     chat.router,
+    chat.project_files_router,
     channel_tasks.router,
     im.router,
     image_generations.router,

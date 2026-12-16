@@ -227,6 +227,110 @@ def test_package_activation_returns_full_skill_contract(db: Session) -> None:
     assert result["loaded_skill_contracts"][0]["content"] == "FULL ACTIVATED WORKFLOW"
 
 
+def test_custom_package_matches_before_catalog_limit_without_inlining(catalog_runtime, monkeypatch):
+    from app.services.chat import ChatService
+
+    manager = catalog_runtime.extensions
+    db = manager.db
+    monkeypatch.setattr('app.services.skill_package.ensure_official_skill_packages', lambda *a, **k: None)
+    monkeypatch.setattr(manager.settings, 'skill_prompt_catalog_max_entries', 1)
+    _grant(db, _add_package_skill(db, 'recent', 'unrelated', last_used_at=utc_now()))
+    skill = _add_package_skill(db, 'tide-clock', 'private package instructions', manifest_json={
+        'description': '根据观测站编号查潮汐预报', 'trigger_phrases': ['查潮汐'], 'negative_phrases': ['跳过查询'],
+    })
+    skill.name = '潮汐助手'
+    _grant(db, skill)
+    service = ChatService(db, WORKSPACE, ACTOR, None, settings=manager.settings, agent_tool_runtime=catalog_runtime)
+    for query in ('请帮我查潮汐，站点 301', '/tide-clock 301', '我想了解观测站编号对应的潮汐预报'):
+        prompt = service._agent_skill_package_instructions(agent_mode_enabled=True, user_message=query)
+        policy = service._activated_skill_policy(None, agent_mode_enabled=True)
+        assert '`tide-clock`' in prompt and '`recent`' not in prompt
+        assert 'tide-clock' in policy and 'lg_skill_read' in policy
+        assert 'private package instructions' not in prompt + policy
+    assert not manager.suggested_custom_skills('查潮汐，跳过查询')
+    assert not manager.suggested_custom_skills('解释一下闭包')
+    skill.manifest_hash = 'changed'
+    assert not manager.suggested_custom_skills('/tide-clock')
+
+
+def test_skill_activation_discloses_authorized_deferred_dependencies(catalog_runtime):
+    manager = catalog_runtime.extensions
+    skill = _add_official_package_skill(manager.db, 'subagent-orchestration')
+    _grant(manager.db, skill)
+    catalog_runtime.definitions(agent_mode_enabled=True, web_search_enabled=False, capability_families=set())
+    response = manager.activate_capabilities(['skill:subagent-orchestration'])
+    assert 'runtime:sandbox_subagent' in response['activated_capability_ids']
+
+
+def test_official_preview_skill_activates_matching_desktop_tools(db):
+    manager = _service(db, _settings(deployment_profile='personal_desktop'))
+    skill = _add_official_package_skill(db, 'frontend-build-preview')
+    skill.has_scripts = True
+    _grant(db, skill)
+    tools = {'desktop_run_command', 'lg_skill_run_script', 'desktop_publish_file',
+             'desktop_validate_web_app', 'desktop_publish_web_app', 'desktop_validate_interaction_contract',
+             'subapp_observe', 'subapp_patch_state', 'subapp_analyze_events'}
+    manager.runtime_tool_descriptors = [
+        {'name': name, 'capability_id': 'runtime:' + name, 'authorized': True} for name in tools
+    ]
+    activated = manager.activate_capabilities(['skill:frontend-build-preview'])['activated_capability_ids']
+    assert 'runtime:desktop_publish_web_app' in activated and 'runtime:lg_skill_run_script' in activated
+    manager.runtime_tool_descriptors = [item for item in manager.runtime_tool_descriptors
+                                        if item['name'] != 'desktop_publish_file']
+    assert manager._package_readiness(skill)['missing_tools'] == ['desktop_publish_file']
+
+
+def test_local_skill_probe_requires_explicit_container_mount_mode(monkeypatch):
+    from app.services import skill_local_probe
+
+    monkeypatch.delenv('LEARNGRAPH_SKILL_LOCAL_PROBE', raising=False)
+    monkeypatch.setattr(skill_local_probe, 'running_in_container', lambda: True)
+    assert not skill_local_probe.same_host_probe_available(_settings(skill_local_probe_mode=''))[0]
+    assert skill_local_probe.same_host_probe_available(_settings(skill_local_probe_mode='local'))[0]
+    monkeypatch.setattr(skill_local_probe, 'running_in_container', lambda: False)
+    assert skill_local_probe.same_host_probe_available(_settings(deployment_profile='personal_desktop'))[0]
+
+
+def test_local_skill_scan_import_edit_and_script_removal(db, tmp_path):
+    from app.domain.schemas.extensions import SkillFileWriteRequest, SkillLocalImportRequest, SkillLocalProbePolicyUpdate
+    from app.services.skill_local_probe import SkillLocalProbeService
+    from app.services.skill_package import SkillPackageService
+
+    settings = _settings(storage_root=tmp_path / 'store', skill_local_probe_mode='local')
+    root = tmp_path / '库存查询'
+    (root / 'scripts').mkdir(parents=True)
+    (root / 'assets').mkdir()
+    (root / 'Skill.md').write_text('---\nname: stock-lookup\ndescription: 库存\nkeywords: [查货, 库存]\n---\n查询', encoding='utf-8-sig')
+    (root / 'assets' / '今日 库存.bin').write_bytes(b'\xff\x00')
+    (root / 'scripts' / 'readme.md').write_text('notes')
+    probe = SkillLocalProbeService(db, WORKSPACE, ACTOR, settings)
+    probe.update_policy(SkillLocalProbePolicyUpdate(enabled=True, allowed_roots=[str(root)]))
+    assert not probe.scan().items[0].has_scripts
+    (root / 'scripts' / 'query.py').write_text('print(1)')
+    item = probe.scan().items[0]
+    assert item.relative_dir == '.' and item.has_scripts
+    skill = probe.import_local(SkillLocalImportRequest(root_path=item.root_path, relative_dir=item.relative_dir))
+    assert skill.skill_key == item.skill_key == 'stock-lookup'
+    assert skill.manifest_json['keywords'] == ['查货', '库存']
+    assert skill.has_scripts and 'sandbox.execute' in skill.required_permissions
+    packages = SkillPackageService(db, WORKSPACE, ACTOR, settings)
+    assert 'assets/今日 库存.bin' in [f.relative_path for f in packages.list_files(skill.id).files]
+    _grant(db, skill)
+    skill.enabled, skill.status = True, 'enabled'
+    skill.manifest_json = {key: value for key, value in skill.manifest_json.items()
+                           if key not in {'keywords', 'trigger_phrases', 'negative_phrases'}}
+    db.commit()
+    manager = _service(db, settings)
+    assert manager.suggested_custom_skills('帮我查货，编号 826')[0]['skill_key'] == item.skill_key
+    result = manager.invoke_agent_function('lg_skill_read', {'skill_key': item.skill_key})
+    assert result['skill_trigger']['skill_id'] == skill.id and skill.last_used_at
+    changed, _, reauth = packages.write_file(skill.id, 'SKILL.md', SkillFileWriteRequest(content='---\nname: edited\ndescription: 新任务\n---\n更新'))
+    assert reauth and not changed.enabled and changed.manifest_json['keywords'] == []
+    assert not manager.suggested_custom_skills('stock-lookup')
+    changed = packages.delete_file(skill.id, 'scripts/query.py')
+    assert not changed.has_scripts and 'sandbox.execute' not in changed.required_permissions
+
+
 def test_capability_activate_schema_supports_family_only_and_bounds_ids() -> None:
     parameters = MCPAndSkillService._capability_activate_tool_definition()["function"][
         "parameters"
@@ -726,6 +830,56 @@ def test_managed_child_does_not_auto_activate_orchestration(catalog_runtime, mon
     assert "子代理编排 instructions" not in prompt
     definitions = service._agent_tool_definitions(True, False, "managed-child", capability_families=set())
     assert "sandbox_subagent" not in {tool["function"]["name"] for tool in definitions}
+
+
+def test_official_refresh_preserves_scripts_and_repairs_previous_partial_refresh(db, tmp_path):
+    from app.services.skill_package import SkillPackageService, ensure_official_skill_package
+    from app.services.skill_sandbox_run import SkillSandboxRunService
+
+    settings = _settings(storage_root=tmp_path)
+    package = SkillPackageService(db, WORKSPACE, ACTOR, settings)
+    runs = SkillSandboxRunService(db, WORKSPACE, ACTOR, settings)
+    spec = official_skill_spec('pdf-processing')
+    files = official_skill_package_files(spec)
+    skill = ensure_official_skill_package(db, WORKSPACE, spec, settings=settings)
+    skill.origin_hash = 'previous-release'
+    skill.version = '0.1.0'
+    package._write_file_bytes(skill, 'scripts/obsolete.py', b'pass', invalidate=False)
+    db.commit()
+
+    updated = ensure_official_skill_package(db, WORKSPACE, spec, settings=settings)
+    assert dict(runs.package_files(updated)) == files
+    assert updated.version == spec.version
+    # Older releases recorded the correct origin hash even after removing scripts.
+    for row in package._files_for_skill(skill.id):
+        if row.relative_path.startswith('scripts/'):
+            db.delete(row)
+    db.flush()
+    package._recompute_package_state(skill)
+    db.commit()
+    assert not skill.has_scripts
+
+    repaired = ensure_official_skill_package(db, WORKSPACE, spec, settings=settings)
+    assert repaired.has_scripts and repaired.enabled
+    assert dict(runs.package_files(repaired)) == files
+    service = _service(db, settings)
+    assert service._usable_grant('skill', repaired.id, service._skill_authorization_hash(repaired))
+
+
+def test_package_editor_rejects_file_directory_conflicts(db, tmp_path):
+    from app.core.errors import AppError
+    from app.domain.schemas.extensions import SkillPackageCreateRequest, SkillFileWriteRequest, SkillMkdirRequest
+    from app.services.skill_package import SkillPackageService
+
+    package = SkillPackageService(db, WORKSPACE, ACTOR, _settings(storage_root=tmp_path))
+    skill = package.create_package(SkillPackageCreateRequest(skill_key='paths', name='Paths', source='test'))
+    package.mkdir(skill.id, SkillMkdirRequest(relative_path='scripts/helpers'))
+    with pytest.raises(AppError) as directory:
+        package.write_file(skill.id, 'scripts', SkillFileWriteRequest(content='text'))
+    assert directory.value.code == 'skill_path_exists'
+    with pytest.raises(AppError) as file:
+        package.mkdir(skill.id, SkillMkdirRequest(relative_path='SKILL.md/nested'))
+    assert file.value.code == 'skill_path_exists'
 
 
 def test_official_skill_refresh_updates_trigger_metadata_and_body(db, tmp_path):

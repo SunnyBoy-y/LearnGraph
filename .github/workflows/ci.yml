@@ -151,7 +151,7 @@ jobs:
         shell: pwsh
         run: |
           $desktopTests = @(Get-ChildItem tests/unit/test_desktop_*.py | ForEach-Object { $_.FullName })
-          uv run --locked --extra test --extra voice pytest @desktopTests tests/api/test_desktop_adaptation_http.py tests/api/test_desktop_projects_http.py -q --junitxml=test-results/desktop.xml
+          uv run --locked --extra test --extra voice pytest @desktopTests tests/api/test_desktop_adaptation_http.py tests/api/test_desktop_mcp_http.py tests/api/test_desktop_projects_http.py -q --junitxml=test-results/desktop.xml
       - name: Upload desktop test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -197,6 +197,7 @@ jobs:
           desktop_tests=(tests/unit/test_desktop_*.py)
           uv run --locked --extra test --extra voice pytest "${desktop_tests[@]}" \
             tests/api/test_desktop_adaptation_http.py \
+            tests/api/test_desktop_mcp_http.py \
             tests/api/test_desktop_projects_http.py -q \
             --junitxml=test-results/desktop-macos.xml
       - name: Upload desktop test results

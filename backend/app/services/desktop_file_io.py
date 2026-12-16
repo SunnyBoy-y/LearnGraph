@@ -1,5 +1,6 @@
 """Hard-deadline native I/O transport. A chat-side timeout is not process cleanup."""
 from contextlib import contextmanager
+from collections import Counter, deque
 import json
 import os
 from pathlib import Path
@@ -11,14 +12,71 @@ import threading
 import time
 
 from app.core.errors import AppError
+from app.core.resource_capacity import capacity
 from app.services.desktop_file_worker import MAX_FILE_BYTES, MAX_HEADER_BYTES, relative_name, FileFailure
 
 READ_TIMEOUT=20
 TRANSFER_TIMEOUT=60
-_slots=threading.BoundedSemaphore(4)
-_command_slots=threading.BoundedSemaphore(2)
-_mcp_slots=threading.BoundedSemaphore(2)
-_fetch_slots=threading.BoundedSemaphore(4)
+
+
+def native_file_capacity():
+    host = capacity()
+    return max(2, min(host.io_slots, host.available // (128 * 1024 ** 2)))
+
+
+class NativeCommandQueue:
+    """Bounded, work-conserving scheduling for local commands and Skills."""
+    def __init__(self, capacity, backlog=32):
+        self.capacity = capacity
+        self.backlog = backlog
+        self.active = Counter()
+        self.waiting = deque()
+        self.changed = threading.Condition()
+
+    def acquire_slot(self, owner, deadline, cancel_check):
+        entry = (owner, object())
+        with self.changed:
+            if len(self.waiting) >= self.backlog:
+                raise AppError(429, 'native_file_busy', 'Native command queue is full')
+            self.waiting.append(entry)
+        try:
+            while True:
+                if cancel_check and cancel_check():
+                    raise AppError(409, 'desktop_command_canceled', 'Native command canceled in queue')
+                with self.changed:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise AppError(504, 'native_file_timeout', 'Native command expired in queue')
+                    # Idle sessions go first. Spare capacity is available to any session.
+                    next_entry = min(self.waiting, key=lambda item: self.active[item[0]])
+                    limit = self.capacity() if callable(self.capacity) else self.capacity
+                    if sum(self.active.values()) < limit and next_entry == entry:
+                        self.active[owner] += 1
+                        return NativeSlot(self, owner)
+                    self.changed.wait(min(remaining, .25) if cancel_check else remaining)
+        finally:
+            with self.changed:
+                self.waiting.remove(entry)
+                self.changed.notify_all()
+
+
+class NativeSlot:
+    def __init__(self, queue, owner):
+        self.queue = queue
+        self.owner = owner
+
+    def release(self):
+        with self.queue.changed:
+            self.queue.active[self.owner] -= 1
+            if not self.queue.active[self.owner]:
+                del self.queue.active[self.owner]
+            self.queue.changed.notify_all()
+
+
+_command_slots = NativeCommandQueue(max(2, min(8, (os.cpu_count() or 4) // 2)))
+_slots = NativeCommandQueue(native_file_capacity)
+_mcp_slots = NativeCommandQueue(lambda: max(1, native_file_capacity() // 2))
+_fetch_slots = NativeCommandQueue(native_file_capacity)
 
 
 class _CleanupPending(AppError):
@@ -79,7 +137,12 @@ def code_request(payload):
 
 
 def _in_pool(payload,timeout,pool,*,helper=None,cancel_check=None):
-    if not pool.acquire(blocking=False):
+    if isinstance(pool, NativeCommandQueue):
+        deadline = time.monotonic() + timeout
+        owner = (payload.get('cwd_info') or {}).get('root') or payload.get('cwd') or payload.get('root', '')
+        pool = pool.acquire_slot(owner, deadline, cancel_check)
+        timeout = max(0, deadline - time.monotonic())
+    elif not pool.acquire(blocking=False):
         raise AppError(429,'native_file_busy','Other native file operations are running; retry after they finish')
     handed_off=False
     try: return _request(payload,timeout=timeout,pool=pool,helper=helper,cancel_check=cancel_check)
@@ -97,6 +160,7 @@ def _request(payload,*,timeout,pool,helper=None,cancel_check=None):
     env={k:v for k,v in os.environ.items() if k.upper() in {'SYSTEMROOT','WINDIR','TEMP','TMP','HOME','TMPDIR','LANG','LC_ALL'}}
     env.update(PYTHONIOENCODING='utf-8',PYTHONUTF8='1')
     result=bytearray();overflow=threading.Event();write_failed=threading.Event()
+    completed = threading.Event()
     process=None;read_thread=write_thread=None;expired=False;canceled=False
     started=time.monotonic()
     try:
@@ -121,18 +185,28 @@ def _request(payload,*,timeout,pool,helper=None,cancel_check=None):
                     while chunk:=os.read(process.stdout.fileno(),65536):
                         remaining=limit-len(result)
                         result.extend(chunk[:remaining])
-                        if len(chunk)>remaining: overflow.set();return
+                        if len(chunk)>remaining:
+                            overflow.set()
+                            completed.set()
+                            return
                 except OSError: write_failed.set()
             write_thread=threading.Thread(target=write_request,daemon=True)
             read_thread=threading.Thread(target=capture,daemon=True)
             write_thread.start();read_thread.start()
-            next_check=started
-            while process.poll() is None:
-                if overflow.wait(.02): break
-                if time.monotonic()-started>=timeout: expired=True;break
-                if cancel_check is not None and time.monotonic()>=next_check:
-                    next_check=time.monotonic()+.5
-                    if cancel_check(): canceled=True;break
+            def watch_exit():
+                process.wait()
+                completed.set()
+            threading.Thread(target=watch_exit, daemon=True).start()
+            while not completed.is_set():
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    expired = True
+                    break
+                if completed.wait(min(remaining, .5) if cancel_check else remaining):
+                    break
+                if cancel_check and cancel_check():
+                    canceled = True
+                    break
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         raise AppError(503,'native_file_worker_unavailable','Could not start the native file reader') from exc
     finally:

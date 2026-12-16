@@ -1,15 +1,15 @@
 """HTTP contracts never return native environment values or launch at registration."""
-import os
 import pytest
 
 from app.core.config import get_settings
 from app.main import app
-from app.services import desktop_shell
+from app.services import desktop_platform, desktop_shell
 
-pytestmark=pytest.mark.skipif(os.name!='nt',reason='Native Windows MCP configuration')
+pytestmark = pytest.mark.skipif(not desktop_platform.supported(), reason='Native Windows or macOS MCP configuration')
 
 
 def test_native_mcp_http_registration_approval_and_secret_preservation(client,register_user,auth_headers,monkeypatch,tmp_path):
+    tmp_path = tmp_path.resolve()
     token,workspace,*_=register_user('native-mcp-http')
     headers=auth_headers(token,workspace)
     settings=get_settings().model_copy(update={'deployment_profile':'personal_desktop'})
@@ -27,7 +27,7 @@ def test_native_mcp_http_registration_approval_and_secret_preservation(client,re
         invalid=client.post(root+'/native-launch-spec',headers=headers,json={'command':[],
             'cwd':str(tmp_path),'environment':{'API_KEY':'synthetic-invalid-secret'},'extra':'synthetic-invalid-secret'})
         assert invalid.status_code==422 and 'synthetic-invalid-secret' not in invalid.text
-        body={'command':['python','C:\\MCP\\proof.py'],'cwd':str(tmp_path),
+        body={'command':['python',str(tmp_path / 'proof.py')],'cwd':str(tmp_path),
               'environment':{'SYNTHETIC_KEY':'synthetic-http-mcp-secret'}}
         result=client.post(root+'/native-launch-spec',headers=headers,json=body)
         assert result.status_code==200,result.text

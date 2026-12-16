@@ -280,6 +280,8 @@ async def lifespan(app: FastAPI):
         if voice_reaper_stop is not None and voice_reaper_task is not None:
             voice_reaper_stop.set()
             await voice_reaper_task
+        from app.services.sqlite_telemetry import drain_observations
+        await asyncio.to_thread(drain_observations)
 
 
 _GZIP_COMPRESSIBLE_EXACT = frozenset({

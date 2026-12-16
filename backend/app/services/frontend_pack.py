@@ -18,15 +18,17 @@ def source(path):
 
 def package(runtime, session, path, native, turn, cancel):
     script,root,entry = source(path)
+    command = "node --input-type=module - <<'LG_BUNDLE'\n" + script + "\nLG_BUNDLE\n"
     if native:
-        from app.services import desktop_commands
-        encoded = base64.b64encode(script.encode()).decode('ascii')
-        command = "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+encoded+"')) | node --input-type=module -"
-        result = desktop_commands.execute(runtime,dict(command=command,shell='powershell',cwd=root),turn_id=turn,cancel_check=cancel)
+        from app.services import desktop_commands, desktop_platform
+        if desktop_platform.runtime() == desktop_platform.WINDOWS:
+            encoded = base64.b64encode(script.encode()).decode('ascii')
+            command = "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+encoded+"')) | node --input-type=module -"
+        result = desktop_commands.execute(runtime,dict(command=command,shell='auto',cwd=root),turn_id=turn,cancel_check=cancel)
         if result[1].get('status')!='completed':
             return result
     else:
-        command = "cd './"+root+"' && node --input-type=module - <<'LG_BUNDLE'\n"+script+"\nLG_BUNDLE\n"
+        command = "cd './" + root + "' && " + command
         result = runtime.sandbox.execute_agent_tool('sandbox_exec',dict(command=command,timeout_seconds=60),
             chat_session_id=session,agent_authorized=runtime.sandbox_authorized,cancel_check=cancel)
         if result.get('exit_code')!=0 or result.get('status') in ('failed','cancelled','timed_out'):

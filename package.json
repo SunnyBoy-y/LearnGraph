@@ -14,6 +14,8 @@
     "check:install": "node ./scripts/check.mjs --install",
     "check:frontend": "node ./scripts/check.mjs --skip-backend",
     "check:backend": "node ./scripts/check.mjs --skip-frontend",
+    "ci:updater": "uv run --python 3.12 python -m updater.tests.docker_bootstrap --unit-tests",
+    "ci:local": "npm run ci:updater && npm run check:install --",
     "lint:frontend": "npm --prefix frontend run lint",
     "build:frontend": "npm --prefix frontend run build",
     "docker": "node ./scripts/compose.mjs",

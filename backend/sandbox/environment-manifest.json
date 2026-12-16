@@ -12,6 +12,6 @@
     "playwright_package": "playwright-core"
   },
   "binaries": ["python", "node", "npm", "chromium", "rg", "ffmpeg", "ffprobe", "antiword", "catppt", "7z", "git", "jq", "zip", "unzip"],
-  "python_packages": ["Pillow", "pypdf", "openpyxl", "pandas", "mammoth", "playwright-core", "learngraph_tasks"],
+  "python_packages": ["Pillow", "pypdf", "openpyxl", "pandas", "mammoth", "playwright", "learngraph_tasks"],
   "node_packages": ["playwright-core", "vite", "react", "react-dom", "vue", "three", "echarts", "d3", "matter-js", "p5", "lucide-react", "typescript", "tsx", "pptxgenjs", "@vitejs/plugin-react", "@vitejs/plugin-vue", "vite-plugin-singlefile"]
 }

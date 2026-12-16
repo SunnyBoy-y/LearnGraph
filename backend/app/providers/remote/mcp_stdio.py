@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,10 +22,11 @@ from app.providers.ports.mcp import (
     MCPTransportUnavailable,
 )
 from app.providers.ports.mcp_runner import MCPRunnerPort
-from app.providers.ports.sandbox import SandboxCreateSpec
+from app.providers.ports.sandbox import SandboxCreateSpec, SandboxSessionHandle
 from app.providers.sandbox_registry import get_sandbox_backend_registry
 from app.providers.remote.sandbox import (
     SandboxBackendError,
+    SandboxBackendUnavailable,
     SandboxOutputLimitExceeded,
     SandboxWorkspaceQuotaExceeded,
 )
@@ -66,7 +68,8 @@ class DockerStdioMCPRunner(MCPRunnerPort):
         self.image_ref = resolve_sandbox_image(self.settings)
         self.enabled = bool(
             self.settings.mcp_stdio_runner_enabled
-            and self.image_ref
+            and self.settings.sandbox_enabled
+            and re.fullmatch(r"sha256:[a-f0-9]{64}", (self.image_ref or "").split("@")[-1])
         )
         # Injected in tests to avoid touching the real SQLite database; defaults
         # to the app session factory. Persistence is always best-effort.
@@ -76,7 +79,10 @@ class DockerStdioMCPRunner(MCPRunnerPort):
     def available(self) -> bool:
         if not self.enabled:
             return False
-        return bool(self._backend().probe().available)
+        try:
+            return bool(self._backend().probe().available)
+        except SandboxBackendError:
+            return False
 
     @property
     def unavailable_reason(self) -> str:
@@ -85,7 +91,9 @@ class DockerStdioMCPRunner(MCPRunnerPort):
                 "MCP stdio runner is disabled by deployment configuration; "
                 "LearnGraph will not launch arbitrary commands in the host process"
             )
-        if not self.image_ref:
+        if not self.settings.sandbox_enabled:
+            return "The deployment sandbox is disabled"
+        if not self.enabled:
             return (
                 "No pinned immutable sandbox image is configured; "
                 "MCP stdio execution stays unavailable"
@@ -105,6 +113,7 @@ class DockerStdioMCPRunner(MCPRunnerPort):
         server_id: str,
         session_id: str,
         backend_ref: str,
+        backend_id: str,
         ttl_seconds: int,
     ) -> None:
         """Best-effort durable record so the cleanup sweep can reap orphans."""
@@ -117,6 +126,7 @@ class DockerStdioMCPRunner(MCPRunnerPort):
                         server_id=server_id,
                         session_id=session_id,
                         backend_ref=backend_ref,
+                        backend_id=backend_id,
                         status="running",
                         expires_at=_utc_now() + timedelta(seconds=max(1, ttl_seconds)),
                     )
@@ -179,28 +189,35 @@ class DockerStdioMCPRunner(MCPRunnerPort):
         # Each provisioned runner gets its own isolated workspace directory; the
         # shared workspace root is never mounted into a sandbox.
         workspace_path = workspace_root / f"mcp-{session_id}"
-        workspace_path.mkdir(parents=True, exist_ok=True)
-        handle = self._backend().create(
-            SandboxCreateSpec(
-                session_id=session_id,
-                image_ref=self.image_ref or "",
-                memory_bytes=256 * 1024 * 1024,
-                memory_swap_bytes=256 * 1024 * 1024,
-                cpu_count=1.0,
-                pids_max=64,
-                disk_bytes=16 * 1024 * 1024,
-                workspace_path=str(workspace_path),
-                runtime_kind=RUNTIME_KIND,
-                # Never enables egress; the container stays on network_mode="none".
-                egress=None,
-                workspace_key=session_id,
-            )
+        spec = SandboxCreateSpec(
+            session_id=session_id,
+            image_ref=self.image_ref or "",
+            memory_bytes=256 * 1024 * 1024,
+            memory_swap_bytes=256 * 1024 * 1024,
+            cpu_count=1.0,
+            pids_max=64,
+            disk_bytes=16 * 1024 * 1024,
+            workspace_path=str(workspace_path),
+            runtime_kind=RUNTIME_KIND,
+            egress=None,
+            workspace_key=session_id,
         )
+        workspace_path.mkdir()
+        try:
+            backend = self._backend()
+            handle = backend.create(spec)
+        except SandboxBackendError as exc:
+            shutil.rmtree(workspace_path, ignore_errors=True)
+            raise MCPTransportUnavailable('MCP stdio sandbox could not start') from exc
+        except Exception:
+            shutil.rmtree(workspace_path, ignore_errors=True)
+            raise
         self._persist_runner_session(
             workspace_id=str(launch_spec.get("workspace_id") or ""),
             server_id=str(launch_spec.get("server_id") or ""),
             session_id=session_id,
             backend_ref=handle.backend_ref,
+            backend_id=backend.backend_id,
             ttl_seconds=int(self.settings.mcp_stdio_session_ttl_seconds),
         )
         return {
@@ -230,11 +247,6 @@ class DockerStdioMCPRunner(MCPRunnerPort):
         request_id: int,
         credential_envelope: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        backend = self._backend()
-        session = backend.resume(
-            launch_spec["session_id"],
-            launch_spec["backend_ref"],
-        )
         request = {
             "jsonrpc": "2.0",
             "id": request_id,
@@ -242,39 +254,21 @@ class DockerStdioMCPRunner(MCPRunnerPort):
             "params": params,
         }
         try:
+            backend = self._backend()
+            session = backend.resume(launch_spec['session_id'], launch_spec['backend_ref'])
             # The semantic fixed-task API accepts one input artifact, not
             # arbitrary argv flags. Keep the private launch envelope in that
             # artifact so Docker and sandboxd use the same reviewed contract.
             backend.write(session, "mcp-request.json", json.dumps({
                 "request": request, "launch": self._launch_file(launch_spec, credential_envelope),
             }).encode("utf-8"))
-            try:
-                result = backend.exec_fixed(
-                    session,
-                    (
-                        *RENDER_TASK_PREFIX,
-                        "--task",
-                        "mcp_stdio",
-                        "--input",
-                        "mcp-request.json",
-                        "--output",
-                        "mcp-response.json",
-                    ),
-                    timeout_seconds=int(self.settings.mcp_stdio_timeout_seconds) + 5,
-                    output_limit=64 * 1024,
-                )
-            except SandboxWorkspaceQuotaExceeded as exc:
-                raise MCPRunnerResourceExceeded(
-                    "MCP stdio runner exceeded its resource quota"
-                ) from exc
-            except SandboxOutputLimitExceeded as exc:
-                raise MCPRunnerResourceExceeded(
-                    "MCP stdio runner output exceeded the size limit"
-                ) from exc
-            except SandboxBackendError as exc:
-                raise MCPProtocolFailure(
-                    f"MCP stdio runner execution failed: {type(exc).__name__}"
-                ) from exc
+            result = backend.exec_fixed(
+                session,
+                (*RENDER_TASK_PREFIX, '--task', 'mcp_stdio', '--input', 'mcp-request.json',
+                 '--output', 'mcp-response.json'),
+                timeout_seconds=int(self.settings.mcp_stdio_timeout_seconds) + 5,
+                output_limit=64 * 1024,
+            )
             if result.timed_out:
                 raise MCPRunnerTimeout(
                     "MCP stdio runner exceeded the invocation deadline"
@@ -285,7 +279,15 @@ class DockerStdioMCPRunner(MCPRunnerPort):
                 stderr = (result.stderr or b"").decode("utf-8", errors="replace").strip()[:500]
                 raise MCPProtocolFailure(stderr or "MCP stdio runner failed")
             raw = backend.read(session, "mcp-response.json", limit_bytes=int(self.settings.mcp_stdio_result_bytes))
-            response = json.loads(raw.decode("utf-8", errors="replace"))
+            response = json.loads(raw.decode('utf-8'))
+        except SandboxBackendUnavailable as exc:
+            raise MCPTransportUnavailable('MCP stdio sandbox is unavailable') from exc
+        except SandboxWorkspaceQuotaExceeded as exc:
+            raise MCPRunnerResourceExceeded('MCP stdio runner exceeded its resource quota') from exc
+        except SandboxOutputLimitExceeded as exc:
+            raise MCPRunnerResourceExceeded('MCP stdio runner output exceeded the size limit') from exc
+        except SandboxBackendError as exc:
+            raise MCPProtocolFailure(f'MCP stdio runner execution failed: {type(exc).__name__}') from exc
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise MCPProtocolFailure("MCP stdio runner returned invalid JSON") from exc
 
@@ -333,15 +335,11 @@ class DockerStdioMCPRunner(MCPRunnerPort):
 
     def terminate(self, launch_spec: dict[str, Any]) -> None:
         try:
-            self._backend().delete(
-                self._backend().resume(
-                    launch_spec["session_id"],
-                    launch_spec["backend_ref"],
-                )
-            )
-        except Exception:  # noqa: BLE001 - best-effort cleanup
-            pass
-        self._remove_runner_workspace(launch_spec)
+            self._backend().delete(SandboxSessionHandle(launch_spec["session_id"], launch_spec["backend_ref"]))
+        except Exception:  # Keep the running record for the expiry sweep to retry.
+            return
+        finally:
+            self._remove_runner_workspace(launch_spec)
         self._mark_runner_session_terminated(
             workspace_id=str(launch_spec.get("workspace_id") or ""),
             session_id=str(launch_spec.get("session_id") or ""),

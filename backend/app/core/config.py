@@ -5,7 +5,7 @@ import os
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -79,6 +79,13 @@ def default_sandboxd_url() -> str:
 DEFAULT_SANDBOX_PREBUILT_IMAGE = (
     "crpi-a89c780kegywb9dg.cn-hangzhou.personal.cr.aliyuncs.com/learngraph/learngraph:v0.7"
 )
+
+
+def _default_pool_overflow() -> int:
+    from app.core.resource_capacity import capacity
+
+    host = capacity()
+    return max(2, min(host.io_slots, host.available // (128 * 1024 ** 2)) - 10)
 
 
 class Settings(BaseSettings):
@@ -196,6 +203,18 @@ class Settings(BaseSettings):
     # background sweep that kept a dirty session across a model call), the
     # retry helpers fail fast and retry with backoff instead of blocking 10s.
     sqlite_busy_timeout_ms: int = 2_000
+    sqlite_synchronous: Literal["FULL", "NORMAL"] = "FULL"
+    sqlite_telemetry_enabled: bool = True
+    sqlite_telemetry_shards: int = Field(default=1, ge=1)
+    stream_delta_window_ms: int = Field(default=25, ge=0, le=100)
+    stream_delta_batch_count: int = Field(default=32, ge=1, le=64)
+    stream_checkpoint_bytes: int = Field(default=256 * 1024, ge=65536, le=2 * 1024 * 1024)
+
+    @field_validator("sqlite_synchronous", mode="before")
+    @classmethod
+    def normalize_sqlite_synchronous(cls, value: str) -> str:
+        return str(value).strip().upper()
+
     # A secondary process such as the standalone subapp preview may share the
     # SQLite file for reads, but it must never become a second schema migrator
     # or writer.  The preview compose service enables this explicitly.
@@ -209,48 +228,19 @@ class Settings(BaseSettings):
     # 默认只保留最新一份迁移前备份；<=0 表示全部保留（不清理）。
     sqlite_migration_backup_keep: int = 1
     sqlite_migration_backup_dir: str = ""
-    # SQLite connection-pool tuning. Each active agent stream holds one
-    # connection for the whole generation; the SQLAlchemy default (5 + 10
-    # overflow) could be exhausted by 5 concurrent streams plus scheduler
-    # sweeps, blocking pool checkout for up to 30s. Raise the ceiling and
-    # shorten the checkout wait so streams never stall on pool checkout.
-    sqlite_pool_size: int = 10
-    sqlite_pool_max_overflow: int = 20
-    sqlite_pool_timeout_seconds: int = 10
-    # ── Agent-stream admission control (P0-4) ─────────────────────────────
-    #
-    # A stream is expensive in *connections*, not requests: the request-scoped
-    # session (get_db) stays open until the SSE body finishes, and the detached
-    # worker opens a second session for the whole generation. So N concurrent
-    # streams pin ~2N pooled connections. Without a gate the (capacity+1)-th
-    # stream blocks in pool checkout for sqlite_pool_timeout_seconds and then
-    # fails with an opaque "QueuePool limit ... reached" (reproduced in
-    # doc/LearnGraph_并发压测报告_v1.0.md §5.1: 20 streams, 19/20, 1 pool
-    # timeout). The gate rejects immediately at the HTTP edge with a legible
-    # 429 instead, so the failure is instant and the message actionable.
-    #
-    # admission_enabled=False turns the gate into an explicit unbounded no-op
-    # (kill switch; occupancy is then reported as limit=None, never as a
-    # misleading huge number).
+    # Zero overflow setting is a valid operator override. Unset values scale
+    # with the effective host/container budget, including the desktop host.
+    sqlite_pool_size: int = Field(default=10, ge=1)
+    sqlite_pool_max_overflow: int = Field(default_factory=_default_pool_overflow, ge=0)
+    sqlite_pool_timeout_seconds: int = Field(default=10, ge=1)
     agent_stream_admission_enabled: bool = True
-    # Ceiling on concurrent agent generations. 0 = derive from pool capacity as
-    # (pool_size + max_overflow - pool_reserve) // connections_per_stream, which
-    # stays correct when an operator tunes the pool. >0 pins it explicitly.
-    agent_stream_max_concurrent: int = 0
-    # Connections kept free of stream admission for scheduler sweeps, background
-    # workers and the admitting request's own auth/preflight queries. Note that
-    # FastAPI resolves the CurrentWorkspace dependency (a DB query) BEFORE the
-    # handler body, so the reserve must also cover that query — the gate cannot
-    # run earlier than the handler. 6 of the default 30 leaves 24 for streams,
-    # i.e. 12 concurrent generations, which is exactly the concurrency the load
-    # test proved clean (doc/LearnGraph_并发压测报告_v1.0.md §3) and well below
-    # the 20 that hit a pool timeout. Being too low costs a clean retryable
-    # 429; being too high costs an opaque 10s stall and a failed turn, so the
-    # default errs conservative.
-    agent_stream_pool_reserve: int = 6
-    # Pool connections one admitted stream pins: the request-scoped session plus
-    # the detached worker session. Both live as long as the generation does.
-    agent_stream_connections_per_stream: int = 2
+    agent_stream_max_concurrent: int = Field(default=0, ge=0)
+    agent_stream_adaptive: bool = True
+    agent_stream_cluster_enabled: bool = False
+    agent_stream_queue_seconds: float = Field(default=90, ge=0)
+    agent_stream_pool_reserve: int = Field(default=6, ge=0)
+    # Reserve space for short bursts of coordinator and isolated tool IO.
+    agent_stream_connections_per_stream: int = Field(default=2, ge=1)
     # Period (seconds) of the background SQLite WAL checkpoint maintenance
     # loop. A multi-MB WAL makes the next autocheckpoint write many MB back
     # into the main file while holding the single SQLite write lock, which can
@@ -466,7 +456,14 @@ class Settings(BaseSettings):
         """
         return (self.sandbox_prebuilt_image or "").strip() or DEFAULT_SANDBOX_PREBUILT_IMAGE
     sandbox_task_ttl_seconds: int = 3_600
-    sandbox_container_idle_ttl_seconds: int = 600
+    sandbox_container_idle_ttl_seconds: int = 120
+    sandbox_adaptive_idle: bool = True
+    sandbox_predictive_prewarm: bool = True
+    sandbox_max_keepalive_seconds: int = Field(default=1800, ge=0, le=86400)
+    sandboxd_nodes: dict[str, str] = {}
+    sandboxd_draining_nodes: list[str] = []
+    sandboxd_scale_url: str | None = None
+    sandboxd_scale_idle_seconds: int = Field(default=900, ge=120)
     sandbox_container_absolute_ttl_seconds: int = 3_600
     sandbox_workspace_idle_ttl_seconds: int = 1_800
     sandbox_workspace_absolute_ttl_seconds: int = 86_400
@@ -483,17 +480,9 @@ class Settings(BaseSettings):
     # opt-in: message.accepted already acknowledges the request immediately.
     agent_fast_preface_enabled: bool = False
     # ── Parallel Agent tool execution ─────────────────────────────────
-    # Default ON. When enabled, a provider round whose tools are ALL in the
-    # audited parallel-safe allowlist (get_current_time / search_web /
-    # search_images / canvas_get_render_contract / lg_goal_read) runs them
-    # concurrently on a bounded process-wide pool. Each parallel tool executes
-    # on its own SQLAlchemy Session; every other tool keeps the legacy serial
-    # single-worker path (exact prior behavior). Set
-    # LEARNGRAPH_AGENT_PARALLEL_TOOLS_ENABLED=false to roll back to fully
-    # serial execution. agent_parallel_tools_max_workers caps the whole
-    # process; the per-batch cap is min(len(calls), max_workers).
     agent_parallel_tools_enabled: bool = True
-    agent_parallel_tools_max_workers: int = 10
+    # Zero selects the resource-based tool budget. Positive values cap it.
+    agent_parallel_tools_max_workers: int = Field(default=0, ge=0)
     # Hosted 文搜图/图搜图 (Qwen Responses web_search_image / image_search)
     # provider timeout. Image search is slower than plain web search (the
     # upstream runs a real web search and may process an input_image for
@@ -553,7 +542,7 @@ class Settings(BaseSettings):
     sandbox_execution_lease_seconds: int = 300
     sandbox_reservation_ttl_seconds: int = 120
     sandbox_scheduler_interval_seconds: int = 5
-    sandbox_scheduler_workers: int = 4
+    sandbox_scheduler_workers: int = Field(default=8, ge=1, le=256)
     # Execution-pool instance reuse: when enabled, a user's chat workspaces
     # share the user's warm sandboxd instance (one physical container per
     # instance, chat workspaces isolated by directory prefix). The legacy
@@ -567,6 +556,7 @@ class Settings(BaseSettings):
     sandbox_workload_classes: dict[str, dict[str, Any]] = {
         "read_only": {"cpu": 0.1, "memory_bytes": 64 * 1024 * 1024, "pids": 8},
         "python": {"cpu": 0.5, "memory_bytes": 512 * 1024 * 1024, "pids": 64},
+        "media": {"cpu": 1.0, "memory_bytes": 1536 * 1024 * 1024, "pids": 256},
         "build": {"cpu": 1.5, "memory_bytes": 1536 * 1024 * 1024, "pids": 256},
         "browser": {"cpu": 1.0, "memory_bytes": 2048 * 1024 * 1024, "pids": 256},
     }
@@ -625,7 +615,7 @@ class Settings(BaseSettings):
     # authorization pipeline on the host.
     sandbox_network_tools_enabled: bool = True
     sandbox_cleanup_scheduler_enabled: bool = True
-    sandbox_cleanup_interval_seconds: int = 60
+    sandbox_cleanup_interval_seconds: int = 30
     sandbox_execution_scheduler_enabled: bool = True
     sandbox_execution_scheduler_interval_seconds: int = 5
     # --- Reviewed outbound egress (P2-C) -------------------------------------
@@ -1004,6 +994,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_sandboxd_connection(self) -> "Settings":
+        for name, url in self.sandboxd_nodes.items():
+            if (name == 'local' or not name or len(name) > 40 or not name.replace('-', '').isalnum()
+                    or not url.startswith(('http://', 'https://'))):
+                raise ValueError('Invalid sandboxd node name or URL')
+        if len(self.sandboxd_nodes) > 15:
+            raise ValueError('Configure at most 15 extra sandboxd nodes')
         # sandbox_backend=sandboxd without a configured daemon connection is
         # valid: the app starts and every sandbox probe reports an explicit
         # "backend unavailable" (fail closed). This keeps the default flipped to

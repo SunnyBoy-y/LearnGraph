@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
 
 from sqlalchemy.orm import Session
 
+from app.core.database import WritePriority, sqlite_write_priority
 from app.domain.memory_event_models import (
     MemoryAccessLog,
     MemoryContextPackage,
@@ -12,6 +15,28 @@ from app.domain.memory_event_models import (
 )
 from app.domain.schemas.context_builds import ContextBuildRequest, ContextBuildView
 from app.services.context_builder import ContextBuilder
+
+_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="memory-telemetry")
+_capacity = BoundedSemaphore(32)
+
+
+def submit_shadow_telemetry(bind, scope, request, view) -> None:
+    if not _capacity.acquire(blocking=False):
+        logging.getLogger(__name__).debug("Memory telemetry queue full")
+        return
+
+    def write() -> None:
+        try:
+            with sqlite_write_priority(WritePriority.BACKGROUND), Session(bind, autoflush=False) as db:
+                ContextTelemetryWriter(db).write(scope, request, view)
+        finally:
+            _capacity.release()
+
+    try:
+        _pool.submit(write)
+    except RuntimeError:
+        _capacity.release()
+        raise
 
 
 class ContextTelemetryWriter:

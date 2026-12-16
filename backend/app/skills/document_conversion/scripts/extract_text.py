@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Extract readable UTF-8 text from DOC/DOCX/RTF/HTML documents (offline).
 
-Runs only inside the LearnGraph Docker sandbox. The document is never
-re-parsed on the host; this script owns extraction and writes plain text to a
-workspace-relative output file, then prints a small JSON summary on stdout.
+Writes plain text to a workspace-relative output file and prints a JSON summary.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -35,10 +34,14 @@ def _html_to_text(html: str) -> str:
 def extract_text(path: Path, fmt: str) -> str:
     fmt = (fmt or path.suffix.lstrip(".")).casefold()
     if fmt == "doc":
+        antiword = shutil.which('antiword')
+        if not antiword:
+            raise RuntimeError('Reading .doc requires antiword on PATH. You can also convert the file to .docx.')
         completed = subprocess.run(
-            ["/usr/bin/antiword", "-m", "UTF-8.txt", str(path)],
+            [antiword, "-m", "UTF-8.txt", str(path)],
             capture_output=True,
-            text=True,
+            encoding='utf-8',
+            errors='replace',
             timeout=120,
             check=False,
         )

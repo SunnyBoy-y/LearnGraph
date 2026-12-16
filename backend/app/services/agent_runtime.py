@@ -337,7 +337,7 @@ class AgentToolRuntime:
             state.close()
         pending.clear()
 
-    def stream_chat(self, provider, messages, *, chat_session_id, sandbox_session_id=None, **kwargs):
+    def stream_chat(self, provider, messages, *, chat_session_id, sandbox_session_id=None, buffer_provider=None, **kwargs):
         """Preserve parameter deltas through the tool loop; stage only disclosed writes."""
         from app.services.streamed_file_write import StreamedFileWrite
         import weakref
@@ -350,11 +350,20 @@ class AgentToolRuntime:
         weakref.finalize(self, lambda states: [state.close() for state in states.values()], pending)
         allowed = {d.get("function", {}).get("name") for d in (kwargs.get("tools") or [])}
         enabled = self.sandbox is not None and self.sandbox_authorized and "sandbox_write_file" in allowed
+        hinted = set()
         states = {}
         disabled = set()
         completed = False
         try:
-            for event in provider.stream_chat(messages, **kwargs):
+            source = provider.stream_chat(messages, **kwargs)
+            for event in (buffer_provider(source) if buffer_provider else source):
+                if self.sandbox_authorized and event.type in ('tool_call_delta', 'tool_calls'):
+                    from app.services.sandbox_thermal import hint
+                    for call in event.tool_calls:
+                        tool = (call.get('function') or {}).get('name')
+                        if tool in allowed and tool not in hinted:
+                            hint(self, chat_session_id, allowed, tool=tool)
+                            hinted.add(tool)
                 if enabled and event.type == "tool_call_delta":
                     for call in event.tool_calls:
                         function = call.get("function", {})
@@ -3642,6 +3651,8 @@ class AgentToolRuntime:
                 version = db.get(MessageVersion, assistant_version_id, populate_existing=True)
                 return bool((control and control.cancel_requested) or version is None or version.status in {"cancelled", "failed"})
 
+            if assistant_version_id and name.startswith('lg_mcp_') and desktop_turn_cancelled():
+                return json.dumps({"error": "agent_tool_cancelled"}), {"status": "cancelled"}, []
             if assistant_version_id and name.startswith("desktop_") and desktop_turn_cancelled():
                 return json.dumps({"error": "desktop_turn_cancelled"}), {"status": "cancelled"}, []
             from app.services import code_symbols
@@ -4243,6 +4254,8 @@ class AgentToolRuntime:
                 "extension_invocation_id": result.get("invocation_id"),
                 "target_type": result.get("target_type"),
             }
+            if name in {'lg_skill_write_file', 'lg_skill_set_enabled'} and result.get('status') == 'succeeded':
+                extension_meta['skill_registry_changed'] = True
             activation = result.get("capability_activation")
             if isinstance(activation, dict):
                 extension_meta["capability_activation"] = activation
