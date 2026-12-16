@@ -145,6 +145,9 @@ codesign --verify --strict --verbose=2 "$SETUP"
 
 echo "Signing nested Mach-O code..."
 while IFS= read -r -d '' file; do
+  case "$file" in
+    *.py|*.pyc|*.js|*.map|*.json|*.css|*.html|*.svg|*.png|*.jpg|*.jpeg|*.gif|*.txt|*.md|*.pyi|*.h|*.ts|*.xml|*.csv|*.woff|*.woff2) continue ;;
+  esac
   if file -b "$file" | grep -q 'Mach-O'; then
     sign "$file"
   fi

@@ -35,6 +35,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - arch: arm64
+            runner: macos-15
           - arch: x86_64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
@@ -85,37 +87,168 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            runtime-libs/package-lock.json
+
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.8'
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
 
-      - name: Verify desktop imports on Intel
+      - uses: subosito/flutter-action@44ac965b96f18d999802d4b807e3256d5a3f9fa1 # v2.16.0
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+
+      - name: Import the Developer ID certificate
+        if: env.TEST_BUILD != 'true'
+        shell: bash
+        env:
+          CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CERTIFICATE_P12" || -z "$CERTIFICATE_PASSWORD" ]]; then
+            echo "APPLE_CERTIFICATE_P12 and APPLE_CERTIFICATE_PASSWORD are required." >&2
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/build.keychain-db"
+          keychain_password="$(uuidgen)"
+          echo "KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
+          echo "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          chmod 600 "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain"
+          keychains=("$keychain")
+          while IFS= read -r path; do
+            if [[ -n "$path" ]]; then keychains+=("$path"); fi
+          done < <(security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"$//')
+          security list-keychains -d user -s "${keychains[@]}"
+          security default-keychain -s "$keychain"
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: Prepare the notarization API key
+        if: env.TEST_BUILD != 'true'
+        shell: bash
+        env:
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$APPLE_API_PRIVATE_KEY" ]]; then
+            exit 0
+          fi
+          if [[ -z "$APPLE_API_KEY_ID" ]]; then
+            echo "APPLE_API_KEY_ID is required when APPLE_API_PRIVATE_KEY is set." >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/private_keys"
+          key="$RUNNER_TEMP/private_keys/AuthKey_${APPLE_API_KEY_ID}.p8"
+          echo "$APPLE_API_PRIVATE_KEY" | base64 --decode > "$key"
+          chmod 600 "$key"
+          echo "NOTARY_KEY_PATH=$key" >> "$GITHUB_ENV"
+
+      - name: Build, sign and notarize
+        shell: bash
+        env:
+          MACOS_SIGN_IDENTITY: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          NOTARY_KEY_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_API_KEY_ID || '' }}
+          NOTARY_ISSUER_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_API_ISSUER_ID || '' }}
+          NOTARY_APPLE_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_ID || '' }}
+          NOTARY_PASSWORD: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_APP_PASSWORD || '' }}
+          NOTARY_TEAM_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          set -euo pipefail
+          set --
+          if [[ "$TEST_BUILD" == "true" ]]; then
+            set -- --ad-hoc
+          fi
+          [[ "$(uname -m)" == "${{ matrix.arch }}" ]]
+          desktop/release-macos.sh "$@"
+
+      - name: Launch the signed macOS app and verify workspace startup
         shell: bash
         run: |
           set -euo pipefail
-          host="$RUNNER_TEMP/desktop-host"
-          mkdir -p "$host/ui"
-          uv python install 3.12.15
-          cp -R "$(dirname "$(dirname "$(uv python find --managed-python 3.12.15)")")" "$host/python"
-          py="$host/python/bin/python3"
-          uv export --directory backend --frozen --no-dev --extra feishu --extra desktop-skills --no-emit-project --no-editable --output-file "$host/req.txt" >/dev/null
-          uv pip install --python "$py" --target "$host/python/lib/python3.12/site-packages" --require-hashes -r "$host/req.txt"
-          cp -R backend/app "$host/"
-          cp -R backend/sandbox/tasks/learngraph_tasks "$host/python/lib/python3.12/site-packages/"
-          cp desktop/host/desktop_host.py VERSION "$host/"
-          touch "$host/ui/index.html"
-          ulimit -c 0
-          cd "$host"
-          probe() {
-            echo "Running $1"
-            ./python/bin/python3 -I -B -X faulthandler -u desktop_host.py "$RUNNER_TEMP/profile-$1" "$host/ui" --port 0 </dev/null >/dev/null || echo "Exit $?"
-          }
-          probe original
-          "$py" -I -B "$GITHUB_WORKSPACE/docker/sqlite/runtime.py" build
-          probe sqlite
-          "$py" -I -B "$GITHUB_WORKSPACE/desktop/compact_payload.py" "$host"
-          probe compact
-          ulimit -s 65532 || true
-          probe stack
+          app=desktop/build/macos/Build/Products/Release/LearnGraph.app
+          # Keep the temporary profile alive long enough to capture native Python faults.
+          python3 - "$app" <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, 'desktop/host')
+          import smoke_macos
+          wait = smoke_macos.wait_for_workspace
+          def diagnose(process, log):
+              try:
+                  wait(process, log)
+              except Exception:
+                  if log.is_file():
+                      lines = log.read_text(errors='replace').splitlines()
+                      for line in lines:
+                          if line.startswith(('Fatal Python error:', '  File ', 'Current thread ', 'Thread ')):
+                              print(line)
+                  raise
+          smoke_macos.wait_for_workspace = diagnose
+          smoke_macos.smoke(Path(sys.argv[1]))
+          PY
+          codesign --verify --deep --strict "$app"
+
+      - name: Verify the produced artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "desktop/build/release/LearnGraph-$(tr -d '[:space:]' < VERSION | sed 's/^v//')-macos-${{ matrix.arch }}.dmg"
+          ls -lh desktop/build/release/
+          ( cd desktop/build/release && shasum -a 256 -c ./*.sha256 )
+
+      - name: Upload the DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: LearnGraph-macOS-${{ matrix.arch }}-${{ steps.revision.outputs.sha }}
+          path: |
+            desktop/build/release/*.dmg
+            desktop/build/release/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach the DMG to a GitHub Release
+        if: env.TEST_BUILD != 'true' && (github.ref_type == 'tag' || inputs.release_tag != '')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          git check-ref-format "refs/tags/$RELEASE_TAG"
+          tag_sha=$(git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}" | awk 'END {print $1}')
+          if [[ "$tag_sha" != "${{ steps.revision.outputs.sha }}" ]]; then
+            echo "Release tag and build commit differ" >&2
+            exit 1
+          fi
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            # Both architecture jobs can reach the first upload together.
+            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --generate-notes ||
+              gh release view "$RELEASE_TAG" >/dev/null
+          fi
+          gh release upload "$RELEASE_TAG" \
+            desktop/build/release/*.dmg desktop/build/release/*.sha256
+
+      - name: Remove the temporary keychain
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+          fi

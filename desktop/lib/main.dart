@@ -192,6 +192,7 @@ class _DesktopHomeState extends State<DesktopHome> {
           '-u',
           '-X',
           'utf8',
+          if (Platform.isMacOS) ...['-X', 'faulthandler'],
           ...storage.pythonOptions,
           entry,
           rootPath,
