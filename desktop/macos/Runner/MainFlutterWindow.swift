@@ -34,6 +34,8 @@ class MainFlutterWindow: NSWindow {
         return
       }
       switch call.method {
+      case "prepareWorkspace":
+        result(nil)
       case "openWorkspace":
         self.openWorkspace(call.arguments, result: result)
       case "closeWorkspace":
