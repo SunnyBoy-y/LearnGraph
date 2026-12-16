@@ -143,7 +143,7 @@ tag 必须以 `v` 开头，并且与根目录 `VERSION` 完全一致；不一致
 
 ### 流水线做了什么
 
-1. 在 `macos-15`（Apple Silicon）上 checkout，构建 React、Flutter 外壳和内置 CPython/FastAPI。
+1. 在 `macos-15`（Apple Silicon）和 `macos-15-intel`（Intel）上分别构建 React、Flutter 外壳、安装助手和内置 CPython/FastAPI。
 2. `desktop/release-macos.sh` 用 Developer ID 对 `Contents` 下所有 Mach-O（CPython、`.so`、`.dylib`、Flutter framework）逐个签名，开启 hardened runtime 和 timestamp，最后签主 app。
 3. 把 app 打成 zip，提交 Apple 公证；通过后 `stapler` 钉到 app 上。
 4. 生成 DMG（含 `Applications` 快捷方式），签名、公证、staple。
@@ -256,9 +256,11 @@ xcrun notarytool log <submission-id> --key ... --key-id ... --issuer ...
 - 把 `timeout-minutes` 调到 90；
 - 使用 `macos-15-xlarge`（Apple Silicon，更多 CPU，需要付费计划）。
 
-**Intel 包**
+**如何选包**
 
-`macos-15` 是 Apple Silicon，产物是 `arm64`。需要 Intel 包时把 `runs-on` 改为 `macos-15-large`（x64），或加一个 matrix 分别构建；脚本按 `uname -m` 自动命名。没有做 universal binary；Apple Silicon 用户可通过 Rosetta 运行 Intel 包，但不推荐作为默认发行。
+Intel Mac 和 x86_64 虚拟机选 `LearnGraph-<version>-macos-x86_64.dmg`，Apple 芯片 Mac 选 `LearnGraph-<version>-macos-arm64.dmg`。Actions 附件名包含架构和提交 SHA。每个构建任务都要在对应架构上启动应用并确认工作区可见。
+
+如果能打开窗口却提示“无法运行内置 Python（86）”，请先核对 DMG 的架构。Flutter 外壳可能同时支持两种架构，内置 Python、原生扩展和安装助手按构建机架构打包。
 
 ## 边界
 

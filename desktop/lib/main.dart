@@ -300,6 +300,8 @@ class _DesktopHomeState extends State<DesktopHome> {
           TimeoutException _ => '启动超时，最后阶段：$_phase',
           FileSystemException e =>
             '无法读写本地文件，请检查磁盘空间和目录权限（${e.osError?.errorCode}）。',
+          ProcessException e when Platform.isMacOS && e.errorCode == 86 =>
+            '内置 Python 与这台 Mac 的处理器架构不兼容（86）。请重新安装对应版本：Intel 选 x86_64，Apple 芯片选 arm64。',
           ProcessException e =>
             '无法运行内置 Python（${e.errorCode}），请检查程序文件与安全软件隔离记录。',
           StateError e => e.message,
