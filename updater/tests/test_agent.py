@@ -17,7 +17,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from http.server import ThreadingHTTPServer
 
-from updater.agent import Agent, COMPAT_LABEL, DATABASE_LABEL, DATABASE_CAPABILITY, LEGACY_SQLITE_GUARD, SERVICES, TOPOLOGY_LABEL, COMBINED_TOPOLOGY, UpdateError, handler, process_lock, version
+from updater.agent import Agent, COMPAT_LABEL, DATABASE_LABEL, DATABASE_CAPABILITY, LEGACY_SQLITE_GUARD, SERVICES, TOPOLOGY_LABEL, COMBINED_TOPOLOGY, UpdateError, handler, main, process_lock, version
 
 
 class FakeAgent(Agent):
@@ -150,6 +150,26 @@ class AgentTests(unittest.TestCase):
         self.assertIn("previous_images", job)
         with self.assertRaises(UpdateError):
             self.agent.submit(rollback_id=job["id"], backup_before_update=False)
+
+    def test_sidecar_init_only_bootstraps_without_docker(self):
+        root = Path(self.tmp.name) / "bootstrap"
+        token = root / "data" / "updater" / "token"
+        with patch.object(sys, "argv", ["updater", "--project-dir", str(root), "--sidecar", "--init-only"]), \
+             patch.object(Agent, "command", side_effect=AssertionError("Docker access during bootstrap")), \
+             patch.object(Agent, "recover", side_effect=AssertionError("Recovery during bootstrap")), \
+             patch.dict(os.environ, {"HOSTNAME": "isolated"}, clear=True):
+            main()
+            original = token.read_bytes()
+            self.assertGreaterEqual(len(original), 32)
+            main()
+            self.assertEqual(token.read_bytes(), original)
+
+    def test_sidecar_startup_requires_validation_before_recovery(self):
+        with patch.object(sys, "argv", ["updater", "--project-dir", self.tmp.name, "--sidecar"]), \
+             patch.object(Agent, "configure_sidecar", side_effect=UpdateError("invalid mount")), \
+             patch.object(Agent, "recover", side_effect=AssertionError("Recovery before validation")):
+            with self.assertRaisesRegex(UpdateError, "invalid mount"):
+                main()
 
     def test_windows_sidecar_requires_matching_mount_and_config(self):
         host = r"C:\Projects\LearnGraph"

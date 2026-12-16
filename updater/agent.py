@@ -758,11 +758,12 @@ def main():
     state_dir.mkdir(parents=True, exist_ok=True)
     with process_lock(state_dir / "agent.lock"):
         agent = Agent(args.project_dir, args.repository, args.image, args.compose_file, backup_timeout=args.backup_timeout)
-        if args.sidecar:
-            agent.configure_sidecar()
+        # Token bootstrap runs before Compose starts, without a Docker socket.
         if args.init_only:
             print("Updater credential initialized at data/updater/token; no container was changed.")
             return
+        if args.sidecar:
+            agent.configure_sidecar()
         agent.recover()
         stop = threading.Event()
         server = ThreadingHTTPServer((args.host, args.port), handler(agent))
