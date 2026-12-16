@@ -34,6 +34,11 @@
                             </menuItem>
                             <menuItem isSeparatorItem="YES" id="VOq-y0-SEH"/>
                             <menuItem title="Preferences…" keyEquivalent="," id="BOF-NM-1cW"/>
+                            <menuItem title="退出并卸载 LearnGraph…" id="HGD-93-qL4">
+                                <connections>
+                                    <action selector="launchUninstaller:" target="Voe-Tx-rLC" id="zjg-2x-jyQ"/>
+                                </connections>
+                            </menuItem>
                             <menuItem isSeparatorItem="YES" id="wFC-TO-SCJ"/>
                             <menuItem title="Services" id="NMo-om-nkz">
                                 <modifierMask key="keyEquivalentModifierMask"/>

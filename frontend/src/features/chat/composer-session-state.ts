@@ -124,7 +124,7 @@ function getRecord(scope: string): DraftRecord {
           if (record.changed.has(field)) continue
           // JSON always has the most recent text; IndexedDB preserves actual File/Blob bytes.
           record.fields[field] = field === 'files' ? revive(value, missingFiles)
-            : field === 'queue' && Array.isArray(value) ? value.filter(isFieldRecord).map(item => ({ ...item, files: revive(item.files, missingFiles) }))
+            : field === 'queue' && Array.isArray(value) ? value.filter(isFieldRecord).map(item => ({ ...item, ...(item.saving ? { saving: false } : {}), files: revive(item.files, missingFiles) }))
             : value
         }
         if (!record.changed.has('files')) record.fields.missingAttachments = missingFiles

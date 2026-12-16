@@ -43,8 +43,8 @@ class DesktopStorage {
     }
   }
 
-  // -B reads the bundled bytecode without writing to the portable program tree.
-  List<String> get pythonOptions => portable ? ['-B'] : const [];
+  // Keep bytecode writes out of the signed macOS bundle and portable tree.
+  List<String> get pythonOptions => portable || Platform.isMacOS ? const ['-B'] : const [];
 
   Map<String, String> get environment => portable
       ? {'TEMP': '${root.path}/cache/tmp', 'TMP': '${root.path}/cache/tmp'}

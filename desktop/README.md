@@ -4,6 +4,10 @@
 
 ## macOS（原生桌面）
 
+打开 DMG 中的「LearnGraph 安装与卸载」，选择「安装或更新」后选取目标文件夹。更新时选择已有 `LearnGraph.app` 所在的文件夹。也可以直接将应用拖到目标位置。
+
+从应用菜单选择「退出并卸载 LearnGraph」，或运行 DMG 中的「LearnGraph 安装与卸载」并选择要卸载的应用。卸载将应用移到废纸篓，默认保留当前用户的工作区。勾选删除并再次确认后会永久清除 `~/Library/Application Support/LearnGraphDesktop`，同一用户的其他安装副本也共享这个目录。
+
 在 macOS 上安装 Flutter 3.50+、Node.js 20+、npm 10+ 和 [uv](https://docs.astral.sh/uv/)，从仓库根目录执行：
 
 ```bash
@@ -58,9 +62,11 @@ macOS 构建**不启用 App Sandbox**：`Release.entitlements` 为空，调试�
 
 在仓库根目录双击 `build-windows-portable.bat`，按 `VERSION` 构建 `desktop/build/LearnGraph-Portable-<版本>-x64.zip`。完整解压到可写目录，双击 `Start-LearnGraph.bat` 或 `learngraph.exe` 启动。安装版使用 `build-windows.bat`。两种发行包可从同一份干净的未标记目录用 `build-installer.ps1 -Package <目录>` 封装，便携版追加 `-Portable`。
 
+退出 LearnGraph，双击便携目录中的 `Uninstall.exe`。默认保留同目录的 `LearnGraphData`，勾选并再次确认后会永久删除该目录。便携版打包也需要 NSIS 3。
+
 每份新建的便携工作区使用 `LearnGraphData/profile-id.txt` 区分 Windows 凭据。移动或升级时请保留整个数据目录。安装版沿用原有凭据，其他 Windows 用户或电脑需要重新配置密钥。
 
-默认安装包和未标记的发行目录继续使用上面的用户数据目录，已有升级和卸载行为保持原样。需要数据随程序保存时，在构建机运行：
+默认安装包和未标记的发行目录使用上面的用户数据目录。需要数据随程序保存时，在构建机运行：
 
 ```powershell
 pwsh -NoProfile -File desktop/package-windows.ps1 -Portable
@@ -135,16 +141,17 @@ EXE 版新建项目只需提供「项目目录」：可以输入新目录的绝�
 
 在模型连接页的「导入配置」中，可发现当前登录用户的 Codex 与 CC Switch 配置（Windows 与 macOS 均按用户目录读取）。Codex 支持 `CODEX_HOME` 或用户目录下的 `.codex`；CC Switch 支持 `.cc-switch/cc-switch.db` 及旧版 JSON 配置。扫描只读，先预览、再勾选导入，原工具配置不被改写，密钥沿用 LearnGraph 加密存储。订阅账号的 OAuth 刷新令牌不会被复制，需在 LearnGraph 单独授权。Docker 部署仍只读取明确授权挂载的来源，不扫描访问者或服务运行者的个人主目录。
 
-左上角版本标签（收起时为下载图标）可检查更新、查看发布说明并下载新版。首次使用默认开启稳定版自动检查，保留已有关闭设置；运行期间约每 20 分钟检查。可在「桌面版本与更新」关闭或选择预发布通道。GitHub API 不可用时，稳定版从同仓库最新正式发布页读取实际附件。安装版只匹配 `LearnGraph-Setup-<版本>-x64.exe`，便携版只匹配 `LearnGraph-Portable-<版本>-x64.zip`。在系统浏览器下载后由用户安装，不自动执行、重启或调用 Docker。便携版请先退出并备份完整 `LearnGraphData`，再将其迁移到新版目录。
+左上角版本标签（收起时为下载图标）可检查更新、查看发布说明并下载新版。首次使用默认开启稳定版自动检查，保留已有关闭设置；运行期间约每 20 分钟检查。可在「桌面版本与更新」关闭或选择预发布通道。GitHub API 不可用时，稳定版从同仓库最新正式发布页读取实际附件。安装版只匹配 `LearnGraph-Setup-<版本>-x64.exe`，便携版只匹配 `LearnGraph-Portable-<版本>-x64.zip`。GitHub 提供 SHA-256 时可在应用内下载并校验。安装版和便携版共用同版本完整 ZIP，更新器读取 ZIP 目录并分段拉取差异，无法复用时下载完整包。点击「重启并更新」后备份主数据库并切换程序，便携版保留原位的 `LearnGraphData`。只有安装包时可退出并打开 Setup。macOS 按架构下载完整 DMG，校验后点击打开镜像，退出应用并运行安装工具。缺少摘要时可使用手动下载链接。
 
 macOS 仅匹配 `LearnGraph-<版本>-macos-<架构>.dmg`，升级时替换 `.app` 并保留 `~/Library/Application Support/LearnGraphDesktop`。
 
 
 ## 安装、升级和卸载（Windows）
 
-- 安装只影响当前 Windows 用户，程序在 `%LOCALAPPDATA%\Programs\LearnGraphDesktop`。首次安装与后续覆盖升级使用同一个安装器入口；升级前先退出 LearnGraph。
+- 安装完成页可分别勾选「创建桌面快捷方式」和「立即启动 LearnGraph」，两项默认勾选。
+- 首次安装默认使用 `%LOCALAPPDATA%\Programs\LearnGraphDesktop`，可选其他盘的空文件夹。升级默认沿用上次的目录。要移动程序，退出 LearnGraph 后重新运行安装器，选取新位置。安装完成后会清理旧的程序文件。
 - 程序文件先解包到暂存目录，成功后再切换，避免把新版文件与旧版混在一起。应用数据始终独立存放于 `%LOCALAPPDATA%\LearnGraphDesktop`，覆盖升级不会删除数据。升级前仍建议退出程序后备份该数据目录。
-- Windows「已安装的应用」或程序目录中的 `Uninstall.exe` 可以卸载。卸载只移除程序、注册项与开始菜单快捷方式；再次安装仍可打开之前的数据。如需清空数据，先备份，再自行删除数据目录。
+- 从 Windows「已安装的应用」或程序目录的 `Uninstall.exe` 卸载。默认保留工作区，静默卸载也保留。勾选删除并再次确认会永久清除 `%LOCALAPPDATA%\LearnGraphDesktop` 中的对话、笔记、附件、设置和工作区文件。外部项目和独立便携版使用各自的目录。
 - 安装包没有代码签名时，Windows 可能显示未知发布者提示。公开分发前，应使用项目签名证书签名并公布 SHA-256。
 
 使用同一份源码、不同构建入口：Windows 构建脚本编译 Flutter 外壳、React 与内置 Python/FastAPI，并将完整产物打成一个安装文件；Docker 部署仍使用同仓库的 Docker Compose 和 Docker 沙箱。以后更新时，只需重新运行桌面打包命令并发新版安装器，不需要在用户端安装源码构建工具。修改 React 或 Python 后也要重新打包，不能只替换启动器。

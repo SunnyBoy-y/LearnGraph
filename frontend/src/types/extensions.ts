@@ -20,7 +20,15 @@ export interface MCPServerManifest {
   }>;
 }
 
+export interface MCPParallelPolicy {
+  mode: "auto" | "serial" | "readonly" | "custom";
+  allow: string[];
+  deny: string[];
+}
+
 export interface MCPServerCreate {
+  max_concurrency?: number;
+  parallel_policy?: MCPParallelPolicy;
   server_key?: string;
   display_name: string;
   source?: string;
@@ -74,6 +82,7 @@ export interface MCPServer {
   max_input_bytes: number;
   max_result_bytes: number;
   max_concurrency: number;
+  parallel_policy?: MCPParallelPolicy;
   current_snapshot_id: string | null;
   launch_spec_hash?: string | null;
   launch_status?: string;

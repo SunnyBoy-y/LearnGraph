@@ -25,6 +25,15 @@ function makeRecord(overrides: Partial<QueuedTurnRecord> = {}): QueuedTurnRecord
 }
 
 describe("mergeServerQueuedTurns", () => {
+  it("keeps a claimed turn visible through reload and restores its controls on requeue", () => {
+    const scope = { workspaceId: "ws-1", sessionId: "sess-1", defaultImageSize: "auto" };
+    const claimed = mergeServerQueuedTurns<SyncableQueuedItem>([], [makeRecord({ status: "dispatching" })], scope);
+    expect(claimed).toMatchObject([{ dispatching: true, serverTurnId: "turn-1" }]);
+    const retried = mergeServerQueuedTurns(claimed, [makeRecord()], scope);
+    expect(retried).toMatchObject([{ dispatching: false, serverTurnId: "turn-1" }]);
+    expect(mergeServerQueuedTurns(retried, [], scope)).toEqual([]);
+  });
+
   it("hydrates server turns on reload and drops stale server-backed shadows", () => {
     const local: SyncableQueuedItem[] = [
       {

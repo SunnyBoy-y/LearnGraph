@@ -17,13 +17,23 @@ export interface UpdateStatus {
   channel?: 'stable' | 'prerelease'
   auto_check?: boolean
   manual_download?: boolean
+  native_download?: boolean
+  transfer?: {
+    state?: 'downloading' | 'ready' | 'installing' | 'failed' | 'opened'
+    version?: string
+    kind?: 'portable' | 'setup' | 'dmg'
+    mode?: 'scanning' | 'full' | 'delta'
+    received?: number
+    total?: number
+    error?: string
+  }
   package?: 'setup' | 'portable' | 'dmg'
   check_only?: boolean
   enabled: boolean
   service_enabled?: boolean
   current: { version: string; image?: string; compatibility?: string | null }
   repository?: string
-  latest?: { version: string; notes: string; url: string; published_at: string | null; download_url?: string; prerelease?: boolean; image?: string } | null
+  latest?: { version: string; notes: string; url: string; published_at: string | null; download_url?: string; prerelease?: boolean; image?: string; source_revision?: string } | null
   has_update?: boolean
   image_pending?: boolean
   optional_backup?: boolean
@@ -42,8 +52,24 @@ export const checkUpdates = () => apiClient.post<UpdateStatus>('/updates/check',
 export type UpdatePolicyPatch = { auto_install?: boolean; service_enabled?: boolean }
 export const setUpdatePolicy = (patch: boolean | UpdatePolicyPatch) =>
   apiClient.post('/updates/policy', typeof patch === 'boolean' ? { auto_install: patch } : patch)
-export const startUpdate = (target: { version: string; backup_before_update?: boolean } | { rollback_id: string }) =>
+export type ReleaseTarget = { version: string; source_revision?: string }
+
+export function releaseTarget(data?: UpdateStatus): ReleaseTarget | undefined {
+  if (!data?.enabled || !data.latest) return
+  const { version, source_revision } = data.latest
+  if (data.image_pending) return source_revision ? { version, source_revision } : undefined
+  if (data.has_update) return { version }
+}
+
+export function matchesRelease(target: ReleaseTarget, current?: ReleaseTarget) {
+  return target.version === current?.version && target.source_revision === current.source_revision
+}
+
+export const startUpdate = (target: (ReleaseTarget & { backup_before_update?: boolean }) | { rollback_id: string }) =>
   apiClient.post<UpdateJob>('/updates/jobs', { ...target, request_id: createUuid() })
 
 export const isUpdateRunning = (job: UpdateJob) =>
   !['succeeded', 'failed', 'rolled_back', 'rollback_failed'].includes(job.status)
+
+export const desktopAction = (version: string, operation: 'download' | 'install' | 'cancel') =>
+  apiClient.post<UpdateStatus>('/updates/desktop-action', { version, operation })

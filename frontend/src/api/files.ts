@@ -7,6 +7,7 @@ import {
   networkQualityStore,
 } from "@/lib/network-quality";
 import { createUuid } from "@/lib/uuid";
+import { workspaceFilesPath } from "@/lib/session-files";
 import { authStore } from "./auth-store";
 import type {
   DocumentJob,
@@ -598,7 +599,7 @@ export type ArchiveDirectory = { revision: string; entries: ArchiveEntry[] };
 export type SessionArchiveLocation = { path: string } | { file_id: string };
 
 function sessionFileEndpoint(sessionId: string, endpoint: string, params: Record<string, string>) {
-  return `/sessions/${encodeURIComponent(sessionId)}/files/${endpoint}?${new URLSearchParams(params)}`;
+  return `${workspaceFilesPath(sessionId)}/${endpoint}?${new URLSearchParams(params)}`;
 }
 
 export function readWorkspaceFile(sessionId: string, path: string, options: ApiRequestOptions = {}, download = false) {

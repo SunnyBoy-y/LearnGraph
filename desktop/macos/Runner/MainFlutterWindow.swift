@@ -34,6 +34,8 @@ class MainFlutterWindow: NSWindow {
         return
       }
       switch call.method {
+      case "prepareWorkspace":
+        self.prepareWorkspace(result: result)
       case "openWorkspace":
         self.openWorkspace(call.arguments, result: result)
       case "closeWorkspace":
@@ -61,8 +63,27 @@ class MainFlutterWindow: NSWindow {
     return NSSize(width: width.rounded(.down), height: height.rounded(.down))
   }
 
+  // Flutter prepares the native view in parallel with starting Python. Keep it
+  // offscreen until openWorkspace supplies the local launch URL.
+  private func prepareWorkspace(result: FlutterResult) {
+    guard workspaceView == nil else {
+      result(FlutterError(code: "workspace_busy", message: "工作区已打开。", details: nil))
+      return
+    }
+    let view = WKWebView(frame: .zero)
+    view.autoresizingMask = [.width, .height]
+    view.navigationDelegate = self
+    view.uiDelegate = self
+    workspaceView = view
+    result(nil)
+  }
+
   private func openWorkspace(_ arguments: Any?, result: @escaping FlutterResult) {
-    if workspaceView != nil || pendingOpen != nil {
+    guard let view = workspaceView, let contentView = self.contentView else {
+      result(FlutterError(code: "workspace_unavailable", message: "工作区尚未准备好，请重试。", details: nil))
+      return
+    }
+    if workspaceURL != nil || pendingOpen != nil {
       result(FlutterError(code: "workspace_busy", message: "请先返回连接页，然后再打开其他工作区。", details: nil))
       return
     }
@@ -74,19 +95,15 @@ class MainFlutterWindow: NSWindow {
       result(FlutterError(code: "invalid_url", message: "本地服务没有提供有效的启动凭据。", details: nil))
       return
     }
-    let view = WKWebView(frame: self.contentView?.bounds ?? .zero)
-    view.autoresizingMask = [.width, .height]
-    view.navigationDelegate = self
-    view.uiDelegate = self
-    workspaceView = view
     workspaceURL = url
     pendingOpen = result
-    self.contentView?.addSubview(view)
-    let timer = DispatchWorkItem { [weak self] in
-      guard let self, self.pendingOpen != nil else { return }
-      self.closeWorkspace()
-      self.pendingOpen?(FlutterError(code: "workspace_timeout", message: "打开本地工作区超时，请重试。", details: nil))
+    view.frame = contentView.bounds
+    contentView.addSubview(view)
+    let timer = DispatchWorkItem { [weak self, weak view] in
+      guard let self, view === self.workspaceView, let pending = self.pendingOpen else { return }
       self.pendingOpen = nil
+      self.closeWorkspace()
+      pending(FlutterError(code: "workspace_timeout", message: "打开本地工作区超时，请重试。", details: nil))
     }
     openingTimer = timer
     DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timer)
@@ -96,9 +113,9 @@ class MainFlutterWindow: NSWindow {
   private func closeWorkspace() {
     openingTimer?.cancel()
     openingTimer = nil
-    workspaceView?.stopLoading()
     workspaceView?.navigationDelegate = nil
     workspaceView?.uiDelegate = nil
+    workspaceView?.stopLoading()
     workspaceView?.removeFromSuperview()
     workspaceView = nil
     workspaceURL = nil
@@ -206,10 +223,14 @@ extension MainFlutterWindow: WKNavigationDelegate {
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    // The ticket page runs location.replace('/'). Only the resulting workspace
+    // document completes startup, even if WebKit finishes the ticket page first.
+    guard webView === workspaceView, let pending = pendingOpen,
+          let url = webView.url, isWorkspaceOrigin(url), url != workspaceURL else { return }
     openingTimer?.cancel()
     openingTimer = nil
-    pendingOpen?(nil)
     pendingOpen = nil
+    pending(nil)
   }
 
   func webView(

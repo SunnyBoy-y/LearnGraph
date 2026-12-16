@@ -10,7 +10,7 @@ import tempfile
 def test_mcp(bundle):
     previous=Path.cwd()
     with tempfile.TemporaryDirectory(prefix='LearnGraphMcpProof-') as scratch:
-        root=Path(scratch)
+        root=Path(scratch).resolve()
         try:
             os.chdir(root)
             for key in list(os.environ):

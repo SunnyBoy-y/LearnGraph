@@ -65,15 +65,29 @@ if (!$PayloadOnly) {
         Copy-Item -LiteralPath (Join-Path $crt $dll) -Destination $stage -Force
     }
 }
-$pythonVersion = '3.12.11'
+$pythonVersion = '3.12.15'
 Run 'uv' @('python', 'install', $pythonVersion)
 $python = (& uv python find --managed-python $pythonVersion | Select-Object -Last 1)
 if ($LASTEXITCODE -ne 0 -or !$python) { throw 'Managed CPython not found' }
-Copy-Tree (Split-Path -Parent $python) $pythonRoot @('/XD', 'site-packages', '__pycache__')
+# The embedded host uses Flutter for its UI and ships prebuilt extensions.
+$pythonSource = Split-Path -Parent $python
+Copy-Tree $pythonSource $pythonRoot @('/XD', 'site-packages', '__pycache__', 'tcl', 'idlelib', 'tkinter',
+    (Join-Path $pythonSource 'include'), (Join-Path $pythonSource 'libs'), '/XF', '_tkinter.pyd', 'tcl86t.dll', 'tk86t.dll')
+$sqliteBuild = Join-Path $root 'docker\sqlite\runtime.py'
+# Explorer launches the build outside the Visual Studio developer shell.
+if (!(Get-Command cl.exe -ErrorAction SilentlyContinue) -or !$env:INCLUDE -or !$env:LIB -or
+    ($env:VSCMD_ARG_TGT_ARCH -and $env:VSCMD_ARG_TGT_ARCH -ne 'x64')) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (!$vs) { throw 'SQLite requires the Visual Studio x64 C++ build tools.' }
+    Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+    Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Host
+}
+Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', $sqliteBuild, 'build')
 Push-Location $backend
 try {
     $req = Join-Path $PSScriptRoot ('build\requirements-' + [guid]::NewGuid().ToString('N') + '.txt')
-    Run 'uv' @('export', '--frozen', '--no-dev', '--no-emit-project', '--no-editable', '--output-file', $req)
+    Run 'uv' @('export', '--frozen', '--no-dev', '--extra', 'feishu', '--extra', 'desktop-skills', '--no-emit-project', '--no-editable', '--output-file', $req)
     Run 'uv' @('pip', 'install', '--python', (Join-Path $pythonRoot 'python.exe'),
                '--target', (Join-Path $pythonRoot 'Lib\site-packages'), '--require-hashes', '-r', $req)
 } finally {
@@ -88,6 +102,7 @@ Copy-Item -LiteralPath (Join-Path $backend 'sandbox\mcp_session.py') -Destinatio
 # These directories are replaced as a unit on release updates. Precompile hot imports
 # so a clean install does not have to build their caches while the workspace opens.
 $libs = Join-Path $pythonRoot 'Lib\site-packages'
+Copy-Tree (Join-Path $backend 'sandbox\tasks\learngraph_tasks') (Join-Path $libs 'learngraph_tasks') @('/XD', '__pycache__')
 $hot = @((Join-Path $hostRoot 'app')) + (@('sqlalchemy','fastapi','uvicorn','starlette','pydantic','anyio','alembic','httpx','httpcore','pydantic_core','pydantic_settings','websockets','cryptography','typing_extensions.py','annotated_types') | ForEach-Object { Join-Path $libs $_ } | Where-Object { Test-Path -LiteralPath $_ })
 Run (Join-Path $pythonRoot 'python.exe') (@('-I','-m','compileall','-q','-j','4','--invalidation-mode','unchecked-hash','-s',$hostRoot) + $hot)
 Copy-Tree $ui (Join-Path $hostRoot 'ui')
@@ -101,8 +116,12 @@ if (!$ReuseFrontend) {
     Remove-Item -LiteralPath $cleanup -Recurse -Force
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'host\desktop_host.py'), (Join-Path $root 'VERSION') -Destination $hostRoot
+Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', (Join-Path $PSScriptRoot 'compact_payload.py'), $hostRoot)
+Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', '-c', 'from lark_oapi.ws import Client')
+Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', $sqliteBuild, 'verify')
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $stage
 if ($Portable) {
-    Set-Content -LiteralPath (Join-Path $stage 'learngraph.portable') -Value 'LearnGraph portable profile' -Encoding ascii
+    $compiler = & (Join-Path $PSScriptRoot 'resolve-nsis.ps1')
+    Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', (Join-Path $PSScriptRoot 'package_portable.py'), $stage, $compiler)
 }
 Write-Output $stage

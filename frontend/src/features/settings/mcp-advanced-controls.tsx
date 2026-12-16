@@ -43,12 +43,14 @@ export function McpStdioControls({ server, onChanged }: { server: MCPServer; onC
   if (deployment.isPending) return <Button size="xs" variant="outline" disabled>检查运行环境…</Button>;
   if (deployment.isError) return <Button size="xs" variant="outline" onClick={()=>void deployment.refetch()}>重试运行环境检查</Button>;
   return isNativeDesktop(deployment.data)
-    ? <McpNativeStdioControls server={server} onChanged={onChanged}/>
+    ? <McpNativeStdioControls server={server} onChanged={onChanged} mac={deployment.data?.native_runtime === 'macos'}/>
     : <McpIsolatedStdioControls server={server} onChanged={onChanged}/>;
 }
 
-function McpNativeStdioControls({server,onChanged}:{server:MCPServer;onChanged:()=>void}) {
-  const [argv,setArgv]=useState(JSON.stringify(server.native_launch ? server.launch_command : ['python','C:\\MCP\\server.py'],null,2));
+function McpNativeStdioControls({server,onChanged,mac}:{server:MCPServer;onChanged:()=>void;mac:boolean}) {
+  const exampleDirectory = mac ? '/Users/me/MCP' : 'C:\\MCP';
+  const exampleScript = `${exampleDirectory}${mac ? '/' : '\\'}server.py`;
+  const [argv,setArgv]=useState(JSON.stringify(server.launch_command?.length ? server.launch_command : ['python',exampleScript],null,2));
   const [cwd,setCwd]=useState(server.native_launch?.cwd ?? '');
   const [environment,setEnvironment]=useState('');
   const [review,setReview]=useState(false);
@@ -70,7 +72,7 @@ function McpNativeStdioControls({server,onChanged}:{server:MCPServer;onChanged:(
       <p className="text-sm">审批状态：{server.native_launch&&server.launch_status==='approved'?'已审批':'未审批'}</p>
       {server.native_launch?.configuration_error ? <p role="alert" className="text-sm text-destructive">已登记的本机规范暂时不可读取。请检查目录和本机密钥服务后重试；登记新规范会替换旧配置。</p> : null}
       <Label className="block min-w-0 leading-normal">启动 argv（JSON）<Textarea dir="ltr" className="mt-2 min-h-24 min-w-0 font-mono" value={argv} onChange={e=>{setArgv(e.target.value);dirty();}}/></Label>
-      <Label className="block min-w-0 leading-normal">工作目录<Input dir="ltr" className="mt-2 min-w-0 font-mono" value={cwd} placeholder="C:\MCP" onChange={e=>{setCwd(e.target.value);dirty();}}/></Label>
+      <Label className="block min-w-0 leading-normal">工作目录<Input dir="ltr" className="mt-2 min-w-0 font-mono" value={cwd} placeholder={exampleDirectory} onChange={e=>{setCwd(e.target.value);dirty();}}/></Label>
       <Label className="block min-w-0 leading-normal">环境变量（JSON）<Textarea dir="ltr" className="mt-2 min-w-0 font-mono" autoComplete="off" spellCheck={false} value={environment} placeholder={'{"API_KEY":"..."}'} onChange={e=>{setEnvironment(e.target.value);dirty();}}/></Label>
       <p className="break-words text-xs text-muted-foreground">环境值加密保存且不回显。留空保留现有值，填 {'{}'} 清空。已配置：{server.native_launch?.configuration_error?'暂不可读':server.native_launch?.environment_names.join('、')||'无'}</p>
       {error?<p role="alert" className="text-sm text-destructive">{error}</p>:null}

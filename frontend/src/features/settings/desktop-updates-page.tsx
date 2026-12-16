@@ -1,3 +1,4 @@
+import { DesktopDownload } from '@/components/desktop-download'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, ExternalLink, RefreshCw } from 'lucide-react'
 import { checkUpdates, getUpdateStatus, setDesktopUpdatePolicy } from '@/api/updates'
@@ -13,7 +14,7 @@ export function DesktopUpdatesPage() {
   const client = useQueryClient()
   const key = ['deployment-updates']
   const status = useQuery({queryKey:key, queryFn:getUpdateStatus,
-    refetchInterval:query => query.state.data?.auto_check ? 20 * 60_000 : false})
+    refetchInterval:query => query.state.data?.transfer?.state === 'downloading' ? 1000 : query.state.data?.auto_check ? 20 * 60_000 : false})
   const check = useMutation({mutationFn:checkUpdates,
     onSuccess:data => client.setQueryData(key,data), onError:(e:Error) => toast.error(e.message)})
   const policy = useMutation({
@@ -22,7 +23,7 @@ export function DesktopUpdatesPage() {
   })
   if(status.isPending) return <LoadingState />
   const data=status.data
-  const busy=policy.isPending || check.isPending || status.isFetching
+  const busy=policy.isPending || check.isPending || status.isFetching || ['downloading','ready','installing'].includes(data?.transfer?.state ?? '')
   const mac=data?.package==='dmg'
   const portable=data?.package==='portable'
   return <PageFrame>
@@ -55,10 +56,11 @@ export function DesktopUpdatesPage() {
         {data?.has_update && data.latest?.download_url ? <div className="space-y-3 p-3">
           <strong>{data.latest.version}</strong>
           <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{data.latest.notes}</p>
-          <Button asChild size="sm"><a href={data.latest.download_url} target="_blank" rel="noreferrer noopener"><Download className="size-4" />{mac ? tx('下载 macOS DMG','Download macOS DMG') : portable ? tx('下载便携版 ZIP','Download portable ZIP') : tx('下载 Windows 安装包','Download Windows installer')}</a></Button>
+          {data.native_download && <DesktopDownload data={data} />}
+          <Button asChild variant={data.native_download ? "outline" : "default"} size="sm"><a href={data.latest.download_url} target="_blank" rel="noreferrer noopener"><Download className="size-4" />{mac ? tx('下载 macOS DMG','Download macOS DMG') : portable ? tx('下载便携版 ZIP','Download portable ZIP') : tx('下载 Windows 安装包','Download Windows installer')}</a></Button>
           <a className="inline-flex items-center gap-1 px-3 text-sm underline" href={data.latest.url} target="_blank" rel="noreferrer noopener"><ExternalLink className="size-3.5" />{tx('发布说明','Release notes')}</a>
         </div> : <p className="p-3 text-sm text-muted-foreground">{mac ? tx('当前通道暂未发现适用于本机的 macOS 更新。','No matching macOS update found.') : tx('当前通道尚未发现匹配的 Windows 更新。','No newer Windows installer found in this channel.')}</p>}
-        <p className="p-3 text-xs text-muted-foreground">{mac ? tx('退出 LearnGraph，打开 DMG，将新版应用拖入“应用程序”并替换旧版。','Quit LearnGraph, open the DMG and replace the app in Applications.') : portable ? tx('退出程序，备份 LearnGraphData，解压新版后迁移数据目录。','Exit, back up LearnGraphData and migrate that folder to the extracted release.') : tx('下载后由你确认安装；更新程序文件时保留本机工作区数据。','You confirm installation after downloading. Application updates preserve local workspace data.')}</p>
+        <p className="p-3 text-xs text-muted-foreground">{data?.native_download ? mac ? tx('校验后打开镜像，退出应用并运行安装工具。','Open the verified disk image, quit the app and run the installer.') : tx('优先下载变更文件，校验通过后可重启更新。工作区数据保存在原位置。','Download changes when available and restart after verification. Workspace data stays in place.') : mac ? tx('退出 LearnGraph，打开 DMG，将新版应用拖入“应用程序”并替换旧版。','Quit LearnGraph, open the DMG and replace the app in Applications.') : portable ? tx('退出程序，备份 LearnGraphData，解压新版后迁移数据目录。','Exit, back up LearnGraphData and migrate that folder to the extracted release.') : tx('下载后由你确认安装；更新程序文件时保留本机工作区数据。','You confirm installation after downloading. Application updates preserve local workspace data.')}</p>
       </SettingsSection>
     </>}
   </PageFrame>

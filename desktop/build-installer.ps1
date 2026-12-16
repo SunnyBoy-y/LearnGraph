@@ -18,9 +18,6 @@ $BuildVersion = $BuildVersion -replace '^[vV]', ''
 if ($Flutter -eq 'flutter' -and $env:FLUTTER_ROOT) {
     $Flutter = Join-Path $env:FLUTTER_ROOT 'bin\flutter.bat'
 }
-if ($Makensis -eq 'makensis' -and $env:NSIS_HOME) {
-    $Makensis = Join-Path $env:NSIS_HOME 'makensis.exe'
-}
 if ($Flutter -eq 'flutter' -and !(Get-Command $Flutter -ErrorAction SilentlyContinue)) {
     $config = Join-Path $PSScriptRoot 'windows\flutter\ephemeral\generated_config.cmake'
     if (Test-Path -LiteralPath $config) {
@@ -31,16 +28,7 @@ if ($Flutter -eq 'flutter' -and !(Get-Command $Flutter -ErrorAction SilentlyCont
         }
     }
 }
-if ($Makensis -eq 'makensis' -and !(Get-Command $Makensis -ErrorAction SilentlyContinue)) {
-    $candidates = @(
-        (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'),
-        (Join-Path $env:ProgramFiles 'NSIS\makensis.exe')
-    )
-    $candidates += @(Get-ChildItem -Path (Join-Path $env:TEMP 'lg-nsis-*\nsis-*\makensis.exe') -ErrorAction SilentlyContinue | ForEach-Object FullName)
-    $candidate = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-    if ($candidate) { $Makensis = $candidate }
-}
-if (!$Portable) { Get-Command $Makensis -ErrorAction Stop | Out-Null }
+$Makensis = & (Join-Path $PSScriptRoot 'resolve-nsis.ps1') $Makensis
 # Keep the embedded VERSION compatible with backend/app/core/version.py.
 if ($BuildVersion -notmatch '^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){1,2}$') { throw 'Expected a stable version like 0.8 or 0.8.1. Use -Output for custom filenames.' }
 
@@ -58,6 +46,9 @@ foreach ($file in @('learngraph.exe','flutter_windows.dll','msvcp140.dll','vcrun
         'desktop-host\python\python.exe','desktop-host\ui\index.html')) {
     if (!(Test-Path -LiteralPath (Join-Path $Package $file) -PathType Leaf)) { throw "Missing release file: $file" }
 }
+# -Package may point to a previous build, so verify again before either distribution is created.
+& (Join-Path $Package 'desktop-host\python\python.exe') -I -B (Join-Path $root 'docker\sqlite\runtime.py') verify | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'The bundled SQLite runtime does not match the release configuration.' }
 $index = Get-Content -LiteralPath (Join-Path $Package 'desktop-host\ui\index.html') -Encoding UTF8 -Raw
 $assets = [regex]::Matches($index, '(?:src|href)="/(assets/[a-zA-Z0-9_./~-]+\.(?:js|css))"')
 if ($index -notmatch '<script\b[^>]*\bsrc="/assets/[a-zA-Z0-9_.~-]+\.js"') { throw 'Missing Vite entry script' }
@@ -87,8 +78,7 @@ New-Item -ItemType Directory -Path (Split-Path -Parent $Output) -Force | Out-Nul
 Set-Content -LiteralPath (Join-Path $Package 'desktop-host\VERSION') -Value "v$BuildVersion" -Encoding ascii
 if ($Portable) {
     if ([IO.Path]::GetExtension($Output) -ne '.zip') { throw 'Portable output must be a ZIP file.' }
-    $launcher = Join-Path $PSScriptRoot 'Start-LearnGraph.bat'
-    & (Join-Path $Package 'desktop-host\python\python.exe') -I (Join-Path $PSScriptRoot 'package_portable.py') $Package $launcher $Output
+    & (Join-Path $Package 'desktop-host\python\python.exe') -I (Join-Path $PSScriptRoot 'package_portable.py') $Package $Makensis $Output
     if ($LASTEXITCODE -ne 0) { throw 'Portable ZIP build failed.' }
     Write-Output $Output
     return

@@ -6,7 +6,7 @@ import { ArrowDownToLine, History, RefreshCw } from 'lucide-react'
 import { toast } from '@/lib/notifications'
 import { adaptivePollInterval } from '@/lib/network-quality'
 import { getCurrentUser } from '@/api/control'
-import { checkUpdates, getAppVersion, getUpdateStatus, isUpdateRunning, setUpdatePolicy, startUpdate, type UpdateJob } from '@/api/updates'
+import { checkUpdates, getAppVersion, getUpdateStatus, isUpdateRunning, matchesRelease, releaseTarget, setUpdatePolicy, startUpdate, type ReleaseTarget, type UpdateJob } from '@/api/updates'
 import { ApiError } from '@/api/client'
 import { LoadingState, PageFrame, PageIntro } from '@/components/shared/page-elements'
 import { Button } from '@/components/ui/button'
@@ -19,7 +19,7 @@ import { DesktopUpdatesPage } from './desktop-updates-page'
 import { isNativeDesktop } from '@/lib/deployment-profile'
 
 const labels: Record<string, string> = {
-  queued: '已排队', preparing: '准备中', pulling: '下载镜像', backing_up: '备份数据',
+  queued: '已排队', preparing: '准备中', pulling: '下载镜像', building: '构建镜像', backing_up: '备份数据',
   applying: '切换版本', rolling_back: '恢复原版本', get succeeded() { return translateUi("已完成", "Completed") }, failed: '未安装',
   rolled_back: '已自动回滚', rollback_failed: '需要人工处理',
 }
@@ -51,7 +51,7 @@ function ServerUpdatesPage() {
     retry: false,
   })
   const [backup, setBackup] = useState(true)
-  const [confirmation, setConfirmation] = useState<{ version: string } | { rollback_id: string; version: string } | null>(null)
+  const [confirmation, setConfirmation] = useState<ReleaseTarget | { rollback_id: string; version: string } | null>(null)
   const [enableAuto, setEnableAuto] = useState(false)
   const reportError = (error: Error) => toast.error(error.message)
   const check = useMutation({
@@ -68,6 +68,7 @@ function ServerUpdatesPage() {
     onSuccess: () => { void client.invalidateQueries({ queryKey: ['deployment-updates'] }) }, onError: reportError,
   })
   const data = status.data
+  const candidate = releaseTarget(data)
   const displayedVersion = data?.current.version ?? appVersion.data?.version ?? (appVersion.isPending ? '读取中' : '无法读取版本')
   const missingEndpoint = status.error instanceof ApiError && status.error.status === 404
   const active = data?.jobs?.find(isUpdateRunning)
@@ -105,9 +106,9 @@ function ServerUpdatesPage() {
 
       {data?.enabled ? <>
         <SettingsSection title="新版本" description="安装前会验证镜像和数据库兼容性。支持 SQLite 和 PostgreSQL，更新时保留当前数据库。">
-          <SettingRow title={data.latest?.version ?? '尚无正式版本'} description={data.image_pending ? 'Docker 镜像尚未就绪，请稍后重新检查更新。' : data.has_update ? '发现可升级版本' : '未发现更高版本'}>
-            <Button disabled={!data.has_update || busy || Boolean(data.deployment_error) || Boolean(data.check_error)} size="sm" onClick={() => { setBackup(true); if (data.latest) setConfirmation({ version: data.latest.version }) }}>
-              <ArrowDownToLine className="size-3.5" />{translateUi("立即更新", "Update now")}
+          <SettingRow title={data.latest?.version ?? '尚无正式版本'} description={candidate?.source_revision ? '镜像尚未发布，可在本机从正式版源码构建。' : data.image_pending ? 'Docker 镜像尚未就绪，请稍后重新检查更新。' : data.has_update ? '发现可升级版本' : '未发现更高版本'}>
+            <Button disabled={!candidate || busy || status.isError || check.isPending || Boolean(data.deployment_error) || Boolean(data.check_error)} size="sm" onClick={() => { setBackup(true); if (candidate) setConfirmation(candidate) }}>
+              <ArrowDownToLine className="size-3.5" />{candidate?.source_revision ? translateUi('构建并更新', 'Build and update') : translateUi("立即更新", "Update now")}
             </Button>
           </SettingRow>
           {data.latest ? <details className="p-3 text-sm"><summary className="cursor-pointer">更新日志</summary>
@@ -139,11 +140,12 @@ function ServerUpdatesPage() {
 
     <AlertDialog open={Boolean(confirmation)} onOpenChange={open => { if (!open) setConfirmation(null) }}>
       <AlertDialogContent><AlertDialogTitle>切换到 {confirmation?.version}？</AlertDialogTitle>
+        {confirmation && 'source_revision' in confirmation && confirmation.source_revision && <p className="text-sm">Docker 将下载并构建此版本的源码，可能需要较多时间和磁盘空间。构建期间可继续使用。提交 <code>{confirmation.source_revision.slice(0, 12)}</code></p>}
         <AlertDialogDescription>{translateUi('更新期间服务会短暂中断，正在进行的对话和语音可能断开。健康检查失败时会尝试恢复原镜像。', 'The restart may interrupt chats and calls. If health checks fail, the updater will try to restore the previous image.')}</AlertDialogDescription>
         {data?.optional_backup && confirmation && !('rollback_id' in confirmation) ? <UpdateBackupOption checked={backup} onChange={setBackup} />
           : <p className="text-sm">{translateUi('切换前会自动备份主数据库。', 'The primary database will be backed up before switching.')}</p>}
-        <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction disabled={busy || status.isError || !data?.enabled || Boolean(data.deployment_error) || Boolean(confirmation && !('rollback_id' in confirmation) && (data.check_error || !data.has_update || data.latest?.version !== confirmation.version))} onClick={() => {
-          if (confirmation) install.mutate('rollback_id' in confirmation ? { rollback_id: confirmation.rollback_id } : { version: confirmation.version, ...(data?.optional_backup && !backup ? { backup_before_update: false } : {}) })
+        <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction disabled={busy || check.isPending || status.isError || !data?.enabled || Boolean(data.deployment_error) || Boolean(confirmation && !('rollback_id' in confirmation) && (data.check_error || !matchesRelease(confirmation, candidate)))} onClick={() => {
+          if (confirmation) install.mutate('rollback_id' in confirmation ? { rollback_id: confirmation.rollback_id } : { ...confirmation, ...(data?.optional_backup && !backup ? { backup_before_update: false } : {}) })
           setConfirmation(null)
         }}>确认切换</AlertDialogAction></AlertDialogFooter>
       </AlertDialogContent>

@@ -114,7 +114,6 @@ import { listFetchAuthorizations } from "@/api/fetch-authorizations";
 import {
   cancelQueuedTurn,
   claimQueuedTurn,
-  completeQueuedTurn,
   enqueueQueuedTurn,
   listQueuedTurns,
   promoteQueuedTurn,
@@ -483,6 +482,8 @@ type ImageSize = NonNullable<MessageCreateRequest["image_size"]>;
 type PendingSendItem = {
   id: string;
   serverTurnId?: string;
+  dispatching?: boolean;
+  saving?: boolean;
   workspaceId: string;
   sessionId: string;
   text: string;
@@ -500,6 +501,7 @@ type PendingSendItem = {
 
 /** Draft overrides that let a queued item replay the exact composer state. */
 type PendingSendDraft = {
+  claim?: { id: string; token: string };
   files?: PromptInputMessage["files"];
   pendingFiles?: FileRecord[];
   stickers?: Sticker[];
@@ -3597,6 +3599,7 @@ export function ChatCanvasPage() {
   const serverQueuedTurnsQuery = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId),
     queryFn: () => listQueuedTurns(sessionId),
+    refetchInterval: (query) => query.state.data?.items?.length ? 3000 : false,
     enabled: Boolean(sessionId && sessionId !== "new"),
     staleTime: 5_000,
     retry: false,
@@ -3623,6 +3626,7 @@ export function ChatCanvasPage() {
           (entry, idx) =>
             entry.id === current[idx]?.id &&
             entry.serverTurnId === current[idx]?.serverTurnId &&
+            entry.dispatching === current[idx]?.dispatching &&
             entry.text === current[idx]?.text,
         )
       ) {
@@ -6743,6 +6747,7 @@ export function ChatCanvasPage() {
         imageModelId?: string;
         imageSize?: ImageSize;
         sourceFileIds?: string[];
+        claim?: PendingSendDraft["claim"];
         sandboxPreflighted?: boolean;
         selectionContext?: MessageSelectionContext | null;
         uiAction?: MessageCreateRequest["ui_action"];
@@ -7021,6 +7026,7 @@ export function ChatCanvasPage() {
         hasAuthorizedAgentSearchProvider,
       );
       const request: MessageCreateRequest = {
+        queued_turn_token: options.claim?.token,
         content,
         sticker_ids: stickers.length ? stickers.map(sticker => sticker.id) : undefined,
         ui_action: options.uiAction,
@@ -7068,7 +7074,7 @@ export function ChatCanvasPage() {
         selection_context:
           requestedGenerationMode === "text" ? selectionContext : undefined,
       };
-      const idempotencyKey = `chat-${createUuid()}`;
+      const idempotencyKey = options.claim ? `queued-turn:${options.claim.id}` : `chat-${createUuid()}`;
       const seenEventIds = new Set<string>();
       let lastEventId: string | undefined;
       let completed = false;
@@ -7509,6 +7515,13 @@ export function ChatCanvasPage() {
           retryPersistedReconciliation();
         }
       } finally {
+        if (options.claim) {
+          if (!persistedUserId && !persistedAssistantId && !completed) {
+            await requeueQueuedTurn(targetSessionId, options.claim.id, options.claim.token).catch(() => undefined);
+            autoDispatchBlockedRef.current = true;
+          }
+          void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "queued-turns", targetSessionId) });
+        }
         clearSessionStream(targetSessionId, controller);
         if (abortRef.current === controller) {
           abortRef.current = null;
@@ -7851,7 +7864,10 @@ export function ChatCanvasPage() {
       }
       const offlineQueueable = !networkOnline && sessionId !== "new";
       if ((generatingNow || offlineQueueable) && (trimmedText || effectiveStickers.length || effectiveFiles.length || effectivePendingFiles.length || effectiveLongPaste !== null)) {
+        if (draft?.claim) return false;
+        const saving = Boolean(networkOnline && sessionId && sessionId !== "new" && !effectiveFiles.length && effectiveLongPaste === null);
         const queued: PendingSendItem = {
+          saving,
           id: `pending-send-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           workspaceId,
           sessionId,
@@ -7870,16 +7886,17 @@ export function ChatCanvasPage() {
         if (offlineQueueable) {
           toast.info(translateUi("当前离线，消息已加入待发队列，恢复网络后将自动发送。", "You are offline. This message is queued and will send when your connection returns."));
         }
-        if (networkOnline && sessionId && sessionId !== "new" && effectiveFiles.length === 0 && effectiveLongPaste === null) {
+        if (saving) {
           void enqueueQueuedTurn(sessionId, {
             client_request_id: queued.id,
             content: message.text,
             mode: "append",
             payload: {
-              provider_id: activeModelProvider?.id,
-              model_id: selectedModel?.id,
+              provider_id: effectiveGenerationMode === "image" ? activeImageProvider?.id : activeModelProvider?.id,
+              model_id: effectiveGenerationMode === "image" ? selectedImageModel?.id : selectedModel?.id,
               thinking_mode: effectiveThinkingMode,
               agent_mode: effectiveAgentMode,
+              goal_mode: effectiveGenerationMode === "text" && effectiveAgentMode && goalMode,
               search_route: searchRoute,
               web_search: searchRoute !== "disabled",
               file_ids: effectivePendingFiles.map((file) => file.id),
@@ -7895,7 +7912,7 @@ export function ChatCanvasPage() {
               setPendingSendQueue((current) =>
                 current.map((entry) =>
                   entry.id === queued.id
-                    ? { ...entry, serverTurnId: saved.id }
+                    ? { ...entry, saving: false, serverTurnId: saved.id }
                     : entry,
                 ),
               );
@@ -7904,7 +7921,11 @@ export function ChatCanvasPage() {
               });
             })
             .catch(() => {
-              // Keep the local queue item usable if offline or transient error occurs.
+              // An ambiguous response may already have committed. Check the server before dispatch.
+              autoDispatchBlockedRef.current = true;
+              setPendingSendQueue(current => current.map(entry => entry.id === queued.id ? { ...entry, saving: false } : entry));
+              void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId) });
+              toast.error(translateUi("待发消息尚未确认保存，请检查队列后重试。", "Queue save unconfirmed. Check the queue before retrying."));
             });
         }
         // The visible queue itself is the confirmation; do not duplicate it globally.
@@ -8117,6 +8138,7 @@ export function ChatCanvasPage() {
             // 挖掘学习需求与方向，创建/确认 Goal，再生成待审核的图谱提案，
             // 与普通对话共用同一套 provider/model/thinking 协议。
             const sending = send(content, {
+              claim: draft?.claim,
               fileIds,
               attachmentFiles,
               stickers: effectiveStickers,
@@ -8138,6 +8160,7 @@ export function ChatCanvasPage() {
           return true;
         } else {
           const sending = send(content, {
+            claim: draft?.claim,
             fileIds,
             attachmentFiles:
               requestedGenerationMode === "text" ? attachmentFiles : [],
@@ -8285,11 +8308,12 @@ export function ChatCanvasPage() {
         setPendingSendQueue(current => current.some(entry => entry.id === item.id) ? current : [item, ...current]);
         return false;
       }
-      let claimedOnServer = false;
+      let claim: PendingSendDraft["claim"];
       if (item.serverTurnId && sessionId && sessionId !== "new") {
         try {
-          await claimQueuedTurn(sessionId, item.serverTurnId);
-          claimedOnServer = true;
+          const result = await claimQueuedTurn(sessionId, item.serverTurnId);
+          claim = { id: result.id, token: result.claim_token };
+          item = { ...item, text: result.content };
         } catch (error) {
           if (error instanceof ApiError && error.status === 409) {
             // Another tab or background worker already claimed this turn.
@@ -8301,6 +8325,9 @@ export function ChatCanvasPage() {
             });
             return true;
           }
+          autoDispatchBlockedRef.current = true;
+          setPendingSendQueue(current => [item, ...current.filter(entry => entry.id !== item.id)]);
+          return false;
         }
       }
       try {
@@ -8308,6 +8335,7 @@ export function ChatCanvasPage() {
           { text: item.text, files: item.files },
           undefined,
           {
+            claim,
             pendingFiles: item.pendingFiles,
             stickers: item.stickers,
             longPaste: item.longPaste,
@@ -8317,31 +8345,24 @@ export function ChatCanvasPage() {
           },
         );
         if (!ok) {
-          if (claimedOnServer && item.serverTurnId) {
-            void requeueQueuedTurn(sessionId, item.serverTurnId).catch(() => undefined);
+          if (claim) {
+            void requeueQueuedTurn(sessionId, claim.id, claim.token).catch(() => undefined);
           }
           // Validation failed (e.g. sandbox not ready): put the item back at
           // the front and stop auto-dispatching so the user can decide.
-          setPendingSendQueue((current) => [item, ...current]);
+          setPendingSendQueue((current) => [item, ...current.filter(entry => entry.id !== item.id)]);
           autoDispatchBlockedRef.current = true;
         } else {
-          if (claimedOnServer && item.serverTurnId) {
-            void completeQueuedTurn(sessionId, item.serverTurnId)
-              .then(() =>
-                queryClient.invalidateQueries({
-                  queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId),
-                }),
-              )
-              .catch(() => undefined);
-          }
+          // Submission and claim settle together on the server when the user message commits.
+          if (claim) void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId) });
           autoDispatchBlockedRef.current = false;
         }
         return ok;
       } catch {
-        if (claimedOnServer && item.serverTurnId) {
-          void requeueQueuedTurn(sessionId, item.serverTurnId).catch(() => undefined);
+        if (claim) {
+          void requeueQueuedTurn(sessionId, claim.id, claim.token).catch(() => undefined);
         }
-        setPendingSendQueue((current) => [item, ...current]);
+        setPendingSendQueue((current) => [item, ...current.filter(entry => entry.id !== item.id)]);
         autoDispatchBlockedRef.current = true;
         return false;
       }
@@ -8392,16 +8413,17 @@ export function ChatCanvasPage() {
   }, [workspaceId, sessionId, autoDispatchBlockedRef]);
 
   /** 取消发送：把队列条目丢弃。 */
-  const handleCancelQueued = useCallback((id: string) => {
+  const handleCancelQueued = useCallback(async (id: string) => {
     const target = pendingSendQueueRef.current.find((entry) => entry.id === id);
     if (target?.serverTurnId && sessionId && sessionId !== "new") {
-      void cancelQueuedTurn(sessionId, target.serverTurnId)
-        .then(() =>
-          queryClient.invalidateQueries({
-            queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId),
-          }),
-        )
-        .catch(() => undefined);
+      try {
+        await cancelQueuedTurn(sessionId, target.serverTurnId);
+      } catch {
+        toast.error(translateUi("未能确认取消，请检查队列。", "Cancellation unconfirmed. Check the queue."));
+        return;
+      } finally {
+        void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId) });
+      }
     }
     setPendingSendQueue((current) =>
       current.filter((entry) => entry.id !== id),
@@ -8418,7 +8440,7 @@ export function ChatCanvasPage() {
     if (!networkOnline) return;
     if (longGoalActive || dispatchInFlightRef.current) return;
     if (autoDispatchBlockedRef.current || stopState.phase !== "idle" || queueEditItem?.sessionId === sessionId) return;
-    if (!pendingSendQueue.length) return;
+    if (!pendingSendQueue.length || pendingSendQueue[0].dispatching || pendingSendQueue[0].saving) return;
     if (sessionId === "new" || !history.isSuccess || history.data?.some(message => message.role === "assistant" && IN_FLIGHT_MESSAGE_STATUSES.includes(message.status as (typeof IN_FLIGHT_MESSAGE_STATUSES)[number]))) return;
     if (pendingSendQueue[0].workspaceId !== workspaceId || pendingSendQueue[0].sessionId !== sessionId) return;
     if (isSessionStreaming(sessionId)) return;
@@ -11585,7 +11607,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 item.files.length + item.pendingFiles.length;
               return (
                 <div className="chat-send-queue__item" key={item.id}>
-                  <span className="chat-send-queue__badge">{translateUi("待发送", "Queued")}</span>
+                  <span className="chat-send-queue__badge">{item.dispatching ? translateUi("发送中", "Sending") : item.saving ? translateUi("保存中", "Saving") : translateUi("待发送", "Queued")}</span>
                   <span className="chat-send-queue__text" title={item.text}>
                     {attachmentCount ? (
                       <span className="chat-send-queue__files">
@@ -11596,7 +11618,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     {item.stickers.length ? <span aria-label={translateUi("{v0} 张表情", "{v0} stickers", { v0: String(item.stickers.length) })} className="chat-send-queue__files"><Smile className="size-3" />{item.stickers.length}</span> : null}
                     {item.text || (attachmentCount || item.longPaste !== null ? translateUi("附件消息", "Attachment message") : translateUi("表情消息", "Sticker message"))}
                   </span>
-                  <span className="chat-send-queue__actions">
+                  {!item.dispatching && !item.saving && <span className="chat-send-queue__actions">
                     <button
                       aria-label={translateUi("重新编辑", "Edit again")}
                       className="chat-send-queue__action"
@@ -11624,7 +11646,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     >
                       <X className="size-3.5" />
                     </button>
-                  </span>
+                  </span>}
                 </div>
               );
             })}
@@ -12486,7 +12508,23 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           {queueEditItem ? <p className="text-xs text-muted-foreground">{queueEditItem.files.length + queueEditItem.pendingFiles.length} {translateUi("个附件，", " attachments, ")}{queueEditItem.stickers.length} {translateUi("张表情", " stickers")}</p> : null}
           <DialogFooter>
             <Button variant="outline" onClick={() => { setQueueEditItem(null); autoDispatchBlockedRef.current = false; }}>{translateUi("取消", "Cancel")}</Button>
-            <Button onClick={() => { const item = queueEditItem; if (!item || item.sessionId !== sessionId) return; setPendingSendQueue(current => current.map(entry => entry.id === item.id ? { ...entry, text: queueEditText } : entry)); if (item.serverTurnId && sessionId !== "new") { void updateQueuedTurn(sessionId, item.serverTurnId, { content: queueEditText }).catch(() => undefined); } setQueueEditItem(null); autoDispatchBlockedRef.current = false; }}>{translateUi("保存", "Save")}</Button>
+            <Button onClick={async () => {
+              const item = queueEditItem;
+              if (!item || item.sessionId !== sessionId) return;
+              if (item.serverTurnId && sessionId !== "new") {
+                try {
+                  await updateQueuedTurn(sessionId, item.serverTurnId, { content: queueEditText });
+                } catch {
+                  toast.error(translateUi("待发消息修改未保存，请检查队列。", "Edit not saved. Check the queue."));
+                  return;
+                } finally {
+                  void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId) });
+                }
+              }
+              setPendingSendQueue(current => current.map(entry => entry.id === item.id ? { ...entry, text: queueEditText } : entry));
+              setQueueEditItem(null);
+              autoDispatchBlockedRef.current = false;
+            }}>{translateUi("保存", "Save")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

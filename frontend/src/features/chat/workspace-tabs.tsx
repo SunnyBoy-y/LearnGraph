@@ -19,7 +19,8 @@ import { toast } from '@/lib/notifications'
 import { cacheCreatedSession } from '@/lib/session-queries'
 import { ensureSelectionExplanationRecord, type SelectionExplanationOpenDetail } from './selection-explanation'
 import { workspaceContextBridge } from './workspace-context-bridge'
-import { sessionFileKey } from '@/lib/session-files'
+import { nativeSessionFile, sessionFileKey } from '@/lib/session-files'
+import { getNativeDirectory } from '@/api/desktop-files'
 import type { SessionFile } from '@/types/files'
 import type { Session } from '@/types/sessions'
 import { NewTabPage } from './new-tab-page'
@@ -67,6 +68,7 @@ type Props = {
   sessionId?: string
   session?: Session
   projectId?: string
+  openProjectFiles?: boolean
   projectTitle?: string
   voiceEnabled: boolean
   settingsReady: boolean
@@ -97,6 +99,18 @@ async function restoreWorkbenchTab(saved: SavedWorkbenchTab, headers: HeadersIni
       const file = await getFile(saved.resource_id, { headers, signal })
       const data: SessionFile = { file_id: file.id, filename: file.original_name, mime_type: file.mime_type, size_bytes: file.size_bytes, path: null, origin: file.origin ?? 'other', source: file.source ?? null, relation: null, message_id: null, is_image: file.mime_type.startsWith('image/'), storage_status: file.storage_status, prompt_summary: null, created_at: file.created_at }
       tab = { id: saved.id, kind: 'file', title: data.filename, file: { sessionId: file.source_session_id ?? saved.session_id ?? '', data } }
+    } else if (saved.session_id?.startsWith('project:') && saved.file_path) {
+      const parent = saved.file_path.split('/').slice(0, -1).join('/')
+      let offset: number | null = 0
+      while (offset !== null) {
+        const page = await getNativeDirectory(saved.session_id, parent, true, offset, { headers, signal })
+        const entry = page.entries.find(item => item.kind === 'file' && item.path === saved.file_path)
+        if (entry) {
+          tab = { id: saved.id, kind: 'file', title: entry.name, file: { sessionId: saved.session_id, data: nativeSessionFile(entry) } }
+          break
+        }
+        offset = page.next_offset
+      }
     } else if (saved.session_id && saved.file_path) {
       const files = await apiClient.get<SessionFile[]>(`/sessions/${encodeURIComponent(saved.session_id)}/files`, { headers, signal });
       const data = files.find(file => file.path === saved.file_path)
@@ -108,7 +122,7 @@ async function restoreWorkbenchTab(saved: SavedWorkbenchTab, headers: HeadersIni
   return tab ? { ...tab, alias: saved.alias, pinned: saved.pinned } : null
 }
 
-function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voiceEnabled, settingsReady, railVisible, onBack, selection, selectionParentId, onCloseSelection, renderTool }: Props) {
+function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, openProjectFiles, voiceEnabled, settingsReady, railVisible, onBack, selection, selectionParentId, onCloseSelection, renderTool }: Props) {
   const { tx } = useI18n()
   const contextMenu = useContextMenu()
   const serverTabs = useUserPreference<SavedWorkbenchTab[]>(WORKBENCH_TABS_PATH, workspaceId)
@@ -169,6 +183,33 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
       setSavingTabs(false)
     })
   }
+  useEffect(() => {
+    const syncNativeFile = (event: Event) => {
+      const detail = (event as CustomEvent<{ workspaceId: string; scope: string; path: string; newName?: string }>).detail
+      if (detail.workspaceId !== workspaceId) return
+      const {scope, path, newName} = detail
+      const matches = (tab: WorkspaceTab) => tab.file?.sessionId === scope && tab.file.data.source === 'desktop_project' && tab.file.data.path === path
+      const update = (current: WorkspaceTabsState) => {
+        if (!newName) return ensureWorkspaceTabs(removeWorkspaceTabs(current, matches))
+        const nextPath = path.slice(0, path.lastIndexOf('/') + 1) + newName
+        const tabs = current.tabs.map(tab => {
+          if (!tab.file || !matches(tab)) return tab
+          const data = {...tab.file.data, path: nextPath, filename: newName}
+          const id = `path:${encodeURIComponent(scope)}:${encodeURIComponent(sessionFileKey(data))}`
+          return {...tab, id, title: newName, file: {sessionId: scope, data}}
+        })
+        return ensureWorkspaceTabs({...current, tabs})
+      }
+      if (!state.tabs.some(matches)) return
+      setState(update)
+      if (tabsReady && tabSnapshot?.value.some(saved => state.tabs.some(tab => matches(tab) && tab.id === saved.id))) {
+        changeSavedTabs(update)
+      }
+    }
+    window.addEventListener('learngraph:native-file-changed', syncNativeFile)
+    return () => window.removeEventListener('learngraph:native-file-changed', syncNativeFile)
+  })
+
   const [resident, setResident] = useState<WorkspaceTab[]>([])
   const [selections, setSelections] = useState<Record<string, { detail: SelectionExplanationOpenDetail; parent?: string }>>({})
   const [runs, setRuns] = useState<Record<string, 'running' | 'done'>>({})
@@ -201,6 +242,12 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, voic
   const requestedArtifact = new URLSearchParams(location.search).get(WORKSPACE_ARTIFACT_PARAM) || ''
   const artifactRequest = useQuery({ queryKey: ['workspaces', workspaceId, 'workbench-artifact', requestedArtifact], enabled: !!requestedArtifact, retry: false, gcTime: 0, queryFn: () => getArtifactCardPreview(requestedArtifact) })
   const openedArtifact = useRef('')
+
+  useEffect(() => {
+    if (openProjectFiles && !requestedFile && !requestedArtifact && !requestedSplit) {
+      setState(current => openWorkspaceTab(current, toolTab('files')))
+    }
+  }, [location.key, openProjectFiles, requestedFile, requestedArtifact, requestedSplit])
 
   const nextLauncher = useCallback(() => launcherTab(`launcher:${++launcherSequence.current}`), [])
 

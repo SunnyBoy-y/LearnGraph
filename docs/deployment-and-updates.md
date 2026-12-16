@@ -6,7 +6,7 @@
 
 ## Docker 配置与备份
 
-Docker Compose 首次启动会根据根目录 `.env.example` 生成 `.env`。默认 SQLite 数据库、上传文件、主密钥和沙箱状态保存在 Docker 数据卷；PostgreSQL 迁移后还需备份独立数据库卷。升级前先验证备份，避免使用 `docker compose down -v` 或 `docker volume prune` 删除数据。
+直接运行 Docker Compose 可使用内置默认值。通过 `node scripts/compose.mjs` 首次启动时，脚本会根据根目录 `.env.example` 生成 `.env`。默认 SQLite 数据库、上传文件、主密钥和沙箱状态保存在 Docker 数据卷；PostgreSQL 迁移后还需备份独立数据库卷。升级前先验证备份，避免使用 `docker compose down -v` 或 `docker volume prune` 删除数据。
 
 ```bash
 LEARNGRAPH_EXPECTED_PROJECT=learngraph ./scripts/docker-update.sh --check
@@ -39,11 +39,27 @@ Docker 部署访问宿主机 Ollama 等服务时，可在宿主机运行 `node s
 
 ## 应用内更新
 
-系统管理员点击左上角版本标签（收起时为下载图标），可检查 GitHub Release、查看镜像通道、确认更新和查看进度。未装更新器时，管理页面运行期间约每 20 分钟只读检查官方正式版，不开放安装。配置下列任一更新器后，还可在「设置 → 关于 → 版本与更新」开启自动安装（默认关闭）、查看历史及回退。桌面安装版和便携版仅下载对应的 Windows 更新包，见 [桌面更新](../desktop/README.md)。
+### 默认 Docker Compose 部署
 
-正式版使用原始 tag，例如 `v0.8` 对应 `ghcr.io/sunnyboy-y/learngraph:v0.8`。发现 Release 不代表镜像已推送。拉取出错时保持原服务，自动安装可在下一轮重试；标签、来源或兼容性校验失败需人工检查。镜像准备好后备份主库，切换应用与代理并检查健康，失败尝试恢复原镜像。单实例有短暂中断，不是零停机升级。首次使用必须先部署含此功能的应用；同版本重发不会触发更新。
+`docker compose up -d --build` 同时启动独立的 `release-updater`。旧部署需要先在原部署目录用包含此功能的代码重建一次。服务启动时检查 GitHub 正式版，之后每 20 分钟检查一次。安装默认需要系统管理员确认。将端口、挂载等部署变量保存在项目根目录的 `.env`，便于更新器核对运行配置。
 
-### 方案一：栈内更新服务（原生 Linux，标准 Compose 栈）
+首次安装时，内置配置和 `.env.example` 都默认使用 `LEARNGRAPH_UPDATE_SERVICE_ENABLED=true`。此值仅在初始化更新器状态时读取。之后由管理员在「设置 → 关于 → 版本与更新」管理开关，重启后沿用已保存的选择。自动安装默认关闭。
+
+1. 点击左上角版本标签（侧栏收起时为下载图标）。「立即更新」拉取正式版同名镜像，例如 `ghcr.io/sunnyboy-y/learngraph:v0.8.3`。
+2. 如果仓库明确返回镜像缺失，更新器会解析官方 Release 标签的完整提交号。点击「构建并更新」并确认后，Docker BuildKit 从 GitHub 下载该提交并在本机构建，可能需要较多时间和磁盘空间。提交发生变化时需要重新检查。自动安装只拉取已发布镜像。
+3. 下载或构建期间可继续使用。更新器检查来源、版本、部署拓扑和数据库兼容性，默认备份并校验主数据库，再切换应用与出网代理。切换会短暂中断连接，页面自动重连。健康检查失败时尝试按原镜像 ID 恢复。下载、构建或校验失败时保留原服务。
+4. 进入「设置 → 关于 → 版本与更新 → 部署历史」可回退到保留的镜像。回退前会备份主库，回退后继续使用当前数据库并关闭自动安装。附件等文件请另行备份数据卷。
+
+默认更新服务使用 Docker socket，拥有宿主机管理权限。应用通过内部网络和只读挂载的令牌访问。任务记录、备份和 `images.json` 位于 `updater-state` 卷。日常重启使用 `docker compose restart`。重新执行 `docker compose up` 会按部署目录的镜像配置重建。如需保留网页安装的镜像，先在更新完成后从运行中的默认更新器导出当前选择，每次重新部署前重新导出。
+
+```bash
+docker compose cp release-updater:/opt/learngraph/deploy/data/updater/images.json ./data/updater-images.json
+docker compose -f docker-compose.yml -f ./data/updater-images.json up -d --no-build --pull never
+```
+
+下列两种配置供原有定制部署继续使用。请保留原部署的项目名、配置文件顺序和状态目录。桌面安装版和便携版见 [桌面更新](../desktop/README.md)。
+
+### 既有 Linux 部署的独立状态目录
 
 适用本机 rootful Docker Engine、默认 socket、公共镜像、未叠加其他配置的单实例。不要同时启动宿主更新器。只有独立 `release-updater` 需要新增 Docker socket 权限（相当于宿主机管理员），不向宿主机发布端口，业务容器只读获取令牌。请保护部署目录。将部署变量固定到项目根目录 `.env`，勿只在启动 shell 中设置。保持项目名、物理路径和 Compose 版本一致；配置哈希不一致时拒绝升级。已有 `docker-compose.update.json` 的部署请继续用方案二，避免遗漏现有镜像选择。
 
@@ -68,7 +84,7 @@ dc up -d --no-build
 sudo env LG_DEPLOY_DIR="$(pwd -P)" docker compose -f docker-compose.yml -f docker-compose.updater-service.yml -f data/updater/images.json up -d --no-build --pull never
 ```
 
-### 方案二：宿主更新器（Windows Docker Desktop、Linux、定制部署）
+### 使用宿主更新器的定制部署
 
 更新器是运行在 Docker 宿主机上的独立 Python 3.10+ 进程，需要 Docker CLI 和支持 `up --wait` 的 Compose v2。首次使用时，在原部署目录执行：
 

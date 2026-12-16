@@ -104,9 +104,27 @@ describe('create project dialog', () => {
     expect(screen.queryByRole('button', { name: '选择文件夹' })).not.toBeInTheDocument()
   })
 
-  it('sends an absolute desktop project path and retains it after failure', async () => {
-    vi.mocked(fetchDeploymentProfile).mockResolvedValue({ deployment_profile: 'personal_desktop', native_project_directories: true } as never)
+  it('shows a macOS example and submits the actual folder returned by the picker', async () => {
+    vi.mocked(fetchDeploymentProfile).mockResolvedValue({ native_runtime: 'macos', native_project_directories: true } as never)
+    const { onCreate } = await setup(true)
+    const field = screen.getByRole('textbox', { name: '项目目录' })
+    expect(field).toHaveAttribute('placeholder', '~/Documents/LearnGraph')
+    expect(field).toHaveValue('')
+    expect(screen.getByRole('button', { name: '确认新建项目' })).toBeDisabled()
+
+    const path = '/Users/lin/Documents/我的项目/网络 复习'
+    vi.mocked(chooseProjectDirectory).mockResolvedValue({ path })
+    fireEvent.click(screen.getByRole('button', { name: '选择文件夹' }))
+    await waitFor(() => expect(field).toHaveValue(path))
+    expect(screen.getByRole('textbox', { name: '项目名称' })).toHaveValue('网络 复习')
+    fireEvent.click(screen.getByRole('button', { name: '确认新建项目' }))
+    await waitFor(() => expect(onCreate).toHaveBeenCalledExactlyOnceWith('网络 复习', path))
+  })
+
+  it('sends an absolute Windows project path and retains it after failure', async () => {
+    vi.mocked(fetchDeploymentProfile).mockResolvedValue({ native_runtime: 'windows', native_project_directories: true } as never)
     const { onCreate, onCreated } = await setup(true)
+    expect(screen.getByRole('textbox', { name: '项目目录' })).toHaveAttribute('placeholder', 'C:\\Projects\\LearnGraph')
     const path = 'D:\\Projects\\网络复习'
     fireEvent.change(screen.getByRole('textbox', { name: '项目目录' }), { target: { value: ` ${path} ` } })
     onCreate.mockRejectedValueOnce(new Error('目录不可用'))
@@ -125,6 +143,7 @@ describe('create project dialog', () => {
     expect(screen.getAllByRole('textbox')).toHaveLength(2)
     expect(screen.getByRole('textbox', { name: '项目名称' })).not.toBeRequired()
     expect(screen.getByRole('textbox', { name: '项目目录' })).toBeRequired()
+    expect(screen.getByRole('textbox', { name: '项目目录' })).toHaveAttribute('placeholder', '选择或输入项目目录')
     expect(screen.getByRole('textbox', { name: '项目目录' }).compareDocumentPosition(screen.getByRole('textbox', { name: '项目名称' })) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
     expect(screen.getByRole('button', { name: '选择文件夹' })).toHaveAttribute('title', '选择文件夹')
     expect(screen.queryByLabelText('导入项目文件')).not.toBeInTheDocument()

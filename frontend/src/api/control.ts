@@ -168,6 +168,7 @@ export function updateMcpServer(
   serverId: string,
   payload: Partial<Omit<MCPServerCreate, "server_key">> & {
     clear_bearer_token?: boolean;
+    merge_headers?: boolean;
     timeout_ms?: number;
     max_input_bytes?: number;
     max_result_bytes?: number;

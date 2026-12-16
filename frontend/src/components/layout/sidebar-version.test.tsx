@@ -81,6 +81,18 @@ it('allows release discovery but not installation in a check-only container', as
   expect(screen.getByRole('button',{name:'检查更新'})).toBeEnabled()
   expect(screen.queryByRole('button',{name:'立即更新'})).toBeNull()
 })
+it('requires confirmation of the pinned source when a published release has no image', async () => {
+  const source_revision = 'a'.repeat(40)
+  vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, image_pending: true, has_update: false,
+    latest: { ...status.latest!, source_revision } })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: /有新版本可用/ }))
+  fireEvent.click(screen.getByRole('button', { name: '构建并更新' }))
+  expect(screen.getByText(source_revision.slice(0, 12))).toBeInTheDocument()
+  expect(startUpdate).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '确认更新' }))
+  await waitFor(() => expect(startUpdate).toHaveBeenCalledWith({ version: 'v0.6', source_revision }, expect.anything()))
+})
 it('prevents duplicate updates during an active job', async () => {
   vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, jobs: [{ id: 'job', status: 'applying', kind: 'update', message: '正在替换容器', created_at: '', target_version: 'v0.6' }] })
   mount()

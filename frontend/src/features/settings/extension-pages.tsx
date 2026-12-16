@@ -506,7 +506,7 @@ export function ExtensionsOverviewPanel({
   );
 }
 
-import { McpContentControls } from "./mcp-advanced-controls";
+import { McpContentControls, McpStdioControls } from "./mcp-advanced-controls";
 import { SkillScriptControls } from "./skill-script-controls";
 import { workspaceQueryKey } from "@/lib/query-keys";
 
@@ -604,7 +604,7 @@ function InstallSkillDialog({
   );
 }
 
-function InvokeMcpDialog({
+export function InvokeMcpDialog({
   busy,
   serverName,
   tools,
@@ -613,30 +613,34 @@ function InvokeMcpDialog({
   busy: boolean;
   serverName: string;
   tools: string[];
-  onInvoke: (tool: string, argumentsJson: Record<string, unknown>) => void;
+  onInvoke: (tool: string, argumentsJson: Record<string, unknown>) => Promise<{ result_json: unknown }>;
 }) {
   useUiLocale();
   const [tool, setTool] = useState(tools[0] ?? "");
   const [argumentsText, setArgumentsText] = useState("{}");
+  const [result, setResult] = useState("");
+  const [error, setError] = useState("");
+  const reset = () => { setResult(""); setError(""); };
   return (
-    <Dialog>
+    <Dialog onOpenChange={reset}>
       <DialogTrigger asChild>
         <Button disabled={!tools.length} size="xs" variant="outline">
           手动测试
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>调用 {serverName}</DialogTitle>
           <DialogDescription>
             参数会按服务端快照 Schema 校验，调用结果与 Hash 进入审计记录。
           </DialogDescription>
         </DialogHeader>
-        <Label>
+        <Label className="grid min-w-0 gap-1">
           {translateUi("工具", "Tools")}
           <select
             className="mt-2 h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
-            onChange={(event) => setTool(event.currentTarget.value)}
+            disabled={busy}
+            onChange={(event) => { reset(); setArgumentsText("{}"); setTool(event.currentTarget.value); }}
             value={tool}
           >
             {tools.map((item) => (
@@ -644,19 +648,26 @@ function InvokeMcpDialog({
             ))}
           </select>
         </Label>
-        <Label>
+        <Label className="grid min-w-0 gap-1">
           JSON 参数
           <Textarea
             className="font-mono"
-            onChange={(event) => setArgumentsText(event.currentTarget.value)}
-            rows={8}
+            disabled={busy}
+            onChange={(event) => { reset(); setArgumentsText(event.currentTarget.value); }}
+            rows={5}
             value={argumentsText}
           />
         </Label>
+        {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
+        {result && <div role="status" className="grid min-w-0 gap-2 text-sm">
+          调用结果
+          <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs" dir="ltr">{result}</pre>
+        </div>}
         <DialogFooter>
           <Button
             disabled={busy || !tool}
-            onClick={() => {
+            onClick={async () => {
+              reset();
               try {
                 const parsed = JSON.parse(argumentsText) as unknown;
                 if (
@@ -665,11 +676,10 @@ function InvokeMcpDialog({
                   typeof parsed !== "object"
                 )
                   throw new Error("参数必须是 JSON 对象");
-                onInvoke(tool, parsed as Record<string, unknown>);
+                const invocation = await onInvoke(tool, parsed as Record<string, unknown>);
+                setResult(JSON.stringify(invocation.result_json, null, 2));
               } catch (error) {
-                toast.error(
-                  error instanceof Error ? error.message : "JSON 参数无效",
-                );
+                setError(error instanceof Error ? error.message : "调用失败");
               }
             }}
           >
@@ -852,6 +862,7 @@ function ToolsWorkspace({
   }, [skills.isSuccess, skills.data, refreshOfficialSkillsMutation]);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ["mcp-servers"] });
+    void queryClient.invalidateQueries({ queryKey: ["mcp-snapshots"] });
     void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "mcp-servers") });
     void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "skills") });
     void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "builtin-native-tools") });
@@ -947,7 +958,7 @@ function ToolsWorkspace({
       );
       refresh();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => { toast.error(error.message); refresh(); },
   });
   const deleteMcpMutation = useMutation({
     mutationFn: deleteMcpServer,
@@ -994,11 +1005,7 @@ function ToolsWorkspace({
       tool: string;
       argumentsJson: Record<string, unknown>;
     }) => invokeMcpTool(serverId, tool, argumentsJson, isDesktop),
-    onSuccess: (invocation) => {
-      toast.success(`调用已记录：${invocation.status}`);
-      refresh();
-    },
-    onError: (error) => toast.error(error.message),
+    onSettled: refresh,
   });
   const invokeSkillMutation = useMutation({
     mutationFn: invokeSkill,
@@ -1423,11 +1430,13 @@ function ToolsWorkspace({
                       <StatePill status={server.status} />
                     </div>
                     <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
-                      {server.endpoint_url ?? (isDesktop ? (server.native_launch?.configuration_error ? '本机规范暂时不可读' : server.native_launch?.cwd || '本机启动规范未配置') : 'stdio runner 未配置')}
+                      {server.endpoint_url ?? (isDesktop ? (server.native_launch?.configuration_error ? '本机规范暂时不可读' : server.native_launch?.cwd || '本机启动规范未配置') : server.runner_image_digest || 'stdio runner 未配置')}
                     </p>
                     <div className="mt-2 space-y-1.5">
                       <p className="text-[11px] text-muted-foreground">
                         已发现工具（{server.discovered_tools.length}）
+                        {Array.isArray(server.manifest_json.requested_resources) && server.manifest_json.requested_resources.length > 0 && ` · 资源（${server.manifest_json.requested_resources.length}）`}
+                        {Array.isArray(server.manifest_json.requested_prompts) && server.manifest_json.requested_prompts.length > 0 && ` · 提示词（${server.manifest_json.requested_prompts.length}）`}
                       </p>
                       <div className="flex flex-wrap gap-1">
                         {server.discovered_tools.map((tool) => (
@@ -1439,8 +1448,9 @@ function ToolsWorkspace({
                           <span className="text-xs text-muted-foreground">{server.current_snapshot_id ? "服务未提供工具" : server.oauth_pending ? "等待 OAuth 授权" : "尚未扫描"}</span>
                         ) : null}
                       </div>
-                      <p className="text-[11px] text-muted-foreground">
-                        Agent 自动调用：{server.agent_auto_invoke ? translateUi("允许", "Allow") : "禁止"}
+                      <p className="break-all text-[11px] text-muted-foreground">
+                        Agent 调用：{!server.agent_auto_invoke ? "已禁止" : server.enabled ? "已允许" : "待启用"}
+                        {!!server.header_names?.length && ` · 请求头：${server.header_names.join("、")}`}
                       </p>
                     </div>
                     {server.last_error ? (
@@ -1460,10 +1470,10 @@ function ToolsWorkspace({
                       重新扫描
                     </Button>
                     <InvokeMcpDialog
-                      key={`${server.id}-${server.current_snapshot_id}-invoke`}
+                      key={`${server.id}-${server.authorization_generation}-invoke`}
                       busy={invokeMcp.isPending}
                       onInvoke={(tool, argumentsJson) =>
-                        invokeMcp.mutate({
+                        invokeMcp.mutateAsync({
                           serverId: server.id,
                           tool,
                           argumentsJson,
@@ -1475,6 +1485,7 @@ function ToolsWorkspace({
                       )}
                     />
                     <McpContentControls key={`${server.id}-${server.current_snapshot_id}`} server={server} />
+                    <McpStdioControls key={`${server.id}-${server.launch_spec_hash}`} server={server} onChanged={refresh} />
                     <McpOAuthButton server={server} onChanged={refresh} />
                     <McpConnectionDialog server={server} onChanged={refresh} />
                     <label className="flex cursor-pointer items-center gap-1.5 px-1 text-xs text-muted-foreground">

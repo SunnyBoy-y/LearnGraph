@@ -2,7 +2,7 @@ import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { FolderOpen, FolderTree, HardDrive, LoaderCircle, Plus } from 'lucide-react'
 import { chooseProjectDirectory } from '@/api/workflow'
-import { fetchDeploymentProfile } from '@/api/deployment'
+import { fetchDeploymentProfile, type DeploymentProfile } from '@/api/deployment'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -16,22 +16,26 @@ export function CreateProjectDialog({ onCreate, onCreated, onClose }: {
   useUiLocale();
   const [name, setName] = useState('')
   const [customName, setCustomName] = useState(false)
-  const [desktop, setDesktop] = useState<boolean | null>(null)
+  const [profile, setProfile] = useState<DeploymentProfile | null>()
   const [localPath, setLocalPath] = useState('')
   const [picking, setPicking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const projectId = useRef<string | null>(null)
   const inFlight = useRef(false)
+  const desktop = profile === undefined ? null : profile?.native_project_directories === true
+  const directoryHint = profile?.native_runtime === 'macos' ? '~/Documents/LearnGraph'
+    : profile?.native_runtime === 'windows' ? 'C:\\Projects\\LearnGraph'
+    : translateUi('选择或输入项目目录', 'Choose or enter a project folder')
   const directory = localPath.trim()
   const directoryName = (directory.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || directory).slice(0, 240)
   const projectName = desktop ? (customName ? name.trim() || directoryName : directoryName) : name.trim()
 
   useEffect(() => {
     let active = true
-    void fetchDeploymentProfile().then(profile => {
-      if (active) setDesktop(profile.native_project_directories === true)
-    }).catch(() => { if (active) setDesktop(false) })
+    void fetchDeploymentProfile().then(result => {
+      if (active) setProfile(result)
+    }).catch(() => { if (active) setProfile(null) })
     return () => { active = false }
   }, [])
 
@@ -85,7 +89,7 @@ export function CreateProjectDialog({ onCreate, onCreated, onClose }: {
             <label htmlFor="new-project-directory">{translateUi('项目目录', 'Project folder')}</label>
             <div className="create-project-dialog__directory">
               <HardDrive aria-hidden="true" className="create-project-dialog__drive-icon" />
-              <Input id="new-project-directory" autoFocus required maxLength={1024} placeholder={'C:\\Projects\\LearnGraph'} title={localPath || undefined} value={localPath} disabled={busy || picking || Boolean(projectId.current)} onChange={event => setLocalPath(event.target.value)} />
+              <Input id="new-project-directory" autoFocus required maxLength={1024} placeholder={directoryHint} title={localPath || undefined} value={localPath} disabled={busy || picking || Boolean(projectId.current)} onChange={event => setLocalPath(event.target.value)} />
               <Button type="button" size="icon-sm" variant="ghost" aria-label={translateUi('选择文件夹', 'Choose folder')} title={translateUi('选择文件夹', 'Choose folder')} disabled={busy || picking || Boolean(projectId.current)} onClick={() => void selectDirectory()}>{picking ? <LoaderCircle className="size-4 animate-spin" /> : <FolderOpen aria-hidden="true" className="size-4" />}</Button>
             </div>
           </div>

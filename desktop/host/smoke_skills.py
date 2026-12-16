@@ -3,6 +3,7 @@ from datetime import timedelta
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
@@ -10,13 +11,22 @@ import tempfile
 def test_skills(bundle: Path):
     previous_cwd = Path.cwd()
     with tempfile.TemporaryDirectory(prefix='LearnGraphNativeSkill-') as scratch:
-        root = Path(scratch)
+        root = Path(scratch).resolve()
+        native_mode = 'macos_native' if sys.platform == 'darwin' else 'windows_native'
         try:
             os.chdir(root)
             for name in list(os.environ):
                 if name.upper().startswith('LEARNGRAPH_'):
                     del os.environ[name]
             os.environ['LEARNGRAPH_DEPLOYMENT_PROFILE'] = 'personal_desktop'
+            from pypdf import PdfReader, PdfWriter
+            writer = PdfWriter()
+            writer.add_blank_page(width=100, height=100)
+            writer.write('input.pdf')
+            merge = bundle / 'app/skills/pdf_processing/scripts/pdf_merge.py'
+            subprocess.run([sys.executable, '-I', '-B', str(merge), '--inputs', 'input.pdf', 'input.pdf',
+                            '--output', 'merged.pdf'], check=True, timeout=30)
+            assert len(PdfReader('merged.pdf').pages) == 2
             sys.path.insert(0, str(bundle))
             from sqlalchemy import create_engine
             from sqlalchemy.orm import Session
@@ -29,7 +39,9 @@ def test_skills(bundle: Path):
             from app.services.agent_runtime import AgentToolRuntime
             from app.services.desktop_identity import ensure_desktop_owner
             from app.services.mcp_skills import MCPAndSkillService
-            from app.services.skill_package import SkillPackageService
+            from app.services.skill_package import (
+                OFFICIAL_SKILLS, SkillPackageService, ensure_official_skill_packages, official_skill_package_files,
+            )
 
             settings = Settings(_env_file=None, deployment_profile='personal_desktop', sandbox_enabled=False,
                 storage_root=root/'storage', memory_root=root/'memory')
@@ -51,6 +63,15 @@ def test_skills(bundle: Path):
                     workspace = db.get(Workspace, 'admin-workspace')
                     desktop_shell.register_login(auth.id, root)
                     packages = SkillPackageService(db, workspace.id, user.id, settings)
+                    installed = ensure_official_skill_packages(db, workspace.id, settings=settings)
+                    for official in installed:
+                        official.origin_hash = 'previous-release'
+                    db.commit()
+                    updated = ensure_official_skill_packages(db, workspace.id, settings=settings)
+                    reader = skill_sandbox_run.SkillSandboxRunService(db, workspace.id, user.id, settings)
+                    for spec, official in zip(OFFICIAL_SKILLS, updated, strict=True):
+                        assert dict(reader.package_files(official)) == official_skill_package_files(spec), spec.key
+                    print(f'PASS: refreshed and checked all {len(updated)} packaged Skill trees.')
                     skill = packages.create_package(SkillPackageCreateRequest(skill_key='packaged-proof', name='Packaged proof', source='test'))
                     original = (b"from pathlib import Path\nimport os\nfrom helper import label\n"
                         b"data=Path('assets/raw.bin').read_bytes()\n"
@@ -78,7 +99,7 @@ def test_skills(bundle: Path):
                         source_message_id='packaged-interactive-turn', disclosed_tool_names={'lg_skill_run_script'})
                     result = json.loads(text)
                     assert meta['status']=='completed' and result['status']=='succeeded', result
-                    assert result['runtime_mode']=='windows_native' and result['job_id'] is None
+                    assert result['runtime_mode']==native_mode and result['job_id'] is None
                     assert result['stdout_summary']=='packaged-native:00ff80:clean', result
                     assert (project/'outputs/proof.txt').read_text()=='packaged-native:00ff80'
                     assert (project/result['package_root']/'scripts/run.py').read_bytes()==original
@@ -87,7 +108,7 @@ def test_skills(bundle: Path):
                     text,meta,_=runtime.execute(publish,allowed_domains=[],chat_session_id='proof-chat',
                         source_message_id='packaged-interactive-turn',disclosed_tool_names={'desktop_publish_file'})
                     published=json.loads(text)
-                    assert meta['status']=='completed' and published['runtime_mode']=='windows_native',published
+                    assert meta['status']=='completed' and published['runtime_mode']==native_mode,published
                     assert meta['artifact']['data']['immutable_snapshot'] is True
                     (project/'outputs/proof.txt').write_text('changed after publication')
                     from app.domain.models import FileRecord

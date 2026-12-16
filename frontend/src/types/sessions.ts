@@ -221,6 +221,7 @@ export interface DocumentSelectionContext {
 }
 
 export interface MessageCreateRequest {
+  queued_turn_token?: string
   response_locale?: 'zh-CN' | 'en-US'
   content: string
   require_stream_svg?: boolean

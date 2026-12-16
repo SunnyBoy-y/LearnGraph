@@ -1198,7 +1198,7 @@ export function SideConversationRail({
 }
 
 /** Session directory and full-rail preview share the resource document renderer. */
-export function SessionFilePreviewRail(props: {workspaceId:string;sessionId?:string;onOpenFile?:(sessionId:string,file:SessionFile)=>void}) {
+export function SessionFilePreviewRail(props: {workspaceId:string;sessionId?:string;draftProjectId?:string;onOpenFile?:(sessionId:string,file:SessionFile)=>void}) {
   return <NotesRail key={props.workspaceId} workspaceId={props.workspaceId}><SessionFiles {...props} /></NotesRail>;
 }
 
@@ -1206,7 +1206,7 @@ function SessionFiles(props: Parameters<typeof SessionFilePreviewRail>[0]) {
   const deployment=useDesktopDeployment();
   if(deployment.isPending&&props.sessionId&&props.sessionId!=='new')return <p role="status">{translateUi('正在读取文件…','Loading files…')}</p>;
   return isNativeDesktop(deployment.data)
-    ?<DesktopFileExplorer key={`${props.workspaceId}:${props.sessionId}`} {...props}/>
+    ?<DesktopFileExplorer key={`${props.workspaceId}:${props.sessionId}:${props.draftProjectId ?? ''}`} {...props}/>
     :<ServerSessionFilePreviewRail {...props}/>;
 }
 

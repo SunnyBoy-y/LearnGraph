@@ -208,6 +208,11 @@ describe('sticker message drafts', () => {
   it('does not clear a newer draft when an explicitly queued sticker is sent', async () => {
     const view = setup();
     await ready();
+    vi.spyOn(apiClient, 'post').mockImplementation(async (path, body) => {
+      if (path.endsWith('/queued-turns')) return { ...Object(body), id: 'sticker-turn' };
+      if (path.endsWith('/sticker-turn/claim')) return { id: 'sticker-turn', content: '', claim_token: 'claim-1' };
+      throw new Error(`Unexpected queue request ${path}`);
+    });
     const release = deferred<void>();
     let invocation = 0;
     vi.mocked(apiClient.postSse).mockImplementation(() => (async function* () {
@@ -225,7 +230,7 @@ describe('sticker message drafts', () => {
     await act(async () => { release.resolve(); });
     await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(2));
     expect(vi.mocked(apiClient.postSse).mock.calls[1][1]).toMatchObject({
-      content: '[表情]', sticker_ids: ['sticker-0'],
+      content: '[表情]', sticker_ids: ['sticker-0'], queued_turn_token: 'claim-1',
     });
     expect(screen.getByRole('combobox', { name: '输入消息' })).toHaveValue('继续编辑，暂不发送');
     expect(within(screen.getByRole('list', { name: '待发送表情' })).getByRole('img', { name: '表情2' })).toBeInTheDocument();

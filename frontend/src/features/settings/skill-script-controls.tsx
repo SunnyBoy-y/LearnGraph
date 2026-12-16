@@ -38,7 +38,7 @@ export function SkillScriptControls({ skill, workspaceId }: { skill:Skill; works
   const invocationId=start.data?.invocation_id;
   const status=useQuery({queryKey:workspaceQueryKey(workspaceId,"skills",skill.id,"sandbox-runs",invocationId ?? "none"),
     queryFn:()=>apiClient.get<Invocation>(`/skills/${encodeURIComponent(skill.id)}/sandbox-runs/${encodeURIComponent(invocationId!)}`),enabled:Boolean(invocationId),
-    refetchInterval:query=>adaptivePollInterval(query.state.data?.status === "running" || !query.state.data ? 1000 : false)});
+    refetchInterval:query=>adaptivePollInterval(!query.state.data || ["pending", "running"].includes(query.state.data.status) ? 1000 : false)});
   const cancel=useMutation({mutationFn:()=>apiClient.post<Invocation>(`/skills/${encodeURIComponent(skill.id)}/sandbox-runs/${encodeURIComponent(invocationId!)}/cancel`),onSuccess:()=>void status.refetch(),onError:(e:Error)=>setError(e.message)});
   if (!skill.has_scripts) return null;
   const current=status.data?.status ?? start.data?.status;

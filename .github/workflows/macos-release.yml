@@ -169,6 +169,14 @@ jobs:
           fi
           desktop/release-macos.sh "$@"
 
+      - name: Launch the signed macOS app and verify workspace startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=desktop/build/macos/Build/Products/Release/LearnGraph.app
+          python3 desktop/host/smoke_macos.py "$app"
+          codesign --verify --deep --strict "$app"
+
       - name: Verify the produced artifacts
         shell: bash
         run: |

@@ -3,6 +3,7 @@ import type { QueuedTurnRecord } from "@/api/queued-turns";
 export interface SyncableQueuedItem {
   id: string;
   serverTurnId?: string;
+  dispatching?: boolean;
   workspaceId: string;
   sessionId: string;
   text: string;
@@ -35,6 +36,7 @@ export function serverTurnToQueueItem<T extends SyncableQueuedItem>(
   return {
     id: record.client_request_id || record.id,
     serverTurnId: record.id,
+    dispatching: record.status === "dispatching",
     workspaceId: defaults.workspaceId,
     sessionId: defaults.sessionId,
     text: record.content,
@@ -78,7 +80,7 @@ export function mergeServerQueuedTurns<T extends SyncableQueuedItem>(
   const merged: T[] = [];
 
   for (const record of safeServer) {
-    if (!record || record.status !== "queued") continue;
+    if (!record || (record.status !== "queued" && record.status !== "dispatching")) continue;
     const existing =
       localByServerId.get(record.id) ??
       localByClientId.get(record.client_request_id);
@@ -87,6 +89,7 @@ export function mergeServerQueuedTurns<T extends SyncableQueuedItem>(
       merged.push({
         ...existing,
         serverTurnId: record.id,
+        dispatching: record.status === "dispatching",
         text: record.content,
       });
     } else {

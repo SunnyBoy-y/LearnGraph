@@ -80,33 +80,20 @@ export function promoteQueuedTurn(
 export function claimQueuedTurn(
   sessionId: string,
   turnId: string,
-): Promise<QueuedTurnRecord> {
-  return apiClient.post<QueuedTurnRecord, Record<string, never>>(
+): Promise<QueuedTurnRecord & { claim_token: string }> {
+  return apiClient.post<QueuedTurnRecord & { claim_token: string }, Record<string, never>>(
     `/sessions/${encodeURIComponent(sessionId)}/queued-turns/${encodeURIComponent(turnId)}/claim`,
     {},
-  );
-}
-
-export function completeQueuedTurn(
-  sessionId: string,
-  turnId: string,
-  dispatchedMessageId?: string,
-): Promise<QueuedTurnRecord> {
-  return apiClient.post<
-    QueuedTurnRecord,
-    { dispatched_message_id?: string }
-  >(
-    `/sessions/${encodeURIComponent(sessionId)}/queued-turns/${encodeURIComponent(turnId)}/complete`,
-    dispatchedMessageId ? { dispatched_message_id: dispatchedMessageId } : {},
   );
 }
 
 export function requeueQueuedTurn(
   sessionId: string,
   turnId: string,
+  claimToken: string,
 ): Promise<QueuedTurnRecord> {
-  return apiClient.post<QueuedTurnRecord, Record<string, never>>(
+  return apiClient.post<QueuedTurnRecord, { claim_token: string }>(
     `/sessions/${encodeURIComponent(sessionId)}/queued-turns/${encodeURIComponent(turnId)}/requeue`,
-    {},
+    { claim_token: claimToken },
   );
 }

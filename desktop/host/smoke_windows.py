@@ -12,6 +12,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
+from zipfile import ZipFile
 
 
 def test_host(bundle: Path) -> None:
@@ -52,6 +53,14 @@ def test_host(bundle: Path) -> None:
                     session = json.loads(html.unescape(re.search(r"Object.entries\((\{.*?\})\)", document).group(1)))
                     get(launch_url.removeprefix(base), 404)
                     get("/", headers={"Sec-Fetch-Site": "same-origin"})
+                    if (bundle / 'fluent-emoji.zip').is_file():
+                        with ZipFile(bundle / 'fluent-emoji.zip') as archive:
+                            name = next(path for path in archive.namelist() if path.endswith('/1f9e0.webp'))
+                            assert not (bundle / 'ui' / name).exists()
+                            with browser.open(f'{base}/{name}', timeout=10) as response:
+                                assert response.headers.get_content_type() == 'image/webp'
+                                assert response.read() == archive.read(name)
+                        get('/fluent-emoji/missing.webp', 404)
                     profile_data = json.loads(get("/api/v1/deployment/profile"))
                     assert profile_data["single_user"] and not profile_data["registration_enabled"]
                     assert not profile_data["sandbox_enabled"]

@@ -131,6 +131,8 @@ Open **http://127.0.0.1:18000** and register. On a new installation, the first a
 
 The Demo account is disabled by default. To enable it locally, set `LEARNGRAPH_ENABLE_DEMO_LOGIN=true` in `.env` and run `docker compose up -d --force-recreate app`.
 
+Docker checks for stable releases every 20 minutes by default. Admins can click the version in the upper left and select **Update now**. When the official image is pending and the release commit is verified, **Build and update** builds it locally. Use the deployment history in Settings → About → Updates to roll back.
+
 Data is persisted in Docker volumes by default. See [Deployment & Updates](docs/deployment-and-updates.md) for backups, LAN/public access, host service connections, and in-app updates, and `.env.example` for environment variables. Pre-built release artifacts are listed on [Releases](https://github.com/SunnyBoy-y/LearnGraph/releases).
 
 ### Local Source Development
@@ -195,12 +197,17 @@ Further reading: [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/guide.
 | --- | --- |
 | `npm run dev` | Start frontend and backend dev servers |
 | `npm run dev:install` | Install dependencies and start dev servers |
+| `npm run ci:local` | Run `ci:updater`, reinstall locked dependencies, build offline runtime libraries, then run `check` |
+| `npm run ci:updater` | Run updater tests in Linux, validate four Compose configurations, and bootstrap a token without networking or a Docker socket |
 | `npm run check` | Run frontend, backend, and `sandboxd` checks |
 | `npm run check:frontend` | Run frontend checks |
 | `npm run check:backend` | Run backend checks |
 | `npm run build:frontend` | Build frontend production bundle |
 | `npm run docker:up` | Generate config and start Docker Compose |
 
+Run `npm run ci:local` from the repository root with Node.js (22 in CI), uv, Python 3.12 and Docker Compose v2 with Linux containers. Stop dev processes holding files in `node_modules` first. For an updater-only check, `npm run ci:updater` neither starts the deployment stack nor publishes images.
+
+Local checks use the working tree and host OS. They do not replace cross-platform native tests, Android builds, workflow lint, secret scanning, standalone memory checks, full Docker smoke tests or release jobs. The full Docker workflow requires a fresh GitHub-hosted runner and must not be replayed on a daemon with existing deployments.
 
 ## 🤝 Contributing
 

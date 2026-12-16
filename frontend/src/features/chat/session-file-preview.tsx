@@ -2,7 +2,7 @@ import { getLocale as uiLocale } from '@/lib/i18n'
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronDown, ChevronRight, ChevronUp, Download, Folder, GitFork, LoaderCircle, Maximize2, MessageSquareText, Minus, Pin, Plus, RefreshCw, Sparkles, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { downloadFile, fileStreamUrl, listSessionArchive, readSessionArchiveEntry, readWorkspaceFile, workspaceFileStream, type SessionArchiveLocation } from "@/api/files";
 import { getMaterialReadingSummary, updateMaterialReadingState } from "@/api/node-resources";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
@@ -17,6 +17,7 @@ import { useContextMenu } from "@/components/shared/context-menu";
 import { toast } from "@/lib/notifications";
 import { workspaceContextBridge } from "./workspace-context-bridge";
 import { useI18n } from "@/lib/i18n";
+import { NativeTextEditor } from './native-text-editor'
 import "./session-file-preview.css";
 
 const MIB = 1024 * 1024;
@@ -257,7 +258,6 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId
   const [syncSaved, setSyncSaved] = useState<boolean>(false);
   const restoredRef = useRef<string>("");
   const saveTimerRef = useRef<number | undefined>(undefined);
-  const previewBodyRef = useRef<HTMLDivElement>(null);
   const scrollStorageKey = previewScrollStorageKey(workspaceId, sessionId, file);
   const readingExcluded = useSyncExternalStore(
     workspaceContextBridge.subscribe,
@@ -272,8 +272,7 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId
     finally { setDownloading(false); }
   };
 
-  useLayoutEffect(() => {
-    const body = previewBodyRef.current;
+  const previewBodyRef = useCallback((body: HTMLDivElement | null) => {
     if (!body) return;
     try {
       const saved = Number(window.localStorage.getItem(scrollStorageKey));
@@ -379,6 +378,24 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId
   const linkedNodes = readingSummary.data?.linked_nodes ?? [];
   const readingPct = Math.round((readingSummary.data?.state.reading_progress ?? 0) * 100);
 
+  const kind = resolveFilePreviewKind(file.filename, file.mime_type);
+  const editable = liveNative && file.size_bytes <= MIB && (
+    kind === 'text' || kind === 'html' || /\.(csv|tsv|svg|env|gitignore|editorconfig)$/i.test(file.filename)
+  );
+  const preview = (
+    <div className="right-rail-files__preview-body" ref={previewBodyRef}>
+      <SessionFilePreview
+        workspaceId={workspaceId}
+        sessionId={sessionId}
+        file={file}
+        pdfPage={isPdfLike ? pdfPage : undefined}
+        onPdfPageChange={isPdfLike ? setPdfPage : undefined}
+        onPdfPageCountChange={isPdfLike ? setTotalPages : undefined}
+        onTextSelection={handleTextSelection}
+      />
+    </div>
+  );
+
   return <section {...contextMenu.bind({ kind: "file-preview", id: sessionFileKey(file), title: file.filename,
     actions: () => [{ id: "download", label: translateUi("下载文件", "Download file"), icon: <Download />, disabled, run: () => void download() }],
   })} className="session-file-preview-panel" aria-label={`文件预览：${file.filename}`}>
@@ -437,17 +454,11 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId
         </div>
       </div>
     ) : null}
-    <div className="right-rail-files__preview-body" ref={previewBodyRef}>
-      <SessionFilePreview
-        workspaceId={workspaceId}
-        sessionId={sessionId}
-        file={file}
-        pdfPage={isPdfLike ? pdfPage : undefined}
-        onPdfPageChange={isPdfLike ? setPdfPage : undefined}
-        onPdfPageCountChange={isPdfLike ? setTotalPages : undefined}
-        onTextSelection={handleTextSelection}
-      />
-    </div>
+    {editable && file.path ? (
+      <NativeTextEditor key={scrollStorageKey} workspaceId={workspaceId} scope={sessionId} path={file.path}>
+        {preview}
+      </NativeTextEditor>
+    ) : preview}
     {file.file_id ? (
       <footer className="session-file-reader-footer" aria-label={translateUi("材料阅读状态与关联知识点", "Reading status & related concepts")}>
         <div className="session-file-reader-footer__row">

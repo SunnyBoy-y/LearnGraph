@@ -27,7 +27,7 @@ void main() {
       'LearnGraphDesktop',
     );
     expect(storage.environment, isEmpty);
-    expect(storage.pythonOptions, isEmpty);
+    expect(storage.pythonOptions, Platform.isMacOS ? ['-B'] : <String>[]);
     await storage.prepare();
     expect(await storage.root.exists(), isTrue);
   });

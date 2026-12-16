@@ -66,6 +66,7 @@ import { toast } from '@/lib/notifications';
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { WorkspaceTabs } from "@/features/chat/workspace-tabs";
+import { isNativeDesktop, useDesktopDeployment } from "@/lib/deployment-profile";
 import { WORKSPACE_SPLIT_SESSION_PARAM } from "@/features/chat/workspace-tabs-state";
 import { useModalDrawerFocus } from "./use-modal-drawer-focus";
 import { useWorkspaceRailResize } from "./use-workspace-rail-resize";
@@ -875,6 +876,9 @@ function SidebarNav({
           (currentParams.get("project") ?? undefined) === projectId &&
           !currentParams.has("mode")
         ) {
+          if (project?.localPath) {
+            navigate(`${base}/chat/new?project=${encodeURIComponent(project.id)}`, { replace: true });
+          }
           onNavigate?.();
           return;
         }
@@ -2436,10 +2440,12 @@ function TopBar({
 
 export function ContextRail({
   collapsed = false,
+  draftFilesProjectId,
   onBack,
   drawerSwipe = "ignore",
 }: {
   collapsed?: boolean;
+  draftFilesProjectId?: string;
   onBack?: () => void;
   drawerSwipe?: "ignore" | "allow";
 } = {}) {
@@ -2631,6 +2637,7 @@ export function ContextRail({
       ) : isChat ? (
         <ChatGraphRail
           railVisible={!collapsed}
+          draftFilesProjectId={draftFilesProjectId}
           onBack={onBack}
           selectionExplanation={selectionExplanation}
           onCloseExplanation={() => setSelectionExplanation(null)}
@@ -2695,6 +2702,7 @@ function ActivityRail() {
 
 function ChatGraphRail({
   railVisible,
+  draftFilesProjectId,
   onBack,
   selectionExplanation,
   onCloseExplanation,
@@ -2705,6 +2713,7 @@ function ChatGraphRail({
   workspaceId,
 }: {
   railVisible: boolean;
+  draftFilesProjectId?: string;
   onBack?: () => void;
   selectionExplanation?: SelectionExplanationOpenDetail | null;
   onCloseExplanation?: () => void;
@@ -2747,11 +2756,12 @@ function ChatGraphRail({
     window.dispatchEvent(new CustomEvent("learngraph:open-learning-project", { detail: { graphId: graph.id, title: graph.title } }));
   };
   return <WorkspaceTabs key={workspaceId} workspaceId={workspaceId} sessionId={sessionId} session={session}
-    projectId={session?.project_id ?? project?.id} projectTitle={project?.title}
+    projectId={draftFilesProjectId ?? session?.project_id ?? project?.id} projectTitle={project?.title}
+    openProjectFiles={Boolean(draftFilesProjectId)}
     voiceEnabled={voiceDebugEnabled} settingsReady={settings.isSuccess} railVisible={railVisible} onBack={onBack}
     selection={selectionExplanation} selectionParentId={creationParentSessionId} onCloseSelection={onCloseExplanation}
     renderTool={(kind, openFile) => {
-      if (kind === "files") return <Suspense fallback={<div role="status">{translateUi("正在打开会话文件…", "Opening conversation files…")}</div>}><SessionFilePreviewRail sessionId={sessionId} workspaceId={workspaceId} onOpenFile={openFile} /></Suspense>;
+      if (kind === "files") return <Suspense fallback={<div role="status">{translateUi("正在打开会话文件…", "Opening conversation files…")}</div>}><SessionFilePreviewRail key={draftFilesProjectId} draftProjectId={draftFilesProjectId} sessionId={sessionId} workspaceId={workspaceId} onOpenFile={openFile} /></Suspense>;
       if (kind === "voice") return <Suspense fallback={null}><VoiceLatencyRail sessionId={sessionId} workspaceId={workspaceId} /></Suspense>;
       if (kind === "capability") return <CapabilityGraphRail workspaceId={workspaceId} />;
       return binding && !bookshelfOpen ? <BoundGraphRail graphId={binding.graphId} boundNodeId={boundNodeId ?? undefined} railVisible={railVisible} sessionId={sessionId} title={binding.graphTitle} folderTitle={project?.title} onSwitchGraph={() => setBookshelfOpen(true)} workspaceId={workspaceId} /> : <ProjectBookshelf onOpen={openGraph} onBack={binding ? () => setBookshelfOpen(false) : undefined} workspaceId={workspaceId} />;
@@ -3840,14 +3850,17 @@ function WorkspaceShellContent() {
   const previewParams = new URLSearchParams(search);
   const railSessionId = previewParams.get("sidebarSession") ?? pathname.match(/\/chat\/([^/]+)/)?.[1];
   const previewFileRequested = isChat && (previewParams.has("previewFile") || previewParams.has("previewArtifact") || previewParams.has(WORKSPACE_SPLIT_SESSION_PARAM));
+  const deployment = useDesktopDeployment();
+  const draftFilesProjectId = isNativeDesktop(deployment.data) && pathname.endsWith("/chat/new") &&
+    !isGoalClarify && !previewParams.has("sidebarSession") ? previewParams.get("project") || undefined : undefined;
   useEffect(() => {
     setGraphDrawerOpen(false);
   }, [pathname]);
   useEffect(() => {
-    if (!previewFileRequested) return;
+    if (!previewFileRequested && !draftFilesProjectId) return;
     setRailCollapsed(false);
     if (window.matchMedia("(max-width: 1120px)").matches) setGraphDrawerOpen(true);
-  }, [locationKey, previewFileRequested]);
+  }, [locationKey, previewFileRequested, draftFilesProjectId]);
   useEffect(() => {
     if (!graphDrawerOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -4063,6 +4076,7 @@ function WorkspaceShellContent() {
             onClick={closeGraphDrawer}
           />
           <MemoContextRail
+            draftFilesProjectId={draftFilesProjectId}
             // Desktop fold, or narrow drawer closed: keep mounted for CSS but not interactive.
             collapsed={railCollapsedEffective && !graphDrawerOpen}
             onBack={closeGraphDrawer}

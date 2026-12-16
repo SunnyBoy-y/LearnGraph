@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 import json
 import mimetypes
@@ -13,8 +13,9 @@ import socket
 import sys
 import threading
 from time import perf_counter
+from zipfile import ZipFile
 
-from starlette.responses import HTMLResponse, PlainTextResponse
+from starlette.responses import HTMLResponse, PlainTextResponse, Response
 from starlette.requests import HTTPConnection
 from starlette.concurrency import run_in_threadpool
 
@@ -61,8 +62,9 @@ def bind_local_socket(sock, root: Path, port: int) -> None:
 
 
 class DesktopBoundary:
-    def __init__(self, app, *, authority: str, ticket: str, make_session):
+    def __init__(self, app, *, authority: str, ticket: str, make_session, emoji: ZipFile | None = None):
         self.app = app
+        self.emoji = emoji
         self.authority = authority
         self.ticket = ticket
         self.make_session = make_session
@@ -126,6 +128,16 @@ class DesktopBoundary:
         received_cookie = req.cookies.get(COOKIE, "")
         if not secrets.compare_digest(received_cookie.encode(), self.cookie.encode()):
             return await reject(reason="cookie_missing" if not received_cookie else "cookie_mismatch")
+        if (self.emoji is not None and scope['type'] == 'http' and scope['method'] in ('GET', 'HEAD')
+                and path.startswith('/fluent-emoji/') and path.endswith('.webp')):
+            try:
+                info = self.emoji.getinfo(path[1:])
+            except KeyError:
+                return await Response(status_code=404)(scope, receive, send)
+            content = b'' if scope['method'] == 'HEAD' else await run_in_threadpool(self.emoji.read, info)
+            return await Response(content, media_type='image/webp', headers={
+                'Content-Length': str(info.file_size), 'Cache-Control': 'private, max-age=86400',
+            })(scope, receive, send)
         if path == "/api/v1/sandbox/bootstrap" or path.startswith("/api/v1/sandbox/bootstrap/"):
             return await reject(404, "blocked_route")
         if scope["type"] == "http" and (
@@ -257,7 +269,7 @@ def run(root: Path, dist: Path, *, port: int = PORT, portable: bool = False) -> 
 
     async def serve(sock: socket.socket) -> None:
         config = uvicorn.Config(DesktopBoundary(app, authority=authority, ticket=ticket,
-                                                make_session=session_values),
+                                                make_session=session_values, emoji=emoji),
                                 lifespan="on", access_log=False, proxy_headers=False, ws="auto",
                                 timeout_graceful_shutdown=5)
         server = uvicorn.Server(config)
@@ -317,7 +329,9 @@ def run(root: Path, dist: Path, *, port: int = PORT, portable: bool = False) -> 
         stage('imports')
         from app.main import app
         stage('database')
-        asyncio.run(serve(sock))
+        emoji_path = dist.parent / 'fluent-emoji.zip'
+        with (ZipFile(emoji_path) if emoji_path.is_file() else nullcontext()) as emoji:
+            asyncio.run(serve(sock))
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DESKTOP="$ROOT/desktop"
 FRONTEND="$ROOT/frontend"
 BACKEND="$ROOT/backend"
-PY_VERSION="3.12.11"
+PY_VERSION="3.12.15"
 APP="$DESKTOP/build/macos/Build/Products/Release/LearnGraph.app"
 UI="$DESKTOP/build/macos-ui"
 
@@ -42,6 +42,7 @@ node "$ROOT/scripts/sync-runtime-libs.mjs"
 # Remove payloads left by earlier macOS layouts; Xcode signs the bundle before
 # this script adds the current one, and stale nested code breaks that step.
 rm -rf "$APP/Contents/MacOS/desktop-host" "$APP/Contents/Resources/desktop-host"
+rm -f "$APP/Contents/Helpers/LearnGraphSetup"
 
 (
   cd "$DESKTOP"
@@ -59,15 +60,18 @@ PYTHON="$(uv python find --managed-python "$PY_VERSION" | tail -1)"
 [[ -n "$PYTHON" ]] || { echo "Managed CPython not found" >&2; exit 1; }
 cp -R "$(dirname "$(dirname "$PYTHON")")" "$HOST/python"
 PY="$HOST/python/bin/python3"
+"$PY" -I -B "$ROOT/docker/sqlite/runtime.py" build
 SITE="$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 
 REQ="$DESKTOP/build/requirements-$$.txt"
 trap 'rm -f "$REQ"' EXIT
 (
   cd "$BACKEND"
-  uv export --frozen --no-dev --no-emit-project --no-editable --output-file "$REQ"
+  uv export --frozen --no-dev --extra feishu --extra desktop-skills --no-emit-project --no-editable --output-file "$REQ"
 )
 uv pip install --python "$PY" --target "$SITE" --require-hashes -r "$REQ"
+cp -R "$BACKEND/sandbox/tasks/learngraph_tasks" "$SITE/learngraph_tasks"
+find "$SITE/learngraph_tasks" -name __pycache__ -type d -prune -exec rm -rf {} +
 
 cp -R "$BACKEND/app" "$HOST/app"
 find "$HOST/app" -name __pycache__ -type d -prune -exec rm -rf {} +
@@ -84,9 +88,17 @@ mkdir -p "$HOST/sandbox"
 cp "$BACKEND/sandbox/mcp_session.py" "$HOST/sandbox/"
 cp "$DESKTOP/host/desktop_host.py" "$ROOT/VERSION" "$HOST/"
 cp -R "$UI" "$HOST/ui"
+"$PY" -I -B "$DESKTOP/compact_payload.py" "$HOST"
+"$PY" -I -B "$ROOT/docker/sqlite/runtime.py" verify
+"$PY" -I -B -c 'from lark_oapi.ws import Client'
 cp -R "$ROOT/runtime-libs" "$HOST/runtime-libs"
 rm -rf "$HOST/runtime-libs/node_modules" "$HOST/runtime-libs/.git"
+"$PY" -I -B "$DESKTOP/host/smoke_skills.py" "$HOST"
+"$PY" -I -B "$DESKTOP/host/smoke_mcp.py" "$HOST"
 cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/Helpers"
+MACOSX_DEPLOYMENT_TARGET=12.0 xcrun swiftc -O "$DESKTOP/macos/Setup.swift" -o "$APP/Contents/Helpers/LearnGraphSetup"
+codesign --force --sign - "$APP/Contents/Helpers/LearnGraphSetup"
 
 # The payload was added after Flutter's own signature, so re-seal the main bundle
 # with the app's entitlements (currently none: the app is not sandboxed). Nested

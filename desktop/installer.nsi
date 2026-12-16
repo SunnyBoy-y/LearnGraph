@@ -24,28 +24,93 @@ XPStyle on
 !define MUI_UNICON "${__FILEDIR__}\windows\runner\resources\app_icon.ico"
 SetCompressor zlib
 InstallDir "$LOCALAPPDATA\Programs\${INSTALL_KEY}"
+InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
+Var CurrentInstall
+Var RemoveData
+Var DataCheckbox
 BrandingText "${PRODUCT_NAME} Windows x64"
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckFolder
+!define MUI_DIRECTORYPAGE_TEXT_TOP "$(ChooseLocation)"
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\program\learngraph.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "$(Launch)"
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(Shortcut)"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcut
 !insertmacro MUI_PAGE_FINISH
-!insertmacro MUI_UNPAGE_CONFIRM
+UninstPage custom un.Confirm un.ConfirmLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "English"
 
-!macro STOP_RUNNING_APP UN
-Function ${UN}StopRunningApp
-  ; Gracefully close any LearnGraph instance running from $INSTDIR\program, then force-stop stragglers.
-  System::Call 'Kernel32::SetEnvironmentVariable(t "LG_INSTALL_PROGRAM", t "$INSTDIR\program")'
-  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [IO.Path]::GetFullPath($$env:LG_INSTALL_PROGRAM).TrimEnd([char]92) + [char]92; $$match = { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$dir, [StringComparison]::OrdinalIgnoreCase) } }; $$procs = @(& $$match); if ($$procs.Count -gt 0) { $$procs | ForEach-Object { $$p = Get-Process -Id $$_.ProcessId -ErrorAction SilentlyContinue; if ($$p) { $$null = $$p.CloseMainWindow() } }; for ($$i = 0; $$i -lt 35 -and @(& $$match).Count -gt 0; $$i++) { Start-Sleep -Milliseconds 150 }; $$left = @(& $$match); if ($$left.Count -gt 0) { $$left | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }; for ($$i = 0; $$i -lt 25 -and @(& $$match).Count -gt 0; $$i++) { Start-Sleep -Milliseconds 150 } } }"'
+LangString ChooseLocation ${LANG_SIMPCHINESE} "选择空文件夹或当前安装目录。更换位置会移动程序。用户数据保存在 $LOCALAPPDATA\${INSTALL_KEY}。"
+LangString ChooseLocation ${LANG_ENGLISH} "Select an empty folder or the current installation. Changing folders moves the app. Data stays in $LOCALAPPDATA\${INSTALL_KEY}."
+LangString BadLocation ${LANG_SIMPCHINESE} "请选择可写的空文件夹或原安装目录，避开用户数据目录和链接目录。请先退出 LearnGraph。"
+LangString BadLocation ${LANG_ENGLISH} "Close LearnGraph and choose a writable, empty folder or the existing installation. Avoid linked folders and the data directory."
+LangString Shortcut ${LANG_SIMPCHINESE} "创建桌面快捷方式"
+LangString Shortcut ${LANG_ENGLISH} "Create a desktop shortcut"
+LangString Launch ${LANG_SIMPCHINESE} "立即启动 ${PRODUCT_NAME}"
+LangString Launch ${LANG_ENGLISH} "Launch ${PRODUCT_NAME} now"
+LangString ShortcutFailed ${LANG_SIMPCHINESE} "已安装程序，但无法创建桌面快捷方式。请检查同名文件或桌面权限。"
+LangString ShortcutFailed ${LANG_ENGLISH} "Installed, but could not create a desktop shortcut. Check for a name conflict or desktop permissions."
+!define PROFILE_DIR "$LOCALAPPDATA\${INSTALL_KEY}"
+!include "uninstall-confirm.nsh"
+LangString ProgramPath ${LANG_SIMPCHINESE} "将移除以下位置的程序及开始菜单快捷方式："
+LangString ProgramPath ${LANG_ENGLISH} "Remove the Start menu shortcut and the application at:"
+LangString Unpacking ${LANG_SIMPCHINESE} "正在安装程序文件…"
+LangString Unpacking ${LANG_ENGLISH} "Installing application files…"
+LangString Cleaning ${LANG_SIMPCHINESE} "正在清理程序文件…"
+LangString Cleaning ${LANG_ENGLISH} "Removing application files…"
+
+!macro RunHelper ACTION FAILURE
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\installer-paths.ps1 "${__FILEDIR__}\installer-paths.ps1"
+  System::Call 'Kernel32::SetEnvironmentVariable(t "LG_INSTALL_KEY", t "${INSTALL_KEY}")'
+  System::Call 'Kernel32::SetEnvironmentVariable(t "LG_INSTALL_TARGET", t "$INSTDIR")'
+  System::Call 'Kernel32::SetEnvironmentVariable(t "LG_INSTALL_CURRENT", t "$CurrentInstall")'
+  System::Call 'Kernel32::SetEnvironmentVariable(t "LG_INSTALL_LINK", t "$DESKTOP\${PRODUCT_NAME}.lnk")'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\installer-paths.ps1" ${ACTION}'
   Pop $0
-FunctionEnd
+  StrCmp $0 0 +2
+  Goto ${FAILURE}
 !macroend
 
-!insertmacro STOP_RUNNING_APP ""
-!insertmacro STOP_RUNNING_APP "un."
+!macro LockSetup
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${INSTALL_KEY}-Setup") p .r0 ?e'
+  Pop $1
+  ${If} $1 = 183
+    MessageBox MB_OK|MB_ICONSTOP "${PRODUCT_NAME} Setup is already running." /SD IDOK
+    Abort
+  ${EndIf}
+  ReadRegStr $CurrentInstall HKCU "${UNINSTALL_KEY}" "InstallLocation"
+!macroend
+
+Function CreateDesktopShortcut
+  !insertmacro RunHelper Shortcut shortcut_failed
+  Return
+shortcut_failed:
+  MessageBox MB_OK|MB_ICONEXCLAMATION "$(ShortcutFailed)"
+FunctionEnd
+
+Function CheckFolder
+  ${If} $INSTDIR != $CurrentInstall
+  ${AndIf} ${FileExists} "$INSTDIR\*.*"
+    FindFirst $0 $1 "$INSTDIR\*.*"
+    ${DoWhile} $1 != ""
+      ${If} $1 != "."
+      ${AndIf} $1 != ".."
+        FindClose $0
+        MessageBox MB_OK|MB_ICONSTOP "$(BadLocation)"
+        Abort
+      ${EndIf}
+      FindNext $0 $1
+    ${Loop}
+    FindClose $0
+  ${EndIf}
+FunctionEnd
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -66,13 +131,14 @@ Function .onInit
       ExecShell "open" "https://developer.microsoft.com/microsoft-edge/webview2/"
     ${EndIf}
   ${EndIf}
-  ; Keep recursive cleanup limited to our dedicated per-user program directory.
-  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${INSTALL_KEY}"
+  !insertmacro LockSetup
 FunctionEnd
 
 Section "LearnGraph"
   SetShellVarContext current
-  Call StopRunningApp
+  !insertmacro RunHelper Install invalid_folder
+  DetailPrint "$(Unpacking)"
+  SetDetailsPrint none
   ; Recover an interrupted swap before cleaning abandoned staging files.
   IfFileExists "$INSTDIR\program\learngraph.exe" have_current
   IfFileExists "$INSTDIR\previous\learngraph.exe" 0 have_current
@@ -83,11 +149,13 @@ have_current:
   RMDir /r "$INSTDIR\staged"
   RMDir /r "$INSTDIR\previous"
   SetOverwrite on
-  SetOutPath "$INSTDIR\staged"
   ClearErrors
+  SetOutPath "$INSTDIR\staged"
+  IfErrors swap_failed
   File /r "${PAYLOAD_DIR}\*.*"
   IfErrors swap_failed
   SetOutPath "$INSTDIR"
+  SetDetailsPrint both
 
   IfFileExists "$INSTDIR\program\learngraph.exe" 0 first_install
   ClearErrors
@@ -97,7 +165,11 @@ first_install:
   ClearErrors
   Rename "$INSTDIR\staged" "$INSTDIR\program"
   IfErrors rollback
+  ClearErrors
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  FileOpen $0 "$INSTDIR\.${INSTALL_KEY}" w
+  FileClose $0
+  IfErrors undo_program
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT_NAME}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "LearnGraph"
@@ -108,8 +180,27 @@ first_install:
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
   CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}.lnk" "$INSTDIR\program\learngraph.exe"
+  DetailPrint "$(Cleaning)"
+  SetDetailsPrint none
   RMDir /r "$INSTDIR\previous"
+  ${If} $CurrentInstall != ""
+  ${AndIf} $CurrentInstall != $INSTDIR
+    !insertmacro RunHelper RemoveShortcut shortcut_done
+shortcut_done:
+    RMDir /r "$CurrentInstall\program"
+    RMDir /r "$CurrentInstall\previous"
+    RMDir /r "$CurrentInstall\staged"
+    Delete "$CurrentInstall\Uninstall.exe"
+    Delete "$CurrentInstall\.${INSTALL_KEY}"
+    RMDir "$CurrentInstall"
+  ${EndIf}
   Goto done
+invalid_folder:
+  MessageBox MB_OK|MB_ICONSTOP "$(BadLocation)" /SD IDOK
+  SetErrorLevel 2
+  Abort
+undo_program:
+  Rename "$INSTDIR\program" "$INSTDIR\staged"
 rollback:
   IfFileExists "$INSTDIR\previous\learngraph.exe" 0 swap_failed
   Rename "$INSTDIR\previous" "$INSTDIR\program"
@@ -120,27 +211,32 @@ swap_failed:
   SetErrorLevel 2
   Abort
 done:
+  SetDetailsPrint both
 SectionEnd
 
 Function un.onInit
-  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${INSTALL_KEY}"
+  !insertmacro LockSetup
+  StrCpy $RemoveData ${BST_UNCHECKED}
 FunctionEnd
 
 Section "Uninstall"
   SetShellVarContext current
-  Call un.StopRunningApp
   SetOutPath "$TEMP"
-  ClearErrors
-  RMDir /r "$INSTDIR\program"
-  IfErrors removal_failed
-  RMDir /r "$INSTDIR\staged"
-  RMDir /r "$INSTDIR\previous"
+  DetailPrint "$(Cleaning)"
+  !insertmacro RunHelper Uninstall removal_failed
+  ${If} $RemoveData == ${BST_CHECKED}
+    !insertmacro RunHelper Purge purge_failed
+  ${EndIf}
   Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  Delete "$INSTDIR\.${INSTALL_KEY}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
-  ; Never remove %LOCALAPPDATA%\LearnGraphDesktop.
   Goto done
+purge_failed:
+  MessageBox MB_OK|MB_ICONSTOP "$(PurgeFailed)" /SD IDOK
+  SetErrorLevel 3
+  Abort
 removal_failed:
   MessageBox MB_OK|MB_ICONSTOP "无法删除程序文件，请退出 LearnGraph 后重试。用户数据未改动。$\r$\nUninstall could not remove program files. Your data was not changed." /SD IDOK
   SetErrorLevel 2

@@ -329,6 +329,9 @@ export function getMessageSnapshot(
   )
 }
 
+// The server may queue a generation for 90 seconds before sending SSE headers.
+const generationConnectTimeout = 120_000
+
 export function streamSessionMessage(
   sessionId: string,
   payload: MessageCreateRequest,
@@ -337,7 +340,7 @@ export function streamSessionMessage(
   return apiClient.postSse<SessionMessageStreamData, MessageCreateRequest & { client_location?: ClientLocation }>(
     `/sessions/${encodeURIComponent(sessionId)}/messages/stream`,
     { ...payload, response_locale: getLocale(), client_location: payload.generation_mode === 'image' ? undefined : clientLocation() },
-    options,
+    { ...options, timeoutMs: options.timeoutMs ?? generationConnectTimeout },
   )
 }
 
@@ -385,7 +388,7 @@ export function retrySessionMessage(
   return apiClient.postSse<SessionMessageStreamData, MessageRetryRequest & { client_location?: ClientLocation }>(
     `/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/retry`,
     { ...payload, response_locale: getLocale(), client_location: clientLocation() },
-    options,
+    { ...options, timeoutMs: options.timeoutMs ?? generationConnectTimeout },
   )
 }
 

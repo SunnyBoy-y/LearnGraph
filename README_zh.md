@@ -131,6 +131,8 @@ docker compose up -d --build
 
 默认 Demo 账户处于禁用状态。本地体验需要时，在根目录 `.env` 设置 `LEARNGRAPH_ENABLE_DEMO_LOGIN=true`，再执行 `docker compose up -d --force-recreate app`。
 
+Docker 默认每 20 分钟检查一次正式版。管理员点击左上角版本标签，选择「立即更新」。官方镜像尚未发布且能核实提交时，可选「构建并更新」。回退入口在「设置 → 关于 → 版本与更新 → 部署历史」。
+
 默认数据保存在 Docker 数据卷。备份、局域网和公网访问、宿主机服务连接及应用内更新见 [部署与更新](docs/deployment-and-updates.md)；环境变量见根目录 `.env.example`；各版本发布记录见 [Releases](https://github.com/SunnyBoy-y/LearnGraph/releases)。
 
 ### 源码开发
@@ -195,12 +197,17 @@ Web: React + TypeScript              Android: Kotlin + Compose + GeckoView
 | --- | --- |
 | `npm run dev` | 启动前后端 |
 | `npm run dev:install` | 安装依赖并启动 |
+| `npm run ci:local` | 推送前检查：先执行 `ci:updater`，再按锁文件重装依赖、生成离线运行库并执行 `check` |
+| `npm run ci:updater` | Linux 容器内的更新器单测、4 组 Compose 配置校验、断网且不挂载 Docker 套接字的令牌初始化测试 |
 | `npm run check` | 执行前端、后端和 `sandboxd` 检查 |
 | `npm run check:frontend` | 执行前端检查 |
 | `npm run check:backend` | 执行后端检查 |
 | `npm run build:frontend` | 构建前端 |
 | `npm run docker:up` | 生成配置并启动 Compose |
 
+在仓库根目录运行 `npm run ci:local`，需要 Node.js（CI 使用 22）、uv、Python 3.12 和支持 Linux 容器的 Docker Compose v2。请先停止占用 `node_modules` 的开发进程。只检查更新器时用 `npm run ci:updater`，不会启动部署栈或发布镜像。
+
+本地检查使用当前工作区和本机系统。它不替代 Actions 的跨平台原生测试、Android 构建、工作流和密钥扫描、独立记忆检查、完整 Docker 栈验收或发布任务。完整 Docker 验收要求全新的 GitHub 托管环境，不能在已有部署的 Docker 上直接重放。
 
 ## 🤝 参与贡献
 

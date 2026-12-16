@@ -10,6 +10,7 @@ import 'desktop_storage.dart';
 
 const desktopChannel = MethodChannel('learngraph/desktop');
 const _startupBudget = Duration(minutes: 4);
+final _webViewName = Platform.isMacOS ? 'WKWebView' : 'WebView2';
 
 // Check the Vite entry files on disk before a cached response can hide damage.
 void checkDesktopUi(Directory ui) {
@@ -93,6 +94,8 @@ class _DesktopHomeState extends State<DesktopHome> {
   Future<void> _closeView() async {
     try {
       await desktopChannel.invokeMethod<void>('closeWorkspace');
+    } on MissingPluginException {
+      // An unavailable native channel must not prevent stopping the host.
     } on PlatformException {
       // The native window may already be closing.
     }
@@ -181,7 +184,7 @@ class _DesktopHomeState extends State<DesktopHome> {
       }
       checkDesktopUi(Directory(_joinPath(bundle, 'ui')));
       if (!mounted) return;
-      setState(() => _phase = '正在启动本地服务和 WebView2…');
+      setState(() => _phase = '正在启动本地服务和 $_webViewName…');
       final host = await Process.start(
         python,
         [
@@ -236,7 +239,12 @@ class _DesktopHomeState extends State<DesktopHome> {
       final output = host.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter())
-          .listen((line) {
+          .listen((line) async {
+            if (line == '{"event":"quit-for-update"}' && identical(_host, host)) {
+              await _closeView();
+              await _stop();
+              exit(0);
+            }
             if (ready.isCompleted) return;
             final url = parseDesktopLaunchLine(line);
             if (url != null) ready.complete(url);
@@ -275,7 +283,7 @@ class _DesktopHomeState extends State<DesktopHome> {
           if (mounted) setState(() => _phase = '正在准备工作区窗口…');
         }),
         desktopChannel.invokeMethod<void>('prepareWorkspace').then((_) {
-          if (identical(_host, host)) record('WebView2 ready');
+          if (identical(_host, host)) record('$_webViewName ready');
         }),
       ], eagerError: true).timeout(remaining());
       if (!mounted || !identical(host, _host)) return;
@@ -287,6 +295,7 @@ class _DesktopHomeState extends State<DesktopHome> {
     } catch (error) {
       if (mounted) {
         final reason = switch (error) {
+          MissingPluginException _ => '桌面窗口接口不可用，请重新安装完整的应用。',
           PlatformException e => e.message ?? '工作区打开失败。',
           TimeoutException _ => '启动超时，最后阶段：$_phase',
           FileSystemException e =>

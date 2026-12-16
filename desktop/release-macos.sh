@@ -111,6 +111,29 @@ sign() {
   codesign "${args[@]}" "$path"
 }
 
+SETUP="$STAGE/LearnGraph 安装与卸载.app"
+mkdir -p "$SETUP/Contents/MacOS"
+if [[ -x "$APP/Contents/Helpers/LearnGraphSetup" ]]; then
+  cp "$APP/Contents/Helpers/LearnGraphSetup" "$SETUP/Contents/MacOS/LearnGraphSetup"
+else
+  # --app may reference an earlier bundle built without the menu helper.
+  MACOSX_DEPLOYMENT_TARGET=12.0 xcrun swiftc -O "$DESKTOP/macos/Setup.swift" -o "$SETUP/Contents/MacOS/LearnGraphSetup"
+fi
+cat > "$SETUP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.learngraph.desktop.setup</string>
+  <key>CFBundleExecutable</key><string>LearnGraphSetup</string>
+  <key>CFBundleName</key><string>LearnGraph 安装与卸载</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+</dict></plist>
+EOF
+plutil -lint "$SETUP/Contents/Info.plist"
+sign "$SETUP"
+codesign --verify --strict --verbose=2 "$SETUP"
+
 echo "Signing nested Mach-O code..."
 while IFS= read -r -d '' file; do
   if file -b "$file" | grep -q 'Mach-O'; then
@@ -126,6 +149,7 @@ done < <(find "$APP/Contents/Frameworks" -depth -type d -name '*.framework' -pri
 echo "Signing the app bundle..."
 sign "$APP" "$ENTITLEMENTS"
 codesign --verify --deep --strict --verbose=2 "$APP"
+"$APP/Contents/Resources/desktop-host/python/bin/python3" -I -B "$ROOT/docker/sqlite/runtime.py" verify
 
 if [[ "$ad_hoc" -eq 0 && "$skip_notarize" -eq 0 ]]; then
   [[ "$(xcrun --find notarytool 2>/dev/null || true)" != "" ]] || {
@@ -161,11 +185,14 @@ if [[ "$ad_hoc" -eq 0 && "$skip_notarize" -eq 0 ]]; then
     fi
   }
 
-  ditto -c -k --keepParent "$APP" "$ZIP"
-  notarize "$ZIP"
-  xcrun stapler staple "$APP"
-  xcrun stapler validate "$APP"
-  spctl --assess --type execute --verbose=4 "$APP"
+  for bundle in "$APP" "$SETUP"; do
+    ditto -c -k --keepParent "$bundle" "$ZIP"
+    notarize "$ZIP"
+    rm -f "$ZIP"
+    xcrun stapler staple "$bundle"
+    xcrun stapler validate "$bundle"
+    spctl --assess --type execute --verbose=4 "$bundle"
+  done
 fi
 
 echo "Creating DMG..."

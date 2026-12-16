@@ -138,3 +138,13 @@ body:has(.workspace-shell--graph-open):has(.chat-image-lightbox) [data-slot="dia
   color: var(--muted-foreground);
   font-size: 12px;
 }
+.native-text-editor { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.native-text-editor > .right-rail-files__preview-body { flex: 1; min-height: 0; }
+.native-text-editor__bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--border); }
+.native-text-editor__modes { display: flex; gap: 2px; padding: 3px; border-radius: 8px; background: var(--muted); }
+.native-text-editor__modes button { display: flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 6px; color: var(--muted-foreground); font-size: 12px; }
+.native-text-editor__modes button[aria-pressed="true"] { background: var(--background); color: var(--foreground); box-shadow: 0 1px 3px #0001; }
+.native-text-editor__modes svg { height: 14px; width: 14px; }
+.native-text-editor__bar small { color: var(--muted-foreground); font-size: 11px; }
+.native-text-editor__error { font-size: 12px; color: var(--destructive); overflow-wrap: anywhere; }
+.native-text-editor textarea { width: 100%; flex: 1; min-height: 0; resize: none; border: 0; outline: none; background: var(--background); padding: 14px; color: var(--foreground); font: 13px/1.75 var(--font-mono, monospace); tab-size: 4; }

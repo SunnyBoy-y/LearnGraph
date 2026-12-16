@@ -15,3 +15,8 @@
 .desktop-tree-preview>header strong { min-width:0; font-size:12px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .desktop-tree-attachments { flex-shrink:0; max-height:35%; overflow:auto; border-top:1px solid var(--border); padding:6px 8px; font-size:11px; }
 .desktop-tree-attachments summary { cursor:pointer; padding:4px; color:var(--muted-foreground); }
+
+.desktop-tree-entries li:has(> .desktop-tree-delete) { background: color-mix(in srgb, var(--destructive) 5%, var(--background)); border-radius: 8px; }
+.desktop-tree-delete { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 2px 8px 8px 12px; font-size: 12px; }
+.desktop-tree-delete > span:first-child { margin-inline-end: auto; }
+.desktop-tree-delete [role="alert"] { width: 100%; overflow-wrap: anywhere; }
