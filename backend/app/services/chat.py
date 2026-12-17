@@ -18,7 +18,7 @@ from threading import Lock, Thread
 from typing import Any
 from uuid import uuid4
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -1497,15 +1497,8 @@ class ChatService:
         return file.mime_type.casefold().split(";", 1)[0].strip() in MULTIMODAL_IMAGE_MIME_TYPES
 
     @staticmethod
-    def _validated_multimodal_image_mime(file: FileRecord, content: bytes) -> str:
-        """Decode an image before it can cross the model-provider boundary.
-
-        Upload MIME types are supplied by clients and are useful only as an
-        initial routing hint.  The original bytes are decoded here, immediately
-        before a short-lived data URL is constructed, so a renamed text/binary
-        blob cannot be presented to a remote multimodal model as an image.
-        """
-
+    def _prepare_multimodal_image(file: FileRecord, content: bytes) -> tuple[str, bytes]:
+        """Validate provider input and reduce very large JPEGs during decoding."""
         expected_mime = file.mime_type.casefold().split(";", 1)[0].strip()
         try:
             with Image.open(BytesIO(content)) as image:
@@ -1513,34 +1506,44 @@ class ChatService:
                     (image.format or "").upper()
                 )
                 width, height = image.size
-                if (
-                    detected_mime is None
-                    or width < 1
-                    or height < 1
-                    or width * height > MULTIMODAL_IMAGE_MAX_PIXELS
-                ):
-                    raise ValueError("unsupported or oversized image dimensions")
-                # ``verify`` catches truncated/corrupt image structures.  A
-                # second open/load then exercises the decoder without keeping
-                # a decoded pixel buffer in persistent application state.
+                if detected_mime is None or min(width, height) < 1:
+                    raise ValueError("unsupported image")
+                if detected_mime != expected_mime:
+                    raise AppError(
+                        415, "image_attachment_mime_mismatch",
+                        "The uploaded image bytes do not match the declared MIME type",
+                        {"file_id": file.id, "declared_mime_type": expected_mime},
+                    )
                 image.verify()
             with Image.open(BytesIO(content)) as image:
-                image.load()
-        except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as exc:
+                if width * height > MULTIMODAL_IMAGE_MAX_PIXELS:
+                    # Ask libjpeg for a reduced raster before allocating any pixels.
+                    # Keep Pillow's decompression bomb check and reject unsupported decoders.
+                    if image.format == "JPEG":
+                        image.draft("RGB", (max(1, width // 4), max(1, height // 4)))
+                    if image.width * image.height > MULTIMODAL_IMAGE_MAX_PIXELS:
+                        raise Image.DecompressionBombError("Image cannot be reduced safely")
+                    image.load()
+                    preview = ImageOps.exif_transpose(image).convert("RGB")
+                    preview.thumbnail((4096, 4096), Image.Resampling.LANCZOS)
+                    buffer = BytesIO()
+                    preview.save(buffer, format="JPEG", quality=92)
+                    content = buffer.getvalue()
+                else:
+                    image.load()
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
             raise AppError(
-                415,
-                "invalid_image_attachment",
-                "The uploaded image bytes could not be decoded safely",
+                413, "image_attachment_too_large",
+                f"图片 {file.original_name} 分辨率过高，请缩小到 8000 万像素以内后重试。",
+                {"file_id": file.id, "max_pixels": MULTIMODAL_IMAGE_MAX_PIXELS},
+            ) from exc
+        except (UnidentifiedImageError, OSError, ValueError, SyntaxError) as exc:
+            raise AppError(
+                415, "invalid_image_attachment",
+                f"图片 {file.original_name} 无法解码，请重新导出后上传。",
                 {"file_id": file.id},
             ) from exc
-        if detected_mime != expected_mime:
-            raise AppError(
-                415,
-                "image_attachment_mime_mismatch",
-                "The uploaded image bytes do not match the declared MIME type",
-                {"file_id": file.id, "declared_mime_type": expected_mime},
-            )
-        return detected_mime
+        return detected_mime, content
 
     def _attached_files(self, file_ids: list[str]) -> list[FileRecord]:
         if not file_ids:
@@ -1849,7 +1852,7 @@ class ChatService:
                     "Image attachments must be 32 MiB or smaller for direct model input",
                     {"file_id": file.id, "max_bytes": MULTIMODAL_IMAGE_MAX_BYTES},
                 )
-            mime_type = self._validated_multimodal_image_mime(file, content)
+            mime_type, content = self._prepare_multimodal_image(file, content)
             encoded = base64.b64encode(content).decode("ascii")
             parts.append(
                 {

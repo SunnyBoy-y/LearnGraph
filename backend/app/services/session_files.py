@@ -240,6 +240,9 @@ def collect_session_files(
         entries = {key: item for key, item in entries.items() if not item.get("path")}
         for item in directory_files(root):
             entries[f"path:{item['path']}"] = item
+    for item in entries.values():
+        if scope.key.startswith('project:') and item['path']:
+            item['filename'] = item['path'].rsplit('/', 1)[-1]
     return sorted(entries.values(), key=lambda item: item["created_at"] or "")
 
 

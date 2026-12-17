@@ -101,3 +101,63 @@ def test_session_file_preview_reads_only_scoped_persisted_content(client, regist
         assert client.get(prefix + '/archive', params={**params, 'entry': 2}, headers=headers).status_code == 404
         assert client.get(prefix + '/archive', params={**params, 'entry': 3}, headers=headers).status_code == 413
         assert client.get(prefix + '/archive', params={**params, 'entry': 0, 'revision': 'stale'}, headers=headers).status_code == 409
+
+
+def test_docker_project_file_actions(client, register_user, auth_headers, monkeypatch):
+    from app.domain.models import ChatSession, Project
+    from app.services import project_files
+
+    token, workspace, _, _ = register_user()
+    headers = auth_headers(token, workspace)
+    sessions = [client.post('/api/v1/sessions', headers=headers, json={'title': title}).json()['id']
+                for title in ('First', 'Second', 'Standalone')]
+    with SessionLocal() as db:
+        project = Project(workspace_id=workspace, title='Test')
+        db.add(project)
+        db.flush()
+        for sid in sessions[:2]:
+            db.get(ChatSession, sid).project_id = project.id
+        db.commit()
+    first, second, other = [f'/api/v1/sessions/{sid}/files/project-tree' for sid in sessions]
+    monkeypatch.setattr(project_files, 'running_in_container', lambda: False)
+    assert client.get(first, headers=headers).status_code == 404
+    monkeypatch.setattr(project_files, 'running_in_container', lambda: True)
+    folder = {'operation': 'mkdir', 'path': '复习'}
+    assert client.post(other, headers=headers, json=folder).status_code == 404
+    assert client.post(first, headers=headers, json=folder).status_code == 200
+    assert client.get(second, headers=headers).json()['folders'] == ['复习']
+    assert client.post(first, headers=headers, json=folder).status_code == 409
+    assert client.post(first, headers=headers, json=dict(folder, path='../bad')).status_code == 422
+    upload = client.post('/api/v1/files?source=chat_attachment', headers=headers,
+                         files={'file': ('notes.txt', b'hello', 'text/plain')})
+    file_id = upload.json()['id']
+    attach = {'operation': 'attach', 'file_id': file_id, 'path': 'notes.txt'}
+    response = client.post(first, headers=headers, json=attach)
+    assert response.status_code == 200, response.text
+    move = dict(attach, operation='move', previous_path='notes.txt', path='复习/笔记.txt')
+    response = client.post(second, headers=headers, json=move)
+    assert response.status_code == 200, response.text
+    assert client.post(first, headers=headers, json=move).status_code == 409
+    item, = client.get(first, headers=headers).json()['files']
+    assert item['filename'] == '笔记.txt' and item['file_id'] == file_id
+    assert client.get(first.replace('project-tree', 'workspace-content'), headers=headers,
+                      params={'path': item['path']}).content == b'hello'
+
+
+def test_large_jpeg_reduced_before_model_input(monkeypatch):
+    from types import SimpleNamespace
+    from PIL import Image
+    from app.services import chat
+    from app.core.errors import AppError
+    import pytest
+
+    monkeypatch.setattr(chat, 'MULTIMODAL_IMAGE_MAX_PIXELS', 100_000)
+    original = BytesIO()
+    Image.new('RGB', (1024, 768)).save(original, format='JPEG')
+    file = SimpleNamespace(id='test', mime_type='image/jpeg', original_name='map.jpg')
+    mime, data = chat.ChatService._prepare_multimodal_image(file, original.getvalue())
+    assert mime == 'image/jpeg'
+    assert Image.open(BytesIO(data)).size == (256, 192)
+    with pytest.raises(AppError) as error:
+        chat.ChatService._prepare_multimodal_image(file, original.getvalue()[:-100])
+    assert error.value.code == 'invalid_image_attachment'

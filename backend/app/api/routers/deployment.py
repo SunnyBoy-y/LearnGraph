@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Response
 
 from app.api.deps import AppSettings, DB
+from app.services import project_files
 from app.core.admin_setup import admin_setup_complete
 
 router = APIRouter(tags=["deployment"])
@@ -18,6 +19,7 @@ def deployment_profile(settings: AppSettings, db: DB, response: Response) -> dic
     response.headers["Cache-Control"] = "no-store"
     setup_required = not admin_setup_complete(db)
     return {
+        "project_file_management": project_files.available(settings),
         "deployment_profile": settings.deployment_profile,
         "single_user": False,
         "registration_enabled": True,

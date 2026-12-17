@@ -42,6 +42,7 @@ from app.core.admission import (
     snapshot_admission_metrics,
 )
 from app.core.errors import AppError
+from app.services.project_files import ProjectFileAction, ProjectFiles
 from app.services.location import LocationPreferences, LocationRequest, LocationResolver, WeatherLocationRequest, location_preference_key
 from app.services.user_preferences import WorkspaceUserPreferences
 from app.repositories.domain import SessionRepository
@@ -1504,6 +1505,21 @@ def list_session_files(
             include_native=include_native,
         )
     ]
+
+
+@router.get('/{session_id}/files/project-tree')
+def project_file_tree(session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    require_session_access(session_id, 'read', db, context)
+    tree = ProjectFiles(db, context, settings, session_id, write=False)
+    return {'folders': sorted(tree.folders), 'can_write': tree.can_write,
+            'files': [SessionFileView.model_validate(item) for item in tree.files]}
+
+
+@router.post('/{session_id}/files/project-tree')
+def change_project_tree(session_id: str, action: ProjectFileAction, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    require_session_access(session_id, 'write', db, context)
+    ProjectFiles(db, context, settings, session_id, write=True).perform(action)
+    return {'ok': True}
 
 
 def require_workspace_file_access(scope: str, db: DB, context: CurrentWorkspace, settings: AppSettings) -> None:
