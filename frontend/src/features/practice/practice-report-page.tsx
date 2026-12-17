@@ -55,7 +55,7 @@ export function PracticeReportPage() {
       navigate(`/w/${workspaceId}/practice/session/${view.session.id}`);
     },
     onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "无法开始练习"),
+      toast.error(error instanceof Error ? error : "无法开始练习"),
   });
 
   if (report.isPending) {

@@ -216,7 +216,7 @@ export function MemoryReport({
         <div className="flex items-start gap-2 border-b border-primary/15 bg-primary/[0.04] px-6 py-2.5 text-xs leading-5 text-muted-foreground sm:px-10">
           <Sparkles className="mt-0.5 size-3.5 shrink-0 text-primary" />
           <span>
-            当前为原子快照：还没有配置记忆摘要模型，先把每条记忆清晰列出。配置提取/摘要模型后，可在右上角菜单中刷新摘要。
+            当前显示原始记忆。配置摘要模型后，点击右上角的「刷新摘要」即可查看整理后的记忆。
           </span>
         </div>
       ) : null}

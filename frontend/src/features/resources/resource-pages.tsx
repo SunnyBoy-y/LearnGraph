@@ -684,7 +684,7 @@ function SourcesPageContent() {
   };
   const download = useMutation({
     mutationFn: downloadFile,
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const batchDownload = useMutation({
     mutationFn: async (selected: FileRecord[]) => {
@@ -714,7 +714,7 @@ function SourcesPageContent() {
       const blob = await archive.close();
       return result.completed > 0 ? blob : undefined;
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const openBatchDownload = (selected: FileRecord[]) => {
     batchDownload.reset();
@@ -730,7 +730,7 @@ function SourcesPageContent() {
   const parse = useMutation({
     mutationFn: async (fileId: string) => pollParseJob(await parseFile(fileId)),
     onSuccess: () => toast.success("解析任务已完成"),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSettled: async (_job, _error, fileId) => {
       await Promise.all([invalidateFileIndex(fileId), queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") })]);
     },
@@ -777,7 +777,7 @@ function SourcesPageContent() {
         queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files-storage-summary") }),
       ]);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const batchFileIds = useMemo(
     () => Array.from(selectedFileIds),
@@ -805,7 +805,7 @@ function SourcesPageContent() {
         queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files-storage-summary") }),
       ]);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const sourceDeleteImpact = useQuery({
     enabled: Boolean(sourceDeleteTarget),
@@ -831,7 +831,7 @@ function SourcesPageContent() {
         queryClient.invalidateQueries({ queryKey: ["source-links"] }),
       ]);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   useEffect(() => {
@@ -1057,7 +1057,7 @@ function SourcesPageContent() {
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
       toast.success("文件已重命名");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const currentIndexItems = useMemo(() => new Map(indexItems.map((item) => [item.id, item])), [indexItems]);
@@ -1872,6 +1872,7 @@ function SourcesPageContent() {
             onDropLibraryFiles={(ids) =>
               setChatFileIds((current) => [...new Set([...current, ...ids])])
             }
+            processingFiles={activeFileIds}
             onIndexFile={(file) => {
               if (!indexBusy && canIndex(file)) parse.mutate(file.id);
               else setDiagnosticFile(file);
@@ -1985,7 +1986,7 @@ function SourcesPageContent() {
                   await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
                   toast.success(`已上传并添加 ${uploadedIds.length} 个文件`);
                 } catch (error) {
-                  toast.error(error instanceof Error ? `上传失败：${error.message}` : translateUi("上传失败", "Upload failed"));
+                  toast.error(error instanceof Error ? error : translateUi("上传失败", "Upload failed"), { errorSummary: translateUi("上传失败", "Upload failed") });
                 } finally {
                   setUploadingChatFile(false);
                 }
@@ -2319,7 +2320,7 @@ function WebSourcesSection({
       else if (deleted.length > 0) toast.warning(`已删除 ${deleted.length} 条网页资料，${failed} 条失败`);
       else toast.error("批量删除网页资料失败");
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "批量删除网页资料失败"),
+    onError: (error) => toast.error(error instanceof Error ? error : "批量删除网页资料失败"),
   });
 
   const allFilteredIds = useMemo(() => filtered.map((item) => item.id), [filtered]);
@@ -2525,7 +2526,7 @@ export function SearchPage() {
           : [updated],
       );
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "网页抓取权限更新失败"),
+    onError: (error) => toast.error(error instanceof Error ? error : "网页抓取权限更新失败"),
   });
   const search = useMutation({
     mutationFn: () => searchWeb({ query, max_results: 6 }),
@@ -2537,7 +2538,7 @@ export function SearchPage() {
       setSaved(source);
       toast.success("已保存到资料库，请选择关联目标");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const fetchUrl = useMutation({
     mutationFn: () => fetchSource(query.trim()),
@@ -2545,7 +2546,7 @@ export function SearchPage() {
       setSaved(source);
       toast.success("全文已抓取并保存，请选择关联目标");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   function submit(event: FormEvent) {
     event.preventDefault();

@@ -126,7 +126,7 @@ export function DesktopFileExplorer({workspaceId, sessionId, draftProjectId, onO
   const [hidden,setHidden]=useState(false)
   const root=useDirectory(workspaceId,id,'',hidden,Boolean(id))
   const reveal=useMutation({mutationFn:(path:string)=>path ? openNativeDirectory(id, path) : openNativeDirectory(id),
-    onError:(error:Error)=>toast.error(error.message)})
+    onError:(error:Error)=>toast.error(error)})
   const attachments=useQuery({queryKey:['workspaces',workspaceId,'sessions',savedSessionId,'files','attachments'],
     queryFn:({signal})=>getDesktopAttachments(savedSessionId,{signal}),enabled:Boolean(savedSessionId),staleTime:10000,refetchInterval:10000})
   const scope=root.data?.pages[0]?.scope_key??id

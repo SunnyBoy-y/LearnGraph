@@ -148,7 +148,7 @@ function MemoryInjectionPanel({
       }
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'memory') })
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
   const contextSummary = useQuery({
     queryKey: workspaceQueryKey(workspaceId, 'memory', 'context-summary', sessionId),
@@ -176,7 +176,7 @@ function MemoryInjectionPanel({
         toast.info(`未生成摘要：${result.status}`)
       }
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const extractionBlocked = policy.data && !policy.data.effective_learning_enabled
@@ -329,7 +329,7 @@ function RetentionMaintenanceCard({ workspaceId }: { workspaceId: string }) {
         queryKey: workspaceQueryKey(workspaceId, 'memory'),
       })
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   return (
@@ -388,7 +388,7 @@ function GoalMemoryToolsCard({ goals, workspaceId }: { goals: Goal[]; workspaceI
       })
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'goals') })
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   return (

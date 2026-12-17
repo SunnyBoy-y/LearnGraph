@@ -60,7 +60,7 @@ it('keeps the app version available when the updater is offline', async () => {
   vi.mocked(getUpdateStatus).mockRejectedValue(new Error('offline'))
   mount()
   fireEvent.click(await screen.findByRole('button', { name: '版本与更新：v0.5' }))
-  expect(await screen.findByText('暂时无法获取更新状态，请稍后重试。')).toBeInTheDocument()
+  expect(await screen.findByText('检查更新失败，请重试')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '立即更新' })).toBeNull()
 })
 it.each(['setup','portable'] as const)('opens the matching %s link without submitting Docker jobs', async mode => {
@@ -87,7 +87,7 @@ it('requires confirmation of the pinned source when a published release has no i
     latest: { ...status.latest!, source_revision } })
   mount()
   fireEvent.click(await screen.findByRole('button', { name: /有新版本可用/ }))
-  fireEvent.click(screen.getByRole('button', { name: '构建并更新' }))
+  fireEvent.click(screen.getByRole('button', { name: '立即更新' }))
   expect(screen.getByText(source_revision.slice(0, 12))).toBeInTheDocument()
   expect(startUpdate).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: '确认更新' }))
@@ -97,9 +97,9 @@ it('prevents duplicate updates during an active job', async () => {
   vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, jobs: [{ id: 'job', status: 'applying', kind: 'update', message: '正在替换容器', created_at: '', target_version: 'v0.6' }] })
   mount()
   fireEvent.click(await screen.findByRole('button', { name: /有新版本可用/ }))
-  expect(screen.getByRole('button', { name: '正在更新…' })).toBeDisabled()
+  expect(screen.getByRole('progressbar')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: '检查更新' })).toBeDisabled()
-  expect(screen.getByRole('status')).toHaveTextContent('正在替换容器')
+  expect(screen.getByRole('status')).toHaveTextContent('正在更新，请稍候')
 })
 
 it('defaults to backup and allows skipping it for one manual update', async () => {
@@ -113,4 +113,15 @@ it('defaults to backup and allows skipping it for one manual update', async () =
   expect(screen.getByText(/本次将跳过备份/)).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: '确认更新' }))
   await waitFor(() => expect(startUpdate).toHaveBeenCalledWith({ version: status.latest!.version, backup_before_update: false }, expect.anything()))
+})
+
+it('keeps older releases and historical failures out of the current result', async () => {
+  vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, current: {version: 'v0.10.0'}, has_update: false,
+    jobs: [{id: 'old', kind: 'update', status: 'failed', message: 'Compose error', target_version: 'v0.6', created_at: ''}] })
+  mount()
+  fireEvent.click(await screen.findByRole('button', {name: '版本与更新：v0.10.0'}))
+  expect(await screen.findByText('暂无可用更新')).toBeVisible()
+  expect(screen.getByText(/Compose error/)).not.toBeVisible()
+  fireEvent.click(screen.getByText('查看详情'))
+  expect(screen.getByText(/Compose error/)).toBeVisible()
 })

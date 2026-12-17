@@ -211,7 +211,7 @@ export function SessionPageSentinel({ scope, navigator, direction = 'next' }: {
   return <div ref={element} className="sidebar-page-sentinel" aria-live="polite" aria-busy={pending}>
     {failed ? <button type="button" onClick={() => void navigator.load(scope, direction, true)}>{translateUi("加载失败，点击重试", "Failed to load. Click to retry")}</button>
       : pending ? <span role="status">{translateUi("加载中…", "Loading…")}</span>
-      : hasMore ? <button type="button" onClick={() => void load(scope, direction)}>{direction === 'previous' ? translateUi("加载较新的会话", "Load newer conversations") : scope.ungrouped ? translateUi("展开更多最近会话", "Show more recent conversations") : translateUi("加载更多", "Load more")}</button>
-      : state?.data?.pages.every(page => page.items.length === 0) ? <span>{translateUi("暂无会话", "No conversations yet")}</span> : null}
+      : hasMore ? <button type="button" onClick={() => void load(scope, direction)}>{direction === 'previous' ? translateUi("加载较新的对话", "Load newer conversations") : scope.ungrouped ? translateUi("展开更多最近对话", "Show more recent conversations") : translateUi("加载更多", "Load more")}</button>
+      : state?.data?.pages.every(page => page.items.length === 0) ? <span>{translateUi("暂无对话", "No conversations yet")}</span> : null}
   </div>
 }

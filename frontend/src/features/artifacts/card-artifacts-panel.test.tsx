@@ -128,7 +128,7 @@ describe('Artifact Gallery CardArtifactsPanel', () => {
     expect(await screen.findByRole('menuitem', { name: '详情与版本' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: '重命名' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: '跳转到来源会话' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: '删除' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '删除整个产物' })).toBeInTheDocument()
   })
 
   it('renders pure SVG directly as img and opens zoomable viewer on click', async () => {

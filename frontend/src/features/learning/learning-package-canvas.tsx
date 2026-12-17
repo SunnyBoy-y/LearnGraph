@@ -605,7 +605,7 @@ function LearningPackageCanvasContent({
     mutationFn: () => learningApi.start(nodeId!),
     onMutate: () => client.cancelQueries({queryKey: workspaceQueryKey(workspaceId, "learning-page", nodeId ?? "")}),
     onSuccess: setEnrollment,
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
   const build = useMutation({
     mutationFn: () => query.data?.build?.status === "failed"
@@ -618,7 +618,7 @@ function LearningPackageCanvasContent({
       );
       void query.refetch();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
   const progress = useMutation({
     onMutate: () => client.cancelQueries({queryKey: workspaceQueryKey(workspaceId, "learning-page", nodeId ?? "")}),
@@ -631,7 +631,7 @@ function LearningPackageCanvasContent({
     },
     onSuccess: setEnrollment,
     onError: (error: Error) => {
-      toast.error(error.message);
+      toast.error(error);
       void query.refetch();
     },
   });

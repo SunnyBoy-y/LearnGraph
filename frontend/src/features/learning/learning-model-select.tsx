@@ -83,7 +83,7 @@ export function LearningModelSelect({
       ]);
       toast.success("教学包生成模型已更新");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   if (!settingsEditor) {

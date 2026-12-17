@@ -207,7 +207,7 @@ export function ExtensionsOverviewPanel({
       toast.success("插件状态已更新");
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "plugins") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const installedPlugins = useMemo(
     () => (plugins.data ?? []).filter((plugin) => plugin.plugin_type !== "agent_subapp"),
@@ -229,7 +229,7 @@ export function ExtensionsOverviewPanel({
       else if (updated.length > 0) toast.warning(`已${enabled ? translateUi("启用", "Enable") : translateUi("停用", "Disable")} ${updated.length} 个插件，${failed} 个失败`);
       else toast.error("批量更新插件状态失败");
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "批量更新插件状态失败"),
+    onError: (error) => toast.error(error instanceof Error ? error : "批量更新插件状态失败"),
   });
   const pluginBusy = toggle.isPending || batchTogglePlugins.isPending;
 
@@ -873,7 +873,7 @@ function ToolsWorkspace({
       toast.success("Skill 已安装，请明确授权后使用");
       refresh();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const [editingSkillId, setEditingSkillId] = useState<string | null>(null);
   const [skillSearch, setSkillSearch] = useState("");
@@ -895,7 +895,7 @@ function ToolsWorkspace({
       setDeleteConfirmation("");
       setDeletePassword("");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const confirmSkillDeleteMutation = useMutation({
     mutationFn: () => {
@@ -915,7 +915,7 @@ function ToolsWorkspace({
       setDeletePassword("");
       refresh();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const { confirm, dialog } = useActionConfirmation();
   const updateCheckMutation = useMutation({
@@ -938,7 +938,7 @@ function ToolsWorkspace({
         run: () => upgradeSkillMutation.mutate(result.skill_id),
       });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const upgradeSkillMutation = useMutation({
     mutationFn: upgradeSkill,
@@ -946,7 +946,7 @@ function ToolsWorkspace({
       toast.success(`已升级到 ${skill.version}，请重新授权`);
       refresh();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const capabilityRefresh = useMutation({
     mutationFn: (serverId: string) => refreshMcpServer(serverId, isDesktop),
@@ -958,7 +958,7 @@ function ToolsWorkspace({
       );
       refresh();
     },
-    onError: (error) => { toast.error(error.message); refresh(); },
+    onError: (error) => { toast.error(error); refresh(); },
   });
   const deleteMcpMutation = useMutation({
     mutationFn: deleteMcpServer,
@@ -966,7 +966,7 @@ function ToolsWorkspace({
       toast.success("MCP Server 已删除");
       refresh();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const decide = useMutation({
     mutationFn: ({
@@ -993,7 +993,7 @@ function ToolsWorkspace({
       toast.success(`权限决定已保存：${decisionLabel}`);
       refresh();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const invokeMcp = useMutation({
     mutationFn: ({
@@ -1013,7 +1013,7 @@ function ToolsWorkspace({
       toast.success(`Skill 调用已记录：${invocation.status}`);
       refresh();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const revoke = useMutation({
     mutationFn: ({
@@ -1030,7 +1030,7 @@ function ToolsWorkspace({
       toast.success("授权与启用状态已撤销");
       refresh();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const filteredServers = useMemo(() => {
     const list = servers.data ?? [];

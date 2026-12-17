@@ -68,12 +68,12 @@ export function PrimaryDatabaseMigrationPanel() {
   const status = useQuery({ queryKey: key, queryFn: getPrimaryDatabaseMigration, enabled: isSystemAdmin,
     refetchInterval: query => adaptivePollInterval(query.state.data?.active_database === 'postgresql' ? false : 1500) })
   const accept = (value: PrimaryDatabaseMigration) => { queryClient.setQueryData(key, value); void queryClient.invalidateQueries({ queryKey: key }) }
-  const preflight = useMutation({ mutationFn: preflightPrimaryDatabaseMigration, onError: error => toast.error(error.message) })
+  const preflight = useMutation({ mutationFn: preflightPrimaryDatabaseMigration, onError: error => toast.error(error) })
   const start = useMutation({ mutationFn: (currentPassword: string) => startPrimaryDatabaseMigration({ confirm: true, current_password: currentPassword, managed, auto_activate: autoActivate }),
-    onSuccess: value => { accept(value); setPassword('') }, onError: error => toast.error(error.message) })
-  const activate = useMutation({ mutationFn: (currentPassword: string) => activatePrimaryDatabaseMigration(currentPassword), onSuccess: value => { accept(value); setPassword('') }, onError: error => toast.error(error.message) })
-  const cancel = useMutation({ mutationFn: cancelPrimaryDatabaseMigration, onSuccess: accept, onError: error => toast.error(error.message) })
-  const resume = useMutation({ mutationFn: resumePrimaryDatabaseMigration, onSuccess: accept, onError: error => toast.error(error.message) })
+    onSuccess: value => { accept(value); setPassword('') }, onError: error => toast.error(error) })
+  const activate = useMutation({ mutationFn: (currentPassword: string) => activatePrimaryDatabaseMigration(currentPassword), onSuccess: value => { accept(value); setPassword('') }, onError: error => toast.error(error) })
+  const cancel = useMutation({ mutationFn: cancelPrimaryDatabaseMigration, onSuccess: accept, onError: error => toast.error(error) })
+  const resume = useMutation({ mutationFn: resumePrimaryDatabaseMigration, onSuccess: accept, onError: error => toast.error(error) })
   if (!isSystemAdmin) return null
   const job = status.data
   const complete = job?.active_database === 'postgresql' && job.state !== 'RECOVERING'

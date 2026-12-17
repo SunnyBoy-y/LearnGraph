@@ -128,7 +128,7 @@ function memoryProfileErrorText(error: unknown, fallback: string): string | null
     return '记忆模型当前不可用，请到「记忆设置」检查模型配置后重试'
   }
   if (error.code === 'memory_profile_input_budget_exceeded') {
-    return '记忆内容超出了当前模型的报告输入预算，请检查记忆摘要模型的上下文配置'
+    return '内容过多，暂时无法生成报告'
   }
   if (error.code === 'memory_profile_agent_limit') return '本次处理已达到上限，请缩小修改范围后重试'
   if (error.code === 'memory_profile_agent_tools_unavailable') return '所选模型不支持工具调用，请选择支持工具的模型'
@@ -222,7 +222,7 @@ export function MemoryPage() {
       toast.success(`已新增记忆（版本 ${item.revision}）`)
       await refreshMemory()
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
   const update = useMutation({
     mutationFn: ({ id, payload }: { id: string; payload: Parameters<typeof updateMemory>[1] }) =>
@@ -233,7 +233,7 @@ export function MemoryPage() {
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'memory', 'detail', item.id) })
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'memory', 'revisions', item.id) })
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
   const remove = useMutation({
     mutationFn: deleteMemories,
@@ -241,7 +241,7 @@ export function MemoryPage() {
       toast.success(`已删除 ${result.deleted_count} 条记忆${result.recoverable_count ? '，普通记忆 30 分钟内可在回收站恢复' : ''}`)
       await refreshMemory()
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
   const restore = useMutation({
     mutationFn: restoreDeletedMemory,
@@ -249,7 +249,7 @@ export function MemoryPage() {
       toast.success(`已恢复（版本 ${item.revision}）`)
       await refreshMemory()
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
   const restoreMany = useMutation({
     mutationFn: async (ids: string[]) => {
@@ -263,7 +263,7 @@ export function MemoryPage() {
       else if (restored > 0) toast.warning(`已恢复 ${restored} 条记忆，${failed} 条失败`)
       else toast.error('批量恢复记忆失败')
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : '批量恢复记忆失败'),
+    onError: (error) => toast.error(error instanceof Error ? error : '批量恢复记忆失败'),
   })
   const restoreRevision = useMutation({
     mutationFn: ({ id, revision, expectedRevision }: { id: string; revision: number; expectedRevision: number }) =>
@@ -273,7 +273,7 @@ export function MemoryPage() {
       await refreshMemory()
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'memory', 'revisions', item.id) })
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
   const exportArchive = useMutation({
     mutationFn: exportMemoryMarkdown,
@@ -281,7 +281,7 @@ export function MemoryPage() {
       downloadMemoryArchive(blob)
       toast.success('记忆已导出')
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
   const editProfile = useMutation({
     mutationFn: ({ payload, onStep }: {
@@ -315,7 +315,7 @@ export function MemoryPage() {
       // 只提示保持快照模式，配置模型后可一键生成正式报告。
       if (!silent) {
         if (result.status === 'atomic_snapshot') {
-          toast.info('未配置记忆摘要模型，当前保持原子快照；配置后可生成正式报告')
+          toast.info('当前显示原始记忆，配置摘要模型后可生成报告')
         } else if (result.status === 'ready') {
           toast.success('学习记忆报告已整篇重写')
         } else if (result.status === 'empty') {
@@ -361,7 +361,7 @@ export function MemoryPage() {
     },
     onError: (error) => {
       if (error instanceof ApiError && error.code === 'memory_profile_model_unconfigured') {
-        toast.info('未配置记忆提取模型，旧记忆整理暂不可用；配置模型后可迁移为原子记忆')
+        toast.info('请先配置记忆提取模型，再整理旧记忆')
         return
       }
       toast.error(
@@ -381,7 +381,7 @@ export function MemoryPage() {
       toast.success('已移入回收站，30 分钟内可以恢复')
       await refreshMemory()
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const { mutate: triggerRefreshProfile, isPending: isRefreshingProfile } = regenerateProfile

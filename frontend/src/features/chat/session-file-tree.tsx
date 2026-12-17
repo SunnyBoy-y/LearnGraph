@@ -12,31 +12,37 @@ interface FileDirectory {
   files: SessionFile[];
 }
 
-export function SessionFileTree({ files, renderFile }: {
+export function SessionFileTree({ files, renderFile, folders, renderFolderActions }: {
   files: SessionFile[];
+  folders?: string[];
+  renderFolderActions?: (path: string) => ReactNode;
   renderFile: (file: SessionFile, name: string) => ReactNode;
 }) {
   useUiLocale();
   const root = useMemo(() => {
     const root: FileDirectory = { name: "", path: "", directories: new Map(), files: [] };
-    for (const file of files) {
-      const segments = sessionFilePath(file).split("/");
+    function directoryFor(segments: string[]) {
       let directory = root;
-      for (const name of segments.slice(0, -1)) {
+      for (const name of segments) {
         if (!directory.directories.has(name)) {
           directory.directories.set(name, { name, path: `${directory.path}/${name}`, directories: new Map(), files: [] });
         }
         directory = directory.directories.get(name)!;
       }
-      directory.files.push(file);
+      return directory;
+    }
+    for (const folder of folders ?? []) directoryFor(folder.split('/'));
+    for (const file of files) {
+      directoryFor(sessionFilePath(file).split('/').slice(0, -1)).files.push(file);
     }
     return root;
-  }, [files]);
+  }, [files, folders]);
 
   function entries(directory: FileDirectory): ReactNode {
     return <ul className="session-file-tree__entries">
       {[...directory.directories.values()].sort((a, b) => a.name.localeCompare(b.name, uiLocale(), { numeric: true })).map(child => (
         <li key={`directory:${child.path}`}>
+          {renderFolderActions?.(child.path.slice(1))}
           <details className="session-file-tree__directory">
             <summary title={child.path.slice(1)}>
               <Folder className="session-file-tree__folder-closed size-4" />

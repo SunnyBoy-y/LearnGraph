@@ -45,7 +45,7 @@ function useTaskModelSettings() {
     const saveMemoryEnhancement = useMutation({
     onMutate: () => auth.workspaceId,
         mutationFn: (updates: MemoryEnhancementUpdateRequest) => updateMemoryEnhancement(updates, requestOptions),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (view, updates, workspaceId) => {
             if (updates.embedding?.provider_id !== undefined || (updates.embedding?.model_id && updates.embedding.model_id === embeddingModelDraft.trim())) setEmbeddingModelDraft('');
             queryClient.setQueryData(workspaceQueryKey(workspaceId!, "memory-enhancement"), view);
@@ -134,7 +134,7 @@ function useTaskModelSettings() {
             provider_id: string | null;
             model_id: string | null;
         }) => updateSetting(key, { provider_id, model_id }, requestOptions),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (setting, _variables, originKey) => {
             queryClient.setQueryData<WorkspaceSetting[]>(originKey!, (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),
@@ -183,7 +183,7 @@ function useTaskModelSettings() {
                 requestOptions,
             );
         },
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (_updated, _vars, workspaceId) => {
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId!, "providers") });
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId!, "memory-enhancement") });

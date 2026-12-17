@@ -12,7 +12,7 @@ export function DesktopDownload({ data }: { data: UpdateStatus }) {
   const action = useMutation({
     mutationFn: (operation: 'download' | 'install' | 'cancel') => desktopAction(data.latest!.version, operation),
     onSuccess: value => client.setQueryData(['deployment-updates'], value),
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   })
   const transfer = data.transfer?.version === data.latest?.version ? data.transfer : undefined
   const busy = transfer?.state === 'downloading' || transfer?.state === 'installing'

@@ -54,3 +54,67 @@
   .graph-canvas .graph-relation-target .knowledge-node,
   .graph-canvas .react-flow__edge.graph-relation-arrive .react-flow__edge-path { animation: none !important; }
 }
+
+/* Navigation owns the large movement. Nested panes reveal locally without
+   moving focus, the scroll container or any fixed-position descendants. */
+@keyframes lg-pane-reveal {
+  from { opacity: .45; }
+  to { opacity: 1; }
+}
+@keyframes lg-welcome-enter {
+  from { opacity: 0; translate: 0 var(--motion-distance-md); }
+  to { opacity: 1; translate: none; }
+}
+@keyframes lg-dialog-open {
+  from { opacity: 0; transform: translateY(10px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes lg-dialog-close {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(4px) scale(.992); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .new-chat-heading {
+    animation: lg-welcome-enter var(--motion-layout) var(--ease-settle) backwards;
+  }
+
+  .chat-graph-rail__panel[role="tabpanel"]:not([hidden]),
+  [data-slot="tabs-content"][data-state="active"],
+  [data-settings-modal-body] > :first-child:not([data-settings-route-loading]),
+  .right-rail-files__preview-body {
+    animation: lg-pane-reveal var(--motion-normal) var(--ease-micro) backwards;
+  }
+
+  /* Keep Radix's distinct open/close animation names for exit presence.
+     The positioning translate is independent of the animated transform. */
+  :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"])[data-state="open"] {
+    animation: lg-dialog-open var(--motion-dialog) var(--ease-settle) backwards;
+  }
+  :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"])[data-state="closed"] {
+    animation: lg-dialog-close var(--motion-fast) var(--ease-standard) forwards;
+  }
+  :is([data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"])[data-state="open"] {
+    animation-duration: var(--motion-normal);
+    animation-timing-function: var(--ease-micro);
+  }
+  [data-slot="sheet-content"][data-state="open"] {
+    animation-duration: var(--motion-layout);
+    animation-timing-function: var(--ease-settle);
+  }
+  [data-slot="sheet-content"][data-state="closed"] {
+    animation-duration: var(--motion-normal);
+    animation-timing-function: var(--ease-standard);
+  }
+  :is([data-slot="popover-content"], [data-slot="dropdown-menu-content"],
+      [data-slot="dropdown-menu-sub-content"], [data-slot="select-content"],
+      [data-slot="hover-card-content"], [data-slot="tooltip-content"])[data-state="closed"] {
+    animation-duration: var(--motion-control);
+    animation-timing-function: var(--ease-micro);
+  }
+  :is([data-slot="tabs-trigger"], [data-slot="switch-thumb"], [data-slot="checkbox"],
+      [data-slot="radio-group-item"], [data-slot="select-trigger"]) {
+    transition-duration: var(--motion-fast);
+    transition-timing-function: var(--ease-micro);
+  }
+}

@@ -91,7 +91,7 @@ export function ConceptBranchWorkspace({
         toast.success("确认摘要已加入主会话");
       }
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const saveNote = useMutation({
     mutationFn: () => createMemory({
@@ -108,7 +108,7 @@ export function ConceptBranchWorkspace({
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "memory") });
       toast.success("概念解释已保存为笔记");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   if (!effectiveActiveId || !branchSelection) return null;

@@ -179,7 +179,7 @@ function NativeRenderer() {
       let learning: Record<string, unknown> | undefined
       try { learning = JSON.parse(window.sessionStorage.getItem('learngraph:active-learning-node') ?? 'null') ?? undefined } catch { /* Optional contextual storage. */ }
       try { const request = composeRequest(detail, payload.sessionId, learning); if (request) send(request) }
-      catch (error) { toast.error(error instanceof Error ? error.message : '图谱交互失败') }
+      catch (error) { toast.error(error instanceof Error ? error : '图谱交互失败') }
     }
     const openLearning = (event: Event) => {
       const detail = (event as CustomEvent<Record<string, unknown>>).detail

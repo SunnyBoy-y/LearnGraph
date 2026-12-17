@@ -112,6 +112,7 @@ interface DocumentChatPanelProps {
   onClose?: () => void;
   onPickSession?: () => void;
   onRemoveFile?: (id: string) => void;
+  processingFiles?: ReadonlySet<string>;
   onIndexFile?: (file: FileRecord) => void;
   onSendToFullChat?: (content: string, preferences: DocumentChatPreferences) => Promise<void> | void;
   onRemoveEmbeddedImage?: (id: string) => void;
@@ -223,6 +224,7 @@ export function DocumentChatPanel({
   onClose,
   onPickSession,
   onRemoveFile,
+  processingFiles,
   onIndexFile,
   onSendToFullChat,
   onRemoveEmbeddedImage,
@@ -351,7 +353,23 @@ export function DocumentChatPanel({
     return result;
   }, [additionalFiles, file, localUploadedFiles]);
   const visibleFileChips = libraryLayout && referencedFiles.length <= 1 ? [] : referencedFiles;
+  function processingNotice(item: FileRecord) {
+    if (processingFiles?.has(item.id) || ["queued", "running", "processing", "parsing"].includes(item.parse_status)) {
+      return { message: "资料正在处理，请稍候", action: undefined };
+    }
+    if (item.parse_status === "processor_required") return { message: "暂时无法处理此资料", action: "查看详情" };
+    if (item.parse_status === "not_requested") return { message: "请先处理资料", action: "开始处理" };
+    return { message: "资料处理失败", action: "重新处理" };
+  }
+  function showProcessingNotice(item: FileRecord) {
+    const { message, action } = processingNotice(item);
+    if (!action) return toast.info(message);
+    toast.error(message, {
+      action: onIndexFile ? { label: action, onClick: () => onIndexFile(item) } : undefined,
+    });
+  }
   const needsIndex = referencedFiles.find((item) => item.parse_status !== "indexed" && requiresLearningIndex(item.original_name, item.mime_type, item.parse_capability));
+  const notice = needsIndex && processingNotice(needsIndex);
   const messages = useMemo(
     () => [...(history.data ?? []), ...localMessages],
     [history.data, localMessages],
@@ -548,12 +566,14 @@ export function DocumentChatPanel({
         });
       } catch (error) {
         setStatus("error");
-        toast.error(error instanceof Error ? error.message : "无法打开完整对话");
+        toast.error(error instanceof Error ? error : "无法打开完整对话");
       }
       return;
     }
     if (!activeProvider) {
-      toast.error("没有可用的真实模型 Provider，无法发送文档问题。");
+      toast.error("尚未配置可用模型", {
+        action: { label: "去配置", onClick: () => navigate(`/w/${workspaceId}/settings/providers`) },
+      });
       return;
     }
     // 智能体模式：沙箱不可用时降级提示，不阻断文档问答本身。
@@ -571,7 +591,7 @@ export function DocumentChatPanel({
       }
     }
     if (needsIndex && (!allEmbeddedImages.length || selection || referencedFiles.length > 1)) {
-      toast.error(`请先为「${needsIndex.original_name}」建立文档索引。`);
+      showProcessingNotice(needsIndex);
       return;
     }
 
@@ -589,7 +609,7 @@ export function DocumentChatPanel({
         return;
       }
       if (!revisionId) {
-        toast.error("请先为选区所在的文件建立文档索引。");
+        showProcessingNotice(referencedFiles.find((item) => item.id === fileId) ?? file);
         return;
       }
     }
@@ -859,7 +879,7 @@ export function DocumentChatPanel({
         if (terminalFailure) throw new Error(terminalFailure);
         if (attempt === 2) throw transientError ?? new Error("消息流中断");
       }
-      if (!completed) throw new Error(translateUi("消息流结束但没有收到完成事件。", "The message stream ended without a completion event."));
+      if (!completed) throw new Error(translateUi("回答意外中断，请重试", "The response was interrupted. Please try again."));
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "messages", targetSessionId) });
       setLocalMessages([]);
       setStatus("ready");
@@ -889,7 +909,7 @@ export function DocumentChatPanel({
               : message,
           ),
         );
-        toast.error(error instanceof Error ? error.message : "文档对话失败");
+        toast.error(error instanceof Error ? error : "文档对话失败");
       }
     } finally {
       abortRef.current = null;
@@ -904,7 +924,7 @@ export function DocumentChatPanel({
     const streamSessionId = activeStreamSessionId.current || sessionId;
     if (streamSessionId && messageId) {
       await cancelSessionMessage(streamSessionId, messageId).catch((error: Error) =>
-        toast.error(error.message),
+        toast.error(error),
       );
     }
     abortRef.current?.abort();
@@ -1063,7 +1083,7 @@ export function DocumentChatPanel({
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
       toast.success(`已添加 ${documentItems.length} 个文件到对话`);
     } catch (error) {
-      toast.error(error instanceof Error ? `添加附件失败：${error.message}` : "添加附件失败");
+      toast.error(error instanceof Error ? error : "添加附件失败", { errorSummary: "添加附件失败" });
     } finally {
       setUploadingAttachment(false);
     }
@@ -1143,7 +1163,7 @@ export function DocumentChatPanel({
             aria-label="在完整会话画布中打开"
             disabled={busy}
             onClick={() =>
-              void expandToFullChat().catch((error: Error) => toast.error(error.message))
+              void expandToFullChat().catch((error: Error) => toast.error(error))
             }
             size="icon-xs"
             title="在完整会话画布中打开"
@@ -1187,7 +1207,7 @@ export function DocumentChatPanel({
             aria-label="在完整会话画布中打开"
             disabled={busy}
             onClick={() =>
-              void expandToFullChat().catch((error: Error) => toast.error(error.message))
+              void expandToFullChat().catch((error: Error) => toast.error(error))
             }
             size="icon-xs"
             variant="ghost"
@@ -1489,21 +1509,29 @@ export function DocumentChatPanel({
         />
         {!providers.isPending && !activeProvider ? (
           <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-amber-800">
-            <span>没有可用的真实模型 Provider。</span>
+            <span>尚未配置可用模型</span>
             <Button
               onClick={() => navigate(`/w/${workspaceId}/settings/providers`)}
               size="xs"
               type="button"
               variant="outline"
             >
-              配置
+              去配置
             </Button>
           </div>
         ) : null}
         {sessionClosed ? (
           <p className="mb-2 text-[11px] text-muted-foreground">该会话已结束。新建对话后可继续询问。</p>
         ) : null}
-        {needsIndex && onIndexFile ? <Button className="mb-2" size="xs" type="button" variant="outline" onClick={() => onIndexFile(needsIndex)}>建立索引：{needsIndex.original_name}</Button> : null}
+        {needsIndex && notice && (!allEmbeddedImages.length || selection || referencedFiles.length > 1) ? (
+          <div role="status" className="mb-2 flex items-center gap-2 text-xs">
+            <span>{notice.message}</span>
+            {referencedFiles.length > 1 && <span className="min-w-0 truncate" title={needsIndex.original_name}>{needsIndex.original_name}</span>}
+            {notice.action && onIndexFile && (
+              <Button size="xs" type="button" variant="outline" onClick={() => onIndexFile(needsIndex)}>{notice.action}</Button>
+            )}
+          </div>
+        ) : null}
         {allEmbeddedImages.length ? (
           <div className="document-chat-attachments" aria-label="待发送图片">
             {allEmbeddedImages.map((image) => (

@@ -14,7 +14,7 @@ import { chatTab, ensureWorkspaceTabs, launcherTab, moveWorkspaceTab, openWorksp
 
 vi.mock('@/api/sessions', () => ({ createSession: vi.fn() }))
 vi.mock('@/components/resources/file-preview-content', () => ({ FilePreviewContent: () => <p>Preview content</p> }))
-vi.mock('@/api/node-resources', () => ({ getMaterialReadingSummary: vi.fn().mockResolvedValue({ state: {} }), updateMaterialReadingState: vi.fn() }))
+vi.mock('@/api/node-resources', () => ({ getMaterialReadingSummary: vi.fn().mockResolvedValue({ state: {} }), updateMaterialReadingState: vi.fn().mockResolvedValue({}) }))
 vi.mock('@/api/session-browser', () => ({ getSession: vi.fn() }))
 vi.mock('@/api/graphs', () => ({
   listGraphs: vi.fn().mockResolvedValue([
@@ -63,7 +63,8 @@ it.each([false, true])('returns from a file preview to sources without closing o
   const user = userEvent.setup()
   vi.mocked(getFile).mockResolvedValueOnce({ id: 'return-file', original_name: 'return.txt', mime_type: 'text/plain', size_bytes: 12, source_session_id: 'main', storage_status: 'ready' } as Awaited<ReturnType<typeof getFile>>)
   setup('/w/w/chat/main?previewFile=return-file')
-  await screen.findByRole('button', { name: '返回文件资料' })
+  // The first preview loads the file renderer through React.lazy.
+  await screen.findByRole('button', { name: '返回文件资料' }, { timeout: 5000 })
   if (existingLauncher) {
     await user.click(screen.getByRole('button', { name: '打开工作台标签' }))
     await user.click(screen.getByRole('tab', { name: 'return.txt' }))

@@ -28,7 +28,7 @@ export function ProviderBalanceStatus({ providerId }: { providerId: string }) {
   const discover = useMutation({
     mutationFn: () => rediscoverBalance(providerId, { headers: { "X-Workspace-ID": workspaceId } }),
     onSuccess: (value) => { client.setQueryData(key, value); toast.success('已登记一次余额验证；失败后不会自动重试'); },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const value = status.data;
   const busy = discover.isPending || value?.state === 'pending' || value?.state === 'running';

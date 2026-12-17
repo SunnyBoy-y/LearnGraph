@@ -13,6 +13,7 @@ html.dark .sidebar-nav .sidebar-brand .sidebar-brand__mark {
 .sidebar-nav .sidebar-nav__top-actions { display: flex; align-items: center; gap: 0; flex: none; padding-top: 3px; }
 .sidebar-nav .sidebar-nav__top-actions > button,
 .sidebar-nav .sidebar-nav__top-actions > [data-slot='tooltip-trigger'] { width: 30px; height: 32px; flex: none; color: var(--muted-foreground); }
+.sidebar-nav .sidebar-nav__top-actions > [data-sidebar-toggle='collapse'][aria-expanded='true']:not(:hover) { background-color: transparent; }
 .sidebar-nav.is-collapsed .sidebar-nav__top { flex-direction: column; align-items: center; }
 .sidebar-nav.is-collapsed .sidebar-nav__top-actions { padding-top: 0; }
 .sidebar-nav { --lg-sidebar-nav-icon: #737373; }

@@ -50,7 +50,7 @@ import { ComposerStickers } from "@/components/chat/composer-stickers";
 import { finalAnswerUpdate } from "./chat-message-parts";
 import { RailConversationComposer, RailConversationMessage } from "./rail-conversation";
 import { ConversationReferenceCard } from "./conversation-reference-card";
-import { SessionFileTree } from "./session-file-tree";
+import { ProjectFileTree, getProjectTree } from "./project-file-tree";
 import { DesktopFileExplorer } from './desktop-file-explorer';
 import { isNativeDesktop, useDesktopDeployment } from '@/lib/deployment-profile';
 import { sessionFileKey as fileKey, sessionFilePath } from "@/lib/session-files";
@@ -412,7 +412,7 @@ export function SideConversationRail({
       requestAnimationFrame(() => composerRef.current?.focus());
       toast.success(translateUi("已创建侧边会话，可以直接问答", "Side conversation created. You can start chatting"));
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : translateUi("创建侧边对话失败", "Failed to create side conversation")),
+    onError: (error) => toast.error(error instanceof Error ? error : translateUi("创建侧边对话失败", "Failed to create side conversation")),
   });
 
   const ensureExplanationSession = useCallback(async (record: SelectionExplanationRecord): Promise<Session> => {
@@ -478,7 +478,7 @@ export function SideConversationRail({
         try {
           targetSession = await ensureExplanationSession(selection);
         } catch (error) {
-          toast.error(error instanceof Error ? error.message : translateUi("创建解释会话失败", "Failed to create explanation conversation"));
+          toast.error(error instanceof Error ? error : translateUi("创建解释会话失败", "Failed to create explanation conversation"));
           return;
         }
       }
@@ -679,7 +679,7 @@ export function SideConversationRail({
             throw transientError ?? new Error(translateUi("侧边会话消息流中断", "Side conversation stream interrupted"));
           }
         }
-        if (!completed) throw new Error(translateUi("消息流结束但没有收到完成事件", "Stream ended without a completion event"));
+        if (!completed) throw new Error(translateUi("回答意外中断，请重试", "The response was interrupted. Please try again."));
         await queryClient.invalidateQueries({ queryKey: messageKey(sessionId) });
         void queryClient.invalidateQueries({
           queryKey: workspaceQueryKey(workspaceId, "sessions"),
@@ -842,7 +842,7 @@ export function SideConversationRail({
         }
         if (terminalFailure) throw new Error(terminalFailure);
         if (!completed && !controller.signal.aborted) {
-          throw new Error(translateUi("重试消息流结束但没有收到完成事件", "Retry stream ended without a completion event"));
+          throw new Error(translateUi("回答意外中断，请重试", "The response was interrupted. Please try again."));
         }
         await queryClient.invalidateQueries({ queryKey: messageKey(sessionId) });
       } catch (error) {
@@ -1198,7 +1198,7 @@ export function SideConversationRail({
 }
 
 /** Session directory and full-rail preview share the resource document renderer. */
-export function SessionFilePreviewRail(props: {workspaceId:string;sessionId?:string;draftProjectId?:string;onOpenFile?:(sessionId:string,file:SessionFile)=>void}) {
+export function SessionFilePreviewRail(props: {workspaceId:string;projectId?:string | null;sessionId?:string;draftProjectId?:string;onOpenFile?:(sessionId:string,file:SessionFile)=>void}) {
   return <NotesRail key={props.workspaceId} workspaceId={props.workspaceId}><SessionFiles {...props} /></NotesRail>;
 }
 
@@ -1207,14 +1207,16 @@ function SessionFiles(props: Parameters<typeof SessionFilePreviewRail>[0]) {
   if(deployment.isPending&&props.sessionId&&props.sessionId!=='new')return <p role="status">{translateUi('正在读取文件…','Loading files…')}</p>;
   return isNativeDesktop(deployment.data)
     ?<DesktopFileExplorer key={`${props.workspaceId}:${props.sessionId}:${props.draftProjectId ?? ''}`} {...props}/>
-    :<ServerSessionFilePreviewRail {...props}/>;
+    :<ServerSessionFilePreviewRail {...props} projectId={deployment.data?.project_file_management ? props.projectId : null}/>;
 }
 
 function ServerSessionFilePreviewRail({
+  projectId,
   workspaceId,
   sessionId,
   onOpenFile,
 }: {
+  projectId?: string | null;
   workspaceId: string;
   sessionId?: string;
   onOpenFile?: (sessionId: string, file: SessionFile) => void;
@@ -1222,13 +1224,21 @@ function ServerSessionFilePreviewRail({
   useUiLocale();
   const contextMenu = useContextMenu();
   const enabled = Boolean(sessionId && sessionId !== "new");
-  const files = useQuery({
-    queryKey: ["workspaces", workspaceId, "sessions", sessionId, "files"],
+  const key = ["workspaces", workspaceId, "sessions", sessionId, "files"];
+  const tree = useQuery({
+    queryKey: [...key, "project-tree", projectId],
+    queryFn: () => getProjectTree(sessionId!),
+    enabled: enabled && Boolean(projectId),
+    retry: false,
+  });
+  const plainFiles = useQuery({
+    queryKey: key,
     queryFn: () => listSessionFiles(sessionId!),
-    enabled,
+    enabled: enabled && (!projectId || tree.isError),
     staleTime: 10_000,
   });
-  const list = useMemo(() => files.data ?? [], [files.data]);
+  const files = projectId && !tree.isError ? tree : plainFiles;
+  const list = tree.data?.files ?? plainFiles.data ?? [];
   const scope = `${workspaceId}:${sessionId}`;
   const [selection, setSelection] = useState<{ scope: string; key: string } | null>(null);
   const selectedFile = selection?.scope === scope
@@ -1259,7 +1269,7 @@ function ServerSessionFilePreviewRail({
     try {
       await downloadSessionFile(sessionId!, selectedFile);
     } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : translateUi("下载失败", "Download failed"));
+      toast.error(reason instanceof Error ? reason : translateUi("下载失败", "Download failed"));
     } finally { setDownloading(false); }
   }
   if (!enabled) {
@@ -1292,12 +1302,12 @@ function ServerSessionFilePreviewRail({
         <div className="right-rail-empty right-rail-empty--tall"><LoaderCircle className="size-4 animate-spin" />{translateUi("正在读取文件…", "Loading files…")}</div>
       ) : files.isError && !list.length ? (
         <div className="right-rail-empty right-rail-empty--tall is-error">{translateUi("会话文件加载失败，请刷新重试。", "Conversation files failed to load. Refresh and retry.")}</div>
-      ) : !list.length ? (
+      ) : !list.length && !tree.data ? (
         <div className="right-rail-empty right-rail-empty--tall"><ImageIcon className="size-5" /><strong>{translateUi("还没有可预览的文件", "No files to preview yet")}</strong><span>{translateUi("引用资料、生成图片或下载文件后会显示在这里。", "Referenced sources, generated images and downloaded files appear here.")}</span></div>
       ) : (
         <>
           <div className="right-rail-files__list" aria-label={translateUi("文件列表", "File list")} hidden={Boolean(selectedFile)}>
-            <SessionFileTree key={scope} files={list} renderFile={(file, name) => {
+            <ProjectFileTree key={scope} workspaceId={workspaceId} sessionId={sessionId!} tree={tree.data} files={list} renderFile={(file, name) => {
               const { Icon, label } = fileKind(file.filename, file.mime_type);
               return (
                 <button

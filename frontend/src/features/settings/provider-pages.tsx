@@ -472,11 +472,11 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       toast.success(translateUi("Provider 健康探测通过", "Provider health check passed"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const balance = useMutation({
     mutationFn: getProviderBalance,
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const customBalance = useMutation({
     mutationFn: async (provider: Provider) => {
@@ -491,7 +491,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       }
       return outcome;
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   // Automatic remote balance requests are owned by the durable backend worker.
   const discover = useMutation({
@@ -557,7 +557,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       }
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const create = useMutation({
     mutationFn: (payload: Parameters<typeof createProvider>[0]) => createProvider(payload, { headers: { 'X-Workspace-ID': providerWorkspaceId } }),
@@ -571,7 +571,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       }
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const update = useMutation({
     mutationFn: ({
@@ -609,7 +609,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
     },
     onError: (error, variables) => {
       setDefaultModels((current) => { const next = { ...current }; delete next[variables.id]; return next; });
-      toast.error(error.message);
+      toast.error(error);
     },
   });
   // ASR/转写通道「已测试支持模式」标注保存（tested_modes / untested_modes）。
@@ -629,7 +629,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       toast.success(translateUi("转写通道测试标注已更新", "Transcription test status updated"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const updateEndpoint = useMutation({
     mutationFn: ({ id, baseUrl }: { id: string; baseUrl: string }) =>
@@ -639,7 +639,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       toast.success(translateUi("Provider Base URL 已更新", "Provider base URL updated"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const updateHeaders = useMutation({
     mutationFn: ({
@@ -655,7 +655,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       toast.success(translateUi("自定义请求头已更新", "Custom headers updated"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const rotateSecret = useMutation({
     mutationFn: ({ id, apiKey }: { id: string; apiKey: string }) =>
@@ -666,7 +666,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       toast.success(translateUi("Provider Secret 已轮换", "Provider secret rotated"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const remove = useMutation({
     mutationFn: deleteProvider,
@@ -682,7 +682,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
       toast.success(translateUi("Provider 实例已删除", "Provider deleted"));
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const { confirm: confirmProviderBatch, dialog: providerConfirmDialog } = useActionConfirmation();
   const [batchProviderBusy, setBatchProviderBusy] = useState(false);
@@ -3376,7 +3376,7 @@ function ProviderDialog({
       try {
         void completeCreate(buildSpeechProviderPayload(speechDraft, selectedSpeechModel));
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : translateUi("语音 Provider 配置不完整", "Speech provider configuration is incomplete"));
+        toast.error(error instanceof Error ? error : translateUi("语音 Provider 配置不完整", "Speech provider configuration is incomplete"));
       }
       return;
     }
@@ -3395,7 +3395,7 @@ function ProviderDialog({
       extraHeaders = parseExtraHeadersInput(headersText);
     } catch (error) {
       setShowAdvanced(true);
-      toast.error(error instanceof Error ? error.message : translateUi("请求头格式不正确", "Invalid header format"));
+      toast.error(error instanceof Error ? error : translateUi("请求头格式不正确", "Invalid header format"));
       return;
     }
     const capabilities: Record<string, unknown> = {};
@@ -4081,7 +4081,7 @@ export function ModelCapabilitiesDialog({
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
       toast.success(`已添加 ${result.models.length} 个模型，默认未启用，请按需勾选并保存`);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const removeModel = useMutation({
     mutationFn: (modelId: string) => deleteProviderModel(provider.id, modelId),
@@ -4103,7 +4103,7 @@ export function ModelCapabilitiesDialog({
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
       toast.success(`已删除模型 ${result.model_id}`);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const [savingAll, setSavingAll] = useState(false);
   const updateConnection = useMutation({
@@ -4123,7 +4123,7 @@ export function ModelCapabilitiesDialog({
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-balance-status", provider.id) });
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const saveModelStates = useMutation({
     mutationFn: (input: { states: Record<string, boolean> }) =>
@@ -4144,7 +4144,7 @@ export function ModelCapabilitiesDialog({
       onStatesSaved(result);
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const rotateSecretHere = useMutation({
     mutationFn: () => rotateProviderSecret(provider.id, secret),
@@ -4153,7 +4153,7 @@ export function ModelCapabilitiesDialog({
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-balance-status", provider.id) });
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const connectionDraft = { baseUrl, protocolType, headers };
@@ -4187,7 +4187,7 @@ export function ModelCapabilitiesDialog({
       try {
         parseExtraHeadersInput(headers);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : translateUi("请求头格式无效", "Invalid header format"));
+        toast.error(error instanceof Error ? error : translateUi("请求头格式无效", "Invalid header format"));
         return;
       }
     }
@@ -4224,7 +4224,7 @@ export function ModelCapabilitiesDialog({
       const ids = parseModelIds(manualModelId, modelsList.models.map((model) => model.id));
       if (!ids.length) { toast.error(translateUi("没有新的模型ID可添加", "No new model IDs to add")); return; }
       addManualModel.mutate(ids);
-    } catch (error) { toast.error(error instanceof Error ? error.message : translateUi("模型输入无效", "Invalid model input")); }
+    } catch (error) { toast.error(error instanceof Error ? error : translateUi("模型输入无效", "Invalid model input")); }
   }
 
   const overridesRaw = provider.capabilities.models;
@@ -5213,7 +5213,7 @@ export function ModelOverrideDialog({
       );
       toast.success(translateUi("已填入官方默认参数，确认后请保存", "Official defaults filled in. Review and save"));
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const save = useMutation({
     mutationFn: () =>

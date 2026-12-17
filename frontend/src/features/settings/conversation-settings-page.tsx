@@ -31,7 +31,7 @@ function useConversationSettingsPage() {
     const performance = usePerformancePreferences(auth.workspaceId);
     const saveSuggestedPrompts = useMutation({
         mutationFn: (enabled: boolean) => updateSetting(CHAT_SUGGESTED_PROMPTS_SETTING_KEY, { enabled }),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (setting) => {
             queryClient.setQueryData<WorkspaceSetting[]>(settingsQueryKey, (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),
@@ -43,7 +43,7 @@ function useConversationSettingsPage() {
     });
     const saveContextUsage = useMutation({
         mutationFn: (enabled: boolean) => updateSetting(CHAT_CONTEXT_USAGE_SETTING_KEY, { enabled }),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (setting) => {
             queryClient.setQueryData<WorkspaceSetting[]>(settingsQueryKey, (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),
@@ -54,7 +54,7 @@ function useConversationSettingsPage() {
     });
     const saveDefaultResponseMode = useMutation({
         mutationFn: (response_mode: ResponseMode) => updateSetting(CHAT_DEFAULT_RESPONSE_MODE_SETTING_KEY, { response_mode }),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (setting) => {
             queryClient.setQueryData<WorkspaceSetting[]>(settingsQueryKey, (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),
@@ -65,7 +65,7 @@ function useConversationSettingsPage() {
     });
     const saveThinkingChainDefault = useMutation({
         mutationFn: (default_state: "open" | "collapsed") => updateSetting(CHAT_THINKING_CHAIN_DEFAULT_SETTING_KEY, { default_state }),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (setting) => {
             queryClient.setQueryData<WorkspaceSetting[]>(settingsQueryKey, (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),
@@ -81,7 +81,7 @@ function useConversationSettingsPage() {
     });
     const saveMemoryEnhancement = useMutation({
         mutationFn: (updates: MemoryEnhancementUpdateRequest) => updateMemoryEnhancement(updates),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (view) => {
             queryClient.setQueryData(workspaceQueryKey(auth.workspaceId, "memory-enhancement"), view);
             toast.success(view.cache_invalidated
@@ -171,14 +171,14 @@ export function ConversationSettingsPage() {
     return (
         <PageFrame>
             <PageIntro
-                description={translateUi("设置新对话的默认行为、表情反馈与已归档会话。", "Manage new chat defaults, sticker feedback and archived conversations.")}
+                description={translateUi("设置新对话的默认行为、表情反馈与已归档对话。", "Manage new chat defaults, sticker feedback and archived conversations.")}
                 title="对话与学习"
             />
             <SettingsTabs
                 items={[
                     { id: "behavior", label: translateUi("对话行为", "Chat behavior"), content: behaviorContent },
                     { id: "stickers", label: translateUi("表情管理", "Manage stickers"), content: <StickerSettingsPanel /> },
-                    { id: "archived", label: translateUi("已归档会话", "Archived conversations"), content: <ArchivedSessionsPage embedded /> },
+                    { id: "archived", label: translateUi("已归档对话", "Archived conversations"), content: <ArchivedSessionsPage embedded /> },
                 ]}
             />
         </PageFrame>

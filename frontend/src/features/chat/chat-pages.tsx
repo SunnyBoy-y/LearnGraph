@@ -14,6 +14,8 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { motion } from "motion/react";
+import { MOTION_DURATION_MS, MOTION_EASE, usePrefersReducedMotion } from "@/lib/motion";
 import { createPortal } from "react-dom";
 import { createUuid } from "@/lib/uuid";
 import { StickerPicker } from "@/components/chat/sticker-picker";
@@ -26,6 +28,7 @@ import { apiClient } from "@/api/client";
 import { translateSelectionText } from "@/api/sessions";
 import { parseGoalCommand } from "./chat-goal-command";
 import { ChatGoalPanel, chatGoalIsActive, chatGoalKey, useChatGoal } from "./chat-goal-panel";
+import { ChatWidthHandles } from "./chat-width-handles";
 import { useMobileChatViewport } from "./use-mobile-chat-viewport";
 import "./mobile-chat-layout.css";
 import { useLiveChatMessages } from "./use-live-chat-messages";
@@ -746,11 +749,7 @@ function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
         });
         return;
       }
-      toast.success(
-        result.joined_existing
-          ? translateUi("已加入正在进行的沙箱初始化", "Joined the sandbox initialization in progress")
-          : translateUi("沙箱初始化已开始", "Sandbox initialization started"),
-      );
+      toast.info(translateUi("正在准备运行环境", "Preparing the runtime"));
       queryClient.setQueryData(
         workspaceQueryKey(workspaceId, "sandbox-bootstrap-status"),
         result.status,
@@ -2757,6 +2756,7 @@ type WorkbenchCapability = {
 };
 
 function ConversationQuickActions({
+  voiceHint,
   attachDisabled,
   goalActive,
   goalDisabled,
@@ -2775,6 +2775,7 @@ function ConversationQuickActions({
   searchDisabled,
   onPhoto,
 }: {
+  voiceHint?: string;
   attachDisabled: boolean;
   goalActive: boolean;
   goalDisabled: boolean;
@@ -2892,7 +2893,8 @@ function ConversationQuickActions({
             disabled={capability.disabled}
             key={capability.key}
             onClick={capability.onClick}
-            title={capability.title}
+            title={capability.key === "search" ? capability.title : voiceHint ?? capability.title}
+            style={voiceHint && capability.key !== "search" ? { pointerEvents: "auto" } : undefined}
             type="button"
           >
             {capability.icon}
@@ -2962,6 +2964,7 @@ export function ChatCanvasPage() {
   const mentionMenuId = useId();
   const isPhoneLayout = usePhoneLayout();
   const chatCanvasRef = useRef<HTMLDivElement>(null);
+  const reducedMotion = usePrefersReducedMotion();
   useMobileChatViewport(chatCanvasRef, isPhoneLayout);
   const [chatPaneTier, setChatPaneTier] = useState<"wide" | "compact" | "narrow" | "minimal">("wide");
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
@@ -3407,6 +3410,7 @@ export function ChatCanvasPage() {
     voiceSnapshotForGating.textFallback;
   /** Voice mode owns the composer only while its input path still works. */
   const voiceBlocksComposer = voiceModeOpen && !voiceTextFallback;
+  const voiceHint = voiceBlocksComposer ? translateUi("退出语音对话后可用", "Available after exiting voice chat") : undefined;
   // 进入语音模式即自动拨号一次（2026-09-14 修订）。
   //
   // 这根线原来住在 `VoiceOrbDock`：那个组件只在语音模式打开期间挂载，挂载即
@@ -5920,7 +5924,7 @@ export function ChatCanvasPage() {
   const saveAsrHotwords = useMutation({
     mutationFn: (hotwords: AsrHotword[]) =>
       updateSetting(CHAT_ASR_HOTWORDS_SETTING_KEY, hotwords),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: (setting) => {
       queryClient.setQueryData<WorkspaceSetting[]>(
         workspaceQueryKey(workspaceId, "settings"),
@@ -6297,7 +6301,7 @@ export function ChatCanvasPage() {
     }).catch((error: unknown) => {
       if (cancelled) return;
       setVoiceModeOpen(false);
-      toast.error(error instanceof Error ? error.message : translateUi("无法开始语音会话", "Unable to start voice conversation"));
+      toast.error(error instanceof Error ? error : translateUi("无法开始语音会话", "Unable to start voice conversation"));
     });
     return () => { cancelled = true; };
   }, [ensureDraftSession, navigate, rememberCreatedSession, sessionId, voiceModeOpen, workspaceId, conversationResetKey]);
@@ -6964,7 +6968,7 @@ export function ChatCanvasPage() {
                 : message,
             ),
           );
-          toast.error(error instanceof Error ? error.message : translateUi("创建会话失败", "Failed to create conversation"));
+          toast.error(error instanceof Error ? error : translateUi("创建会话失败", "Failed to create conversation"));
           return;
         }
       }
@@ -7395,7 +7399,7 @@ export function ChatCanvasPage() {
           await waitForStreamReconnect(consecutiveFailures - 1, controller.signal);
         }
         await frameQueue.drain();
-        if (!completed) throw new Error(translateUi("消息流结束但没有收到完成事件。", "The message stream ended without a completion event."));
+        if (!completed) throw new Error(translateUi("回答意外中断，请重试", "The response was interrupted. Please try again."));
         if (autoTitlePromise) void autoTitlePromise;
         if (isViewingStream()) setGraphAction("none");
         try {
@@ -8600,7 +8604,7 @@ export function ChatCanvasPage() {
             : translateUi("图谱提案已拒绝，正式图谱未被修改", "Proposal rejected. The published graph is unchanged"),
       );
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const graphReviewPendingRef = useRef(false);
@@ -9640,7 +9644,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       if (text) void submitPrompt({ text, files: [] });
       else toast.message(translateUi("未识别到语音，请重试", "No speech detected. Please retry"));
     } catch (error) {
-      if (!hold.canceled) toast.error(error instanceof Error ? error.message : translateUi("语音转写失败", "Transcription failed"));
+      if (!hold.canceled) toast.error(error instanceof Error ? error : translateUi("语音转写失败", "Transcription failed"));
       hold.handle?.abort();
     } finally {
       hold.canceled = true;
@@ -9732,7 +9736,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       rememberCreatedSession(session);
       navigate(`/w/${workspaceId}/chat/${session.id}`);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const branchEdit = useMutation<
     Session,
@@ -9750,7 +9754,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         state: { pendingPrompt: variables.content },
       });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const reconcileRetryHistory = async (
     sourceSessionId: string,
@@ -10048,7 +10052,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       });
       retryExpectedVersionRef.current = 0;
       setStatus("ready");
-      toast.error(error.message);
+      toast.error(error);
     },
   });
 
@@ -10379,6 +10383,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     return [...commands, ...files];
   }, [libraryFileMentions.data, mentionCandidates, mentionQuery]);
   const showMentionMenu = Boolean(
+    !voiceBlocksComposer &&
     !goalMode &&
       mentionMatch &&
       dismissedMention !== composerText &&
@@ -10562,7 +10567,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           );
         })
         .catch((error: unknown) => {
-          toast.error(error instanceof Error ? error.message : translateUi("取消节点绑定失败", "Failed to unlink node"));
+          toast.error(error instanceof Error ? error : translateUi("取消节点绑定失败", "Failed to unlink node"));
         });
     }
     // Drop the auto-filled “什么是 X？” draft when the user unbinds the node.
@@ -11477,6 +11482,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         </div>
       ) : null}
 
+      {!isPhoneLayout && <ChatWidthHandles canvasRef={chatCanvasRef} />}
       <div
         className={cn("chat-composer-dock", composerEnlarged && "is-enlarged")}
       >
@@ -11753,6 +11759,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           <ComposerStickers onRemove={id => setPendingStickers(current => current.filter(sticker => sticker.id !== id))} stickers={pendingStickers} />
         </div>
         <ConversationQuickActions
+          voiceHint={voiceHint}
           attachDisabled={sessionIsClosed || goalFlow.busy || voiceBlocksComposer}
           onPhoto={handleNativePhoto}
           goalActive={goalMode}
@@ -11788,7 +11795,13 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             !canUseNetworkSearch
           }
         />
-        <div className={cn("chat-composer-anchor", (voiceBarActive || isListening || dictationFinalizing === "transcribing") && "is-dictating")}>
+        {/* Only dock changes move the editor. Typing, wrapping and uploads use normal layout. */}
+        <motion.div
+          className={cn("chat-composer-anchor", (voiceBarActive || isListening || dictationFinalizing === "transcribing") && "is-dictating")}
+          layout={reducedMotion || isPhoneLayout ? false : "position"}
+          layoutDependency={composerEnlarged ? "expanded" : showNewChatWelcome ? "welcome" : "docked"}
+          transition={{ layout: { duration: MOTION_DURATION_MS.layout / 1000, ease: MOTION_EASE.enter } }}
+        >
         {pendingApprovals.length > 0 ? (
           <ToolApprovalBar
             items={pendingApprovals}
@@ -11948,7 +11961,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             </button>
           ) : null}
           <ChatComposerStart>
-            <ComposerActionMenu>
+            <ComposerActionMenu disabledHint={voiceHint}>
                 <DropdownMenuLabel>{translateUi("上下文", "Context")}</DropdownMenuLabel>
                 <PromptInputActionAddAttachments
                   disabled={
@@ -12464,7 +12477,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             ) : null}
           </ChatComposerEnd>
          </PromptInput>
-        </div>
+        </motion.div>
         {composerNotice ? <ComposerFeedback id={`${mentionMenuId}-feedback`} notice={composerNotice} onDismiss={clearComposerNotice} /> : null}
         {(isPhoneLayout || !showNewChatWelcome) && statsAvailable && contextUsage.data ? (
           <ContextUsageStatus
@@ -12729,7 +12742,7 @@ export function VersionsPage() {
       setDraftId(draft.id);
       setDraftContent(draft.content);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const confirm = useMutation({
     mutationFn: () => confirmCompositeDraft(draftId),
@@ -12740,7 +12753,7 @@ export function VersionsPage() {
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "messages", sessionId) });
       void versions.refetch();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   return (
     <PageFrame>

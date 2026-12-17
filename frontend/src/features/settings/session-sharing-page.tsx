@@ -118,9 +118,9 @@ export function SessionSharingPage() {
       );
       await queryClient.invalidateQueries({ queryKey });
       setRevokeTarget(null);
-      toast.success("已取消分享");
+      toast.success("已停止分享");
     },
-    onError: (error: Error) => toast.error(error.message || "取消分享失败"),
+    onError: (error: Error) => toast.error(error, { errorSummary: "停止分享失败" }),
   });
 
   const batchRevoke = useMutation({
@@ -141,11 +141,11 @@ export function SessionSharingPage() {
       );
       await queryClient.invalidateQueries({ queryKey });
       setBatchRevokeOpen(false);
-      if (failed === 0) toast.success(`已取消 ${succeededIds.length} 条分享`);
-      else if (succeededIds.length > 0) toast.warning(`已取消 ${succeededIds.length} 条分享，${failed} 条失败`);
-      else toast.error("批量取消分享失败");
+      if (failed === 0) toast.success(`已停止分享 ${succeededIds.length} 项`);
+      else if (succeededIds.length > 0) toast.warning(`已停止分享 ${succeededIds.length} 项，${failed} 条失败`);
+      else toast.error("批量停止分享失败");
     },
-    onError: (error: Error) => toast.error(error.message || "批量取消分享失败"),
+    onError: (error: Error) => toast.error(error, { errorSummary: "批量停止分享失败" }),
   });
 
   if (shares.isPending) {
@@ -171,7 +171,7 @@ export function SessionSharingPage() {
   return (
     <PageFrame>
       <PageIntro
-        description="统一管理工作区中通过外链分享的会话与产物页面。取消分享会立即让链接失效。"
+        description="统一管理工作区中通过外链分享的会话与产物页面。停止分享会立即让链接失效。"
         eyebrow="Sessions & Sharing"
         title="外部分享管理"
       />
@@ -208,7 +208,7 @@ export function SessionSharingPage() {
 
       <MetricStrip
         items={[
-          { label: "当前分享", value: rows.length, hint: "未取消的分享快照", tone: "info" },
+          { label: "当前分享", value: rows.length, hint: "正在分享的内容", tone: "info" },
           { label: "阅读次数", value: totalViews, hint: "所有当前分享累计", tone: "positive" },
           { label: "可用链接", value: totalLinks, hint: "当前仍可打开", tone: "default" },
         ]}
@@ -276,7 +276,7 @@ export function SessionSharingPage() {
                 variant="destructive"
               >
                 <ShieldOff className="size-3.5" />
-                批量取消分享
+                批量停止分享
               </Button>
               <Button disabled={busy} onClick={selection.clear} size="xs" type="button" variant="ghost">
                 {translateUi("取消选择", "Deselect")}
@@ -352,7 +352,7 @@ export function SessionSharingPage() {
                         </Button>
                       ) : null}
                       <Button
-                        aria-label={`取消分享 ${share.session_title || translateUi("未命名会话", "Untitled chat")}`}
+                        aria-label={`停止分享 ${share.session_title || translateUi("未命名会话", "Untitled chat")}`}
                         disabled={busy}
                         onClick={() => setRevokeTarget(share)}
                         size="sm"
@@ -360,7 +360,7 @@ export function SessionSharingPage() {
                         variant="outline"
                       >
                         <ShieldOff className="size-3.5" />
-                        取消分享
+                        停止分享
                       </Button>
                     </div>
                   </div>
@@ -392,7 +392,7 @@ export function SessionSharingPage() {
                     </div>
                   ) : null}
                   <p className="mt-2 text-[11px] text-muted-foreground/80">
-                    状态：{shareStatus(share)} · 取消后分享记录不会被清除
+                    状态：{shareStatus(share)} · 停止分享后会保留记录
                   </p>
                 </article>
               );
@@ -411,7 +411,7 @@ export function SessionSharingPage() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>取消这条会话分享？</AlertDialogTitle>
+            <AlertDialogTitle>停止分享这条会话？</AlertDialogTitle>
             <AlertDialogDescription>
               “{revokeTarget?.session_title || translateUi("未命名会话", "Untitled chat")}”的所有分享链接会立即失效并从列表中移除。分享快照、阅读次数和记录仍会保留。
             </AlertDialogDescription>
@@ -426,7 +426,7 @@ export function SessionSharingPage() {
               }}
               variant="destructive"
             >
-              {revoke.isPending ? translateUi("取消中…", "Canceling…") : "取消分享"}
+              {revoke.isPending ? translateUi("正在停止分享…", "Stopping…") : "停止分享"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -440,7 +440,7 @@ export function SessionSharingPage() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>批量取消 {selectedShares.length} 条会话分享？</AlertDialogTitle>
+            <AlertDialogTitle>停止分享选中的 {selectedShares.length} 条会话？</AlertDialogTitle>
             <AlertDialogDescription>
               选中的 {selectedShares.length} 条分享链接都会立即失效并移出当前列表；历史快照与审计记录仍会保留。
             </AlertDialogDescription>
@@ -455,7 +455,7 @@ export function SessionSharingPage() {
               }}
               variant="destructive"
             >
-              {batchRevoke.isPending ? translateUi("取消中…", "Canceling…") : `取消 ${selectedShares.length} 条分享`}
+              {batchRevoke.isPending ? translateUi("正在停止分享…", "Stopping…") : `停止分享 ${selectedShares.length} 项`}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

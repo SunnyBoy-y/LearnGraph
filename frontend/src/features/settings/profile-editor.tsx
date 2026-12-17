@@ -34,7 +34,7 @@ export function ProfileEditor() {
       auth.updateProfile(profile);
       toast.success(action.kind === "name" ? "昵称已保存" : "头像已更新");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
   const busy = save.isPending;
 

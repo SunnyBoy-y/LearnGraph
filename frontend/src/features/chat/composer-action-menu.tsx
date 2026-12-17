@@ -10,7 +10,7 @@ const viewportPadding = 8;
 const triggerGap = 4;
 const menuHeightLimit = 470;
 
-export function ComposerActionMenu({ children }: { children: ReactNode }) {
+export function ComposerActionMenu({ children, disabledHint }: { children: ReactNode; disabledHint?: string }) {
   useUiLocale();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -46,12 +46,15 @@ export function ComposerActionMenu({ children }: { children: ReactNode }) {
   }, [open]);
 
   return (
-    <PromptInputActionMenu onOpenChange={setOpen} open={open}>
+    <PromptInputActionMenu onOpenChange={setOpen} open={open && !disabledHint}>
       <PromptInputActionMenuTrigger
         aria-label={translateUi("打开对话功能菜单", "Open conversation actions")}
         className="chat-composer__add"
         ref={triggerRef}
-        tooltip={translateUi("打开功能菜单", "Open actions")}
+        disabled={Boolean(disabledHint)}
+        title={disabledHint}
+        style={disabledHint ? { pointerEvents: "auto" } : undefined}
+        tooltip={disabledHint ?? translateUi("打开功能菜单", "Open actions")}
       />
       <PromptInputActionMenuContent
         className="chat-plus-menu"

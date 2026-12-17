@@ -153,7 +153,7 @@ function ConnectionForm({ server, market, setMarket, close, onChanged }: FormPro
           await approveMcpCommand(saved);
           saved = (await refreshMcpServer(saved.id, true)).server;
         } catch (err) {
-          toast.error(`命令已保存，启动或扫描失败。${(err as Error).message}`);
+          toast.error(err as Error, { errorSummary: "命令已保存，启动或扫描失败" });
           return;
         }
       }
@@ -162,7 +162,7 @@ function ConnectionForm({ server, market, setMarket, close, onChanged }: FormPro
           const result = await connectMcpOAuth(saved.id);
           return result.authorization_url;
         } catch (err) {
-          toast.error(`连接已保存。${(err as Error).message}`);
+          toast.error(err as Error, { errorSummary: "连接已保存" });
           return;
         }
       }
@@ -325,7 +325,7 @@ function ConnectionForm({ server, market, setMarket, close, onChanged }: FormPro
 
 export function McpOAuthButton({ server, onChanged }: { server: MCPServer; onChanged: () => void }) {
   const connect = useMutation({ mutationFn: () => connectMcpOAuth(server.id), onSuccess: onChanged,
-    onError: error => toast.error(error.message) });
+    onError: error => toast.error(error) });
   if (server.auth_mode !== "oauth2.1") return null;
   if (server.oauth_pending && connect.data) return <Button size="xs" asChild>
     <a href={connect.data.authorization_url} target="_blank" rel="noopener noreferrer">前往 OAuth 授权<ExternalLink className="size-3" /></a>

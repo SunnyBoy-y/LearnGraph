@@ -87,7 +87,7 @@ export default function Editor({ initial, compact, onBack, onCopy }: Props) {
       const kind = file.type.split('/')[0]
       const type = kind === 'image' || kind === 'video' || kind === 'audio' ? kind : 'file'
       editor.insertBlocks([{ type, props: { name: record.original_name, url: `lg-file:${record.id}` } }], anchor, 'after')
-    } catch (error) { toast.error((error as Error).message) } finally { setBusy(false) }
+    } catch (error) { toast.error(error as Error) } finally { setBusy(false) }
   }
   async function decide(item: Review, accept: boolean) {
     setBusy(true)
@@ -100,7 +100,7 @@ export default function Editor({ initial, compact, onBack, onCopy }: Props) {
         try { editor.replaceBlocks(editor.document, data.blocks) }
         finally { applyingReview.current = false }
       }
-    } catch (error) { toast.error((error as Error).message) } finally {
+    } catch (error) { toast.error(error as Error) } finally {
       void reviews.refetch()
       setBusy(false)
     }

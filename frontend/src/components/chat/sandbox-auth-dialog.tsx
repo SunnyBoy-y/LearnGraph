@@ -58,7 +58,7 @@ export function SandboxAuthDialog({
       onGranted?.();
       onClose();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   return (

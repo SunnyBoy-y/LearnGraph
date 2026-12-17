@@ -2,6 +2,7 @@ import { apiClient } from "./client";
 
 export interface DeploymentProfile {
   deployment_profile: string;
+  project_file_management?: boolean;
   native_runtime?: 'windows' | 'macos' | null;
   native_project_directories?: boolean;
   single_user: boolean;

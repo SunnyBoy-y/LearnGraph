@@ -130,7 +130,7 @@ export function MemoryGovernancePanel({ memory }: { memory: MemoryEntry }) {
       toast.success('记忆治理策略已更新')
       await refreshAll()
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const supersede = useMutation({
@@ -147,7 +147,7 @@ export function MemoryGovernancePanel({ memory }: { memory: MemoryEntry }) {
       setReplacementContent('')
       await refreshAll()
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const forget = useMutation({
@@ -156,7 +156,7 @@ export function MemoryGovernancePanel({ memory }: { memory: MemoryEntry }) {
       toast.success('已永久忘记；外部投影将在后台持续清理')
       await refreshAll()
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   return (

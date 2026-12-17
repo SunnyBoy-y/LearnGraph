@@ -66,8 +66,8 @@ async function enterBatchMode(trigger = '管理项目分组') {
 describe('sidebar generation status', () => {
   it('opens memory for the conversation whose menu was used', async () => {
     fixture({ 'recent:root': true })
-    await openMenu('更多会话操作 最近阅读')
-    fireEvent.click(screen.getByRole('menuitem', { name: '会话记忆' }))
+    await openMenu('更多对话操作 最近阅读')
+    fireEvent.click(screen.getByRole('menuitem', { name: '对话记忆' }))
     expect(await screen.findByRole('dialog', { name: '最近阅读' })).toHaveTextContent('r1')
   })
 
@@ -141,7 +141,7 @@ describe('sidebar sections', () => {
     expect(title).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByText('TCP 三次握手')).not.toBeInTheDocument()
     expect(props.onSelectSession).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: '在文件夹 计算机网络 中新建会话' }))
+    fireEvent.click(screen.getByRole('button', { name: '在文件夹 计算机网络 中新建对话' }))
     expect(title).toHaveAttribute('aria-expanded', 'true')
     expect(props.onCreateConversation).toHaveBeenCalledExactlyOnceWith('p1')
   })
@@ -217,7 +217,7 @@ describe('sidebar sections', () => {
     fixture()
     expect(screen.getByRole('button', { name: '折叠项目分组' })).toHaveTextContent('项目')
     expect(screen.getByRole('button', { name: '折叠最近分组' })).toHaveTextContent('最近')
-    expect(screen.queryByText('会话', { exact: true })).not.toBeInTheDocument()
+    expect(screen.queryByText('对话', { exact: true })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '新建对话' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /搜索/ })).not.toBeInTheDocument()
     expect(document.querySelector('.lucide-chevron-down, .lucide-chevron-right')).toBeNull()
@@ -290,13 +290,13 @@ describe('sidebar batch management', () => {
   it('offers batch management alongside existing project actions without preselecting items', async () => {
     const { props, selectProject } = fixture()
     await openMenu('管理项目 计算机网络')
-    for (const name of ['新建会话', '重命名', '归档项目', '永久删除', '批量管理']) {
+    for (const name of ['新建对话', '重命名', '归档项目', '永久删除', '批量管理']) {
       expect(screen.getByRole('menuitem', { name })).toBeInTheDocument()
     }
     fireEvent.click(screen.getByRole('menuitem', { name: '批量管理' }))
     await waitFor(() => expect(screen.getByRole('checkbox', { name: '选择项目 计算机网络' })).not.toBeChecked())
-    expect(screen.getByRole('checkbox', { name: '选择会话 TCP 三次握手' })).not.toBeChecked()
-    expect(screen.getByRole('checkbox', { name: '选择会话 最近阅读' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '选择对话 TCP 三次握手' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '选择对话 最近阅读' })).not.toBeChecked()
     expect(screen.getByRole('button', { name: '全选已加载' })).toBeVisible()
     expect(selectProject).not.toHaveBeenCalled()
     expect(props.onRequestProjectDeletion).not.toHaveBeenCalled()
@@ -338,7 +338,7 @@ describe('sidebar batch management', () => {
     expect(onChangeProjectSortMode).toHaveBeenCalledWith('title_asc')
   })
 
-  it.each(['管理项目分组', '管理最近会话'])('enters with no selections from %s', async trigger => {
+  it.each(['管理项目分组', '管理最近对话'])('enters with no selections from %s', async trigger => {
     fixture()
     await enterBatchMode(trigger)
     expect(screen.getAllByRole('checkbox')).toHaveLength(3)
@@ -352,12 +352,12 @@ describe('sidebar batch management', () => {
     await enterBatchMode()
     fireEvent.click(screen.getByRole('button', { name: '选择项目 计算机网络' }))
     expect(screen.getByRole('checkbox', { name: '选择项目 计算机网络' })).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: '选择会话 TCP 三次握手' })).toBeChecked()
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择会话 TCP 三次握手' }))
+    expect(screen.getByRole('checkbox', { name: '选择对话 TCP 三次握手' })).toBeChecked()
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择对话 TCP 三次握手' }))
     expect(screen.getByRole('checkbox', { name: '选择项目 计算机网络' })).not.toBeChecked()
     expect(screen.getByRole('button', { name: '批量删除' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: '最近阅读', exact: true }))
-    expect(screen.getByRole('checkbox', { name: '选择会话 最近阅读' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '选择对话 最近阅读' })).toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
     expect(props.onRequestSessionBatchDeletion).toHaveBeenCalledExactlyOnceWith(props.ungroupedSessions)
     expect(props.onRequestMixedBatchDeletion).not.toHaveBeenCalled()
@@ -377,7 +377,7 @@ describe('sidebar batch management', () => {
     expect(props.onRequestProjectDeletion).not.toHaveBeenCalled()
     expect(props.onRequestSessionDeletion).not.toHaveBeenCalled()
     // Confirmation/cancellation belongs to the parent; requesting deletion keeps the UI and selection intact.
-    expect(screen.getByRole('checkbox', { name: '选择会话 最近阅读' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '选择对话 最近阅读' })).toBeChecked()
     expect(screen.getByText('TCP 三次握手')).toBeInTheDocument()
     expect(load).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: '取消全选' }))
@@ -392,7 +392,7 @@ describe('sidebar batch management', () => {
     const original = props.ungroupedSessions[0]
     const next = { id: 'r2', title: '下一页会话', pinned: false, status: 'active' }
     update({ ungroupedSessions: [next] })
-    expect(screen.getByRole('checkbox', { name: '选择会话 下一页会话' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '选择对话 下一页会话' })).not.toBeChecked()
     expect(screen.getByRole('button', { name: '全选已加载' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
     expect(props.onRequestMixedBatchDeletion).toHaveBeenLastCalledWith(props.projects, [original])
@@ -409,21 +409,21 @@ describe('sidebar batch management', () => {
     const project = props.projects[0]
     const selectedSession = project.sessions[0]
     await enterBatchMode()
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择会话 TCP 三次握手' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择对话 TCP 三次握手' }))
     fireEvent.click(screen.getByRole('button', { name: '折叠项目分组' }))
-    expect(screen.queryByRole('checkbox', { name: '选择会话 TCP 三次握手' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: '选择对话 TCP 三次握手' })).not.toBeInTheDocument()
     update({ projects: [{ ...project, sessions: [] }] })
     fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
     expect(props.onRequestSessionBatchDeletion).toHaveBeenCalledExactlyOnceWith([selectedSession])
     fireEvent.click(screen.getByRole('button', { name: '展开项目分组' }))
     update({ projects: [project] })
-    expect(screen.getByRole('checkbox', { name: '选择会话 TCP 三次握手' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '选择对话 TCP 三次握手' })).toBeChecked()
   })
 
   it('deduplicates an evicted session if its project is selected afterwards', async () => {
     const { props, update } = fixture()
     await enterBatchMode()
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择会话 TCP 三次握手' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择对话 TCP 三次握手' }))
     update({ projects: [{ ...props.projects[0], sessions: [] }] })
     fireEvent.click(screen.getByRole('checkbox', { name: '选择项目 计算机网络' }))
     fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
@@ -446,7 +446,7 @@ describe('sidebar batch management', () => {
     fireEvent.click(screen.getByRole('button', { name: '全选已加载' }))
     const next = { id: 's2', title: '项目下一页', pinned: false, status: 'active', project_id: 'p1' }
     update({ projects: [{ ...props.projects[0], sessions: [...props.projects[0].sessions, next] }] })
-    expect(screen.getByRole('checkbox', { name: '选择会话 项目下一页' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '选择对话 项目下一页' })).toBeChecked()
     expect(screen.getByRole('button', { name: '取消全选' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
     expect(props.onRequestMixedBatchDeletion).toHaveBeenCalledExactlyOnceWith(props.projects, props.ungroupedSessions)
@@ -483,13 +483,13 @@ describe('sidebar batch management', () => {
     expect(vi.mocked(props.onRequestSessionBatchDeletion).mock.lastCall?.[0]).toHaveLength(100)
     const next = { id: 'next', title: '后续会话', pinned: false, status: 'active' }
     update({ ungroupedSessions: [next] })
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择会话 后续会话' }))
-    expect(screen.getByRole('checkbox', { name: '选择会话 后续会话' })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择对话 后续会话' }))
+    expect(screen.getByRole('checkbox', { name: '选择对话 后续会话' })).not.toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
     expect(vi.mocked(props.onRequestSessionBatchDeletion).mock.lastCall?.[0]).toHaveLength(100)
     fireEvent.click(screen.getByRole('button', { name: '取消全选' }))
     expect(screen.getByRole('button', { name: '批量删除' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择会话 后续会话' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择对话 后续会话' }))
     fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
     expect(props.onRequestSessionBatchDeletion).toHaveBeenLastCalledWith([next])
     expect(load).not.toHaveBeenCalled()
@@ -500,13 +500,13 @@ describe('sidebar batch management', () => {
     const { props } = fixture({ 'project:p1': true }, { projects: [{ id: 'p1', title: '大项目', status: 'active', sessions }], ungroupedSessions: [] })
     await enterBatchMode('管理项目 大项目')
     fireEvent.click(screen.getByRole('checkbox', { name: '选择项目 大项目' }))
-    expect(screen.getByRole('checkbox', { name: '选择会话 项目会话 100' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '选择对话 项目会话 100' })).toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
     expect(props.onRequestMixedBatchDeletion).toHaveBeenCalledExactlyOnceWith(props.projects, [])
     // Unchecking a project-covered child must remove project selection, not accidentally add that child.
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择会话 项目会话 100' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择对话 项目会话 100' }))
     expect(screen.getByRole('checkbox', { name: '选择项目 大项目' })).not.toBeChecked()
-    expect(screen.getByRole('checkbox', { name: '选择会话 项目会话 100' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '选择对话 项目会话 100' })).not.toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
     expect(vi.mocked(props.onRequestSessionBatchDeletion).mock.lastCall?.[0]).toHaveLength(100)
   })

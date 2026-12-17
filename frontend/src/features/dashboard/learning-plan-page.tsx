@@ -168,7 +168,7 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
   const create = useMutation({
     mutationFn: ({ title, graphId, due }: { title: string; graphId: string; due?: string }) => createAction(title, graphId || undefined, due),
     onSuccess: (action) => { closeEditor(); refresh(action); toast.success("已添加学习任务"); },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const update = useMutation({
     mutationFn: ({ id, changes }: { id: string; changes: Parameters<typeof updateAction>[1] }) => updateAction(id, changes),
@@ -177,7 +177,7 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
       refresh(action);
       toast.success(action.status === "archived" ? "任务已归档" : action.status === "completed" ? "已完成学习任务" : action.status === "pending" ? "任务已恢复" : "已重新安排");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const all = useMemo(() => actions.data ?? [], [actions.data]);
   const { current, historical } = partitionPlan(all, now);
@@ -233,7 +233,7 @@ function LearningPlan({ workspaceId, addOnEntry }: { workspaceId: string; addOnE
       else if (updated.length > 0) toast.warning(`已${label} ${updated.length} 项任务，${failed} 项失败`);
       else toast.error(`批量${label}失败`);
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : translateUi("批量操作失败", "Bulk operation failed")),
+    onError: (error) => toast.error(error instanceof Error ? error : translateUi("批量操作失败", "Bulk operation failed")),
   });
   const busy = update.isPending || batchUpdate.isPending;
 

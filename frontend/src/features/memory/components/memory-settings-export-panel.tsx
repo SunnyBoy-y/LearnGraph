@@ -24,7 +24,7 @@ export function MemorySettingsExportPanel() {
             toast.success(`重放校验完成${typeof gaps === 'number' ? `（${gaps} 处 gap）` : ''}`);
             await queryClient.invalidateQueries({ queryKey: currentWorkspaceQueryKey('memory-architecture-status') });
         },
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
     });
     const exportEvents = useMutation({
         mutationFn: () => exportMemoryEventManifest(),
@@ -33,7 +33,7 @@ export function MemorySettingsExportPanel() {
             const count = typeof manifest.event_count === 'number' ? manifest.event_count : '?';
             toast.success(`事件清单已导出（${count} 条事件）`);
         },
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
     });
     const enhancementData = enhancement.data as MemoryEnhancement | undefined;
     return (<div className="space-y-4">

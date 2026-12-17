@@ -87,7 +87,7 @@ export function DatabaseConfigurationSheet({
   const save = useMutation({
     mutationFn: (payload: DatabaseConfigurationInput) =>
       saveDatabaseConfiguration(providerKind, payload),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async (configuration) => {
       await queryClient.invalidateQueries({
         queryKey: ["migration-database-configurations"],

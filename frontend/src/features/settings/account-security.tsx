@@ -22,7 +22,7 @@ export function PasswordSecurity({ username }: {
     useSettingsDirty("password", Boolean(newPassword || newPasswordConfirmation));
     const passwordChange = useMutation({
         mutationFn: () => auth.changePassword(currentPassword, newPassword),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: () => {
             setCurrentPassword("");
             setNewPassword("");
@@ -92,7 +92,7 @@ export function AccountDeletion({ username }: {
     });
     const accountDeletion = useMutation({
         mutationFn: () => auth.deleteAccount(deletePassword, deleteConfirmation),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: () => toast.success("账户已删除"),
     });
     const deletionReady = deletionImpact.data?.can_delete === true &&
@@ -112,7 +112,7 @@ export function AccountDeletion({ username }: {
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-destructive">删除账户</p>
           <p className="mt-1 text-sm leading-6 text-muted-foreground">
-            删除会立即撤销全部登录和成员权限，并去除账户身份信息。为保留证据与审计完整性，个人工作区中的学习记录不会被伪装成从未发生。
+            账户删除后无法恢复。个人工作区中的学习记录会保留。
           </p>
         </div>
         <Button onClick={() => setDeleteOpen(true)} variant="destructive">
@@ -122,14 +122,20 @@ export function AccountDeletion({ username }: {
       </div>
 
       <AlertDialog onOpenChange={updateDeleteOpen} open={deleteOpen}>
-        <AlertDialogContent className="sm:max-w-lg">
+        <AlertDialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
           <AlertDialogHeader>
             <AlertDialogTitle>永久删除账户？</AlertDialogTitle>
             <AlertDialogDescription>
-              先核对服务端计算的影响范围，再输入当前密码和用户名完成二次确认。
+              请核对以下影响，再输入当前密码和用户名确认删除。
             </AlertDialogDescription>
           </AlertDialogHeader>
 
+          <ul className="list-disc space-y-1 pl-5 text-sm leading-6">
+            <li>原用户名和显示名称将被替换，邮箱和头像将被移除。</li>
+            <li>所有设备将退出登录，工作区成员资格和访问权限将被撤销。</li>
+            <li>个人工作区中的学习记录和系统审计记录会保留。</li>
+            <li>删除后无法恢复账户。</li>
+          </ul>
           {deletionImpact.isPending ? (<LoadingState label="正在检查账户关联…"/>) : deletionImpact.isError ? (<ErrorState message={deletionImpact.error.message}/>) : deletionImpact.data ? (<div className="space-y-4">
               <div className="grid grid-cols-3 gap-3 rounded-xl border bg-muted/30 p-3 text-center">
                 <div>

@@ -3,6 +3,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, BookOpenText, FileText, FolderOpen, Plus, Search, Trash2 } from 'lucide-react'
 import { apiClient } from '@/api/client'
 import { authStore } from '@/api/auth-store'
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { tx } from '@/lib/i18n'
 import { toast } from '@/lib/notifications'
 import type { DocumentData } from './editor'
@@ -25,6 +29,7 @@ export function NotesRail({ workspaceId, children }: { workspaceId: string, chil
 
 export function NotesLibrary({ workspaceId, onBack, compact }: Props) {
   const [id, setId] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<Entry | null>(null)
   const [filter, setFilter] = useState('')
   const client = useQueryClient()
   const key = ['study-notes', workspaceId, authStore.getSession()?.userId]
@@ -38,9 +43,10 @@ export function NotesLibrary({ workspaceId, onBack, compact }: Props) {
       client.setQueryData([...key, data.id], data)
       setId(data.id)
       void refresh()
-    }, onError: error => toast.error(error.message) })
+    }, onError: error => toast.error(error) })
   const remove = useMutation({ mutationFn: (entry: Entry) => apiClient.delete(`/study-notes/${entry.id}?revision=${entry.revision}`),
-    onSettled: refresh, onError: error => toast.error(error.message) })
+    onSuccess: () => setDeleteTarget(null),
+    onSettled: refresh, onError: error => toast.error(error) })
   const entries = index.data?.filter(item => (item.title || tx('无标题笔记', 'Untitled')).toLowerCase().includes(filter.trim().toLowerCase()))
   const back = () => {
     setId('')
@@ -64,10 +70,35 @@ export function NotesLibrary({ workspaceId, onBack, compact }: Props) {
             <small>{new Date(entry.updated_at).toLocaleString()}</small></span>
             {!!entry.pending && <em>{entry.pending} {tx('待审阅', 'pending')}</em>}
           </button>
-          <button title={tx('删除笔记', 'Delete note')} disabled={remove.isPending} onClick={() => {
-            if (confirm(tx('确定删除笔记及审阅记录？', 'Delete this note and its reviews?'))) remove.mutate(entry)
-          }}><Trash2 /></button>
+          <button title={tx('删除笔记', 'Delete note')} disabled={remove.isPending} onClick={() => setDeleteTarget(entry)}>
+            <Trash2 />
+          </button>
         </div>)}
     </div>
+    <AlertDialog open={!!deleteTarget} onOpenChange={open => {
+      if (!open && !remove.isPending) setDeleteTarget(null)
+    }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="[overflow-wrap:anywhere]">
+            {tx('删除笔记「{title}」？', 'Delete note “{title}”?', {
+              title: deleteTarget?.title || tx('无标题笔记', 'Untitled'),
+            })}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {tx('这篇笔记及其审阅记录将一并删除。', 'This note and its review history will be deleted.')}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={remove.isPending}>{tx('取消', 'Cancel')}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" disabled={remove.isPending} onClick={event => {
+            event.preventDefault()
+            if (deleteTarget && !remove.isPending) remove.mutate(deleteTarget)
+          }}>
+            {remove.isPending ? tx('正在删除…', 'Deleting…') : tx('删除笔记', 'Delete note')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </section>
 }

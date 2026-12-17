@@ -20,7 +20,7 @@ export function ExperimentalSettingsPage() {
   const save = useMutation({
     mutationFn: ({ enabled, workspace }: { enabled: boolean; workspace: string }) =>
       updateSetting(LIVING_AGENT_EXPERIMENT_KEY, enabled, { headers: { 'X-Workspace-ID': workspace } }),
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
     onSuccess: async (setting, { workspace }) => {
       const key = workspaceQueryKey(workspace, 'settings')
       await queryClient.cancelQueries({ queryKey: key, exact: true })

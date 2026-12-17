@@ -1,3 +1,4 @@
+import { useStopSharing } from "@/components/shared/stop-sharing-dialog";
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useCallback, useEffect, useState } from "react";
 import { toast } from '@/lib/notifications';
@@ -118,19 +119,20 @@ export function SessionShareDialog({
       toast.success(translateUi("分享已创建", "Share created"));
       reloadShares();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("创建分享失败", "Failed to create share"));
+      toast.error(error instanceof Error ? error : translateUi("创建分享失败", "Failed to create share"));
     } finally {
       setBusy(false);
     }
   };
 
+  const stopSharing = useStopSharing();
   const handleRevokeShare = async (shareId: string) => {
     try {
       await revokeSessionShare(shareId);
       toast.success(translateUi("分享已撤销", "Share revoked"));
       reloadShares();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("撤销分享失败", "Failed to revoke share"));
+      toast.error(error instanceof Error ? error : translateUi("撤销分享失败", "Failed to revoke share"));
     }
   };
 
@@ -140,7 +142,7 @@ export function SessionShareDialog({
       toast.success(translateUi("链接已撤销", "Link revoked"));
       reloadShares();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("撤销链接失败", "Failed to revoke link"));
+      toast.error(error instanceof Error ? error : translateUi("撤销链接失败", "Failed to revoke link"));
     }
   };
 
@@ -294,12 +296,12 @@ export function SessionShareDialog({
                       <Badge variant="secondary">已撤销</Badge>
                     ) : (
                       <Button
-                        onClick={() => void handleRevokeShare(share.id)}
+                        onClick={() => stopSharing.request(formatDate(share.created_at), () => void handleRevokeShare(share.id), true)}
                         size="xs"
                         variant="ghost"
                       >
                         <Trash2 className="size-3.5" />
-                        {translateUi("撤销", "Undo")}
+                        停止分享全部链接
                       </Button>
                     )}
                   </div>
@@ -323,12 +325,12 @@ export function SessionShareDialog({
                           ) : (
                             <Button
                               onClick={() =>
-                                void handleRevokeToken(share.id, token.id)
+                                stopSharing.request(token.label || token.token_prefix + "…", () => void handleRevokeToken(share.id, token.id))
                               }
                               size="xs"
                               variant="ghost"
                             >
-                              {translateUi("撤销", "Undo")}
+                              停止分享此链接
                             </Button>
                           )}
                         </div>
@@ -346,6 +348,7 @@ export function SessionShareDialog({
             {busy ? translateUi("创建中…", "Creating…") : translateUi("创建分享", "Create share")}
           </Button>
         </DialogFooter>
+        {stopSharing.dialog}
       </DialogContent>
     </Dialog>
   );

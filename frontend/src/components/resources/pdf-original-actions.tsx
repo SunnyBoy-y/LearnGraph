@@ -45,7 +45,7 @@ export function PdfOriginalActions({ source, filename, page }: { source?: Seekab
     }).catch((error: unknown) => {
       popup?.close();
       pendingPopup.current = null;
-      if (!controller.signal.aborted) toast.error(error instanceof Error ? error.message : tx("无法读取 PDF 原件", "Could not read the original PDF."));
+      if (!controller.signal.aborted) toast.error(error instanceof Error ? error : tx("无法读取 PDF 原件", "Could not read the original PDF."));
     }).finally(() => {
       controllerRef.current = undefined;
       if (!controller.signal.aborted) setBusy(false);

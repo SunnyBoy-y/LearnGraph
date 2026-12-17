@@ -44,7 +44,7 @@ export function toSidebarSession(session: {
 }): SidebarSession {
   return {
     id: session.id,
-    title: session.title || translateUi("新会话", "New chat"),
+    title: session.title || translateUi("新对话", "New chat"),
     pinned: session.pinned,
     status: session.status,
     updated_at: session.updated_at ?? null,
@@ -135,6 +135,6 @@ export function branchRowDisplayTitle(
 ): string {
   const match = /^(?:分支\.)+(.*)$/.exec(title.trim());
   if (!match) return title;
-  const base = match[1].trim() || translateUi("未命名会话", "Untitled chat");
+  const base = match[1].trim() || translateUi("未命名对话", "Untitled chat");
   return legacyBranchIndex ? `${base}（${legacyBranchIndex}）` : base;
 }

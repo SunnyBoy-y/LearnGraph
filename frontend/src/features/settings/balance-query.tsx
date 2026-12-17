@@ -284,7 +284,7 @@ export function BalanceQueryConfigDialog({
       void queryClient.invalidateQueries({ queryKey: ["providers"] });
       onClose();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const runTest = async () => {

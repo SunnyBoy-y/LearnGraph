@@ -73,6 +73,7 @@ interface FileWorkspaceProps {
   onAddFilesToChat: () => void;
   onRemoveChatFile: (fileId: string) => void;
   onDropLibraryFiles: (fileIds: string[]) => void;
+  processingFiles?: ReadonlySet<string>;
   onIndexFile: (file: FileRecord) => void;
   onOpenFullReader: (file: FileRecord) => void;
   onShowInfo: (file: FileRecord) => void;
@@ -104,6 +105,7 @@ export function FileWorkspace({
   onAddFilesToChat,
   onRemoveChatFile,
   onDropLibraryFiles,
+  processingFiles,
   onIndexFile,
   onOpenFullReader,
   onShowInfo,
@@ -642,6 +644,7 @@ export function FileWorkspace({
                   onAttachLibraryFile={(uploaded) => onDropLibraryFiles([uploaded.id])}
                   onClearSelection={clearSelection}
                   onClose={onCloseChat}
+                  processingFiles={processingFiles}
                   onIndexFile={onIndexFile}
                   onPickSession={onPickSession}
                   onRemoveFile={onRemoveChatFile}

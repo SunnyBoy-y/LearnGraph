@@ -183,7 +183,7 @@ function DraftCard({
       onResolved?.(draft.id)
       await invalidatePendingMemoryQueries(queryClient)
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const reject = useMutation({
@@ -199,7 +199,7 @@ function DraftCard({
       onResolved?.(draft.id)
       await invalidatePendingMemoryQueries(queryClient)
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const cardBusy = selectionDisabled || commit.isPending || reject.isPending
@@ -323,7 +323,7 @@ function PendingMemoryCard({
       onResolved?.(item.id)
       await invalidatePendingMemoryQueries(queryClient, item.id)
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const supersede = useMutation({
@@ -341,7 +341,7 @@ function PendingMemoryCard({
       onResolved?.(item.id)
       await invalidatePendingMemoryQueries(queryClient, item.id)
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const retract = useMutation({
@@ -353,7 +353,7 @@ function PendingMemoryCard({
       onResolved?.(item.id)
       await invalidatePendingMemoryQueries(queryClient, item.id)
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const forget = useMutation({
@@ -365,7 +365,7 @@ function PendingMemoryCard({
       onResolved?.(item.id)
       await invalidatePendingMemoryQueries(queryClient, item.id)
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const cardBusy =
@@ -652,7 +652,7 @@ export function MemoryPendingConfirmationPanel({
       setSelectedIds((previous) => new Set([...previous].filter((id) => !ids.includes(id))))
       await invalidatePendingMemoryQueries(queryClient)
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const batchReject = useMutation({
@@ -678,7 +678,7 @@ export function MemoryPendingConfirmationPanel({
       setBatchRejectionReason('')
       await invalidatePendingMemoryQueries(queryClient)
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   })
 
   const batchBusy = batchConfirm.isPending || batchReject.isPending

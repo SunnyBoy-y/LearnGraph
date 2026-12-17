@@ -167,7 +167,7 @@ export function NodeResourcesPanel({
       await queryClient.invalidateQueries({ queryKey: resourcesKey });
     },
     onError: (err: unknown) => {
-      toast.error(err instanceof Error ? err.message : "关联失败");
+      toast.error(err instanceof Error ? err : "关联失败");
     },
   });
 
@@ -206,7 +206,7 @@ export function NodeResourcesPanel({
       toast.success(`已上传并关联「${uploaded.original_name}」`);
       await queryClient.invalidateQueries({ queryKey: resourcesKey });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : translateUi("上传失败", "Upload failed"));
+      toast.error(err instanceof Error ? err : translateUi("上传失败", "Upload failed"));
     } finally {
       setUploading(false);
     }

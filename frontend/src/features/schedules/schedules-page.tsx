@@ -112,7 +112,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
   const current = selected ? tasks.data?.find(task => task.id === selected.id) ?? selected : null;
   const runTaskId = inspector?.mode === "details" || inspector?.mode === "history" ? selected?.id : undefined;
   const catalog = useQuery({queryKey:workspaceQueryKey(workspaceId,"schedules","trigger-catalog"),queryFn:getTriggerCatalog,enabled:editor !== null});
-  const webhook = useMutation({mutationFn:rotateScheduledWebhookToken,onSuccess:async data=>{setWebhookToken(data);await invalidate();},onError:(error:Error)=>toast.error(error.message)});
+  const webhook = useMutation({mutationFn:rotateScheduledWebhookToken,onSuccess:async data=>{setWebhookToken(data);await invalidate();},onError:(error:Error)=>toast.error(error)});
   const skills = useQuery({ queryKey: workspaceQueryKey(workspaceId, "skills"), queryFn: listSkills, enabled: editor !== null });
   const servers = useQuery({ queryKey: workspaceQueryKey(workspaceId, "mcp-servers"), queryFn: listMcpServers, enabled: editor !== null });
   const runs = useQuery({ queryKey: workspaceQueryKey(workspaceId, "schedules", runTaskId ?? "none", "runs"),
@@ -221,7 +221,7 @@ function SchedulesWorkspace({ workspaceId }: { workspaceId: string }) {
       else if (succeededIds.length > 0) toast.warning(`已${label} ${succeededIds.length} 个任务，${failed} 个失败`);
       else toast.error(`批量${label}失败`);
     },
-    onError: (error: Error) => toast.error(error.message || translateUi("批量操作失败", "Bulk operation failed")),
+    onError: (error: Error) => toast.error(error, { errorSummary: translateUi("批量操作失败", "Bulk operation failed") }),
   });
   const isBusy = action.isPending || save.isPending || batchAction.isPending;
 

@@ -112,46 +112,26 @@ function TodayPractice({
   return (
     <div className="flex flex-col gap-5">
       <Surface className="practice-panel space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span>
-            今日任务 ·{" "}
-            {active
-              ? translateUi("进行中", "In progress")
-              : completed
-                ? translateUi("已完成", "Completed")
-                : plan.items.length
-                  ? translateUi("未开始", "Not started")
-                  : "暂无可练任务"}
-          </span>
-          {session ? (
-            <span className="tabular-nums">
-              {session.completed_question_count} /{" "}
-              {session.planned_question_count} {translateUi("题", " question")}
-            </span>
-          ) : null}
-        </div>
         <h2 className="text-xl font-semibold tracking-tight">
           {active
             ? "继续今天的练习"
             : completed
-              ? "今天的练习已完成"
+              ? `今日练习已完成 · ${completed.completed_question_count} 道题`
               : blocked
                 ? "今天暂时无法开始练习"
-                : plan.items.length
-                  ? "开始今天的练习"
-                  : "今天没有必须复习的内容"}
+                : plan.items.length ? "开始今天的练习" : "今天没有必须复习的内容"}
         </h2>
-        <p className="text-sm text-muted-foreground">
-          {active
-            ? `还剩 ${remaining} 道题`
-            : completed
-              ? `已作答 ${completed.completed_question_count} 道题`
+        {!completed && (
+          <p className="text-sm text-muted-foreground">
+            {active
+              ? `还剩 ${remaining} 道题 · 已完成 ${active.completed_question_count} / ${active.planned_question_count}`
               : blocked
                 ? plan.message || "计划中的知识点暂无可用题目。"
                 : plan.items.length
                   ? `${plan.question_count} 道题 · 约 ${plan.estimated_minutes} 分钟`
                   : "你仍可选择知识点自由练习。"}
-        </p>
+          </p>
+        )}
         {active && active.planned_question_count > 0 ? (
           <Progress
             aria-label="今日练习进度"
@@ -189,6 +169,7 @@ function TodayPractice({
               <Link to="?tab=free">去自由练习</Link>
             </Button>
           )}
+          {completed && <Button asChild variant="outline"><Link to="?tab=free">自由练习</Link></Button>}
           {blocked && !session && modelBlocked ? (
             <PracticeModelSettingLink workspaceId={workspaceId} />
           ) : null}

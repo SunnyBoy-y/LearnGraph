@@ -10,7 +10,7 @@
   position: relative;
   inset: auto;
   flex: 0 0 auto;
-  width: min(760px, calc(100% - 64px));
+  width: min(var(--chat-content-width, 760px), calc(100% - 64px));
   margin: auto;
   padding-block: 48px;
   min-width: 0;

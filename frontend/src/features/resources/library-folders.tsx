@@ -48,12 +48,12 @@ export function LibraryFolders({ folders, files, current, onNavigate, onChanged,
   const remove = useMutation({
     mutationFn: deleteLibraryFolder,
     onSuccess: async () => { await onChanged(); onNavigate(""); toast.success("目录已移除，文件保留在未归类中"); },
-    onError: error => toast.error(error.message),
+    onError: error => toast.error(error),
   });
   const move = useMutation({
     mutationFn: ({ ids, folderId }: { ids: string[]; folderId: string | null }) => moveLibraryFiles(ids, folderId),
     onSuccess: async () => { await onChanged(); toast.success("文件已移动"); },
-    onError: error => toast.error(error.message),
+    onError: error => toast.error(error),
   });
   const dropProps = (id: string) => ({
     onDragOver: (event: DragEvent<HTMLElement>) => {

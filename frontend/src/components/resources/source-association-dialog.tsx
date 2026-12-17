@@ -110,7 +110,7 @@ export function SourceAssociationDialog({
       onLinked?.();
       onOpenChange(false);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   useEffect(() => {

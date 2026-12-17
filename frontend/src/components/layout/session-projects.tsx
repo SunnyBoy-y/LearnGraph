@@ -588,14 +588,14 @@ function SessionProjectsContent({
       ...(onOpenSessionInSplit && session.id !== activeSessionId ? [{ id: "open-in-split", label: translateUi("在右侧打开", "Open on the right"), icon: <PanelRight className="size-3.5" />, run: () => onOpenSessionInSplit(session) }] : []),
       { id: "share", label: translateUi("分享", "Share"), icon: <Share2 className="size-3.5" />, run: () => onShareSession(session) },
       { id: "rename", label: translateUi("重命名", "Rename"), icon: <Pencil className="size-3.5" />, run: () => beginSessionRename(session) },
-      { id: "memory", label: translateUi("会话记忆", "Conversation memory"), icon: <Brain className="size-3.5" />, run: () => setMemoryTarget({ id: session.id, title: displayTitle, workspaceId }) },
-      { id: "pin", label: session.pinned ? translateUi("取消置顶", "Unpin") : translateUi("置顶聊天", "Pin chat"), icon: <Pin className={cn("size-3.5", session.pinned && "sidebar-project__pin-icon--pinned")} />, run: () => onToggleSessionPin(session) },
+      { id: "memory", label: translateUi("对话记忆", "Conversation memory"), icon: <Brain className="size-3.5" />, run: () => setMemoryTarget({ id: session.id, title: displayTitle, workspaceId }) },
+      { id: "pin", label: session.pinned ? translateUi("取消置顶", "Unpin") : translateUi("置顶对话", "Pin chat"), icon: <Pin className={cn("size-3.5", session.pinned && "sidebar-project__pin-icon--pinned")} />, run: () => onToggleSessionPin(session) },
       { id: "archive", label: session.status === "archived" ? translateUi("恢复", "Restore") : translateUi("归档", "Archive"), icon: <Archive className="size-3.5" />, run: () => onToggleSessionArchive(session) },
       { id: "move", label: "移动到", icon: <Folder className="size-3.5" />, disabled: !options.project && projects.length === 0, children: [
         ...(options.project ? [{ id: "out", label: translateUi("移出项目", "Remove from project"), icon: <Folder className="size-3.5" />, run: () => onMoveSession(session.id) }] : []),
         ...projects.filter(entry => entry.id !== options.project?.id).map(project => ({ id: project.id, label: project.title, icon: <Folder className="size-3.5" />, run: () => onMoveSession(session.id, project.id) })),
       ] },
-      { id: "delete", label: translateUi("删除会话", "Delete conversation"), icon: <Trash2 className="size-3.5" />, destructive: true, run: () => onRequestSessionDeletion(session) },
+      { id: "delete", label: translateUi("删除对话", "Delete conversation"), icon: <Trash2 className="size-3.5" />, destructive: true, run: () => onRequestSessionDeletion(session) },
     ] };
 
     return (
@@ -615,7 +615,7 @@ function SessionProjectsContent({
         >
           {selectionMode ? (
             <Checkbox
-              aria-label={translateUi("选择会话 {v0}", "Select conversation {v0}", { v0: String(displayTitle) })}
+              aria-label={translateUi("选择对话 {v0}", "Select conversation {v0}", { v0: String(displayTitle) })}
               checked={selectedSessionIds.has(session.id) || coveredBySelectedProjects.has(session.id)}
               onClickCapture={(event: ReactMouseEvent) => {
                 sessionShiftRef.current = event.shiftKey;
@@ -632,7 +632,7 @@ function SessionProjectsContent({
               }}
             >
               <Input
-                aria-label={translateUi("编辑会话名称 {v0}", "Rename conversation {v0}", { v0: String(displayTitle) })}
+                aria-label={translateUi("编辑对话名称 {v0}", "Rename conversation {v0}", { v0: String(displayTitle) })}
                 autoFocus
                 disabled={renamePending}
                 maxLength={200}
@@ -643,7 +643,7 @@ function SessionProjectsContent({
                 value={renameValue}
               />
               <Button
-                aria-label={translateUi("保存会话名称", "Save conversation name")}
+                aria-label={translateUi("保存对话名称", "Save conversation name")}
                 disabled={!renameValue.trim() || renamePending}
                 size="icon-xs"
                 type="submit"
@@ -652,7 +652,7 @@ function SessionProjectsContent({
                 <Save className="size-3" />
               </Button>
               <Button
-                aria-label={translateUi("取消编辑会话名称", "Cancel renaming")}
+                aria-label={translateUi("取消编辑对话名称", "Cancel renaming")}
                 disabled={renamePending}
                 onClick={cancelSessionRename}
                 size="icon-xs"
@@ -740,10 +740,10 @@ function SessionProjectsContent({
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="right">
-                  {session.pinned ? translateUi("取消置顶", "Unpin") : translateUi("置顶会话", "Pin conversation")}
+                  {session.pinned ? translateUi("取消置顶", "Unpin") : translateUi("置顶对话", "Pin conversation")}
                 </TooltipContent>
               </Tooltip>
-              <Button {...contextMenu.trigger(target)} aria-label={translateUi("更多会话操作 {v0}", "More actions for {v0}", { v0: String(displayTitle) })} className="sidebar-project__more" size="icon-xs" type="button" variant="ghost">
+              <Button {...contextMenu.trigger(target)} aria-label={translateUi("更多对话操作 {v0}", "More actions for {v0}", { v0: String(displayTitle) })} className="sidebar-project__more" size="icon-xs" type="button" variant="ghost">
                 <MoreHorizontal className="size-3" />
               </Button>
             </>
@@ -823,7 +823,7 @@ function SessionProjectsContent({
     const pinnedIndex = isPinned ? pinnedProjects.findIndex((item) => item.id === project.id) : -1;
     const canReorderPinned = Boolean(onReorderPinnedProjects && isPinned && pinnedProjects.length > 1 && !selectionMode);
     const target: ContextTarget = { kind: "project", id: project.id, title: project.title, actions: () => [
-      ...(project.status !== "archived" ? [{ id: "new-session", label: translateUi("新建会话", "New conversation"), icon: <Plus className="size-3.5" />, run: () => {
+      ...(project.status !== "archived" ? [{ id: "new-session", label: translateUi("新建对话", "New conversation"), icon: <Plus className="size-3.5" />, run: () => {
         onSelectProject(project.id); onToggleFolder("project", project.id, true); void onCreateConversation(project.id);
       } }] : []),
       ...(onToggleProjectPin && project.status !== "archived" ? [{
@@ -909,7 +909,7 @@ function SessionProjectsContent({
         <span title={project.localPath}>{project.title}</span>{project.status === "archived" ? <small>{translateUi("已归档", "Archived")}</small> : null}
       </button>
       {!selectionMode && isPinned ? <Pin aria-label={translateUi("已置顶", "Pinned")} className="sidebar-project__pin-badge size-3" /> : null}
-      {!selectionMode && project.status !== "archived" ? <Button aria-label={translateUi("在文件夹 {v0} 中新建会话", "Create conversation in folder {v0}", { v0: String(project.title) })} className="sidebar-project__new-session" disabled={creatingConversation} size="icon-xs" type="button" variant="ghost" onClick={() => {
+      {!selectionMode && project.status !== "archived" ? <Button aria-label={translateUi("在文件夹 {v0} 中新建对话", "Create conversation in folder {v0}", { v0: String(project.title) })} className="sidebar-project__new-session" disabled={creatingConversation} size="icon-xs" type="button" variant="ghost" onClick={() => {
         onSelectProject(project.id); onToggleFolder("project", project.id, true); void onCreateConversation(project.id);
       }}><Plus className="size-3.5" /></Button> : null}
       {!selectionMode ? <Button {...contextMenu.trigger(target)} aria-label={translateUi("管理项目 {v0}", "Manage project {v0}", { v0: String(project.title) })} className="sidebar-project__delete-project" size="icon-xs" type="button" variant="ghost"><MoreHorizontal className="size-3.5" /></Button> : null}
@@ -926,11 +926,11 @@ function SessionProjectsContent({
         <div className="sidebar-section__actions">
           {isProjects && <Tooltip><TooltipTrigger asChild><Button aria-label={selectionMode ? translateUi("退出项目多选", "Exit project selection") : translateUi("多选项目", "Select projects")} aria-pressed={selectionMode} className="sidebar-section__select" onClick={() => selectionMode ? exitSelection() : beginSelection()} size="icon-xs" variant={selectionMode ? "secondary" : "ghost"}><ListChecks className="size-3.5" /></Button></TooltipTrigger><TooltipContent side="right">{selectionMode ? translateUi("退出多选 (Esc)", "Exit selection (Esc)") : translateUi("多选项目", "Select projects")}</TooltipContent></Tooltip>}
           {isProjects ? <Tooltip><TooltipTrigger asChild><Button aria-label={translateUi("新建项目", "New project")} onClick={() => { onToggleFolder("section", "projects", true); setCreatingProject(value => !value); }} size="icon-xs" variant="ghost"><Plus className="size-3.5" /></Button></TooltipTrigger><TooltipContent side="right">{translateUi("新建项目", "New project")}</TooltipContent></Tooltip> : <>
-            <Tooltip><TooltipTrigger asChild><Button aria-label={selectionMode ? translateUi("退出多选", "Exit selection") : translateUi("多选会话", "Select conversations")} aria-pressed={selectionMode} className="sidebar-section__select" onClick={() => selectionMode ? exitSelection() : beginSelection()} size="icon-xs" variant={selectionMode ? "secondary" : "ghost"}><ListChecks className="size-3.5" /></Button></TooltipTrigger><TooltipContent side="right">{selectionMode ? translateUi("退出多选 (Esc)", "Exit selection (Esc)") : translateUi("多选管理", "Manage selection")}</TooltipContent></Tooltip>
+            <Tooltip><TooltipTrigger asChild><Button aria-label={selectionMode ? translateUi("退出多选", "Exit selection") : translateUi("多选对话", "Select conversations")} aria-pressed={selectionMode} className="sidebar-section__select" onClick={() => selectionMode ? exitSelection() : beginSelection()} size="icon-xs" variant={selectionMode ? "secondary" : "ghost"}><ListChecks className="size-3.5" /></Button></TooltipTrigger><TooltipContent side="right">{selectionMode ? translateUi("退出多选 (Esc)", "Exit selection (Esc)") : translateUi("多选管理", "Manage selection")}</TooltipContent></Tooltip>
             <Tooltip><TooltipTrigger asChild><Button aria-label={translateUi("新建最近对话", "New chat")} className="sidebar-section__create" disabled={creatingConversation} onClick={() => { onToggleFolder("section", "recent", true); void onCreateConversation(null); }} size="icon-xs" variant="ghost"><Plus className="size-3.5" /></Button></TooltipTrigger><TooltipContent side="right">{translateUi("新建对话", "New chat")}</TooltipContent></Tooltip>
           </>}
           <DropdownMenu>
-            <DropdownMenuTrigger asChild><Button aria-label={isProjects ? translateUi("管理项目分组", "Manage project groups") : translateUi("管理最近会话", "Manage recent conversations")} className="sidebar-section__more" size="icon-xs" variant="ghost"><MoreHorizontal className="size-3.5" /></Button></DropdownMenuTrigger>
+            <DropdownMenuTrigger asChild><Button aria-label={isProjects ? translateUi("管理项目分组", "Manage project groups") : translateUi("管理最近对话", "Manage recent conversations")} className="sidebar-section__more" size="icon-xs" variant="ghost"><MoreHorizontal className="size-3.5" /></Button></DropdownMenuTrigger>
             <DropdownMenuContent align="end" side="right" className="w-48">
               {isProjects && onChangeProjectSortMode ? <>
                 <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">{translateUi("排序方式", "Sort by")}</DropdownMenuLabel>
@@ -956,7 +956,7 @@ function SessionProjectsContent({
   }
 
   return (
-    <section className="sidebar-recent sidebar-sessions" aria-label={translateUi("项目和最近会话", "Projects & recent conversations")}>
+    <section className="sidebar-recent sidebar-sessions" aria-label={translateUi("项目和最近对话", "Projects & recent conversations")}>
       {memoryTarget && memoryTarget.workspaceId === workspaceId && (
         <SessionMemoryDialog key={memoryTarget.id} sessionId={memoryTarget.id} title={memoryTarget.title} onClose={() => setMemoryTarget(null)} />
       )}
@@ -986,7 +986,7 @@ function SessionProjectsContent({
                   {" "}
                   {selectedProjects.length} {translateUi("项目", "Project")}
                   {selectedStandaloneSessions.length
-                    ? translateUi(" {v0} 会话", " {v0} conversations", { v0: String(selectedStandaloneSessions.length) })
+                    ? translateUi(" {v0} 对话", " {v0} conversations", { v0: String(selectedStandaloneSessions.length) })
                     : ""}
                 </span>
               ) : null}
@@ -996,7 +996,7 @@ function SessionProjectsContent({
                 disabled={batchBusy}
                 onClick={toggleAllLoadedSelection}
                 size="xs"
-                title={translateUi("最多选择 {v0} 个会话", "Select up to {v0} conversations", { v0: String(MAX_SELECTED_SESSIONS) })}
+                title={translateUi("最多选择 {v0} 个对话", "Select up to {v0} conversations", { v0: String(MAX_SELECTED_SESSIONS) })}
                 variant="ghost"
               >
                 {allLoadedSelected ? translateUi("取消全选", "Deselect all") : translateUi("全选已加载", "Select all loaded")}
@@ -1020,7 +1020,7 @@ function SessionProjectsContent({
                 disabled={batchBusy || !selectedSessionsForActions.length}
                 onClick={() => void runBatchPin()}
                 size="xs"
-                title={anySelectedSessionUnpinned ? translateUi("批量置顶选中会话", "Pin selected conversations") : translateUi("批量取消置顶选中会话", "Unpin selected conversations")}
+                title={anySelectedSessionUnpinned ? translateUi("批量置顶选中对话", "Pin selected conversations") : translateUi("批量取消置顶选中对话", "Unpin selected conversations")}
                 variant="outline"
               >
                 <Pin className="size-3" />

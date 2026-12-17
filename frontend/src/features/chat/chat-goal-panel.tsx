@@ -67,7 +67,7 @@ export function ChatGoalPanel({ workspaceId, sessionId, goal, readOnly }: {
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'messages', sessionId) })
     },
     onError: (error) => {
-      toast.error(error.message)
+      toast.error(error)
       void queryClient.invalidateQueries({ queryKey: chatGoalKey(workspaceId, sessionId) })
     },
   })

@@ -469,7 +469,7 @@ export function RoadmapPlannerPage() {
       acceptLatest(result);
       toast.success("学习路线已更新并立即生效");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const reschedule = useMutation({
@@ -502,7 +502,7 @@ export function RoadmapPlannerPage() {
       acceptLatest(result);
       toast.success("任务时间已更新");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const planData = roadmap.data;

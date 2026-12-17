@@ -66,7 +66,7 @@ export function useSessionGraphBinding(workspaceId: string, sessionId?: string) 
       toast.success(success);
       return true;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "绑定更新失败");
+      toast.error(error instanceof Error ? error : "绑定更新失败");
       return false;
     }
   }

@@ -61,7 +61,7 @@ const saveMemoryEnhancement = useMutation({
     onMutate: () => auth.workspaceId,
     mutationFn: (updates: MemoryEnhancementUpdateRequest) =>
       updateMemoryEnhancement(updates, requestOptions),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: (view, _updates, workspaceId) => {
       queryClient.setQueryData(workspaceQueryKey(workspaceId!, "memory-enhancement"), view);
       toast.success(
@@ -75,7 +75,7 @@ const reindexEmbeddings = useMutation({
     onMutate: () => auth.workspaceId,
     mutationFn: ({ pruneStale = false, background = true }: { pruneStale?: boolean; background?: boolean } = {}) =>
       reindexMemoryEmbeddings(pruneStale, requestOptions, background),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async (result, _variables, workspaceId) => {
       if ("queued" in result && result.queued) {
         toast.success("已提交后台索引重建任务");
@@ -95,7 +95,7 @@ const reindexEmbeddings = useMutation({
 const resetCircuit = useMutation({
     onMutate: () => auth.workspaceId,
     mutationFn: () => resetMemoryEmbeddingCircuit(requestOptions),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async (_result, _variables, workspaceId) => {
       toast.success("已重置语义检索熔断状态");
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId!, "memory-enhancement") });
@@ -104,7 +104,7 @@ const resetCircuit = useMutation({
 const pruneEmbeddings = useMutation({
     onMutate: () => auth.workspaceId,
     mutationFn: () => pruneMemoryEmbeddings(requestOptions),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async (result, _variables, workspaceId) => {
       toast.success(
         result.freed_count > 0
@@ -139,7 +139,7 @@ const memoryPolicy = useQuery({
 const savePolicy = useMutation({
     onMutate: () => auth.workspaceId,
     mutationFn: (patch: MemoryPolicyUpdateRequest) => updateMemoryPolicy(patch, requestOptions),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async (_result, _variables, workspaceId) => {
       toast.success("记忆设置已保存");
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId!, "memory-policy") });

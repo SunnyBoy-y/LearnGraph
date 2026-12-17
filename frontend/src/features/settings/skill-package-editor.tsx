@@ -114,7 +114,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
       void queryClient.invalidateQueries({ queryKey: ["skills"] });
       void queryClient.invalidateQueries({ queryKey: ["skill", skill.id] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const remove = useMutation({
@@ -126,7 +126,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
       void queryClient.invalidateQueries({ queryKey: ["skill-files", skill.id] });
       void queryClient.invalidateQueries({ queryKey: ["skills"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const mkdir = useMutation({
@@ -136,7 +136,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
       setNewPath("");
       void queryClient.invalidateQueries({ queryKey: ["skill-files", skill.id] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const createFile = useMutation({
@@ -159,7 +159,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
       void queryClient.invalidateQueries({ queryKey: ["skill-files", skill.id] });
       void queryClient.invalidateQueries({ queryKey: ["skills"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const validate = useMutation({
@@ -168,7 +168,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
       if (result.ok) toast.success("校验通过");
       else toast.error(result.issues.join("；") || "校验失败");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const [securityReport, setSecurityReport] =
@@ -189,7 +189,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
       }
       void queryClient.invalidateQueries({ queryKey: ["skills"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const semanticReview = useMutation({
@@ -207,7 +207,7 @@ export function SkillPackageEditor({ skill }: { skill: Skill }) {
       );
       void queryClient.invalidateQueries({ queryKey: ["skills"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   if (tree.isPending) return <LoadingState />;

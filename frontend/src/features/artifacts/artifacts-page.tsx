@@ -1,3 +1,4 @@
+import { useStopSharing } from "@/components/shared/stop-sharing-dialog";
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useCallback, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -155,7 +156,7 @@ export function ArtifactsPage() {
       toast.success(translateUi("产物已创建", "Artifact created"));
       setCreateOpen(false);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const updateArtifactMutation = useMutation({
@@ -169,7 +170,7 @@ export function ArtifactsPage() {
       toast.success(translateUi("产物已更新", "Artifact updated"));
       setEditArtifactTarget(null);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const deleteArtifactMutation = useMutation({
@@ -180,7 +181,7 @@ export function ArtifactsPage() {
       toast.success(translateUi("产物已删除", "Artifact deleted"));
       setDeleteArtifactTarget(null);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const updateVersionMutation = useMutation({
@@ -195,7 +196,7 @@ export function ArtifactsPage() {
       toast.success(translateUi("版本说明已更新", "Version notes updated"));
       setEditVersionTarget(null);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const deleteVersionMutation = useMutation({
@@ -210,7 +211,7 @@ export function ArtifactsPage() {
       toast.success(translateUi("版本已删除", "Version deleted"));
       setDeleteVersionTarget(null);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const galleryCards = useGalleryCards(workspaceId);
@@ -503,7 +504,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
       const revealed = await revealArtifactCardShareToken(share.id);
       window.open(window.location.origin + cardShareUrl(revealed.token), "_blank", "noopener,noreferrer");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "打开分享页面失败");
+      toast.error(error instanceof Error ? error : "打开分享页面失败");
     }
   }, []);
 
@@ -547,13 +548,14 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
       queryKey: workspaceQueryKey(workspaceId, "cards", "share-tokens"),
     });
 
+  const stopLink = useStopSharing();
   const revoke = useMutation({
     mutationFn: revokeArtifactCardShareToken,
     onSuccess: async () => {
       await invalidateShares();
       toast.success(translateUi("分享已撤销", "Share revoked"));
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   async function copyShareText(text: string, skipped = 0) {
@@ -573,7 +575,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
       const shareUrl = window.location.origin + cardShareUrl(revealed.token);
       await copyShareText(shareUrl);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   /** 批量复制：逐条 reveal（顺序请求保持行序），合并成多行文本写入剪贴板。 */
@@ -588,7 +590,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
       if (!urls.length) throw new Error("选中的分享都没有留存完整令牌，无法复制；请重新生成分享链接");
       await copyShareText(urls.join("\n"), targets.length - urls.length);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const deleteRecord = useMutation({
@@ -598,7 +600,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
       toast.success("分享记录已删除");
       setDeleteTarget(null);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const batchAction = useMutation({
@@ -617,7 +619,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
         toast.warning(`没有可删除的记录${skippedNote}：选中项里仍有效或已不存在`);
       }
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const batchSkipNote = (mode: "revoke" | "purge") => {
@@ -657,8 +659,8 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button aria-label={`${name} 的更多操作`} size="icon-sm" title="更多分享操作" variant="ghost"><Ellipsis className="size-4" /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {!share.revoked_at ? <DropdownMenuItem disabled={revoke.isPending} onSelect={() => revoke.mutate(share.id)}>撤销分享</DropdownMenuItem> : null}
-                {!status.usable ? <DropdownMenuItem disabled={deleteRecord.isPending} variant="destructive" onSelect={() => setDeleteTarget(share)}>删除记录</DropdownMenuItem> : null}
+                {!share.revoked_at ? <DropdownMenuItem disabled={revoke.isPending} onSelect={() => stopLink.request(name, () => revoke.mutate(share.id))}>停止分享</DropdownMenuItem> : null}
+                {!status.usable ? <DropdownMenuItem disabled={deleteRecord.isPending} variant="destructive" onSelect={() => setDeleteTarget(share)}>移除失效记录</DropdownMenuItem> : null}
               </DropdownMenuContent>
             </DropdownMenu>
           </li>
@@ -711,10 +713,10 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
                   disabled={!revocableShares.length || batchAction.isPending}
                   onClick={() => setBatchTarget("revoke")}
                   size="xs"
-                  title={revocableShares.length ? "批量撤销选中的分享链接" : "选中的分享都已撤销"}
+                  title={revocableShares.length ? "停止分享选中的链接" : "选中的分享都已撤销"}
                   variant="outline"
                 >
-                  批量撤销分享
+                  批量停止分享
                 </Button>
                 <Button
                   disabled={!purgeableShares.length || batchAction.isPending}
@@ -722,13 +724,13 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
                   size="xs"
                   title={
                     purgeableShares.length
-                      ? "批量删除选中的失效记录"
-                      : "选中项里没有失效记录；有效链接需先撤销"
+                      ? "移除选中的失效记录"
+                      : "选中项里没有失效记录；有效链接需先停止分享"
                   }
                   variant="destructive"
                 >
                   <Trash2 className="size-3.5" />
-                  批量删除记录
+                  批量移除失效记录
                 </Button>
                 <Button onClick={() => setSelectedIds(new Set())} size="xs" variant="ghost">
                   {translateUi("取消选择", "Deselect")}
@@ -801,13 +803,13 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
           <AlertDialogHeader>
             <AlertDialogTitle>
               {batchTarget === "purge"
-                ? `删除选中的 ${purgeableShares.length} 条分享记录？`
-                : `撤销选中的 ${revocableShares.length} 条分享链接？`}
+                ? `移除选中的 ${purgeableShares.length} 条失效记录？`
+                : `停止分享选中的 ${revocableShares.length} 条链接？`}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {batchTarget === "purge"
-                ? "这些记录将从「已分享页面」永久移除，令牌前缀、查看次数等历史一并丢失，不可恢复。"
-                : "这些链接会立即失效；它们仍留在列表中，之后可以删除记录。"}
+                ? "所选失效链接的记录和查看次数将永久移除。产物及其版本会保留。"
+                : "撤销后，原链接将立即失效。分享记录会保留。"}
               {batchSkipNote(batchTarget ?? "revoke")}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -826,12 +828,13 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
               variant={batchTarget === "purge" ? "destructive" : "default"}
             >
               {batchAction.isPending ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              {batchTarget === "purge" ? translateUi("确认删除", "Confirm deletion") : "确认撤销"}
+              {batchTarget === "purge" ? "移除失效记录" : "停止分享"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
+      {stopLink.dialog}
       <AlertDialog
         onOpenChange={(next) => {
           if (!next) setDeleteTarget(null);
@@ -840,9 +843,9 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除“{deleteTarget?.card_title ?? ""}”的分享记录？</AlertDialogTitle>
+            <AlertDialogTitle>移除“{deleteTarget?.card_title ?? ""}”的失效记录？</AlertDialogTitle>
             <AlertDialogDescription>
-              该记录将从「已分享页面」永久移除，令牌前缀、查看次数等历史一并丢失。链接已失效，删除后不可恢复。
+              此链接的记录和查看次数将永久移除。产物及其版本会保留。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -855,7 +858,7 @@ export function SharedCardPagesPanel({ workspaceId }: { workspaceId: string }) {
               variant="destructive"
             >
               {deleteRecord.isPending ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              {translateUi("确认删除", "Confirm deletion")}
+              移除失效记录
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -930,10 +933,10 @@ function ArtifactRow({
             <Pencil className="size-4" />
           </Button>
           <Button
-            aria-label={`删除 ${artifact.name}`}
+            aria-label={`删除整个产物 ${artifact.name}`}
             onClick={onDelete}
             size="icon"
-            title="删除产物"
+            title="删除整个产物"
             type="button"
             variant="ghost"
           >
@@ -990,10 +993,10 @@ function ArtifactRow({
                       <Pencil className="size-4" />
                     </Button>
                     <Button
-                      aria-label={`删除 v${version.version}`}
+                      aria-label={`删除此版本 v${version.version}`}
                       onClick={() => onDeleteVersion(version)}
                       size="icon"
-                      title="删除版本"
+                      title="删除此版本"
                       type="button"
                       variant="ghost"
                     >
@@ -1175,7 +1178,7 @@ function DeleteArtifactDialog({
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>删除“{artifact?.name ?? ""}”？</AlertDialogTitle>
+          <AlertDialogTitle>删除整个产物“{artifact?.name ?? ""}”？</AlertDialogTitle>
           <AlertDialogDescription>
             产物将从列表移除，其所有版本的分享链接都会被立即撤销。该操作不可恢复。
           </AlertDialogDescription>
@@ -1184,7 +1187,7 @@ function DeleteArtifactDialog({
           <AlertDialogCancel disabled={busy}>{translateUi("取消", "Cancel")}</AlertDialogCancel>
           <AlertDialogAction disabled={busy} onClick={onConfirm} variant="destructive">
             {busy ? <LoaderCircle className="size-4 animate-spin" /> : null}
-            {translateUi("确认删除", "Confirm deletion")}
+            删除整个产物
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -1277,7 +1280,7 @@ function DeleteVersionDialog({
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>删除版本 v{version?.version ?? ""}？</AlertDialogTitle>
+          <AlertDialogTitle>删除此版本 v{version?.version ?? ""}？</AlertDialogTitle>
           <AlertDialogDescription>
             该版本的分享链接会被立即撤销，版本将从列表移除且不可恢复。产物的其他版本不受影响。
           </AlertDialogDescription>
@@ -1286,7 +1289,7 @@ function DeleteVersionDialog({
           <AlertDialogCancel disabled={busy}>{translateUi("取消", "Cancel")}</AlertDialogCancel>
           <AlertDialogAction disabled={busy} onClick={onConfirm} variant="destructive">
             {busy ? <LoaderCircle className="size-4 animate-spin" /> : null}
-            {translateUi("确认删除", "Confirm deletion")}
+            删除此版本
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -1331,7 +1334,7 @@ function PublishVersionDialog({
         queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files-storage-summary") }),
       ]);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const publishMutation = useMutation({
@@ -1341,7 +1344,7 @@ function PublishVersionDialog({
       toast.success("版本已发布");
       await onPublished();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -1483,16 +1486,17 @@ function ShareVersionDialog({
       setCreatedToken(token);
       void invalidateTokens();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
+  const stopSharing = useStopSharing();
   const revokeMutation = useMutation({
     mutationFn: revokeArtifactShareToken,
     onSuccess: () => {
       toast.success("分享链接已撤销");
       void invalidateTokens();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   return (
@@ -1590,13 +1594,13 @@ function ShareVersionDialog({
                     </div>
                     <Button
                       disabled={Boolean(token.revoked_at) || revokeMutation.isPending}
-                      onClick={() => revokeMutation.mutate(token.id)}
+                      onClick={() => stopSharing.request(token.label || token.token_prefix + "…", () => revokeMutation.mutate(token.id))}
                       size="sm"
                       type="button"
                       variant="outline"
                     >
                       <Trash2 className="size-4" />
-                      {translateUi("撤销", "Undo")}
+                      停止分享
                     </Button>
                   </div>
                 ))}
@@ -1604,6 +1608,7 @@ function ShareVersionDialog({
             )}
           </div>
         </div>
+        {stopSharing.dialog}
       </DialogContent>
     </Dialog>
   );

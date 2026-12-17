@@ -47,7 +47,7 @@ export function PersonalizationPage() {
     useSettingsDirty("response-style", dirty);
     const save = useMutation({
         mutationFn: (value: ResponseStyleConfig) => updateSetting(CHAT_RESPONSE_STYLE_SETTING_KEY, value),
-        onError: (error: Error) => toast.error(error.message),
+        onError: (error: Error) => toast.error(error),
         onSuccess: (setting) => {
             queryClient.setQueryData<WorkspaceSetting[]>(workspaceQueryKey(workspaceId, "settings"), (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),

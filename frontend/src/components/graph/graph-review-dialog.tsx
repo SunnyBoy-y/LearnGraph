@@ -97,7 +97,7 @@ export function GraphReviewDialog({
       setPreview(result);
       setMergeConfirmed(false);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const decide = useMutation({
     mutationFn: (action: NodeMergeAction) =>
@@ -130,7 +130,7 @@ export function GraphReviewDialog({
       ]);
       return record;
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const undo = useMutation({
     mutationFn: undoNodeMerge,
@@ -140,7 +140,7 @@ export function GraphReviewDialog({
         queryKey: workspaceQueryKey(workspaceId, "node-merges"),
       });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));

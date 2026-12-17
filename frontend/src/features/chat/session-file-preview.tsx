@@ -42,8 +42,9 @@ function saveUrl(url: string, name: string) {
 }
 
 export async function downloadSessionFile(sessionId: string, file: SessionFile) {
-  if (file.file_id) saveUrl(await fileStreamUrl(file.file_id), file.filename);
-  else if (file.path && file.source === 'desktop_project') saveUrl((await workspaceFileStream(sessionId,file.path)).url,file.filename);
+  if (file.path && (file.file_id || file.source === 'desktop_project')) {
+    saveUrl((await workspaceFileStream(sessionId, file.path)).url, file.filename);
+  } else if (file.file_id) saveUrl(await fileStreamUrl(file.file_id), file.filename);
   else if (file.path) saveBlob(await readWorkspaceFile(sessionId, file.path, {}, true), file.filename);
 }
 

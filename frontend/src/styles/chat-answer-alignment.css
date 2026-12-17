@@ -287,3 +287,23 @@ html.is-native-app .chat-canvas-page {
   max-inline-size: 100%;
   block-size: auto;
 }
+
+/* Keep both hit targets just outside the text, including the outline gutter. */
+.chat-width-bounds {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: calc(var(--chat-scroll-gutter) + max(var(--chat-rail-gutter-start), var(--chat-rail-gutter-end)));
+  pointer-events: none;
+}
+@container chat-pane (max-width: 800px) {
+  .chat-width-bounds { inset-inline: calc(var(--chat-scroll-gutter) + 20px); }
+}
+.is-new-chat-welcome .chat-width-bounds { inset-inline: 32px; }
+.chat-width-guide {
+  position: relative;
+  width: min(100%, var(--chat-content-width));
+  height: 100%;
+  margin-inline: auto;
+}
+.chat-width-guide .width-handle:first-child { right: 100%; }
+.chat-width-guide .width-handle:last-child { left: 100%; }

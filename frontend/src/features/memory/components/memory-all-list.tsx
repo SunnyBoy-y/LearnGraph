@@ -163,7 +163,7 @@ export function MemoryAllList({
       })
       setSelectionFilter(checked ? filterKey : '')
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '无法读取记忆选择范围')
+      toast.error(error instanceof Error ? error : '无法读取记忆选择范围')
     } finally { setSelectionBusy(false) }
   }
 

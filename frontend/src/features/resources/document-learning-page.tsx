@@ -690,7 +690,17 @@ function DocumentLearningWorkspace() {
     const chunk = selected.knownChunk ?? chunkForSelection(selected.text, chunks.data ?? [], page);
     const revisionId = chunk?.document_revision_id ?? revisions.data?.[0]?.id;
     if (!revisionId) {
-      toast.error("该选区还未关联到已索引的原文，请先建立索引。");
+      if (jobIsActive || startJob.isPending || retryJob.isPending || revisions.isPending) {
+        toast.info("资料正在处理，请稍候");
+      } else {
+        const failed = jobCanRetry || file.parse_status === "failed";
+        toast.error(failed ? "资料处理失败" : "请先处理资料", {
+          action: {
+            label: failed ? "重新处理" : "开始处理",
+            onClick: () => jobCanRetry ? retryJob.mutate() : startJob.mutate(),
+          },
+        });
+      }
       return null;
     }
     const evidence: PendingDocumentSelection = {
@@ -856,7 +866,7 @@ function DocumentLearningWorkspace() {
         });
         return;
       }
-      toast.error(error.message);
+      toast.error(error);
     },
     onSettled: () =>
       queryClient.invalidateQueries({
@@ -871,7 +881,7 @@ function DocumentLearningWorkspace() {
       queryClient.setQueryData(["document-job", created.id], created);
       toast.success("文档处理任务已创建");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const retryJob = useMutation({
     mutationFn: () => retryDocumentJob(jobId),
@@ -881,7 +891,7 @@ function DocumentLearningWorkspace() {
       void queryClient.invalidateQueries({ queryKey: ["document-job-events", retried.id] });
       toast.success("已从失败阶段重新排队");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const cancelJob = useMutation({
     mutationFn: () => cancelDocumentJob(jobId),
@@ -895,7 +905,7 @@ function DocumentLearningWorkspace() {
         toast.message(`任务当前状态为${documentJobStatusLabel(cancelled.status)}`);
       }
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   function focusHit(hit: DocumentQueryHit) {
@@ -1006,7 +1016,7 @@ function DocumentLearningWorkspace() {
         {file.parse_status !== "indexed" && !jobId && indexRequired ? (
           <Button disabled={startJob.isPending} onClick={() => startJob.mutate()} size="sm">
             {startJob.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-            建立索引
+            {file.parse_status === "failed" ? "重新处理" : "开始处理"}
           </Button>
         ) : null}
         {markNotice ? <p role="status" className="w-full break-words text-xs text-muted-foreground [overflow-wrap:anywhere]" data-reader-mark-notice>{markNotice}</p> : null}
@@ -1072,7 +1082,7 @@ function DocumentLearningWorkspace() {
       {documentJob && jobIsActive ? (
         <div className="border-b bg-primary/5 px-5 py-2">
           <div className="mx-auto flex max-w-5xl items-center gap-3 text-xs">
-            <span className="min-w-0 flex-1 truncate font-medium">正在建立索引</span>
+            <span className="min-w-0 flex-1 truncate font-medium">资料正在处理，请稍候</span>
             <span className="tabular-nums text-muted-foreground">{documentJob.progress}%</span>
           </div>
         </div>
@@ -1081,13 +1091,11 @@ function DocumentLearningWorkspace() {
         <div className="border-b border-destructive/20 bg-destructive/5 px-5 py-3" role="alert">
           <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-3 text-xs">
             <span className="font-semibold text-destructive">
-              {documentJob.status === "cancelled" ? "索引已取消" : documentJob.status === "interrupted" ? "索引已中断" : "索引失败"}
+              {documentJob.status === "cancelled" ? "已取消处理" : documentJob.status === "interrupted" ? "资料处理中断" : "资料处理失败"}
             </span>
-            <span className="min-w-0 flex-1 text-muted-foreground">
-              {documentJob.error_code && documentJob.error_message
-                ? `${documentJob.error_code} · ${documentJob.error_message}`
-                : "可以重试建立索引。"}
-            </span>
+            <div className="min-w-0 flex-1 text-muted-foreground">
+              {documentJob.error_message && <details><summary className="cursor-pointer">查看详情</summary>{documentJob.error_message}</details>}
+            </div>
             <Button
               disabled={retryJob.isPending}
               onClick={() => retryJob.mutate()}
@@ -1095,7 +1103,7 @@ function DocumentLearningWorkspace() {
               variant="outline"
             >
               {retryJob.isPending ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              {translateUi("重试", "Retry")}
+              重新处理
             </Button>
           </div>
         </div>
@@ -1255,7 +1263,7 @@ function DocumentLearningWorkspace() {
                 </nav>
                 {!chunks.data?.length && indexRequired ? (
                   <p className="mt-3 text-[11px] leading-5 text-muted-foreground">
-                    原文件仍可预览；建立索引后这里会显示可验证定位。
+                    资料处理完成后即可定位原文。
                   </p>
                 ) : null}
               </div>
@@ -1335,7 +1343,7 @@ function DocumentLearningWorkspace() {
           {originalUnavailable && hasOriginalPreview && !chunks.data?.length ? (
             <div className="grid min-h-[28rem] place-items-center px-8 text-center text-sm text-muted-foreground">
               {indexRequired
-                ? "原文件读取失败，且尚无可用的索引文本。请重试或重新建立索引。"
+                ? "原文件读取失败，请重试或重新处理资料。"
                 : "原文件读取失败，请重试。"}
             </div>
           ) : null}
@@ -1344,7 +1352,7 @@ function DocumentLearningWorkspace() {
               <div>
                 <FileQuestion className="mx-auto mb-3 size-7" />
                 {indexRequired
-                  ? "先建立索引，才能阅读可定位文本并进行文档问答。"
+                  ? "资料处理完成后即可阅读和提问。"
                   : "该文件暂不支持在学习页中预览。"}
               </div>
             </div>
@@ -1360,6 +1368,12 @@ function DocumentLearningWorkspace() {
             <div className="document-learning-chat-dock__inner">
               <div className="document-learning-chat-dock__chat">
                 <DocumentChatPanel
+                  processingFiles={jobIsActive || startJob.isPending || retryJob.isPending ? new Set([file.id]) : undefined}
+                  onIndexFile={item => {
+                    if (item.id !== file.id) return;
+                    if (jobCanRetry) retryJob.mutate();
+                    else if (!jobIsActive) startJob.mutate();
+                  }}
                   embeddedImages={embeddedImages}
                   file={file}
                   onRemoveEmbeddedImage={(id) => setEmbeddedImages((current) => current.filter((image) => image.id !== id))}
@@ -1401,7 +1415,7 @@ function DocumentLearningWorkspace() {
           >
             询问 AI
           </Button>
-          <Button onClick={() => void openConceptBranch().catch((error: Error) => toast.error(error.message))} size="sm" variant="ghost">
+          <Button onClick={() => void openConceptBranch().catch((error: Error) => toast.error(error))} size="sm" variant="ghost">
             单独解释
           </Button>
           <Button onClick={() => void copySelection()} size="sm" variant="ghost">

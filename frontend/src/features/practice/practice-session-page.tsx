@@ -144,7 +144,7 @@ export function PracticeSessionPage() {
         toast.info("网络已断开，本题作答已暂存本地，恢复后将自动提交。");
         return;
       }
-      toast.error(error instanceof Error ? error.message : "提交失败");
+      toast.error(error instanceof Error ? error : "提交失败");
     },
   });
 
@@ -155,14 +155,14 @@ export function PracticeSessionPage() {
       await invalidateSession();
     },
     onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "暂时没有可用提示"),
+      toast.error(error instanceof Error ? error : "暂时没有可用提示"),
   });
 
   const revealMutation = useMutation({
     mutationFn: () => revealPracticeItem(practiceSessionId, current.exercise_id),
     onSuccess: (result) => setReveal(result),
     onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "讲解暂不可用"),
+      toast.error(error instanceof Error ? error : "讲解暂不可用"),
   });
 
   const completeMutation = useMutation({
@@ -200,7 +200,7 @@ export function PracticeSessionPage() {
         toast.info("网络已断开，交卷请求已暂存本地，恢复后将自动同步。");
         return;
       }
-      toast.error(error instanceof Error ? error.message : "无法完成练习");
+      toast.error(error instanceof Error ? error : "无法完成练习");
     },
   });
 

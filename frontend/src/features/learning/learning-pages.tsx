@@ -476,7 +476,7 @@ function ExerciseAnswerContent() {
         queryKey: workspaceQueryKey(workspaceId, "evidence"),
       });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   if (exercises.isPending)

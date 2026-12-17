@@ -20,7 +20,7 @@ describe('continuation sentinel', () => {
     const view = render(<div className="sidebar-nav__scroll"><SessionPageSentinel scope={{ ungrouped: true, limit: 5 }} navigator={navigator} /></div>)
     fireEvent.scroll(view.container.firstChild!)
     expect(load).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: '展开更多最近会话' }))
+    fireEvent.click(screen.getByRole('button', { name: '展开更多最近对话' }))
     expect(load).toHaveBeenCalledExactlyOnceWith({ ungrouped: true, limit: 5 }, 'next')
   })
 

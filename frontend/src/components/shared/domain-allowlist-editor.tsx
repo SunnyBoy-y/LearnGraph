@@ -57,7 +57,7 @@ export function DomainAllowlistEditor({
       toast.success("白名单已更新");
     },
     onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "白名单更新失败"),
+      toast.error(error instanceof Error ? error : "白名单更新失败"),
   });
 
   const domains = policy.data?.allowed_domains ?? [];
@@ -213,7 +213,7 @@ export function UnifiedAllowlistEditor() {
       toast.success("白名单已更新");
     },
     onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "白名单更新失败"),
+      toast.error(error instanceof Error ? error : "白名单更新失败"),
   });
   if (policy.isPending) {
     return <p className="text-sm text-muted-foreground">正在读取白名单…</p>;
@@ -279,7 +279,7 @@ export function SandboxEgressSwitch() {
       toast.success("沙箱联网设置已更新");
     },
     onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "沙箱联网设置更新失败"),
+      toast.error(error instanceof Error ? error : "沙箱联网设置更新失败"),
   });
   if (policy.isPending) {
     return <p className="text-sm text-muted-foreground">正在读取沙箱联网设置…</p>;

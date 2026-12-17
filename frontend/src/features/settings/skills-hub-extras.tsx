@@ -193,7 +193,7 @@ export function SkillTranslateDialog({
         result.cached ? "已命中翻译缓存（未计费）" : "翻译完成并已缓存",
       );
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   return (
@@ -300,7 +300,7 @@ export function MarketPanel({ onInstalled }: { onInstalled?: () => void }) {
       void queryClient.invalidateQueries({ queryKey: ["skills"] });
       onInstalled?.();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const refreshMarket = useMutation({
     mutationFn: () => listSkillMarket({ refresh: true, q: debouncedQuery, page: 1, pageSize }),
@@ -310,7 +310,7 @@ export function MarketPanel({ onInstalled }: { onInstalled?: () => void }) {
       queryClient.setQueryData(["skill-market", "clawhub", debouncedQuery, 1, undefined], data);
       toast.success("ClawHub 市场已刷新");
     },
-    onError: (error) => toast.error(`刷新失败：${error.message}`),
+    onError: (error) => toast.error(error, { errorSummary: "刷新失败" }),
   });
   const busy = market.isFetching || refreshMarket.isPending;
   const data = market.data;
@@ -400,7 +400,7 @@ export function LocalProbePanel({ onInstalled, configureOnly = false }: { onInst
         queryKey: ["skill-local-probe-policy"],
       });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const scanProbe = useMutation({
@@ -413,7 +413,7 @@ export function LocalProbePanel({ onInstalled, configureOnly = false }: { onInst
         toast.success(`扫描完成：${data.items.length} 个候选`);
       }
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const importLocal = useMutation({
@@ -423,7 +423,7 @@ export function LocalProbePanel({ onInstalled, configureOnly = false }: { onInst
       void queryClient.invalidateQueries({ queryKey: ["skills"] });
       onInstalled?.();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   if (configureOnly) {
@@ -579,7 +579,7 @@ function UrlImportPanel({ onImported }: { onImported?: () => void }) {
         toast.info("该引用下没有找到 SKILL.md");
       }
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const installMutation = useMutation({
@@ -600,7 +600,7 @@ function UrlImportPanel({ onImported }: { onImported?: () => void }) {
       setSelectedPath(null);
       onImported?.();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const selected = preview?.candidates.find(
@@ -777,7 +777,7 @@ function NpxImportPanel({ onImported }: { onImported?: () => void }) {
         toast.info("没有安装任何 Skill，请检查跳过原因");
       }
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   return (
@@ -896,7 +896,7 @@ function ArchiveImportPanel({ onImported }: { onImported?: () => void }) {
       if (fileInputRef.current) fileInputRef.current.value = "";
       onImported?.();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   return (
@@ -986,7 +986,7 @@ function FileEditorPanel({
       toast.success(`已导入「${skill.name}」，请授权后使用`);
       onImported?.();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const createMutation = useMutation({
@@ -1001,7 +1001,7 @@ function FileEditorPanel({
       toast.success(`文件包 Skill「${skill.name}」已创建，可在列表中继续编辑`);
       onCreatedPackage?.(skill);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   return (

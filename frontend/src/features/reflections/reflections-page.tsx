@@ -317,7 +317,7 @@ export function ReflectionsPage() {
           : "回顾已生成",
       );
     },
-    onError: (err: Error) => toast.error(err.message || "生成回顾失败"),
+    onError: (err: Error) => toast.error(err, { errorSummary: "生成回顾失败" }),
   });
 
   const saveNotesMutation = useMutation({
@@ -335,7 +335,7 @@ export function ReflectionsPage() {
       setNotesOpen(false);
       toast.success("已保存补充记录");
     },
-    onError: (err: Error) => toast.error(err.message || translateUi("保存失败", "Failed to save")),
+    onError: (err: Error) => toast.error(err, { errorSummary: translateUi("保存失败", "Failed to save") }),
   });
 
   const confirmCandidatesMutation = useMutation({
@@ -350,7 +350,7 @@ export function ReflectionsPage() {
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "memory") });
       toast.success(`已将 ${res.confirmed_ids.length} 条记忆写入长期记忆系统`);
     },
-    onError: (err: Error) => toast.error(err.message || "确认记忆失败"),
+    onError: (err: Error) => toast.error(err, { errorSummary: "确认记忆失败" }),
   });
 
   const dismissCandidateMutation = useMutation({
@@ -363,7 +363,7 @@ export function ReflectionsPage() {
       );
       invalidateAll();
     },
-    onError: (err: Error) => toast.error(err.message || "忽略失败"),
+    onError: (err: Error) => toast.error(err, { errorSummary: "忽略失败" }),
   });
 
   const savePrefsMutation = useMutation({
@@ -380,7 +380,7 @@ export function ReflectionsPage() {
       setSettingsOpen(false);
       toast.success("回顾偏好已更新");
     },
-    onError: (err: Error) => toast.error(err.message || "保存偏好失败"),
+    onError: (err: Error) => toast.error(err, { errorSummary: "保存偏好失败" }),
   });
 
   const followupMutation = useMutation({
@@ -403,7 +403,7 @@ export function ReflectionsPage() {
         );
       }, 180);
     },
-    onError: (err: Error) => toast.error(err.message || "发起追问对话失败"),
+    onError: (err: Error) => toast.error(err, { errorSummary: "发起追问对话失败" }),
   });
 
   const followupDictation = useComposerDictation({
@@ -433,7 +433,7 @@ export function ReflectionsPage() {
         toast.info(res.detail || "渠道暂未就绪，可直接复制片段发送");
       }
     },
-    onError: (err: Error) => toast.error(err.message || "分享失败"),
+    onError: (err: Error) => toast.error(err, { errorSummary: "分享失败" }),
   });
 
   const applyStrategyMutation = useMutation({
@@ -449,7 +449,7 @@ export function ReflectionsPage() {
       invalidateAll();
       toast.success("已将该行为策略写入 RSI 进化系统（支持随时回滚）");
     },
-    onError: (err: Error) => toast.error(err.message || "启用策略失败"),
+    onError: (err: Error) => toast.error(err, { errorSummary: "启用策略失败" }),
     onSettled: () => setStrategyBusyId(null),
   });
 
@@ -466,7 +466,7 @@ export function ReflectionsPage() {
       invalidateAll();
       toast.success("已回滚该行为策略");
     },
-    onError: (err: Error) => toast.error(err.message || "回滚策略失败"),
+    onError: (err: Error) => toast.error(err, { errorSummary: "回滚策略失败" }),
     onSettled: () => setStrategyBusyId(null),
   });
 

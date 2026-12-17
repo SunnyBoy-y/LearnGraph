@@ -84,7 +84,7 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
     const q = search.trim().toLocaleLowerCase()
     if (!q) return sessions
     return sessions.filter(session => {
-      const title = (session.title || translateUi("新会话", "New chat")).toLocaleLowerCase()
+      const title = (session.title || translateUi("新对话", "New chat")).toLocaleLowerCase()
       const projectTitle = (session.project_id ? projectTitles.get(session.project_id) : '')?.toLocaleLowerCase() ?? ''
       return title.includes(q) || projectTitle.includes(q)
     })
@@ -112,9 +112,9 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
       selection.removeIds([session.id])
       updateSessionCaches(client, workspaceId, session)
       void scheduleSessionRefresh(client, workspaceId)
-      toast.success(translateUi("会话已恢复", "Conversation restored"))
+      toast.success(translateUi("对话已恢复", "Conversation restored"))
     },
-    onError: error => toast.error(error.message || '恢复会话失败'),
+    onError: error => toast.error(error, { errorSummary: '恢复对话失败' }),
   })
 
   const batchRestore = useMutation({
@@ -132,11 +132,11 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
     onSuccess: ({ restored, failed }) => {
       selection.removeIds(restored)
       void scheduleSessionRefresh(client, workspaceId)
-      if (failed === 0) toast.success(`已恢复 ${restored.length} 个会话`)
-      else if (restored.length > 0) toast.warning(`已恢复 ${restored.length} 个会话，${failed} 个失败`)
+      if (failed === 0) toast.success(`已恢复 ${restored.length} 个对话`)
+      else if (restored.length > 0) toast.warning(`已恢复 ${restored.length} 个对话，${failed} 个失败`)
       else toast.error('批量恢复失败')
     },
-    onError: error => toast.error(error instanceof Error ? error.message : '批量恢复失败'),
+    onError: error => toast.error(error instanceof Error ? error : '批量恢复失败'),
   })
 
   const restoreProj = useMutation({
@@ -146,7 +146,7 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
       void client.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'projects') })
       toast.success(translateUi("项目已恢复", "Project restored"))
     },
-    onError: error => toast.error(error.message || '恢复项目失败'),
+    onError: error => toast.error(error, { errorSummary: '恢复项目失败' }),
   })
 
   const batchRestoreProjects = useMutation({
@@ -165,7 +165,7 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
       else if (restored.length > 0) toast.warning(`已恢复 ${restored.length} 个项目，${failed} 个失败`)
       else toast.error('批量恢复项目失败')
     },
-    onError: error => toast.error(error instanceof Error ? error.message : '批量恢复项目失败'),
+    onError: error => toast.error(error instanceof Error ? error : '批量恢复项目失败'),
   })
 
   const deleteImpact = useQuery({
@@ -217,9 +217,9 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
       setDeleteTarget(null)
       void scheduleSessionRefresh(client, workspaceId)
       void archive.refetch()
-      toast.success(deletedIds.length > 1 ? `已删除 ${deletedIds.length} 个会话` : '会话已删除')
+      toast.success(deletedIds.length > 1 ? `已删除 ${deletedIds.length} 个对话` : '对话已删除')
     },
-    onError: error => toast.error(error instanceof Error ? error.message : translateUi("删除失败", "Failed to delete")),
+    onError: error => toast.error(error instanceof Error ? error : translateUi("删除失败", "Failed to delete")),
   })
 
   const busy = restore.isPending || restoreProj.isPending || batchRestore.isPending || batchRestoreProjects.isPending || confirmDelete.isPending
@@ -250,7 +250,7 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
             </Button>
           ) : null
         }
-        title={activeTab === 'projects' ? translateUi("已归档项目", "Archived projects") : translateUi("已归档会话", "Archived conversations")}
+        title={activeTab === 'projects' ? translateUi("已归档项目", "Archived projects") : translateUi("已归档对话", "Archived conversations")}
       />
       <div className="flex items-center gap-1 border-b pb-2" role="tablist" aria-label="归档内容类型">
         <Button
@@ -262,7 +262,7 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
           size="sm"
           variant={activeTab === 'sessions' ? 'secondary' : 'ghost'}
         >
-          {translateUi("已归档会话", "Archived conversations")}{sessions.length ? ` (${sessions.length})` : ''}
+          {translateUi("已归档对话", "Archived conversations")}{sessions.length ? ` (${sessions.length})` : ''}
         </Button>
         <Button
           aria-selected={activeTab === 'projects'}
@@ -381,10 +381,10 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
       {sessions.length ? (
         <div className="flex flex-wrap items-center gap-2">
           <ClearableSearchInput
-            aria-label="搜索已归档会话"
+            aria-label="搜索已归档对话"
             containerClassName="min-w-52 flex-1 sm:max-w-sm"
             onChange={setSearch}
-            placeholder="搜索会话标题或所属项目…"
+            placeholder="搜索对话标题或所属项目…"
             value={search}
           />
           {selection.multiSelect ? (
@@ -403,12 +403,12 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
 
       {selection.multiSelect && selection.selectedCount > 0 ? (
         <div
-          aria-label="已归档会话批量操作"
+          aria-label="已归档对话批量操作"
           className="flex flex-wrap items-center gap-2 rounded-xl border bg-muted/30 px-3 py-2 text-sm"
           role="region"
         >
           <span>
-            {translateUi("已选", "Selected ")} <strong>{selection.selectedCount}</strong> 个会话
+            {translateUi("已选", "Selected ")} <strong>{selection.selectedCount}</strong> 个对话
             {selection.otherSelectedCount > 0 ? `（另有 ${selection.otherSelectedCount} 个不在当前筛选）` : ''}
           </span>
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -437,10 +437,10 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
         </div>
       ) : null}
 
-      {archive.isPending ? <p className="text-sm text-muted-foreground" role="status">正在加载已归档会话…</p> : null}
+      {archive.isPending ? <p className="text-sm text-muted-foreground" role="status">正在加载已归档对话…</p> : null}
       {archive.isError ? (
         <div className="flex flex-wrap items-center gap-3" role="alert">
-          <p className="text-sm">加载已归档会话失败。</p>
+          <p className="text-sm">加载已归档对话失败。</p>
           <Button size="sm" variant="outline" disabled={archive.isFetching} onClick={() => {
             if (archive.isFetchNextPageError) void archive.fetchNextPage()
             else void archive.refetch()
@@ -448,15 +448,15 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
         </div>
       ) : null}
       {archive.isSuccess && !sessions.length && !archive.hasNextPage ? (
-        <EmptyState title="暂无已归档会话" description="归档后的会话会显示在这里。" />
+        <EmptyState title="暂无已归档对话" description="归档后的对话会显示在这里。" />
       ) : null}
       {sessions.length > 0 && !filteredSessions.length ? (
-        <EmptyState title="没有匹配的已归档会话" description={`未找到与「${search.trim()}」匹配的会话。`} />
+        <EmptyState title="没有匹配的已归档对话" description={`未找到与「${search.trim()}」匹配的对话。`} />
       ) : null}
       {filteredSessions.length ? (
-        <ul aria-label="已归档会话列表" className="divide-y rounded-xl border">
+        <ul aria-label="已归档对话列表" className="divide-y rounded-xl border">
           {filteredSessions.map(session => {
-            const title = session.title || translateUi("新会话", "New chat")
+            const title = session.title || translateUi("新对话", "New chat")
             const projectTitle = session.project_id ? projectTitles.get(session.project_id) : undefined
             const selected = selection.selectedIds.has(session.id)
             return (
@@ -466,7 +466,7 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
               >
                 {selection.multiSelect ? (
                   <Checkbox
-                    aria-label={translateUi("选择会话 {v0}", "Select conversation {v0}", { v0: String(title) })}
+                    aria-label={translateUi("选择对话 {v0}", "Select conversation {v0}", { v0: String(title) })}
                     disabled={busy}
                     {...selection.checkboxProps(session.id)}
                   />
@@ -479,11 +479,11 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
                   {projectTitle ? <p className="truncate text-xs text-muted-foreground">{projectTitle}</p> : null}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <Button aria-label={`恢复会话 ${title}`} disabled={busy} size="sm" variant="outline"
+                  <Button aria-label={`恢复对话 ${title}`} disabled={busy} size="sm" variant="outline"
                     onClick={() => restore.mutate(session.id)}>
                     {restore.isPending && restore.variables === session.id ? '恢复中…' : translateUi("恢复", "Restore")}
                   </Button>
-                  <Button aria-label={`删除会话 ${title}`} disabled={busy} size="sm" variant="ghost"
+                  <Button aria-label={`删除对话 ${title}`} disabled={busy} size="sm" variant="ghost"
                     onClick={() => setDeleteTarget({ kind: 'single', session })}>
                     <Trash2 className="size-3.5 text-destructive" />
                   </Button>
@@ -513,10 +513,10 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
         isLoading={deleteImpact.isPending && Boolean(deleteTarget)}
         objectLabel={
           deleteTarget?.kind === 'batch'
-            ? `${deleteTarget.sessions.length} 个已归档会话`
+            ? `${deleteTarget.sessions.length} 个已归档对话`
             : deleteTarget?.kind === 'project'
               ? deleteTarget.project.title
-              : deleteTarget?.session.title || translateUi("新会话", "New chat")
+              : deleteTarget?.session.title || translateUi("新对话", "New chat")
         }
         onConfirm={async () => {
           if (!deleteImpact.data) return
@@ -526,7 +526,7 @@ function WorkspaceArchive({ workspaceId, embedded = false }: { workspaceId: stri
           if (!open && !confirmDelete.isPending) setDeleteTarget(null)
         }}
         open={Boolean(deleteTarget)}
-        title={deleteTarget?.kind === 'batch' ? `永久删除选中的 ${deleteTarget.sessions.length} 个已归档会话？` : undefined}
+        title={deleteTarget?.kind === 'batch' ? `永久删除选中的 ${deleteTarget.sessions.length} 个已归档对话？` : undefined}
       />
     </PageFrame>
   )

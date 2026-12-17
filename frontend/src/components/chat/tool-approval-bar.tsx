@@ -96,7 +96,7 @@ export function ToolApprovalBar({
       onResolved(item.id, "approved");
       notifyRefresh();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("删除授权失败", "Deletion authorization failed"));
+      toast.error(error instanceof Error ? error : translateUi("删除授权失败", "Deletion authorization failed"));
     } finally {
       setBusyId(null);
     }
@@ -136,7 +136,7 @@ export function ToolApprovalBar({
       onResolved(item.id, decision === "deny" ? "denied" : "approved");
       notifyRefresh();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("出网审批失败", "Egress approval failed"));
+      toast.error(error instanceof Error ? error : translateUi("出网审批失败", "Egress approval failed"));
     } finally {
       setBusyId(null);
     }
@@ -177,7 +177,7 @@ export function ToolApprovalBar({
       onResolved(item.id, decision === "deny" ? "denied" : "approved");
       notifyRefresh();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("网页抓取授权失败", "Web-fetch authorization failed"));
+      toast.error(error instanceof Error ? error : translateUi("网页抓取授权失败", "Web-fetch authorization failed"));
     } finally {
       setBusyId(null);
     }

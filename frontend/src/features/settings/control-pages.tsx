@@ -163,7 +163,7 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
       toast.success("会话已下线");
       void queryClient.invalidateQueries({ queryKey: ["auth-sessions"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const createOrg = useMutation({
     mutationFn: createOrganization,
@@ -172,7 +172,7 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
       toast.success("组织和初始工作区已创建");
       void queryClient.invalidateQueries({ queryKey: ["organizations"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const createUser = useMutation({
     mutationFn: createManagedUser,
@@ -180,7 +180,7 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
       toast.success("用户已创建");
       void queryClient.invalidateQueries({ queryKey: ["managed-users"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const changeUserStatus = useMutation({
     mutationFn: ({ userId, status }: { userId: string; status: "active" | "disabled" }) =>
@@ -189,7 +189,7 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
       toast.success("用户状态已更新");
       void queryClient.invalidateQueries({ queryKey: ["managed-users"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const createRoleMutation = useMutation({
     mutationFn: (payload: { name: string; description: string; permission_keys: string[] }) =>
@@ -198,7 +198,7 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
       toast.success("角色已创建");
       void queryClient.invalidateQueries({ queryKey: ["organization-roles", selectedOrganizationId] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const updateRoleMutation = useMutation({
     mutationFn: ({ roleId, payload }: { roleId: string; payload: { description?: string; permission_keys?: string[] } }) =>
@@ -208,7 +208,7 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
       void queryClient.invalidateQueries({ queryKey: ["organization-roles", selectedOrganizationId] });
       void queryClient.invalidateQueries({ queryKey: ["organization-memberships", selectedOrganizationId] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const addMembershipMutation = useMutation({
     mutationFn: (payload: { user_id: string; role_id: string }) =>
@@ -217,7 +217,7 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
       toast.success("成员已加入组织");
       void queryClient.invalidateQueries({ queryKey: ["organization-memberships", selectedOrganizationId] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const updateMembershipMutation = useMutation({
     mutationFn: ({ membershipId, payload }: { membershipId: string; payload: { role_id?: string; status?: "active" | "revoked" } }) =>
@@ -226,7 +226,7 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
       toast.success("成员关系已更新");
       void queryClient.invalidateQueries({ queryKey: ["organization-memberships", selectedOrganizationId] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const [userSearch, setUserSearch] = useState("");
   const [batchControlBusy, setBatchControlBusy] = useState(false);
@@ -892,7 +892,7 @@ export function SkillRevisionPanel() {
       void queryClient.invalidateQueries({ queryKey: ["skills"] });
       void queryClient.invalidateQueries({ queryKey: ["skill", id] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   return <Surface className="p-5"><SectionHeading title="Skill 详情与修订" />{skills.isError ? <QueryFailure message={skills.error.message} /> : null}<SkillChooser onChange={setSkillChoice} skills={skills.data ?? []} value={selectedSkillId} />{skill.data ? <SkillEditor busy={updateSkillMutation.isPending} onSubmit={(payload) => updateSkillMutation.mutate({ id: skill.data!.id, payload })} skill={skill.data} /> : skill.isError ? <QueryFailure message={skill.error.message} /> : null}</Surface>;
 }
@@ -915,12 +915,12 @@ export function ComponentAdministration() {
   const manifests = useQuery({ queryKey: ["component-manifests", selectedPluginId], queryFn: () => listComponentManifests(selectedPluginId), enabled: Boolean(selectedPluginId) });
   const authorizations = useQuery({ queryKey: ["component-authorizations", selectedPluginId], queryFn: () => listComponentAuthorizations(selectedPluginId), enabled: Boolean(selectedPluginId) });
   const checks = useQuery({ queryKey: ["component-checks", selectedPluginId], queryFn: () => listComponentChecks(selectedPluginId), enabled: Boolean(selectedPluginId) });
-  const register = useMutation({ mutationFn: registerComponent, onSuccess: (result) => { toast.success(`组件 ${result.manifest.display_name} 已登记`); setPluginChoice(result.plugin.id); void queryClient.invalidateQueries({ queryKey: ["plugins"] }); void queryClient.invalidateQueries({ queryKey: ["component-manifests", result.plugin.id] }); }, onError: (error) => toast.error(error.message) });
-  const authorize = useMutation({ mutationFn: ({ pluginId, manifestId }: { pluginId: string; manifestId: string }) => authorizeComponent(pluginId, manifestId), onSuccess: () => { toast.success("组件版本已授权"); void queryClient.invalidateQueries({ queryKey: ["component-authorizations", selectedPluginId] }); }, onError: (error) => toast.error(error.message) });
-  const revoke = useMutation({ mutationFn: ({ pluginId, reason }: { pluginId: string; reason: string }) => revokeComponentAuthorization(pluginId, reason), onSuccess: () => { toast.success("组件授权已撤销"); void queryClient.invalidateQueries({ queryKey: ["component-authorizations", selectedPluginId] }); }, onError: (error) => toast.error(error.message) });
-  const check = useMutation({ mutationFn: ({ pluginId, manifestId, checkType, sampleData }: { pluginId: string; manifestId: string; checkType: "health" | "render"; sampleData?: Record<string, unknown> }) => runComponentCheck(pluginId, { manifest_version_id: manifestId, check_type: checkType, sample_data: sampleData }), onSuccess: () => { toast.success("组件检查已记录"); void queryClient.invalidateQueries({ queryKey: ["component-checks", selectedPluginId] }); }, onError: (error) => toast.error(error.message) });
-  const artifactMutation = useMutation({ mutationFn: ({ pluginId, manifestId, data }: { pluginId: string; manifestId: string; data: Record<string, unknown> }) => prepareComponentArtifact(pluginId, { manifest_version_id: manifestId, data }), onSuccess: (result) => { setArtifact(result); toast.success("Artifact 已按授权边界生成"); }, onError: (error) => toast.error(error.message) });
-  const validateEvent = useMutation({ mutationFn: ({ pluginId, manifestId, event }: { pluginId: string; manifestId: string; event: Record<string, unknown> }) => validateComponentEvent(pluginId, { manifest_version_id: manifestId, event }), onSuccess: (result) => { setEventResult(result); toast.success(result.accepted ? "组件事件通过 Schema 校验" : "组件事件未被接受"); }, onError: (error) => toast.error(error.message) });
+  const register = useMutation({ mutationFn: registerComponent, onSuccess: (result) => { toast.success(`组件 ${result.manifest.display_name} 已登记`); setPluginChoice(result.plugin.id); void queryClient.invalidateQueries({ queryKey: ["plugins"] }); void queryClient.invalidateQueries({ queryKey: ["component-manifests", result.plugin.id] }); }, onError: (error) => toast.error(error) });
+  const authorize = useMutation({ mutationFn: ({ pluginId, manifestId }: { pluginId: string; manifestId: string }) => authorizeComponent(pluginId, manifestId), onSuccess: () => { toast.success("组件版本已授权"); void queryClient.invalidateQueries({ queryKey: ["component-authorizations", selectedPluginId] }); }, onError: (error) => toast.error(error) });
+  const revoke = useMutation({ mutationFn: ({ pluginId, reason }: { pluginId: string; reason: string }) => revokeComponentAuthorization(pluginId, reason), onSuccess: () => { toast.success("组件授权已撤销"); void queryClient.invalidateQueries({ queryKey: ["component-authorizations", selectedPluginId] }); }, onError: (error) => toast.error(error) });
+  const check = useMutation({ mutationFn: ({ pluginId, manifestId, checkType, sampleData }: { pluginId: string; manifestId: string; checkType: "health" | "render"; sampleData?: Record<string, unknown> }) => runComponentCheck(pluginId, { manifest_version_id: manifestId, check_type: checkType, sample_data: sampleData }), onSuccess: () => { toast.success("组件检查已记录"); void queryClient.invalidateQueries({ queryKey: ["component-checks", selectedPluginId] }); }, onError: (error) => toast.error(error) });
+  const artifactMutation = useMutation({ mutationFn: ({ pluginId, manifestId, data }: { pluginId: string; manifestId: string; data: Record<string, unknown> }) => prepareComponentArtifact(pluginId, { manifest_version_id: manifestId, data }), onSuccess: (result) => { setArtifact(result); toast.success("Artifact 已按授权边界生成"); }, onError: (error) => toast.error(error) });
+  const validateEvent = useMutation({ mutationFn: ({ pluginId, manifestId, event }: { pluginId: string; manifestId: string; event: Record<string, unknown> }) => validateComponentEvent(pluginId, { manifest_version_id: manifestId, event }), onSuccess: (result) => { setEventResult(result); toast.success(result.accepted ? "组件事件通过 Schema 校验" : "组件事件未被接受"); }, onError: (error) => toast.error(error) });
   return <div className="space-y-5"><Surface className="p-5"><SectionHeading description="导入内容会先经服务端 Manifest、签名和 Schema 检查；未知组件不会直接注入 React 或任意 HTML。" title="登记可信组件" /><ComponentRegistrationForm busy={register.isPending} onSubmit={(payload) => register.mutate(payload)} /></Surface><Surface className="p-5"><SectionHeading title="组件版本、授权与运行检查" />{plugins.isError ? <QueryFailure message={plugins.error.message} /> : null}<div className="mt-4"><Label htmlFor="component-plugin">Plugin</Label><select className="mt-2 h-9 w-full rounded-lg border bg-transparent px-3 text-sm" id="component-plugin" onChange={(event) => setPluginChoice(event.target.value)} value={selectedPluginId}>{plugins.data?.map((plugin) => <option key={plugin.id} value={plugin.id}>{plugin.name} · {plugin.plugin_type}</option>)}</select></div>{manifests.isError ? <QueryFailure message={manifests.error.message} /> : null}<div className="mt-4 space-y-3">{manifests.data?.map((manifest) => <ComponentManifestCard artifactBusy={artifactMutation.isPending} artifactResult={artifact} authorization={authorizations.data?.find((item) => item.manifest_version_id === manifest.id && item.status !== "revoked")} authorizeBusy={authorize.isPending} checkBusy={check.isPending} checks={checks.data?.filter((item) => item.manifest_version_id === manifest.id) ?? []} eventBusy={validateEvent.isPending} eventResult={eventResult} key={manifest.id} manifest={manifest} onAuthorize={() => authorize.mutate({ pluginId: selectedPluginId, manifestId: manifest.id })} onCheck={(checkType, sampleData) => check.mutate({ pluginId: selectedPluginId, manifestId: manifest.id, checkType, sampleData })} onPrepareArtifact={(data) => artifactMutation.mutate({ pluginId: selectedPluginId, manifestId: manifest.id, data })} onValidateEvent={(event) => validateEvent.mutate({ pluginId: selectedPluginId, manifestId: manifest.id, event })} revokeBusy={revoke.isPending} onRevoke={(reason) => revoke.mutate({ pluginId: selectedPluginId, reason })} />)}{manifests.isSuccess && !manifests.data.length ? <EmptyState description="先导入一个经过校验的组件 Manifest，才能进行授权、检查或 Artifact 交付。" title="该 Plugin 没有组件版本" /> : null}</div></Surface></div>;
 }
 
@@ -980,7 +980,7 @@ export function SandboxAdministration() {
       queryClient.setQueryData(["sandbox-bootstrap-source"], source);
       void queryClient.invalidateQueries({ queryKey: ["sandbox-bootstrap-status"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const sandboxSessions = useQuery({
     queryKey: ["sandbox-sessions"],
@@ -998,7 +998,7 @@ export function SandboxAdministration() {
       void queryClient.invalidateQueries({ queryKey: ["sandbox-pool-summary"] });
       void queryClient.invalidateQueries({ queryKey: ["sandbox-sessions"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSettled: () => setDestroyingInstanceId(null),
   });
   const cleanup = useMutation({
@@ -1009,7 +1009,7 @@ export function SandboxAdministration() {
       void queryClient.invalidateQueries({ queryKey: ["sandbox-sessions"] });
       void queryClient.invalidateQueries({ queryKey: ["sandbox-pool-summary"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSettled: () => setCleaningSessionId(null),
   });
   const cleanupAll = useMutation({
@@ -1024,7 +1024,7 @@ export function SandboxAdministration() {
       void queryClient.invalidateQueries({ queryKey: ["sandbox-sessions"] });
       void queryClient.invalidateQueries({ queryKey: ["sandbox-pool-summary"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const initBootstrap = useMutation({
     mutationFn: startSandboxBootstrap,
@@ -1037,7 +1037,7 @@ export function SandboxAdministration() {
       void queryClient.invalidateQueries({ queryKey: ["sandbox-bootstrap-status"] });
       void queryClient.invalidateQueries({ queryKey: ["sandbox-profiles"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const saveBootstrapPolicy = useMutation({
     mutationFn: updateSandboxBootstrapPolicy,
@@ -1046,7 +1046,7 @@ export function SandboxAdministration() {
       queryClient.setQueryData(["sandbox-bootstrap-policy"], policy);
       void queryClient.invalidateQueries({ queryKey: ["sandbox-bootstrap-status"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const previewConfig = useQuery({
     queryKey: ["sandbox-preview-config"],
@@ -1064,7 +1064,7 @@ export function SandboxAdministration() {
       setPreviewOriginInput(config.origin ?? "");
       void queryClient.invalidateQueries({ queryKey: ["sandbox-preview-config"] });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const bootstrapStatus = bootstrap.data;
   const activeJob = bootstrapStatus?.active_job;

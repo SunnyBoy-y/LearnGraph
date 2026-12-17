@@ -187,7 +187,7 @@ export function useGraphPlanController(args: {
       acceptRoadmap(next);
       toast.success("学习计划已更新并立即生效");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const reschedule = useMutation({
@@ -210,7 +210,7 @@ export function useGraphPlanController(args: {
       acceptRoadmap(next);
       toast.success("任务时间已更新");
     },
-    onError: async (error: Error) => { toast.error(error.message); await roadmapQuery.refetch(); },
+    onError: async (error: Error) => { toast.error(error); await roadmapQuery.refetch(); },
   });
 
   const insert = useMutation({
@@ -233,7 +233,7 @@ export function useGraphPlanController(args: {
       acceptRoadmap(next);
       toast.success("已加入学习计划");
     },
-    onError: async (error: Error) => { toast.error(error.message); await roadmapQuery.refetch(); },
+    onError: async (error: Error) => { toast.error(error); await roadmapQuery.refetch(); },
   });
 
   const complete = useMutation({
@@ -248,7 +248,7 @@ export function useGraphPlanController(args: {
       });
       toast.success("任务已完成（节点掌握仍以练习证据为准）");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const settings = useMutation({
@@ -264,7 +264,7 @@ export function useGraphPlanController(args: {
       acceptRoadmap(next);
       toast.success("计划设置已保存并重新规划");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   return {
@@ -430,7 +430,7 @@ export function AddToPlanDialog({
   model,
   suggestion,
   pending,
-  available,
+  plan,
   onClose,
   onSubmit,
 }: {
@@ -438,7 +438,7 @@ export function AddToPlanDialog({
   model: PlanModel;
   suggestion: PlanSuggestion;
   pending: boolean;
-  available: boolean;
+  plan: PlanController;
   onClose: () => void;
   onSubmit: (payload: {
     dayIndex: number;
@@ -512,27 +512,33 @@ export function AddToPlanDialog({
             </Select>
           </Label>
         </div>
-        {available ? null : (
-          <p className="lg-plan__hint is-warn">
-            还没有学习计划：先在「学习计划 · 生成学习计划」里生成一份，再加入具体节点。
-          </p>
-        )}
+        {plan.state === "empty" && <p className="lg-plan__hint">请先生成学习计划，当前安排会保留。</p>}
+        {plan.state === "no-goal" && <p className="lg-plan__hint">请先完成目标澄清。</p>}
+        {plan.state === "error" && <p role="alert">学习计划加载失败</p>}
         <DialogFooter>
           <Button onClick={onClose} variant="outline">
             {translateUi("取消", "Cancel")}
           </Button>
-          <Button
-            disabled={pending || !available}
-            onClick={() =>
-              onSubmit({
-                dayIndex,
-                durationMinutes,
-                rationale: `手动加入计划：${node.label}`,
-              })
-            }
-          >
-            {pending ? "加入中…" : "加入计划"}
-          </Button>
+          {plan.state === "error" ? (
+            <Button onClick={plan.reload}>重新加载</Button>
+          ) : !plan.roadmap ? (
+            <Button disabled={plan.state !== "empty" || plan.generating} onClick={plan.generate}>
+              {plan.generating ? "生成中…" : plan.state === "loading" ? "读取中…" : "生成学习计划"}
+            </Button>
+          ) : (
+            <Button
+              disabled={pending}
+              onClick={() =>
+                onSubmit({
+                  dayIndex,
+                  durationMinutes,
+                  rationale: `手动加入计划：${node.label}`,
+                })
+              }
+            >
+              {pending ? "加入中…" : "加入计划"}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -199,7 +199,7 @@ function UsageWindow({
         toast.success(`已归档 ${result.archived_count} 条，费用与预算记录保留`);
       }
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const filename = (kind: string) =>
@@ -328,7 +328,7 @@ function UsageWindow({
         filename("events"),
       );
     } catch (error) {
-      if (!controller.signal.aborted) toast.error((error as Error).message);
+      if (!controller.signal.aborted) toast.error(error as Error);
     } finally {
       setExporting(false);
     }

@@ -92,3 +92,10 @@ describe('shared notification lifecycle', () => {
     expect(raw.warning).not.toHaveBeenCalled()
   })
 })
+
+it('keeps server diagnostics out of the error heading and separates distinct errors', () => {
+  const first = toast.error(Object.assign(new Error('service unavailable: request A'), { status: 503 }))
+  expect(vi.mocked(raw.error).mock.calls[0][0]).toBe('服务暂不可用，请稍后重试')
+  expect(data('error').description).toMatchObject({ type: 'details', props: { children: [expect.anything(), 'service unavailable: request A'] } })
+  expect(toast.error(Object.assign(new Error('service unavailable: request B'), { status: 503 }))).not.toBe(first)
+})

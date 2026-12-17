@@ -45,6 +45,24 @@ async function openMenu() {
 }
 
 describe("document chat model selector", () => {
+  it("offers setup when no model is configured", async () => {
+    vi.mocked(listProviders).mockResolvedValue([]);
+    renderPanel();
+    expect(await screen.findByText("尚未配置可用模型")).toBeVisible();
+    expect(screen.getByRole("button", { name: "去配置" })).toBeEnabled();
+  });
+
+  it("retries a failed document once and hides retry while processing", async () => {
+    const retry = vi.fn();
+    const pdf = { ...file, original_name: "report.pdf", mime_type: "application/pdf", parse_status: "failed", parse_capability: "pdf" };
+    const props = { file: pdf, sessionId: "", workspaceId: file.workspace_id, selection: null, onClearSelection: vi.fn(), onSessionChange: vi.fn(), onIndexFile: retry };
+    const view = renderWithProviders(<DocumentChatPanel {...props} />);
+    await userEvent.click(await screen.findByRole("button", { name: "重新处理" }));
+    expect(retry).toHaveBeenCalledWith(pdf);
+    view.rerender(<TooltipProvider><DocumentChatPanel {...props} processingFiles={new Set([pdf.id])} /></TooltipProvider>);
+    expect(screen.getByText("资料正在处理，请稍候")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "重新处理" })).toBeNull();
+  });
   beforeEach(() => {
     vi.mocked(listProviders).mockResolvedValue(providers);
     vi.mocked(discoverProviderModels).mockImplementation(async (id) => ({

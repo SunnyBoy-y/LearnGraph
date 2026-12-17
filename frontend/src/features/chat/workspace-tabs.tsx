@@ -462,7 +462,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, open
       cacheCreatedSession(client, workspaceId, created)
       openFromLauncher(launcherId, chatTab(created))
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("创建侧边会话失败", "Failed to create side conversation"))
+      toast.error(error instanceof Error ? error : translateUi("创建侧边会话失败", "Failed to create side conversation"))
     } finally {
       creatingRef.current = false
       setCreating(false)

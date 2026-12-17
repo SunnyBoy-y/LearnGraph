@@ -572,7 +572,7 @@ export function GraphReviewPage() {
       await graph.refetch();
       return;
     }
-    toast.error(error.message);
+    toast.error(error);
   }
   const publish = useMutation({
     mutationFn: () =>
@@ -664,7 +664,7 @@ export function GraphReviewPage() {
         queryKey: workspaceQueryKey(workspaceId, "roadmap", goalId),
       });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   // NOTE: this useMemo MUST stay above the early returns below. React requires
   // hooks to be called unconditionally on every render; a hook after a

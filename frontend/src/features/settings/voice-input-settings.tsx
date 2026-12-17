@@ -27,7 +27,7 @@ function useVoiceInputSettings() {
     const saveDictationCleanup = useMutation({
         onMutate: () => settingsQueryKey,
         mutationFn: (enabled: boolean) => updateSetting(CHAT_DICTATION_CLEANUP_SETTING_KEY, { enabled }, requestOptions),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (setting, _variables, originKey) => {
             queryClient.setQueryData<WorkspaceSetting[]>(originKey!, (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),
@@ -39,7 +39,7 @@ function useVoiceInputSettings() {
     const saveAsrLanguage = useMutation({
         onMutate: () => settingsQueryKey,
         mutationFn: (language: string) => updateSetting(CHAT_ASR_LANGUAGE_SETTING_KEY, language, requestOptions),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (setting, _variables, originKey) => {
             queryClient.setQueryData<WorkspaceSetting[]>(originKey!, (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),
@@ -51,7 +51,7 @@ function useVoiceInputSettings() {
     const saveAsrVadMode = useMutation({
         onMutate: () => settingsQueryKey,
         mutationFn: (mode: string) => updateSetting(CHAT_ASR_VAD_MODE_SETTING_KEY, mode, requestOptions),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (setting, _variables, originKey) => {
             queryClient.setQueryData<WorkspaceSetting[]>(originKey!, (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),
@@ -63,7 +63,7 @@ function useVoiceInputSettings() {
     const saveAsrVadAdaptive = useMutation({
         onMutate: () => settingsQueryKey,
         mutationFn: (enabled: boolean) => updateSetting(CHAT_ASR_VAD_ADAPTIVE_SETTING_KEY, enabled, requestOptions),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (setting, _variables, originKey) => {
             queryClient.setQueryData<WorkspaceSetting[]>(originKey!, (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),
@@ -75,7 +75,7 @@ function useVoiceInputSettings() {
     const saveAsrHotwords = useMutation({
         onMutate: () => settingsQueryKey,
         mutationFn: (hotwords: AsrHotword[]) => updateSetting(CHAT_ASR_HOTWORDS_SETTING_KEY, hotwords, requestOptions),
-        onError: (error) => toast.error(error.message),
+        onError: (error) => toast.error(error),
         onSuccess: (setting, _variables, originKey) => {
             queryClient.setQueryData<WorkspaceSetting[]>(originKey!, (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),

@@ -1,5 +1,6 @@
 import { createElement, Fragment, isValidElement, type ReactNode } from 'react'
 import { toast as sonner, type Action, type ExternalToast, type ToastT } from 'sonner'
+import { tx } from '@/lib/i18n'
 
 type Kind = 'message' | 'success' | 'info' | 'warning' | 'error' | 'loading'
 type Title = Parameters<typeof sonner>[0]
@@ -10,6 +11,7 @@ export type NotificationOptions = ExternalToast & {
   context?: string
   dedupeKey?: string
   persistent?: boolean
+  errorSummary?: string
 }
 type Entry = { id: Id; kind: Kind; title: Title; options: NotificationOptions; key?: string; closing?: boolean }
 
@@ -52,7 +54,7 @@ function wrapAction(value: ExternalToast['action'], id: Id, cancel = false): Ext
 }
 
 function render(entry: Entry) {
-  const { scope: _scope, context, dedupeKey: _dedupeKey, persistent, ...options } = entry.options
+  const { scope: _scope, context, dedupeKey: _dedupeKey, persistent, errorSummary: _errorSummary, ...options } = entry.options
   const description = context
     ? typeof options.description === 'string' || options.description == null
       ? [context, options.description].filter(Boolean).join('\n')
@@ -132,6 +134,31 @@ function dismiss(id?: Id) {
   return sonner.dismiss(id)
 }
 
+function errorNotice(value: ReactNode | Error, options: NotificationOptions = {}) {
+  if (!(value instanceof Error)) return publish('error', value, options)
+  const status = 'status' in value ? value.status : undefined
+  const detail = value.message.trim()
+  let title = tx('操作失败，请重试', 'Something went wrong. Please try again.')
+  if (status === 0 || /Failed to fetch|network error/i.test(detail)) title = tx('连接失败，请检查网络后重试', 'Check your connection and try again.')
+  else if (status === 401) title = tx('身份验证失败，请重试', 'Authentication failed. Please try again.')
+  else if (status === 403) title = tx('没有执行此操作的权限', 'You do not have permission for this action.')
+  else if (status === 404) title = tx('找不到相关内容', 'The requested item could not be found.')
+  else if (status === 413) title = tx('内容过大，请缩小后重试', 'Reduce the size and try again.')
+  else if (status === 429) title = tx('请求过于频繁，请稍后重试', 'Too many requests. Try again later.')
+  else if (typeof status === 'number' && status >= 500) title = tx('服务暂不可用，请稍后重试', 'Service unavailable. Try again later.')
+  else if (status === undefined && /^[\u4e00-\u9fff][\u4e00-\u9fff，。！？、：「」\d ]{1,38}$/.test(detail)) {
+    return publish('error', detail, options)
+  }
+  if (options.errorSummary && !status) title = options.errorSummary
+  if (!detail || detail === title) return publish('error', title, options)
+  return publish('error', title, {
+    ...options,
+    dedupeKey: options.dedupeKey ?? JSON.stringify([options.scope ?? (typeof location === 'undefined' ? '' : location.pathname), title, detail, options.context]),
+    description: createElement('details', { className: 'max-h-40 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]' },
+      createElement('summary', { className: 'cursor-pointer' }, tx('查看详情', 'View details')), detail),
+  })
+}
+
 /** Compatible with existing message/success/error/loading call sites. */
 export const toast = Object.assign(
   (title: Title, options?: NotificationOptions) => publish('message', title, options),
@@ -139,7 +166,7 @@ export const toast = Object.assign(
     success: (title: ReactNode, options?: NotificationOptions) => publish('success', title, options),
     info: (title: ReactNode, options?: NotificationOptions) => publish('info', title, options),
     warning: (title: ReactNode, options?: NotificationOptions) => publish('warning', title, options),
-    error: (title: ReactNode, options?: NotificationOptions) => publish('error', title, options),
+    error: errorNotice,
     message: (title: Title, options?: NotificationOptions) => publish('message', title, options),
     loading: (title: ReactNode, options?: NotificationOptions) => publish('loading', title, options),
     dismiss,

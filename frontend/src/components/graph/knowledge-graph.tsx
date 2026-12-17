@@ -1620,7 +1620,7 @@ export function KnowledgeGraph({
         await downloadPngFile(svg, `${base}.png`);
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "图谱导出失败，请重试");
+      toast.error(error instanceof Error ? error : "图谱导出失败，请重试");
     } finally {
       setExporting(false);
     }

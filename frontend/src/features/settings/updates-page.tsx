@@ -53,7 +53,7 @@ function ServerUpdatesPage() {
   const [backup, setBackup] = useState(true)
   const [confirmation, setConfirmation] = useState<ReleaseTarget | { rollback_id: string; version: string } | null>(null)
   const [enableAuto, setEnableAuto] = useState(false)
-  const reportError = (error: Error) => toast.error(error.message)
+  const reportError = (error: Error) => toast.error(error)
   const check = useMutation({
     mutationFn: checkUpdates,
     onSuccess: data => client.setQueryData(['deployment-updates'], data), onError: reportError,

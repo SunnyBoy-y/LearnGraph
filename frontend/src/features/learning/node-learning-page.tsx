@@ -44,8 +44,8 @@ export function LearningBuildSettings({graphId}: {graphId: string}) {
   const policy = useQuery({queryKey: key, queryFn: () => learningApi.policy(graphId), enabled: open})
   const builds = useQuery({queryKey: workspaceQueryKey(workspaceId, 'learning-builds', graphId), queryFn: () => learningApi.builds(graphId), enabled: open, refetchInterval: () => adaptivePollInterval(open ? 5000 : false)})
   const client = useQueryClient()
-  const save = useMutation({mutationFn: (value: Policy) => learningApi.setPolicy(graphId, value), onSuccess: value => {client.setQueryData(key, value); void builds.refetch()}, onError: (e: Error) => {toast.error(e.message); void policy.refetch()}})
-  const control = useMutation({mutationFn: ({id, action}: {id: string; action: 'cancel' | 'retry'}) => learningApi.control(id, action), onSuccess: row => {void builds.refetch(); void client.invalidateQueries({queryKey: workspaceQueryKey(workspaceId, 'learning-page', row.node_id)})}, onError: (e: Error) => toast.error(e.message)})
+  const save = useMutation({mutationFn: (value: Policy) => learningApi.setPolicy(graphId, value), onSuccess: value => {client.setQueryData(key, value); void builds.refetch()}, onError: (e: Error) => {toast.error(e); void policy.refetch()}})
+  const control = useMutation({mutationFn: ({id, action}: {id: string; action: 'cancel' | 'retry'}) => learningApi.control(id, action), onSuccess: row => {void builds.refetch(); void client.invalidateQueries({queryKey: workspaceQueryKey(workspaceId, 'learning-page', row.node_id)})}, onError: (e: Error) => toast.error(e)})
   return <><Button size="sm" variant="outline" onClick={() => setOpen(true)}><Settings2 className="size-4" />内容准备</Button><Dialog open={open} onOpenChange={setOpen}><DialogContent className="learning-settings"><DialogHeader><DialogTitle>提前准备节点学习页</DialogTitle><DialogDescription>开启后，仅为新增且尚未提问的节点准备教材、实验与测评。已准备内容会保留；生成使用下面选择的模型。</DialogDescription></DialogHeader>{policy.data ? <div className="learning-settings-fields"><label className="flex cursor-pointer items-center justify-between gap-3"><span>自动准备新节点</span><Switch checked={policy.data.enabled} disabled={save.isPending} onCheckedChange={enabled => save.mutate({...policy.data!, enabled})} /></label><label>准备范围<select className="h-8 rounded-lg border border-input bg-background px-2.5 text-sm" value={policy.data.mode} disabled={save.isPending} onChange={e => save.mutate({...policy.data!, mode: e.target.value as Policy['mode']})}><option value="path">优先准备接下来的 3 个节点</option><option value="all">全部符合条件的新节点</option></select></label><label className="flex cursor-pointer items-center justify-between gap-3"><span>必要时生成插画（增加模型费用）</span><Switch checked={policy.data.image_enabled} disabled={save.isPending} onCheckedChange={image_enabled => save.mutate({...policy.data!, image_enabled})} /></label><label className="learning-settings-model">生成模型<LearningModelSelect workspaceId={workspaceId} ariaLabel="教学包生成模型（内容准备）" /><span className="learning-muted">教材、互动实验、小剧场与闯关测评共用；未配置时跟随对话模型。</span></label></div> : <p>{policy.error?.message ?? '读取设置…'}</p>}<div className="learning-build-list">{builds.data?.length === 0 && <p className="learning-muted">暂无构建任务。开启前的旧节点不会自动补建。</p>}{builds.data?.map(b => <div key={b.id}><Link to={`/w/${workspaceId}/learn/nodes/${b.node_id}`}>查看节点</Link><span>{b.stage} · {({queued:translateUi("排队中", "Queued"),running:'构建中',ready:'已准备',failed:translateUi("失败", "Failed"),cancelled:translateUi("已取消", "Canceled"),skipped:translateUi("已跳过", "Skipped")} as Record<string,string>)[b.status] ?? b.status}</span>{b.error && <p role="status">{b.error}</p>}{b.status === 'failed' && <Button size="xs" variant="outline" disabled={control.isPending} onClick={() => control.mutate({id:b.id,action:'retry'})}>重试失败阶段</Button>}{['queued','running'].includes(b.status) && <Button size="xs" variant="ghost" disabled={control.isPending} onClick={() => control.mutate({id:b.id,action:'cancel'})}>{translateUi("取消", "Cancel")}</Button>}</div>)}</div></DialogContent></Dialog></>
 }
 
@@ -96,7 +96,7 @@ function ExamView({attemptId, onRestart}: {attemptId: string; onRestart: () => v
     },
     onError: (error: Error) => {
       if (error instanceof ApiError && error.status === 409) setConflict(true)
-      toast.error(`答案尚未同步：${error.message}`)
+      toast.error(error, { errorSummary: "答案尚未同步" })
       void query.refetch()
     },
   })
@@ -151,8 +151,8 @@ function ExamView({attemptId, onRestart}: {attemptId: string; onRestart: () => v
     clearDraft(); save.reset(); baseRevision.current = null
     latest.current = attempt.answers; setAnswers(attempt.answers); setDirty(false); setConflict(false)
   }
-  const action = useMutation({mutationFn: ({id, reset}: {id?: string; reset?: boolean}) => learningApi.action(attemptId, attempt!.revision, id, reset), onSuccess: update, onError: (e: Error) => {toast.error(e.message); void query.refetch()}})
-  const submit = useMutation({mutationFn: () => learningApi.submit(attemptId), onSuccess: row => {update(row); void client.invalidateQueries({queryKey: workspaceQueryKey(workspaceId, 'graphs')})}, onError: (e: Error) => toast.error(e.message)})
+  const action = useMutation({mutationFn: ({id, reset}: {id?: string; reset?: boolean}) => learningApi.action(attemptId, attempt!.revision, id, reset), onSuccess: update, onError: (e: Error) => {toast.error(e); void query.refetch()}})
+  const submit = useMutation({mutationFn: () => learningApi.submit(attemptId), onSuccess: row => {update(row); void client.invalidateQueries({queryKey: workspaceQueryKey(workspaceId, 'graphs')})}, onError: (e: Error) => toast.error(e)})
   const { confirm, dialog: confirmDialog } = useActionConfirmation()
   if (!attempt || answers === null) return <div role="status"><p>{query.error?.message ?? '读取试卷…'}</p>{query.isError && <Button variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>重新读取试卷</Button>}</div>
   const active = attempt.status === 'active'
@@ -185,11 +185,11 @@ function NodeLearningPageContent() {
     void page.refetch()
     void client.invalidateQueries({queryKey: workspaceQueryKey(workspaceId, 'learning-builds')})
   }
-  const build = useMutation({mutationFn: () => learningApi.build(nodeId), onSuccess: updateBuild, onError: (e: Error) => {toast.error(e.message); void page.refetch()}})
-  const control = useMutation({mutationFn: (action: 'cancel' | 'retry') => learningApi.control(data!.build!.id, action), onSuccess: updateBuild, onError: (e: Error) => {toast.error(e.message); void page.refetch()}})
-  const start = useMutation({mutationFn: () => learningApi.start(nodeId), onSuccess: setEnrollment, onError: (e: Error) => toast.error(e.message)})
-  const progress = useMutation({mutationFn: (payload: {section_id?: string; action_id?: string; reset_activity?: boolean}) => learningApi.progress(enrollment!.id, {expected_revision:enrollment!.revision,...payload}), onSuccess: setEnrollment, onError: (e: Error) => {toast.error(e.message); start.mutate()}})
-  const beginExam = useMutation({mutationFn: () => learningApi.startAttempt(nodeId, createUuid()), onSuccess: row=>{const next: Record<string, string> = {attempt: row.id}; if (params.get('mode') === 'activity') next.mode = 'activity'; const returnSession = params.get('returnSession'); if (returnSession) next.returnSession = returnSession; setParams(next); setTab('exam')}, onError:(e:Error)=>toast.error(e.message)})
+  const build = useMutation({mutationFn: () => learningApi.build(nodeId), onSuccess: updateBuild, onError: (e: Error) => {toast.error(e); void page.refetch()}})
+  const control = useMutation({mutationFn: (action: 'cancel' | 'retry') => learningApi.control(data!.build!.id, action), onSuccess: updateBuild, onError: (e: Error) => {toast.error(e); void page.refetch()}})
+  const start = useMutation({mutationFn: () => learningApi.start(nodeId), onSuccess: setEnrollment, onError: (e: Error) => toast.error(e)})
+  const progress = useMutation({mutationFn: (payload: {section_id?: string; action_id?: string; reset_activity?: boolean}) => learningApi.progress(enrollment!.id, {expected_revision:enrollment!.revision,...payload}), onSuccess: setEnrollment, onError: (e: Error) => {toast.error(e); start.mutate()}})
+  const beginExam = useMutation({mutationFn: () => learningApi.startAttempt(nodeId, createUuid()), onSuccess: row=>{const next: Record<string, string> = {attempt: row.id}; if (params.get('mode') === 'activity') next.mode = 'activity'; const returnSession = params.get('returnSession'); if (returnSession) next.returnSession = returnSession; setParams(next); setTab('exam')}, onError:(e:Error)=>toast.error(e)})
   useEffect(()=>{setEnrollment(null);setTab('lesson')},[nodeId])
   useEffect(()=>{if(data?.enrollment)setEnrollment(data.enrollment)},[data?.enrollment])
   useEffect(()=>{if(!params.get('attempt')&&!params.get('tab'))setTab(data?.node.node_type==='assessment'?'exam':data?.node.node_type==='practice'?'lab':'lesson')},[data?.node.node_type,nodeId,params])

@@ -119,19 +119,19 @@ export function BudgetPanel({
       setEditing(null);
       await invalidate();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const disable = useMutation({
     mutationFn: (id: string) => deleteBudgetPolicy(id, scope),
     onSuccess: invalidate,
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const ack = useMutation({
     mutationFn: (id: string) => acknowledgeBudgetAlert(id, scope),
     onSuccess: invalidate,
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const activeProvidersMap = useMemo(
@@ -474,13 +474,13 @@ export function EmailPanel({ scope }: { scope: UsageScope }) {
       toast.success("告警邮件配置已保存");
       return client.invalidateQueries({ queryKey: key });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const test = useMutation({
     mutationFn: () => sendTestAlertEmail(scope),
     onSuccess: (result) =>
       result.ok ? toast.success(result.detail) : toast.error(result.detail),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   return (

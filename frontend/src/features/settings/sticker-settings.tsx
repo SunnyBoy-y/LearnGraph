@@ -50,7 +50,7 @@ export function StickerSettingsPanel() {
   const result = useQuery({ queryKey: [...prefix, 'search', query, packFilter, page], queryFn: () => searchStickers(query, false, { packId: packFilter === 'all' ? undefined : packFilter, offset: page * 24 }), staleTime: 5000 });
   const providers = useQuery({ queryKey: ['providers', auth.workspaceId], queryFn: () => listProviders() });
   const refresh = () => client.invalidateQueries({ queryKey: ['stickers', auth.workspaceId] });
-  const failure = (error: Error) => toast.error(error.message);
+  const failure = (error: Error) => toast.error(error);
   const configure = useMutation({ mutationFn: configureStickers, onSuccess: refresh, onError: failure });
   const rebuild = useMutation({ mutationFn: rebuildStickerIndex, onSuccess: refresh, onError: failure });
   const togglePack = useMutation({ mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => setStickerPackEnabled(id, enabled), onSuccess: refresh, onError: failure });

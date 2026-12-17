@@ -8,8 +8,8 @@ import { searchWorkspace, type WorkspaceSearchHit, type WorkspaceSearchKind } fr
 import { workspaceQueryKey } from "@/lib/query-keys";
 import "./workspace-search-dialog.css";
 
-const filters: [WorkspaceSearchKind, string][] = [["all", "全部"], ["session", "会话"], ["message", "消息"], ["file", "文件"]];
-const labels = { get session() { return translateUi("会话", "Conversation") }, message: "消息", get file() { return translateUi("文件", "File") } };
+const filters: [WorkspaceSearchKind, string][] = [["all", "全部"], ["session", "对话"], ["message", "消息"], ["file", "文件"]];
+const labels = { get session() { return translateUi("对话", "Conversation") }, message: "消息", get file() { return translateUi("文件", "File") } };
 
 function Highlight({ text, query }: { text: string; query: string }) {
   if (!query) return text;
@@ -83,10 +83,10 @@ function WorkspaceSearchContent({ workspaceId, onClose, onNavigate }: { workspac
   }
   return <DialogContent className="workspace-search-dialog" showCloseButton={false}>
     <DialogTitle className="sr-only">{translateUi("搜索工作区", "Search workspace")}</DialogTitle>
-    <DialogDescription className="sr-only">{translateUi("搜索文件、会话、会话内容、会话 ID 或消息 ID。使用方向键选择，回车打开。", "Search files, conversations, messages or IDs. Use arrow keys to select and Enter to open.")}</DialogDescription>
+    <DialogDescription className="sr-only">{translateUi("搜索文件、对话、对话内容、对话 ID 或消息 ID。使用方向键选择，回车打开。", "Search files, conversations, messages or IDs. Use arrow keys to select and Enter to open.")}</DialogDescription>
     <div className="workspace-search-input-row">
       <Search aria-hidden="true" />
-      <input autoFocus aria-label={translateUi("搜索文件、会话、消息或 ID", "Search files, conversations, messages or IDs")} placeholder={translateUi("搜索文件、会话、消息或 ID…", "Search files, conversations, messages or IDs…")}
+      <input autoFocus aria-label={translateUi("搜索文件、对话、消息或 ID", "Search files, conversations, messages or IDs")} placeholder={translateUi("搜索文件、对话、消息或 ID…", "Search files, conversations, messages or IDs…")}
         maxLength={240} value={query} onChange={(event) => { setQuery(event.target.value); setActive(-1); }}
         onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
         onKeyDown={(event) => {
@@ -105,10 +105,10 @@ function WorkspaceSearchContent({ workspaceId, onClose, onNavigate }: { workspac
         onClick={() => { setKind(value); setActive(-1); }}>{label}</button>)}
     </div>
     <div className="workspace-search-results" ref={resultsRef} aria-busy={busy}>
-      <p className="workspace-search-heading">{query.trim() ? translateUi("搜索结果", "Search results") : kind === "file" ? translateUi("搜索文件", "Search files") : kind === "message" ? translateUi("搜索消息", "Search messages") : translateUi("最近会话", "Recent chats")}</p>
+      <p className="workspace-search-heading">{query.trim() ? translateUi("搜索结果", "Search results") : kind === "file" ? translateUi("搜索文件", "Search files") : kind === "message" ? translateUi("搜索消息", "Search messages") : translateUi("最近对话", "Recent chats")}</p>
       {busy ? <div className="workspace-search-empty" role="status"><LoaderCircle className="animate-spin" />{translateUi("正在搜索…", "Searching…")}</div>
         : search.isError && !search.data ? <div className="workspace-search-empty" role="alert">{translateUi("搜索暂时不可用", "Search unavailable")}<button onClick={() => void search.refetch()}>{translateUi("重试", "Retry")}</button></div>
-        : !items.length ? <div className="workspace-search-empty" role="status">{query.trim() ? translateUi("没有找到相关结果", "No related results found") : kind === "file" || kind === "message" ? translateUi("输入关键词开始搜索", "Enter keywords to search") : translateUi("暂无最近会话", "No recent conversations")}<span>{query.trim() ? translateUi("试试其他关键词，或粘贴完整的会话 / 消息 ID", "Try different keywords or paste a full conversation / message ID") : kind === "file" || kind === "message" ? translateUi("支持名称、正文关键词和 ID", "Search names, content keywords and IDs") : translateUi("开始一段对话后，可以在这里快速找到它", "Your conversations will appear here once you start chatting")}</span></div>
+        : !items.length ? <div className="workspace-search-empty" role="status">{query.trim() ? translateUi("没有找到相关结果", "No related results found") : kind === "file" || kind === "message" ? translateUi("输入关键词开始搜索", "Enter keywords to search") : translateUi("暂无最近对话", "No recent conversations")}<span>{query.trim() ? translateUi("试试其他关键词，或粘贴完整的对话 / 消息 ID", "Try different keywords or paste a full conversation / message ID") : kind === "file" || kind === "message" ? translateUi("支持名称、正文关键词和 ID", "Search names, content keywords and IDs") : translateUi("开始一段对话后，可以在这里快速找到它", "Your conversations will appear here once you start chatting")}</span></div>
         : <ul aria-label={translateUi("搜索结果", "Search results")}>
           {items.map((hit, index) => <li key={`${hit.kind}:${hit.id}`}>
             <button type="button" data-search-result aria-current={index === active ? "true" : undefined}

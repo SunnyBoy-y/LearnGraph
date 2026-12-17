@@ -202,7 +202,7 @@ export function VoiceRelayPage() {
         toast.warning(`配置已保存，但中继暂不可用：${tested.detail}`);
       }
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const runTest = useMutation({
@@ -212,7 +212,7 @@ export function VoiceRelayPage() {
       void queryClient.invalidateQueries({ queryKey: ["voice-relay"] });
       toast[tested.ok ? "success" : "warning"](tested.detail);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const toggleEnabled = useMutation({
@@ -221,7 +221,7 @@ export function VoiceRelayPage() {
       void queryClient.invalidateQueries({ queryKey: ["voice-relay"] });
       toast.success(data.enabled ? "已启用语音中继" : "已停用语音中继（配置保留）");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const removeConfig = useMutation({
@@ -235,7 +235,7 @@ export function VoiceRelayPage() {
       void queryClient.invalidateQueries({ queryKey: ["voice-relay"] });
       toast.success("已删除语音中继配置");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   if (currentUser.isPending) return <LoadingState/>;

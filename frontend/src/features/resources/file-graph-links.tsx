@@ -23,7 +23,7 @@ export function FileGraphLinks({ fileId }: { fileId: string }) {
       toast.success("已关联学习图谱");
       await client.invalidateQueries({ queryKey: referenceKey });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const linkedIds = new Set(refs.data?.filter((ref) => ref.target_type === "graph").map((ref) => ref.target_id));
   const available = graphs.data?.filter((graph) => !linkedIds.has(graph.id)) ?? [];

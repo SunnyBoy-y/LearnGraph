@@ -1150,7 +1150,7 @@ function GoalGraphReview({ flow }: { flow: GoalSetupController }) {
         <div>
           <strong>{translateUi("审核初始图谱", "Review initial graph")}</strong>
           <span className="topic-preview-sub">
-            未修改的节点视为已接受。需要改名/改权重时直接点卡片上的编辑；局部重试请先输入建议。
+            确认后将采用当前图谱
           </span>
         </div>
         <div className="goal-graph-review-tools">
@@ -1158,7 +1158,7 @@ function GoalGraphReview({ flow }: { flow: GoalSetupController }) {
         </div>
       </div>
       <p className="goal-flow-graph-review__summary">
-        {flow.graph.nodes.length} {translateUi("个节点 ·", " nodes · ")} {flow.graph.edges.length} 条关系 · 默认全部接受
+        {flow.graph.nodes.length} {translateUi("个节点 ·", " nodes · ")} {flow.graph.edges.length} 条关系
       </p>
       <div className="goal-flow-node-grid topic-preview-list">
         {flow.graph.nodes.map((node) => (

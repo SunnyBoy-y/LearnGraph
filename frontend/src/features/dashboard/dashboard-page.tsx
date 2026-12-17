@@ -115,7 +115,7 @@ export function DashboardPage() {
       if (updated.goal_id) void client.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "roadmap", updated.goal_id) });
       if (updated.graph_id) void client.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "graph", updated.graph_id) });
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const graphList = graphs.data ?? [];
@@ -262,7 +262,7 @@ export function LearningSessionsPage() {
       else if (archivedIds.length > 0) toast.warning(`已归档 ${archivedIds.length} 个会话，${failed} 个失败`);
       else toast.error("归档会话失败");
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "归档会话失败"),
+    onError: (error) => toast.error(error instanceof Error ? error : "归档会话失败"),
   });
 
   const deleteImpact = useQuery({
@@ -299,7 +299,7 @@ export function LearningSessionsPage() {
       void sessions.refetch();
       toast.success(deletedIds.length > 1 ? `已删除 ${deletedIds.length} 个会话` : "会话已删除");
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "删除会话失败"),
+    onError: (error) => toast.error(error instanceof Error ? error : "删除会话失败"),
   });
 
   const busy = archiveMutation.isPending || confirmDelete.isPending;

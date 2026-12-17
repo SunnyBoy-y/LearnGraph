@@ -50,7 +50,7 @@ export function AppearanceSettings() {
       const previous = applyAppearance(current)
       setPreferences(previous)
       setCustomDraft(previous.customColor)
-      toast.error(tx(`外观保存失败，已恢复原设置：${error.message}`, `Failed to save appearance, restored previous setting: ${error.message}`))
+      toast.error(error, { errorSummary: tx("外观保存失败，已恢复原设置", "Failed to save appearance, restored previous setting") })
     },
   })
 

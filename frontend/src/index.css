@@ -386,7 +386,7 @@ h1, h2, h3, p { margin-top: 0; }
 .auth-page { position: relative; min-height: 100dvh; display: grid; place-items: center; overflow: auto; padding: 24px; background: #eee; }
 .auth-backdrop { position: absolute; inset: -24px; opacity: .42; filter: grayscale(1) blur(7px); transform: scale(1.04); pointer-events: none; }
 .auth-backdrop::after { content: ''; position: absolute; inset: 0; background: rgba(245,245,245,.62); }
-.auth-modal { position: relative; z-index: 1; width: min(440px, 100%); max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain; padding: 32px; border: 1px solid rgba(0,0,0,.12); border-radius: 18px; background: rgba(255,255,255,.96); box-shadow: 0 24px 70px rgba(0,0,0,.16); backdrop-filter: blur(24px); animation: auth-in .3s ease-out; }
+.auth-modal { position: relative; z-index: 1; width: min(440px, 100%); max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain; padding: 32px; border: 1px solid rgba(0,0,0,.12); border-radius: 18px; background: rgba(255,255,255,.96); box-shadow: 0 24px 70px rgba(0,0,0,.16); backdrop-filter: blur(24px); animation: auth-in var(--motion-dialog) var(--ease-settle); }
 .auth-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 34px; font-size: 17px; }
 .auth-modal h1 { margin: 12px 0 7px; font-size: 30px; font-weight: 720; letter-spacing: 0; }
 .auth-modal .eyebrow { color: #555; letter-spacing: 0; text-transform: none; }
@@ -1155,7 +1155,7 @@ h1, h2, h3, p { margin-top: 0; }
 
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+  *, *::before, *::after { scroll-behavior: auto !important; animation-delay: 0s !important; animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 }
 
 @media (max-width: 1024px) {
@@ -1232,12 +1232,43 @@ h1, h2, h3, p { margin-top: 0; }
     border-color var(--motion-normal) var(--ease-standard),
     visibility 0s linear var(--motion-normal);
 }
+body.is-resizing .workspace-sidebar,
 body.is-resizing .workspace-shell,
 body.is-resizing .context-rail,
 body.is-resizing .workspace-resizer {
   transition: none !important;
 }
-.workspace-shell { background: var(--lg-panel-bg); }
+.workspace-shell { position: relative; background: var(--lg-panel-bg); }
+.width-handle {
+  position: absolute;
+  inset-block: 0;
+  width: 12px;
+  display: grid;
+  place-items: center;
+  z-index: 12;
+  cursor: ew-resize;
+  touch-action: none;
+  pointer-events: auto;
+  outline: none;
+}
+.width-handle::after {
+  content: "";
+  width: 2px;
+  height: 28px;
+  border-radius: 2px;
+  background: var(--foreground);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.width-handle:hover::after { opacity: .14; }
+.width-handle:is(:focus-visible, [data-dragging])::after { opacity: .28; }
+.sidebar-width-handle { left: calc(var(--sidebar-width) - 6px); }
+.is-resizing:has(.width-handle[data-dragging]),
+.is-resizing:has(.width-handle[data-dragging]) * { cursor: ew-resize !important; }
+@media (max-width: 1024px) {
+  .width-handle { display: none; }
+}
+html.is-native-app .width-handle { display: none; }
 .workspace-shell :where(header):not(.workspace-topbar) {
   background: var(--lg-panel-bg) !important;
   backdrop-filter: none !important;
@@ -1258,7 +1289,7 @@ body.is-resizing .workspace-resizer {
   background: var(--lg-panel-bg);
   color: var(--foreground);
 }
-.workspace-sidebar { border-right: 1px solid var(--lg-panel-border) !important; background: var(--lg-panel-bg) !important; }
+.workspace-sidebar { border-right: 0 !important; background: var(--lg-panel-bg) !important; }
 .workspace-main { min-width: 0; overflow-y: auto; overscroll-behavior-y: contain; }
 /*
  * Chat/goal keep the single-cell overlay grid (inner scroll). Other pages
@@ -1381,7 +1412,6 @@ body.is-resizing .workspace-resizer {
   color: var(--popover-foreground, var(--foreground));
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
   overflow: hidden;
-  animation: chat-selection-in 120ms ease-out both;
 }
 .chat-translation-popover__header {
   display: flex;
@@ -1420,7 +1450,7 @@ body.is-resizing .workspace-resizer {
   transition: opacity 0.2s ease, background-color 0.15s ease;
 }
 .workspace-resizer::before { content: ''; position: absolute; inset: 0 -7px; }
-.workspace-resizer:hover, .is-resizing .workspace-resizer { background: color-mix(in srgb, var(--foreground) 35%, var(--border)); }
+.workspace-resizer:hover, .workspace-resizer[data-dragging] { background: color-mix(in srgb, var(--foreground) 35%, var(--border)); }
 .is-resizing, .is-resizing * { cursor: col-resize !important; user-select: none !important; }
 .sidebar-nav { min-width: 0; padding: 16px 12px !important; }
 .sidebar-nav [data-lucide] { stroke-width: 2.25; }
@@ -1705,7 +1735,7 @@ body.is-resizing .workspace-resizer {
 .chat-image-controls .chat-image-action { margin: 0; }
 .chat-image-size-select { width: 92px; height: 28px; border-radius: 999px; background: color-mix(in srgb, var(--background) 82%, transparent); font-size: var(--lg-font-meta); }
 .chat-image-controls > button { height: 28px; border-radius: 999px; font-size: var(--lg-font-meta); }
-.chat-selection-menu { position: fixed; z-index: 80; display: flex; max-width: calc(100vw - 20px); align-items: center; gap: 2px; border: 1px solid #d7d7d7; border-radius: 8px; background: rgba(255,255,255,.98); padding: 4px; box-shadow: 0 12px 30px rgba(0,0,0,.15); transform: translate(-50%, -100%); animation: chat-selection-in 140ms ease-out both; }
+.chat-selection-menu { position: fixed; z-index: 80; display: flex; max-width: calc(100vw - 20px); align-items: center; gap: 2px; border: 1px solid #d7d7d7; border-radius: 8px; background: rgba(255,255,255,.98); padding: 4px; box-shadow: 0 12px 30px rgba(0,0,0,.15); transform: translate(-50%, -100%); }
 .chat-selection-menu button { flex: none; border-radius: 6px; }
 .conversation-jump-nav { position: absolute; z-index: 35; top: 50%; right: 13px; width: 34px; transform: translateY(-50%); }
 .conversation-jump-nav__handle { display: grid; justify-items: center; gap: 5px; padding: 9px 0; border-radius: 999px; color: #a5a5a5; transition: background .18s ease, box-shadow .18s ease; }
@@ -2923,7 +2953,6 @@ body.is-resizing .workspace-resizer {
   pointer-events: none;
   animation: sandbox-progress-stripes 0.9s linear infinite;
 }
-@keyframes chat-selection-in { from { opacity: 0; transform: translate(-50%, calc(-100% + 4px)); } }
 @keyframes chat-image-preview-in { from { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) {
   .message-activity span:last-child,
@@ -3999,8 +4028,8 @@ body.is-resizing .workspace-resizer {
 .graph-library__view-switch { display: flex; flex: none; gap: 3px; padding: 3px; border: 1px solid #e2e2e2; border-radius: 10px; }
 .graph-library__view-switch button { border-radius: 7px; }
 .graph-library__shelves { display: grid; margin-top: 28px; border-top: 1px solid #e7e7e7; }
-.graph-library__book { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 78px; border: 0; border-bottom: 1px solid #e7e7e7; background: transparent; padding: 8px 5px; color: #171717; text-align: left; transition: background .16s ease, padding .16s ease; }
-.graph-library__book:hover { background: #f7f7f7; padding-inline: 10px; }
+.graph-library__book { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 78px; border: 0; border-bottom: 1px solid #e7e7e7; background: transparent; padding: 8px 5px; color: #171717; text-align: left; transition: background-color var(--motion-fast) var(--ease-micro); }
+.graph-library__book:hover { background: #f7f7f7; }
 .graph-library__book.is-active { background: #f0f0f0; }
 .graph-library__book.is-locked { color: #777; }
 .graph-library__book-open { display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; align-items: center; gap: 16px; min-width: 0; border: 0; background: transparent; padding: 0; color: inherit; text-align: left; }
@@ -4042,7 +4071,7 @@ body.is-resizing .workspace-resizer {
 .graph-library__constellation { position: relative; min-height: 540px; overflow: hidden; background: #fcfcfc; cursor: grab; touch-action: none; }
 .graph-library__constellation:focus-visible { outline: 3px solid rgba(0,0,0,.48); outline-offset: 2px; }
 .graph-library__constellation:active { cursor: grabbing; }
-.graph-library__constellation-stage { position: absolute; inset: 0; transform-origin: 50% 50%; transition: transform .1s ease-out; }
+.graph-library__constellation-stage { position: absolute; inset: 0; transform-origin: 50% 50%; transition: none; }
 .graph-library__orbit { position: absolute; top: 50%; left: 50%; display: block; width: 290px; height: 290px; border: 1px solid #e3e3e3; border-radius: 50%; transform: translate(-50%, -50%); }
 .graph-library__orbit--two { width: 520px; height: 430px; border-color: #ededed; }
 .graph-library__planet { position: absolute; display: grid; place-items: center; gap: 4px; width: 122px; height: 122px; border: 1px solid #d9d9d9; border-radius: 50%; background: #fff; color: #292929; box-shadow: 0 6px 20px rgba(0,0,0,.045); transition: transform .16s ease, border-color .16s ease; }
@@ -5500,8 +5529,7 @@ html[data-color-mode='mono'] .topbar-model-status {
 .audio-transcript__empty, .audio-transcript__error { min-height: 160px; display: grid; place-items: center; margin: 16px 0 0; border-top: 1px solid #ececea; color: #888; font-size: 12px; }
 .audio-transcript__error { color: #a12e27; }
 
-.document-selection-menu { position: fixed; z-index: 90; display: flex; max-width: calc(100vw - 20px); gap: 2px; border: 1px solid #d7d7d5; border-radius: 8px; background: rgba(255,255,255,.98); padding: 3px; box-shadow: 0 12px 32px rgba(0,0,0,.16); transform: translate(-50%, -100%); animation: document-selection-in .14s ease-out; }
-@keyframes document-selection-in { from { opacity: 0; transform: translate(-50%, calc(-100% + 5px)); } }
+.document-selection-menu { position: fixed; z-index: 90; display: flex; max-width: calc(100vw - 20px); gap: 2px; border: 1px solid #d7d7d5; border-radius: 8px; background: rgba(255,255,255,.98); padding: 3px; box-shadow: 0 12px 32px rgba(0,0,0,.16); transform: translate(-50%, -100%); }
 
 .document-learning-reader-shell {
   position: relative;
@@ -7586,15 +7614,9 @@ html[data-drawer-open] [data-slot="sheet-content"] {
   transform-origin: center;
   will-change: opacity, transform;
 }
-/* This small status indicator keeps communicating active generation even when
-   decorative page motion is reduced. Override the global 0.001ms/one-shot rule
-   only here; preserve the original meteor geometry, timing and stagger. */
 @media (prefers-reduced-motion: reduce) {
   .message-stream-stats__meteor-trail,
-  .message-stream-stats__loading-icon {
-    animation-duration: 1.55s !important;
-    animation-iteration-count: infinite !important;
-  }
+  .message-stream-stats__loading-icon { animation: none !important; }
 }
 @media (max-width: 1024px) {
   .message-stream-stats {
@@ -8376,125 +8398,28 @@ path.knowledge-plan-edge.is-selected { opacity: .7 !important; }
   .chat-composer.is-expanded .chat-composer__end { align-self: center; padding-bottom: 0 !important; }
 }
 
-/* --------------------------------------------------------------------------
-   Motion-web layer
-
-   The workspace keeps its chrome mounted while route content moves through a
-   short directional transition. Lists then use smaller, content-specific
-   arrivals: overview metrics settle left-to-right, pending actions follow the
-   reading order, and graph shelves rise like a set of cards being placed.
-   -------------------------------------------------------------------------- */
-:root {
-  --lg-motion-ease-out: cubic-bezier(.16, 1, .3, 1);
-}
-
 .workspace-route-motion {
   min-width: 0;
   min-height: 100%;
 }
 
-@keyframes lg-route-enter {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 6px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes lg-route-enter-reduced {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
+/* A single entrance belongs to the surface. Lists can refresh, filter and
+   virtualize freely without replaying motion on every row. */
 @media (prefers-reduced-motion: no-preference) {
   .workspace-route-motion[data-route-animate="true"] {
-    animation: lg-route-enter 160ms var(--lg-motion-ease-out) backwards;
+    animation: lg-route-enter var(--motion-panel) var(--ease-settle) backwards;
   }
-
-  .dashboard-overview__item {
-    animation: lg-dashboard-arrive .52s var(--lg-motion-ease-out) both;
-  }
-  .dashboard-overview__item:nth-child(2) { animation-delay: 70ms; }
-  .dashboard-overview__item:nth-child(3) { animation-delay: 140ms; }
-
   .dashboard-overview__item > span {
-    transition: transform .22s var(--lg-motion-ease-out), background-color .22s ease;
+    transition: background-color var(--motion-fast) var(--ease-micro);
   }
   .dashboard-overview__item:hover > span {
-    transform: translateY(-2px) rotate(-3deg);
     background-color: color-mix(in srgb, var(--primary) 13%, var(--muted));
   }
-
-  .dashboard-action-item {
-    animation: lg-dashboard-row-arrive .42s var(--lg-motion-ease-out) both;
-    transition: transform .2s var(--lg-motion-ease-out);
-  }
-  .dashboard-action-item:nth-child(2) { animation-delay: 80ms; }
-  .dashboard-action-item:nth-child(3) { animation-delay: 150ms; }
-  .dashboard-action-item:hover {
-    transform: translateX(3px);
-  }
-
-  .dashboard-today-item {
-    animation: lg-dashboard-row-arrive .42s var(--lg-motion-ease-out) both;
-  }
-  .dashboard-today-item:nth-child(2) { animation-delay: 80ms; }
-  .dashboard-today-item:nth-child(3) { animation-delay: 150ms; }
-  .dashboard-today-item:nth-child(4) { animation-delay: 220ms; }
-
-  .graph-library__book {
-    animation: lg-shelf-arrive .56s var(--lg-motion-ease-out) both;
-  }
-  .graph-library__book:nth-child(2) { animation-delay: 55ms; }
-  .graph-library__book:nth-child(3) { animation-delay: 110ms; }
-  .graph-library__book:nth-child(4) { animation-delay: 165ms; }
-  .graph-library__book:nth-child(5) { animation-delay: 220ms; }
-  .graph-library__book:nth-child(6) { animation-delay: 275ms; }
-  .graph-library__spine {
-    transition: transform .32s var(--lg-motion-ease-out);
-  }
-  .graph-library__book:hover .graph-library__spine {
-    transform: scale(1.025);
-  }
 }
 
-@keyframes lg-dashboard-arrive {
-  from { opacity: 0; transform: translate3d(0, 10px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-
-@keyframes lg-dashboard-row-arrive {
-  from { opacity: 0; transform: translate3d(-7px, 0, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-
-@keyframes lg-shelf-arrive {
-  from { opacity: 0; transform: translate3d(0, 14px, 0) scale(.985); }
-  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .workspace-route-motion[data-route-animate="true"] {
-    animation: lg-route-enter-reduced 100ms linear backwards !important;
-  }
-  .dashboard-overview__item,
-  .dashboard-action-item,
-  .dashboard-today-item,
-  .graph-library__book {
-    animation: none !important;
-  }
-  .dashboard-overview__item > span,
-  .graph-library__spine {
-    transition: none !important;
-  }
-  .dashboard-action-item:hover,
-  .dashboard-overview__item:hover > span,
-  .graph-library__book:hover .graph-library__spine {
-    transform: none !important;
-  }
+@keyframes lg-route-enter {
+  from { opacity: .36; translate: 0 var(--motion-distance-md); }
+  to { opacity: 1; translate: none; }
 }
 
 /*
@@ -8540,16 +8465,36 @@ path.knowledge-plan-edge.is-selected { opacity: .7 !important; }
   }
 }
 
-/* --------------------------------------------------------------------------
-   Motion-web sidebar chrome
+/* Desktop panes share a timeline. Only the two toggle values interpolate.
+   Resizing the window or dragging the separator updates --rail-width directly. */
+@property --lg-rail-open {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+@media (min-width: 1121px) and (prefers-reduced-motion: no-preference) {
+  .workspace-shell {
+    /* A tab scrolling into view must only scroll its own strip. */
+    overflow: clip;
+    transition: --lg-rail-open var(--motion-layout) var(--ease-settle);
+    grid-template-columns: auto minmax(260px, 1fr)
+      calc(1px * var(--lg-rail-open)) calc(var(--rail-width, 360px) * var(--lg-rail-open)) !important;
+  }
+  .workspace-shell--no-inspector,
+  .workspace-shell--rail-collapsed { --lg-rail-open: 0; }
+  /* Reveal at the final measure so notes and previews never wrap into a sliver. */
+  .workspace-shell > .context-rail {
+    width: var(--rail-width, 360px);
+    justify-self: start;
+  }
+  .workspace-shell > .workspace-sidebar {
+    width: var(--sidebar-width, 268px);
+    min-width: 0;
+    transition: width var(--motion-layout) var(--ease-settle);
+  }
+  .workspace-sidebar > div { min-width: var(--sidebar-width); }
+}
 
-   The shell is a stateful control, not page decoration: the rail width, its
-   labels, the context rail, and the mobile drawers should acknowledge the
-   same open/closed decision.  The normal path uses a short rail glide and a
-   slightly delayed label fade.  The reduced-motion path below intentionally
-   keeps only opacity/colour feedback, so Windows' "Animation effects" setting
-   removes spatial travel without making the control feel unresponsive.
-   -------------------------------------------------------------------------- */
 :root {
   --lg-sidebar-motion-duration: var(--motion-panel);
   --lg-sidebar-motion-fast: var(--motion-normal);
@@ -8559,8 +8504,6 @@ path.knowledge-plan-edge.is-selected { opacity: .7 !important; }
 
 /* Desktop rail ------------------------------------------------------------ */
 @media (min-width: 1025px) {
-  /* Snap grid column widths in a single layout pass instead of interpolating
-     grid-template-columns over 340ms; only compositor properties animate. */
   .workspace-sidebar {
     transition: border-color var(--lg-sidebar-motion-fast) var(--lg-sidebar-feedback-ease);
   }
@@ -8762,123 +8705,5 @@ path.knowledge-plan-edge.is-selected { opacity: .7 !important; }
   .graph-drawer-close {
     transition-duration: var(--lg-sidebar-motion-fast);
     transition-timing-function: var(--lg-sidebar-feedback-ease);
-  }
-}
-
-/* Reduced-motion fallback -------------------------------------------------
-
-   The broad legacy rule above intentionally disables decorative animation.
-   Do not let it erase the interaction's state feedback as well: when the OS
-   asks for reduced motion, rail geometry snaps (no spatial travel) while
-   labels, surfaces, and scrims still cross-fade for a short, legible beat.
-   Explicit !important is needed here because the legacy reset is global and
-   important. */
-@media (prefers-reduced-motion: reduce) {
-  .workspace-shell[data-sidebar-state],
-  .workspace-sidebar,
-  .sidebar-nav,
-  .sidebar-nav [data-nav-label],
-  .sidebar-nav .sidebar-brand,
-  .sidebar-nav .sidebar-user-menu,
-  .sidebar-nav .sidebar-brand__mark,
-  .sidebar-nav .sidebar-user-menu [data-slot="avatar"],
-  .sidebar-nav [data-sidebar-toggle],
-  .topbar-rail-toggle {
-    transition-duration: 140ms !important;
-    transition-timing-function: linear !important;
-  }
-
-  .workspace-shell[data-sidebar-state] {
-    /* Width is an essential layout state, not a decorative animation. */
-    transition-property: border-color !important;
-  }
-
-  .sidebar-nav {
-    transition-property: border-color !important;
-  }
-
-  .sidebar-nav [data-nav-label],
-  .sidebar-nav .sidebar-brand,
-  .sidebar-nav .sidebar-user-menu,
-  .sidebar-nav .sidebar-brand__mark,
-  .sidebar-nav .sidebar-user-menu [data-slot="avatar"],
-  .sidebar-nav [data-sidebar-toggle],
-  .topbar-rail-toggle {
-    transition-property: opacity, color, background-color, border-color !important;
-  }
-
-  .sidebar-nav .sidebar-text,
-  .sidebar-nav .sidebar-nav__more,
-  .sidebar-nav .sidebar-recent {
-    transition-duration: 140ms !important;
-    transition-timing-function: linear !important;
-    transition-delay: 0s !important;
-    transition-property: opacity, color, background-color, visibility !important;
-    transform: none !important;
-  }
-
-  .sidebar-nav [data-sidebar-toggle] svg,
-  .topbar-rail-toggle svg {
-    transition-duration: 140ms !important;
-    transition-timing-function: linear !important;
-    transition-property: opacity, color, background-color !important;
-    transform: none !important;
-  }
-
-  @media (min-width: 1025px) {
-    .workspace-shell .context-rail,
-    .workspace-resizer {
-      transition-duration: 140ms !important;
-      transition-timing-function: linear !important;
-      transition-property: opacity, border-color, visibility !important;
-      transform: none !important;
-    }
-  }
-
-  @media (max-width: 1120px) {
-    .mobile-nav-drawer,
-    .workspace-shell .context-rail,
-    .mobile-nav-drawer-overlay,
-    .graph-drawer-backdrop,
-    .graph-drawer-close {
-      transition-duration: 140ms !important;
-      transition-timing-function: linear !important;
-      transition-property: opacity, visibility !important;
-      transition-delay: 0s, 140ms !important;
-    }
-
-    /* The progress variable still drives drag gestures.  Only the settled
-       open/close transition loses its spatial interpolation. */
-    .mobile-nav-drawer,
-    .workspace-shell .context-rail {
-      transition-property: opacity, visibility !important;
-    }
-
-    .mobile-nav-drawer.is-open,
-    .workspace-shell--graph-open .context-rail,
-    .mobile-nav-drawer-overlay.is-open,
-    .workspace-shell--graph-open .graph-drawer-backdrop,
-    .workspace-shell--graph-open .graph-drawer-close {
-      transition-delay: 0s, 0s !important;
-    }
-
-    html[data-drawer-dragging="left"] .mobile-nav-drawer,
-    html[data-drawer-dragging="right"] .workspace-shell .context-rail,
-    html[data-drawer-dragging="left"] .mobile-nav-drawer-overlay,
-    html[data-drawer-dragging="right"] .graph-drawer-backdrop {
-      transition: none !important;
-    }
-
-    @media (min-width: 1025px) {
-      /* Tablet right-rail swipes still need to follow the finger even though
-         the settled reduced-motion state removes transform interpolation. */
-      html[data-drawer-dragging="right"] .workspace-shell .context-rail {
-        transform: translate3d(
-          calc(100% - 100% * var(--lg-right-drawer-progress, 0)),
-          0,
-          0
-        ) !important;
-      }
-    }
   }
 }

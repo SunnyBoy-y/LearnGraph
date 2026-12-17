@@ -524,7 +524,7 @@ function GraphCoverEditor({ book, onClose }: { book?: ShelfBook; onClose: () => 
       }
       onClose();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   function upload(file?: File) {
     if (!file) return;
@@ -1499,7 +1499,7 @@ export function GraphWorkspacePage() {
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "dashboard") });
       toast.success(`已将 ${count} 个节点加入学习计划`);
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "加入学习计划失败"),
+    onError: (error) => toast.error(error instanceof Error ? error : "加入学习计划失败"),
   });
 
   const focus = useMutation({
@@ -1549,7 +1549,7 @@ export function GraphWorkspacePage() {
         );
         return;
       }
-      toast.error(error.message);
+      toast.error(error);
       await queryClient.invalidateQueries({
         queryKey: workspaceQueryKey(workspaceId, "graph", activeGraphId),
       });
@@ -1629,7 +1629,7 @@ export function GraphWorkspacePage() {
         toast.info("当前网络不可用，节点内容已暂存本地，恢复后将自动同步。");
         return;
       }
-      toast.error(error.message);
+      toast.error(error);
       void queryClient.invalidateQueries({
         queryKey: workspaceQueryKey(workspaceId, "graph", activeGraphId),
       });
@@ -2003,7 +2003,7 @@ export function GraphWorkspacePage() {
         navigate(`${base}/practice/session/${sessionId}`),
       )
       .catch((error: Error) => {
-        toast.error(error.message);
+        toast.error(error);
         navigate(`${base}/practice`);
       });
   }
@@ -2824,7 +2824,7 @@ export function GraphWorkspacePage() {
       ) : null}
       {addToPlanNode ? (
         <AddToPlanDialog
-          available={Boolean(plan.roadmap)}
+          plan={plan}
           model={plan.model}
           node={addToPlanNode}
           onClose={() => setAddToPlanNode(undefined)}
@@ -3562,7 +3562,7 @@ export function JointStudyPage() {
     mutationFn: (snapshot: {graphId: string; nodeIds: string[]; key: string}) =>
       studyMultipleNodes(snapshot.graphId, { node_ids: snapshot.nodeIds }),
     onSuccess: (data, snapshot) => setResult({key: snapshot.key, data}),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const startSession = useMutation({
     mutationFn: async () => {
@@ -3576,7 +3576,7 @@ export function JointStudyPage() {
     onSuccess: ({session, graphId, nodeIds, prompt}) => navigate(`/w/${workspaceId}/chat/${session.id}`, {
       state: {pendingPrompt: prompt, learningNode: {graphId, nodeIds}},
     }),
-    onError: (error: Error) => toast.error(`无法进入联合讲解：${error.message}`),
+    onError: (error: Error) => toast.error(error, { errorSummary: "无法进入联合讲解" }),
   });
   const splitSessions = useMutation({
     mutationFn: () =>
@@ -3601,7 +3601,7 @@ export function JointStudyPage() {
         });
       }
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   if (!resolvedGraphId) {
     if (graphs.isPending) return <PageFrame><LoadingState /></PageFrame>;
@@ -3882,7 +3882,7 @@ export function CapabilityGraphPage() {
       );
       toast.success("能力报告已从服务端生成并下载");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const capabilityNodes = useMemo(() => {
     const root: KnowledgeNode = {
@@ -4028,8 +4028,13 @@ export function CapabilityGraphPage() {
                   <GrowthStars value={selected?.mastery_stars ?? 0} />
                 </div>
                 <p className="mt-2 text-xs leading-5 text-muted-foreground">
-                  该节点尚未通过新链路评估，暂无连续掌握分，暂显示成长星级。
+                  掌握度待评估
                 </p>
+                {selected && (
+                  <Button asChild className="mt-2" size="sm">
+                    <Link to={`/w/${workspaceId}/practice?tab=free&node=${encodeURIComponent(selected.node_id)}`}>开始测评</Link>
+                  </Button>
+                )}
               </div>
             ) : learningState.data ? (
               <>

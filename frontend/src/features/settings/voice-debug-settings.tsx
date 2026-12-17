@@ -19,7 +19,7 @@ export function VoiceDebugSettings() {
     const voiceDebugSave = useMutation({
         onMutate: () => workspaceId,
         mutationFn: (enabled: boolean) => updateSetting(VOICE_DEBUG_PANEL_SETTING_KEY, enabled, { headers: { "X-Workspace-ID": workspaceId } }),
-        onError: (error: Error) => toast.error(error.message),
+        onError: (error: Error) => toast.error(error),
         onSuccess: (setting, _variables, originWorkspaceId) => {
             queryClient.setQueryData<WorkspaceSetting[]>(workspaceQueryKey(originWorkspaceId!, "settings"), (current) => [
                 ...(current ?? []).filter((item) => item.key !== setting.key),

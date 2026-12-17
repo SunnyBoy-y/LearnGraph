@@ -1,3 +1,4 @@
+import { useStopSharing } from "@/components/shared/stop-sharing-dialog";
 import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n'
 import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -221,7 +222,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
       toast.success(translateUi("产物已删除", "Artifact deleted"));
       setDeleteTarget(null);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const renameMutation = useMutation({
@@ -232,7 +233,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
       toast.success(translateUi("名称已更新", "Name updated"));
       setRenameTarget(null);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const openSession = useCallback(
@@ -342,7 +343,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
         else toast.success(`已删除 ${deleted.length} 项`);
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("批量操作失败", "Bulk operation failed"));
+      toast.error(error instanceof Error ? error : translateUi("批量操作失败", "Bulk operation failed"));
     } finally {
       setBatchBusy(false);
     }
@@ -367,7 +368,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
     { id: "details", label: "详情与版本", icon: <History className="size-4" />, run: () => setDetailTarget(card) },
     { id: "rename", label: translateUi("重命名", "Rename"), icon: <Pencil className="size-4" />, run: () => setRenameTarget(card) },
     { id: "session", label: "跳转到来源会话", icon: <MessageSquare className="size-4" />, disabled: !card.chat_session_id, run: () => openSession(card) },
-    { id: "delete", label: translateUi("删除", "Delete"), icon: <Trash2 className="size-4" />, destructive: true, run: () => setDeleteTarget(card) },
+    { id: "delete", label: translateUi("删除整个产物", "Delete entire artifact"), icon: <Trash2 className="size-4" />, destructive: true, run: () => setDeleteTarget(card) },
   ] });
   const renderMoreMenu = (card: ArtifactCard) => (
     <Button {...contextMenu.trigger(artifactTarget(card))}
@@ -756,9 +757,9 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除“{deleteTarget?.title ?? ""}”？</AlertDialogTitle>
+            <AlertDialogTitle>删除整个产物“{deleteTarget?.title ?? ""}”？</AlertDialogTitle>
             <AlertDialogDescription>
-              产物将从产物库移除，但会话中的原始消息不会受影响。已删除产物被智能体再次生成时会恢复为草稿。
+              产物及所有版本将从产物库移除，分享链接将无法访问。原始对话会保留，重新生成时可恢复为草稿。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -769,7 +770,7 @@ function CardArtifactsContent({ workspaceId }: { workspaceId: string }) {
               variant="destructive"
             >
               {deleteMutation.isPending ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              {translateUi("确认删除", "Confirm deletion")}
+              删除整个产物
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1155,9 +1156,10 @@ function CardPreviewDialog({
       await versions.refetch();
       await onChanged();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
+  const [versionToDelete, setVersionToDelete] = useState<{ id: string; version: number }>();
   const deleteVersionMutation = useMutation({
     mutationFn: deleteArtifactCardVersion,
     onSuccess: async () => {
@@ -1166,10 +1168,11 @@ function CardPreviewDialog({
       await versions.refetch();
       await onChanged();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const resetState = () => {
+    setVersionToDelete(undefined);
     setSelectedVersion("draft");
     setPublishOpen(false);
     setShareOpen(false);
@@ -1259,7 +1262,7 @@ function CardPreviewDialog({
             {selectedVersion !== "draft" && selectedVersionId ? (
               <Button
                 disabled={deleteVersionMutation.isPending}
-                onClick={() => deleteVersionMutation.mutate(selectedVersionId)}
+                onClick={() => setVersionToDelete({ id: selectedVersionId, version: selectedVersion })}
                 size="sm"
                 type="button"
                 variant="outline"
@@ -1299,6 +1302,20 @@ function CardPreviewDialog({
             </Button>
           </div>
         </div>
+        <AlertDialog open={Boolean(versionToDelete)} onOpenChange={open => { if (!open) setVersionToDelete(undefined); }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>删除此版本 v{versionToDelete?.version}？</AlertDialogTitle>
+              <AlertDialogDescription>此版本将从列表移除，对应的分享链接将无法访问。草稿和其他版本会保留。</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>取消</AlertDialogCancel>
+              <AlertDialogAction disabled={deleteVersionMutation.isPending} variant="destructive" onClick={() => {
+                if (versionToDelete) deleteVersionMutation.mutate(versionToDelete.id);
+              }}>删除此版本</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </DialogContent>
 
       <PublishVersionDialog
@@ -1356,7 +1373,7 @@ function QuickShareDialog({
       await versions.refetch();
       await onChanged();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   return (
@@ -1573,16 +1590,17 @@ function CardShareDialog({
       setCreatedToken(token);
       void invalidateTokens();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
+  const stopSharing = useStopSharing();
   const revokeMutation = useMutation({
     mutationFn: revokeArtifactCardShareToken,
     onSuccess: () => {
       toast.success("分享链接已撤销");
       void invalidateTokens();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const shareUrl = useMemo(
@@ -1722,13 +1740,13 @@ function CardShareDialog({
                       </div>
                       <Button
                         disabled={Boolean(token.revoked_at) || revokeMutation.isPending}
-                        onClick={() => revokeMutation.mutate(token.id)}
+                        onClick={() => stopSharing.request(token.label || token.token_prefix + "…", () => revokeMutation.mutate(token.id))}
                         size="sm"
                         type="button"
                         variant="outline"
                       >
                         <Trash2 className="size-4" />
-                        {translateUi("撤销", "Undo")}
+                        停止分享
                       </Button>
                     </div>
                   ))}
@@ -1737,6 +1755,7 @@ function CardShareDialog({
             </div>
           ) : null}
         </div>
+        {stopSharing.dialog}
       </DialogContent>
     </Dialog>
   );

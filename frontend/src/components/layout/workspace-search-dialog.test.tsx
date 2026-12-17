@@ -33,7 +33,7 @@ describe("工作区搜索", () => {
       items: q ? [hit("message", "message-1")] : [hit("session", "session-1")], has_more: false, next_offset: 1,
     }));
     const close = mount();
-    expect(await screen.findByText("最近会话")).toBeInTheDocument();
+    expect(await screen.findByText("最近对话")).toBeInTheDocument();
     await screen.findByText("操作系统复习");
     const input = screen.getByRole("textbox");
     fireEvent.change(input, { target: { value: "时间片" } });

@@ -69,7 +69,7 @@ import { WorkspaceTabs } from "@/features/chat/workspace-tabs";
 import { isNativeDesktop, useDesktopDeployment } from "@/lib/deployment-profile";
 import { WORKSPACE_SPLIT_SESSION_PARAM } from "@/features/chat/workspace-tabs-state";
 import { useModalDrawerFocus } from "./use-modal-drawer-focus";
-import { useWorkspaceRailResize } from "./use-workspace-rail-resize";
+import { useWidthResize, useWorkspaceRailResize } from "./use-workspace-rail-resize";
 import { useSessionNavigator } from "./use-session-navigator";
 import { SessionProjects } from "./session-projects";
 const WorkspaceSearchDialog = lazy(() => import("./workspace-search-dialog").then(module => ({ default: module.WorkspaceSearchDialog })));
@@ -826,7 +826,7 @@ function SidebarNav({
         primary_graph_id: detail.graphId,
       })
         .then(() => queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "projects") }))
-        .catch((error: Error) => toast.error(error.message));
+        .catch((error: Error) => toast.error(error));
       window.dispatchEvent(
         new CustomEvent("learngraph:project-graph-bound", {
           detail: { ...detail, workspaceId },
@@ -1013,7 +1013,7 @@ function SidebarNav({
         navigate(`${base}/chat/${session.id}`, navigationState);
         onNavigate?.();
       } catch (error) {
-        const message = error instanceof Error ? error.message : translateUi("无法创建新会话", "Unable to create conversation");
+        const message = error instanceof Error ? error.message : translateUi("无法创建新对话", "Unable to create conversation");
         options.onError?.(message);
         toast.error(message);
       } finally {
@@ -1213,7 +1213,7 @@ function SidebarNav({
       await assignSessionProject(sessionId, projectId ?? null);
       await scheduleSessionRefresh(queryClient, workspaceId);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("移动会话失败", "Failed to move conversation"));
+      toast.error(error instanceof Error ? error : translateUi("移动对话失败", "Failed to move conversation"));
       await sessionsQuery.refetch();
     }
   }
@@ -1257,7 +1257,7 @@ function SidebarNav({
               ? translateUi("{v0} 个项目", "{v0} projects", { v0: String(target.projects.length) })
               : null,
             target.sessions.length
-              ? translateUi("{v0} 个会话", "{v0} conversations", { v0: String(target.sessions.length) })
+              ? translateUi("{v0} 个对话", "{v0} conversations", { v0: String(target.sessions.length) })
               : null,
           ]
             .filter(Boolean)
@@ -1477,11 +1477,11 @@ function SidebarNav({
       }));
       toast.success(
         deleteTarget.kind === "session"
-          ? translateUi("已删除会话「{v0}」", "Deleted conversation “{v0}”", { v0: String(deleteTarget.session.title) })
+          ? translateUi("已删除对话「{v0}」", "Deleted conversation “{v0}”", { v0: String(deleteTarget.session.title) })
           : deleteTarget.kind === "session_batch"
-            ? translateUi("已批量删除 {v0} 个会话", "Deleted {v0} conversations", { v0: String(deleteTarget.sessions.length) })
+            ? translateUi("已批量删除 {v0} 个对话", "Deleted {v0} conversations", { v0: String(deleteTarget.sessions.length) })
             : deleteTarget.kind === "mixed_batch"
-              ? translateUi("已删除 {v0} 个项目与 {v1} 个会话", "Deleted {v0} projects and {v1} conversations", { v0: String(deleteTarget.projects.length), v1: String(deleteTarget.sessions.length) })
+              ? translateUi("已删除 {v0} 个项目与 {v1} 个对话", "Deleted {v0} projects and {v1} conversations", { v0: String(deleteTarget.projects.length), v1: String(deleteTarget.sessions.length) })
               : translateUi("已删除项目「{v0}」及相关影响", "Deleted project “{v0}” and related items", { v0: String(deleteTarget.project.title) }),
       );
       closeDeleteDialog();
@@ -1521,7 +1521,7 @@ function SidebarNav({
       toast.success(translateUi("项目名称已更新", "Project renamed"));
       setProjectRename(null);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("项目改名失败", "Failed to rename project"));
+      toast.error(error instanceof Error ? error : translateUi("项目改名失败", "Failed to rename project"));
     } finally {
       setRenamingProject(false);
     }
@@ -1567,10 +1567,10 @@ function SidebarNav({
       const updated = await updateSession(session.id, { title: nextTitle });
       patchSidebarSession(session.id, { title: updated.title });
       updateSessionCaches(queryClient, workspaceId, updated);
-      toast.success(translateUi("会话名称已更新", "Conversation renamed"));
+      toast.success(translateUi("对话名称已更新", "Conversation renamed"));
       return true;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("会话改名失败", "Failed to rename conversation"));
+      toast.error(error instanceof Error ? error : translateUi("对话改名失败", "Failed to rename conversation"));
       return false;
     }
   }
@@ -1583,10 +1583,10 @@ function SidebarNav({
       const updated = await updateSession(session.id, { pinned: !session.pinned });
       patchSidebarSession(session.id, { pinned: updated.pinned });
       updateSessionCaches(queryClient, workspaceId, updated);
-      toast.success(updated.pinned ? translateUi("会话已置顶", "Conversation pinned") : translateUi("已取消置顶", "Unpinned"));
+      toast.success(updated.pinned ? translateUi("对话已置顶", "Conversation pinned") : translateUi("已取消置顶", "Unpinned"));
     } catch (error) {
       patchSidebarSession(session.id, { pinned: session.pinned });
-      toast.error(error instanceof Error ? error.message : translateUi("置顶状态更新失败", "Failed to update pin status"));
+      toast.error(error instanceof Error ? error : translateUi("置顶状态更新失败", "Failed to update pin status"));
     } finally {
       pendingSessionMutations.current.delete(session.id);
     }
@@ -1602,9 +1602,9 @@ function SidebarNav({
       });
       updateSessionCaches(queryClient, workspaceId, updated);
       void sessionNavigator.refetch();
-      toast.success(session.status === "archived" ? translateUi("会话已恢复", "Conversation restored") : translateUi("会话已归档", "Conversation archived"));
+      toast.success(session.status === "archived" ? translateUi("对话已恢复", "Conversation restored") : translateUi("对话已归档", "Conversation archived"));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("会话状态更新失败", "Failed to update conversation status"));
+      toast.error(error instanceof Error ? error : translateUi("对话状态更新失败", "Failed to update conversation status"));
     }
   }
 
@@ -1621,7 +1621,7 @@ function SidebarNav({
         project.status === "archived" ? translateUi("项目已恢复", "Project restored") : translateUi("项目已归档", "Project archived"),
       );
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("项目状态更新失败", "Failed to update project status"));
+      toast.error(error instanceof Error ? error : translateUi("项目状态更新失败", "Failed to update project status"));
     }
   }
 
@@ -1640,7 +1640,7 @@ function SidebarNav({
       });
       void queryClient.invalidateQueries({ queryKey: settingsQueryKey });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : translateUi("排序偏好保存失败", "Failed to save sort preference"));
+      toast.error(error instanceof Error ? error : translateUi("排序偏好保存失败", "Failed to save sort preference"));
     } finally {
       savingProjectSort.current = false;
     }
@@ -1682,7 +1682,7 @@ function SidebarNav({
             : item,
         ),
       );
-      toast.error(error instanceof Error ? error.message : translateUi("置顶状态更新失败", "Failed to update pin status"));
+      toast.error(error instanceof Error ? error : translateUi("置顶状态更新失败", "Failed to update pin status"));
     }
   }
 
@@ -1702,7 +1702,7 @@ function SidebarNav({
       );
     } catch (error) {
       setProjects(previous);
-      toast.error(error instanceof Error ? error.message : translateUi("置顶排序更新失败", "Failed to update pin order"));
+      toast.error(error instanceof Error ? error : translateUi("置顶排序更新失败", "Failed to update pin order"));
     }
   }
 
@@ -1741,11 +1741,11 @@ function SidebarNav({
     const failed = results.filter((r) => r.status === "rejected").length;
     await scheduleSessionRefresh(queryClient, workspaceId);
     if (failed === 0) {
-      toast.success(projectId ? translateUi("已移动 {v0} 个会话", "Moved {v0} conversations", { v0: String(targetSessions.length) }) : translateUi("已移出 {v0} 个会话", "Removed {v0} conversations", { v0: String(targetSessions.length) }));
+      toast.success(projectId ? translateUi("已移动 {v0} 个对话", "Moved {v0} conversations", { v0: String(targetSessions.length) }) : translateUi("已移出 {v0} 个对话", "Removed {v0} conversations", { v0: String(targetSessions.length) }));
     } else if (failed < targetSessions.length) {
-      toast.warning(translateUi("已移动 {v0} 个会话，{v1} 个失败", "Moved {v0} conversations; {v1} failed", { v0: String(targetSessions.length - failed), v1: String(failed) }));
+      toast.warning(translateUi("已移动 {v0} 个对话，{v1} 个失败", "Moved {v0} conversations; {v1} failed", { v0: String(targetSessions.length - failed), v1: String(failed) }));
     } else {
-      toast.error(translateUi("批量移动会话失败", "Failed to move selected conversations"));
+      toast.error(translateUi("批量移动对话失败", "Failed to move selected conversations"));
     }
   }
 
@@ -1762,9 +1762,9 @@ function SidebarNav({
     );
     const failed = results.filter((r) => r.status === "rejected").length;
     if (failed === 0) {
-      toast.success(pinned ? translateUi("已置顶 {v0} 个会话", "Pinned {v0} conversations", { v0: String(targets.length) }) : translateUi("已取消置顶 {v0} 个会话", "Unpinned {v0} conversations", { v0: String(targets.length) }));
+      toast.success(pinned ? translateUi("已置顶 {v0} 个对话", "Pinned {v0} conversations", { v0: String(targets.length) }) : translateUi("已取消置顶 {v0} 个对话", "Unpinned {v0} conversations", { v0: String(targets.length) }));
     } else if (failed < targets.length) {
-      toast.warning(translateUi("已更新 {v0} 个会话，{v1} 个失败", "Updated {v0} conversations; {v1} failed", { v0: String(targets.length - failed), v1: String(failed) }));
+      toast.warning(translateUi("已更新 {v0} 个对话，{v1} 个失败", "Updated {v0} conversations; {v1} failed", { v0: String(targets.length - failed), v1: String(failed) }));
     } else {
       toast.error(translateUi("批量更新置顶状态失败", "Failed to update pin status for selection"));
     }
@@ -1880,13 +1880,12 @@ function SidebarNav({
           <SidebarVersion isSystemAdmin={isSystemAdmin} />
           </div>
         )}
-        {collapsed && !mobile && <SidebarVersion isSystemAdmin={isSystemAdmin} compact />}
         <div className="sidebar-nav__top-actions">
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button aria-label={tx("搜索文件、会话和消息", "Search files, chats, and messages")} aria-haspopup="dialog" className="sidebar-nav__search" onClick={() => setSearchOpen(true)} size="icon-sm" variant="ghost"><Search className="size-4.5" /></Button>
+              <Button aria-label={tx("搜索文件、对话和消息", "Search files, chats, and messages")} aria-haspopup="dialog" className="sidebar-nav__search" onClick={() => setSearchOpen(true)} size="icon-sm" variant="ghost"><Search className="size-4.5" /></Button>
             </TooltipTrigger>
-            <TooltipContent side={collapsed && !mobile ? "right" : "bottom"}>{tx("搜索文件、会话和消息", "Search files, chats, and messages")}</TooltipContent>
+            <TooltipContent side={collapsed && !mobile ? "right" : "bottom"}>{tx("搜索文件、对话和消息", "Search files, chats, and messages")}</TooltipContent>
           </Tooltip>
           {!mobile && !collapsed ? (
             <Button
@@ -2055,10 +2054,10 @@ function SidebarNav({
           deleteTarget?.kind === "project"
             ? translateUi("删除项目", "Delete project")
             : deleteTarget?.kind === "session_batch"
-              ? translateUi("删除 {v0} 个会话", "Delete {v0} conversations", { v0: String(deleteTarget.sessions.length) })
+              ? translateUi("删除 {v0} 个对话", "Delete {v0} conversations", { v0: String(deleteTarget.sessions.length) })
               : deleteTarget?.kind === "mixed_batch"
                 ? translateUi("删除选中项", "Delete selection")
-                : translateUi("删除会话", "Delete conversation")
+                : translateUi("删除对话", "Delete conversation")
         }
         error={deleteImpactError}
         impact={deleteImpact}
@@ -2068,19 +2067,19 @@ function SidebarNav({
           deleteTarget?.kind === "project"
             ? deleteTarget.project.title
             : deleteTarget?.kind === "session_batch"
-              ? translateUi("{v0} 个会话", "{v0} conversations", { v0: String(deleteTarget.sessions.length) })
+              ? translateUi("{v0} 个对话", "{v0} conversations", { v0: String(deleteTarget.sessions.length) })
               : deleteTarget?.kind === "mixed_batch"
                 ? [
                     deleteTarget.projects.length
                       ? translateUi("{v0} 个项目", "{v0} projects", { v0: String(deleteTarget.projects.length) })
                       : null,
                     deleteTarget.sessions.length
-                      ? translateUi("{v0} 个会话", "{v0} conversations", { v0: String(deleteTarget.sessions.length) })
+                      ? translateUi("{v0} 个对话", "{v0} conversations", { v0: String(deleteTarget.sessions.length) })
                       : null,
                   ]
                     .filter(Boolean)
                     .join("、")
-                : (deleteTarget?.session.title ?? translateUi("会话", "Conversation"))
+                : (deleteTarget?.session.title ?? translateUi("对话", "Conversation"))
         }
         onConfirm={confirmDeletion}
         onOpenChange={(open) => {
@@ -2091,11 +2090,11 @@ function SidebarNav({
           deleteTarget?.kind === "project"
             ? translateUi("永久删除项目「{v0}」？", "Permanently delete project “{v0}”?", { v0: String(deleteTarget.project.title) })
             : deleteTarget?.kind === "session_batch"
-              ? translateUi("永久删除选中的 {v0} 个会话？", "Permanently delete {v0} selected conversations?", { v0: String(deleteTarget.sessions.length) })
+              ? translateUi("永久删除选中的 {v0} 个对话？", "Permanently delete {v0} selected conversations?", { v0: String(deleteTarget.sessions.length) })
               : deleteTarget?.kind === "mixed_batch"
-                ? translateUi("永久删除选中的 {v0} 个项目与 {v1} 个会话？", "Permanently delete {v0} selected projects and {v1} conversations?", { v0: String(deleteTarget.projects.length), v1: String(deleteTarget.sessions.length) })
+                ? translateUi("永久删除选中的 {v0} 个项目与 {v1} 个对话？", "Permanently delete {v0} selected projects and {v1} conversations?", { v0: String(deleteTarget.projects.length), v1: String(deleteTarget.sessions.length) })
                 : deleteTarget
-                  ? translateUi("永久删除会话「{v0}」？", "Permanently delete conversation “{v0}”?", { v0: String(deleteTarget.session.title) })
+                  ? translateUi("永久删除对话「{v0}」？", "Permanently delete conversation “{v0}”?", { v0: String(deleteTarget.session.title) })
                   : undefined
         }
       />
@@ -2761,7 +2760,7 @@ function ChatGraphRail({
     voiceEnabled={voiceDebugEnabled} settingsReady={settings.isSuccess} railVisible={railVisible} onBack={onBack}
     selection={selectionExplanation} selectionParentId={creationParentSessionId} onCloseSelection={onCloseExplanation}
     renderTool={(kind, openFile) => {
-      if (kind === "files") return <Suspense fallback={<div role="status">{translateUi("正在打开会话文件…", "Opening conversation files…")}</div>}><SessionFilePreviewRail key={draftFilesProjectId} draftProjectId={draftFilesProjectId} sessionId={sessionId} workspaceId={workspaceId} onOpenFile={openFile} /></Suspense>;
+      if (kind === "files") return <Suspense fallback={<div role="status">{translateUi("正在打开会话文件…", "Opening conversation files…")}</div>}><SessionFilePreviewRail projectId={session?.project_id ?? project?.id} key={draftFilesProjectId} draftProjectId={draftFilesProjectId} sessionId={sessionId} workspaceId={workspaceId} onOpenFile={openFile} /></Suspense>;
       if (kind === "voice") return <Suspense fallback={null}><VoiceLatencyRail sessionId={sessionId} workspaceId={workspaceId} /></Suspense>;
       if (kind === "capability") return <CapabilityGraphRail workspaceId={workspaceId} />;
       return binding && !bookshelfOpen ? <BoundGraphRail graphId={binding.graphId} boundNodeId={boundNodeId ?? undefined} railVisible={railVisible} sessionId={sessionId} title={binding.graphTitle} folderTitle={project?.title} onSwitchGraph={() => setBookshelfOpen(true)} workspaceId={workspaceId} /> : <ProjectBookshelf onOpen={openGraph} onBack={binding ? () => setBookshelfOpen(false) : undefined} workspaceId={workspaceId} />;
@@ -2998,7 +2997,7 @@ function BoundGraphRail({
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "graph", graphId) });
     },
     onError: (error) => {
-      toast.error(error.message);
+      toast.error(error);
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "graph", graphId) });
     },
   });
@@ -3009,7 +3008,7 @@ function BoundGraphRail({
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "graph", graphId) });
       toast.success(translateUi("已设为重点节点", "Marked as focus node"));
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const masteryMark = useMutation({
     mutationFn: ({
@@ -3041,7 +3040,7 @@ function BoundGraphRail({
           : translateUi("已取消已掌握标记", "Mastery mark removed"),
       );
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   function startEditing() {
@@ -3800,6 +3799,10 @@ function WorkspaceShellContent() {
   const [railCollapsed, setRailCollapsed] = useState(
     () => window.localStorage.getItem("lg-rail-collapsed") === "true",
   );
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const saved = Number(window.localStorage.getItem("lg-sidebar-width"));
+    return saved >= 220 && saved <= 480 ? saved : 268;
+  });
   const [railWidth, setRailWidth] = useState(360);
   // Narrow screens hide the context rail; this re-opens it as a right drawer.
   const [graphDrawerOpen, setGraphDrawerOpen] = useState(false);
@@ -3927,17 +3930,42 @@ function WorkspaceShellContent() {
   }, [uiLocale()]);
   const railCollapsedEffective = showRailToggle && railCollapsed;
   const railResize = useWorkspaceRailResize({
-    width: railWidth, sidebarWidth: collapsed ? 50 : 268,
+    width: railWidth, sidebarWidth: collapsed ? 50 : sidebarWidth,
     disabled: railCollapsedEffective,
     setWidth: setRailWidth, onPreviewWidth: previewRailWidth, collapse: collapseRailFromResize,
   });
+  const railAvailable = showContextRail && !isSettings;
+  const railVisible = railAvailable && !railCollapsedEffective && railResize.viewportWidth > 1120;
+  const sidebarMaximum = railVisible
+    ? Math.max(220, Math.min(480, railResize.viewportWidth - railResize.value - 360))
+    : 480;
+  const previewSidebarWidth = useCallback((width: number) => {
+    shellRef.current?.style.setProperty("--sidebar-width", `${width}px`);
+  }, []);
+  const commitSidebarWidth = useCallback((width: number) => {
+    if (collapsed && width < 100) {
+      previewSidebarWidth(50);
+      return;
+    }
+    const next = Math.max(220, Math.round(width));
+    previewSidebarWidth(next);
+    setSidebarWidth(next);
+    window.localStorage.setItem("lg-sidebar-width", String(next));
+    if (collapsed) toggleSidebar();
+  }, [collapsed, previewSidebarWidth, toggleSidebar]);
+  const sidebarResize = useWidthResize({
+    edge: "sidebar", width: collapsed ? 50 : sidebarWidth,
+    minimum: collapsed ? 50 : 220, maximum: sidebarMaximum,
+    disabled: railResize.viewportWidth <= 1024,
+    setWidth: commitSidebarWidth, onPreviewWidth: previewSidebarWidth,
+    collapse: collapsed ? undefined : toggleSidebar,
+  });
   const shellStyle = {
-    "--sidebar-width": collapsed ? "50px" : "268px",
+    "--sidebar-width": `${sidebarResize.value}px`,
     "--rail-width": `${railResize.value}px`,
   } as CSSProperties;
   // Keep the rail mounted while collapsing so CSS can animate width / slide.
   // Only pages without a context rail use --no-inspector (true unmount).
-  const railAvailable = showContextRail && !isSettings;
   const closeGraphDrawer = useCallback(() => setGraphDrawerOpen(false), []);
   const openNavDrawer = useCallback(() => setNavOpen(true), []);
   useEffect(() => {
@@ -4005,6 +4033,23 @@ function WorkspaceShellContent() {
           <MemoSidebarNav collapsed={collapsed} onCollapse={toggleSidebar} />
         </div>
       </aside>
+      <div
+        className="width-handle sidebar-width-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={translateUi("调整侧边栏宽度", "Resize sidebar")}
+        aria-valuemin={sidebarResize.minimum}
+        aria-valuemax={sidebarResize.maximum}
+        aria-valuenow={sidebarResize.value}
+        tabIndex={0}
+        onPointerDown={sidebarResize.begin}
+        onKeyDown={collapsed ? (event) => {
+          if (event.key === "ArrowRight" || event.key === "End") {
+            event.preventDefault();
+            toggleSidebar();
+          }
+        } : sidebarResize.onKeyDown}
+      />
       <main
         className={cn(
           "workspace-main relative min-h-svh",

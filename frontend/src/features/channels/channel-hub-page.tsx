@@ -502,7 +502,7 @@ export function ChannelHubPage() {
       setConversationToDelete(null)
       toast.success('已删除渠道会话')
     },
-    onError: (error) => toast.error(error.message || '删除渠道会话失败'),
+    onError: (error) => toast.error(error, { errorSummary: '删除渠道会话失败' }),
   })
 
   const batchDeleteMutation = useMutation({
@@ -519,7 +519,7 @@ export function ChannelHubPage() {
       else toast.error('批量删除渠道会话失败')
     },
     onError: (error) => {
-      toast.error(error instanceof Error ? error.message : '批量删除渠道会话失败')
+      toast.error(error instanceof Error ? error : '批量删除渠道会话失败')
     },
   })
 
@@ -654,7 +654,7 @@ export function ChannelHubPage() {
       }
       setPendingFiles((prev) => [...prev, ...uploaded])
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '附件上传失败')
+      toast.error(err instanceof Error ? err : '附件上传失败')
     } finally {
       setUploadingFile(false)
     }

@@ -16,10 +16,10 @@ export function DesktopUpdatesPage() {
   const status = useQuery({queryKey:key, queryFn:getUpdateStatus,
     refetchInterval:query => query.state.data?.transfer?.state === 'downloading' ? 1000 : query.state.data?.auto_check ? 20 * 60_000 : false})
   const check = useMutation({mutationFn:checkUpdates,
-    onSuccess:data => client.setQueryData(key,data), onError:(e:Error) => toast.error(e.message)})
+    onSuccess:data => client.setQueryData(key,data), onError:(e:Error) => toast.error(e)})
   const policy = useMutation({
     mutationFn:({channel,auto_check}:{channel:'stable'|'prerelease';auto_check:boolean}) => setDesktopUpdatePolicy(channel,auto_check),
-    onSuccess:data => { client.setQueryData(key,data); if (data.auto_check) void client.invalidateQueries({queryKey:key}) }, onError:(e:Error) => toast.error(e.message),
+    onSuccess:data => { client.setQueryData(key,data); if (data.auto_check) void client.invalidateQueries({queryKey:key}) }, onError:(e:Error) => toast.error(e),
   })
   if(status.isPending) return <LoadingState />
   const data=status.data

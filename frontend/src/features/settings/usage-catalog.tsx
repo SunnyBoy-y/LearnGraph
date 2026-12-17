@@ -105,7 +105,7 @@ export function CatalogPanel({
         { workspace: false, headers: { "X-Workspace-ID": scope.workspaceId } },
       ),
     onSuccess: () => client.invalidateQueries({ queryKey: workspaceQueryKey(scope.workspaceId) }),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const invalidate = () =>
     client.invalidateQueries({
@@ -114,12 +114,12 @@ export function CatalogPanel({
   const refresh = useMutation({
     mutationFn: () => refreshModelsDevSnapshot(scope),
     onSuccess: invalidate,
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const remove = useMutation({
     mutationFn: (id: string) => removeManualPrice(id, scope),
     onSuccess: invalidate,
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const save = useMutation({
     mutationFn: (form: FormData) => {
@@ -167,7 +167,7 @@ export function CatalogPanel({
       setDraft(null);
       await invalidate();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
 
   const activeProvidersMap = useMemo(

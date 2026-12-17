@@ -402,7 +402,7 @@ export function MigrationPage() {
         target_kind: target,
         resource_kind: resourceKind,
       }),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async (job) => {
       setSelectedJobId(job.id);
       toast.success("预检完成，未复制任何数据");
@@ -411,7 +411,7 @@ export function MigrationPage() {
   });
   const start = useMutation({
     mutationFn: startMigration,
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async (job) => {
       toast.success(
         job.status === "CUTOVER_READ_ONLY"
@@ -423,7 +423,7 @@ export function MigrationPage() {
   });
   const commit = useMutation({
     mutationFn: commitMigration,
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async () => {
       setCommitOpen(false);
       toast.success("已提交切换；后续回退需要显式反向迁移");
@@ -432,7 +432,7 @@ export function MigrationPage() {
   });
   const rollback = useMutation({
     mutationFn: rollbackMigration,
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async () => {
       setRollbackOpen(false);
       toast.success("已安全切回源端，目标端未开放写入");
@@ -1082,7 +1082,7 @@ export function AuditPage() {
 
   const removeOne = useMutation({
     mutationFn: (eventId: string) => deleteAuditEvent(eventId),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async () => {
       toast.success("已删除审计记录");
       setDeleteTarget(null);
@@ -1093,7 +1093,7 @@ export function AuditPage() {
 
   const removeMany = useMutation({
     mutationFn: (ids: string[]) => deleteAuditEvents(ids),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async (result) => {
       const count =
         typeof result.details?.deleted === "number"

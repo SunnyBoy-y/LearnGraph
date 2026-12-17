@@ -39,7 +39,7 @@ export function SessionMemoryDialog({ sessionId, title, onClose }: {
     <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
       <DialogContent className="gap-3 sm:max-w-sm">
         <DialogHeader>
-          <DialogTitle>{tx("会话记忆", "Conversation memory")}</DialogTitle>
+          <DialogTitle>{tx("对话记忆", "Conversation memory")}</DialogTitle>
           <DialogDescription className="truncate" title={title}>{title}</DialogDescription>
         </DialogHeader>
         {data && <div>

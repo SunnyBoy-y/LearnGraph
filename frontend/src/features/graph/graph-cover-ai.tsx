@@ -135,7 +135,7 @@ function CoverImageModelSelect({
       ]);
       toast.success("封面使用的图片模型已更新");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
   return (
     <select
@@ -204,7 +204,7 @@ function CoverTextModelSelect({
       ]);
       toast.success("封面生成模型已更新");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
   return (
     <SearchableFeatureModelSelect
@@ -283,7 +283,7 @@ export function GraphCoverAIEditor({
       setDraft(value.prompt);
       setDraftSource(value.prompt_source);
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const startMutation = useMutation({
@@ -300,7 +300,7 @@ export function GraphCoverAIEditor({
       });
       toast.success("已提交后台生成，完成后封面会自动更新");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const cancelMutation = useMutation({
@@ -312,7 +312,7 @@ export function GraphCoverAIEditor({
       });
       toast.success("已取消本次生成");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => toast.error(error),
   });
 
   const engineLocked = busy || active || draftMutation.isPending || startMutation.isPending;
@@ -336,7 +336,7 @@ export function GraphCoverAIEditor({
           variant={engine === "svg" ? "default" : "outline"}
         >
           <PenTool className="size-4" />
-          矢量（LLM 直接画）
+          简约封面
         </Button>
         <Button
           disabled={engineLocked}
@@ -349,22 +349,26 @@ export function GraphCoverAIEditor({
           variant={engine === "image" ? "default" : "outline"}
         >
           <ImageIcon className="size-4" />
-          位图（生图模型）
+          精美插画
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">
         {engine === "svg"
-          ? "矢量引擎只调用文本模型，不产生图片模型费用；产出必须通过静态 SVG 安全校验。"
-          : "位图引擎调用图片模型，观感更细腻，但可能出现糊图或错字，仅作装饰封面。"}
+          ? "生成较快，适合文字和图形"
+          : "画面更丰富，消耗图片额度"}
       </p>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-muted-foreground">{translateUi("模型", "Model")}</span>
-        {engine === "svg" ? (
-          <CoverTextModelSelect disabled={engineLocked} workspaceId={workspaceId} />
-        ) : (
-          <CoverImageModelSelect disabled={engineLocked} workspaceId={workspaceId} />
-        )}
-      </div>
+      <details className="text-xs">
+        <summary className="cursor-pointer text-muted-foreground">高级设置</summary>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span>生成引擎 · {engine === "svg" ? "矢量图形" : "图片生成"}</span>
+          <span>{translateUi("模型", "Model")}</span>
+          {engine === "svg" ? (
+            <CoverTextModelSelect disabled={engineLocked} workspaceId={workspaceId} />
+          ) : (
+            <CoverImageModelSelect disabled={engineLocked} workspaceId={workspaceId} />
+          )}
+        </div>
+      </details>
       <Input
         className="h-9"
         disabled={engineLocked}

@@ -315,7 +315,7 @@ export function ResidentAsrSection({
       toast.success(`${variables.model.label} 配置已保存`);
     },
     onSettled: (_data, _error, _variables, originWorkspaceId) => queryClient.invalidateQueries({ queryKey: workspaceQueryKey(originWorkspaceId!, 'providers') }),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const toggle = useMutation({
     onMutate: () => workspaceId,
@@ -359,7 +359,7 @@ export function ResidentAsrSection({
         queryClient.invalidateQueries({ queryKey: workspaceQueryKey(originWorkspaceId!, 'settings') }),
       ]);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   if (!models.length) return null;
   const locked = !secretStoreAvailable || settings.isPending || settings.isError;

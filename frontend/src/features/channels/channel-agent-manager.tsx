@@ -98,7 +98,7 @@ export function ChannelAgentSelector({
       }
     },
     onError: (err: unknown) => {
-      toast.error(err instanceof Error ? err.message : '更新渠道智能体绑定失败')
+      toast.error(err instanceof Error ? err : '更新渠道智能体绑定失败')
     },
   })
 
@@ -308,7 +308,7 @@ export function CreateAgentIdentityDialog({
       toast.success(`已创建独立智能体「${created.identity_name}」`)
     },
     onError: (err: unknown) => {
-      toast.error(err instanceof Error ? err.message : '创建智能体失败')
+      toast.error(err instanceof Error ? err : '创建智能体失败')
     },
   })
 

@@ -49,13 +49,13 @@ export function SiteBackupPanel() {
   const backup = useMutation({
     mutationFn: ({ currentPassword, backupPassword }: BackupCredentials) => downloadFullBackup(currentPassword, backupPassword),
     onSuccess: () => { close(); toast.success('加密全站备份已交给浏览器下载') },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSettled: () => setCurrentPassword(''),
   })
   const restore = useMutation({
     mutationFn: ({ file, currentPassword, backupPassword }: BackupCredentials & { file: File }) => restoreFullBackup(file, currentPassword, backupPassword),
     onSuccess: (value) => { setResult(value); close(); toast.success('全站备份校验通过并已暂存，尚未覆盖数据') },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSettled: () => setCurrentPassword(''),
   })
   const busy = backup.isPending || restore.isPending

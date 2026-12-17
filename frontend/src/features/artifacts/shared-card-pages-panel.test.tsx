@@ -15,6 +15,7 @@ import {
   cardShareUrl,
   listAllArtifactCardShares,
   revealArtifactCardShareToken,
+  revokeArtifactCardShareToken,
 } from "@/api/artifacts";
 import { renderWithProviders } from "@/test/render";
 import type {
@@ -119,8 +120,8 @@ describe("SharedCardPagesPanel 批量操作", () => {
     expect(screen.getByText("已选 1 项")).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "全选 卡片 active 的分享链接" })).toBePartiallyChecked();
     // 已撤销的行不能再撤销，但可以删除记录，也可以复制链接。
-    expect(screen.getByRole("button", { name: "批量撤销分享" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "批量删除记录" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "批量停止分享" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "批量移除失效记录" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "批量复制链接" })).toBeEnabled();
   });
 
@@ -133,12 +134,12 @@ describe("SharedCardPagesPanel 批量操作", () => {
 
     expect(screen.getByText("已选 3 项")).toBeInTheDocument();
     // revoked 行已撤销 → 批量撤销仍可用（active/legacy 未撤销）；legacy 行无令牌但 revoked 行可复制。
-    expect(screen.getByRole("button", { name: "批量撤销分享" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "批量删除记录" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "批量停止分享" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "批量移除失效记录" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "批量复制链接" })).toBeEnabled();
 
     await user.click(screen.getByRole("button", { name: "取消选择" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "批量撤销分享" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "批量停止分享" })).toBeNull());
   });
 
   it("批量删除只下发失效记录，并在确认弹窗里说明会被跳过的条数", async () => {
@@ -148,20 +149,20 @@ describe("SharedCardPagesPanel 批量操作", () => {
 
     await startBatch(user);
     await user.click(screen.getByRole("checkbox", { name: "全选已分享页面" }));
-    await user.click(screen.getByRole("button", { name: "批量删除记录" }));
+    await user.click(screen.getByRole("button", { name: "批量移除失效记录" }));
 
     const dialog = await screen.findByRole("alertdialog");
-    expect(within(dialog).getByText("删除选中的 1 条分享记录？")).toBeInTheDocument();
+    expect(within(dialog).getByText("移除选中的 1 条失效记录？")).toBeInTheDocument();
     expect(
       within(dialog).getByText(/选中项里另有 2 条仍有效或已不存在，不会被删除。/),
     ).toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
+    await user.click(within(dialog).getByRole("button", { name: "移除失效记录" }));
 
     await waitFor(() => expect(batchShares).toHaveBeenCalledTimes(1));
     expect(batchShares).toHaveBeenCalledWith(["revoked"], "purge");
     // 选择集在批量操作后清空，避免残留幽灵选中项。
-    await waitFor(() => expect(screen.queryByRole("button", { name: "批量删除记录" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "批量移除失效记录" })).toBeNull());
     expect(screen.getByText("已选 0 项")).toBeInTheDocument();
   });
 
@@ -172,11 +173,11 @@ describe("SharedCardPagesPanel 批量操作", () => {
 
     await startBatch(user);
     await user.click(screen.getByRole("checkbox", { name: "全选已分享页面" }));
-    await user.click(screen.getByRole("button", { name: "批量撤销分享" }));
+    await user.click(screen.getByRole("button", { name: "批量停止分享" }));
 
     const dialog = await screen.findByRole("alertdialog");
-    expect(within(dialog).getByText("撤销选中的 2 条分享链接？")).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "确认撤销" }));
+    expect(within(dialog).getByText("停止分享选中的 2 条链接？")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "停止分享" }));
 
     await waitFor(() => expect(batchShares).toHaveBeenCalledTimes(1));
     expect(batchShares).toHaveBeenCalledWith(["active", "legacy"], "revoke");
@@ -220,4 +221,24 @@ describe("SharedCardPagesPanel 批量操作", () => {
       ["raw-active", "raw-revoked"].map(token => window.location.origin + cardShareUrl(token)).join("\n"),
     );
   });
+});
+
+it("单条分享取消确认后保留链接，再次确认只停止选中的分享", async () => {
+  const user = userEvent.setup();
+  listShares.mockResolvedValue([share({ id: "active", label: "课程笔记" })]);
+  renderWithProviders(<SharedCardPagesPanel workspaceId="ws-1" />);
+  await user.click(await screen.findByRole("button", { name: "分享详情" }));
+  const openConfirm = async () => {
+    await user.click(screen.getByRole("button", { name: "课程笔记 的更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: "停止分享" }));
+    return within(await screen.findByRole("alertdialog"));
+  };
+  const first = await openConfirm();
+  expect(first.getByText("撤销后，原链接将立即失效。")).toBeVisible();
+  await user.click(first.getByRole("button", { name: "取消" }));
+  expect(revokeArtifactCardShareToken).not.toHaveBeenCalled();
+  const second = await openConfirm();
+  await user.click(second.getByRole("button", { name: "停止分享" }));
+  await waitFor(() => expect(revokeArtifactCardShareToken).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(revokeArtifactCardShareToken).mock.calls[0][0]).toBe("active");
 });

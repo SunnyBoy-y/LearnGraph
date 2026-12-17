@@ -131,7 +131,7 @@ function FetchChannelSettings({ nativeDesktop, settingsQuery }: {
       toast.success("网页抓取设置已保存");
       queryClient.setQueryData(["fetch-authorization-settings"], next);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const [sandboxEnabled, setSandboxEnabled] = useState(true);
   const [priority, setPriority] = useState<WebFetchChannel[]>([
@@ -354,7 +354,7 @@ function EgressApprovalQueue() {
   const create = useMutation({
     mutationFn: () =>
       createEgressApproval({ hostname: hostname.trim(), purpose: purpose.trim() || undefined }),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async (request) => {
       if (request.status === "approved") {
         toast.success("该主机在白名单内，已自动放行");
@@ -369,7 +369,7 @@ function EgressApprovalQueue() {
   const decide = useMutation({
     mutationFn: ({ id, decision }: { id: string; decision: EgressAuthorizationDecision }) =>
       decideEgressApproval(id, decision),
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
     onSuccess: async (result) => {
       toast.success(
         result.decision === "allow_once"
@@ -662,7 +662,7 @@ function PersonalFetchAllowlist() {
       queryClient.setQueryData(queryKey, next);
       toast.success("个人白名单已更新");
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => toast.error(error),
   });
   const domains = policy.data?.allowed_domains ?? [];
   const remove = (domain: string) => {
@@ -1012,7 +1012,7 @@ function BrowserProfilesSection() {
       invalidate();
       toast.success("浏览器 Profile 已创建");
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "创建失败"),
+    onError: (err) => toast.error(err instanceof Error ? err : "创建失败"),
   });
 
   const updateStateMutation = useMutation({
@@ -1024,7 +1024,7 @@ function BrowserProfilesSection() {
       invalidate();
       toast.success("登录态已加密保存");
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "更新失败"),
+    onError: (err) => toast.error(err instanceof Error ? err : "更新失败"),
   });
 
   const revokeMutation = useMutation({
@@ -1033,7 +1033,7 @@ function BrowserProfilesSection() {
       invalidate();
       toast.success("已撤销登录态授权");
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "撤销失败"),
+    onError: (err) => toast.error(err instanceof Error ? err : "撤销失败"),
   });
 
   const deleteMutation = useMutation({
@@ -1042,7 +1042,7 @@ function BrowserProfilesSection() {
       invalidate();
       toast.success("Profile 已删除");
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : translateUi("删除失败", "Failed to delete")),
+    onError: (err) => toast.error(err instanceof Error ? err : translateUi("删除失败", "Failed to delete")),
   });
 
   const items = profilesQuery.data?.items ?? [];
