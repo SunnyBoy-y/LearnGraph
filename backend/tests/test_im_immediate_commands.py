@@ -57,7 +57,9 @@ def test_controls_are_sent_during_intake_without_a_worker(live_channel, text):
     if text != "/tasks":
         assert binding.session_id is None
     assert all(job.status == "completed" for job in db.scalars(
-        select(DurableJob).where(DurableJob.dedupe_key.in_([f"im.process:{row.id}", f"im.send:{row.id}"]))
+        select(DurableJob).execution_options(populate_existing=True).where(
+            DurableJob.dedupe_key.in_([f"im.process:{row.id}", f"im.send:{row.id}"])
+        )
     ))
     receive(db, binding, "control", text)
     send.assert_called_once()

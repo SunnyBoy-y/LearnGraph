@@ -65,6 +65,6 @@ def test_native_runtime_does_not_resolve_an_external_search_provider(monkeypatch
     search = MagicMock(side_effect=AssertionError("Must not construct AnySearch"))
     monkeypatch.setattr(factory, "search_provider_for_workspace", search)
     monkeypatch.setattr(factory, "AgentToolRuntime", lambda **kwargs: SimpleNamespace(**kwargs))
-    runtime = factory.build_agent_tool_runtime(None, context, settings, external_web_search_enabled=False)
+    runtime = factory.build_agent_tool_runtime(SimpleNamespace(info={}), context, settings, external_web_search_enabled=False)
     search.assert_not_called()
     assert runtime.search_provider is None

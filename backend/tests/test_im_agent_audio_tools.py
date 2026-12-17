@@ -135,6 +135,8 @@ def test_im_audio_runs_through_agent_tool_loop_after_automatic_asr_failure(tmp_p
     from sqlalchemy import select
 
     db, settings, ctx, binding = _make_env(tmp_path)
+    # The fake provider reads the attachment from this thread's in-memory SQLite session.
+    settings = settings.model_copy(update={"stream_delta_window_ms": 0})
     binding.connection = f"{platform}:bot1"
     row = IMInbound(workspace_id=ctx.workspace_id, connection=binding.connection, binding_id=binding.id,
         message_id="agent-audio-loop", text="请转写这段录音", authored_text="请转写这段录音",

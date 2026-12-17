@@ -40,6 +40,11 @@ SCOPED_STREAM_QUERY_PARAMS = {
     ("GET", "/api/v1/files/{file_id}/stream"): {
         "ticket": "invalid-auth-scan-ticket",
     },
+    ("GET", "/api/v1/projects/{project_id}/files/workspace-stream"): {
+        "path": "auth-scan.txt",
+        "revision": "auth-scan-revision",
+        "ticket": "invalid-auth-scan-ticket",
+    },
     ("GET", "/api/v1/sessions/{session_id}/files/workspace-stream"): {
         "path": "auth-scan.txt",
         "revision": "auth-scan-revision",
@@ -127,7 +132,7 @@ def test_openapi_all_endpoints_reject_anonymous(client):
 @pytest.mark.parametrize(
     ("operation", "params"),
     SCOPED_STREAM_QUERY_PARAMS.items(),
-    ids=["file-stream", "workspace-stream"],
+    ids=["file-stream", "project-workspace-stream", "workspace-stream"],
 )
 def test_stream_auth_scan_distinguishes_validation_from_authentication(client, operation, params):
     method, path = operation

@@ -93,6 +93,8 @@ def test_argument_preview_precedes_tool_commit_and_replays(client, register_user
     provider.stream_chat = stream
 
     def factory(db, context, settings, **kwargs):
+        # The fake provider checks committed previews before yielding the next fragment.
+        settings = settings.model_copy(update={"stream_delta_window_ms": 0})
         service = ChatService(db, context.workspace_id, context.principal.user_id, provider, settings=settings)
         service._build_fast_preface_provider = lambda: None
         if runtime:

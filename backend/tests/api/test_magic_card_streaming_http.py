@@ -82,6 +82,8 @@ def test_magic_card_streams_incrementally_and_promotes_in_place(client, register
     provider = MagicCardProvider()
 
     def factory(db, context, settings, **kwargs):
+        # The fake provider inspects the preceding delta before emitting the next one.
+        settings = settings.model_copy(update={"stream_delta_window_ms": 0})
         service = ChatService(db, context.workspace_id, context.principal.user_id, provider, settings=settings)
         service._build_fast_preface_provider = lambda: None
         from app.services.chat_service_factory import build_agent_tool_runtime

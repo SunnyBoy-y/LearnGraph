@@ -230,6 +230,8 @@ def test_actual_chat_stream_observes_the_im_stop_signal(channel, monkeypatch):
         def generate_json(self, *args, **kwargs): return {}
     provider = Provider()
     def build(db, *, workspace_context, settings, **kwargs):
+        # The synthetic abort is injected through the caller's SQLite session.
+        settings = settings.model_copy(update={"stream_delta_window_ms": 0})
         return ChatService(db, workspace_context.workspace_id, binding.user_id, provider, settings=settings)
     monkeypatch.setattr("app.services.chat_service_factory.build_chat_service", build)
     original_answer = im._answer

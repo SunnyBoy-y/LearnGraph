@@ -114,6 +114,7 @@ def test_runtime_catalog_reduces_schemas_and_specialists_can_be_activated():
     assert all("sandbox_session_id" not in d["function"]["parameters"].get("properties", {})
                for d in compact if d["function"]["name"].startswith("sandbox_"))
     service = object.__new__(MCPAndSkillService)
+    service.settings = SimpleNamespace(agent_extension_self_service_enabled=True)
     service.runtime_tool_descriptors = extensions.runtime_tool_descriptors
     service._authorized_packages = lambda: []
     service._authorized_declarative_skills = lambda: []
