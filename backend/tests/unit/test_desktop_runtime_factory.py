@@ -23,7 +23,7 @@ def test_native_factory_never_constructs_a_container(monkeypatch, profile, nativ
     context = NS(workspace_id="admin-workspace", workspace=object(), permissions={"workspace.manage"},
                  principal=NS(user_id="bootstrap-admin"))
     settings = NS(deployment_profile=profile, memory_root="unused", sandbox_agent_enabled=True)
-    runtime = factory.build_agent_tool_runtime(None, context, settings)
+    runtime = factory.build_agent_tool_runtime(NS(info={}), context, settings)
     if native:
         container.assert_not_called()
         assert runtime.sandbox is None

@@ -12,7 +12,6 @@ object WebMotionContract {
     const val LeftDrawerMillis = 240
     const val RightDrawerMillis = 240
     const val DrawerFadeMillis = 180
-    const val ReducedDrawerMillis = 140
     const val GraphCloseDelayMillis = 80
     const val MenuSlideDp = 8f
     const val ClosedScale = .95f

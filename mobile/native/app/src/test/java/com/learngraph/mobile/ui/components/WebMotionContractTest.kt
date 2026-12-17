@@ -26,10 +26,10 @@ class WebMotionContractTest {
         assertEquals(340, transition.begin(.7f, 0f, 340, true))
     }
 
-    @Test fun reducedMotionSnapsOrdinaryKeyframesButRetainsTheDrawerFadeContract() {
+    @Test fun reducedMotionSnapsKeyframesAndDrawerFade() {
         assertEquals(0, WebMotionContract.duration(WebMotionContract.MenuMillis, true))
         assertEquals(0, WebMotionContract.duration(WebMotionContract.DialogMillis, true))
-        assertEquals(140, WebMotionContract.ReducedDrawerMillis)
+        assertEquals(0, WebMotionContract.duration(WebMotionContract.DrawerFadeMillis, true))
         assertEquals(WebMotionContract.MenuMillis, WebMotionContract.duration(WebMotionContract.MenuMillis, false))
     }
 
@@ -65,7 +65,12 @@ class WebMotionContractTest {
         assertTrue(css.contains("transform var(--lg-sidebar-motion-duration)"))
         assertTrue(tokens.contains("--motion-panel: ${WebMotionContract.LeftDrawerMillis}ms;"))
         assertEquals(WebMotionContract.LeftDrawerMillis, WebMotionContract.RightDrawerMillis)
-        assertTrue(css.contains("transition-duration: ${WebMotionContract.ReducedDrawerMillis}ms !important"))
+        assertTrue(css.contains("--lg-sidebar-motion-fast: var(--motion-normal);"))
+        assertTrue(css.contains("opacity var(--lg-sidebar-motion-fast)"))
+        assertTrue(tokens.contains("--motion-normal: ${WebMotionContract.DrawerFadeMillis}ms;"))
+        val reduced = tokens.substringAfter("@media (prefers-reduced-motion: reduce)", "").substringBefore('}')
+        assertTrue(reduced.contains("--motion-panel: 0ms;"))
+        assertTrue(reduced.contains("--motion-normal: 0ms;"))
         assertTrue(css.contains("transition: width .12s ease"))
         assertEquals(120, WebMotionContract.SliderMillis)
     }

@@ -91,7 +91,7 @@ describe('sticker marketplace', () => {
     renderWithProviders(<StickerMarketPanel onOpenLibrary={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: `预览 ${pack.name}` }));
     fireEvent.click(screen.getAllByRole('button', { name: `移除 ${pack.name}` }).at(-1)!);
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('移除失败，请重试'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(new Error('移除失败，请重试')));
     expect(screen.getByRole('dialog')).toHaveTextContent('已添加 · 查看');
     expect(screen.getByRole('dialog')).toHaveTextContent(pack.license);
   });

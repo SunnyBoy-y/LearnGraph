@@ -83,10 +83,9 @@ class WebDrawerState internal constructor(
         isOpen = open
         val target = if (open) 1f else 0f
         launch { if (reduceMotion) progress.snapTo(target) else progress.animateTo(target, if (side == WebDrawerGesturePolicy.Side.Left) WebMotionContract.LeftDrawerMillis else WebMotionContract.RightDrawerMillis, WebDrawerEase) }
-        val fade = if (reduceMotion) WebMotionContract.ReducedDrawerMillis else WebMotionContract.DrawerFadeMillis
+        val fade = WebMotionContract.duration(WebMotionContract.DrawerFadeMillis, reduceMotion)
         val fadeEase = if (reduceMotion) LinearEasing else WebTransitionEase
         launch { opacity.animateTo(target, fade, fadeEase) }
-        // Final mobile CSS overrides scrim opacity to 180ms; reduced uses 140ms linear.
         launch { scrimOpacity.animateTo(target, fade, fadeEase) }
         launch { closeButtonOpacity.animateTo(target, fade, fadeEase, delayMillis = if (open && !reduceMotion) WebMotionContract.GraphCloseDelayMillis else 0) }
     }

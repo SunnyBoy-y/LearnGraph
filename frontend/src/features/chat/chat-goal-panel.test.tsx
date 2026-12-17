@@ -78,7 +78,7 @@ describe('chat goal panel', () => {
     fireEvent.click(screen.getByRole('button', { name: '暂停长程任务' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '清除长程任务' })).toBeDisabled())
     request.reject(new Error('暂停失败'))
-    await waitFor(() => expect(error).toHaveBeenCalledWith('暂停失败'))
+    await waitFor(() => expect(error).toHaveBeenCalledWith(new Error('暂停失败')))
     expect(screen.getByRole('status')).toHaveTextContent('进行中的目标')
   })
 
