@@ -30,8 +30,16 @@ permissions:
 
 jobs:
   macos:
-    name: Build, sign and notarize
-    runs-on: macos-15
+    name: Build, sign and notarize (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
       TEST_BUILD: >-
@@ -167,9 +175,11 @@ jobs:
           if [[ "$TEST_BUILD" == "true" ]]; then
             set -- --ad-hoc
           fi
+          [[ "$(uname -m)" == "${{ matrix.arch }}" ]]
           desktop/release-macos.sh "$@"
 
       - name: Launch the signed macOS app and verify workspace startup
+        timeout-minutes: 8
         shell: bash
         run: |
           set -euo pipefail
@@ -181,13 +191,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test -s "desktop/build/release/LearnGraph-$(tr -d '[:space:]' < VERSION | sed 's/^v//')-macos-${{ matrix.arch }}.dmg"
           ls -lh desktop/build/release/
           ( cd desktop/build/release && shasum -a 256 -c ./*.sha256 )
 
       - name: Upload the DMG
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: LearnGraph-macOS-${{ steps.revision.outputs.sha }}
+          name: LearnGraph-macOS-${{ matrix.arch }}-${{ steps.revision.outputs.sha }}
           path: |
             desktop/build/release/*.dmg
             desktop/build/release/*.sha256
@@ -209,7 +220,9 @@ jobs:
             exit 1
           fi
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --generate-notes
+            # Both architecture jobs can reach the first upload together.
+            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --generate-notes ||
+              gh release view "$RELEASE_TAG" >/dev/null
           fi
           gh release upload "$RELEASE_TAG" \
             desktop/build/release/*.dmg desktop/build/release/*.sha256

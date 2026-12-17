@@ -130,6 +130,15 @@ cat > "$SETUP/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
 </dict></plist>
 EOF
+# Flutter can produce a universal shell even when the bundled host is native only.
+for binary in "$APP/Contents/MacOS/LearnGraph" \
+              "$APP/Contents/Resources/desktop-host/python/bin/python3" \
+              "$SETUP/Contents/MacOS/LearnGraphSetup"; do
+  if ! xcrun lipo "$binary" -verify_arch "$ARCH"; then
+    echo "Missing $ARCH in $binary" >&2
+    exit 1
+  fi
+done
 plutil -lint "$SETUP/Contents/Info.plist"
 sign "$SETUP"
 codesign --verify --strict --verbose=2 "$SETUP"
