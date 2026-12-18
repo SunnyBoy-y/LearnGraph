@@ -94,6 +94,7 @@ def runtime_prompt(runtime, session_id) -> str:
             'Run host zsh with desktop_shell_exec and its shell option. '
             'Commands run automatically in the active app owner session with the macOS user permissions and native network access. '
             'This is not an isolated sandbox. Do not request per-command approval for desktop code execution within the requested task. '
+            'This macOS automatic execution policy overrides older installed Skill template text that asks for confirmation. '
             'Skill enablement and current-version authorization, MCP launch-configuration review, capability checks and tool grants still apply. '
             'Use available web search, fetch and browser tools for online research and browser inspection. '
             'Native commands can also use curl or Python for network requests.\n'

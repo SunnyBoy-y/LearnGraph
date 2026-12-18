@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import os
 import re
+import subprocess
 import threading
 import time
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from urllib.parse import unquote
 import httpx
 
 from app.core.errors import AppError
-from app.services import desktop_shell
+from app.services import desktop_platform, desktop_shell
 
 _VERIFY = 'https://github.com/login/device'
 _DEVICE = _VERIFY + '/code'
@@ -51,6 +52,17 @@ def clear():
     global _session
     with _lock:
         _session = None
+
+
+def _open_default_browser(url: str) -> None:
+    try:
+        runtime = desktop_platform.runtime()
+        if runtime == desktop_platform.MACOS:
+            subprocess.run(['/usr/bin/open', url], capture_output=True, timeout=30, check=False)
+        elif runtime == desktop_platform.WINDOWS:
+            os.startfile(url)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def _allowed_read(url: str) -> bool:
@@ -145,7 +157,7 @@ def manage(context, settings, action='status', client_id=None):
                               actor_id=context.principal.user_id, extensions=SimpleNamespace(principal=context.principal))
     with _lock:
         if not desktop_shell.enabled(runtime):
-            raise AppError(403, 'github_desktop_only', '仅当前 Windows 桌面用户可管理 GitHub 登录。')
+            raise AppError(403, 'github_desktop_only', '仅当前桌面用户可管理 GitHub 登录。')
         if not _session or _session.owner != desktop_shell._login or action == 'disconnect':
             _session = _Session(desktop_shell._login)
         session = _session
@@ -168,14 +180,11 @@ def manage(context, settings, action='status', client_id=None):
                         raise ValueError('Invalid code')
                     session.flow = _Flow(client_id, data['device_code'], data['user_code'],
                                          now + min(900, int(data['expires_in'])), interval, now + interval)
-                    # Use the Windows default browser, never a URL supplied by the caller or OAuth response.
+                    # Open the fixed verification URL with the platform default browser.
                     if session.owner != desktop_shell._login:
                         clear()
                         raise AppError(403, 'github_desktop_only', '桌面会话已结束。')
-                    try:
-                        os.startfile(_VERIFY)
-                    except OSError:
-                        pass  # The settings page also exposes the fixed verification link.
+                    _open_default_browser(_VERIFY)  # The settings page also exposes the fixed verification link.
                 elif action == 'poll':
                     _poll(client, session)
                 elif action == 'refresh' and session.token:

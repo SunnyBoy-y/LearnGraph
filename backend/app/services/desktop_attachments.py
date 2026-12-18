@@ -66,8 +66,7 @@ def _materialize(runtime,session_id,file,*,timeout):
         view=workspace.link_file_record(chat_session_id=session_id,file=current,path=value['path'],role='input',
             source='chat_attachment',materialize_native=False,exact_path=True)
     db.commit()
-    runtime_mode = 'macos_native' if desktop_platform.runtime() == desktop_platform.MACOS else 'windows_native'
-    return {**view,'runtime_mode':runtime_mode,'workspace_root':str(root),'reused':value['reused']}
+    return {**view,'runtime_mode':desktop_platform.runtime_mode(),'workspace_root':str(root),'reused':value['reused']}
 
 
 def processing_note(view,fallback):

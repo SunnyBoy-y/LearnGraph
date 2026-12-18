@@ -18,6 +18,10 @@ if __name__ == '__main__':
     else:
         raise SystemExit(1)
     argv = json.loads(raw)
-    raise SystemExit(subprocess.call(argv, stdin=sys.stdin.buffer, stdout=sys.stdout.buffer,
-        stderr=sys.stderr.buffer, shell=False,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0))
+    if os.name == 'nt':
+        raise SystemExit(subprocess.call(argv, stdin=sys.stdin.buffer, stdout=sys.stdout.buffer,
+            stderr=sys.stderr.buffer, shell=False,
+            creationflags=subprocess.CREATE_NO_WINDOW))
+    # Replace this bootstrap with the MCP server so stopping the launched
+    # process terminates the server itself, not just a wrapper.
+    os.execv(argv[0], argv)

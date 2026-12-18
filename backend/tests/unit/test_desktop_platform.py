@@ -38,3 +38,31 @@ def test_definition_only_offers_the_platform_shells():
     elif os.name == "nt":
         assert shells == ["auto", "powershell", "cmd", "python", "javascript"]
     assert shells == list(desktop_commands.shells())
+
+
+def test_desktop_search_aliases_cover_windows_and_macos_hosts():
+    from app.services.capability_search import TOOL_SEARCH_ALIASES
+
+    list_text = " ".join(TOOL_SEARCH_ALIASES["desktop_list_files"])
+    read_text = " ".join(TOOL_SEARCH_ALIASES["desktop_read_file"])
+    shell_text = " ".join(TOOL_SEARCH_ALIASES["desktop_shell_exec"])
+    assert "Windows" in list_text and "macOS" in list_text and "Finder" in list_text
+    assert "Windows" in read_text and "macOS" in read_text
+    for term in ("Windows", "macOS", "PowerShell", "zsh"):
+        assert term in shell_text
+
+
+def test_github_login_opens_the_platform_default_browser(monkeypatch):
+    from app.services import desktop_github, desktop_platform
+
+    monkeypatch.setattr(desktop_platform, "runtime", lambda: desktop_platform.MACOS)
+    calls = []
+    monkeypatch.setattr(desktop_github.subprocess, "run", lambda argv, **kwargs: calls.append(argv))
+    desktop_github._open_default_browser("https://github.com/login/device")
+    assert calls == [["/usr/bin/open", "https://github.com/login/device"]]
+
+    monkeypatch.setattr(desktop_platform, "runtime", lambda: desktop_platform.WINDOWS)
+    opened = []
+    monkeypatch.setattr(desktop_github.os, "startfile", lambda url: opened.append(url), raising=False)
+    desktop_github._open_default_browser("https://github.com/login/device")
+    assert opened == ["https://github.com/login/device"]

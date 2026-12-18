@@ -139,6 +139,8 @@ def test_agent_native_fetch_uses_normal_tool_entry_and_records_evidence():
     )
     assert "Native application text." in content
     assert meta["provider_id"] == "desktop_web_fetch"
+    from app.services import desktop_platform
+    assert json.loads(content)["runtime"] == f"native_{desktop_platform.runtime() or 'desktop'}"
     assert sources[0]["page_read"] is True
     assert sources[0]["url"] == "http://127.0.0.1:8200/"
 

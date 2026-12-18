@@ -8,14 +8,14 @@ from app.services.session_workspace import SessionWorkspaceService
 
 TOOL='desktop_publish_file'
 MAX_BYTES=64*1024*1024
-LOCAL_EXTENSIONS = {'.exe', '.msi', '.apk', '.zip', '.7z', '.tar', '.gz', '.mp4', '.mov', '.webm', '.mkv'}
+LOCAL_EXTENSIONS = {'.exe', '.msi', '.dmg', '.pkg', '.apk', '.zip', '.7z', '.tar', '.gz', '.mp4', '.mov', '.webm', '.mkv'}
 
 
 def definition():
     return {'type':'function','function':{'name':TOOL,
         'description':'Deliver an EXISTING file from the current desktop project or terminal workspace as a downloadable, '
         'previewable file card. Use after desktop_shell_exec or a native Skill creates a report, document, image or other file. '
-        'Auto uses immutable snapshots when possible. Oversized installers, archives and videos use a Windows-only '
+        'Auto uses immutable snapshots when possible. Oversized installers, archives and videos use a '
         'local reference, not a download. Local references have no file_id and depend on the original path. '
         'path is project-relative and accepts native or forward-slash separators. Never executes or modifies the file. '
         'Only publish files the user requested; do not publish configuration or credential files.',
@@ -34,7 +34,7 @@ def _reference(runtime, session_id, path, title):
     if any(piece.startswith('.') or piece.casefold() in {'secrets', 'credentials'} for piece in relative.parts):
         raise AppError(403, 'native_reference_denied', 'Cannot attach a private path')
     result = {key: metadata[key] for key in ('path', 'filename', 'size_bytes', 'revision')}
-    result.update(runtime_mode='windows_native', chat_session_id=session_id, title=title or relative.name,
+    result.update(runtime_mode=desktop_platform.runtime_mode(), chat_session_id=session_id, title=title or relative.name,
                   local_reference=True, immutable_snapshot=False, downloadable=False)
     runtime.audit.record(actor_id=runtime.actor_id, action='desktop.file_reference', resource_type='chat_session',
                          resource_id=session_id, details={'path': result['path'], 'size_bytes': result['size_bytes']})

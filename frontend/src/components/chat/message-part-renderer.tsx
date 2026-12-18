@@ -2493,7 +2493,11 @@ export function MessagePartRenderer({
     case "subapp_artifact":
       return <SandboxArtifact data={part.data ?? {}} streaming={streaming} />;
     case "sandbox_artifact": {
-      if (part.status === 'completed' && part.data?.runtime_mode === 'windows_native' && part.data.local_reference === true) {
+      if (
+        part.status === 'completed' &&
+        (part.data?.runtime_mode === 'windows_native' || part.data?.runtime_mode === 'macos_native') &&
+        part.data.local_reference === true
+      ) {
         return <LocalFileReference data={part.data} />;
       }
       if (isSandboxImageArtifactPart(part)) {

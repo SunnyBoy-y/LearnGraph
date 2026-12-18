@@ -44,6 +44,23 @@ describe('native file references', () => {
     }
     open.mockRestore();
   });
+
+  it('renders macOS local file references with the same folder-only action', async () => {
+    const open = vi.spyOn(desktopFiles, 'openNativeDirectory').mockResolvedValue({ opened: true });
+    open.mockClear();
+    render(<MemoryRouter initialEntries={['/sessions/owner']}>
+      <Routes><Route path="/sessions/:sessionId" element={<ChatStreamPartRenderer part={{
+        id: 'local-mac', type: 'sandbox_artifact', status: 'completed', sequence: 0,
+        data: { kind: 'file', runtime_mode: 'macos_native', local_reference: true, chat_session_id: 'owner',
+                title: 'LearnGraph-arm64.dmg', path: 'out/LearnGraph-arm64.dmg', size_bytes: 104857600 },
+      }} />} /></Routes>
+    </MemoryRouter>);
+    expect(await screen.findByText('out/LearnGraph-arm64.dmg')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /下载|预览/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: '打开所在目录' }));
+    expect(open).toHaveBeenCalledWith('owner', 'out');
+    open.mockRestore();
+  });
 });
 
 describe("failed artifact presentation", () => {

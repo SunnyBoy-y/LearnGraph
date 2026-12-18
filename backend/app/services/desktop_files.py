@@ -185,5 +185,4 @@ def execute(runtime,name,arguments,*,session_id,turn_id):
         return runtime._failure('native_files_invalid','Invalid native file arguments')
     runtime._require_workspace_session(session_id)
     result=list_directory(runtime,session_id,**arguments) if name==LIST_TOOL else read_text(runtime,session_id,**arguments)
-    platform = "macos_native" if desktop_platform.runtime() == desktop_platform.MACOS else "windows_native"
-    return runtime._success(result,{'tool':name,'platform':platform},[])
+    return runtime._success(result,{'tool':name,'platform':desktop_platform.runtime_mode()},[])
