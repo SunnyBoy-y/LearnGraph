@@ -157,7 +157,7 @@ def manage(context, settings, action='status', client_id=None):
                               actor_id=context.principal.user_id, extensions=SimpleNamespace(principal=context.principal))
     with _lock:
         if not desktop_shell.enabled(runtime):
-            raise AppError(403, 'github_desktop_only', '仅当前桌面用户可管理 GitHub 登录。')
+            raise AppError(403, 'github_desktop_only', '仅当前桌面用户可管理 GitHub 连接器。')
         if not _session or _session.owner != desktop_shell._login or action == 'disconnect':
             _session = _Session(desktop_shell._login)
         session = _session
