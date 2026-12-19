@@ -1433,7 +1433,6 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                             self._raise_for_status(response)
                             self.last_request_id = response.headers.get("x-request-id")
                             for event in self._sse_payloads(response):
-                                citations.observe(event)
                                 event_type = event.get("type")
                                 if event_type == 'response.output_item.added':
                                     item = event.get('item') or {}
@@ -1450,6 +1449,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                     if isinstance(delta, str):
                                         commentary_chunks.append(delta)
                                     continue
+                                citations.observe(event)
                                 if commentary_chunks and event_type in {
                                     "response.output_text.done", "response.output_item.done",
                                     "response.output_item.added", "response.output_text.delta", "response.completed",

@@ -102,6 +102,8 @@ def test_responses_stream_annotation_survives_send_retry_and_reload(
     text = "来源已经核对。"
     url = "https://example.org/verified"
     events = [
+        {"type": "response.output_text.delta", "phase": "commentary", "delta": "我先核对来源。"},
+        {"type": "response.output_text.done"},
         {"type": "response.output_text.delta", "delta": text},
         {"type": "response.output_text.annotation.added", "annotation": {
             "type": "url_citation", "url": url, "title": "Verified", "start_index": 0, "end_index": len(text),
@@ -134,10 +136,12 @@ def test_responses_stream_annotation_survives_send_retry_and_reload(
         assert "message.completed" in [event.get("type") for event in stream], response.text[-5000:]
         assert any(event["type"] == "part.replaced" and event["payload"].get("reason") == "native_web_citations" for event in stream)
         answer = next(row for row in client.get(path, headers=headers).json()["items"] if row["role"] == "assistant")
+        progress = [part for part in answer["parts"] if part.get("data", {}).get("kind") == "commentary"]
+        assert [part["content"] for part in progress] == ["我先核对来源。"]
         assert answer["content"] == text + "（网页引用：1）"
         source_part = next(part for part in answer["parts"] if part["type"] == "source_list")
         assert [(source["index"], source["url"]) for source in source_part["data"]["results"]] == [(1, url)]
         return answer["id"]
 
-    answer_id = assert_citation(client.post(f"{path}/stream", headers=headers, json={"content": "检索来源"}))
-    assert_citation(client.post(f"{path}/{answer_id}/retry", headers=headers, json={}))
+    answer_id = assert_citation(client.post(f"{path}/stream", headers=headers, json={"content": "检索来源", "agent_mode": True}))
+    assert_citation(client.post(f"{path}/{answer_id}/retry", headers=headers, json={"agent_mode": True}))
