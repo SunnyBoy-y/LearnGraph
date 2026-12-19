@@ -27,6 +27,7 @@ nav .active{color:var(--blue);font-weight:650}
 .badge svg{width:14px;height:14px}
 h1,h2,h3,p,figure{margin:0}
 h1{font-size:92px;line-height:1.08;margin:21px 0 12px;font-weight:675}
+h1 span{color:var(--blue);background:linear-gradient(115deg,#144cea,#268cef);background-clip:text;-webkit-text-fill-color:transparent}
 h2{font-size:36px;line-height:1.38;font-weight:650}
 .hero h2{font-size:39px}
 .intro p{max-width:470px;font-size:18px;margin:21px 0 31px;line-height:1.88;color:var(--text);text-wrap:pretty}
@@ -45,7 +46,15 @@ h2{font-size:36px;line-height:1.38;font-weight:650}
 .controls button:hover{color:var(--blue);background:#e7f1ff}
 .controls svg{width:17px;height:17px}
 #motion.playing svg:last-child,#motion:not(.playing) svg:first-child{display:none}
-.switches{justify-content:center;gap:15px;padding:6px 0 24px}
+.switches{justify-content:center;gap:8px;padding:6px 0 24px;flex-wrap:wrap}
+#lesson{padding:clamp(18px,3vw,42px);border:1px solid #d6e4fa;border-radius:22px;background:radial-gradient(ellipse at top right,#def3ff,transparent 48%),linear-gradient(135deg,#eff5ff,#fff 60%);box-shadow:0 16px 48px #234e9412}
+#lesson h2{font-size:clamp(21px,2.3vw,32px)}
+#lesson p{margin-top:8px;color:var(--text)}
+#wave{display:block;width:100%;height:auto;max-width:960px;margin:24px auto;stroke:none}
+.playback{display:flex;align-items:center;gap:20px;max-width:880px;margin:auto}
+#play-wave{justify-content:center;width:82px;height:40px;color:white;border-radius:20px;background:var(--blue)}
+#angle{flex:1;min-width:0;accent-color:var(--blue);cursor:pointer}
+#equation{min-width:155px;font-variant-numeric:tabular-nums;text-align:right;color:#1249ba}
 .switches button{font-size:15px;font-weight:550;line-height:42px;color:var(--text);padding:0 17px;border-radius:8px;white-space:nowrap}
 .switches button:hover,.switches [aria-pressed=true]{color:var(--blue);background:#ebf3ff}
 #zoom{width:100%;position:relative;background:#f1f5fb;border:1px solid #dfe6f0;padding:8px;border-radius:15px;box-shadow:0 20px 65px #2c4e8412,0 4px 12px #163b7510;overflow:hidden}
@@ -95,8 +104,9 @@ footer .brand{margin-right:auto;font-size:19px;color:var(--ink)}
   .hero{flex-direction:column;min-height:0}.intro{text-align:center;width:100%;padding:36px 0 0}.intro p{margin:14px auto 22px;max-width:390px;font-size:15px;line-height:1.75;text-wrap:balance}
   .actions{justify-content:center;gap:10px}.badge{margin:auto;font-size:12px;padding:3px 10px 3px 12px}h1{margin:16px 0 7px;font-size:56px}.hero h2{font-size:25px}
   .scene{position:relative;transform:none;top:auto;right:auto;width:min(117%,490px,56vh);margin:-2px 0 2px}.controls{right:9%;bottom:3%}
-  .switches{justify-content:space-between;gap:1px;padding:8px 0 16px}.switches button{font-size:12px;flex-direction:column;gap:6px;line-height:1.3;padding:9px 0;width:20%}
-  .switches button:first-child{width:23%}#zoom{padding:3px;border-radius:8px}#zoom svg{right:9px;top:9px;width:28px;height:28px;padding:6px}
+  .switches{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:8px 0 16px}.switches button{font-size:13px;justify-content:center;gap:5px;line-height:1.3;padding:11px 0}
+  #lesson p{font-size:14px}.playback{flex-wrap:wrap;gap:10px;justify-content:space-between}#angle{order:3;flex-basis:100%;height:30px}#wave{width:106%;margin:20px -3%}#wave text{font-size:27px}
+  #zoom{padding:3px;border-radius:8px}#zoom svg{right:9px;top:9px;width:28px;height:28px;padding:6px}
   figcaption{font-size:13px}.tiles,.faq{grid-template-columns:1fr}.block h2{font-size:27px;margin-bottom:18px}article{padding-top:20px}article h3{font-size:19px}
   article>svg{width:25px;height:25px;margin-bottom:12px}article p,summary{font-size:16px}article p{margin-bottom:14px}#start{padding:40px 0}.faq{gap:0}
   footer .wrap{gap:15px}footer .brand{width:100%}

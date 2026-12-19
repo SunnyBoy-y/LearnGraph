@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LearnGraph — 开源 AI 学习工作台</title>
-  <meta name="description" content="从本地讲义到知识图谱，和 LearnGraph 一起阅读、练习与复习。个人 Windows 桌面版、Docker 自托管与 Android 客户端。">
+  <meta name="description" content="用 LearnGraph 把讲义整理成知识图谱，让 AI 用 SVG 动画讲解难点，再通过互动练习和间隔复习巩固所学。">
   <link rel="icon" href="site/mark.svg">
   <link rel="stylesheet" href="site/home.css">
   <script>
@@ -37,12 +37,12 @@
     <section class="wrap hero">
       <div class="intro">
         <a class="badge" href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/LICENSE"><i></i><span data-en="Open source · MIT License">开源项目 · MIT License</span><svg aria-hidden="true"><use href="#i-chevron-right"/></svg></a>
-        <h1>LearnGraph</h1>
+        <h1>Learn<span>Graph</span></h1>
         <h2 data-en="Your AI learning workspace">开源 AI 学习工作台</h2>
-        <p data-en="Turn your notes into a knowledge graph. Ask AI about a tricky passage, practise a concept and see what to review next.">把讲义、论文和笔记变成知识图谱。跟着 AI 逐点学习，在对话、练习和复习中掌握每个概念。</p>
+        <p data-en="Map your notes into a knowledge graph. Ask AI to explain a tricky idea with an SVG animation, then test yourself and revisit what you missed.">把讲义整理成知识图谱，跟着 AI 逐点学习。用 SVG 动画看懂公式，再做一道练习，检验自己的理解。</p>
         <div class="actions">
           <a class="button primary" href="#start"><span data-en="Get started">快速开始</span><svg aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
-          <a class="button" href="guide.html" data-guide><svg aria-hidden="true"><use href="#i-book-open"/></svg><span data-en="Read docs">阅读文档</span></a>
+          <a class="button" href="#tour" id="demo-link"><svg aria-hidden="true"><use href="#i-play"/></svg><span data-en="Try a lesson">体验动画课</span></a>
         </div>
       </div>
       <div class="scene">
@@ -56,16 +56,49 @@
     </section>
     <section class="wrap showcase" id="tour">
       <div class="switches" aria-label="产品演示 / Tour">
-        <button data-key="workspace" aria-pressed="true"><svg aria-hidden="true"><use href="#i-panels-top-left"/></svg><span data-en="Workspace">学习工作台</span></button>
+        <button data-key="animation" aria-pressed="true"><svg aria-hidden="true"><use href="#i-play"/></svg><span data-en="SVG lesson">SVG 动画</span></button>
+        <button data-key="workspace" aria-pressed="false"><svg aria-hidden="true"><use href="#i-panels-top-left"/></svg><span data-en="Workspace">学习工作台</span></button>
         <button data-key="graph" aria-pressed="false"><svg aria-hidden="true"><use href="#i-share-2"/></svg><span data-en="Graph">知识图谱</span></button>
         <button data-key="reading" aria-pressed="false"><svg aria-hidden="true"><use href="#i-book-open"/></svg><span data-en="Reading">资料伴读</span></button>
         <button data-key="practice" aria-pressed="false"><svg aria-hidden="true"><use href="#i-notebook-pen"/></svg><span data-en="Practice">互动练习</span></button>
         <button data-key="review" aria-pressed="false"><svg aria-hidden="true"><use href="#i-history"/></svg><span data-en="Review">间隔复习</span></button>
       </div>
       <figure>
-        <button id="zoom" aria-label="放大截图 / Enlarge"><img id="shot" src="site/workspace.webp" alt="学习工作台"><svg aria-hidden="true"><use href="#i-maximize-2"/></svg></button>
+        <div id="lesson">
+          <h2 data-en="How does a circle draw a sine wave?">圆上的点，怎样画出正弦波？</h2>
+          <p data-en="Move the slider. The two dots stay at the same height as the angle changes.">拖动滑块改变角度，观察圆上的蓝点和曲线上的绿点如何保持同一高度。</p>
+          <svg id="wave" viewBox="0 0 900 306" role="img" aria-label="单位圆与正弦曲线 / Unit circle and sine curve">
+            <defs>
+              <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#c6d8ee"/></pattern>
+              <linearGradient id="trace"><stop stop-color="#428aff"/><stop offset="1" stop-color="#11b99b"/></linearGradient>
+              <clipPath id="reveal"><rect id="sweep" x="320" height="306"/></clipPath>
+            </defs>
+            <rect width="900" height="306" fill="url(#grid)"/>
+            <path d="M20 150H276 M148 20V280 M320 150H870 M320 20V280" stroke="#97afce"/>
+            <path d="M320 42H848 M320 258H848 M452 42V258 M584 42V258 M716 42V258 M848 42V258" stroke="#ccdbef" stroke-dasharray="4 6"/>
+            <circle cx="148" cy="150" r="108" fill="#438aff0c" stroke="#85b4ff" stroke-width="3"/>
+            <circle id="orbit" cx="148" cy="150" r="108" transform="translate(0 300) scale(1 -1)" pathLength="360" stroke-dasharray="360" stroke="#165dfa" stroke-width="4"/>
+            <path id="radius" stroke="#165dfa" stroke-width="3"/>
+            <path id="curve" stroke="#bed3ef" stroke-width="4"/>
+            <path id="progress" stroke="url(#trace)" stroke-width="5" clip-path="url(#reveal)"/>
+            <path id="projection" stroke="#059d95" stroke-dasharray="5 6" stroke-width="2"/>
+            <circle id="point" r="8" fill="#165dfa" stroke="white" stroke-width="3"/>
+            <circle id="value" r="8" fill="#00a789" stroke="white" stroke-width="3"/>
+            <g fill="#506585" font-size="20" text-anchor="middle">
+              <text x="297" y="49">1</text><text x="297" y="265">−1</text>
+              <text x="320" y="295">0</text><text x="452" y="295">π/2</text><text x="584" y="295">π</text><text x="716" y="295">3π/2</text><text x="848" y="295">2π</text>
+            </g>
+          </svg>
+          <div class="playback">
+            <button id="play-wave"></button>
+            <input id="angle" type="range" min="0" max="360" value="60" aria-label="角度 / Angle">
+            <span id="equation"></span>
+          </div>
+        </div>
+        <button hidden id="zoom" aria-label="放大截图 / Enlarge"><img id="shot" src="site/workspace.webp" alt="学习工作台"><svg aria-hidden="true"><use href="#i-maximize-2"/></svg></button>
         <figcaption aria-live="polite">
-            <span data-en="Keep your courses, files and conversations together in one workspace.">在工作台里打开课程、查阅资料，接着上次的对话继续学。</span>
+            <span data-en="Try 90° and 270°. Where does the wave reach its highest and lowest points?">试试把角度调到 90° 和 270°，看看波峰和波谷分别出现在哪里。</span>
+            <span hidden data-en="Keep your courses, files and conversations together in one workspace.">在工作台里打开课程、查阅资料，接着上次的对话继续学。</span>
             <span hidden data-en="See prerequisites at a glance. Pick a node to begin a guided lesson.">看清哪些概念要先学，选中一个节点，开始这节课。</span>
             <span hidden data-en="Read the source and ask about a difficult passage without losing your place.">对照原文提问，读到难懂的段落就停下来一起推敲。</span>
             <span hidden data-en="Test your understanding with a question about the concept you just studied.">针对刚学的概念做一道题，检验自己是否真的理解。</span>
