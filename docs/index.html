@@ -39,10 +39,10 @@
         <a class="badge" href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/LICENSE"><i></i><span data-en="Open source · MIT License">开源项目 · MIT License</span><svg aria-hidden="true"><use href="#i-chevron-right"/></svg></a>
         <h1>Learn<span>Graph</span></h1>
         <h2 data-en="Your AI learning workspace">开源 AI 学习工作台</h2>
-        <p data-en="Map your notes into a knowledge graph. Ask AI to explain a tricky idea with an SVG animation, then test yourself and revisit what you missed.">把讲义整理成知识图谱，跟着 AI 逐点学习。用 SVG 动画看懂公式，再做一道练习，检验自己的理解。</p>
+        <p data-en="Start with a question or a paper. Watch AI draw diagrams as it explains, save them to your notes, and follow the links between ideas on a knowledge graph.">从一个问题或一篇论文开始。让 AI 边讲边画，把图解存进笔记，再用知识图谱串起学过的概念。</p>
         <div class="actions">
           <a class="button primary" href="#start"><span data-en="Get started">快速开始</span><svg aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
-          <a class="button" href="#tour" id="demo-link"><svg aria-hidden="true"><use href="#i-play"/></svg><span data-en="Try a lesson">体验动画课</span></a>
+          <a class="button" href="#tour" id="demo-link"><svg aria-hidden="true"><use href="#i-play"/></svg><span data-en="Watch demo">观看演示</span></a>
         </div>
       </div>
       <div class="scene">
@@ -56,7 +56,9 @@
     </section>
     <section class="wrap showcase" id="tour">
       <div class="switches" aria-label="产品演示 / Tour">
-        <button data-key="animation" aria-pressed="true"><svg aria-hidden="true"><use href="#i-play"/></svg><span data-en="SVG lesson">SVG 动画</span></button>
+        <button data-video="question-to-notes" aria-pressed="true"><svg aria-hidden="true"><use href="#i-play"/></svg><span data-en="Visual Q&A">图解问答</span></button>
+        <button data-video="codebase" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg><span data-en="Code tour">代码导读</span></button>
+        <button data-key="library" aria-pressed="false"><svg aria-hidden="true"><use href="#i-library-big"/></svg><span data-en="Library">资料库</span></button>
         <button data-key="workspace" aria-pressed="false"><svg aria-hidden="true"><use href="#i-panels-top-left"/></svg><span data-en="Workspace">学习工作台</span></button>
         <button data-key="graph" aria-pressed="false"><svg aria-hidden="true"><use href="#i-share-2"/></svg><span data-en="Graph">知识图谱</span></button>
         <button data-key="reading" aria-pressed="false"><svg aria-hidden="true"><use href="#i-book-open"/></svg><span data-en="Reading">资料伴读</span></button>
@@ -64,40 +66,14 @@
         <button data-key="review" aria-pressed="false"><svg aria-hidden="true"><use href="#i-history"/></svg><span data-en="Review">间隔复习</span></button>
       </div>
       <figure>
-        <div id="lesson">
-          <h2 data-en="How does a circle draw a sine wave?">圆上的点，怎样画出正弦波？</h2>
-          <p data-en="Move the slider. The two dots stay at the same height as the angle changes.">拖动滑块改变角度，观察圆上的蓝点和曲线上的绿点如何保持同一高度。</p>
-          <svg id="wave" viewBox="0 0 900 306" role="img" aria-label="单位圆与正弦曲线 / Unit circle and sine curve">
-            <defs>
-              <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#c6d8ee"/></pattern>
-              <linearGradient id="trace"><stop stop-color="#428aff"/><stop offset="1" stop-color="#11b99b"/></linearGradient>
-              <clipPath id="reveal"><rect id="sweep" x="320" height="306"/></clipPath>
-            </defs>
-            <rect width="900" height="306" fill="url(#grid)"/>
-            <path d="M20 150H276 M148 20V280 M320 150H870 M320 20V280" stroke="#97afce"/>
-            <path d="M320 42H848 M320 258H848 M452 42V258 M584 42V258 M716 42V258 M848 42V258" stroke="#ccdbef" stroke-dasharray="4 6"/>
-            <circle cx="148" cy="150" r="108" fill="#438aff0c" stroke="#85b4ff" stroke-width="3"/>
-            <circle id="orbit" cx="148" cy="150" r="108" transform="translate(0 300) scale(1 -1)" pathLength="360" stroke-dasharray="360" stroke="#165dfa" stroke-width="4"/>
-            <path id="radius" stroke="#165dfa" stroke-width="3"/>
-            <path id="curve" stroke="#bed3ef" stroke-width="4"/>
-            <path id="progress" stroke="url(#trace)" stroke-width="5" clip-path="url(#reveal)"/>
-            <path id="projection" stroke="#059d95" stroke-dasharray="5 6" stroke-width="2"/>
-            <circle id="point" r="8" fill="#165dfa" stroke="white" stroke-width="3"/>
-            <circle id="value" r="8" fill="#00a789" stroke="white" stroke-width="3"/>
-            <g fill="#506585" font-size="20" text-anchor="middle">
-              <text x="297" y="49">1</text><text x="297" y="265">−1</text>
-              <text x="320" y="295">0</text><text x="452" y="295">π/2</text><text x="584" y="295">π</text><text x="716" y="295">3π/2</text><text x="848" y="295">2π</text>
-            </g>
-          </svg>
-          <div class="playback">
-            <button id="play-wave"></button>
-            <input id="angle" type="range" min="0" max="360" value="60" aria-label="角度 / Angle">
-            <span id="equation"></span>
-          </div>
+        <div class="stage">
+          <video id="demo" src="site/question-to-notes.mp4" controls muted loop playsinline preload="metadata" aria-describedby="demo-caption"></video>
+          <button hidden id="zoom" aria-label="放大截图 / Enlarge"><img id="shot" alt=""><svg aria-hidden="true"><use href="#i-maximize-2"/></svg></button>
         </div>
-        <button hidden id="zoom" aria-label="放大截图 / Enlarge"><img id="shot" src="site/workspace.webp" alt="学习工作台"><svg aria-hidden="true"><use href="#i-maximize-2"/></svg></button>
-        <figcaption aria-live="polite">
-            <span data-en="Try 90° and 270°. Where does the wave reach its highest and lowest points?">试试把角度调到 90° 和 270°，看看波峰和波谷分别出现在哪里。</span>
+        <figcaption id="demo-caption" aria-live="polite">
+            <span data-en="Why is the sky blue and the sunset red? Watch the explanation take shape in SVG, then save the diagrams to a note.">为什么天空是蓝的，晚霞却是红的？看 AI 边讲边画出 SVG 图解，再把图文一起存进笔记。</span>
+            <span hidden data-en="Follow a chat request from the interface to the backend and see how the code fits together.">打开项目，跟着一条聊天请求从前端追到后端，读懂代码如何协作。</span>
+            <span hidden data-en="Browse your collection by cover and reopen the material you need.">按封面浏览资料库，找到上次读过的讲义和论文。</span>
             <span hidden data-en="Keep your courses, files and conversations together in one workspace.">在工作台里打开课程、查阅资料，接着上次的对话继续学。</span>
             <span hidden data-en="See prerequisites at a glance. Pick a node to begin a guided lesson.">看清哪些概念要先学，选中一个节点，开始这节课。</span>
             <span hidden data-en="Read the source and ask about a difficult passage without losing your place.">对照原文提问，读到难懂的段落就停下来一起推敲。</span>
@@ -123,9 +99,10 @@
       </div>
     </section>
     <section class="wrap block faq" id="faq"><h2 data-en="Common questions">常见问题</h2><div>
-      <details><summary data-en="Do I need Docker on Windows?">个人电脑上必须装 Docker 吗？</summary><p data-en="No. Choose the Windows desktop edition for personal use. Docker is for running a shared server.">不需要。个人单机使用选 Windows 桌面版即可。需要为多位用户提供服务时，再考虑 Docker。</p></details>
-      <details><summary data-en="Does local mean fully offline?">桌面版能完全离线使用吗？</summary><p data-en="Local file access does not make a cloud model offline. Check your provider and network settings before working with sensitive files.">能读取本地文件不等于模型完全离线。使用云端模型时仍需联网，处理敏感资料前请确认模型服务和数据发送范围。</p></details>
-      <details><summary data-en="How do I contribute?">如何参与开源项目？</summary><p><span data-en="Start with the architecture guide, or share a reproducible issue on GitHub.">先读系统架构，或在 GitHub 提交可复现的问题。</span> <a href="guide.html#architecture" data-en="Architecture (中文)">系统架构</a> · <a href="https://github.com/SunnyBoy-y/LearnGraph/issues">Issues ↗</a></p></details>
+      <details><summary data-en="Which edition should I use?">我该选哪个版本？</summary><p data-en="For personal use on Windows, install the desktop app. To share a server or connect the Android app, deploy LearnGraph with Docker. On macOS, build the desktop app from source.">个人在 Windows 上学习，直接安装桌面版即可。多人共用服务或需要连接 Android 客户端时，可用 Docker 部署。macOS 桌面版可从源码构建。</p></details>
+      <details open><summary data-en="Do I need to bring my own AI model?">使用 AI 功能需要自己准备模型吗？</summary><p data-en="Yes. LearnGraph does not include AI models or API credits. Connect your own provider account or API key in Settings, or use a local model you run with Ollama. Your provider sets the price for cloud usage.">需要。LearnGraph 不提供模型或 API 额度。你可以在设置中接入自己的模型服务账号或 API 密钥，也可以连接自己用 Ollama 运行的本地模型。云端模型的费用由你选择的服务商按其规则收取。</p></details>
+      <details><summary data-en="Can I study without an internet connection?">断网后还能学习吗？</summary><p data-en="You can open local files on the desktop. Offline AI requires a model you have already downloaded and configured locally. Cloud models and web search require an internet connection.">桌面版可以打开本地资料。想离线使用 AI，需要提前下载模型并在本机配置好推理服务。调用云端模型和联网搜索时仍需联网。</p></details>
+      <details><summary data-en="How can I contribute?">如何参与开源项目？</summary><p><span data-en="Read the architecture guide or report an issue with steps to reproduce it.">可以先阅读系统架构，或在 GitHub 提交问题并附上复现步骤。</span> <a href="guide.html#architecture" data-ref="architecture" data-en="Architecture">系统架构</a> · <a href="https://github.com/SunnyBoy-y/LearnGraph/issues">Issues ↗</a></p></details>
     </div></section>
   </main>
   <footer><div class="wrap"><a href="#top" class="brand"><img src="site/mark.svg" alt="" width="30" height="30">LearnGraph</a><a href="https://github.com/SunnyBoy-y/LearnGraph/blob/main/LICENSE">MIT License</a><a href="guide.html" data-guide data-en="Docs">文档</a><a href="https://github.com/SunnyBoy-y/LearnGraph">GitHub ↗</a></div></footer>

@@ -46,19 +46,14 @@ h2{font-size:36px;line-height:1.38;font-weight:650}
 .controls button:hover{color:var(--blue);background:#e7f1ff}
 .controls svg{width:17px;height:17px}
 #motion.playing svg:last-child,#motion:not(.playing) svg:first-child{display:none}
-.switches{justify-content:center;gap:8px;padding:6px 0 24px;flex-wrap:wrap}
-#lesson{padding:clamp(18px,3vw,42px);border:1px solid #d6e4fa;border-radius:22px;background:radial-gradient(ellipse at top right,#def3ff,transparent 48%),linear-gradient(135deg,#eff5ff,#fff 60%);box-shadow:0 16px 48px #234e9412}
-#lesson h2{font-size:clamp(21px,2.3vw,32px)}
-#lesson p{margin-top:8px;color:var(--text)}
-#wave{display:block;width:100%;height:auto;max-width:960px;margin:24px auto;stroke:none}
-.playback{display:flex;align-items:center;gap:20px;max-width:880px;margin:auto}
-#play-wave{justify-content:center;width:82px;height:40px;color:white;border-radius:20px;background:var(--blue)}
-#angle{flex:1;min-width:0;accent-color:var(--blue);cursor:pointer}
-#equation{min-width:155px;font-variant-numeric:tabular-nums;text-align:right;color:#1249ba}
-.switches button{font-size:15px;font-weight:550;line-height:42px;color:var(--text);padding:0 17px;border-radius:8px;white-space:nowrap}
-.switches button:hover,.switches [aria-pressed=true]{color:var(--blue);background:#ebf3ff}
-#zoom{width:100%;position:relative;background:#f1f5fb;border:1px solid #dfe6f0;padding:8px;border-radius:15px;box-shadow:0 20px 65px #2c4e8412,0 4px 12px #163b7510;overflow:hidden}
-#zoom img{display:block;width:100%;border-radius:8px;border:1px solid #dfe5ed;aspect-ratio:1760/975;object-fit:contain;background:white}
+.showcase{max-width:1120px}
+.switches{display:grid;grid-template-columns:repeat(8,1fr);gap:4px;padding-bottom:20px}
+.switches button{justify-content:center;font-size:15px;font-weight:550;line-height:44px;color:var(--text);border-radius:10px;white-space:nowrap}
+.switches button:hover{color:var(--blue);background:#ebf3ff}
+.switches [aria-pressed=true]{color:white;background:var(--blue);box-shadow:0 4px 12px #165dfa26}
+.stage{padding:clamp(6px,1.15vw,16px);background:linear-gradient(118deg,#daeaff,#eeeaff 60%,#ffe9d8);border-radius:22px;box-shadow:0 22px 58px #26457714,0 3px 8px #26386b0d}
+#zoom,#demo{display:block;width:100%;position:relative;aspect-ratio:16/9;background:white;border-radius:12px;overflow:hidden;box-shadow:0 2px 12px #233d681f}
+#zoom img{display:block;width:100%;height:100%;object-fit:contain}
 #zoom svg{position:absolute;right:20px;top:20px;padding:9px;background:#ffffffed;width:37px;height:37px;border:1px solid var(--line);border-radius:8px}
 figcaption{margin-top:21px;font-size:15px;color:var(--text);text-align:center}
 dialog{padding:0;border:none;max-width:95vw;max-height:92dvh;border-radius:8px}
@@ -82,9 +77,9 @@ article a,details a{margin-top:auto;color:var(--blue);font-weight:550}
 .modes .button{font-size:15px;padding:0 18px;min-height:44px}
 .faq{display:grid;grid-template-columns:1fr 2fr;gap:20px}
 details{border-bottom:1px solid var(--line)}
-summary{cursor:pointer;padding:20px 0;font-size:18px;font-weight:600;list-style:none}
+summary{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;padding:20px 0;font-size:18px;font-weight:600;list-style:none}
 summary::-webkit-details-marker{display:none}
-summary:after{content:'+';float:right;color:var(--text)}
+summary:after{content:'+';color:var(--blue);color:var(--text)}
 details[open] summary:after{content:'−'}
 footer{border-top:1px solid var(--line)}
 footer .wrap{padding:38px 0;gap:26px;color:var(--text);font-size:14px;flex-wrap:wrap}
@@ -94,19 +89,20 @@ footer .brand{margin-right:auto;font-size:19px;color:var(--ink)}
 @media(max-width:1140px){
   .wrap{width:91%}h1{font-size:70px}.intro p{font-size:17px}nav{gap:22px}.scene{right:-5%;width:60%}.hero{min-height:515px}.hero h2{font-size:32px}
 }
+@media(max-width:1100px){.switches{grid-template-columns:repeat(4,1fr)}}
 @media(max-width:930px){
   #menu{display:flex!important}.bar{height:64px}nav{display:none;position:absolute;top:100%;inset-inline:0;background:white;box-shadow:0 12px 24px #1d3e7214;padding:14px 5% 23px}
   nav.open{display:grid;gap:0}nav a{padding:10px 0}h1{font-size:58px}.hero h2{font-size:27px}.intro p{font-size:16px}.button{padding:0 16px;min-height:46px;font-size:15px}
-  .switches{gap:6px}.switches button{padding:0 12px;font-size:14px}.tiles{gap:23px}.hero{min-height:460px}.block{margin:68px auto}
+  .switches button{font-size:14px}.tiles{gap:23px}.hero{min-height:460px}.block{margin:68px auto}
 }
 @media(max-width:760px){
+  html{scroll-padding-top:68px}
   .wrap{width:90%}.brand{font-size:19px;gap:6px}.brand img{width:30px;height:30px}.github span,.github svg:last-child{display:none}.github{border:none;padding:0}.tools{gap:18px}
   .hero{flex-direction:column;min-height:0}.intro{text-align:center;width:100%;padding:36px 0 0}.intro p{margin:14px auto 22px;max-width:390px;font-size:15px;line-height:1.75;text-wrap:balance}
   .actions{justify-content:center;gap:10px}.badge{margin:auto;font-size:12px;padding:3px 10px 3px 12px}h1{margin:16px 0 7px;font-size:56px}.hero h2{font-size:25px}
   .scene{position:relative;transform:none;top:auto;right:auto;width:min(117%,490px,56vh);margin:-2px 0 2px}.controls{right:9%;bottom:3%}
-  .switches{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:8px 0 16px}.switches button{font-size:13px;justify-content:center;gap:5px;line-height:1.3;padding:11px 0}
-  #lesson p{font-size:14px}.playback{flex-wrap:wrap;gap:10px;justify-content:space-between}#angle{order:3;flex-basis:100%;height:30px}#wave{width:106%;margin:20px -3%}#wave text{font-size:27px}
-  #zoom{padding:3px;border-radius:8px}#zoom svg{right:9px;top:9px;width:28px;height:28px;padding:6px}
+  .switches{gap:4px;padding-bottom:14px}.switches button{font-size:13px;line-height:1.3;padding:9px 0;flex-direction:column;gap:5px}
+  .stage{border-radius:14px}#zoom,#demo{border-radius:9px}#zoom svg{right:9px;top:9px;width:28px;height:28px;padding:6px}
   figcaption{font-size:13px}.tiles,.faq{grid-template-columns:1fr}.block h2{font-size:27px;margin-bottom:18px}article{padding-top:20px}article h3{font-size:19px}
   article>svg{width:25px;height:25px;margin-bottom:12px}article p,summary{font-size:16px}article p{margin-bottom:14px}#start{padding:40px 0}.faq{gap:0}
   footer .wrap{gap:15px}footer .brand{width:100%}
