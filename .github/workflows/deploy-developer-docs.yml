@@ -15,6 +15,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -37,9 +38,27 @@ jobs:
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       - name: Upload developer docs
+        id: upload
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: docs
+
+      - name: Wait for the uploaded Pages artifact to appear in this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          : "${ARTIFACT_ID:?Pages upload returned no artifact ID}"
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages"
+          for delay in 1 2 4 8 16 30 0; do
+            if ids=$(gh api "$endpoint" --jq '.artifacts[] | select(.expired == false) | .id') &&
+               [[ "$ids" == "$ARTIFACT_ID" ]]; then
+              exit 0
+            fi
+            sleep "$delay"
+          done
+          echo "::error::Expected github-pages artifact $ARTIFACT_ID, found IDs: ${ids:-none}"
+          exit 1
 
       - name: Deploy to GitHub Pages
         id: deployment
