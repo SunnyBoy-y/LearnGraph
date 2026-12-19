@@ -154,30 +154,44 @@ HRESULT WorkspaceView::Configure(ICoreWebView2Controller* controller) {
         return S_OK;
       }).Get(), &token);
   if (FAILED(hr)) return hr;
-  // Install the observer before navigating. It also works with a hidden WebView
-  // where requestAnimationFrame can be suspended. No page content is copied.
+  // The route marks readiness after leaving Suspense. A loading spinner or
+  // caught React error must not finish startup, including in a hidden WebView.
   return webview_->AddScriptToExecuteOnDocumentCreated(LR"JS(
     (() => {
       if (window !== top || location.hostname !== '127.0.0.1') return;
       let done = false;
+      let errorTimer;
       const finish = value => {
         if (done) return;
         done = true;
+        clearTimeout(errorTimer);
         observer.disconnect();
+        removeEventListener('error', onError, true);
+        removeEventListener('unhandledrejection', onRejection);
         window.chrome.webview.postMessage(value);
       };
-      const observer = new MutationObserver(() => {
-        const root = document.getElementById('root');
-        if (root && root.childElementCount && (root.textContent.trim() || root.querySelector('svg,canvas,input,button,img'))) {
+      const inspect = () => {
+        const failure = document.querySelector('[data-desktop-startup-error]');
+        if (failure) {
+          finish(failure.dataset.desktopStartupError === 'asset' ? 'lg:asset-error' : 'lg:script-error');
+        } else if (document.documentElement?.dataset.desktopWorkspace === 'ready') {
           finish('lg:mounted');
         }
-      });
-      observer.observe(document, {childList:true, subtree:true, characterData:true});
-      addEventListener('error', e => {
+      };
+      const onRejection = () => {
+        if (!done && !errorTimer) errorTimer = setTimeout(() => finish('lg:script-error'), 1500);
+      };
+      const onError = e => {
         if (done) return;
         if (e.target instanceof HTMLScriptElement && e.target.type === 'module') finish('lg:asset-error');
-        else if (e instanceof ErrorEvent) setTimeout(() => finish('lg:script-error'), 1500);
-      }, true);
+        else if (e instanceof ErrorEvent) onRejection();
+      };
+      const observer = new MutationObserver(inspect);
+      observer.observe(document, {childList:true, subtree:true, attributes:true,
+        attributeFilter:['data-desktop-workspace', 'data-desktop-startup-error']});
+      addEventListener('error', onError, true);
+      addEventListener('unhandledrejection', onRejection);
+      inspect();
     })();
   )JS", Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
       [weak](HRESULT result, LPCWSTR) -> HRESULT {

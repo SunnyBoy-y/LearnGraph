@@ -16,6 +16,7 @@ import {
   type CSSProperties,
 } from "react"
 import { lazy, memo, Suspense } from "react";
+import { DesktopWorkspaceReady } from '@/components/shared/desktop-workspace-ready';
 import { applyAppearance } from "@/lib/appearance";
 import { applyLocale, useI18n } from "@/lib/i18n";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -3741,7 +3742,7 @@ const ShellOutlet = memo(function ShellOutlet() {
   return (
     <RouteMotion>
       <Suspense fallback={<ShellOutletFallback />}>
-        <Outlet />
+        <DesktopWorkspaceReady><Outlet /></DesktopWorkspaceReady>
       </Suspense>
     </RouteMotion>
   );
@@ -3774,7 +3775,7 @@ function SettingsOutletFallback() {
 const SettingsOutlet = memo(function SettingsOutlet() {
   return (
     <Suspense fallback={<SettingsOutletFallback />}>
-      <Outlet />
+      <DesktopWorkspaceReady><Outlet /></DesktopWorkspaceReady>
     </Suspense>
   );
 });

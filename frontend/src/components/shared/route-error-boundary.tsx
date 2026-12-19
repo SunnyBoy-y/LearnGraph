@@ -62,7 +62,7 @@ class RenderBoundary extends Component<RenderBoundaryProps, RenderBoundaryState>
   render() {
     if (!this.state.failed) return this.props.children
     return (
-      <main className="grid min-h-svh place-items-center p-6">
+      <main className="grid min-h-svh place-items-center p-6" data-desktop-startup-error={this.state.chunkError ? 'asset' : 'script'}>
         <section role="alert" className="max-w-lg space-y-4">
           <h1 className="text-xl font-semibold">
             {this.state.chunkError ? '页面模块加载失败' : '页面暂时无法显示'}

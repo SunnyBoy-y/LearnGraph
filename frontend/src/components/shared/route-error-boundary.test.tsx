@@ -17,6 +17,7 @@ describe('route render error recovery', () => {
       initialEntries: ['/w/test-workspace/chat/new'],
     })
     expect(screen.getByRole('alert')).toHaveTextContent('页面暂时无法显示')
+    expect(screen.getByRole('alert').closest('main')).toHaveAttribute('data-desktop-startup-error', 'script')
     fireEvent.click(screen.getByText('查看错误详情'))
     expect(screen.getByText(/TypeError: Invalid draft attachment shape/)).toBeInTheDocument()
     expect(localStorage.getItem('route-boundary-draft')).toBe('未发送草稿')
@@ -25,6 +26,16 @@ describe('route render error recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: '重新读取页面' }))
     expect(await screen.findByRole('heading', { name: '页面已恢复' })).toBeInTheDocument()
     expect(invalidate).toHaveBeenCalledOnce()
+  })
+
+  it('identifies a caught lazy module failure for the native startup window', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    function MissingRoute(): never { throw new Error('Importing a module script failed.') }
+    renderWithProviders(<RouteErrorBoundary><MissingRoute /></RouteErrorBoundary>, {
+      initialEntries: ['/w/test-workspace/chat/new'],
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent('页面模块加载失败')
+    expect(screen.getByRole('alert').closest('main')).toHaveAttribute('data-desktop-startup-error', 'asset')
   })
 
   it('resets the failure and its details on workspace route navigation', async () => {
