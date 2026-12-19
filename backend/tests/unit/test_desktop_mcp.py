@@ -5,6 +5,7 @@ import os
 import subprocess
 from pathlib import Path
 import sys
+import time
 
 import pytest
 from sqlalchemy import create_engine
@@ -93,6 +94,28 @@ def test_simple_stdio_registration_discovers_and_invokes_without_manifest(native
     }
     result = manager.invoke_mcp(server.id, MCPInvokeRequest(tool_name='proof'))
     assert result.result_json['content'][0]['text'].startswith('NATIVE:')
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX process-group cleanup')
+def test_native_mcp_session_reaps_server_process_on_posix(native, monkeypatch):
+    manager, server, *_ = native
+    monkeypatch.setattr(shell, '_approve', lambda *_: True)
+    register(native, {'PROOF_SECRET': 'synthetic-native-secret'})
+    approve(native)
+    manager.refresh_server(server.id)
+    manager.authorize_server(server.id, PermissionDecisionRequest(
+        decision='always', permissions=server.required_permissions, reason='test'))
+    result = manager.invoke_mcp(server.id, MCPInvokeRequest(tool_name='proof', arguments={}))
+    server_pid = int(result.result_json['content'][0]['text'].rsplit(':', 1)[-1])
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        try:
+            os.kill(server_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail('MCP session left its server process running after completion')
 
 
 def test_native_registration_is_inert_encrypted_and_approved_by_exact_hash(native, monkeypatch):

@@ -544,7 +544,7 @@ def dispatch(request):
     try:
         decoder=codecs.getincrementaldecoder('utf-8-sig' if encoding=='utf-8' else encoding)(errors='strict')
         text=decoder.decode(raw[:limit],final=len(raw)<=limit)
-    except UnicodeError as exc: raise FileFailure('native_file_encoding','Select the correct Windows text encoding',422) from exc
+    except UnicodeError as exc: raise FileFailure('native_file_encoding','Select the correct text encoding',422) from exc
     if '\0' in text: raise FileFailure('native_file_binary','Use the file preview for binary content',422)
     return {'path':name,'encoding':encoding,'content':text[:40000],'truncated':len(raw)>limit or len(text)>40000,
         'sha256':hashlib.sha256(raw).hexdigest() if len(raw)<=limit else None},b''

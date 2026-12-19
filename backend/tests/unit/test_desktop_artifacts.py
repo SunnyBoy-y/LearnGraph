@@ -165,6 +165,8 @@ def test_oversized_installer_is_reference_only(native):
     text, meta, _ = invoke(native, 'Setup.exe')
     result = json.loads(text)
     assert meta['status'] == 'completed' and meta['artifact']['data']['local_reference']
+    assert result['runtime_mode'] == desktop_platform.runtime_mode()
+    assert meta['artifact']['data']['runtime_mode'] == desktop_platform.runtime_mode()
     assert result['chat_session_id'] == chat and result['size_bytes'] == source.stat().st_size
     assert not result['immutable_snapshot'] and not result['downloadable']
     assert not {'root', 'scope_key', 'file_id', 'download_path'} & result.keys()

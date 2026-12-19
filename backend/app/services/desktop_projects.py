@@ -209,7 +209,7 @@ def import_project_file(db, settings, workspace_id: str, project_id: str, record
         return
     name = Path(record.original_name).name
     if not name or any(char in name for char in '<>:"/\\|?*\0'):
-        raise AppError(422, "invalid_project_filename", "File name cannot be used in a Windows folder")
+        raise AppError(422, "invalid_project_filename", "File name contains unsupported characters")
     data = storage.read_bytes(record.object_key, limit_bytes=settings.max_upload_bytes)
     for name in (name, f"{Path(name).stem}-{record.id}{Path(name).suffix}"):
         target = root / name

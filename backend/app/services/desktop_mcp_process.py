@@ -11,7 +11,7 @@ from contextlib import contextmanager
 
 @contextmanager
 def _contained():
-    """Kill the bootstrap on normal stop; the parent worker's group kills it on cancel."""
+    """Stop the launched server on normal stop; the parent group also kills it on cancel."""
     if os.name == 'nt':
         from app.services.desktop_commands import command_job
         with command_job() as attach:
