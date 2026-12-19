@@ -11,6 +11,17 @@ export interface UsageSummary {
   unknown_currency_events: number; remote_usage_recorded: boolean;
   breakdown: Record<string, { label: string; cost_amount: Money; attempts: number; total_tokens: number; unknown_events: number }[]>;
   provider_names?: Record<string, string>;
+  cache_reported_requests?: number;
+  cache_hit_requests?: number;
+  cache_input_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  cache_write_reports?: number;
+  cache_invalid_requests?: number;
+  cost_components?: Record<string, Money>;
+  component_requests?: number;
+  provider_reported_amount?: Money;
+  provider_reported_requests?: number;
 }
 export interface UsageEvent {
   id: string; workspace_id: string; provider_id: string; provider_display_name?: string | null; model_id: string; feature: string;
@@ -37,9 +48,11 @@ export interface PriceCatalogItem {
   native_cache_write_per_million: Money | null; native_output_per_million: Money;
   native_fixed_per_call: Money; rates_by_unit: Record<string, Money>;
   conditions: Record<string, unknown>; source_url: string; as_of: string;
-  source: "builtin" | "models_dev";
+  source: "builtin" | "models_dev" | "litellm";
 }
 export interface ModelsDevStatus {
+  litellm_fetched_at?: string | null;
+  litellm_tariffs?: number;
   source: string; origin: "bundled" | "network" | "network_cache" | "missing"; fetched_at: string | null;
   provider_count: number; model_count: number; priced_model_count: number;
   auto_refresh_enabled: boolean; refresh_interval_seconds: number; next_refresh_at: string | null; stale: boolean;

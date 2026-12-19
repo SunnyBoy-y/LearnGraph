@@ -9,7 +9,14 @@ from app.domain.schemas.common import ORMModel
 from app.domain.schemas.workflow import DeleteImpact, ImpactItem
 
 
+class FileDirectory(BaseModel):
+    id: str
+    title: str
+    kind: Literal["project", "session"]
+
+
 class FileView(ORMModel):
+    directories: list[FileDirectory] = Field(default_factory=list)
     id: str
     workspace_id: str
     original_name: str

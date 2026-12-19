@@ -95,7 +95,6 @@ def bind_chat_session(service, session_id):
         service._managed_control = control
     service.agent_tool_runtime = DelegatedRuntime(service.agent_tool_runtime, control)
     service.model_provider = DelegatedProvider(service.model_provider, control)
-    service._build_fast_preface_provider = lambda: None
     # Checkpoint each tool on this thread; never share this Session with a tool worker.
     service.tool_worker_factory = None
     service._managed_bound_session = session_id
@@ -385,7 +384,6 @@ def execute_managed_session(settings, job, task, *, emit_event, save_checkpoint)
         chat._managed_control = control
         bind_chat_session(chat, child.id)
         # No extra acknowledgement model in a background child; the voice parent owns feedback.
-        chat._build_fast_preface_provider = lambda: None
         if control.state['messages']:
             emit_event('resumed', {'agent_session_id': child.id, 'completed_tool_calls': control.state['tool_calls_total']})
         before = set(db.scalars(select(Message.id).where(Message.session_id == child.id)))

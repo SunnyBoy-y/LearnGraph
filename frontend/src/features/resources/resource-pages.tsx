@@ -129,6 +129,7 @@ import { FileSessionPicker } from "./file-session-picker";
 import { FileGraphLinks } from "./file-graph-links";
 import { FileWorkspace, type FileWorkspaceView } from "./file-workspace";
 import { notifyLibraryBatch, runLibraryBatch, type LibraryBatchItem } from "./library-batch";
+import { LibraryCleanup, LibraryDirectories } from "./library-storage";
 import { LIBRARY_FILE_DRAG_TYPE } from "./library-folders";
 import "./file-library.css";
 
@@ -154,6 +155,7 @@ const FILE_PAGE_SIZES = [20, 40, 60];
 const MAX_BATCH_DELETE_FILES = 100; // FileBatchSelection API limit.
 
 function bytes(value: number) {
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GB`;
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
   return `${(value / 1024 / 1024).toFixed(1)} MB`;
@@ -1073,8 +1075,11 @@ function SourcesPageContent() {
     if (item?.phase === "queued") return "pending";
     return fileStatus(file, activeFileIds.has(file.id));
   }, [activeFileIds, batchParse.isPending, currentIndexItems]);
-  const libraryRecords = files.data;
-  const fileById = useMemo(() => new Map(libraryRecords?.map((file) => [file.id, file])), [libraryRecords]);
+  const directory = params.get("directory") ?? "";
+  const libraryRecords = useMemo(() => directory
+    ? files.data?.filter(file => file.directories?.some(item => directory === "default" ? item.kind === "session" : item.id === directory))
+    : files.data, [directory, files.data]);
+  const fileById = useMemo(() => new Map(files.data?.map((file) => [file.id, file])), [files.data]);
   const originCounts = useMemo(() => {
     const result: Record<string, number> = { all: 0, learning: 0, conversation: 0, generated: 0 };
     for (const file of libraryRecords ?? []) {
@@ -1442,21 +1447,26 @@ function SourcesPageContent() {
         <div className="file-library-results min-w-0" ref={resultsScrollRef}>
           <div className="file-library-results__inner">
             {/* 文件来源：横向可滑动，不强制换行，豁免侧栏手势避免冲突。 */}
-            <nav aria-label="文件来源" className="file-library-origin" data-drawer-swipe="ignore">
-              {originFilters.map(({ value, label, icon: Icon }) => (
-                <button
-                  aria-current={originFilter === value ? "page" : undefined}
-                  className="file-library-origin__tab"
-                  key={value}
-                  onClick={() => setOriginFilter(value)}
-                  type="button"
-                >
-                  {Icon ? <Icon aria-hidden="true" className="size-3.5" /> : null}
-                  <span className="truncate">{label}</span>
-                  <span className="file-library-origin__count tabular-nums">{originCounts[value] ?? 0}</span>
-                </button>
-              ))}
-            </nav>
+            <div className="mb-2 flex min-w-0 items-center gap-1 border-b">
+              <nav aria-label="文件来源" className="file-library-origin" data-drawer-swipe="ignore">
+                {originFilters.map(({ value, label, icon: Icon }) => (
+                  <button
+                    aria-current={originFilter === value ? "page" : undefined}
+                    className="file-library-origin__tab"
+                    key={value}
+                    onClick={() => setOriginFilter(value)}
+                    type="button"
+                  >
+                    {Icon ? <Icon aria-hidden="true" className="size-3.5" /> : null}
+                    <span className="truncate">{label}</span>
+                    <span className="file-library-origin__count tabular-nums">{originCounts[value] ?? 0}</span>
+                  </button>
+                ))}
+              </nav>
+              <div className="ml-auto flex shrink-0 items-center">
+                <LibraryCleanup workspaceId={workspaceId} bytes={bytes} />
+              </div>
+            </div>
 
             {/* 搜索 + 合并后的统一筛选菜单（索引状态 + 文件类型） */}
             <div className="file-library-toolbar">
@@ -1677,6 +1687,10 @@ function SourcesPageContent() {
             <LibraryBatchProgress title="上传" items={uploadItems} onDismiss={() => setUploadItems([])} />
             <LibraryBatchProgress title="批量索引" items={indexItems} onDismiss={() => setIndexItems([])} />
             <div ref={listTop} className="scroll-mt-3">
+              <LibraryDirectories files={files.data} search={fileSearch} view={viewMode} current={directory} navigate={id => {
+                  setSelectedFileIds(new Set());
+                  updateParams({ directory: id, origin: "", status: "", type: "", q: "", page: "1" });
+                }} />
               {totalEntries > 0 && (viewMode === "grid" ? (
                 <div className="file-library-grid grid gap-2.5">
                   {pagedFiles.map((file) => {

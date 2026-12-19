@@ -26,6 +26,39 @@ def test_receipt(tmp_path):
             receipt(settings,'w','a','s','demo.html',data,key)
 
 
+@pytest.mark.parametrize('failure', [TimeoutError(), AppError(503, 'frontend_browser_unavailable', 'TargetClosedError')])
+def test_browser_outage_allows_only_scoped_unverified_delivery(tmp_path, monkeypatch, failure):
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+    from app.services import frontend_evidence, desktop_shell
+    from app.services.sandbox import SandboxAgentWorkspaceService
+
+    future = Future()
+    future.set_exception(failure)
+    monkeypatch.setattr(frontend_evidence._worker, 'submit', lambda *args: future)
+    monkeypatch.setattr(desktop_shell, 'enabled', lambda runtime: False)
+    runtime = Mock(workspace_id='w', actor_id='a', settings=NS(storage_root=tmp_path, sandbox_agent_enabled=True))
+    runtime.sandbox._read_workspace_bytes.return_value = b'original'
+    runtime._success.side_effect = lambda result, meta, parts: result
+    args = {'path': 'demo.html'}
+    result = frontend_evidence.execute(runtime, 'frontend_verify', args, 's', 'turn', lambda: False)
+    key = result['verification_id']
+    runtime.sandbox.configure_mock(settings=runtime.settings, workspace_id='w', actor_id='a')
+    runtime.sandbox.workspace_files.publish_path.return_value = {'part': {'data': {'file_id': 'demo'}}}
+    evidence = SandboxAgentWorkspaceService.publish_workspace_file(
+        runtime.sandbox, chat_session_id='s', path='demo.html', content=None, title=None,
+        sandbox_session_id=None, verification_id=key)
+    assert evidence['part']['data']['runtime_verification'] == 'unverified'
+    assert runtime.sandbox.workspace_files.publish_path.call_args.kwargs['data'] == b'original'
+    control = Control('')
+    control.count = 1
+    control.checkpoint('sandbox_publish_file', args, evidence)
+    assert '尚未验证' in control.finish('', {})
+    for session, data in [('s', b'changed'), ('other', b'original')]:
+        with pytest.raises(AppError):
+            receipt(runtime.settings, 'w', 'a', session, 'demo.html', data, key)
+
+
 def test_restore_and_protect(tmp_path):
     c=Control('create project',directory=tmp_path)
     c.checkpoint('desktop_write_file',dict(path='a/index.html'),{})

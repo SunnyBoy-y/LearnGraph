@@ -17,6 +17,7 @@ export interface FileRecord {
   created_at: IsoDateTime
   source?: string
   origin?: 'learning' | 'conversation' | 'generated' | 'other' | null
+  directories?: { id: string; title: string; kind: 'project' | 'session' }[]
   source_session_id?: string | null
   source_session_title?: string | null
 }

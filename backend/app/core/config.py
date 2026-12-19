@@ -476,9 +476,6 @@ class Settings(BaseSettings):
     # command/MCP call). A hanging upstream must not stall the whole generation
     # chain; the tool returns a timeout failure and the chain can continue.
     agent_tool_timeout_seconds: int = 120
-    # An optional extra model request before the actual Agent turn. Keep it
-    # opt-in: message.accepted already acknowledges the request immediately.
-    agent_fast_preface_enabled: bool = False
     # ── Parallel Agent tool execution ─────────────────────────────────
     agent_parallel_tools_enabled: bool = True
     # Zero selects the resource-based tool budget. Positive values cap it.

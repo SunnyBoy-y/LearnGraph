@@ -65,3 +65,70 @@ def test_opt_out():
     requests = []
     list(relay(requests, capabilities={'prompt_cache_key': False}).stream_chat([ProviderChatMessage('user', 'hello')]))
     assert 'prompt_cache_key' not in requests[0]
+
+
+def test_relay_system_rejection_and_tool_continuation(monkeypatch):
+    monkeypatch.setattr(OpenAIResponsesProvider, '_developer_relays', {})
+    requests = []
+    output = [
+        {'type': 'reasoning', 'id': 'rs_1', 'encrypted_content': 'opaque', 'summary': []},
+        {'type': 'function_call', 'call_id': 'call_1', 'name': 'lg_goal_read', 'arguments': '{}'},
+    ]
+
+    def handle(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if body['input'][0]['role'] == 'system':
+            return httpx.Response(400, json={'error': {'message': 'System messages are not allowed'}})
+        items = [] if body['input'][-1]['type'] == 'function_call_output' else output
+        event = {'type': 'response.completed', 'response': {'status': 'completed', 'output': items}}
+        return httpx.Response(200, text=f'data: {json.dumps(event)}\n\n')
+
+    def provider(model='gpt-6.3-astra'):
+        p = OpenAIResponsesProvider(provider_id='relay', model_id=model, api_key='fixture',
+                                   base_url='https://relay.invalid/v1', transport=httpx.MockTransport(handle))
+        p.bind_prompt_cache_scope('w', 'a', 's')
+        return p
+
+    messages = [ProviderChatMessage('system', 'stable'),
+                ProviderChatMessage('system', 'runtime', context_kind='turn_runtime_policy'),
+                ProviderChatMessage('user', 'question')]
+    tools = [{'type': 'function', 'function': {'name': 'lg_goal_read', 'parameters': {'type': 'object'}}}]
+    events = list(provider().stream_chat(messages, tools=tools))
+    first, retry = requests
+    assert retry['input'][0]['role'] == 'developer'
+    assert retry['input'][0]['content'][0]['text'] == 'stable'
+    assert retry['instructions'] == 'runtime'
+    assert retry['input'][1:] == first['input'][2:]
+    assert first['prompt_cache_key'] == retry['prompt_cache_key']
+    assert first['tools'] == retry['tools']
+    assert 'prompt_cache_options' not in retry
+    assert events[-2].tool_calls[0]['id'] == 'call_1'
+    messages.extend([ProviderChatMessage('assistant', response_items=events[-1].response_items),
+                     ProviderChatMessage('tool', 'confirmed', tool_call_id='call_1')])
+    list(provider().stream_chat(messages, tools=tools))
+    assert len(requests) == 3
+    assert requests[-1]['input'] == retry['input'] + output + [
+        {'type': 'function_call_output', 'call_id': 'call_1', 'output': 'confirmed'}]
+    list(provider('another-model').stream_chat(messages, tools=tools))
+    assert len(requests) == 5
+
+
+@pytest.mark.parametrize('status,error,count', [(422, 'System messages are not allowed', 2),
+                                               (400, 'Invalid tool schema', 1),
+                                               (503, 'System messages are not allowed', 1)])
+def test_role_retry_is_bounded_and_failed_attempts_are_not_cached(monkeypatch, status, error, count):
+    monkeypatch.setattr(OpenAIResponsesProvider, '_developer_relays', {})
+    requests = []
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(status, json={'error': error})
+
+    p = OpenAIResponsesProvider(provider_id='relay', model_id='model', api_key='fixture',
+                                base_url='https://relay.invalid/v1', transport=httpx.MockTransport(handle))
+    for _ in range(2):
+        with pytest.raises(ProviderHTTPError):
+            list(p.stream_chat([ProviderChatMessage('system', 'policy'), ProviderChatMessage('user', 'hi')]))
+    assert len(requests) == count * 2
+    assert requests[count]['input'][0]['role'] == 'system'

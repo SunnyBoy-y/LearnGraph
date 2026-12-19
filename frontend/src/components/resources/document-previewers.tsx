@@ -1695,6 +1695,7 @@ export function RtfDocumentViewer({ blob, filename }: { blob: Blob; filename: st
 export function HtmlDocumentViewer({
   blob,
   filename,
+  offline = false,
   hideHeader = false,
   compactHeader = false,
   autoHeight = false,
@@ -1706,6 +1707,7 @@ export function HtmlDocumentViewer({
   blob: Blob;
   filename: string;
   hideHeader?: boolean;
+  offline?: boolean;
   compactHeader?: boolean;
   autoHeight?: boolean;
   heightMode?: HeightMode;
@@ -1909,7 +1911,8 @@ export function HtmlDocumentViewer({
             html={sourceText}
             initialHeight={initialHeight}
             maxHeight={maxHeight}
-            network
+            network={!offline}
+            offline={offline}
             title={translateUi("预览 {v0}", "Preview {v0}", { v0: String(filename) })}
             wrapperClassName={
               viewScale === "original"

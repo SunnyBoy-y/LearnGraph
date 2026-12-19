@@ -1,7 +1,7 @@
 import { tx as translateUi } from '@/lib/i18n'
 import { splitLegacyOutput } from "./legacy-tagged-output";
 import { webActivityLabel } from "@/lib/web-activity";
-import { recoverDesktopDiagrams } from "./desktop-diagrams";
+import { recoverLegacySvgDiagrams } from "./stream-svg-recovery";
 import {
   composeAnswerOrdering,
   isTrailingNonPrimary,
@@ -604,8 +604,8 @@ export function groupPartsForDisplay(
     segments.push({ kind: "chain", parts: orderChainParts(processParts) });
   }
   if (composedAnswer.length) {
-    // Only the Windows Vite build repairs old, unparsed diagram declarations.
-    const body = import.meta.env.MODE === "desktop" ? recoverDesktopDiagrams(composedAnswer) : composedAnswer;
+    // Old replies can contain raw declarations even after the backend is upgraded.
+    const body = recoverLegacySvgDiagrams(composedAnswer);
     segments.push({ kind: "parts", parts: body });
   }
   return segments;

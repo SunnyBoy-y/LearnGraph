@@ -856,6 +856,8 @@ class FileService:
             )
         )
         if existing_same is not None:
+            if stored.object_key != existing_same.object_key:
+                self.storage.delete(stored.object_key)
             self.audit.record(
                 actor_id=self.actor_id,
                 action="file.upload.deduped",
@@ -890,6 +892,8 @@ class FileService:
                 )
             )
             if raced is not None:
+                if stored.object_key != raced.object_key:
+                    self.storage.delete(stored.object_key)
                 if commit:
                     self.db.commit()
                 else:
@@ -1160,6 +1164,7 @@ class FileService:
         )
         expected_sha = meta.get("expected_sha256")
         if expected_sha and stored.sha256 != expected_sha:
+            self.storage.delete(stored.object_key)
             raise AppError(
                 400,
                 "upload_checksum_mismatch",
@@ -1509,7 +1514,12 @@ class FileService:
             self.references.delete(reference)
         from app.services.file_previews import delete_file_preview
         delete_file_preview(self.settings, self.workspace_id, record)
-        self.storage.delete(record.object_key)
+        # A workspace path or checkpoint can still depend on the original
+        # upload after its downloadable library record is removed.
+        from app.domain.models import ContentBlob
+        linked = self.db.scalar(select(ContentBlob.id).where(ContentBlob.object_key == record.object_key))
+        if not linked:
+            self.storage.delete(record.object_key)
         self.db.execute(
             text(
                 "DELETE FROM document_chunks_fts "

@@ -3,7 +3,7 @@ import { downloadBlobInBrowser } from "@/lib/browser-download";
 import { saveBlobViaNative } from "@/lib/native-download";
 import { sumMoney, validMoney } from "@/lib/money";
 import type { Provider } from "@/types/providers";
-import type { BillingCurrency } from "@/types/usage";
+import type { BillingCurrency, UsageEvent } from "@/types/usage";
 
 export const USAGE_CARD_CLASS =
   "rounded-xl border border-border/80 bg-card text-card-foreground dark:border-[var(--border-subtle)] dark:bg-[var(--bg-surface)]";
@@ -74,7 +74,7 @@ export const COST_STATUS_LABELS: Record<string, string> = {
   reserved: "执行中占用",
   unpriced: "未配置价格",
   usage_missing: "缺少用量数据",
-  unpriced_units: "缺少计价单位",
+  unpriced_units: "用量或分项价格待核实",
   interrupted_usage_missing: "调用中断未结算",
   legacy_unknown: "历史待核实",
   not_executed: "未执行已释放",
@@ -93,10 +93,34 @@ export function formatAmountSource(source: string): string {
   if (source === "provider_reported") return "服务商回报";
   if (source === "non_billable") return "本地免计费";
   if (source === "provider_estimate") return "预估金额";
-  if (source === "official_catalog") return "内置价格目录";
+  if (source === "official_catalog" || source.startsWith("official_rule")) return "官方价卡";
+  if (source.startsWith("litellm")) return "LiteLLM 目录";
   if (source === "unknown" || source === "legacy_unknown") return "未知";
   if (source.startsWith("models_dev")) return "models.dev 目录";
   return source;
+}
+
+export function cacheEvidence(event: UsageEvent) {
+  const units = event.usage_units ?? {};
+  const read = event.cached_input_tokens;
+  const write = event.cache_creation_input_tokens;
+  const invalid = units.cache_status === "invalid" || Math.min(read, write) < 0 || read + write > event.input_tokens ||
+    (units.uncached_input_tokens != null && units.uncached_input_tokens !== event.input_tokens - read - write);
+  const eligible = !invalid && event.input_tokens > 0 && !["non_billable", "legacy_unknown"].includes(event.cost_status);
+  return {
+    invalid,
+    read: eligible && units.cache_status !== "not_reported" && units.cached_input_tokens === read ? read : null,
+    write: eligible && units.cache_creation_input_tokens === write ? write : null,
+  };
+}
+
+export function componentLabel(key: string) {
+  if (key.startsWith("cache_write:")) return `缓存写入 · ${key.slice(12)}`;
+  if (key.startsWith("unit:")) return `按单位 · ${key.slice(5)}`;
+  const labels: Record<string, string> = {
+    input: "普通输入", output: "输出", cache_read: "缓存读取", cache_write: "缓存写入", fixed_per_call: "单次固定费",
+  };
+  return labels[key] ?? key;
 }
 
 export function currencySymbol(currency: BillingCurrency): string {

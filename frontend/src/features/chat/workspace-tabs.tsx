@@ -6,7 +6,7 @@ import { apiClient, ApiError } from '@/api/client'
 import { preferenceScope, useUserPreference, type Preference } from '@/lib/user-preferences'
 import { getArtifactCardPreview } from '@/api/artifacts'
 import { WORKSPACE_ARTIFACT_PARAM, WORKSPACE_FILE_PARAM } from '@/components/resources/workspace-file-link'
-import { ArrowLeft, Box, Check, ChevronLeft, ChevronRight, Files, FileText, GitFork, LoaderCircle, MessageCircle, MoreHorizontal, Pin, Plus, X } from 'lucide-react'
+import { ArrowLeft, Box, Check, ChevronLeft, ChevronRight, Files, FileText, GitFork, LoaderCircle, MessageCircle, Pin, Plus, X } from 'lucide-react'
 import { LayoutGroup, motion } from 'motion/react'
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -542,7 +542,6 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, open
               {runs[tab.id] === 'running' ? <LoaderCircle size={14} className={railVisible ? 'animate-spin' : undefined} aria-label={translateUi("正在生成", "Generating")} /> : runs[tab.id] === 'done' ? <Check size={14} aria-label={translateUi("后台已结束", "Background task finished")} /> : <Icon size={14} />}
               <span>{title}</span>
             </button>}
-            <button {...contextMenu.trigger(target)} type="button" className="workspace-tabs__menu" aria-label={`${title}的操作`}><MoreHorizontal size={14} /></button>
             {tab.pinned ? <Pin size={12} className="workspace-tabs__pin" aria-label="已固定" /> : <button className="workspace-tabs__close" type="button" aria-label={`关闭 ${title}`} onClick={() => close(tab.id)}><X size={13} /></button>}
             </div>
             {isActive ? <motion.span layoutId={`workspace-tab-indicator-${domId}`} className="workspace-tabs__active-indicator" transition={reducedMotion ? { duration: 0 } : MOTION_SPRING_TAB} aria-hidden="true" /> : null}

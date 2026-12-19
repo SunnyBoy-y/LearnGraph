@@ -8,7 +8,7 @@ from app.core.database import Base
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.domain.models import ProviderConfig, Workspace
-from app.providers import models_dev
+from app.providers import litellm_prices, models_dev
 from app.providers.factory import embedding_provider_for_workspace
 from app.providers.remote.anthropic import AnthropicMessagesProvider
 from app.providers.remote.deepseek import DeepSeekChatProvider
@@ -46,6 +46,64 @@ def quote(billing, provider, model, inp=0, now=NOW, **kwargs):
 def settle(billing, decision, usage):
     return billing.record_usage(decision, input_tokens=usage['input_tokens'], output_tokens=usage['output_tokens'],
         attempt=1, usage_units=usage)
+
+
+def test_litellm_exact_fallback_and_long_prompt(billing, monkeypatch, tmp_path):
+    import httpx
+    monkeypatch.setattr(litellm_prices, "_path", lambda: tmp_path / "prices.json")
+    row = {"litellm_provider": "gemini", "mode": "chat", "input_cost_per_token": "0.000001",
+           "output_cost_per_token": "2e-6", "cache_read_input_token_cost": "1e-7",
+           "input_cost_per_token_above_200k_tokens": "2e-6", "output_cost_per_token_above_200k_tokens": "4e-6",
+           "cache_read_input_token_cost_above_200k_tokens": "2e-7"}
+    raw = {"gemini/test": row, "test": row}
+    monkeypatch.setattr(litellm_prices.httpx, "get", lambda url, **kw: httpx.Response(
+        200, request=httpx.Request("GET", url), json=raw))
+    litellm_prices.refresh()
+    raw.clear()
+    with pytest.raises(ValueError):
+        litellm_prices.refresh()
+    assert len(litellm_prices.snapshot()["entries"]) == 2
+    add_provider(billing, "gem", "https://generativelanguage.googleapis.com/v1")
+    add_provider(billing, "relay", "https://relay.invalid/v1")
+    assert quote(billing, "relay", "test", reserve=False).price_version_id is None
+    assert quote(billing, "gem", "test-1", reserve=False).price_version_id is None
+    decision = quote(billing, "gem", "test", 200000)
+    assert (decision.source, decision.currency, decision.projected_amount) == ("litellm", "USD", "0.2")
+    event = settle(billing, decision, {"input_tokens": 200001, "cached_input_tokens": 1, "output_tokens": 1})
+    assert event.cost_amount == "0.4000042"
+
+
+def test_real_cache_reports_and_manual_token_multiplier(billing):
+    add_provider(billing, "relay", "https://relay.invalid/v1")
+    billing.upsert_manual_price(provider_id="relay", model_id="m", currency="USD",
+        input_per_million="2", output_per_million="10", cached_input_per_million="0.5",
+        cache_write_per_million="3", fixed_per_call="0.01", conditions={"token_multiplier": "0.5"})
+    for extra in ({"cached_tokens": 40, "cache_write_tokens": 10}, {"cached_tokens": 0}, {},
+                  {"cached_tokens": 1000}, {"cached_tokens": 40, "prompt_cache_hit_tokens": 10}):
+        usage = OpenAIResponsesProvider._usage_from_response({"usage": {
+            "input_tokens": 100, "output_tokens": 10, **extra}})
+        decision = quote(billing, "relay", "m", now=datetime.now(timezone.utc))
+        event = settle(billing, decision, usage)
+        if extra.get("cache_write_tokens"):
+            assert event.cost_amount == "0.010125"
+        if extra.get("cached_tokens") == 1000 or "prompt_cache_hit_tokens" in extra:
+            assert event.cost_amount is None and event.usage_units["cache_status"] == "invalid"
+    summary = UsageService(billing.db, "w").summary()
+    assert (summary.cache_reported_requests, summary.cache_hit_requests, summary.cache_invalid_requests) == (2, 1, 2)
+    assert (summary.cache_input_tokens, summary.cache_read_tokens, summary.cache_write_tokens) == (200, 40, 10)
+    assert (summary.cost_components["cache_read"], summary.cost_components["cache_write"]) == ("0.00001", "0.000015")
+
+
+def test_per_request_upstream_cost_currency_is_scoped(billing):
+    usage = OpenAIResponsesProvider._usage_from_response({"usage": {
+        "input_tokens": 100, "output_tokens": 2, "cost": "0.01234"}})
+    add_provider(billing, "or", "https://openrouter.ai/api/v1")
+    add_provider(billing, "relay", "https://relay.invalid/v1")
+    event = settle(billing, quote(billing, "or", "m"), usage)
+    assert (event.cost_amount, event.currency, event.cost_status) == ("0.01234", "USD", "provider_reported")
+    unknown = settle(billing, quote(billing, "relay", "m"), usage)
+    assert unknown.cost_amount is None and unknown.currency is None
+    assert settle(billing, quote(billing, "relay", "m"), {**usage, "cost_currency": "RMB"}).currency == "CNY"
 
 
 @pytest.mark.parametrize('estimate,actual,tier,amount', [

@@ -7,6 +7,8 @@ from collections.abc import Iterable
 from contextlib import contextmanager
 from copy import deepcopy
 from hashlib import sha256
+from threading import Lock
+from time import monotonic
 from typing import Any
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
@@ -17,7 +19,7 @@ from jsonschema.exceptions import SchemaError, ValidationError
 from app.providers.dialects import thinking_off_verdict
 from app.providers.model_options import ModelCallOptions
 from app.providers.qwen_catalog import is_dashscope_origin
-from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent, ProviderUsage
+from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent, ProviderUsage, read_cache_count
 from app.providers.remote.response_citations import ResponseCitations
 from app.providers.remote.schema_compat import sanitize_tool_definitions
 
@@ -467,7 +469,7 @@ class _StreamingHTTPProvider:
         )
         self.search_route = call_options.search_route if call_options else "disabled"
         self.last_sources: list[dict[str, str]] = []
-        self.last_usage: dict[str, int] = {}
+        self.last_usage: ProviderUsage = {}
         self.last_request_id: str | None = None
         # This is a workspace-confirmed model capability, not an inference from
         # a provider family.  A provider can expose text-only and vision models
@@ -841,17 +843,38 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
         return (self.capabilities.get("prompt_cache_replay_turn_time") is True
                 and _supports_relay_cache_key(self.base_url, self.model_id))
 
-    def _response_chat_context(self, messages: list[ProviderChatMessage]) -> dict[str, Any]:
+    # Provider instances are recreated between turns. Remember only successful
+    # relay negotiations, and periodically recheck after gateway upgrades.
+    _developer_relays: dict[tuple[str, str, str], float] = {}
+    _relay_lock = Lock()
+
+    def _relay_role_key(self, messages: list[ProviderChatMessage]) -> tuple[str, str, str] | None:
+        if _is_openai_origin(self.base_url) or self.provider_type == "codex_chatgpt":
+            return None
+        if not any(m.role == "system" and not m.response_items for m in messages):
+            return None
+        return self.provider_id, self.base_url, self.model_id
+
+    def _remember_developer_relay(self, key: tuple[str, str, str]) -> None:
+        with self._relay_lock:
+            if len(self._developer_relays) >= 256:
+                self._developer_relays.pop(next(iter(self._developer_relays)))
+            self._developer_relays[key] = monotonic() + 3600
+
+    def _response_chat_context(
+        self, messages: list[ProviderChatMessage], *, relay_developer: bool = False
+    ) -> dict[str, Any]:
         official_api = _is_openai_origin(self.base_url)
         generation = _gpt_generation(self.model_id)
         breakpoints = official_api and generation >= (5, 6)
-        suffix = official_api and generation >= (6, 2)
-        if not breakpoints and self.provider_type != "codex_chatgpt":
+        suffix = relay_developer or (official_api and generation >= (6, 2))
+        if not relay_developer and not breakpoints and self.provider_type != "codex_chatgpt":
             return {"input": self._response_input_from_messages(messages)}
         input_messages: list[ProviderChatMessage] = []
         instructions: list[str] = []
         for message in messages:
-            if suffix and message.role == "system" and message.context_kind == "turn_runtime_policy":
+            if (suffix and message.role == "system" and message.context_kind == "turn_runtime_policy"
+                    and not message.content_parts and not message.response_items):
                 if message.content:
                     instructions.append(message.content)
             else:
@@ -891,23 +914,33 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             "reasoning_tokens": int(output_details.get("reasoning_tokens") or 0),
         }
         sources = (input_details, prompt_details, usage)
-        for details in sources:
-            if details.get("cached_tokens") is not None:
-                result["cached_input_tokens"] = int(details["cached_tokens"])
-                break
-        total = next((details[key] for details in sources
-                      for key in ("cache_write_tokens", "cache_creation_input_tokens")
-                      if details.get(key) is not None), None)
+        cost = usage.get("cost_amount", usage.get("cost"))
+        if cost is not None:
+            result["cost_amount"] = str(cost)
+            currency = usage.get("cost_currency", usage.get("currency"))
+            if currency is not None:
+                result["cost_currency"] = str(currency)
+
+        def count(*keys: str) -> int | None:
+            return read_cache_count(result, *(source.get(key) for source in sources for key in keys))
+
+        read = count("cached_tokens", "cached_input_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens")
+        if read is not None:
+            result["cached_input_tokens"] = read
+        miss = count("prompt_cache_miss_tokens")
+        if miss is not None:
+            result["uncached_input_tokens"] = miss
+        total = count("cache_write_tokens", "cache_creation_input_tokens")
         detail = next((details[key] for details in sources
                        for key in ("cache_write_tokens_details", "cache_creation")
                        if isinstance(details.get(key), dict)), {})
         parts = {}
         for ttl in ("30m", "12h", "5m", "1h"):
-            for key in (f"ttl_{ttl}_tokens", ttl, f"{ttl}_tokens",
-                        f"cache_write_{ttl}_tokens", f"ephemeral_{ttl}_input_tokens"):
-                if detail.get(key) is not None:
-                    parts[ttl] = int(detail[key])
-                    break
+            aliases = (f"ttl_{ttl}_tokens", ttl, f"{ttl}_tokens",
+                       f"cache_write_{ttl}_tokens", f"ephemeral_{ttl}_input_tokens")
+            part = read_cache_count(result, *(detail.get(key) for key in aliases))
+            if part is not None:
+                parts[ttl] = part
         if parts:
             result["cache_write_tokens_by_ttl"] = parts
             if total is None:
@@ -1342,9 +1375,13 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
         self.last_sources = []
         self.last_citation_text = ""
         self.last_image_results = []
+        relay_key = self._relay_role_key(messages)
+        with self._relay_lock:
+            relay_developer = relay_key is not None and self._developer_relays.get(relay_key, 0) > monotonic()
+        negotiated_roles = False
         payload: dict[str, Any] = {
             "model": self.model_id,
-            **self._response_chat_context(messages),
+            **self._response_chat_context(messages, relay_developer=relay_developer),
             "stream": True,
             "store": False,
             # Required by OpenAI for manual/stateless multi-turn continuation
@@ -1378,13 +1415,21 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
         completed = False
         try:
             with self._client() as client:
-                for attempt in (1, 2):
+                image_search_retried = False
+                while True:
                     function_call_aggregates: dict[str, dict[str, Any]] = {}
                     commentary_items = set()
+                    commentary_chunks: list[str] = []
                     citations = ResponseCitations()
                     completed = False
                     try:
                         with self._agent_stream(client, "responses", payload) as response:
+                            if (relay_key is not None and not relay_developer
+                                    and response.status_code in (400, 422)
+                                    and b"system messages are not allowed" in response.read()[:8192].lower()):
+                                relay_developer = negotiated_roles = True
+                                payload.update(self._response_chat_context(messages, relay_developer=True))
+                                continue
                             self._raise_for_status(response)
                             self.last_request_id = response.headers.get("x-request-id")
                             for event in self._sse_payloads(response):
@@ -1401,7 +1446,18 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                     event.get('phase') == 'commentary' or ('id', event.get('item_id')) in commentary_items
                                     or ('index', event.get('output_index')) in commentary_items
                                 ):
+                                    delta = event.get("delta")
+                                    if isinstance(delta, str):
+                                        commentary_chunks.append(delta)
                                     continue
+                                if commentary_chunks and event_type in {
+                                    "response.output_text.done", "response.output_item.done",
+                                    "response.output_item.added", "response.output_text.delta", "response.completed",
+                                }:
+                                    commentary = "".join(commentary_chunks).strip()
+                                    commentary_chunks.clear()
+                                    if commentary:
+                                        yield ProviderStreamEvent("commentary", content=commentary)
                                 extracted_images: list[dict[str, Any]] = []
                                 if event_type == "response.output_item.done":
                                     extracted_images = self._merge_image_results(
@@ -1495,6 +1551,8 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                             tool_calls=tool_calls,
                                         )
                                     finish_reason = response_payload.get("status")
+                                    if negotiated_roles and relay_key is not None:
+                                        self._remember_developer_relay(relay_key)
                                     yield ProviderStreamEvent(
                                         "completed",
                                         finish_reason=(
@@ -1516,7 +1574,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                         break
                     except ProviderHTTPError as exc:
                         if (
-                            attempt == 1
+                            not image_search_retried
                             and self._payload_uses_responses_image_search(payload)
                             and self._is_image_search_compat_error(exc)
                         ):
@@ -1524,6 +1582,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                 "Responses endpoint %s rejected image search parameters; downgrading to text web_search",
                                 self.base_url,
                             )
+                            image_search_retried = True
                             self._native_image_search_unsupported = True
                             payload = self._strip_responses_image_search(payload)
                             continue
@@ -1657,12 +1716,6 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
             "input_tokens_details": usage.get("input_tokens_details") or usage.get("prompt_tokens_details"),
             "output_tokens_details": usage.get("completion_tokens_details"),
         }})
-        if "cached_input_tokens" not in result and usage.get("cached_input_tokens") is not None:
-            result["cached_input_tokens"] = int(usage["cached_input_tokens"])
-        if usage.get("prompt_cache_hit_tokens") is not None:
-            result["cached_input_tokens"] = int(usage["prompt_cache_hit_tokens"])
-        if usage.get("prompt_cache_miss_tokens") is not None:
-            result["uncached_input_tokens"] = int(usage["prompt_cache_miss_tokens"])
         return result
 
     @staticmethod

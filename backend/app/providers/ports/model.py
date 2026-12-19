@@ -19,6 +19,26 @@ class ProviderUsage(TypedDict, total=False):
     uncached_input_tokens: int
     output_tokens: int
     reasoning_tokens: int
+    cost_amount: str
+    cost_currency: str
+    cache_conflict: bool
+
+
+def read_cache_count(result: ProviderUsage, *values: object) -> int | None:
+    """An explicit integer zero is evidence. Missing and contradictory fields are not."""
+    counts = set()
+    for value in values:
+        if value is None:
+            continue
+        if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 18:
+            value = int(value)
+        if type(value) is not int or not 0 <= value < 2**63:
+            result["cache_conflict"] = True
+            continue
+        counts.add(value)
+    if len(counts) > 1:
+        result["cache_conflict"] = True
+    return next(iter(counts)) if len(counts) == 1 else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +138,7 @@ class ProviderStreamEvent:
     output items for a later stateless continuation.
     """
 
-    type: Literal["reasoning_delta", "text_delta", "tool_call_delta", "tool_calls", "web_activity", "completed"]
+    type: Literal["reasoning_delta", "commentary", "text_delta", "tool_call_delta", "tool_calls", "web_activity", "completed"]
     content: str | None = None
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     finish_reason: str | None = None

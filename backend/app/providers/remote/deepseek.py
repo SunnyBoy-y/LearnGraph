@@ -12,6 +12,7 @@ import httpx
 from app.providers.ports.model import (
     ProviderChatMessage,
     ProviderStreamEvent,
+    ProviderUsage,
 )
 from app.providers.remote.openai import (
     OpenAICompatibleChatProvider,
@@ -199,29 +200,8 @@ class DeepSeekChatProvider(OpenAICompatibleChatProvider):
         return payload
 
     @staticmethod
-    def _usage_from_chunk(usage: object) -> dict[str, int] | None:
-        if not isinstance(usage, dict) or usage.get("prompt_tokens") is None or usage.get("completion_tokens") is None:
-            return None
-        prompt_details = usage.get("prompt_tokens_details") or {}
-        completion_details = usage.get("completion_tokens_details") or {}
-        hit = usage.get("prompt_cache_hit_tokens")
-        miss = usage.get("prompt_cache_miss_tokens")
-        if hit is None and isinstance(prompt_details, dict):
-            hit = prompt_details.get("cached_tokens")
-        result = {
-            "input_tokens": int(usage["prompt_tokens"]),
-            "output_tokens": int(usage["completion_tokens"]),
-            "reasoning_tokens": int(
-                completion_details.get("reasoning_tokens") or 0
-                if isinstance(completion_details, dict)
-                else 0
-            ),
-        }
-        if hit is not None:
-            result["cached_input_tokens"] = int(hit)
-        if miss is not None:
-            result["uncached_input_tokens"] = int(miss)
-        return result
+    def _usage_from_chunk(usage: object) -> ProviderUsage | None:
+        return OpenAICompatibleChatProvider._usage_from_chat_chunk(usage)
 
     @staticmethod
     def _merge_tool_delta(

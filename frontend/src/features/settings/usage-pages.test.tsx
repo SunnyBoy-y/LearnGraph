@@ -15,6 +15,7 @@ import {
   resolveProviderInfo,
 } from "./usage-formatting";
 import { UsagePage } from "./usage-pages";
+import { ProviderSub2Api } from "./provider-sub2api";
 
 const WORKSPACE_ID = "ws-usage-test";
 const USER_ID = "user-usage-test";
@@ -48,6 +49,14 @@ const SUMMARY_FIXTURE: UsageSummary = {
   currency: "USD",
   input_tokens: 300_000_000,
   cached_input_tokens: 50_000_000,
+  cache_reported_requests: 50,
+  cache_hit_requests: 10,
+  cache_read_tokens: 45_000_000,
+  cache_input_tokens: 60_000_000,
+  cache_invalid_requests: 2,
+  cache_write_reports: 0,
+  component_requests: 20,
+  cost_components: { input: "3", cache_read: "0.0000004", output: "5" },
   cache_creation_input_tokens: 0,
   output_tokens: 166_125_325,
   reasoning_tokens: 10_000_000,
@@ -266,6 +275,38 @@ describe("UsagePage information architecture", () => {
       if (path === "/usage/price-catalog") return [];
       if (path === "/usage/manual-prices") return [];
       return [];
+    });
+  });
+
+  it("limits cache ratios to reported input and distinguishes missing writes from zero", async () => {
+    renderUsagePage();
+    const section = within(await screen.findByLabelText("缓存命中"));
+    expect(section.getByText("75.0%")).toBeInTheDocument();
+    expect(section.getByText(/50 次上报读取，其中 10 次命中/)).toBeInTheDocument();
+    expect(section.getByText("未上报")).toBeInTheDocument();
+    expect(screen.getByText("$0.0000004")).toBeInTheDocument();
+  });
+
+  it.each(["https://relay.example", "https://relay.example/v1/"])("queries the saved Sub2API key at %s", async (base) => {
+    const provider = { ...buildProvider("relay", "relay"), base_url: base };
+    const post = vi.spyOn(apiClient, "post").mockResolvedValue({
+      ok: true, payload: {
+        object: "sub2api.key_billing", schema_version: 1, billing_scope: "token",
+        group_rate_multiplier: 1.5, user_rate_multiplier: 0, effective_rate_multiplier: 0,
+        observed_at: "2026-12-17T00:00:00Z",
+      },
+    });
+    const auth = { effectivePermissions: ["workspace.manage"], userId: USER_ID } as AuthContextValue;
+    renderWithProviders(<AuthContext.Provider value={auth}><ProviderSub2Api provider={provider} /></AuthContext.Provider>);
+    expect(post).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "查询倍率" }));
+    expect(await screen.findByText("生效 ×0")).toBeInTheDocument();
+    expect(screen.getByText("分组 ×1.5")).toBeInTheDocument();
+    expect(post).toHaveBeenCalledWith("/providers/relay/balance-query/execute", {
+      request: {
+        method: "GET", url: base.endsWith("/") ? "{{baseUrl}}/sub2api/billing" : "{{baseUrl}}/v1/sub2api/billing",
+        headers: { Authorization: "Bearer {{apiKey}}" },
+      },
     });
   });
 

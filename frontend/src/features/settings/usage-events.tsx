@@ -25,12 +25,15 @@ import type { Provider } from "@/types/providers";
 import type { BillingCurrency, UsageEvent } from "@/types/usage";
 import {
   USAGE_CARD_CLASS,
+  cacheEvidence,
+  componentLabel,
   formatAmountSource,
   formatCompactTokens,
   formatCostStatus,
   formatDisplayMoney,
   formatExactMoney,
   formatFeatureLabel,
+  formatRateMoney,
   resolveProviderInfo,
   stamp,
 } from "./usage-formatting";
@@ -96,7 +99,7 @@ export function UsageEventsPanel({
   knownFeatures: readonly string[];
   unpricedCount?: number;
   unknownCurrencyCount?: number;
-  onOpenCatalog: () => void;
+  onOpenCatalog: (row?: UsageEvent) => void;
 }) {
   useUiLocale();
   const { confirm, dialog } = useActionConfirmation();
@@ -232,12 +235,12 @@ export function UsageEventsPanel({
             <Info className="size-3.5 shrink-0" />
             <span>
               {anomalyMode === "unpriced"
-                ? "以下调用已结算，但因缺少单价配置、用量回报或调用中断而暂未得出费用；不计入「已记录费用」，已按预估金额计入「预算占用」。"
-                : "以下记录缺少明确币种（多为历史兼容数据），无法自动并入 USD 或 CNY 统计；可点击「详情」查看历史账单快照。"}
+                ? "这些调用缺少单价或完整用量。已预留的金额可在详情中查看。"
+                : "这些记录缺少明确币种。可核对历史账单，或为后续调用配置价格。"}
             </span>
           </div>
           {anomalyMode === "unpriced" && canManage ? (
-            <Button onClick={onOpenCatalog} size="xs" type="button" variant="outline">
+            <Button onClick={() => onOpenCatalog()} size="xs" type="button" variant="outline">
               前往价格配置
             </Button>
           ) : null}
@@ -250,6 +253,7 @@ export function UsageEventsPanel({
             activeProvidersMap={activeProvidersMap}
             historicalNames={mergedHistoricalNames}
             onSelectDetail={setDetailEvent}
+            onConfigure={canManage ? onOpenCatalog : undefined}
             rows={rows}
           />
         )}
@@ -292,11 +296,13 @@ function EventTable({
   activeProvidersMap,
   historicalNames,
   onSelectDetail,
+  onConfigure,
 }: {
   rows: UsageEvent[];
   activeProvidersMap: ReadonlyMap<string, Provider>;
   historicalNames: Readonly<Record<string, string>>;
   onSelectDetail: (row: UsageEvent) => void;
+  onConfigure?: (row: UsageEvent) => void;
 }) {
   useUiLocale();
   if (!rows.length) {
@@ -316,6 +322,7 @@ function EventTable({
             <th className="p-3 font-medium">服务连接 / 模型</th>
             <th className="p-3 font-medium">{translateUi("功能", "Tool")}</th>
             <th className="p-3 text-right font-medium">Token 消耗</th>
+            <th className="p-3 text-right font-medium">缓存读 / 写</th>
             <th className="p-3 text-right font-medium">费用与状态</th>
             <th className="p-3 text-right font-medium">{translateUi("操作", "Actions")}</th>
           </tr>
@@ -328,6 +335,7 @@ function EventTable({
               historicalNames,
             );
             const featureLabel = formatFeatureLabel(row.feature);
+            const cache = cacheEvidence(row);
             const isUnknownCost = row.cost_amount === null || row.currency === null;
             return (
               <tr className="align-top transition-colors hover:bg-muted/20" key={row.id}>
@@ -374,6 +382,14 @@ function EventTable({
                     {formatCompactTokens(row.output_tokens)}
                   </p>
                 </td>
+                <td className="whitespace-nowrap p-3 text-right tabular-nums">
+                  {cache.invalid ? <span className="text-amber-600">数据冲突</span> : <>
+                    {cache.read?.toLocaleString() ?? "—"} / {cache.write?.toLocaleString() ?? "—"}
+                    <p className={cn("mt-0.5 text-[11px] text-muted-foreground", cache.read && "text-teal-700 dark:text-teal-400")}>
+                      {cache.read === null ? "读取未上报" : cache.read === 0 ? "未命中" : `命中 ${((cache.read / row.input_tokens) * 100).toFixed(1)}%`}
+                    </p>
+                  </>}
+                </td>
                 <td className="whitespace-nowrap p-3 text-right">
                   {isUnknownCost ? (
                     <div className="inline-flex flex-col items-end">
@@ -402,6 +418,10 @@ function EventTable({
                   )}
                 </td>
                 <td className="whitespace-nowrap p-3 text-right">
+                  {onConfigure && row.cost_status === "unpriced" && activeProvidersMap.has(row.provider_id) &&
+                    !row.pricing_snapshot?.provider_report_issue && (
+                      <Button size="xs" type="button" variant="outline" onClick={() => onConfigure(row)}>补价</Button>
+                    )}
                   <Button
                     onClick={() => onSelectDetail(row)}
                     size="xs"
@@ -439,6 +459,7 @@ function EventDetailDialog({
     historicalNames,
   );
   const featureLabel = formatFeatureLabel(event.feature);
+  const cache = cacheEvidence(event);
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -511,8 +532,8 @@ function EventDetailDialog({
               <dt className="text-muted-foreground">输入 / 缓存读 / 缓存写</dt>
               <dd className="mt-0.5 font-mono tabular-nums">
                 {event.input_tokens.toLocaleString("en-US")} /{" "}
-                {event.cached_input_tokens.toLocaleString("en-US")} /{" "}
-                {event.cache_creation_input_tokens.toLocaleString("en-US")}
+                {cache.read?.toLocaleString("en-US") ?? "—"} /{" "}
+                {cache.write?.toLocaleString("en-US") ?? "—"}
               </dd>
             </div>
             <div>
@@ -534,12 +555,18 @@ function EventDetailDialog({
             </div>
           </dl>
 
-          <div className="space-y-2">
-            <p className="font-medium text-muted-foreground">计价单位 (usage_units)</p>
+          {typeof event.pricing_snapshot?.remote_request_id === "string" && (
+            <p className="break-all text-xs text-muted-foreground">
+              上游请求 ID · <code>{event.pricing_snapshot.remote_request_id}</code>
+            </p>
+          )}
+          <RequestCosts event={event} />
+          <details className="space-y-2">
+            <summary className="cursor-pointer font-medium text-muted-foreground">计价单位 (usage_units)</summary>
             <pre className="overflow-x-auto rounded-lg border bg-muted/25 p-3 font-mono text-[11px]">
               {JSON.stringify(event.usage_units ?? {}, null, 2)}
             </pre>
-          </div>
+          </details>
 
           {Object.keys(event.pricing_snapshot ?? {}).length > 0 ? (
             <details className="rounded-lg border p-3">
@@ -563,5 +590,43 @@ function EventDetailDialog({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function RequestCosts({ event }: { event: UsageEvent }) {
+  const snapshot = event.pricing_snapshot ?? {};
+  const cache = cacheEvidence(event);
+  const parts = snapshot.cost_components;
+  const problems: Record<string, string> = {
+    currency_missing: "上游返回了金额，缺少结算币种",
+    currency_unsupported: "上游结算币种暂不支持",
+    amount_invalid: "上游返回的金额无效",
+    amount_missing: "上游缺少结算金额",
+  };
+  if (event.cost_amount === null) {
+    const reason = cache.invalid ? "缓存读写数据冲突，无法核算费用"
+      : problems[String(snapshot.provider_report_issue)] ?? formatCostStatus(event.cost_status);
+    return <p className="rounded-md bg-amber-500/10 p-3 text-xs">{reason}</p>;
+  }
+  const currency = event.currency;
+  if (!currency || !parts || typeof parts !== "object") return null;
+  return (
+    <section className="space-y-2 rounded-lg border p-3 text-xs tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+        <h4>费用分项 · {currency}</h4>
+        <span>Token ×{String(snapshot.token_multiplier ?? "1")} · 时段 ×{String(snapshot.price_multiplier ?? "1")}</span>
+      </div>
+      {Object.entries(parts).filter(([key, value]) => {
+        if (Number(value)) return true;
+        if (key === "cache_read") return cache.read !== null;
+        if (key.startsWith("cache_write")) return cache.write !== null;
+        return key !== "fixed_per_call";
+      }).map(([key, value]) => (
+        <div className="flex justify-between gap-2" key={key}>
+          <span className="text-muted-foreground">{componentLabel(key)}</span>
+          <span>{formatRateMoney(String(value), currency)}</span>
+        </div>
+      ))}
+    </section>
   );
 }

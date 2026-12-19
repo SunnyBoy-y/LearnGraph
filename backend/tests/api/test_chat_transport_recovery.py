@@ -58,7 +58,6 @@ def _install(monkeypatch, provider, *, real_goals=False):
         service = ChatService(db, context.workspace_id, context.principal.user_id,
             provider, settings=settings, retry_delays=(0,), retry_jitter_ratio=0)
         service._agent_skill_package_instructions = lambda **kwargs: 'goal-learning-route'
-        service._build_fast_preface_provider = lambda: None
         service._agent_tool_definitions = lambda *args, **kwargs: [{'type': 'function', 'function': {'name': 'lg_goal_create', 'parameters': {'type': 'object'}}}]
 
         def execute(call, domains, session_id, **kwargs):
@@ -172,3 +171,32 @@ def test_manual_retry_tool_rounds_do_not_spend_connection_retry_budget(client, r
     assert sum(e['type'] == 'part.replaced' and e['payload'].get('reason') == 'agent_tool_round'
                for e in _events(response.text)) == 6
     assert all(part['status'] == 'completed' for part in assistant['parts'])
+
+
+def test_agent_commentary_send_retry_reload(client, register_user, auth_headers, monkeypatch):
+    class ProgressProvider(ToolContinuationProvider):
+        def stream_chat(self, messages, **kwargs):
+            self.calls += 1
+            yield ProviderStreamEvent('commentary', content='我先核对目标。')
+            yield ProviderStreamEvent('text_delta', content='目标已确认。')
+            yield ProviderStreamEvent('completed', finish_reason='stop')
+
+    provider = ProgressProvider()
+    _install(monkeypatch, provider)
+    headers, sid = _start(client, register_user, auth_headers)
+    path = f'/api/v1/sessions/{sid}/messages'
+
+    def check(response):
+        events = _events(response.text)
+        assert 'message.completed' in [event['type'] for event in events], response.text[-1000:]
+        parts = [event['payload']['part'] for event in events
+                 if event['type'] in ('part.completed', 'part.delta') and event['payload']['part']['type'] == 'text']
+        assert parts[0]['data']['kind'] == 'commentary'
+        answer = client.get(path, headers=headers).json()['items'][-1]
+        assert answer['content'] == '目标已确认。'
+        assert [p['content'] for p in answer['parts'] if p['type'] == 'text'] == ['我先核对目标。', '目标已确认。']
+        return answer['id']
+
+    mid = check(client.post(f'{path}/stream', headers=headers, json={'content': '核对目标', 'agent_mode': True}))
+    check(client.post(f'{path}/{mid}/retry', headers=headers, json={'agent_mode': True}))
+    assert provider.calls == 2

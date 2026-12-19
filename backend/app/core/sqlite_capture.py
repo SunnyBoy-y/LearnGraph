@@ -115,4 +115,19 @@ class SQLiteCapture:
             for table in tables:
                 for operation in ("insert", "update", "delete"):
                     connection.execute(f"DROP TRIGGER IF EXISTS {quoted(f'_lg_capture_{table}_{operation}')}")
+            # Cancellation is terminal. Release the snapshots in the same
+            # transaction as the triggers, including triggers on renamed tables.
+            remaining = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB '_lg_capture_*'"
+            ).fetchall()
+            for (name,) in remaining:
+                connection.execute(f"DROP TRIGGER {quoted(name)}")
+            release_journal(connection)
         self.enabled = False
+
+
+def release_journal(connection: sqlite3.Connection) -> None:
+    """Call under the migration executor lease and a SQLite write transaction."""
+    connection.execute("DROP TABLE IF EXISTS _lg_capture_rows")
+    connection.execute("DROP TABLE IF EXISTS _lg_capture_commits")
+    connection.execute("UPDATE _lg_database_fence SET job_id=NULL WHERE singleton=1")

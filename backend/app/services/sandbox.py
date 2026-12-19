@@ -5223,9 +5223,9 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
             data = self._read_workspace_bytes(chat_session_id, path, session)
             evidence = check_digest(data, expected_sha256)
         if html or verification_id:
-            from app.services.frontend_evidence import receipt
-            report = receipt(self.settings,self.workspace_id,self.actor_id,chat_session_id,path,data,verification_id)
-            evidence.update(verification=report,delivery_match='matched',runtime_verification='offline_smoke')
+            from app.services.frontend_evidence import delivery_evidence
+            evidence.update(delivery_evidence(self.settings, self.workspace_id, self.actor_id,
+                                              chat_session_id, path, data, verification_id))
         published = self.workspace_files.publish_path(
             chat_session_id=chat_session_id,
             path=path if path.startswith("outputs/") else f"outputs/{path.rsplit('/', 1)[-1]}",

@@ -12,7 +12,7 @@ import {
   updateProvider,
   upsertManualPrice,
 } from "@/api";
-import type { UsageScope } from "@/api/usage";
+import { refreshLiteLLMPrices, type UsageScope } from "@/api/usage";
 import { ClearableSearchInput } from "@/components/shared/clearable-search-input";
 import { Pagination } from "@/components/shared/pagination";
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
@@ -35,7 +35,9 @@ import type {
   BillingCurrency,
   ManualPriceUpsert,
   PriceCatalogItem,
+  UsageEvent,
 } from "@/types/usage";
+import { ProviderSub2Api } from "./provider-sub2api";
 import {
   USAGE_CARD_CLASS,
   field,
@@ -61,6 +63,7 @@ export function CatalogPanel({
   providers,
   historicalProviderNames,
   manualOnly = false,
+  priceTarget,
   onCurrencyChange,
   onBackToOverview,
 }: {
@@ -71,6 +74,7 @@ export function CatalogPanel({
   historicalProviderNames: Readonly<Record<string, string>>;
   onCurrencyChange: (next: BillingCurrency) => void;
   manualOnly?: boolean;
+  priceTarget?: UsageEvent;
   onBackToOverview?: () => void;
 }) {
   useUiLocale();
@@ -85,7 +89,7 @@ export function CatalogPanel({
     refetchInterval: () => adaptivePollInterval(60_000),
   });
   const catalog = useQuery({
-    queryKey: key("catalog", status.data?.fetched_at),
+    queryKey: key("catalog", status.data?.fetched_at, status.data?.litellm_fetched_at),
     queryFn: ({ signal }) => listPriceCatalog(scope, signal),
     enabled: !manualOnly,
   });
@@ -96,6 +100,7 @@ export function CatalogPanel({
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [draft, setDraft] = useState<ManualPriceUpsert | null>(null);
+  const [channel, setChannel] = useState("");
 
   const binding = useMutation({
     mutationFn: (provider: Provider) =>
@@ -113,6 +118,11 @@ export function CatalogPanel({
     });
   const refresh = useMutation({
     mutationFn: () => refreshModelsDevSnapshot(scope),
+    onSuccess: invalidate,
+    onError: (error) => toast.error(error),
+  });
+  const refreshSupplement = useMutation({
+    mutationFn: () => refreshLiteLLMPrices(scope),
     onSuccess: invalidate,
     onError: (error) => toast.error(error),
   });
@@ -146,6 +156,9 @@ export function CatalogPanel({
       if (Object.values(units).some((value) => typeof value !== "string" || !validMoney(value))) {
         throw new Error('单位价格使用非负金额字符串，例如 {"seconds":"0.02"}');
       }
+      const multiplier = optionalMoney(form, "token_multiplier");
+      if (multiplier !== null) conditions.token_multiplier = multiplier;
+      else delete conditions.token_multiplier;
       return upsertManualPrice(
         {
           provider_id: providerId,
@@ -177,21 +190,22 @@ export function CatalogPanel({
   const rows = useMemo(
     () =>
       (catalog.data ?? []).filter((item) =>
-        `${item.provider_key} ${item.model_id}`.toLowerCase().includes(search.toLowerCase()),
+        `${item.source} ${item.provider_key} ${item.model_id}`.toLowerCase().includes(search.toLowerCase()),
       ),
     [catalog.data, search],
   );
 
-  function copy(item?: PriceCatalogItem) {
+  const targetProvider = priceTarget && activeProvidersMap.get(priceTarget.provider_id);
+  function copy(item?: PriceCatalogItem, target?: UsageEvent) {
     setDraft({
-      provider_id: "*",
-      model_id: item?.model_id ?? "",
+      provider_id: target?.provider_id ?? "*",
+      model_id: target?.model_id ?? item?.model_id ?? "",
       feature: "*",
       currency: scope.currency,
-      input_per_million: item?.native_input_per_million ?? "0",
+      input_per_million: item?.native_input_per_million ?? "",
       cached_input_per_million: item?.native_cached_input_per_million,
       cache_write_per_million: item?.native_cache_write_per_million,
-      output_per_million: item?.native_output_per_million ?? "0",
+      output_per_million: item?.native_output_per_million ?? "",
       fixed_per_call: item?.native_fixed_per_call ?? "0",
       conditions: item?.conditions ?? {},
       rates_by_unit: item?.rates_by_unit ?? {},
@@ -206,7 +220,7 @@ export function CatalogPanel({
         <div>
           <h3 className="text-sm font-semibold">价格配置 · {scope.currency}</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {manualOnly ? "按服务连接配置手动覆盖价格。" : "管理原币单价目录、连接结算币种与手动覆盖价格；不与概览统计混排。"}
+            {manualOnly ? "按服务连接配置手动覆盖价格。" : "同一连接优先采用手动价格，其次为官方规则、models.dev 和 LiteLLM。"}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -219,12 +233,55 @@ export function CatalogPanel({
       </div>
 
       {!manualOnly && <>
+      {canManage && priceTarget && targetProvider && (
+        <section className={cn(USAGE_CARD_CLASS, "space-y-3 p-4")}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="break-all text-sm font-semibold">{targetProvider.display_name} · {priceTarget.model_id}</h4>
+            <ProviderSub2Api compact provider={targetProvider} />
+          </div>
+          <p className="text-xs text-muted-foreground">核对中转站的结算币种、基价和倍率。每个价档分别保存，仅用于后续调用。</p>
+          <QuerySection query={catalog} loadingLabel="匹配同名模型…">
+            {(items) => {
+              const matches = items.filter((item) => item.model_id === priceTarget.model_id);
+              if (!matches.length) return <p className="text-xs">当前币种未找到同名模型。</p>;
+              const channels = [...new Set(matches.map((item) => item.provider_key))].sort();
+              const selected = channels.includes(channel) ? channel : "";
+              return <>
+                <label className="flex flex-wrap items-center gap-2 text-xs">
+                  参考渠道
+                  <select className="h-8 rounded-md border bg-background px-2" value={selected}
+                    onChange={(event) => setChannel(event.target.value)}>
+                    <option value="">全部渠道（{channels.length}）</option>
+                    {channels.map((key) => <option key={key} value={key}>{key}</option>)}
+                  </select>
+                </label>
+                <div className="max-h-64 divide-y overflow-y-auto border-y">
+                  {matches.filter((item) => !selected || item.provider_key === selected).map((item) => (
+                    <div key={item.catalog_id} className="flex flex-wrap items-center justify-between gap-2 py-2 pr-2 text-xs">
+                      <div className="space-y-1">
+                        <p className="font-medium">{item.provider_key} · {item.source === "litellm" ? "LiteLLM" : "models.dev"}</p>
+                        <p className="text-muted-foreground">输入 {String(item.conditions.min_input_tokens ?? 0)}–{String(item.conditions.max_input_tokens ?? "∞")} Token</p>
+                      </div>
+                      <div className="space-y-1 tabular-nums">
+                        <p>每百万输入 / 输出　{formatRateMoney(item.native_input_per_million, scope.currency)} / {formatRateMoney(item.native_output_per_million, scope.currency)}</p>
+                        <p className="text-muted-foreground">每百万缓存读 / 写　{formatRateMoney(item.native_cached_input_per_million, scope.currency)} / {item.conditions.cache_write_per_million_by_ttl ? "按时长分档" : formatRateMoney(item.native_cache_write_per_million, scope.currency)}</p>
+                      </div>
+                      <Button size="xs" variant="outline" onClick={() => copy(item, priceTarget)}>采用基价</Button>
+                    </div>
+                  ))}
+                </div>
+              </>;
+            }}
+          </QuerySection>
+          <Button size="xs" onClick={() => copy(undefined, priceTarget)}>手动填写单价</Button>
+        </section>
+      )}
       <section className={cn(USAGE_CARD_CLASS, "space-y-2.5 p-4")}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h4 className="text-sm font-semibold">价格来源：models.dev</h4>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              每日自动更新原币价格；用户手动价格始终优先，自动同步不会覆盖。
+              每日同步原币价格，按渠道和 API 模型 ID 精确匹配。
             </p>
           </div>
           {canRefresh ? (
@@ -276,6 +333,22 @@ export function CatalogPanel({
             </div>
           )}
         </QuerySection>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+          <div className="space-y-1">
+            <h4 className="text-sm font-semibold">补充价格 · LiteLLM</h4>
+            <p className="text-xs text-muted-foreground">
+              {status.data?.litellm_fetched_at
+                ? `${status.data.litellm_tariffs} 个美元价档 · ${stamp(status.data.litellm_fetched_at)}`
+                : "等待首次同步美元价格"}
+            </p>
+            <p className="text-xs text-muted-foreground">自定义中转可从下方目录复制基价，核对模型、币种和倍率后保存。</p>
+          </div>
+          {canRefresh && <Button size="sm" type="button" variant="outline"
+            disabled={refreshSupplement.isPending} onClick={() => refreshSupplement.mutate()}>
+            <RefreshCw className={cn("size-3.5", refreshSupplement.isPending && "animate-spin")} />
+            刷新 LiteLLM
+          </Button>}
+        </div>
       </section>
 
       <section className={cn(USAGE_CARD_CLASS, "space-y-3 p-4")}>
@@ -367,12 +440,12 @@ export function CatalogPanel({
                       <p className="text-xs text-muted-foreground tabular-nums">
                         缓存读取{" "}
                         {formatRateMoney(
-                          item.cached_input_per_million ?? item.input_per_million,
+                          item.cached_input_per_million,
                           item.currency,
                         )}{" "}
                         / 写入{" "}
                         {formatRateMoney(
-                          item.cache_write_per_million ?? item.input_per_million,
+                          item.cache_write_per_million,
                           item.currency,
                         )}{" "}
                         / 单次 {formatRateMoney(item.fixed_per_call, item.currency)}
@@ -380,7 +453,7 @@ export function CatalogPanel({
                       {item.cached_input_per_million === null ||
                       item.cache_write_per_million === null ? (
                         <p className="text-[11px] text-muted-foreground">
-                          未单列的缓存价格沿用输入价。
+                          未配置对应费率的缓存用量将标为待核实。
                         </p>
                       ) : null}
                       {Object.entries(item.rates_by_unit ?? {}).map(([unit, rate]) => (
@@ -502,22 +575,22 @@ export function CatalogPanel({
                         </td>
                         <td className="whitespace-nowrap p-3 font-mono tabular-nums">
                           {formatRateMoney(
-                            item.native_cached_input_per_million ?? item.native_input_per_million,
+                            item.native_cached_input_per_million,
                             item.currency,
                           )}
                           {item.native_cached_input_per_million === null ? (
                             <span className="block font-sans text-[11px] text-muted-foreground">
-                              沿用输入价
+                              未提供
                             </span>
                           ) : null}
                           <br />
                           {formatRateMoney(
-                            item.native_cache_write_per_million ?? item.native_input_per_million,
+                            item.native_cache_write_per_million,
                             item.currency,
                           )}
                           {item.native_cache_write_per_million === null ? (
                             <span className="block font-sans text-[11px] text-muted-foreground">
-                              沿用输入价
+                              {item.conditions.cache_write_per_million_by_ttl ? "按时长分档" : "未提供"}
                             </span>
                           ) : null}
                         </td>
@@ -598,12 +671,12 @@ export function CatalogPanel({
                   value={draft.output_per_million}
                 />
                 <MoneyInput
-                  label="缓存读取 / 百万（空白沿用输入价）"
+                  label="缓存读取 / 百万（空白待核实）"
                   name="cached"
                   value={draft.cached_input_per_million}
                 />
                 <MoneyInput
-                  label="缓存写入 / 百万（空白沿用输入价）"
+                  label="缓存写入 / 百万（空白待核实）"
                   name="write"
                   value={draft.cache_write_per_million}
                 />
@@ -612,12 +685,17 @@ export function CatalogPanel({
                   name="fixed"
                   value={draft.fixed_per_call}
                 />
+                <MoneyInput
+                  label="Token 固定倍率（默认 1）"
+                  name="token_multiplier"
+                  value={String(draft.conditions?.token_multiplier ?? "")}
+                />
               </div>
               <label className="grid gap-1 text-sm">
                 计价条件
                 <Textarea
                   className="font-mono text-xs"
-                  defaultValue={JSON.stringify(draft.conditions ?? {}, null, 2)}
+                  defaultValue={JSON.stringify(Object.fromEntries(Object.entries(draft.conditions ?? {}).filter(([key]) => key !== "token_multiplier")), null, 2)}
                   name="conditions"
                   rows={3}
                 />

@@ -215,6 +215,7 @@ export function UnifiedArtifactCard({
   const fileSourceAction: ContentAction = { id: "source", label: translateUi("源码", "Source code"), ariaLabel: `查看源码 ${meta.title}`, icon: <Code2 />, onSelect: () => void openFileSource() };
   const canFullscreenSvg = Boolean(isSvg && svgSrc);
   const isHtml = meta.artifactType === "html";
+  const unverified = isHtml && part.data?.runtime_verification === "unverified";
   const framePolicy = useMemo(
     () =>
       resolveArtifactFramePolicy(part.data, {
@@ -231,12 +232,13 @@ export function UnifiedArtifactCard({
     () =>
       isHtml && meta.previewHtml
         ? sandboxedHtmlPreviewDocument(meta.previewHtml, {
-            runtimeShim: true,
+            offline: unverified,
+            runtimeShim: !unverified,
             contextMenuBridge: true,
             measureArtifact: autoSizeHtml,
           })
         : undefined,
-    [isHtml, meta.previewHtml, autoSizeHtml],
+    [isHtml, meta.previewHtml, autoSizeHtml, unverified],
   );
   const adaptiveHtmlHeight = useArtifactFrameHeight(
     autoSizeHtml && Boolean(htmlSrcDoc) && !showSource,
@@ -267,10 +269,10 @@ export function UnifiedArtifactCard({
   const bundleId = typeof part.data?.bundle_id === "string" ? part.data.bundle_id : null;
 
   useEffect(() => {
-    if (history || !htmlSrcDoc || showSource) return;
+    if (history || unverified || !htmlSrcDoc || showSource) return;
     const bridge = createSandboxRuntimeBridge(htmlIframeRef.current, { bundleId });
     return () => bridge.destroy();
-  }, [history, htmlSrcDoc, showSource, bundleId]);
+  }, [history, htmlSrcDoc, showSource, bundleId, unverified]);
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [htmlSourceOpen, setHtmlSourceOpen] = useState(false);
@@ -302,6 +304,7 @@ export function UnifiedArtifactCard({
       className={!isInline && meta.capabilities.wideLayout ? "unified-artifact-card--wide" : undefined}
       icon={isSvg ? <ImageIcon className="size-4" /> : <FileCode2 className="size-4" />}
       metadata={metaLine}
+      caption={unverified ? translateUi("运行效果未验证 · 离线隔离预览", "Unverified · Offline sandbox preview") : undefined}
       actions={isInline && embeddedFrame ? undefined : isHtml ? htmlActions : actions}
       more={isInline && !embeddedFrame ? details : undefined}
       data-artifact-canonical-id={meta.canonicalId}
@@ -418,6 +421,7 @@ export function UnifiedArtifactCard({
                 fileSize={meta.sizeBytes}
                 filename={meta.path || meta.title}
                 hideHtmlHeader
+                htmlOffline={unverified}
                 htmlAutoHeight={autoSizeHtml}
                 htmlExpanded={htmlExpanded}
                 htmlHeightMode={framePolicy.mode}

@@ -168,6 +168,8 @@ def list_files(
         link = session_links.get((item.id, item.origin)) or session_links.get((item.id, "conversation"))
         if link:
             item.source_session_id, item.source_session_title = link
+    from app.services.library_directories import attach_directories
+    attach_directories(db, context, authz, visible, rows, readable_sessions)
     return visible
 
 

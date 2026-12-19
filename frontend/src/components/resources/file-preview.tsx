@@ -83,6 +83,7 @@ export interface FilePreviewCanvasProps {
   hideHtmlHeader?: boolean;
   htmlCompactHeader?: boolean;
   htmlAutoHeight?: boolean;
+  htmlOffline?: boolean;
   htmlHeightMode?: HeightMode;
   htmlInitialHeight?: number;
   htmlMaxHeight?: number;
@@ -120,6 +121,7 @@ function FilePreviewDocument({
   hideHtmlHeader = false,
   htmlCompactHeader = false,
   htmlAutoHeight = false,
+  htmlOffline = false,
   htmlHeightMode,
   htmlInitialHeight,
   htmlMaxHeight,
@@ -374,6 +376,7 @@ function FilePreviewDocument({
       ) : kind === "html" && blob ? (
         <HtmlDocumentViewer
           autoHeight={htmlAutoHeight}
+          offline={htmlOffline}
           blob={blob}
           compactHeader={htmlCompactHeader}
           expanded={htmlExpanded}

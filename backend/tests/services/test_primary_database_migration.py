@@ -655,3 +655,51 @@ def test_large_captured_transaction_is_bounded_and_atomic(tmp_path, target_url, 
         capture.cancel(Path(router.url.database), columns)
         target.dispose()
         router.dispose()
+
+
+def test_cancel_drops_capture_journal_and_can_restart(tmp_path):
+    metadata = MetaData()
+    table = Table('items', metadata, Column('id', Integer, primary_key=True))
+    _, router, capture = source(tmp_path, metadata)
+    path = Path(router.url.database)
+    capture.install(path, {'items': ['id']}, job_id='first')
+    with router.begin() as connection:
+        connection.execute(table.insert().values(id=1))
+    capture.cancel(path, {'items': ['id']})
+    with sqlite3.connect(path) as raw:
+        assert not raw.execute("SELECT name FROM sqlite_master WHERE name GLOB '_lg_capture_*'").fetchall()
+        assert raw.execute('SELECT id FROM items').fetchall() == [(1,)]
+    capture.install(path, {'items': ['id']}, job_id='second')
+    with router.begin() as connection:
+        connection.execute(table.insert().values(id=2))
+    with sqlite3.connect(path) as raw:
+        assert raw.execute('SELECT count(*) FROM _lg_capture_rows').fetchone()[0] == 1
+    router.dispose()
+
+
+def test_reclaim_cancelled_job_produces_verified_copy(tmp_path):
+    from app.core.database_routing import atomic_json
+    from app.core.sqlite_reclaim import recover_copy
+
+    metadata = MetaData()
+    table = Table('items', metadata, Column('id', Integer, primary_key=True))
+    _, router, capture = source(tmp_path, metadata)
+    path = Path(router.url.database)
+    capture.install(path, {'items': ['id']}, job_id='old')
+    with router.begin() as connection:
+        connection.execute(table.insert().values(id=1))
+    router.dispose()
+    state = tmp_path / 'state'
+    atomic_json(state / 'job.json', {'id': 'old', 'state': 'CANCELLED', 'source_path': str(path)})
+    output = tmp_path / 'compact.db'
+    with pytest.raises(RuntimeError, match='still active'):
+        recover_copy(path, output, state)
+    with sqlite3.connect(path) as db:
+        for op in ('insert', 'update', 'delete'):
+            db.execute(f'DROP TRIGGER _lg_capture_items_{op}')
+    assert recover_copy(path, output, state) > 0
+    with sqlite3.connect(output) as db:
+        assert db.execute('SELECT id FROM items').fetchall() == [(1,)]
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='_lg_capture_rows'").fetchone()
+    with sqlite3.connect(path) as db:
+        assert db.execute('SELECT count(*) FROM _lg_capture_rows').fetchone() == (1,)

@@ -7,6 +7,34 @@ from app.services.rich_response import InlineUIParser
 from app.services.stream_svg import SvgDeclaration, render_svg_markup
 
 
+@pytest.mark.parametrize('opening', [':::svg', ':::svg 信号与频谱', ':::svg flow  '])
+def test_svg_recovers_missing_ids_in_token_stream(opening):
+    parser = InlineUIParser()
+    source = '\r\n'.join([
+        opening, '{"viewBox":[0,0,640,320],"title":"信号"}',
+        '{"id":"_auto1","tag":"g"}',
+        '{"parent_id":"_auto1","tag":"rect","attrs":{"width":80,"height":30}}',
+        '{"tag":"text","text":"信号"}', ':::', '正文',
+    ])
+    events = [event for char in source for event in parser.feed(char)] + list(parser.finish())
+    ops = [e.command['_svg'] for e in events if e.type == 'ui_command']
+    assert ops[-1]['state'] == 'complete'
+    nodes = [op['node'] for op in ops if op['op'] == 'node']
+    assert len({node['id'] for node in nodes}) == 3
+    assert nodes[1]['parent_id'] == nodes[0]['id']
+    block_id = ops[0]['block_id']
+    assert block_id.isascii()
+    assert ''.join(e.content for e in events if e.type == 'text_delta') == f'\n[[artifact:block_id:{block_id}]]\n正文'
+
+
+def test_anonymous_svg_nodes_still_require_safe_attributes_and_valid_parents():
+    svg = SvgDeclaration('demo')
+    svg.feed_line('{"viewBox":[0,0,640,320],"title":"图"}')
+    assert not svg.feed_line('{"tag":"rect","attrs":{"onclick":"run()"}}')
+    assert not svg.feed_line('{"tag":"circle","parent_id":"missing"}')
+    assert svg.finish()['state'] == 'removed'
+
+
 @pytest.mark.parametrize('opening, state', [(':::svg', 'partial'), ('svg', 'complete')])
 @pytest.mark.parametrize('chunk_size', [1, 19, 1024])
 def test_svg_with_no_closer_resumes_markdown_and_recognizes_the_next_diagram(opening, state, chunk_size):

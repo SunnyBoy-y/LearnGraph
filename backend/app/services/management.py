@@ -4148,6 +4148,47 @@ class ProviderService:
             setting.value = current + 1
 
 
+def _usage_accounting(events: list[UsageEvent]) -> dict:
+    from app.core.money import sum_amounts
+
+    reads, writes, invalid = [], [], 0
+    amounts: dict[str, list[str]] = {}
+    reported = []
+    itemized = 0
+    for event in events:
+        units = event.usage_units or {}
+        if event.cost_status == "provider_reported":
+            reported.append(event.cost_amount)
+        parts = (event.pricing_snapshot or {}).get("cost_components")
+        if event.cost_status == "priced" and isinstance(parts, dict):
+            itemized += 1
+            for name, price in parts.items():
+                kind = name.split(":", 1)[0]
+                amounts.setdefault(kind, []).append(price)
+        if event.cost_status in {"non_billable", "legacy_unknown"}:
+            continue
+        read, written = event.cached_input_tokens, event.cache_creation_input_tokens
+        if (units.get("cache_status") == "invalid" or min(read, written) < 0
+                or read + written > event.input_tokens
+                or units.get("uncached_input_tokens", event.input_tokens - read - written) != event.input_tokens - read - written):
+            invalid += 1
+            continue
+        if event.input_tokens <= 0:
+            continue
+        if (units.get("cache_status") != "not_reported"
+                and type(units.get("cached_input_tokens")) is int and units["cached_input_tokens"] == read):
+            reads.append(event)
+        if type(units.get("cache_creation_input_tokens")) is int and units["cache_creation_input_tokens"] == written:
+            writes.append(written)
+    return dict(
+        cache_reported_requests=len(reads), cache_hit_requests=sum(e.cached_input_tokens > 0 for e in reads),
+        cache_input_tokens=sum(e.input_tokens for e in reads), cache_read_tokens=sum(e.cached_input_tokens for e in reads),
+        cache_write_tokens=sum(writes), cache_write_reports=len(writes), cache_invalid_requests=invalid,
+        cost_components={key: sum_amounts(values) for key, values in amounts.items()}, component_requests=itemized,
+        provider_reported_amount=sum_amounts(reported), provider_reported_requests=len(reported),
+    )
+
+
 class UsageService:
     def __init__(self, db: Session, workspace_id: str) -> None:
         self.db, self.workspace_id = db, workspace_id
@@ -4217,8 +4258,9 @@ class UsageService:
         events = [event for event in records if event.record_stage == "settled"]
         tokens = {name: sum(getattr(event, name) for event in events) for name in (
             "input_tokens", "cached_input_tokens", "cache_creation_input_tokens", "output_tokens", "reasoning_tokens", "total_tokens")}
-        unknown = len(self.db.scalars(self._filtered_query(currency=None, **args)
-            .where(UsageEvent.record_stage == "settled", UsageEvent.cost_status != "non_billable")).all())
+        unknown = self.db.scalar(self._filtered_query(currency=None, **args)
+            .where(UsageEvent.record_stage == "settled", UsageEvent.cost_status != "non_billable")
+            .with_only_columns(func.count(UsageEvent.id)))
         breakdown = {}
         for dimension in ("provider_id", "model_id", "feature", "day"):
             groups = {}
@@ -4229,7 +4271,7 @@ class UsageService:
                 attempts=len(members), total_tokens=sum(event.total_tokens for event in members),
                 unknown_events=sum(event.cost_amount is None for event in members)) for label, members in sorted(groups.items())]
         provider_names = self.resolve_provider_names({event.provider_id for event in records if event.provider_id})
-        return UsageSummary(workspace_id=self.workspace_id, currency=currency, **tokens, attempts=len(events),
+        return UsageSummary(workspace_id=self.workspace_id, currency=currency, **tokens, **_usage_accounting(events), attempts=len(events),
             cost_amount=sum_amounts(event.cost_amount for event in events),
             reserved_amount=sum_amounts(event.reserved_amount for event in records),
             unpriced_events=sum(event.cost_amount is None for event in events), unknown_currency_events=unknown,

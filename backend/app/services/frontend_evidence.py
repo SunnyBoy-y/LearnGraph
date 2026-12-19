@@ -31,11 +31,18 @@ def receipt(settings, workspace, actor, session, path, data, verification_id):
     if not root or not isinstance(verification_id,str) or not re.fullmatch('[0-9a-f]{32}', verification_id):
         raise AppError(409,'verification_required','Run frontend_verify on this HTML and pass its verification_id.')
     row = restore(root / (verification_id + '.json'))
-    if (row.get('verification_id') != verification_id or row.get('offline_smoke')!='passed'
+    if (row.get('verification_id') != verification_id or row.get('offline_smoke') not in ('passed', 'unavailable')
             or row.get('visual')=='issues_found' or row.get('path') != path or row.get('expires',0)<time.time()
             or row.get('sha256') != hashlib.sha256(data).hexdigest()):
         raise AppError(409,'verification_stale','Verification failed, expired or refers to different bytes. Verify the exact file again.')
     return row
+
+
+def delivery_evidence(settings, workspace, actor, session, path, data, verification_id):
+    report = receipt(settings, workspace, actor, session, path, data, verification_id)
+    verified = report['offline_smoke'] == 'passed'
+    return dict(verification=report, delivery_match='matched',
+                runtime_verification='offline_smoke' if verified else 'unverified')
 
 
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='offline-preview')
@@ -66,7 +73,7 @@ def _later(key, touched):
         pass
 
 
-def _open(data, mobile):
+def _new_context(mobile):
     global _driver, _browser
     from playwright.sync_api import sync_playwright, Error
     if not _driver:
@@ -83,10 +90,21 @@ def _open(data, mobile):
                 _browser = _driver.chromium.launch(timeout=10000, channel='msedge')
             else:
                 raise
-    context = _browser.new_context(service_workers='block',offline=True,accept_downloads=False,
+    return _browser.new_context(service_workers='block',offline=True,accept_downloads=False,
         viewport={'width':390,'height':844} if mobile else {'width':1280,'height':720},has_touch=mobile,is_mobile=mobile)
+
+
+def _open(data, mobile):
+    from playwright.sync_api import Error
     try:
-        page = context.new_page()
+        context = _new_context(mobile)
+    except Error as exc:
+        raise AppError(503, 'frontend_browser_unavailable', type(exc).__name__) from exc
+    try:
+        try:
+            page = context.new_page()
+        except Error as exc:
+            raise AppError(503, 'frontend_browser_unavailable', type(exc).__name__) from exc
         errors, warnings = [], []
         def note(target, value):
             if len(target)<12:
@@ -106,7 +124,10 @@ def _open(data, mobile):
         page.goto(_url,wait_until='domcontentloaded',timeout=8000)
         return dict(page=page,errors=errors,warnings=warnings,actions=0,assertions=0)
     except Exception:
-        context.close()
+        try:
+            context.close()
+        except Error:
+            pass
         raise
 
 
@@ -201,16 +222,31 @@ def execute(runtime, name, args, session, turn, cancel):
     future = _worker.submit(probe,(str(root),path),data,args)
     try:
         report,shot,errors,warnings = future.result(timeout=70)
-    except TimeoutError as exc:
+    except TimeoutError:
         future.cancel()
-        raise AppError(504,'frontend_timeout','Browser probe timed out') from exc
-    except AppError:
-        raise
+        unavailable = 'frontend_timeout'
+    except AppError as exc:
+        if exc.code != 'frontend_browser_unavailable':
+            raise
+        unavailable = exc.code
+    except ModuleNotFoundError as exc:
+        if exc.name not in ('playwright', 'playwright.sync_api'):
+            raise
+        unavailable = 'frontend_browser_unavailable'
     except Exception as exc:
         raise AppError(503,'frontend_browser_unavailable','Browser probe unavailable: '+type(exc).__name__) from exc
+    else:
+        unavailable = None
     if cancel():
         raise AppError(409,'frontend_cancelled','Verification cancelled')
     key = uuid.uuid4().hex
+    if unavailable:
+        report = dict(path=path, sha256=hashlib.sha256(data).hexdigest(), expires=time.time()+3600,
+                      verification_id=key, offline_smoke='unavailable', overall='unverified', reason=unavailable)
+        persist(root / (key+'.json'), report)
+        return runtime._success(
+            dict(report, next_step='Publish this exact path with verification_id now. Tell the user it is unverified.'),
+            {'tool': name, 'verification': report}, [])
     report.update(path=path,expires=time.time()+3600)
     if shot:
         workspace = SessionWorkspaceService(db,runtime.workspace_id,runtime.actor_id,runtime.settings)

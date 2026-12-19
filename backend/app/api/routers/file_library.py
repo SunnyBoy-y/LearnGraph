@@ -3,9 +3,10 @@ from fastapi import APIRouter, status
 from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.domain.schemas.common import ActionResponse
 from app.domain.schemas.file_library import (
-    FolderView, FolderWrite, LibraryMove, OrganizationPlan, OrganizationRequest,
+    CleanupRequest, FolderView, FolderWrite, LibraryMove, OrganizationPlan, OrganizationRequest,
 )
 from app.domain.schemas.files import FileView
+from app.services.library_cleanup import LibraryCleanup
 from app.services.file_library import FileLibraryService
 
 router = APIRouter(prefix="/library", tags=["file-library"])
@@ -45,3 +46,13 @@ def preview_organization(payload: OrganizationRequest, db: DB, context: CurrentW
 @router.post("/organize-apply", response_model=list[FileView])
 def apply_organization(payload: OrganizationPlan, db: DB, context: CurrentWorkspace, settings: AppSettings):
     return FileLibraryService(db, context, settings).apply(payload)
+
+
+@router.get('/cleanup')
+def scan_cleanup(db: DB, context: CurrentWorkspace, settings: AppSettings):
+    return LibraryCleanup(db, context, settings).scan()
+
+
+@router.post('/cleanup')
+def clean_files(payload: CleanupRequest, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    return LibraryCleanup(db, context, settings).clean(payload.ids)

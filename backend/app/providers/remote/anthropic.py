@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 
 from app.providers.model_options import ModelCallOptions, ModelCapabilityError
-from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent, ProviderUsage
+from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent, ProviderUsage, read_cache_count
 from app.providers.remote.openai import (
     ProviderHTTPError,
     ProviderResponseError,
@@ -157,18 +157,19 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
     @staticmethod
     def _normalized_usage(usage: dict[str, Any]) -> ProviderUsage:
         uncached = max(0, int(usage.get("input_tokens") or 0))
-        cached = max(0, int(usage.get("cache_read_input_tokens") or 0))
+        result: ProviderUsage = {}
+        cached = read_cache_count(result, usage.get("cache_read_input_tokens")) or 0
         detail = usage.get("cache_creation")
-        parts = {ttl: int(detail[key]) for ttl, key in (
+        parts = {ttl: read_cache_count(result, detail[key]) or 0 for ttl, key in (
             ("5m", "ephemeral_5m_input_tokens"), ("1h", "ephemeral_1h_input_tokens"))
             if isinstance(detail, dict) and detail.get(key) is not None}
-        created = usage.get("cache_creation_input_tokens")
-        created = int(created) if created is not None else sum(parts.values())
-        result: ProviderUsage = {
+        created = read_cache_count(result, usage.get("cache_creation_input_tokens"))
+        created = created if created is not None else sum(parts.values())
+        result.update({
             "input_tokens": uncached + cached + created,
             "output_tokens": max(0, int(usage.get("output_tokens") or 0)),
             "reasoning_tokens": 0,
-        }
+        })
         if usage.get("cache_read_input_tokens") is not None:
             result["cached_input_tokens"] = cached
         if usage.get("cache_creation_input_tokens") is not None or parts:
@@ -193,6 +194,8 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
             **(usage.get("cache_creation") or {}),
         }}
         self.last_usage = self._normalized_usage({**native, **usage, **merged})
+        if previous.get("cache_conflict"):
+            self.last_usage["cache_conflict"] = True
 
     # Date suffixes such as -20250514 are not minor model versions.
     _MODEL_VERSION_RE = re.compile(r"^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d{1,2})(?!\d))?")

@@ -162,6 +162,7 @@ import {
 } from "./balance-query";
 import { ImportProviderPopover } from "./provider-import-popover";
 import { ProviderBalanceStatus } from "./provider-balance-status";
+import { ProviderSub2Api } from "./provider-sub2api";
 import { parseModelIds } from "./provider-model-input";
 import type {
   CodexDeviceLoginStart,
@@ -1602,6 +1603,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             {translateUi("能力探测", "Probe capabilities")}
                           </Button>
                         ) : null}
+                        {isModelProvider && <ProviderSub2Api compact provider={provider} />}
                         {supportsBalance ? (
                           <Button
                             disabled={
@@ -4565,6 +4567,7 @@ export function ModelCapabilitiesDialog({
               </section>
               <section className="space-y-2.5 border-t pt-5" aria-labelledby="provider-balance-title">
                 <ProviderBalanceStatus providerId={provider.id} />
+                <ProviderSub2Api provider={provider} />
                 <Collapsible>
                   <CollapsibleTrigger className="group flex min-h-9 w-full items-center gap-2 rounded-md px-1 py-1 text-left text-sm hover:bg-muted" type="button">
                     <ChevronRight className="size-4 shrink-0 group-data-[state=open]:rotate-90" />

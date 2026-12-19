@@ -290,8 +290,9 @@ class SessionWorkspaceService:
         else:
             entry.sandbox_session_id = sandbox_session_id or entry.sandbox_session_id
             entry.role = role
+            if entry.blob_sha256 != blob.sha256 or file_id:
+                entry.file_id = file_id
             entry.blob_sha256 = blob.sha256
-            entry.file_id = file_id or entry.file_id
             entry.size_bytes = blob.size_bytes
             entry.mime_type = mime
             entry.source = source

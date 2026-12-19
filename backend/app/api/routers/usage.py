@@ -27,6 +27,7 @@ from app.providers.models_dev import (
     refresh_snapshot,
     snapshot_status,
 )
+from app.providers import litellm_prices
 from app.services import alert_email
 from app.services.billing import BillingService
 from app.services.management import UsageService
@@ -118,13 +119,30 @@ def clear_usage_events(
 @router.get("/price-catalog", response_model=list[PriceCatalogItem])
 def list_price_catalog(db: DB, context: CurrentWorkspace, currency: Literal["USD", "CNY"] = "USD") -> list[PriceCatalogItem]:
     del db, context
-    return [PriceCatalogItem.model_validate(item) for item in pricing_entries() if item["currency"] == currency]
+    entries = pricing_entries()
+    if currency == "USD":
+        entries = [*entries, *litellm_prices.snapshot()["entries"]]
+    return [PriceCatalogItem.model_validate(item) for item in entries if item["currency"] == currency]
 
 
 @router.get("/models-dev", response_model=ModelsDevSnapshotStatus)
 def models_dev_status(db: DB, context: CurrentWorkspace) -> ModelsDevSnapshotStatus:
     del db, context
-    return ModelsDevSnapshotStatus.model_validate(snapshot_status())
+    supplementary = litellm_prices.snapshot()
+    return ModelsDevSnapshotStatus.model_validate({
+        **snapshot_status(), "litellm_fetched_at": supplementary["fetched_at"],
+        "litellm_tariffs": len(supplementary["entries"]),
+    })
+
+
+@router.post("/litellm/refresh")
+def refresh_litellm(context: CurrentWorkspace, admin: SystemAdminContext) -> dict[str, int]:
+    context.require_permission("workspace.write")
+    try:
+        litellm_prices.refresh()
+    except Exception as exc:
+        raise AppError(502, "litellm_refresh_failed", "LiteLLM 目录更新失败，已保留上次成功同步的价格") from exc
+    return {"tariffs": len(litellm_prices.snapshot()["entries"])}
 
 
 @router.post("/models-dev/refresh", response_model=ModelsDevSnapshotStatus)

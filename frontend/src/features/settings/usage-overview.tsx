@@ -49,6 +49,7 @@ import {
   formatDisplayMoney,
   formatExactMoney,
   formatFeatureLabel,
+  formatRateMoney,
   resolveProviderInfo,
 } from "./usage-formatting";
 import {
@@ -233,7 +234,7 @@ function OverviewBody({
   return (
     <div className="space-y-4">
       <section aria-label="核心指标" className={cn(USAGE_CARD_CLASS, "overflow-hidden")}>
-        <div className="grid gap-x-8 gap-y-5 p-5 sm:grid-cols-2">
+        <div className="grid grid-cols-2 gap-x-4 gap-y-5 p-5 lg:grid-cols-4">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
               <span>已记录费用</span>
@@ -268,7 +269,9 @@ function OverviewBody({
               </TooltipContent>
             </Tooltip>
             <p className="mt-1 text-xs text-muted-foreground">
-              {hasAnomalies ? "不含未知费用" : "已完成全部费用核算"}
+              {data.provider_reported_requests
+                ? `含上游账单 ${formatRateMoney(data.provider_reported_amount, data.currency)}`
+                : hasAnomalies ? "不含未知费用" : "已核算金额"}
             </p>
           </div>
 
@@ -284,27 +287,28 @@ function OverviewBody({
                 {formatExactMoney(data.reserved_amount, data.currency)}
               </TooltipContent>
             </Tooltip>
-            <p className="mt-1 text-xs text-muted-foreground">含未核实及执行中调用的占用</p>
+            <p className="mt-1 text-xs text-muted-foreground">执行中与待核实预留</p>
           </div>
 
           <div className="min-w-0">
             <p className="text-xs font-medium text-muted-foreground">模型调用</p>
             <Tooltip>
               <TooltipTrigger asChild>
-                <p className="mt-1 w-fit text-lg font-semibold tracking-tight tabular-nums sm:text-xl">
+                <p className="mt-1.5 w-fit text-2xl font-semibold tracking-tight tabular-nums sm:text-[28px]">
                   {formatCompactCount(data.attempts)}
                   <span className="ml-1 text-xs font-normal text-muted-foreground">次</span>
                 </p>
               </TooltipTrigger>
               <TooltipContent>{data.attempts.toLocaleString("en-US")} 次已结算调用</TooltipContent>
             </Tooltip>
+            <p className="mt-1 text-xs text-muted-foreground">含重试 · 已结算</p>
           </div>
 
           <div className="min-w-0">
             <p className="text-xs font-medium text-muted-foreground">Token 消耗</p>
             <Tooltip>
               <TooltipTrigger asChild>
-                <p className="mt-1 w-fit text-lg font-semibold tracking-tight tabular-nums sm:text-xl">
+                <p className="mt-1.5 w-fit text-2xl font-semibold tracking-tight tabular-nums sm:text-[28px]">
                   {formatCompactTokens(data.total_tokens)}
                 </p>
               </TooltipTrigger>
@@ -314,19 +318,14 @@ function OverviewBody({
                   {translateUi("输入", "Input")} {data.input_tokens.toLocaleString("en-US")} · 输出{" "}
                   {data.output_tokens.toLocaleString("en-US")}
                 </p>
-                {data.cached_input_tokens > 0 ||
-                data.cache_creation_input_tokens > 0 ||
-                data.reasoning_tokens > 0 ? (
-                  <p className="opacity-85">
-                    缓存读 {data.cached_input_tokens.toLocaleString("en-US")} · 缓存写{" "}
-                    {data.cache_creation_input_tokens.toLocaleString("en-US")} · 推理{" "}
-                    {data.reasoning_tokens.toLocaleString("en-US")}
-                  </p>
-                ) : null}
+                {data.reasoning_tokens > 0 && <p>其中推理 {data.reasoning_tokens.toLocaleString("en-US")}</p>}
               </TooltipContent>
             </Tooltip>
+            <p className="mt-1 text-xs text-muted-foreground">入 {formatCompactTokens(data.input_tokens)} · 出 {formatCompactTokens(data.output_tokens)}</p>
           </div>
         </div>
+
+        {data.cache_reported_requests !== undefined && <AccountingDetails data={data} />}
 
         {hasAnomalies ? (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted/20 px-5 py-2.5 text-xs">
@@ -372,6 +371,77 @@ function OverviewBody({
         historicalNames={historicalNames}
         onDrillDownFilter={onDrillDownFilter}
       />
+    </div>
+  );
+}
+
+function AccountingDetails({ data }: { data: UsageSummary }) {
+  const reports = data.cache_reported_requests ?? 0;
+  const input = data.cache_input_tokens ?? 0;
+  const read = data.cache_read_tokens ?? 0;
+  const ratio = input ? read / input : null;
+  const parts = data.cost_components ?? {};
+  const labels = [
+    ["input", "普通输入", "bg-indigo-500"],
+    ["output", "输出", "bg-sky-500"],
+    ["cache_read", "缓存读取", "bg-teal-500"],
+    ["cache_write", "缓存写入", "bg-amber-500"],
+    ["fixed_per_call", "按次", "bg-violet-400"],
+    ["unit", "其他单位", "bg-slate-400"],
+  ].filter(([key]) => parts[key] !== undefined && (Number(parts[key]) > 0 || key !== "fixed_per_call"));
+  const total = labels.reduce((sum, [key]) => sum + Number(parts[key]), 0);
+  return (
+    <div className="grid divide-y border-t md:grid-cols-2 md:divide-x md:divide-y-0">
+      <section aria-label="缓存命中" className="space-y-3 p-5 tabular-nums">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="text-sm font-semibold">缓存命中率 <span className="text-xs font-normal text-muted-foreground">按输入 Token</span></h3>
+          <strong className="text-xl font-semibold">{ratio === null ? "未上报" : `${(ratio * 100).toFixed(1)}%`}</strong>
+        </div>
+        <div className="h-2 overflow-hidden rounded-full bg-muted">
+          <div className="h-full rounded-full bg-teal-500" style={{ width: `${(ratio ?? 0) * 100}%` }} />
+        </div>
+        <dl className="grid grid-cols-2 gap-3 text-xs">
+          <div>
+            <dt className="text-muted-foreground">缓存读取 / 样本输入</dt>
+            <dd className="mt-1 font-medium" title={`${read} / ${input}`}>
+              {reports ? `${formatCompactTokens(read)} / ${formatCompactTokens(input)}` : "—"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground">缓存写入</dt>
+            <dd className="mt-1 font-medium" title={String(data.cache_write_tokens ?? "")}>
+              {data.cache_write_reports ? formatCompactTokens(data.cache_write_tokens ?? 0) : "未上报"}
+            </dd>
+          </div>
+        </dl>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {reports ? `${reports.toLocaleString()} 次上报读取，其中 ${data.cache_hit_requests?.toLocaleString()} 次命中` : "暂无可核实的缓存读取样本"}
+          {data.cache_invalid_requests ? ` · 已排除 ${data.cache_invalid_requests} 次数据冲突` : ""}
+        </p>
+      </section>
+      <section aria-label="费用分项" className="space-y-3 p-5 tabular-nums">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="text-sm font-semibold leading-7">费用分项</h3>
+          <span className="text-xs text-muted-foreground">{data.component_requests?.toLocaleString()} 次有分项 · {data.currency}</span>
+        </div>
+        {labels.length ? <>
+          <div className="flex h-2 overflow-hidden rounded-full bg-muted">
+            {total > 0 && labels.map(([key, , color]) => (
+              <span key={key} className={color} style={{ width: `${Number(parts[key]) / total * 100}%` }} />
+            ))}
+          </div>
+          <dl className="grid grid-cols-1 gap-x-5 gap-y-2 text-xs sm:grid-cols-2">
+            {labels.map(([key, label, color]) => (
+              <div key={key} className="flex flex-wrap items-center justify-between gap-1">
+                <dt className="flex items-center gap-1.5 text-muted-foreground"><span className={cn("size-2 rounded-full", color)} />{label}</dt>
+                {((key === "cache_write" && !data.cache_write_reports) || (key === "cache_read" && !reports)) && !Number(parts[key])
+                  ? <dd className="text-muted-foreground">—</dd>
+                  : <dd className="break-all font-medium" title={formatExactMoney(parts[key], data.currency)}>{formatRateMoney(parts[key], data.currency)}</dd>}
+              </div>
+            ))}
+          </dl>
+        </> : <p className="text-xs text-muted-foreground">所选记录暂无可核对的费用分项</p>}
+      </section>
     </div>
   );
 }

@@ -65,7 +65,6 @@ def execute_prompt(service,task,run,session_factory):
         raise AppError(503,'scheduled_model_unavailable','Configure an available model before running prompt tasks')
     # Every request/tool result remains in normal chat messages/parts. Do not
     # make an acknowledgement-only model call or bypass billing/permissions.
-    chat._build_fast_preface_provider=lambda:None
     started=utc_now()
     stop=threading.Event()
     cancelled=threading.Event()

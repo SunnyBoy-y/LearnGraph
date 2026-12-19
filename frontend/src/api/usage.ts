@@ -52,6 +52,9 @@ export function getModelsDevStatus(scope = currentScope(), signal?: AbortSignal)
 export function refreshModelsDevSnapshot(scope = currentScope()): Promise<ModelsDevStatus> {
   return apiClient.post("/usage/models-dev/refresh", undefined, options(scope));
 }
+export function refreshLiteLLMPrices(scope = currentScope()): Promise<{ tariffs: number }> {
+  return apiClient.post("/usage/litellm/refresh", undefined, options(scope));
+}
 export function listManualPrices(scope = currentScope(), signal?: AbortSignal): Promise<ManualPrice[]> {
   return apiClient.get("/usage/manual-prices", options(scope, signal));
 }

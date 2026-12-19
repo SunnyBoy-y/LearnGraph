@@ -139,7 +139,8 @@ class Control:
         snapshot = dict(paths=self.paths[:48], entry=self.entry, phase=self.phase,
                         turn=self.turn, calls=self.count, tokens=self.tokens,
                         elapsed_s=round(time.monotonic()-self.started, 2), updated=time.time(),
-                        last_verified=(self.report or {}).get('verification_id'), published=self.published)
+                        last_verified=self.report.get('verification_id') if self.report and self.report.get('offline_smoke') == 'passed' else None,
+                        published=self.published)
         try:
             persist(self.directory / 'task.json', snapshot)
         except OSError:
@@ -183,6 +184,8 @@ class Control:
         if self.report:
             r = self.report
             trace['execution']['verification'] = r
+            if r.get('offline_smoke') == 'unavailable':
+                return text + '\n\n浏览器检查未完成，HTML 运行效果尚未验证。'
             status = '通过' if r.get('offline_smoke') == 'passed' else '未通过'
             return text + f"\n\n验收记录：离线冒烟{status}，错误 {r.get('error_count',0)}，警告 {r.get('warning_count',0)}；视觉：{r.get('visual')}；交互：{r.get('interaction')}。完整流程和持续性能未验收。"
         if self.published and self.published.lower().endswith(('.html','.htm')):

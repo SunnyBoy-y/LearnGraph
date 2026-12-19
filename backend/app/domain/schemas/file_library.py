@@ -54,3 +54,7 @@ class OrganizationEntry(OrganizationSuggestion):
 
 class OrganizationPlan(BaseModel):
     items: list[OrganizationEntry] = Field(min_length=1, max_length=50)
+
+
+class CleanupRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=2000)

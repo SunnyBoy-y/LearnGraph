@@ -1107,6 +1107,17 @@ class UsageSummary(BaseModel):
     reasoning_tokens: int
     total_tokens: int
     attempts: int
+    cache_reported_requests: int = 0
+    cache_hit_requests: int = 0
+    cache_input_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_write_reports: int = 0
+    cache_invalid_requests: int = 0
+    cost_components: dict[str, Money] = Field(default_factory=dict)
+    component_requests: int = 0
+    provider_reported_amount: Money = "0"
+    provider_reported_requests: int = 0
     cost_amount: Money
     reserved_amount: Money = "0"
     unpriced_events: int
@@ -1190,6 +1201,8 @@ class PriceCatalogItem(BaseModel):
 
 
 class ModelsDevSnapshotStatus(BaseModel):
+    litellm_fetched_at: str | None = None
+    litellm_tariffs: int = 0
     source: str
     origin: str
     fetched_at: str | None

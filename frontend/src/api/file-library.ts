@@ -32,3 +32,16 @@ export const deleteLibraryFolder = (id: string) => apiClient.delete(`${root}/fol
 export const moveLibraryFiles = (fileIds: string[], folderId: string | null) => apiClient.post<FileRecord[]>(`${root}/move`, { file_ids: fileIds, folder_id: folderId });
 export const previewLibraryOrganization = (request: OrganizationRequest) => apiClient.post<{ items: OrganizationEntry[] }>(`${root}/organize-preview`, request, { timeoutMs: 180_000 });
 export const applyLibraryOrganization = (items: OrganizationEntry[]) => apiClient.post<FileRecord[]>(`${root}/organize-apply`, { items });
+
+export interface CleanupFile {
+  id: string;
+  kind: 'work' | 'orphan';
+  size_bytes: number;
+  name: string;
+  session: string | null;
+}
+
+export const scanLibrary = () => apiClient.get<CleanupFile[]>(`${root}/cleanup`);
+export const cleanLibrary = (ids: string[]) => apiClient.post<{
+  count: number; released_bytes: number; pending: number;
+}>(`${root}/cleanup`, { ids }, { timeoutMs: 120_000 });

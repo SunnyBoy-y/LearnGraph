@@ -25,7 +25,7 @@ import type { BillingCurrency, UsageEvent, UsageSummary } from "@/types/usage";
 import { BudgetPanel } from "./usage-budget";
 import { CatalogPanel } from "./usage-catalog";
 import { UsageEventsPanel, type EventAnomalyMode } from "./usage-events";
-import { saveCsv } from "./usage-formatting";
+import { cacheEvidence, saveCsv } from "./usage-formatting";
 import { UsageOverviewPanel } from "./usage-overview";
 
 const PAGE_SIZE = 100;
@@ -111,6 +111,7 @@ function UsageWindow({
 
   const [filters, setFilters] = useState<UsageFilters>({});
   const [page, setPage] = useState(0);
+  const [priceTarget, setPriceTarget] = useState<UsageEvent>();
   const [anomalyMode, setAnomalyMode] = useState<EventAnomalyMode>("all");
   const [archived, setArchived] = useState<"exclude" | "include" | "only">("exclude");
   const [exporting, setExporting] = useState(false);
@@ -221,6 +222,8 @@ function UsageWindow({
           "unknown_events",
           "tokens",
           "attempts",
+          "cache_reported_requests", "cache_hit_requests", "cache_input_tokens",
+          "cache_read_tokens", "cache_write_tokens", "cache_invalid_requests", "cost_components",
         ],
         [
           scope.workspaceId,
@@ -231,6 +234,8 @@ function UsageWindow({
           data.unpriced_events,
           data.total_tokens,
           data.attempts,
+          data.cache_reported_requests, data.cache_hit_requests, data.cache_input_tokens,
+          data.cache_read_tokens, data.cache_write_tokens, data.cache_invalid_requests, JSON.stringify(data.cost_components),
         ],
         [
           "dimension",
@@ -296,6 +301,7 @@ function UsageWindow({
             "input_tokens",
             "cached_input_tokens",
             "cache_write_tokens",
+            "cache_status", "cost_components", "token_multiplier", "remote_request_id",
             "output_tokens",
             "reasoning_tokens",
             "attempt",
@@ -315,8 +321,12 @@ function UsageWindow({
             row.cost_status,
             row.amount_source,
             row.input_tokens,
-            row.cached_input_tokens,
-            row.cache_creation_input_tokens,
+            cacheEvidence(row).read,
+            cacheEvidence(row).write,
+            cacheEvidence(row).invalid ? "invalid" : row.usage_units?.cache_status ?? "",
+            JSON.stringify(row.pricing_snapshot?.cost_components ?? null),
+            String(row.pricing_snapshot?.token_multiplier ?? ""),
+            String(row.pricing_snapshot?.remote_request_id ?? ""),
             row.output_tokens,
             row.reasoning_tokens,
             row.attempt,
@@ -407,7 +417,10 @@ function UsageWindow({
               ? "bg-muted font-medium text-foreground"
               : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
           )}
-          onClick={() => onViewChange(view === "catalog" ? "overview" : "catalog")}
+          onClick={() => {
+            setPriceTarget(undefined);
+            onViewChange(view === "catalog" ? "overview" : "catalog");
+          }}
           type="button"
         >
           <SlidersHorizontal className="size-3.5" />
@@ -484,7 +497,10 @@ function UsageWindow({
           }}
           onCurrencyChange={handleCurrencyChange}
           onExportEvents={() => void exportEvents()}
-          onOpenCatalog={() => onViewChange("catalog")}
+          onOpenCatalog={(row) => {
+            setPriceTarget(row);
+            onViewChange("catalog");
+          }}
           onPageChange={setPage}
           onResetAdvancedFilters={resetAdvancedFilters}
           onUpdateDateRange={updateDateRange}
@@ -499,6 +515,7 @@ function UsageWindow({
 
       {view === "catalog" ? (
         <CatalogPanel
+          priceTarget={priceTarget}
           canManage={canManage}
           canRefresh={canRefresh}
           historicalProviderNames={knownProviderNames}

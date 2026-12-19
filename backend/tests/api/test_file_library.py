@@ -245,3 +245,61 @@ def test_file_library_additive_migration_is_idempotent():
         assert "file_library_folders" in inspect(connection).get_table_names()
         assert "ix_files_folder_id" in {item["name"] for item in inspect(connection).get_indexes("files")}
     engine.dispose()
+
+
+def test_library_cleanup_rechecks_and_preserves_publications(client, library):
+    from datetime import timedelta
+    from app.core.config import get_settings
+    from app.domain.models import ChatSession, ContentBlob, Project, SessionWorkspaceEntry, Workspace, utc_now
+    from app.services.session_workspace import SessionWorkspaceService
+
+    headers, workspace = library
+    settings = get_settings()
+    with SessionLocal() as db:
+        actor = db.get(Workspace, workspace).owner_user_id
+        service = SessionWorkspaceService(db, workspace, actor, settings)
+        project = Project(workspace_id=workspace, title='Video')
+        db.add(project)
+        db.flush()
+        chats = [ChatSession(workspace_id=workspace, title=f'Chat {i}', project_id=project.id if i < 2 else None) for i in range(3)]
+        db.add_all(chats)
+        db.flush()
+        for i, chat in enumerate(chats):
+            service.publish_path(chat_session_id=chat.id, path=f'report{i}.txt', data=b'report')
+        service.put_bytes(chat_session_id=chats[0].id, path='script.py', data=b'print(1)')
+        service.put_bytes(chat_session_id=chats[0].id, path='shared.py', data=b'report')
+        service.put_bytes(chat_session_id=chats[0].id, path='frame.png', data=b'frame')
+        db.commit()
+        session_id = chats[0].id
+    assert client.get(f'{ROOT}/cleanup', headers=headers).json() == []
+    with SessionLocal() as db:
+        for model in (SessionWorkspaceEntry, ContentBlob):
+            db.query(model).filter_by(workspace_id=workspace).update({'updated_at': utc_now() - timedelta(days=8)})
+        db.commit()
+    files = client.get('/api/v1/files', headers=headers).json()
+    assert len(files) == 1
+    assert {item['title'] for item in files[0]['directories']} == {'Chat 2', 'Video'}
+    scan = client.get(f'{ROOT}/cleanup', headers=headers).json()
+    assert {item['name'] for item in scan} == {'script.py', 'frame.png'}
+    with SessionLocal() as db:
+        service = SessionWorkspaceService(db, workspace, actor, settings)
+        service.publish_path(chat_session_id=session_id, path='saved.png', data=b'frame')
+    assert client.post(f'{ROOT}/cleanup', headers=headers, json={'ids': [item['id'] for item in scan]}).status_code == 409
+    scan = client.get(f'{ROOT}/cleanup', headers=headers).json()
+    assert [item['name'] for item in scan] == ['script.py']
+    result = client.post(f'{ROOT}/cleanup', headers=headers, json={'ids': [scan[0]['id']]})
+    assert result.json()['released_bytes'] == 8
+    assert client.get(f'{ROOT}/cleanup', headers=headers).json() == []
+    with SessionLocal() as db:
+        service = SessionWorkspaceService(db, workspace, actor, settings)
+        assert service.materialize_bytes(session_id, 'outputs/saved.png') == b'frame'
+
+
+def test_same_upload_reuses_physical_file(client, library):
+    from app.core.config import get_settings
+
+    headers, workspace = library
+    first = upload(client, headers, 'repeat.txt', b'same data')
+    again = upload(client, headers, 'repeat.txt', b'same data')
+    assert first['id'] == again['id']
+    assert len(list((get_settings().storage_root / workspace).glob('*repeat.txt'))) == 1

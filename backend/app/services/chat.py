@@ -208,11 +208,6 @@ ACTIVITY_SUMMARY_USAGE_FEATURE = "chat_session_activity_summary"
 DICTATION_CLEANUP_USAGE_FEATURE = "chat_dictation_cleanup"
 VISION_DESCRIBE_USAGE_FEATURE = "chat_vision_describe"
 VISION_DESCRIBE_MAX_CHARS = 4_000
-# A short, optional first response for Agent mode.  It is persisted as a
-# normal text part so the canvas can render it while the full generation runs.
-FAST_PREFACE_PART_KIND = "fast_preface"
-FAST_PREFACE_MAX_CHARS = 240
-FAST_PREFACE_MAX_INPUT_CHARS = 8_000
 # Agent tool-round count is intentionally unbounded: research-style Agent
 # turns may need many search/tool cycles before a final answer.  Safety
 # against runaway loops comes only from the shared remote-stream attempt
@@ -1035,183 +1030,21 @@ class ChatService:
             {"provider_id": self.model_provider.provider_id},
         )
 
-    def _build_fast_preface_provider(self) -> ModelProviderPort | None:
-        """Return a usable provider for the optional quick Agent preface."""
-
-        if not getattr(getattr(self, "settings", None), "agent_fast_preface_enabled", False):
-            return None
-        provider = getattr(self, "model_provider", None)
-        if provider is None:
-            return None
-        if not str(getattr(provider, "model_id", "") or "").strip():
-            return None
-        if not str(getattr(provider, "provider_id", "") or "").strip():
-            return None
-        if not callable(getattr(provider, "stream_chat", None)):
-            return None
-        return provider
-
-    @staticmethod
-    def _fast_preface_part_snapshot(record: MessagePartRecord) -> dict[str, Any]:
-        return {
-            "id": record.id,
-            "type": record.part_type,
-            "status": record.status,
-            "content": record.content,
-            "sequence": record.ordinal,
-            "data": record.data or {},
-        }
-
-    def _stream_fast_preface(
-        self,
-        *,
-        session_id: str,
-        message_id: str,
-        message_version_id: str,
-        user_content: str,
-        history_before_message_id: str | None,
-        ordinal: int,
-        sequence: int,
-        cancelled: Callable[[], bool],
-    ):
-        """Stream a bounded, no-tools Agent preface when a provider is ready.
-
-        The part is created only after the first non-empty delta.  A missing
-        provider or an upstream failure therefore degrades to the regular
-        generation without leaving an empty bubble or stream events behind.
-        """
-
-        provider = self._build_fast_preface_provider()
-        start_sequence = int(sequence)
-        next_sequence = start_sequence
-        if provider is None:
-            return None, "", start_sequence
-        if cancelled():
-            raise _GenerationCancellationRequested()
-
-        stream = None
-        quote = None
-        attempt_started = time.monotonic()
-        record: MessagePartRecord | None = None
-        chunks: list[str] = []
-        part_data = {"kind": FAST_PREFACE_PART_KIND}
-        try:
-            # This is an acknowledgement, not a second full answer. Keep its
-            # context bounded and use the current request only so a long chat
-            # history does not make the quick lane slower than the main turn.
-            preface_prompt = (
-                "先别急着给完整答案。像真人私教一样用一句大白话自然开个头，点明接下来怎么带用户处理这件事"
-                "（不超过 40 个汉字，别用“好的，我将为您…”这种客服腔，也别列清单）。"
-                f"用户请求：\n{user_content[:FAST_PREFACE_MAX_INPUT_CHARS]}"
-            )
-            messages = [ProviderChatMessage(role="user", content=preface_prompt)]
-            quote = self._preflight_model_call(
-                self._structured_billing_input(messages),
-                "chat_fast_preface",
-            )
-            # Release any read/write transaction before waiting on the remote model stream.
-            self.db.commit()
-            from app.services.tagged_output import route_tagged_output
-            stream = route_tagged_output(provider.stream_chat(messages, tools=None))
-
-            for provider_event in self._yield_without_write_lock(stream):
-                if cancelled():
-                    raise _GenerationCancellationRequested()
-                if provider_event.type != "text_delta" or not provider_event.content:
-                    continue
-                remaining = FAST_PREFACE_MAX_CHARS - sum(len(chunk) for chunk in chunks)
-                if remaining <= 0:
-                    break
-                text = str(provider_event.content)[:remaining]
-                if not text:
-                    break
-                if record is None:
-                    record = self.message_parts.add(
-                        MessagePartRecord(
-                            workspace_id=self.workspace_id,
-                            message_version_id=message_version_id,
-                            ordinal=int(ordinal),
-                            part_type="text",
-                            status="streaming",
-                            content="",
-                            data=part_data,
-                        )
-                    )
-                    started = self._append_event(
-                        session_id=session_id,
-                        message_id=message_id,
-                        message_version_id=message_version_id,
-                        part_id=record.id,
-                        sequence=next_sequence,
-                        event_type="part.started",
-                        payload={
-                            "part": self._fast_preface_part_snapshot(record)
-                        },
-                    )
-                    next_sequence += 1
-                    yield self._encode_event(started)
-                record.content += text
-                chunks.append(text)
-                delta = self._append_event(
-                    session_id=session_id,
-                    message_id=message_id,
-                    message_version_id=message_version_id,
-                    part_id=record.id,
-                    sequence=next_sequence,
-                    event_type="part.delta",
-                    payload={
-                        "part": self._fast_preface_part_snapshot(record),
-                        "delta": text,
-                    },
-                )
-                next_sequence += 1
-                yield self._encode_event(delta)
-        except _GenerationCancellationRequested:
-            raise
-        except Exception:
-            logger.warning("fast Agent preface degraded", exc_info=True)
-        finally:
-            close = getattr(stream, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except Exception:
-                    logger.debug("fast Agent preface stream close failed", exc_info=True)
-            if quote is not None:
-                try:
-                    usage = dict(getattr(provider, "last_usage", {}) or {})
-                    self.billing.record_usage(
-                        quote,
-                        input_tokens=int(usage.get("input_tokens") or 0),
-                        output_tokens=int(usage.get("output_tokens") or 0),
-                        cached_input_tokens=int(usage.get("cached_input_tokens") or 0),
-                        cache_creation_input_tokens=int(
-                            usage.get("cache_creation_input_tokens") or 0
-                        ),
-                        reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
-                        attempt=1,
-                        latency_ms=int((time.monotonic() - attempt_started) * 1000),
-                        usage_reported=bool(usage), usage_units=usage,
-                    )
-                    self.db.commit()
-                except Exception:
-                    logger.warning("fast Agent preface usage recording failed", exc_info=True)
-
-        if record is None or not chunks:
-            return None, "", start_sequence
-        record.status = "completed"
-        completed = self._append_event(
-            session_id=session_id,
-            message_id=message_id,
-            message_version_id=message_version_id,
-            part_id=record.id,
-            sequence=next_sequence,
-            event_type="part.completed",
-            payload={"part": self._fast_preface_part_snapshot(record)},
+    def _publish_commentary(self, content, *, session_id, message_id, version_id, ordinal, sequence, parts):
+        record = self.message_parts.add(MessagePartRecord(
+            workspace_id=self.workspace_id, message_version_id=version_id,
+            ordinal=ordinal, part_type="text", status="completed",
+            content=content, data={"kind": "commentary"},
+        ))
+        parts.append(record)
+        event = self._append_event(
+            session_id=session_id, message_id=message_id, message_version_id=version_id,
+            part_id=record.id, sequence=sequence, event_type="part.completed",
+            payload={"part": self._part_snapshot(
+                record.id, "text", record.status, content, record.data, sequence=ordinal,
+            )},
         )
-        next_sequence += 1
-        yield self._encode_event(completed)
-        return record, "".join(chunks), next_sequence
+        return self._encode_event(event)
 
     def voice_context_snapshot(
         self,
@@ -2076,6 +1909,7 @@ class ChatService:
                     reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
                     attempt=1,
                     latency_ms=latency_ms,
+                    remote_request_id=getattr(vision, "last_request_id", None),
                     usage_reported=bool(usage), usage_units=usage,
                 )
                 usage_events.append(usage_event.id)
@@ -4017,7 +3851,10 @@ class ChatService:
         )
         if agent_mode_enabled:
             agent_rules = [AGENT_OUTCOME_POLICY,
-                "用工具前可用一句话说明要做什么；严格格式、即时消息和后台执行略过播报。完成并验证能交付的工作再回答。",
+                "简单问题直接回答。复杂任务可在调用工具前简短说明具体打算核查什么、为什么，然后继续执行。",
+                "仅在有证据支持的新发现、方案变化或实际阻碍值得用户了解时同步进展。区分计划与已执行的操作。",
+                "没有新增信息就安静执行。不要为了回应速度或等待时长发送客套话、重复计划或虚构进度。",
+                "严格格式、即时消息和后台执行略过播报。完成并验证能交付的工作再给出最终回答。",
                 "引用或修改此前的文件和图片时，先定位真实 file_id；不要按文字猜测重建。跨会话文件仅在明确授权时读取。",
                 "批量、可复现的本地操作优先使用已授权的批处理工具，少量操作直接调用。",
             ]
@@ -4055,6 +3892,7 @@ class ChatService:
                 'Follow-up delivery: inspect existing sources first, preserve work, package rather than rewrite. '
                 'Use current chat attachments unless external sending was explicitly authorized. '
                 'Use frontend_build for module projects. HTML requires frontend_verify then publish the same path with verification_id. '
+                'If offline_smoke is unavailable, publish with the returned verification_id and label the isolated preview unverified. '
                 'Report only measured checks, distinguish console errors/warnings, interactions, visual review, FPS/p95, '
                 'full lifecycle, offline and untested items. A screenshot or boot alone is not acceptance. '
                 'Short-lived commands cannot keep servers alive; use persistent preview/jobs.'
@@ -9790,6 +9628,7 @@ class ChatService:
                     reasoning_tokens=int(attempt_usage.get("reasoning_tokens") or 0),
                     attempt=attempt_no,
                     latency_ms=int((time.monotonic() - started_at) * 1000),
+                    remote_request_id=getattr(self.model_provider, "last_request_id", None),
                     usage_reported=bool(attempt_usage), usage_units=attempt_usage,
                 )
                 # A structured model attempt may be billable even when its JSON
@@ -10185,6 +10024,7 @@ class ChatService:
                 reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
                 attempt=1,
                 latency_ms=latency_ms,
+                remote_request_id=getattr(self.model_provider, "last_request_id", None),
                 usage_reported=bool(usage), usage_units=usage,
             )
             usage_event_id = usage_event.id
@@ -10450,6 +10290,7 @@ class ChatService:
                 reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
                 attempt=1,
                 latency_ms=latency_ms,
+                remote_request_id=getattr(self.model_provider, "last_request_id", None),
                 usage_reported=bool(usage), usage_units=usage,
             )
             usage_event_id = usage_event.id
@@ -10696,6 +10537,7 @@ class ChatService:
                 reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
                 attempt=1,
                 latency_ms=latency_ms,
+                remote_request_id=getattr(self.model_provider, "last_request_id", None),
                 usage_reported=bool(usage), usage_units=usage,
             )
             # A real Provider call is billable even if validation fails.
@@ -11419,6 +11261,7 @@ class ChatService:
                 reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
                 attempt=1,
                 latency_ms=latency_ms,
+                remote_request_id=getattr(self.model_provider, "last_request_id", None),
                 usage_reported=bool(usage), usage_units=usage,
             )
             usage_event_id = usage_event.id
@@ -11748,6 +11591,7 @@ class ChatService:
                 attempt=1,
                 latency_ms=int((time.monotonic() - started) * 1000),
                 usage_reported=bool(usage),
+                remote_request_id=getattr(self.model_provider, "last_request_id", None),
                 usage_units=usage,
             )
             self.db.commit()
@@ -13942,7 +13786,6 @@ class ChatService:
             )
         )
         next_ordinal += 1
-        preface_records: list[MessagePartRecord] = []
         self.db.add(
             MessageControl(
                 workspace_id=self.workspace_id,
@@ -14052,17 +13895,6 @@ class ChatService:
                             sequence=source_record.ordinal,
                         )
                     )
-                parts.extend(
-                    self._part_snapshot(
-                        record.id,
-                        record.part_type,
-                        record.status,
-                        record.content,
-                        record.data,
-                        sequence=record.ordinal,
-                    )
-                    for record in preface_records
-                )
                 parts.append(
                     self._part_snapshot(
                         text_record.id,
@@ -14107,6 +13939,7 @@ class ChatService:
                     reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
                     attempt=active_attempt_no,
                     latency_ms=int((time.monotonic() - active_started_at) * 1000),
+                    remote_request_id=getattr(self.model_provider, "last_request_id", None),
                     usage_reported=bool(usage), usage_units=usage,
                 )
                 active_usage_recorded = True
@@ -14229,22 +14062,6 @@ class ChatService:
                     )
                     sequence += 1
                     yield self._encode_event(compacted)
-                if retry_agent_mode:
-                    preface_result = yield from self._stream_fast_preface(
-                        session_id=session_id,
-                        message_id=message.id,
-                        message_version_id=version.id,
-                        user_content=parent.content,
-                        history_before_message_id=parent.id,
-                        ordinal=next_ordinal,
-                        sequence=sequence,
-                        cancelled=cancellation_requested,
-                    )
-                    if preface_result is not None:
-                        preface_record, _preface_text, sequence = preface_result
-                        if preface_record is not None:
-                            preface_records.append(preface_record)
-                            next_ordinal += 1
                 if source_record is not None:
                     source_event = self._append_event(
                         session_id=session_id,
@@ -14412,6 +14229,16 @@ class ChatService:
                                     next_ordinal += len(ui_events)
                                     for ui_event in ui_events:
                                         yield ui_event
+                                    continue
+                                if provider_event.type == "commentary":
+                                    if retry_agent_mode and provider_event.content:
+                                        yield self._publish_commentary(
+                                            provider_event.content, session_id=session_id, message_id=message.id,
+                                            version_id=version.id, ordinal=next_ordinal, sequence=sequence,
+                                            parts=reasoning_records,
+                                        )
+                                        sequence += 1
+                                        next_ordinal += 1
                                     continue
                                 if provider_event.type == "text_delta":
                                     chunk = provider_event.content or ""
@@ -17643,6 +17470,7 @@ class ChatService:
                     cache_creation_input_tokens=int(observed.get("cache_creation_input_tokens") or 0),
                     reasoning_tokens=int(observed.get("reasoning_tokens") or 0), attempt=active_attempt_no,
                     latency_ms=int((time.monotonic() - active_started_at) * 1000),
+                    remote_request_id=getattr(self.model_provider, "last_request_id", None),
                     usage_reported=bool(observed), usage_units=observed,
                 )
                 active_usage_recorded = True
@@ -18009,23 +17837,6 @@ class ChatService:
                     yield self._encode_event(event)
                 yield from maybe_persist_graph_proposal()
 
-                if payload.agent_mode:
-                    preface_result = yield from self._stream_fast_preface(
-                        session_id=session_id,
-                        message_id=assistant_message.id,
-                        message_version_id=assistant_version.id,
-                        user_content=current_content,
-                        history_before_message_id=user_message.id,
-                        ordinal=next_stream_part_ordinal,
-                        sequence=sequence,
-                        cancelled=cancelled,
-                    )
-                    if preface_result is not None:
-                        preface_record, _preface_text, sequence = preface_result
-                        if preface_record is not None:
-                            streamed_parts.append(preface_record)
-                            next_stream_part_ordinal += 1
-
                 pending_media_kinds = [
                     kind
                     for kind in list(image_input_trace.get("pending_media_kinds") or [])
@@ -18268,6 +18079,16 @@ class ChatService:
                                     next_stream_part_ordinal += len(ui_events)
                                     for ui_event in ui_events:
                                         yield ui_event
+                                    continue
+                                if provider_event.type == "commentary":
+                                    if payload.agent_mode and provider_event.content:
+                                        yield self._publish_commentary(
+                                            provider_event.content, session_id=session_id, message_id=assistant_message.id,
+                                            version_id=assistant_version.id, ordinal=next_stream_part_ordinal, sequence=sequence,
+                                            parts=streamed_parts,
+                                        )
+                                        sequence += 1
+                                        next_stream_part_ordinal += 1
                                     continue
                                 if provider_event.type == "text_delta":
                                     chunk = provider_event.content or ""

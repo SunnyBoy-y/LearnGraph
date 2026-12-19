@@ -450,6 +450,7 @@ class OllamaChatProvider(OpenAICompatibleChatProvider):
         return None
 
     def _stream_answer(self, prompt: str):
+        self.last_usage = {}
         with self._client() as client:
             payload = self._apply_call_options(
                 {
@@ -467,24 +468,9 @@ class OllamaChatProvider(OpenAICompatibleChatProvider):
                 self._raise_for_status(response)
                 self.last_request_id = response.headers.get("x-request-id")
                 for event in self._sse_payloads(response):
-                    usage = event.get("usage")
-                    if isinstance(usage, dict):
-                        input_details = usage.get("prompt_tokens_details") or {}
-                        output_details = usage.get("completion_tokens_details") or {}
-                        self.last_usage = {
-                            "input_tokens": int(usage.get("prompt_tokens") or 0),
-                            "cached_input_tokens": int(
-                                input_details.get("cached_tokens") or 0
-                                if isinstance(input_details, dict)
-                                else 0
-                            ),
-                            "output_tokens": int(usage.get("completion_tokens") or 0),
-                            "reasoning_tokens": int(
-                                output_details.get("reasoning_tokens") or 0
-                                if isinstance(output_details, dict)
-                                else 0
-                            ),
-                        }
+                    usage = self._usage_from_chat_chunk(event.get("usage"))
+                    if usage is not None:
+                        self.last_usage = usage
                     choices = event.get("choices")
                     if not isinstance(choices, list) or not choices:
                         continue

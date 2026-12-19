@@ -47,6 +47,7 @@ def test_worker_retries_network_failures_and_stops_promptly(monkeypatch):
             raise asyncio.TimeoutError
 
         monkeypatch.setattr(sync, "refresh_if_due", Mock(side_effect=RuntimeError("offline")))
+        monkeypatch.setattr(sync.litellm_prices, "stale", lambda: False)
         monkeypatch.setattr(sync.asyncio, "wait_for", wait)
         await sync.model_pricing_sync_worker(stop)
         assert delays == [sync.RETRY_SECONDS]

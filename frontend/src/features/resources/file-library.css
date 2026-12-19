@@ -60,8 +60,7 @@
   display: flex;
   gap: 2px;
   overflow-x: auto;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 10px;
+  min-width: 0;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
 }
