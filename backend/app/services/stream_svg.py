@@ -62,6 +62,12 @@ class SvgDeclaration:
 
     def _node(self, value: dict) -> dict:
         node_id, parent, tag = value.get("id"), value.get("parent_id"), value.get("tag")
+        # Models often name only groups referenced by parent_id.
+        if node_id is None or node_id == "":
+            index = len(self.nodes)
+            while f"_auto{index}" in self.nodes:
+                index += 1
+            node_id = f"_auto{index}"
         attrs, text = value.get("attrs", {}), value.get("text", "")
         if (set(value) - {"id", "parent_id", "tag", "attrs", "text"}
             or not isinstance(node_id, str) or not ID.fullmatch(node_id) or node_id in self.nodes

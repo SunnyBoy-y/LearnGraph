@@ -33,7 +33,7 @@ REQUIRED_STREAM_SVG_PROMPT = """本轮用户已开启「精致解答」。最终
 让图直接解释本题的关键关系、步骤、对比或结构；给图和关键元素加清楚的标签。不要用空图、装饰图、占位图，也不要用 Mermaid、图片搜索或纯文本代替这张图。正文继续使用用户的语言，图文互补。"""
 
 _SVG_CATALOG = """需要现画独立的正文示意图（如流程图、架构图、结构图）时，优先在正文用原生流式 SVG。无需开启「精致解答」，也无需调用工具。同一张图只交付一次；用户明确要 SVG 源码或文件时，按要求交付。简单问答无需配图。
-在独立行开始声明，下一行写画布头，再逐行发出节点，最后独立行关闭。以下仅为协议示例，实际标签和图形随问题调整：
+在独立行开始声明，下一行写画布头，再逐行发出节点，最后独立行关闭。声明和每个节点都要提供唯一 ID（仅英文字母、数字、下划线或短横线），每个节点单独一行，使用 tag 和 attrs。以下仅为协议示例，实际标签和图形随问题调整：
 :::svg example
 {"viewBox":[0,0,640,320],"title":"起点示意"}
 {"id":"box","tag":"rect","attrs":{"x":20,"y":40,"width":120,"height":60,"rx":8,"fill":"#dbeafe"}}
@@ -119,6 +119,9 @@ def rich_prompt_needed(text: str) -> bool:
 
 def _svg_event(command: dict) -> UICommandEvent:
     return UICommandEvent({"_svg": command})
+
+
+_SVG_OPENING = re.compile(r"(?::::svg(?:[ \t]+([\w-]{0,70}))?|svg ([a-zA-Z0-9_-]{1,70}))[ \t]*\r?")
 
 
 class InlineUIParser:
@@ -313,13 +316,14 @@ class InlineUIParser:
             if self.header or (not self.line_head and self.fence is None and char in ":s"):
                 self.header += char
                 if char == "\n":
-                    svg_match = re.fullmatch(r"(:::)?svg ([a-zA-Z0-9_-]{1,70})\r?\n", self.header)
+                    svg_match = _SVG_OPENING.fullmatch(self.header[:-1])
                     if svg_match and len(self.svg_ids) < 20:
                         if out:
                             yield ProviderStreamEvent("text_delta", content="".join(out)); out.clear()
-                        block_id = "s" + uuid4().hex[:10] + "_" + svg_match[2]
+                        name = svg_match[1] or svg_match[2] or "diagram"
+                        block_id = "s" + uuid4().hex[:10] + "_" + (name if name.isascii() else "diagram")
                         self.svg = SvgDeclaration(block_id)
-                        if svg_match[1]:
+                        if self.header.startswith(":::"):
                             self.svg_ids.append(block_id)
                             yield ProviderStreamEvent("text_delta", content=f"\n[[artifact:block_id:{block_id}]]\n")
                         else:
@@ -348,7 +352,7 @@ class InlineUIParser:
                     ":::ui ".startswith(self.header)
                     or ":::svg ".startswith(self.header)
                     or "svg ".startswith(self.header)
-                    or re.fullmatch(r"(?::::)?svg [a-zA-Z0-9_-]{1,70}\r?", self.header)
+                    or _SVG_OPENING.fullmatch(self.header)
                     or re.fullmatch(r":::ui [a-zA-Z0-9_-]+(?: (?:e(?:x(?:p(?:r(?:e(?:ss?)?)?)?)?)?|j(?:s(?:o(?:n?)?)?)?)?)?\r?", self.header)
                 ):
                     out.append(self.header)
