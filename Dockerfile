@@ -93,13 +93,15 @@ FROM ${PYTHON_IMAGE} AS runtime
 # 例如 --build-arg DEBIAN_MIRROR=mirrors.tuna.tsinghua.edu.cn）。
 # 无论默认源或自定义源遇到 502 / 超时，都会自动在候选镜像间回退重试。
 ARG DEBIAN_MIRROR=deb.debian.org
-RUN set -eu; \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eu; \
     cp /etc/apt/sources.list.d/debian.sources /tmp/debian.sources.orig; \
     { \
-        echo 'Acquire::Retries "1";'; \
-        echo 'Acquire::http::Timeout "15";'; \
-        echo 'Acquire::https::Timeout "15";'; \
+        echo 'Acquire::Retries "4";'; \
+        echo 'Acquire::http::Timeout "30";'; \
+        echo 'Acquire::https::Timeout "30";'; \
         echo 'Acquire::http::Pipeline-Depth "0";'; \
+        echo 'Acquire::ForceIPv4 "true";'; \
     } > /etc/apt/apt.conf.d/99retries; \
     preferred_mirror="${DEBIAN_MIRROR:-deb.debian.org}"; \
     WORKING_DEBIAN_MIRROR=""; \
@@ -111,7 +113,7 @@ RUN set -eu; \
     }; \
     apt_install() { \
         mirrors="${WORKING_DEBIAN_MIRROR:-$preferred_mirror}"; \
-        for fallback in "$preferred_mirror" deb.debian.org mirrors.aliyun.com mirrors.ustc.edu.cn mirrors.tuna.tsinghua.edu.cn; do \
+        for fallback in "$preferred_mirror" deb.debian.org mirrors.aliyun.com mirrors.ustc.edu.cn mirrors.tuna.tsinghua.edu.cn mirrors.huaweicloud.com; do \
             case " $mirrors " in \
                 *" $fallback "*) ;; \
                 *) mirrors="$mirrors $fallback" ;; \
@@ -121,9 +123,14 @@ RUN set -eu; \
             echo "Trying Debian apt mirror: $mirror"; \
             set_debian_mirror "$mirror"; \
             rm -rf /var/lib/apt/lists/*; \
-            if apt-get update && apt-get install -y --no-install-recommends "$@"; then \
-                WORKING_DEBIAN_MIRROR="$mirror"; \
-                return 0; \
+            if apt-get update; then \
+                for attempt in 1 2; do \
+                    if DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"; then \
+                        WORKING_DEBIAN_MIRROR="$mirror"; \
+                        return 0; \
+                    fi; \
+                    sleep 2; \
+                done; \
             fi; \
             echo "Debian apt mirror failed: $mirror" >&2; \
         done; \
