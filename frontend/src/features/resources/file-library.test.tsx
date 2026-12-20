@@ -89,6 +89,27 @@ describe("file library", () => {
     expect(screen.queryByRole("button", { name: "生词本" })).not.toBeInTheDocument();
   });
 
+  it("uses the file grid for directories and keeps keyboard navigation and list view", async () => {
+    vi.mocked(listFiles).mockResolvedValue(Array.from({ length: 6 }, (_, i) =>
+      file(i + 1, { directories: [{ id: `p${i}`, title: `课程${i}`, kind: "project" }] })));
+    const user = userEvent.setup();
+    renderWithProviders(<SourcesPage />, { initialEntries: ["/w/ws/sources?view=grid"] });
+    const folders = within(await screen.findByRole("region", { name: "文件夹" }));
+    const tile = folders.getByRole("button", { name: /课程0/ });
+    expect(tile).toHaveClass("file-library-card");
+    expect(tile.parentElement).toHaveClass("file-library-grid");
+    expect(screen.getByText("notes-1.md").closest("article")?.parentElement).toHaveClass("file-library-grid");
+    await user.click(folders.getByRole("button", { name: /展开全部/ }));
+    expect(folders.getByRole("button", { name: /课程5/ })).toBeVisible();
+    tile.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByText("notes-1.md")).toBeVisible();
+    expect(screen.queryByText("notes-2.md")).not.toBeInTheDocument();
+    await user.click(folders.getByRole("button", { name: "全部目录" }));
+    await user.click(screen.getByRole("button", { name: "列表视图" }));
+    expect(folders.getByRole("button", { name: /课程0/ })).not.toHaveClass("file-library-card");
+  });
+
   it("restores the URL page and size, validates jumps, and resets on search", async () => {
     vi.mocked(listFiles).mockResolvedValueOnce(Array.from({ length: 85 }, (_, i) => file(i + 1)));
     const user = userEvent.setup();

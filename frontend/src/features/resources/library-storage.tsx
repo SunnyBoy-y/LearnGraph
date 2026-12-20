@@ -38,7 +38,8 @@ export function LibraryDirectories({ files, current, navigate, search, view }: {
     navigate(id);
   }
   if (query && !folders.length && !current) return null;
-  const limit = view === 'grid' ? 4 : 3;
+  const grid = view === 'grid';
+  const limit = grid ? 5 : 3;
   return <section className="library-inline-folders" aria-label="文件夹" data-view={view}>
     <div className="library-folder-path">
       <FolderOpen size={16} />
@@ -49,14 +50,23 @@ export function LibraryDirectories({ files, current, navigate, search, view }: {
         {expanded ? '收起' : `展开全部 ${folders.length} 个`}<ChevronDown size={14} className={expanded ? 'rotate-180' : ''} />
       </button>}
     </div>
-    {atRoot && <div className="library-folder-items">
-      {folders.slice(0, expanded ? undefined : limit).map(dir => <button type="button" key={dir.id} onClick={() => open(dir.id)}>
-        <Folder className="library-folder-icon" strokeWidth={1.5} />
-        <span className="min-w-0"><span className="block truncate">{query && dir.kind === 'session' && 'default / '}{dir.title}</span>
-          <small>{dir.count} {dir.id === 'default' ? '个会话' : '个文件'}</small>
-        </span>
-        <ChevronRight className="ml-auto shrink-0 text-muted-foreground" size={14} />
-      </button>)}
+    {atRoot && <div className={grid ? "file-library-grid grid gap-2.5" : "library-folder-items"}>
+      {folders.slice(0, expanded ? undefined : limit).map(dir => {
+        const name = (query && dir.kind === 'session' ? 'default / ' : '') + dir.title;
+        const count = `${dir.count} ${dir.id === 'default' ? '个会话' : '个文件'}`;
+        return grid ? <button type="button" key={dir.id} title={name} onClick={() => open(dir.id)}
+          className="file-library-card group relative flex min-w-0 flex-col rounded-lg border bg-card p-2 text-left transition-colors hover:border-foreground/25 focus-visible:ring-2 focus-visible:ring-ring">
+          <span aria-hidden="true" className="file-library-thumbnail block w-full">
+            <span className="file-library-tone file-library-tone--amber grid h-20 w-full place-items-center overflow-hidden rounded-md"><Folder className="size-12" strokeWidth={1.25} /></span>
+          </span>
+          <span className="file-library-name file-library-card-name line-clamp-2 min-h-9 min-w-0 px-1 pt-1.5 text-sm leading-5 font-medium group-hover:underline">{name}</span>
+          <span className="file-library-card-meta truncate px-1 text-xs text-muted-foreground">{count}</span>
+        </button> : <button type="button" key={dir.id} onClick={() => open(dir.id)}>
+          <Folder className="library-folder-icon" strokeWidth={1.5} />
+          <span className="min-w-0"><span className="block truncate">{name}</span><small>{count}</small></span>
+          <ChevronRight className="ml-auto shrink-0 text-muted-foreground" size={14} />
+        </button>;
+      })}
     </div>}
   </section>;
 }
