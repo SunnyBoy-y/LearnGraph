@@ -91,11 +91,17 @@ def setup_task(client, register_user, auth_headers, monkeypatch, mode='reason'):
 
 @pytest.mark.parametrize('mode',['reason','ui'])
 def test_worker_uses_real_chat_messages_tools_and_persistent_ui(client,register_user,auth_headers,monkeypatch,mode):
+    from app.services.chat_service_factory import build_chat_service as original_factory
+    from app.services.sandbox_agent_executor import execute_subagent_job
+
     headers, task_id, job_id, provider = setup_task(client,register_user,auth_headers,monkeypatch,mode)
+    from app.services import chat_service_factory
+    injected = chat_service_factory.build_chat_service
+    monkeypatch.setattr(chat_service_factory, "build_chat_service", original_factory)
     checkpoints, events = [], []
     with SessionLocal() as db:
         task,job=db.get(SandboxAgentTask,task_id),db.get(SandboxJob,job_id)
-        outcome=execute_managed_session(get_settings(),job,task,
+        outcome=execute_subagent_job(get_settings(),job,task,chat_factory=injected,
             emit_event=lambda kind,data:events.append((kind,data)),save_checkpoint=checkpoints.append)
         assert outcome.status=='SUCCEEDED', outcome
         db.refresh(task)

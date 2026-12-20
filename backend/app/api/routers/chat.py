@@ -1140,12 +1140,19 @@ def auto_title_session(
     settings: AppSettings,
 ) -> SessionView:
     require_session_access(session_id, "write", db, context)
+    from app.domain.settings import CHAT_AUTO_TITLE_MODEL_SETTING_KEY
+    from app.providers.factory import feature_model_target
+
+    target = (
+        feature_model_target(db, context.workspace_id, CHAT_AUTO_TITLE_MODEL_SETTING_KEY)
+        if not payload.model_id and not payload.provider_id else {}
+    )
     session = service(
         db,
         context,
         settings,
-        model_id=payload.model_id,
-        provider_id=payload.provider_id,
+        model_id=payload.model_id or target.get("model_id"),
+        provider_id=payload.provider_id or target.get("provider_id"),
         thinking_mode="off",
         prefer_fast=True,
         search_route="disabled",

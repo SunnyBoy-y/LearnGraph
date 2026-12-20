@@ -23,7 +23,7 @@ import json
 from itertools import count
 import logging
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
 from app.core.money import amount_text, sum_amounts
@@ -48,6 +48,32 @@ EventEmitter = Callable[[str, dict[str, Any]], None]
 
 class UncertainToolExecution(RuntimeError):
     """A previous worker stopped between dispatch and durable result commit."""
+
+
+@dataclass
+class SubagentTurn:
+    """Collect the complete assistant turn for stateless tool continuation."""
+
+    text: list[str] = field(default_factory=list)
+    reasoning: list[str] = field(default_factory=list)
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    response_items: list[dict[str, Any]] = field(default_factory=list)
+
+    def consume(self, events):
+        from app.providers.remote.openai import ProviderTransportError
+
+        for event in events:
+            if event.type == "text_delta" and event.content:
+                self.text.append(event.content)
+            elif event.type == "reasoning_delta" and event.content:
+                self.reasoning.append(event.content)
+            elif event.type == "tool_calls":
+                self.tool_calls.extend(event.tool_calls or [])
+            elif event.type == "completed":
+                self.response_items = list(getattr(event, "response_items", None) or [])
+                return
+            yield event
+        raise ProviderTransportError("Sub-agent model stream ended before completion")
 
 
 def retryable_model_error(exc: Exception) -> bool:
@@ -391,11 +417,13 @@ def execute_subagent_job(
     tool_runtime: Any = None,
     allowed_domains: list[str] | tuple[str, ...] | None = None,
     save_checkpoint: Callable[[dict[str, Any]], None] | None = None,
+    chat_factory: Callable[..., Any] | None = None,
 ) -> SubagentRunOutcome:
     """Run to a terminal/pause outcome or return a checkpoint for scheduled retry."""
     if provider is None and sandbox_service is None and tool_runtime is None:
         from app.services.managed_agent_session import execute_managed_session
         return execute_managed_session(settings, job, task,
+            chat_factory=chat_factory,
             emit_event=emit_event or (lambda *_args: None),
             save_checkpoint=save_checkpoint or (lambda _checkpoint: None))
     from app.core.database import SessionLocal
@@ -1020,10 +1048,8 @@ def execute_subagent_job(
             paused = _pause_outcome(messages)
             if paused is not None:
                 return paused
-            text_parts: list[str] = []
-            reasoning_parts: list[str] = []
-            response_items: list[dict[str, Any]] = []
-            tool_calls: list[dict[str, Any]] = []
+            turn = SubagentTurn()
+            tool_calls = turn.tool_calls
             resuming_batch = bool(resume_calls)
             if resuming_batch:
                 tool_calls, resume_calls = resume_calls, []
@@ -1034,29 +1060,15 @@ def execute_subagent_job(
                     feature="chat", estimated_input_tokens=sum(_estimate_tokens(str(message.content)) for message in messages),
                     estimated_output_tokens=2048, remote_capability=getattr(model_provider, "remote_capability", False)) if billing else None
                 model_request_active = True
-                stream_completed = False
                 event_stream = None
                 try:
                     event_stream = (tool_runtime.stream_chat(model_provider, messages,
                         tools=definitions, chat_session_id=job.chat_session_id)
                         if callable(getattr(tool_runtime, "stream_chat", None)) else model_provider.stream_chat(messages, tools=definitions))
-                    for event in event_stream:
-                        if event.type == "text_delta" and event.content:
-                            text_parts.append(event.content)
-                        elif event.type == "reasoning_delta" and event.content:
-                            reasoning_parts.append(event.content)
-                        elif event.type == "tool_calls":
-                            tool_calls.extend(event.tool_calls or [])
-                        elif event.type == "completed":
-                            stream_completed = True
-                            response_items = list(getattr(event, "response_items", None) or [])
-                            break
-                        control_outcome = _control_outcome("".join(text_parts))
+                    for _ in turn.consume(event_stream):
+                        control_outcome = _control_outcome("".join(turn.text))
                         if control_outcome is not None:
                             return control_outcome
-                    if not stream_completed:
-                        from app.providers.remote.openai import ProviderTransportError
-                        raise ProviderTransportError("Sub-agent model stream ended before completion")
                 finally:
                     if "event_stream" in locals() and callable(getattr(event_stream, "close", None)):
                         event_stream.close()
@@ -1077,12 +1089,12 @@ def execute_subagent_job(
                             usage.get("output_tokens") or 0
                         )
                     else:
-                        used_tokens += _estimate_tokens("".join(text_parts)) + _estimate_tokens(
+                        used_tokens += _estimate_tokens("".join(turn.text)) + _estimate_tokens(
                             "".join(str(c) for c in tool_calls)
                         )
                 model_request_active = False
                 rounds_used = _round
-                text = "".join(text_parts)
+                text = "".join(turn.text)
             if text.strip():
                 _event("progress", {"round": _round, "progress_summary": text[:500]})
             if not tool_calls:
@@ -1114,8 +1126,8 @@ def execute_subagent_job(
                         role="assistant",
                         content=text,
                         tool_calls=tool_calls,
-                        reasoning_content="".join(reasoning_parts) or None,
-                        response_items=response_items,
+                        reasoning_content="".join(turn.reasoning) or None,
+                        response_items=turn.response_items,
                     )
                 )
             _persist()

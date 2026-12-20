@@ -23,6 +23,8 @@ so they survive provider changes and export/import.
 
 from __future__ import annotations
 
+from app.services.model_attempt import rejected_request_shape as _rejected_request_shape, rejected_thinking_option
+
 from app.services.memory_job_guard import guarded_session_job, current_lease, extraction_batch
 
 import hashlib
@@ -223,14 +225,6 @@ def _is_duplicate_pending_proposal(
         if content and existing_content and _bigram_jaccard(content, existing_content) >= _PENDING_SIMILARITY_THRESHOLD:
             return True
     return False
-
-
-def _rejected_request_shape(error: Exception | None) -> bool:
-    if error is None:
-        return False
-    from app.providers.remote.openai import ProviderHTTPError
-
-    return isinstance(error, ProviderHTTPError) and error.status_code == 400
 
 
 def _background_json_model(
@@ -2268,7 +2262,7 @@ def extract_session_memories(
                 db.commit()
         except Exception as exc:  # noqa: BLE001 — mapped below after usage recording
             call_error = exc
-        if call_error is not None and fast_mode and _rejected_request_shape(call_error):
+        if call_error is not None and fast_mode and rejected_thinking_option(call_error):
             fallback = model_provider_for_workspace(
                 db,
                 workspace.id,
@@ -2808,7 +2802,7 @@ def summarize_session_context(
         payload = model.generate_json(prompt, "context_summary", _summary_schema())
     except Exception as exc:  # noqa: BLE001 — surfaced after usage recording
         call_error = exc
-    if call_error is not None and fast_mode and _rejected_request_shape(call_error):
+    if call_error is not None and fast_mode and rejected_thinking_option(call_error):
         fallback = model_provider_for_workspace(
             db, workspace.id, settings, model_id=model_id, provider_id=provider_id
         )

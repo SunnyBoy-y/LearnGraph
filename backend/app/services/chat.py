@@ -145,6 +145,9 @@ from app.repositories.domain import (
 from app.services.mastery import MasteryService
 from app.services.graph_changes import GraphChangeSetService
 from app.services.billing import BillingQuote, BillingService
+from app.services.model_history import matching_identity, model_identity, portable_tool_calls
+from app.services.model_attempt import model_attempt
+from app.services.web_tool_policy import hosted_search_only
 from app.services.chat_goal_origin import (
     GOAL_WORK_POLICY, goal_continuation_content, is_goal_continuation, message_role_label, message_turn_origin,
 )
@@ -164,6 +167,7 @@ from app.services.chat_attachment_policy import (
     is_video_attachment as policy_is_video_attachment,
     non_agent_attachment_error,
 )
+from app.providers.remote.media_input import HOSTED_VIDEO_FORMATS, native_audio_format, video_transport, video_turn
 from app.services.document_parsers import LOCAL_TEXT_EXTENSIONS
 from app.services.session_workspace import SessionWorkspaceService
 from app.services.session_titles import (
@@ -278,6 +282,8 @@ MULTIMODAL_IMAGE_MIME_TYPES = {
 # 32 MiB keeps scanned pages and phone photos inside one request; anything
 # larger belongs in the Agent sandbox rather than in a base64 chat payload.
 MULTIMODAL_IMAGE_MAX_BYTES = 32 * 1024 * 1024
+MULTIMODAL_IMAGE_REENCODE_BYTES = 2 * 1024 * 1024
+MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES = 36 * 1024 * 1024
 # Pillow decodes the whole bitmap to verify it, so this ceiling is a host-memory
 # guard as much as a model-input guard: 80 MP is roughly 320 MB of decoded RGBA.
 MULTIMODAL_IMAGE_MAX_PIXELS = 80_000_000
@@ -300,6 +306,7 @@ MULTIMODAL_VIDEO_MIME_TYPES = {
 # a model. The attachment itself may be as large as max_upload_bytes; a larger
 # video, or a model without video understanding, goes to the Agent sandbox.
 MULTIMODAL_VIDEO_MAX_BYTES = 100 * 1024 * 1024
+MULTIMODAL_AUDIO_MAX_BYTES = 25 * 1024 * 1024
 
 
 def _normalize_web_sources(raw_sources: list) -> list[dict]:
@@ -411,7 +418,8 @@ def _cleanup_streamed_file_inputs(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
         try:
-            yield from method(self, *args, **kwargs)
+            with video_turn(self.model_provider):
+                yield from method(self, *args, **kwargs)
         finally:
             pending_cursors.discard(getattr(self, "_pending_event_snapshots", []))
             runtime = getattr(self, "agent_tool_runtime", None)
@@ -1202,7 +1210,7 @@ class ChatService:
 
     @staticmethod
     def _is_video_attachment(file: FileRecord) -> bool:
-        return policy_is_video_attachment(file)
+        return not is_audio_attachment(file) and policy_is_video_attachment(file)
 
     def _asr_available(self) -> bool:
         from app.core.config import Settings, get_settings
@@ -1239,6 +1247,8 @@ class ChatService:
         asr_available = self._asr_available()
         audio_transcripts: list[tuple[FileRecord, AudioTranscription]] = []
         for file in attached_files:
+            if self._native_audio_format(file):
+                continue
             classification = classify_non_agent_attachment(
                 file,
                 asr_available=asr_available,
@@ -1362,6 +1372,29 @@ class ChatService:
                     buffer = BytesIO()
                     preview.save(buffer, format="JPEG", quality=92)
                     content = buffer.getvalue()
+                elif len(content) > MULTIMODAL_IMAGE_REENCODE_BYTES and detected_mime != "image/gif":
+                    # Re-encode large images (e.g. Android Motion Photos MVIMG_*.jpg
+                    # with embedded MP4 trailers) so base64 payloads stay compact.
+                    image.load()
+                    transposed = ImageOps.exif_transpose(image)
+                    transposed.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+                    buffer = BytesIO()
+                    has_alpha = transposed.mode in {"RGBA", "LA"} or (
+                        transposed.mode == "P" and "transparency" in transposed.info
+                    )
+                    if detected_mime == "image/png" and has_alpha:
+                        transposed.save(buffer, format="PNG", optimize=True)
+                        out_mime = "image/png"
+                    elif detected_mime == "image/webp":
+                        transposed.save(buffer, format="WEBP", quality=85)
+                        out_mime = "image/webp"
+                    else:
+                        transposed.convert("RGB").save(buffer, format="JPEG", quality=85, optimize=True)
+                        out_mime = "image/jpeg"
+                    reencoded = buffer.getvalue()
+                    if len(reencoded) < len(content):
+                        content = reencoded
+                        detected_mime = out_mime
                 else:
                     image.load()
         except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
@@ -1502,7 +1535,7 @@ class ChatService:
             provider is not None
             and getattr(provider, "available", False)
             and getattr(provider, "remote_capability", False)
-            and getattr(provider, "supports_video_input", False)
+            and video_transport(provider)
         )
 
     def _resolved_image_input_mode(self) -> str | None:
@@ -1555,7 +1588,7 @@ class ChatService:
     def _require_video_input_path(self, video_files: list[FileRecord]) -> str:
         if not video_files:
             return "none"
-        if getattr(self.model_provider, "supports_video_input", False):
+        if video_transport(self.model_provider):
             return "native"
         if self._video_vision_available():
             return "external_vision"
@@ -1610,7 +1643,9 @@ class ChatService:
             return
         # Resolve native vs companion before the stream starts so the client gets
         # a typed 409 rather than a mid-stream provider failure.
-        self._require_video_input_path(video_files)
+        route = self._require_video_input_path(video_files)
+        destination = self.model_provider if route == "native" else self.vision_provider
+        formats = HOSTED_VIDEO_FORMATS if video_transport(destination) == "hosted" else MULTIMODAL_VIDEO_MIME_TYPES
         oversized = [
             file.id
             for file in video_files
@@ -1632,7 +1667,7 @@ class ChatService:
             file.id
             for file in video_files
             if (file.mime_type or "").casefold().split(";", 1)[0].strip()
-            not in MULTIMODAL_VIDEO_MIME_TYPES
+            not in formats
         ]
         if unsupported_mime:
             raise AppError(
@@ -1696,6 +1731,33 @@ class ChatService:
                     "original_name": file.original_name,
                 }
             )
+        return parts
+
+    def _native_audio_format(self, file: FileRecord) -> str | None:
+        if not is_audio_attachment(file) or not getattr(self.model_provider, "supports_structured_chat", False):
+            return None
+        return native_audio_format(self.model_provider, file.original_name, file.mime_type)
+
+    def _audio_input_parts(self, files: list[FileRecord]) -> list[dict]:
+        parts = []
+        max_bytes = MULTIMODAL_AUDIO_MAX_BYTES
+        storage = None
+        for file in files:
+            fmt = self._native_audio_format(file)
+            if not fmt:
+                continue
+            if file.storage_status != "stored":
+                raise AppError(409, "audio_attachment_unavailable", "音频文件尚未完成存储")
+            if file.size_bytes > max_bytes:
+                raise AppError(413, "audio_attachment_too_large", "直接音频输入超过 25 MiB，请分段或使用转写")
+            if storage is None:
+                storage = object_storage_provider(self.db, self.workspace_id, get_settings())
+            content = storage.read_bytes(file.object_key, limit_bytes=max_bytes)
+            if not content or len(content) > max_bytes:
+                raise AppError(422, "audio_attachment_invalid", "音频为空或超出直接输入限制")
+            parts.append({"type": "input_audio", "input_audio": {
+                "data": base64.b64encode(content).decode("ascii"), "format": fmt,
+            }})
         return parts
 
     def _video_input_parts(self, files: list[FileRecord]) -> list[dict]:
@@ -1880,6 +1942,7 @@ class ChatService:
             quote = self._preflight_model_call(
                 describe_prompt,
                 VISION_DESCRIBE_USAGE_FEATURE,
+                estimated_input_tokens=estimate_provider_messages_tokens(vision_messages),
                 estimated_output_tokens=1_024,
                 provider_override=vision,
             )
@@ -2123,11 +2186,25 @@ class ChatService:
 
         image_files = [file for file in files if self._is_multimodal_image(file)]
         video_files = [file for file in files if self._is_video_attachment(file)]
-        if not image_files and not video_files:
+        agent_mode = getattr(self, "_active_agent_mode_enabled", False)
+        if agent_mode:
+            # The Agent already has the original files in the session workspace.
+            transport = video_transport(self.model_provider)
+            formats = HOSTED_VIDEO_FORMATS if transport == "hosted" else MULTIMODAL_VIDEO_MIME_TYPES
+            video_files = [file for file in video_files if transport
+                           and file.size_bytes <= MULTIMODAL_VIDEO_MAX_BYTES
+                           and (file.mime_type or "").partition(";")[0].lower().strip() in formats]
+        audio_parts = self._audio_input_parts([
+            file for file in files if is_audio_attachment(file)
+            and (not agent_mode or file.size_bytes <= MULTIMODAL_AUDIO_MAX_BYTES)
+        ])
+        if not image_files and not video_files and not audio_parts:
             return messages, {}
         trace: dict = {}
         pending_kinds: list[str] = []
-        transport_parts: list[dict] = []
+        transport_parts: list[dict] = list(audio_parts)
+        if audio_parts:
+            trace.update(audio_input_mode="native", audio_count=len(audio_parts))
         if image_files:
             if self._require_image_input_path(image_files) == "native":
                 if not getattr(
@@ -2151,6 +2228,41 @@ class ChatService:
             else:
                 pending_kinds.append("image")
                 trace["image_input_mode"] = "external_vision"
+        if video_files or transport_parts:
+            current_encoded = sum(
+                len(str(
+                    part.get("image_url")
+                    or part.get("data")
+                    or (part.get("input_audio") or {}).get("data")
+                    or ""
+                ))
+                for part in transport_parts
+            )
+            estimated_video_encoded = sum(file.size_bytes for file in video_files) * 4 // 3
+            if current_encoded + estimated_video_encoded > MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES:
+                if current_encoded > MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES:
+                    raise AppError(
+                        413,
+                        "multimodal_payload_too_large",
+                        "图片与音频附件总大小超过单次直传上限。请减少附件数量，或切换到智能体模式分步处理。",
+                        {
+                            "max_encoded_bytes": MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES,
+                            "suggested_response_mode": "agentic",
+                        },
+                    )
+                if agent_mode and video_files:
+                    trace["video_input_mode"] = "workspace_deferred"
+                    video_files = []
+                else:
+                    raise AppError(
+                        413,
+                        "multimodal_payload_too_large",
+                        "附件总大小超过单次直传上限。请减少附件数量，或切换到智能体模式由沙箱分步处理。",
+                        {
+                            "max_encoded_bytes": MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES,
+                            "suggested_response_mode": "agentic",
+                        },
+                    )
         if video_files:
             if self._require_video_input_path(video_files) == "native":
                 if not getattr(
@@ -2168,9 +2280,9 @@ class ChatService:
                         "video_url": part["video_url"],
                         "fps": part.get("fps") or 2,
                     }
-                    for part in self._video_input_parts(files)
+                    for part in self._video_input_parts(video_files)
                 )
-                trace["video_input_mode"] = "native"
+                trace["video_input_mode"] = "video_read" if video_transport(self.model_provider) == "hosted" else "native"
             else:
                 pending_kinds.append("video")
                 trace["video_input_mode"] = "external_vision"
@@ -2342,11 +2454,12 @@ class ChatService:
         return min(24_000, max(2_400, int(input_tokens * 4 * 0.35)))
 
     def _input_token_budget(self) -> int:
-        return max(
-            2_000,
-            int(getattr(self.model_provider, "context_window_tokens", 256_000))
-            - 2_048,
-        )
+        from app.services.context_budget import ContextBudgetManager
+
+        return ContextBudgetManager().evaluate(
+            [], context_window_tokens=int(getattr(self.model_provider, "context_window_tokens", 256_000)),
+            max_output_tokens=getattr(self.model_provider, "max_output_tokens", None),
+        ).max_input_tokens
 
     def _memory_prompt_token_budget(self) -> int:
         """Bound the injected memory block so it competes fairly with history."""
@@ -2633,26 +2746,28 @@ class ChatService:
         provider = getattr(self, "model_provider", None)
         if provider is None or not getattr(provider, "available", True):
             return False
-        if getattr(provider, "supports_sync_compaction", False):
-            return True
+        declared = getattr(provider, "supports_sync_compaction", None)
+        if declared is not None:
+            return bool(declared)
         provider_type = str(getattr(provider, "provider_type", "") or "")
         return provider_type not in {"", "unknown", "local_mock"}
 
     def _summarize_prompt_with_model(self, prompt: str) -> str:
         provider = getattr(self, "model_provider", None)
-        if provider is None or not getattr(provider, "available", True):
+        if not self._can_sync_model_summarize():
             return ""
         try:
-            if callable(getattr(provider, "stream_chat", None)):
-                chunks: list[str] = []
-                for event in provider.stream_chat(
-                    [ProviderChatMessage(role="user", content=prompt)]
-                ):
-                    if getattr(event, "type", None) == "text_delta" and getattr(event, "content", None):
-                        chunks.append(event.content)
-                return "".join(chunks).strip()
-            if callable(getattr(provider, "stream_answer", None)):
-                return "".join(chunk for chunk in provider.stream_answer(prompt) if chunk).strip()
+            with model_attempt(self.billing, provider, "context_summary", prompt):
+                if callable(getattr(provider, "stream_chat", None)):
+                    chunks: list[str] = []
+                    for event in provider.stream_chat(
+                        [ProviderChatMessage(role="user", content=prompt)]
+                    ):
+                        if getattr(event, "type", None) == "text_delta" and getattr(event, "content", None):
+                            chunks.append(event.content)
+                    return "".join(chunks).strip()
+                if callable(getattr(provider, "stream_answer", None)):
+                    return "".join(chunk for chunk in provider.stream_answer(prompt) if chunk).strip()
         except Exception:
             return ""
         return ""
@@ -2805,7 +2920,7 @@ class ChatService:
             max_output_tokens=max_output_tokens,
         )
         input_budget = snapshot.max_input_tokens
-        threshold = int(input_budget * min(0.75, self._context_compaction_ratio(agent_mode)))
+        threshold = self._effective_compaction_threshold(input_budget, agent_mode)
         current_tokens = snapshot.current_input_tokens
 
         mc_stats: MicrocompactStats | None = None
@@ -2961,6 +3076,18 @@ class ChatService:
             ratio = default
         return min(1.0, max(0.1, ratio))
 
+    def _effective_compaction_threshold(self, input_budget: int, agent_mode: bool) -> int:
+        from app.services.context_budget import ContextBudgetPolicy
+
+        ratio = min(ContextBudgetPolicy().compact_ratio, self._context_compaction_ratio(agent_mode))
+        return max(1, int(input_budget * ratio))
+
+    def _final_model_quote(self, messages, tools, feature: str):
+        tokens = estimate_provider_messages_tokens(messages, tools)
+        return retry_sqlite_locked(self.db, lambda: self._preflight_model_call(
+            "", feature, estimated_input_tokens=tokens,
+        ))
+
     def _partition_recent_older(
         self,
         history: list[Message],
@@ -3038,6 +3165,7 @@ class ChatService:
         prompt: str,
         feature: str,
         *,
+        estimated_input_tokens: int | None = None,
         estimated_output_tokens: int | None = None,
         provider_override: ModelProviderPort | None = None,
     ) -> BillingQuote:
@@ -3058,7 +3186,7 @@ class ChatService:
             provider_id=provider.provider_id,
             model_id=getattr(provider, "model_id", "unknown"),
             feature=feature,
-            estimated_input_tokens=self._estimate_tokens(prompt),
+            estimated_input_tokens=self._estimate_tokens(prompt) if estimated_input_tokens is None else estimated_input_tokens,
             estimated_output_tokens=output_tokens,
             remote_capability=provider.remote_capability,
         )
@@ -3076,53 +3204,6 @@ class ChatService:
             "first_token_ms",
             int((time.monotonic() - started_at) * 1000),
         )
-
-    @staticmethod
-    def _structured_billing_input(
-        messages: list[ProviderChatMessage],
-    ) -> str:
-        """Serialize structured input only for local token estimation.
-
-        Native Responses continuation items are intentionally excluded from
-        public Parts, traces, SSE, and audit data. They still consume provider
-        input tokens, so retain them in this short-lived in-process value used
-        solely by the billing preflight calculation.
-        """
-
-        payloads: list[dict] = []
-        for message in messages:
-            payload = message.as_payload()
-            if message.content_parts:
-                # A data URL can be megabytes long.  It must reach the remote
-                # model, but local text-token estimation should count only a
-                # stable attachment marker rather than base64 bytes.
-                content = payload.get("content")
-                if isinstance(content, list):
-                    redacted_parts: list[dict] = []
-                    for part in content:
-                        if not isinstance(part, dict):
-                            continue
-                        if part.get("type") == "image_url":
-                            redacted_parts.append(
-                                {
-                                    "type": "image_url",
-                                    "image_url": "[binary image omitted from local estimate]",
-                                }
-                            )
-                        elif part.get("type") == "video_url":
-                            redacted_parts.append(
-                                {
-                                    "type": "video_url",
-                                    "video_url": "[binary video omitted from local estimate]",
-                                }
-                            )
-                        else:
-                            redacted_parts.append(part)
-                    payload["content"] = redacted_parts
-            if message.response_items:
-                payload["response_items"] = message.response_items
-            payloads.append(payload)
-        return json.dumps(payloads, ensure_ascii=False, sort_keys=True)
 
     def _turn_origin_trace(self) -> dict:
         origin = getattr(self, "turn_origin", None)
@@ -3461,18 +3542,13 @@ class ChatService:
             parts = parts_by_version.get(version.id, [])
             parts_by_id = {part.id: part for part in parts}
             response_state = states_by_version.get(version.id)
+            same_origin = include_execution_state and matching_identity(version.provider_trace, self.model_provider)
             state_belongs_to_active_provider = bool(
-                include_execution_state
+                same_origin
                 and response_state is not None
                 and response_state.provider_id == self.model_provider.provider_id
                 and response_state.provider_type
                 == getattr(self.model_provider, "provider_type", "unknown")
-                and (
-                    not isinstance(version.provider_trace, dict)
-                    or not version.provider_trace.get("model_id")
-                    or version.provider_trace.get("model_id")
-                    == getattr(self.model_provider, "model_id", "unknown")
-                )
             )
             final_response_items = (
                 response_state.response_items
@@ -3514,11 +3590,13 @@ class ChatService:
                 if isinstance(reasoning_part_id, str):
                     tool_reasoning_part_ids.add(reasoning_part_id)
                     linked = parts_by_id.get(reasoning_part_id)
-                    if linked is not None:
+                    if same_origin and linked is not None:
                         reasoning = linked.content
                 tool_calls = assistant_payload.get("tool_calls")
                 if not isinstance(tool_calls, list):
                     tool_calls = []
+                if not same_origin:
+                    tool_calls = portable_tool_calls(tool_calls)
                 content = assistant_payload.get("content")
                 messages.append(
                     ProviderChatMessage(
@@ -3563,7 +3641,7 @@ class ChatService:
                 if part.part_type == "reasoning_content"
                 and part.status == "completed"
                 and part.id not in tool_reasoning_part_ids
-            ) if include_execution_state else ""
+            ) if same_origin else ""
             if not include_execution_state:
                 # Preserve what the user saw, without replaying executable tool
                 # transactions, private reasoning or opaque continuation state.
@@ -3819,6 +3897,8 @@ class ChatService:
         static_presentation = IM_POLICY if is_im else (
             RICH_POLICY + "\n\n" + native_presentation_prompt(agent=agent_mode_enabled)
         )
+        if not is_im and not needs_rich and self._input_token_budget() <= 4096:
+            static_presentation = RICH_POLICY
         base_style, runtime_style = self._style_instruction_parts()
         durable_clock = bool(getattr(self.model_provider, "supports_stable_turn_time", False))
         zone = getattr(self, "prompt_timezone", None)
@@ -3973,9 +4053,8 @@ class ChatService:
         prefix = messages[: len(messages) - len(history) - turn_tail_size]
         turn_tail = messages[-turn_tail_size:]
 
-        serialized = self._structured_billing_input(messages)
         input_budget = self._input_token_budget()
-        total_estimated_tokens = self._estimate_tokens(serialized) + tool_defs_tokens
+        total_estimated_tokens = estimate_provider_messages_tokens(messages) + tool_defs_tokens
 
         # Layer 1 (pre-turn): microcompact older bulky tool results before hard compaction.
         if (
@@ -3990,8 +4069,7 @@ class ChatService:
             if mc_stats.cleared_count > 0:
                 history = compacted_history
                 messages = [*prefix, *history, *turn_tail]
-                serialized = self._structured_billing_input(messages)
-                total_estimated_tokens = self._estimate_tokens(serialized) + tool_defs_tokens
+                total_estimated_tokens = estimate_provider_messages_tokens(messages) + tool_defs_tokens
 
         if total_estimated_tokens < int(
             input_budget * self._context_compaction_ratio(agent_mode_enabled)
@@ -4122,24 +4200,35 @@ class ChatService:
         if guard is not None:
             guard(db if db is not None else self.db)
 
-    def _buffer_provider(self, events):
+    def _buffer_provider(self, events, cancelled=None):
         release_idle_connection(getattr(self, 'db', None))
         def checkpoint_when_idle():
+            if cancelled is not None and cancelled():
+                raise _GenerationCancellationRequested()
             if self._pending_event_snapshots and time.monotonic() - self._last_event_commit_at >= STREAM_EVENT_BATCH_SECONDS:
                 with sqlite_write_priority(WritePriority.CHECKPOINT):
                     self._flush_event_buffer()
             release_idle_connection(getattr(self, 'db', None))
 
+        provider = getattr(self, "model_provider", None)
+        cancel_read = getattr(provider, "cancel_stream", None) or getattr(provider, "reset_transport", None)
         return coalesce_deltas(events, window_ms=self.settings.stream_delta_window_ms,
-                               count=self.settings.stream_delta_batch_count, on_idle=checkpoint_when_idle)
+                               count=self.settings.stream_delta_batch_count, on_idle=checkpoint_when_idle,
+                               cancel_read=cancel_read)
 
-    def _stream_agent_chat(self, messages, *, tools, session_id, provider_trace=None, attempt_no=None, on_start=None):
-        from app.services.rich_response import rich_events
+    def _effective_turn_tools(self, tools):
         controller = getattr(self, '_turn_control', None)
         if controller and controller.limited():
-            tools = None
-        elif controller and controller.frozen and tools:
-            tools = [t for t in tools if t['function']['name'] not in {'sandbox_write_file','desktop_write_file','sandbox_exec','desktop_shell_exec','desktop_run_command'}]
+            return []
+        if controller and controller.frozen and tools:
+            blocked = {"sandbox_write_file", "desktop_write_file", "sandbox_exec", "desktop_shell_exec", "desktop_run_command"}
+            return [tool for tool in tools if tool["function"]["name"] not in blocked]
+        return tools
+
+    def _stream_agent_chat(self, messages, *, tools, session_id, provider_trace=None, attempt_no=None, on_start=None,
+                           cancelled=None):
+        from app.services.rich_response import rich_events
+        controller = getattr(self, "_turn_control", None)
         self._check_execution_guard()
         if on_start is not None:
             on_start()
@@ -4151,10 +4240,11 @@ class ChatService:
                      text=getattr(self, '_active_user_message', '') or '', file_ids=getattr(self, '_sandbox_attachment_ids', ()))
             events = self.agent_tool_runtime.stream_chat(
                 self.model_provider, messages, tools=tools, chat_session_id=session_id,
-                **({"buffer_provider": self._buffer_provider} if isinstance(self.agent_tool_runtime, AgentToolRuntime) else {}),
+                **({"buffer_provider": lambda stream: self._buffer_provider(stream, cancelled)}
+                   if isinstance(self.agent_tool_runtime, AgentToolRuntime) else {}),
             )
         else:
-            events = self._buffer_provider(self.model_provider.stream_chat(messages, tools=tools))
+            events = self._buffer_provider(self.model_provider.stream_chat(messages, tools=tools), cancelled)
         def web_lifecycle_events():
             pending = {}
             try:
@@ -4233,15 +4323,17 @@ class ChatService:
                 )
                 provider_trace["prompt_cache_diagnostics"] = [*recent, {"attempt": attempt_no, **diagnostics, **reported}]
 
-    def _stream_rich_answer(self, prompt, *, on_start=None):
+    def _stream_rich_answer(self, prompt, *, on_start=None, cancelled=None):
         from app.providers.ports.model import ProviderStreamEvent
         from app.services.rich_response import CAPABILITY_CATALOG, rich_events
         self._check_execution_guard()
         if on_start is not None:
             on_start()
         yield from self._yield_without_write_lock(
-            rich_events(self._buffer_provider(ProviderStreamEvent("text_delta", content=chunk)
-                         for chunk in self.model_provider.stream_answer(prompt + "\n\n" + CAPABILITY_CATALOG)), allow_tool_calls=False)
+            rich_events(self._buffer_provider(
+                (ProviderStreamEvent("text_delta", content=chunk)
+                 for chunk in self.model_provider.stream_answer(prompt + "\n\n" + CAPABILITY_CATALOG)), cancelled,
+            ), allow_tool_calls=False)
         )
 
     def _apply_inline_ui(self, command, *, session_id, message_id, version_id, streamed_parts, ordinal, sequence):
@@ -4476,10 +4568,7 @@ class ChatService:
             activated_capabilities = set(activated_capabilities or ()) | getattr(
                 self, "_skill_trigger_capability_ids", set()
             )
-        native_codex_search = (
-            getattr(self.model_provider, "provider_type", "") == "codex_chatgpt"
-            and getattr(self.model_provider, "search_route", "") == "model_native"
-        )
+        native_codex_search = hosted_search_only(self.model_provider)
         # A1-3: cache definitions per (session, memory policy, capability set);
         # a new capability activation (lg_capability_activate) changes the key
         # and rebuilds, preserving progressive-disclosure semantics.
@@ -7136,7 +7225,8 @@ class ChatService:
             from app.services.execution_control import arguments
             reason = control.block(name, arguments(function))
             if reason:
-                return self._tool_guard_failure('preserve_current_project', reason)
+                code = 'task_budget_reached' if reason.startswith('Task budget reached') else 'preserve_current_project'
+                return self._tool_guard_failure(code, reason)
         if not hasattr(self, "_tool_failure_tracker"):
             self._tool_failure_tracker: dict[tuple[str, str, str], int] = {}
         failure_key = self._tool_failure_key(
@@ -7166,8 +7256,7 @@ class ChatService:
             )
         if (
             function.get("name") in {"search_web", "parallel_web_research"}
-            and getattr(getattr(self, "model_provider", None), "provider_type", "") == "codex_chatgpt"
-            and getattr(getattr(self, "model_provider", None), "search_route", "") == "model_native"
+            and hosted_search_only(getattr(self, "model_provider", None))
         ):
             # Also reject stale/hallucinated external calls from old history.
             return self._tool_guard_failure(
@@ -7813,8 +7902,7 @@ class ChatService:
                 if self._is_image_attachment(file):
                     continue
                 if is_audio_attachment(file):
-                    # Audio is injected via ASR transcript sections (non-agent)
-                    # or sandbox inputs (agent); never as document FTS.
+                    # Native audio, ASR and sandbox inputs bypass document FTS.
                     continue
                 if not agent_mode and file_extension(file.original_name) in LOCAL_TEXT_EXTENSIONS:
                     # Local text/code is sent as its complete stored text above;
@@ -11942,12 +12030,14 @@ class ChatService:
             estimated += estimate_tool_definitions_tokens(tool_defs)
         input_budget = self._input_token_budget()
         ratio = self._context_compaction_ratio(agent_mode)
-        threshold = max(1, int(input_budget * ratio))
+        threshold = self._effective_compaction_threshold(input_budget, agent_mode)
         return {
             "session_id": session_id,
             "estimated_tokens": estimated,
             "input_budget_tokens": input_budget,
             "compaction_threshold_tokens": threshold,
+            "pre_turn_threshold_tokens": max(1, int(input_budget * ratio)),
+            "effective_compaction_ratio": threshold / input_budget if input_budget else 0.0,
             "remaining_tokens": max(0, threshold - estimated),
             "used_ratio": estimated / threshold,
             "context_window_tokens": int(
@@ -11979,8 +12069,7 @@ class ChatService:
             session_id, history
         )
         input_budget = self._input_token_budget()
-        ratio = self._context_compaction_ratio(agent_mode)
-        threshold = max(1, int(input_budget * ratio))
+        threshold = self._effective_compaction_threshold(input_budget, agent_mode)
         focus_text = focus.strip() if isinstance(focus, str) and focus.strip() else None
         skipped = {
             "skipped": True,
@@ -13645,9 +13734,6 @@ class ChatService:
                 provider_message.content or ""
                 for provider_message in provider_messages
             )
-            provider_billing_input = self._structured_billing_input(
-                provider_messages
-            )
         else:
             provider_prompt, context_summary = self._build_model_prompt(
                 session_id,
@@ -13675,10 +13761,9 @@ class ChatService:
                 }
                 if caption_block:
                     provider_prompt = f"{provider_prompt}\n\n{caption_block}"
-            provider_billing_input = provider_prompt
         all_source_results = [*source_results, *self.document_source_results]
-        initial_retry_quote = self._preflight_model_call(
-            provider_billing_input,
+        initial_retry_quote = None if structured_chat else self._preflight_model_call(
+            provider_prompt,
             "chat_retry",
         )
 
@@ -13686,13 +13771,7 @@ class ChatService:
             "prompt": self._prompt_trace(agent=retry_agent_mode, structured=structured_chat,
                 search=retry_context.web_search, rich=retry_context.require_stream_svg),
             "response_locale": self._response_locale,
-            "provider_id": self.model_provider.provider_id,
-            "provider_type": getattr(
-                self.model_provider,
-                "provider_type",
-                "unknown",
-            ),
-            "model_id": getattr(self.model_provider, "model_id", "unknown"),
+            **model_identity(self.model_provider),
             "remote_capability": self.model_provider.remote_capability,
             "attempts": 1,
             "usage_is_estimate": False,
@@ -13927,7 +14006,11 @@ class ChatService:
 
             def record_active_usage():
                 nonlocal active_usage_recorded
-                if active_usage_recorded or active_quote is None or not active_invocation_started:
+                if active_usage_recorded or active_quote is None:
+                    return None
+                if not active_invocation_started:
+                    self.billing.release_reservation(active_quote)
+                    active_usage_recorded = True
                     return None
                 usage = dict(getattr(self.model_provider, "last_usage", {}) or {})
                 usage_event = self.billing.record_usage(
@@ -14107,6 +14190,7 @@ class ChatService:
                         if structured_chat
                         else []
                     )
+                    retry_tool_definitions = self._effective_turn_tools(retry_tool_definitions)
                     provider_trace["prompt"]["tools"] = sorted(
                         tool["function"]["name"] for tool in retry_tool_definitions if tool.get("function", {}).get("name")
                     )
@@ -14140,18 +14224,10 @@ class ChatService:
                             )
                             sequence += 1
                             yield self._encode_event(compacted_ev)
-                    current_billing_input = (
-                        self._structured_billing_input(provider_messages)
-                        if structured_chat
-                        else provider_prompt
-                    )
                     active_quote = (
-                        initial_retry_quote
-                        if attempt_no == 1
-                        else self._preflight_model_call(
-                            current_billing_input,
-                            "chat_retry",
-                        )
+                        self._final_model_quote(provider_messages, retry_tool_definitions, "chat_retry")
+                        if structured_chat else initial_retry_quote if attempt_no == 1
+                        else self._preflight_model_call(provider_prompt, "chat_retry")
                     )
                     active_attempt_no = attempt_no
                     active_started_at = time.monotonic()
@@ -14189,6 +14265,7 @@ class ChatService:
                                 tools=retry_tool_definitions or None, session_id=session_id,
                                 provider_trace=provider_trace, attempt_no=attempt_no,
                                 on_start=mark_invocation_started,
+                                cancelled=cancellation_requested,
                             ):
                                 if cancellation_requested():
                                     raise _GenerationCancellationRequested()
@@ -14376,7 +14453,8 @@ class ChatService:
                                         provider_event.response_items
                                     )
                         else:
-                            for provider_event in self._stream_rich_answer(provider_prompt, on_start=mark_invocation_started):
+                            for provider_event in self._stream_rich_answer(provider_prompt, on_start=mark_invocation_started,
+                                                                          cancelled=cancellation_requested):
                                 if cancellation_requested():
                                     raise _GenerationCancellationRequested()
                                 for resource_event in self._poll_rich_media_parts(
@@ -16463,9 +16541,6 @@ class ChatService:
             provider_prompt = "\n".join(
                 message.content or "" for message in provider_messages
             )
-            provider_billing_input = self._structured_billing_input(
-                provider_messages
-            )
         else:
             provider_prompt, context_summary = self._build_model_prompt(
                 session_id,
@@ -16492,7 +16567,6 @@ class ChatService:
                 }
                 if caption_block:
                     provider_prompt = f"{provider_prompt}\n\n{caption_block}"
-            provider_billing_input = provider_prompt
         all_source_results = [
             *source_results,
             *fetch_source_entries,
@@ -16500,9 +16574,9 @@ class ChatService:
         ]
         # No message or provider attempt exists yet. Retry this short database
         # transaction on contention, without replaying any model generation.
-        initial_chat_quote = retry_sqlite_locked(
+        initial_chat_quote = None if structured_chat else retry_sqlite_locked(
             self.db,
-            lambda: self._preflight_model_call(provider_billing_input, "chat"),
+            lambda: self._preflight_model_call(provider_prompt, "chat"),
         )
 
         user_part_id = str(uuid4())
@@ -16756,9 +16830,7 @@ class ChatService:
             "prompt": self._prompt_trace(agent=payload.agent_mode, structured=structured_chat,
                 search=payload.web_search, rich=payload.require_stream_svg),
             "response_locale": payload.response_locale,
-            "provider_id": self.model_provider.provider_id,
-            "provider_type": getattr(self.model_provider, "provider_type", "unknown"),
-            "model_id": self.model_provider.model_id,
+            **model_identity(self.model_provider),
             "remote_capability": self.model_provider.remote_capability,
             "attempts": 1,
             "usage_is_estimate": False,
@@ -17460,7 +17532,11 @@ class ChatService:
 
             def record_active_usage(usage=None):
                 nonlocal active_usage_recorded
-                if active_usage_recorded or active_quote is None or not active_invocation_started:
+                if active_usage_recorded or active_quote is None:
+                    return None
+                if not active_invocation_started:
+                    self.billing.release_reservation(active_quote)
+                    active_usage_recorded = True
                     return None
                 observed = dict(usage if usage is not None else getattr(self.model_provider, "last_usage", {}) or {})
                 event = self.billing.record_usage(
@@ -17953,6 +18029,7 @@ class ChatService:
                         if structured_chat
                         else []
                     )
+                    tool_definitions = self._effective_turn_tools(tool_definitions)
                     provider_trace["prompt"]["tools"] = sorted(
                         tool["function"]["name"] for tool in tool_definitions if tool.get("function", {}).get("name")
                     )
@@ -17994,15 +18071,10 @@ class ChatService:
                             )
                             sequence += 1
                             yield self._encode_event(compacted_ev)
-                    current_billing_input = (
-                        self._structured_billing_input(provider_messages)
-                        if structured_chat
-                        else provider_prompt
-                    )
                     quote = (
-                        initial_chat_quote
-                        if attempt_no == 1
-                        else self._preflight_model_call(current_billing_input, "chat")
+                        self._final_model_quote(provider_messages, tool_definitions, "chat")
+                        if structured_chat else initial_chat_quote if attempt_no == 1
+                        else self._preflight_model_call(provider_prompt, "chat")
                     )
                     attempt_started_at = time.monotonic()
                     attempt = ProviderAttempt(
@@ -18039,6 +18111,7 @@ class ChatService:
                                 tools=tool_definitions or None, session_id=session_id,
                                 provider_trace=provider_trace, attempt_no=attempt_no,
                                 on_start=mark_invocation_started,
+                                cancelled=cancelled,
                             ):
                                 if cancelled():
                                     raise _GenerationCancellationRequested()
@@ -18202,7 +18275,8 @@ class ChatService:
                                     "streaming", final_text
                                 )
                         else:
-                            for provider_event in self._stream_rich_answer(provider_prompt, on_start=mark_invocation_started):
+                            for provider_event in self._stream_rich_answer(provider_prompt, on_start=mark_invocation_started,
+                                                                          cancelled=cancelled):
                                 if cancelled():
                                     raise _GenerationCancellationRequested()
                                 for resource_event in self._poll_rich_media_parts(

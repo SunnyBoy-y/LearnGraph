@@ -77,6 +77,8 @@ from app.domain.schemas.reflections import (
     ReflectionWeeklyLoop,
 )
 from app.providers.ports.model import ProviderChatMessage
+from app.services.billing import BillingService
+from app.services.model_attempt import model_attempt
 from app.providers.factory import memory_provider_for_workspace, model_provider_for_workspace
 from app.services.im_channels import (
     actor as resolve_workspace_actor,
@@ -1975,14 +1977,16 @@ class ReflectionService:
         )
 
         try:
-            if getattr(provider, "supports_structured_chat", False):
-                chunks: list[str] = []
-                for event in provider.stream_chat([ProviderChatMessage(role="user", content=prompt)]):
-                    if event.type == "text_delta" and event.content:
-                        chunks.append(event.content)
-                raw = "".join(chunks)
-            else:
-                raw = "".join(provider.stream_answer(prompt))
+            billing = BillingService(self.db, self.workspace_id, self.user_id)
+            with model_attempt(billing, provider, "reflection_synthesis", prompt):
+                if getattr(provider, "supports_structured_chat", False):
+                    chunks: list[str] = []
+                    for event in provider.stream_chat([ProviderChatMessage(role="user", content=prompt)]):
+                        if event.type == "text_delta" and event.content:
+                            chunks.append(event.content)
+                    raw = "".join(chunks)
+                else:
+                    raw = "".join(provider.stream_answer(prompt))
         except Exception as exc:
             logger.warning("Reflection AI synthesis failed, using deterministic fallback: %s", exc)
             return None

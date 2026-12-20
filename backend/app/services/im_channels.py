@@ -1330,16 +1330,6 @@ def _build_outbound_media(
     return cleaned_text or text, outbound_media
 
 
-_MODEL_LIST_RE = re.compile(
-    r"^\s*(?:/models?|查看模型|有哪些模型|当前模型|模型列表)\s*$",
-    re.IGNORECASE,
-)
-_MODEL_SWITCH_RE = re.compile(
-    r"^\s*(?:/(?:model|switch)\s+|(?:切换(?:模型|到|为)?|换(?:成|用)?(?:模型)?|使用模型)\s*[:：]?\s*)(.+?)\s*$",
-    re.IGNORECASE,
-)
-
-
 def _list_workspace_chat_models(db: Session, workspace_id: str) -> list[tuple[str, str, str]]:
     from app.domain.models import ProviderConfig
     from app.providers.catalog import MODEL_PROVIDER_TYPES
@@ -1422,60 +1412,6 @@ def _handle_session_command(db: Session, binding: IMBinding, text: str) -> str |
         db.commit()
         return "已开启新对话，当前上下文已重置。请直接发送你的新问题。"
     return None
-
-
-def _handle_model_command(db: Session, binding: IMBinding, text: str) -> str | None:
-    stripped = (text or "").strip()
-    if not stripped:
-        return None
-    if _MODEL_LIST_RE.match(stripped):
-        candidates = _list_workspace_chat_models(db, binding.workspace_id)
-        current = binding.preferred_model_id or "工作区默认模型"
-        if not candidates:
-            return f"当前模型：{current}\n工作区暂未配置可用的对话模型。"
-        lines = [f"当前模型：{current}", "可用模型列表："]
-        for _pid, pname, mid in candidates[:20]:
-            mark = "（当前）" if binding.preferred_model_id == mid else ""
-            lines.append(f"- {mid}（{pname}）{mark}")
-        lines.append("发送「/model 模型名」或「切换模型 模型名」即可切换，发送「/model default」恢复默认。")
-        return "\n".join(lines)
-
-    match = _MODEL_SWITCH_RE.match(stripped)
-    if not match:
-        if stripped in {"恢复默认模型", "使用默认模型"}:
-            binding.preferred_provider_id = None
-            binding.preferred_model_id = None
-            db.commit()
-            return "已恢复使用工作区默认模型。"
-        return None
-
-    target = match.group(1).strip()
-    target = re.sub(r"\s*模型\s*$", "", target).strip()
-    if not target:
-        return None
-    if target.casefold() in {"default", "reset", "默认", "默认模型"}:
-        binding.preferred_provider_id = None
-        binding.preferred_model_id = None
-        db.commit()
-        return "已恢复使用工作区默认模型。"
-
-    candidates = _list_workspace_chat_models(db, binding.workspace_id)
-    if not candidates:
-        return "工作区暂未配置可用的对话模型，请先在 LearnGraph 网页端启用模型 Provider。"
-
-    needle = target.casefold()
-    chosen = next((c for c in candidates if c[2].casefold() == needle), None)
-    if chosen is None:
-        chosen = next((c for c in candidates if needle in c[2].casefold() or needle in c[1].casefold()), None)
-    if chosen is None:
-        preview = "、".join(c[2] for c in candidates[:10])
-        return f"未找到匹配的模型「{target}」。\n当前可用模型：{preview}"
-
-    pid, pname, mid = chosen
-    binding.preferred_provider_id = pid
-    binding.preferred_model_id = mid
-    db.commit()
-    return f"已切换模型为：{mid}（{pname}）。后续消息将使用该模型回答。"
 
 
 def _finish_stopped_reply(db: Session, row: IMInbound) -> bool:

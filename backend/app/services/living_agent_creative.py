@@ -277,7 +277,8 @@ def _call_workspace_llm(
             text = "".join(provider.stream_answer(prompt)).strip() or None
         usage = getattr(provider, "last_usage", None)
         if usage is not None:
-            total = int(getattr(usage, "input_tokens", 0) or 0) + int(getattr(usage, "output_tokens", 0) or 0)
+            total = sum(int((usage.get(key) if isinstance(usage, dict) else getattr(usage, key, 0)) or 0)
+                        for key in ("input_tokens", "output_tokens"))
             if total > 0:
                 return text, total, "measured"
         est = max(1, (len(prompt) + len(text or "")) // 3) if text else 0

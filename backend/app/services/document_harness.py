@@ -169,6 +169,8 @@ class DocumentHarnessService:
         )
 
     def _require_file(self, file_id: str) -> FileRecord:
+        if self.budget_snapshot and self.budget_snapshot.available_document_tokens <= 0:
+            raise AppError(409, "context_budget_exceeded", "文档读取预算已用尽，请先压缩上下文。")
         record = self.db.scalar(
             select(FileRecord).where(
                 FileRecord.workspace_id == self.workspace_id,
@@ -327,7 +329,7 @@ class DocumentHarnessService:
     # 1. file_inspect
     # ------------------------------------------------------------------
     def file_inspect(self, file_id: str, *, max_tokens: int | None = None) -> dict[str, Any]:
-        _ = self.budget_manager.clamp_tool_budget(
+        budget = self.budget_manager.clamp_tool_budget(
             max_tokens, default_cap=DEFAULT_INSPECT_TOKENS, snapshot=self.budget_snapshot
         )
         record = self._require_file(file_id)
@@ -358,7 +360,7 @@ class DocumentHarnessService:
             image_count = max(1, image_count)
 
         parse_status_view = "ready" if record.parse_status == "indexed" else record.parse_status
-        return {
+        result = {
             "file_id": record.id,
             "filename": record.original_name,
             "mime_type": record.mime_type,
@@ -389,6 +391,13 @@ class DocumentHarnessService:
             ),
             "untrusted_document_data": True,
         }
+        if estimate_tokens(canonical_json(result)) > budget:
+            compact = {k: result[k] for k in ("file_id", "parse_status", "citation", "untrusted_document_data")}
+            compact["truncated"] = True
+            if estimate_tokens(canonical_json(compact)) > budget:
+                raise AppError(409, "context_budget_exceeded", "没有足够的文档检查预算。")
+            return compact
+        return result
 
     # ------------------------------------------------------------------
     # 2. file_outline

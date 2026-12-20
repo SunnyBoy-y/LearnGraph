@@ -8,6 +8,17 @@ from typing import Any
 from app.core.errors import AppError
 from app.services.web_evidence import normalize_web_evidence, result_rows, provider_label
 
+
+def hosted_search_only(provider: Any) -> bool:
+    """DashScope's native function turns require a hosted companion."""
+    if getattr(provider, "search_route", None) != "model_native":
+        return False
+    from app.providers.remote.openai import QwenChatProvider
+
+    inner = getattr(provider, "provider", provider)
+    return not (isinstance(inner, QwenChatProvider) or getattr(provider, "provider_type", None) == "qwen")
+
+
 def bind_web_route(runtime: Any, route: str) -> Any:
     # DelegatedRuntime forwards reads but not assignments to its wrapped runtime.
     if type(runtime).__name__ == "DelegatedRuntime":
@@ -76,7 +87,8 @@ def web_tool_allowed(runtime: Any, name: str, *, search_route: str | None = None
         # DashScope function-call turns need its official Responses companion.
         # Never substitute an unrelated default external SearchProvider.
         companion = getattr(runtime, "search_provider", None)
-        return name in {"search_web", "parallel_web_research"} and type(companion).__name__ == "QwenResponsesToolProvider"
+        from app.providers.remote.qwen_tools import QwenResponsesToolProvider
+        return name in {"search_web", "parallel_web_research"} and isinstance(companion, QwenResponsesToolProvider)
     return True
 
 

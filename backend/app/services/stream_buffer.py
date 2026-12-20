@@ -50,7 +50,7 @@ pending_cursors = PendingCursors()
 
 
 def coalesce_deltas(events: Iterable[ProviderStreamEvent], *, window_ms: int, count: int,
-                    on_idle: Callable[[], None]) -> Iterator[ProviderStreamEvent]:
+                    on_idle: Callable[[], None], cancel_read: Callable[[], None] | None = None) -> Iterator[ProviderStreamEvent]:
     """Read provider IO separately. Parsing, tools, checkpoints and DB stay on the caller thread."""
     if not window_ms or count <= 1:
         yield from events
@@ -58,6 +58,7 @@ def coalesce_deltas(events: Iterable[ProviderStreamEvent], *, window_ms: int, co
 
     inbox: Queue[ProviderStreamEvent | BaseException | None] = Queue(maxsize=8)
     stopped = threading.Event()
+    finished = threading.Event()
 
     def send(item) -> bool:
         while not stopped.is_set():
@@ -76,6 +77,7 @@ def coalesce_deltas(events: Iterable[ProviderStreamEvent], *, window_ms: int, co
         except BaseException as error:
             send(error)
         finally:
+            finished.set()
             send(None)
             close = getattr(events, "close", None)
             if callable(close):
@@ -125,4 +127,6 @@ def coalesce_deltas(events: Iterable[ProviderStreamEvent], *, window_ms: int, co
             previous = item if delta else None
     finally:
         stopped.set()
-        reader.join(timeout=0.1)
+        if cancel_read is not None and not finished.is_set():
+            cancel_read()
+        reader.join(timeout=0.25)

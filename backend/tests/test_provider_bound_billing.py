@@ -48,6 +48,45 @@ def settle(billing, decision, usage):
         attempt=1, usage_units=usage)
 
 
+def test_cache_write_is_included_before_reserving_and_status_queries_are_batched(billing):
+    from sqlalchemy import event
+
+    add_provider(billing, "relay", "https://relay.invalid/v1")
+    billing.upsert_manual_price(provider_id="relay", model_id="m", currency="USD",
+                                input_per_million="2", output_per_million="1", cache_write_per_million="8")
+    billing.create_budget_policy(name="global", currency="USD", hard_limit="3")
+    billing.create_budget_policy(name="model", currency="USD", model_id="m", hard_limit="20")
+    billing.create_budget_policy(name="other", currency="CNY", hard_limit="20")
+    now = datetime.now(timezone.utc)
+    with pytest.raises(AppError) as exc:
+        quote(billing, "relay", "m", 1_000_000, now=now)
+    assert exc.value.status_code == 402
+    decision = quote(billing, "relay", "m", 100_000, now=now)
+    assert decision.projected_amount == "0.8"
+    settle(billing, decision, {"input_tokens": 100_000, "cache_creation_input_tokens": 100_000, "output_tokens": 0})
+    reads = []
+    def record(_, __, sql, *args):
+        if sql.lstrip().upper().startswith("SELECT"):
+            reads.append(sql)
+    bind = billing.db.get_bind()
+    event.listen(bind, "before_cursor_execute", record)
+    try:
+        status = {p["name"]: p["spent_amount"] for p in billing.budget_statuses()}
+    finally:
+        event.remove(bind, "before_cursor_execute", record)
+    assert status == {"global": "0.8", "model": "0.8", "other": "0"}
+    assert len(reads) == 2
+
+
+def test_invalid_long_tier_does_not_remove_short_price():
+    tiers = litellm_prices.build_entries({"test": {
+        "mode": "chat", "litellm_provider": "gemini",
+        "input_cost_per_token": "0.000001", "output_cost_per_token": "0.000002",
+        "input_cost_per_token_above_200k_tokens": "0.000004",
+    }}, "fixture")
+    assert len(tiers) == 1 and tiers[0]["conditions"]["max_input_tokens"] == 200_000
+
+
 def test_litellm_exact_fallback_and_long_prompt(billing, monkeypatch, tmp_path):
     import httpx
     monkeypatch.setattr(litellm_prices, "_path", lambda: tmp_path / "prices.json")

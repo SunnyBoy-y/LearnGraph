@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
+from itertools import product
 from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -247,9 +248,11 @@ class BillingService:
     def budget_statuses(self, *, currency: str | None = None, now: datetime | None = None) -> list[dict[str, Any]]:
         current = self._as_utc(now or utc_now())
         result = []
-        for policy in self.list_budget_policies(currency):
+        policies = self.list_budget_policies(currency)
+        totals = self._status_totals(policies, current)
+        for policy in policies:
             start, end = self._period_bounds(policy.period, current)
-            spent, reserved, unknown = self._totals_for_policy(policy, start, end)
+            spent, reserved, unknown = totals[policy.id]
             total = spent + reserved
             hard = decimal_amount(policy.hard_limit) if policy.hard_limit is not None else None
             soft = decimal_amount(policy.soft_limit) if policy.soft_limit is not None else None
@@ -262,6 +265,39 @@ class BillingService:
                 soft_exceeded=soft is not None and total >= soft, hard_exceeded=hard is not None and total >= hard,
                 enabled=policy.enabled, usage_ratio=float(min(Decimal(1), total/hard)) if hard else None))
         return result
+
+    @exact_money
+    def _status_totals(self, policies: list[BudgetPolicy], current: datetime) -> dict:
+        """Scan each period once, indexing policies by their explicit/wildcard dimensions."""
+        totals = {p.id: [Decimal(0), Decimal(0), 0] for p in policies}
+        for period in {p.period for p in policies}:
+            scopes = {}
+            for policy in policies:
+                if policy.period == period:
+                    key = (policy.provider_id, policy.model_id, policy.feature)
+                    scopes.setdefault(key, []).append(policy)
+            start, end = self._period_bounds(period, current)
+            events = self.usage.query().with_only_columns(
+                UsageEvent.provider_id, UsageEvent.model_id, UsageEvent.feature, UsageEvent.currency,
+                UsageEvent.record_stage, UsageEvent.cost_amount, UsageEvent.reserved_amount, UsageEvent.cost_status,
+            ).where(
+                UsageEvent.record_stage != "released",
+                or_(UsageEvent.record_stage == "reserved", (UsageEvent.created_at >= start) & (UsageEvent.created_at < end)),
+            ).execution_options(yield_per=500)
+            for event in self.db.execute(events):
+                keys = product(*({value, "*"} for value in (event.provider_id, event.model_id, event.feature)))
+                for key in keys:
+                    for policy in scopes.get(key, ()):
+                        values = totals[policy.id]
+                        if event.currency is None:
+                            values[2] += int(event.cost_status != "non_billable")
+                        elif event.currency == policy.currency:
+                            if event.record_stage == "settled":
+                                values[0] += decimal_amount(event.cost_amount or 0)
+                                values[2] += int(event.cost_amount is None)
+                            values[1] += decimal_amount(event.reserved_amount or 0)
+                            values[2] += int(event.record_stage == "reserved" and event.reserved_amount is None)
+        return totals
 
     def preflight_model_call(self, *, provider_id: str, model_id: str, feature: str,
                              estimated_input_tokens: int, estimated_output_tokens: int,
@@ -293,7 +329,7 @@ class BillingService:
                 # highest configured cache-write rate on this tier.
                 estimate_rate = max(map(decimal_amount, [quote.input_per_million,
                     *quote.cache_write_rates.values(),
-                    (quote.cache_write_per_million or "0") if (configured.capabilities or {}).get("billing_estimate_cache_write") else "0"]))
+                    quote.cache_write_per_million or "0", quote.cached_input_per_million or "0"]))
                 quote.projected_amount = self._cost(replace(quote, input_per_million=amount_text(estimate_rate)),
                     inp, max(0, estimated_output_tokens), 0, 0, estimated_units)
         if reserve:

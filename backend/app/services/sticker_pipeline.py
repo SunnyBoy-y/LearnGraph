@@ -177,16 +177,24 @@ def run_sticker_semantics(db, job: DurableJob) -> None:
         db.commit()
         chunks = []
         size = 0
+        completed = False
         try:
             for event in provider.stream_chat([ProviderChatMessage(role="system", content=PROMPT), ProviderChatMessage(role="user", content="为这些表情关键帧生成语义卡。文件名仅供参考：" + json.dumps(name, ensure_ascii=False), content_parts=parts)]):
-                if event.content:
+                if event.type == "completed":
+                    completed = True
+                if event.type == "text_delta" and event.content:
                     size += len(event.content)
                     if size > 24000:
                         raise ValueError("Semantic response too large")
                     chunks.append(event.content)
         finally:
-            usage = getattr(provider, "last_usage", {}) or {}
-            billing.record_usage(quote, input_tokens=int(usage.get("input_tokens") or 0), output_tokens=int(usage.get("output_tokens") or 0), attempt=job.attempt_count, usage_reported=bool(usage))
+            usage = dict(getattr(provider, "last_usage", {}) or {})
+            billing.record_usage(
+                quote, input_tokens=int(usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("output_tokens") or 0), attempt=job.attempt_count,
+                usage_reported=bool(usage),
+                usage_units={**({"requests": 1, "images": len(parts)} if completed else {}), **usage},
+            )
             db.commit()
         raw = "".join(chunks).strip()
         if raw.startswith("```json") and raw.endswith("```"):

@@ -19,6 +19,7 @@ from app.core.errors import AppError
 from app.domain.models import ChatSession, Message, SandboxAgentTask, SandboxJob, utc_now
 from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent
 from app.services.agent_execution_profiles import resolve_agent_execution_profile
+from app.services.model_history import matching_identity, model_identity, portable_tool_calls
 
 
 def ensure_child_session(db, task, job, *, commit=True) -> ChatSession:
@@ -29,6 +30,13 @@ def ensure_child_session(db, task, job, *, commit=True) -> ChatSession:
     if parent is None or parent.workspace_id != task.workspace_id:
         raise AppError(404, 'agent_parent_session_missing', 'Parent conversation no longer exists')
     spec = dict(task.spec_json or {})
+    if "parent_model" not in spec:
+        trace = db.scalar(select(Message.provider_trace).where(
+            Message.session_id == task.chat_session_id, Message.role == "assistant",
+        ).order_by(Message.created_at.desc(), Message.id.desc()).limit(1)) or {}
+        spec["parent_model"] = {key: trace[key] for key in (
+            "provider_id", "model_id", "provider_type", "connection_revision", "search_route", "web_search",
+        ) if key in trace}
     if child is None:
         child = ChatSession(id=child_id, workspace_id=task.workspace_id,
             parent_session_id=parent.id, session_kind='agent', title=task.title,
@@ -210,6 +218,13 @@ class DelegatedProvider:
             c.state['inflight_call_id'] = None
         restored = c.first_model and bool(c.state['messages'])
         c.first_model = False
+        if restored and not matching_identity(c.state.get("model_identity"), self.provider):
+            for message in c.state["messages"]:
+                message.pop("response_items", None)
+                message.pop("reasoning_content", None)
+                if message.get("tool_calls"):
+                    message["tool_calls"] = portable_tool_calls(message["tool_calls"])
+        c.state["model_identity"] = model_identity(self.provider)
         if restored:
             ordinary_messages = messages
             messages = [ProviderChatMessage(**item) for item in c.state['messages']]
@@ -352,7 +367,7 @@ class DelegatedRuntime:
         return result, meta, sources
 
 
-def execute_managed_session(settings, job, task, *, emit_event, save_checkpoint):
+def execute_managed_session(settings, job, task, *, emit_event, save_checkpoint, chat_factory=None):
     from app.core.database import SessionLocal
     from app.domain.schemas.chat import MessageCreateRequest
     from app.services.chat_service_factory import build_background_workspace_context, build_chat_service
@@ -367,16 +382,17 @@ def execute_managed_session(settings, job, task, *, emit_event, save_checkpoint)
         if not AuthorizationService(db, context.principal).can_access_resource(context.workspace, 'session', task.chat_session_id, 'write'):
             raise AppError(403, 'agent_parent_access_revoked', 'Delegating user no longer has access to the parent conversation')
         control = SessionControl(db, task, job, save_checkpoint, emit_event)
-        parent_turn = db.scalar(select(Message).where(Message.session_id == task.chat_session_id,
-            Message.role == 'assistant').order_by(Message.created_at.desc()).limit(1))
-        parent_trace = (parent_turn.provider_trace or {}) if parent_turn else {}
+        parent_trace = dict(control.spec.get("parent_model") or {})
+        previous = control.state.get("model_identity")
+        if previous and previous.get("provider_id") and previous.get("model_id"):
+            parent_trace.update(previous)
         search_route = (control.spec.get('input_snapshot') or {}).get('web_search_route') or parent_trace.get('search_route')
         if search_route not in {'disabled', 'model_native', 'external', 'local', 'auto'}:
             search_route = None
         from app.services.agent_execution_profiles import fallback_thinking_modes
         requested = (job.payload_json or {}).get('thinking_mode')
         for thinking in fallback_thinking_modes(requested, default=control.profile.default_thinking_mode):
-            chat = build_chat_service(db, workspace_context=context, settings=settings,
+            chat = (chat_factory or build_chat_service)(db, workspace_context=context, settings=settings,
                 thinking_mode=thinking, agent_mode=True,
                 provider_id=parent_trace.get('provider_id'), model_id=parent_trace.get('model_id'),
                 search_route=search_route)

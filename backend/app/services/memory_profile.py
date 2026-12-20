@@ -38,6 +38,7 @@ from app.domain.schemas.management import (
     MemoryUpdateRequest,
 )
 from app.providers.factory import memory_provider_for_workspace, model_provider_for_workspace
+from app.services.model_attempt import rejected_request_shape as _rejected_request_shape, rejected_thinking_option
 from app.services.billing import BillingService
 from app.services.memory import MemoryService
 from app.services.memory_enhancement import load_enhancement_config
@@ -137,16 +138,6 @@ def _profile_failure_cooldown(attempts: int, permanent: bool) -> timedelta:
 
 def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
-
-
-def _rejected_request_shape(error: Exception | None) -> bool:
-    """True when the provider refused the request body itself (HTTP 400)."""
-
-    if error is None:
-        return False
-    from app.providers.remote.openai import ProviderHTTPError
-
-    return isinstance(error, ProviderHTTPError) and error.status_code == 400
 
 
 def _parse_iso(value: object) -> datetime | None:
@@ -649,7 +640,7 @@ class MemoryProfileService:
             payload = model.generate_json(prompt, schema_name, schema)
         except Exception as exc:  # noqa: BLE001 - normalized after usage capture
             error = exc
-        if error is not None and fast_mode and _rejected_request_shape(error):
+        if error is not None and fast_mode and rejected_thinking_option(error):
             # Some gateways reject the extra "stop thinking" switch with a 400.
             # Retry once at the model's own default thinking behaviour instead of
             # failing the whole refresh: a correct slow answer beats a fast error.

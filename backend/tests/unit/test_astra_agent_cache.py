@@ -7,6 +7,12 @@ from app.providers.ports.model import ProviderChatMessage
 from app.providers.remote.openai import OpenAICompatibleChatProvider, OpenAIResponsesProvider, ProviderHTTPError
 
 
+@pytest.fixture(autouse=True)
+def isolate_endpoint_negotiation(monkeypatch):
+    from app.providers.remote.openai import _StreamingHTTPProvider
+    monkeypatch.setattr(_StreamingHTTPProvider, "_cache_rejections", {})
+
+
 def relay(requests, provider=OpenAICompatibleChatProvider, *, error=None, capabilities=None):
     def handle(request):
         body = json.loads(request.content)
@@ -47,8 +53,8 @@ def test_astra_incremental_wire(provider):
 
 def test_rejection_falls_back_only_once():
     requests = []
-    p = relay(requests, error='unsupported parameter prompt_cache_key')
     for _ in range(2):
+        p = relay(requests, error='unsupported parameter prompt_cache_key')
         list(p.stream_chat([ProviderChatMessage('user', 'hello')]))
         assert p.last_prompt_cache_diagnostics['cache_key_fallback']
     assert ['prompt_cache_key' in body for body in requests] == [True, False, False]

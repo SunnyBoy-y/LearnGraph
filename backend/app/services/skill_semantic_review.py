@@ -25,6 +25,8 @@ from app.providers.factory import model_provider_for_workspace
 from app.repositories.audit import AuditRepository
 from app.repositories.extensions import SkillRepository
 from app.services.session_workspace import BlobStore
+from app.services.billing import BillingService
+from app.services.model_attempt import model_attempt
 
 _VERDICTS = {"pass", "warn", "fail"}
 
@@ -114,7 +116,11 @@ class SkillSemanticReviewService:
 
         prompt = _REVIEW_PROMPT.format(document=document[:16000])
         try:
-            result = provider.generate_json(prompt, "skill_semantic_review", _REVIEW_SCHEMA)
+            billing = BillingService(self.db, self.workspace_id, self.actor_id)
+            with model_attempt(billing, provider, "skill_semantic_review", prompt):
+                result = provider.generate_json(prompt, "skill_semantic_review", _REVIEW_SCHEMA)
+        except AppError:
+            raise
         except Exception as exc:  # noqa: BLE001 — provider failures must not 500
             raise AppError(502, "semantic_review_failed", str(exc)[:500]) from exc
         verdict = str(result.get("verdict") or "").strip().lower()

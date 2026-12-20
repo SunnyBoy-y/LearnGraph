@@ -191,12 +191,17 @@ def model_call(db: Session, scope, *, stage: str, goal: str, evidence) -> str:
         "inline": 1000,
         "route": 24,
     }[stage]
+    # The character limit is a display constraint. Bound the wire request too,
+    # then consume the usage trailer even after the displayed answer is full.
+    configured_limit = getattr(provider, "max_output_tokens", None)
+    token_limit = min(limit, configured_limit) if isinstance(configured_limit, int) and configured_limit > 0 else limit
+    provider.max_output_tokens = token_limit
     quote = billing.preflight_model_call(
         provider_id=provider.provider_id,
         model_id=provider.model_id,
         feature="channel_task_" + stage,
         estimated_input_tokens=max(1, len(prompt)),
-        estimated_output_tokens=limit,
+        estimated_output_tokens=token_limit,
         remote_capability=provider.remote_capability,
         durable_reservation=True,
     )
@@ -211,13 +216,11 @@ def model_call(db: Session, scope, *, stage: str, goal: str, evidence) -> str:
         for piece in stream:
             if inline_inbound_id:
                 raise_if_stopped(db, inline_inbound_id)
-            if not piece:
+            if not piece or n >= limit:
                 continue
             part = piece[: limit - n]
             parts.append(part)
             n += len(part)
-            if n >= limit:
-                break
     finally:
         if callable(getattr(stream, "close", None)):
             stream.close()

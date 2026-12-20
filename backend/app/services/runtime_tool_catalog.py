@@ -4,7 +4,7 @@ from app.services.capability_search import TOOL_SEARCH_ALIASES
 
 SANDBOX_CORE = frozenset({
     "sandbox_env_info", "sandbox_exec", "sandbox_get_job", "sandbox_cancel_job",
-    "sandbox_read_result", "sandbox_read_file", "sandbox_write_file", "sandbox_edit_file",
+    "sandbox_read_result", "sandbox_read_file", "sandbox_read_image", "sandbox_write_file", "sandbox_edit_file",
     "sandbox_list_files", "sandbox_grep", "sandbox_apply_patch", "sandbox_publish_file",
     "sandbox_publish_image", "sandbox_validate_web_app", "sandbox_validate_interaction_contract",
     "sandbox_publish_web_app",

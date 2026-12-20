@@ -72,6 +72,7 @@ _OFFLINE_SAFE_TOOL_NAMES = frozenset(
         "sandbox_list_files",
         "sandbox_grep",
         "sandbox_read_file",
+        "sandbox_read_image",
         "sandbox_write_file",
         "sandbox_append_file",
         "sandbox_edit_file",
@@ -166,6 +167,7 @@ GENERIC_DEFAULT_TOOLS: tuple[str, ...] = (
     "sandbox_list_files",
     "sandbox_grep",
     "sandbox_read_file",
+    "sandbox_read_image",
     "sandbox_write_file",
     "sandbox_append_file",
     "sandbox_edit_file",
@@ -201,6 +203,7 @@ READ_ONLY_TOOL_NAMES = frozenset(
         "sandbox_list_files",
         "sandbox_grep",
         "sandbox_read_file",
+        "sandbox_read_image",
         "sandbox_skill_list",
         "sandbox_skill_read",
     }

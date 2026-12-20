@@ -124,6 +124,7 @@ class Control:
             self.entry = self.previous.get('entry') or self.entry
         self.started = time.monotonic()
         self.tokens = 0
+        self.delivery_grace = 0
         self.report = None
         self.published = None
         self.turn = uuid.uuid4().hex
@@ -151,6 +152,8 @@ class Control:
             self.report = meta['verification']
             self.phase = 'verification'
             self.dirty = True
+        if self.limited() and name in {'sandbox_publish_file', 'sandbox_publish_image', 'desktop_publish_file'}:
+            self.delivery_grace += 1
         if name in {'desktop_write_file','desktop_edit_file','sandbox_write_file','sandbox_edit_file',
                     'desktop_apply_patch','sandbox_apply_patch','desktop_publish_file','sandbox_publish_file','frontend_build'}:
             paths = [args.get('path')] + [f.get('path') for f in (args.get('files') or []) if isinstance(f,dict)]
@@ -201,6 +204,12 @@ class Control:
 
     def block(self, name, args):
         if self.limited():
+            is_pure_delivery = (
+                name in {'sandbox_publish_file', 'sandbox_publish_image', 'desktop_publish_file'}
+                and not (name == 'sandbox_publish_file' and args.get('content'))
+            )
+            if is_pure_delivery and self.delivery_grace < 3:
+                return None
             return 'Task budget reached. Summarize completed work and pending checks.'
         if len(self.calls)==5 and len(set(self.calls))==1 and self.calls[-1][0]==signature(name,args):
             return 'Five equivalent results. Change strategy or report the blocker.'

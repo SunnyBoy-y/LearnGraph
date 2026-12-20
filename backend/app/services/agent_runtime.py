@@ -9,6 +9,7 @@ fallbacks or arbitrary HTTP/shell execution.
 """
 
 import base64
+from copy import copy
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from io import BytesIO
@@ -23,6 +24,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy import func, select
+from sqlalchemy.orm import sessionmaker
 
 # memory_tools is duck-typed (MemoryService) to avoid circular imports.
 
@@ -4219,6 +4221,9 @@ class AgentToolRuntime:
                     meta["summary"] = result["summary"]
                 if result.get("file_id"):
                     meta["file_id"] = result.get("file_id")
+                model_image_parts = result.pop("model_image_parts", None)
+                if isinstance(model_image_parts, list) and model_image_parts:
+                    meta["model_image_parts"] = model_image_parts
                 if name == 'sandbox_publish_file' and result.get('verification'):
                     meta['verification'] = result['verification']
                 if name == "sandbox_search_web":
@@ -8042,6 +8047,9 @@ class AgentToolRuntime:
         self,
         arguments: dict[str, Any],
         allowed_domains: list[str],
+        *,
+        billing_db=None,
+        search_provider=None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         query = arguments.get("query")
         if set(arguments) != {"query"} or not isinstance(query, str) or not (1 <= len(query.strip()) <= 500):
@@ -8052,16 +8060,18 @@ class AgentToolRuntime:
         try:
             if self.extensions is None:
                 raise AppError(500, "billing_scope_missing", "Search requires a workspace billing context")
-            results, _ = BillingService(self.extensions.db, self.workspace_id, self.actor_id).execute_search(
-                self.search_provider, query.strip(), 5, allowed_domains=domains or None)
+            provider = self.search_provider if search_provider is None else search_provider
+            db = self.extensions.db if billing_db is None else billing_db
+            results, _ = BillingService(db, self.workspace_id, self.actor_id).execute_search(
+                provider, query.strip(), 5, allowed_domains=domains or None)
         except SearchProviderTimeout as exc:
             raise AppError(504, "search_provider_timeout", "SearchProvider timed out") from exc
         except SearchProviderError as exc:
             raise AppError(502, "search_provider_failed", "SearchProvider failed") from exc
         from app.services.web_evidence import provider_label
         sources = [{**item.model_dump(mode="json"), "evidence_kind": "search_snippet", "page_read": False,
-                    "provider_id": self.search_provider.provider_id,
-                    "provider_label": provider_label(self.search_provider)} for item in results]
+                    "provider_id": provider.provider_id,
+                    "provider_label": provider_label(provider)} for item in results]
         return (
             {
                 "query": query.strip(),
@@ -8646,8 +8656,16 @@ class AgentToolRuntime:
         children: list[dict[str, Any]] = []
         sources: list[dict[str, Any]] = []
 
+        child_session = sessionmaker(bind=self.extensions.db.get_bind(), expire_on_commit=False)
+
         def run_child(index: int, query: str) -> tuple[int, str, dict[str, Any], list[dict[str, Any]]]:
-            result, child_sources = self._search({"query": query}, allowed_domains)
+            # Keep the resolved route, isolate request-local usage and SQLAlchemy transactions.
+            provider = copy(self.search_provider)
+            if hasattr(provider, "last_usage"):
+                provider.last_usage = {}
+            with child_session() as db:
+                result, child_sources = self._search({"query": query}, allowed_domains,
+                                                     billing_db=db, search_provider=provider)
             return index, query, result, child_sources
 
         with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_RESEARCH_CHILDREN, len(tasks))) as executor:

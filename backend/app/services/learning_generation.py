@@ -40,6 +40,7 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.errors import AppError
 from app.providers.model_options import ModelCapabilityError, resolve_model_call_options
+from app.services.model_attempt import settle_model_attempt
 
 PayloadT = TypeVar("PayloadT")
 
@@ -585,11 +586,10 @@ def generate_raw(
         feature="learning_package", estimated_input_tokens=max(1, len(prompt) // 2),
         estimated_output_tokens=8000, remote_capability=provider.remote_capability)
     db.commit()
-    result = provider.generate_json(prompt, schema.__name__, schema.model_json_schema())
-    usage = dict(getattr(provider, "last_usage", {}) or {})
-    billing.record_usage(quote, input_tokens=int(usage.get("input_tokens") or 0), output_tokens=int(usage.get("output_tokens") or 0), attempt=1, usage_reported=bool(usage), usage_units=usage)
-    db.commit()
-    return result
+    try:
+        return provider.generate_json(prompt, schema.__name__, schema.model_json_schema())
+    finally:
+        settle_model_attempt(billing, provider, quote)
 
 
 def _force_fast_structured_options(provider: Any) -> None:

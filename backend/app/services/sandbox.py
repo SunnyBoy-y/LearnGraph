@@ -2833,6 +2833,76 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
         published.update({"width": width, "height": height, "alt": payload.alt})
         return published
 
+    def read_image(
+        self,
+        *,
+        chat_session_id: str,
+        path: str,
+        sandbox_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read a sandbox image for private model visual inspection without publishing it."""
+        import base64
+        from io import BytesIO
+        from pathlib import PurePosixPath
+        from PIL import Image, ImageOps
+
+        clean_path = validate_agent_workspace_path(path)
+        session = self._resolve_session(sandbox_session_id, chat_session_id)
+        data = self._read_workspace_bytes(chat_session_id, clean_path, session)
+        mime_type = mimetypes.guess_type(clean_path)[0] or ""
+        allowed = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+        if mime_type not in allowed or not data:
+            raise AppError(
+                415,
+                "sandbox_image_type_unsupported",
+                "Only PNG, JPEG, WebP, and GIF sandbox images can be inspected",
+            )
+        try:
+            with Image.open(BytesIO(data)) as image:
+                image.verify()
+            with Image.open(BytesIO(data)) as image:
+                width, height = image.size
+                if width < 1 or height < 1 or width * height > 40_000_000:
+                    raise AppError(
+                        422,
+                        "sandbox_image_dimensions_invalid",
+                        "Sandbox image dimensions exceed the inspection limit",
+                    )
+                if len(data) > 2 * 1024 * 1024 and mime_type != "image/gif":
+                    transposed = ImageOps.exif_transpose(image)
+                    transposed.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+                    buf = BytesIO()
+                    transposed.convert("RGB").save(buf, format="JPEG", quality=85, optimize=True)
+                    if len(buf.getvalue()) < len(data):
+                        data = buf.getvalue()
+                        mime_type = "image/jpeg"
+        except AppError:
+            raise
+        except Exception as exc:
+            raise AppError(422, "sandbox_image_invalid", "Sandbox image bytes are invalid") from exc
+        encoded = base64.b64encode(data).decode("ascii")
+        return {
+            "sandbox_session_id": session.id,
+            "path": clean_path,
+            "mime_type": mime_type,
+            "width": width,
+            "height": height,
+            "size_bytes": len(data),
+            "image_attached": True,
+            "note": (
+                "The image is attached to the conversation right after this tool "
+                "result for private visual inspection (not published to the user)."
+            ),
+            "model_image_parts": [
+                {
+                    "type": "input_image",
+                    "image_url": f"data:{mime_type};base64,{encoded}",
+                    "detail": "auto",
+                    "original_name": PurePosixPath(clean_path).name,
+                }
+            ],
+        }
+
     def write_file(self, payload: SandboxAgentFileWriteRequest, *, streamed_file=None) -> dict[str, Any]:
         try:
             path = validate_agent_workspace_path(payload.path)
@@ -3862,11 +3932,18 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 source="chat_attachment",
             )
             seeded.append(view)
-            if self._is_video_like(file):
+            if self._is_video_like(file) and not include_images:
                 # Video is retained as a persistent storage reference. Copying a
                 # multi-gigabyte input into the Docker bind mount is opt-in for
                 # a future materialization tool, not a side effect of sending.
                 continue
+            if self._is_video_like(file) and file.size_bytes > self.settings.sandbox_disk_bytes:
+                raise AppError(
+                    413,
+                    "video_attachment_too_large",
+                    "Video attachments must fit within the configured Agent sandbox workspace limit",
+                    {"file_id": file.id, "max_bytes": self.settings.sandbox_disk_bytes},
+                )
             # Best-effort Docker dual-write of small/non-video input bytes.
             try:
                 if handle is None:
@@ -4395,13 +4472,33 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 "type": "function",
                 "function": {
                     "name": "sandbox_publish_image",
-                    "description": "Validate and publish a PNG, JPEG, WebP, or GIF already generated in the sandbox. The result is a downloadable, previewable chat artifact.",
+                    "description": "Validate and publish a final user-facing PNG, JPEG, WebP, or GIF already generated in the sandbox. For internal visual inspection (contact sheets, frame checks), use sandbox_read_image instead.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "path": {"type": "string"},
                             "title": {"type": "string"},
                             "alt": {"type": "string"},
+                            "sandbox_session_id": session_property,
+                        },
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "sandbox_read_image",
+                    "description": (
+                        "Privately inspect a PNG, JPEG, WebP, or GIF image in the sandbox "
+                        "workspace without publishing it to the user chat. Use this for "
+                        "contact sheets, frame previews, and visual verification."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "Relative workspace path to the image."},
                             "sandbox_session_id": session_property,
                         },
                         "required": ["path"],
@@ -5056,6 +5153,14 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
             if name == "sandbox_transcribe_audio":
                 return self.transcribe_workspace_audio(
                     SandboxAgentTranscribeRequest.model_validate(payload)
+                )
+            if name == "sandbox_read_image":
+                return self.read_image(
+                    chat_session_id=chat_session_id,
+                    path=str(payload.get("path") or ""),
+                    sandbox_session_id=payload.get("sandbox_session_id")
+                    if isinstance(payload.get("sandbox_session_id"), str)
+                    else None,
                 )
             if name == "sandbox_publish_image":
                 return self.publish_image(SandboxAgentImagePublishRequest.model_validate(payload))

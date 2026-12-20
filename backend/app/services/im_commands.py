@@ -323,8 +323,8 @@ def dispatch_im_command(
             reply = f"当前模型：{current}\n工作区暂未配置可用的对话模型。"
         else:
             lines = [f"当前模型：{current}", "可用模型列表："]
-            for _pid, pname, mid in candidates[:20]:
-                mark = "（当前）" if binding.preferred_model_id == mid else ""
+            for pid, pname, mid in candidates[:20]:
+                mark = "（当前）" if (binding.preferred_provider_id, binding.preferred_model_id) == (pid, mid) else ""
                 lines.append(f"- {mid}（{pname}）{mark}")
             lines.append("发送「#切换模型 模型名」或「/model 模型名」即可切换，发送「/model default」恢复默认。")
             reply = "\n".join(lines)
@@ -364,16 +364,25 @@ def dispatch_im_command(
         return DispatchedCommand(name="model_switch", args=target, reply=reply)
 
     needle = target.casefold()
-    chosen = next((c for c in candidates if c[2].casefold() == needle), None)
-    if chosen is None:
-        chosen = next((c for c in candidates if needle in c[2].casefold() or needle in c[1].casefold()), None)
-    if chosen is None:
+    matches = [c for c in candidates if f"{c[0]}:{c[2]}" == target]
+    if not matches:
+        matches = [c for c in candidates if c[2] == target]
+    if not matches:
+        matches = [c for c in candidates if c[2].casefold() == needle]
+    if not matches:
+        matches = [c for c in candidates if needle in c[2].casefold() or needle in c[1].casefold()]
+    if len(matches) > 1:
+        choices = "\n".join(f"{name}：/model {pid}:{mid}" for pid, name, mid in matches[:20])
+        reply = f"匹配到多个模型，请指定供应商和模型：\n{choices}"
+        _record_audit(db, binding=binding, command_name="model_switch", raw_text=stripped, args_text=target, result_text=reply, status="ambiguous")
+        return DispatchedCommand(name="model_switch", args=target, reply=reply)
+    if not matches:
         preview = "、".join(c[2] for c in candidates[:10])
         reply = f"未找到匹配的模型「{target}」。\n当前可用模型：{preview}"
         _record_audit(db, binding=binding, command_name="model_switch", raw_text=stripped, args_text=target, result_text=reply, status="not_found")
         return DispatchedCommand(name="model_switch", args=target, reply=reply)
 
-    pid, pname, mid = chosen
+    pid, pname, mid = matches[0]
     binding.preferred_provider_id = pid
     binding.preferred_model_id = mid
     db.commit()

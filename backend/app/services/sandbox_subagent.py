@@ -21,6 +21,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.services.sandbox_agent_executor import SubagentTurn, _extract_tool_call, _inject_session_id
+
 logger = logging.getLogger(__name__)
 
 # Sub-agents get the offline-capable sandbox tool subset.  Host-side
@@ -102,40 +104,6 @@ class SubagentJob:
     result: str | None = None
     started_at: float | None = None
     finished_at: float | None = None
-
-
-def _extract_tool_call(call: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
-    """Normalize a provider tool_call into (id, name, parsed arguments)."""
-    call_id = str(call.get("id") or "")
-    function = call.get("function")
-    if isinstance(function, dict):
-        name = str(function.get("name") or "unknown")
-        raw_input = function.get("arguments") or ""
-    else:
-        name = str(call.get("name") or "unknown")
-        raw_input = call.get("arguments") or ""
-    if isinstance(raw_input, str):
-        try:
-            arguments = json.loads(raw_input) if raw_input.strip() else {}
-        except json.JSONDecodeError:
-            arguments = {"raw_arguments": raw_input}
-    elif isinstance(raw_input, dict):
-        arguments = raw_input
-    else:
-        arguments = {}
-    return call_id, name, arguments
-
-
-def _inject_session_id(arguments: dict[str, Any], session_id: str | None) -> dict[str, Any]:
-    """Pin a sub-agent tool call to the declared sandbox session."""
-    if not session_id:
-        return arguments
-    existing = arguments.get("sandbox_session_id")
-    if isinstance(existing, str) and existing and existing not in {
-        "", "new", "auto", "none", "null", "default", "create", "latest", "current",
-    }:
-        return arguments
-    return {**arguments, "sandbox_session_id": session_id}
 
 
 def _normalize_prefix(prefix: str) -> str:
@@ -248,17 +216,19 @@ def _run_subagent(
                 _finish_subagent(job, "cancelled", final_text)
                 return
             job.rounds = _round
-            text_parts: list[str] = []
-            tool_calls: list[dict[str, Any]] = []
-            for event in stream_runtime.stream_chat(model_provider, messages, tools=definitions,
-                    chat_session_id=spec.chat_session_id, sandbox_session_id=spec.sandbox_session_id):
-                if event.type == "text_delta" and event.content:
-                    text_parts.append(event.content)
-                elif event.type == "tool_calls":
-                    tool_calls.extend(event.tool_calls or [])
-                elif event.type == "completed":
-                    break
-            text = "".join(text_parts)
+            turn = SubagentTurn()
+            events = stream_runtime.stream_chat(model_provider, messages, tools=definitions,
+                    chat_session_id=spec.chat_session_id, sandbox_session_id=spec.sandbox_session_id)
+            try:
+                for _ in turn.consume(events):
+                    if job.status == "cancelled":
+                        _finish_subagent(job, "cancelled", final_text)
+                        return
+            finally:
+                if callable(getattr(events, "close", None)):
+                    events.close()
+            text = "".join(turn.text)
+            tool_calls = turn.tool_calls
             if not tool_calls:
                 final_text = text
                 if not final_text.strip():
@@ -276,6 +246,8 @@ def _run_subagent(
                     role="assistant",
                     content=text,
                     tool_calls=tool_calls,
+                    reasoning_content="".join(turn.reasoning) or None,
+                    response_items=turn.response_items,
                 )
             )
             for call in tool_calls:

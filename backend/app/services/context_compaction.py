@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Sequence
 
 from app.providers.ports.model import ProviderChatMessage
@@ -80,19 +80,26 @@ def estimate_provider_messages_tokens(
     payloads: list[dict[str, Any]] = []
     media_tokens = 0
     for message in messages:
-        payload = message.as_payload()
-        if message.content_parts and isinstance(payload.get("content"), list):
+        # Historical parts may use a different wire format than the new model.
+        # Budgeting must neither serialize binary content nor require that codec.
+        payload = replace(message, content_parts=[]).as_payload() if message.content_parts else message.as_payload()
+        if message.content_parts:
             redacted: list[dict[str, Any]] = []
-            for part in payload["content"]:
+            if message.content:
+                redacted.append({"type": "text", "text": message.content})
+            for part in message.content_parts:
                 if not isinstance(part, dict):
                     continue
                 part_type = part.get("type")
-                if part_type == "image_url":
+                if part_type in {"input_image", "image_url"}:
                     media_tokens += 768
                     redacted.append({"type": "image_url", "omitted": True})
-                elif part_type == "video_url":
+                elif part_type in {"input_video", "video_url", "input_video_reference"}:
                     media_tokens += 2048
                     redacted.append({"type": "video_url", "omitted": True})
+                elif part_type == "input_audio":
+                    media_tokens += 1024
+                    redacted.append({"type": "input_audio", "omitted": True})
                 else:
                     redacted.append(part)
             payload["content"] = redacted

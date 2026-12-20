@@ -105,7 +105,7 @@ class ContextBudgetManager:
         # Cap reserves so small-window models still retain usable input room.
         default_output = min(self.policy.default_output_reserve_tokens, max(512, window // 4))
         output_reserve = (
-            min(max(256, int(max_output_tokens)), window // 2)
+            int(max_output_tokens)
             if max_output_tokens is not None and max_output_tokens > 0
             else default_output
         )
@@ -114,18 +114,11 @@ class ContextBudgetManager:
             self.policy.min_safety_margin_tokens,
             int(window * self.policy.safety_margin_ratio),
         )
-        # Ensure max_input_tokens stays positive even on tiny test windows.
+        # Never scale down a declared reserve independently of the wire cap.
         total_reserves = output_reserve + reasoning_reserve + safety_margin
-        if total_reserves >= int(window * 0.75):
-            scale = (window * 0.60) / max(1, total_reserves)
-            output_reserve = max(256, int(output_reserve * scale))
-            reasoning_reserve = int(reasoning_reserve * scale)
-            safety_margin = max(128, int(safety_margin * scale))
-            total_reserves = output_reserve + reasoning_reserve + safety_margin
-
-        max_input_tokens = max(512, window - total_reserves)
+        max_input_tokens = max(0, window - total_reserves)
         current_input_tokens = system_and_tools + history_tokens + task_tokens
-        occupancy_ratio = current_input_tokens / float(max_input_tokens)
+        occupancy_ratio = current_input_tokens / float(max(1, max_input_tokens))
         available_document_tokens = max(0, max_input_tokens - current_input_tokens)
 
         if occupancy_ratio > self.policy.hard_limit_ratio:
@@ -177,11 +170,11 @@ class ContextBudgetManager:
         if snapshot is None:
             return target
         if snapshot.available_document_tokens <= 0:
-            return min_tokens
+            return 0
         dynamic_cap = snapshot.available_document_tokens
         if snapshot.tier in {"compact", "checkpoint"}:
-            dynamic_cap = max(min_tokens, int(dynamic_cap * self.policy.reduced_retrieval_factor))
-        return max(min_tokens, min(target, dynamic_cap))
+            dynamic_cap = max(1, int(dynamic_cap * self.policy.reduced_retrieval_factor))
+        return min(target, dynamic_cap)
 
     @staticmethod
     def enforce_before_send(snapshot: ContextBudgetSnapshot) -> None:

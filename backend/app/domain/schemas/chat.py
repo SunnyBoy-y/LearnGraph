@@ -653,6 +653,8 @@ class SessionContextUsageView(BaseModel):
     estimated_tokens: int
     input_budget_tokens: int
     compaction_threshold_tokens: int
+    pre_turn_threshold_tokens: int | None = None
+    effective_compaction_ratio: float | None = None
     remaining_tokens: int
     used_ratio: float
     context_window_tokens: int

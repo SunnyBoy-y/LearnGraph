@@ -355,10 +355,9 @@ def build_chat_service(
         db, context.workspace_id, settings, **model_kwargs
     )
     effective_route = getattr(model_provider, "search_route", search_route or "auto")
-    native_codex_search = (
-        effective_route == "model_native"
-        and type(model_provider).__name__ != "QwenChatProvider"
-    )
+    from app.services.web_tool_policy import hosted_search_only
+
+    native_codex_search = hosted_search_only(model_provider)
     # Resolve the model's effective auto route before assembling either the
     # request runtime or its isolated workers. Native Codex needs no AnySearch.
     runtime_kwargs = (

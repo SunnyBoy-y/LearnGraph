@@ -7,18 +7,21 @@ import json
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.domain.extension_models import SkillPackageFile, SkillRecord, SkillTranslationCache
-from app.domain.models import new_id, utc_now
 from app.domain.schemas.extensions import SkillTranslateRequest, SkillTranslateResponse
 from app.providers.factory import model_provider_for_workspace
 from app.repositories.audit import AuditRepository
 from app.repositories.extensions import SkillRepository
 from app.services.session_workspace import BlobStore
 from app.services.skill_package import normalize_skill_relative_path
+from app.services.billing import BillingService
+from app.services.market_translation import translate_document_fields
+from app.services.model_history import model_identity
 
 
 def _hash(value: Any) -> str:
@@ -99,16 +102,19 @@ class SkillTranslationService:
         model_id = getattr(provider, "model_id", "") or "unknown"
         provider_id = getattr(provider, "provider_id", "") or ""
 
+        # Version the internal cache key without changing the public document hash
+        # or the unique constraint on existing SQLite and PostgreSQL installations.
+        cache_key = _hash(["translation-v2", model_identity(provider), content_hash])
+        lookup = select(SkillTranslationCache).where(
+            SkillTranslationCache.workspace_id == self.workspace_id,
+            SkillTranslationCache.content_hash == cache_key,
+            SkillTranslationCache.target_locale == target,
+            SkillTranslationCache.translator_model_id == model_id,
+            SkillTranslationCache.translator_provider_id == provider_id,
+            SkillTranslationCache.source_path == path,
+        )
         if not payload.force:
-            cached = self.db.scalar(
-                select(SkillTranslationCache).where(
-                    SkillTranslationCache.workspace_id == self.workspace_id,
-                    SkillTranslationCache.content_hash == content_hash,
-                    SkillTranslationCache.target_locale == target,
-                    SkillTranslationCache.translator_model_id == model_id,
-                    SkillTranslationCache.source_path == path,
-                )
-            )
+            cached = self.db.scalar(lookup)
             if cached is not None:
                 return SkillTranslateResponse(
                     skill_id=skill.id,
@@ -121,54 +127,42 @@ class SkillTranslationService:
                     usage_event_id=cached.usage_event_id,
                 )
 
-        prompt = (
-            "You are a careful technical translator for AI agent skill documents.\n"
-            f"Translate the following skill document into locale '{target}'.\n"
-            "Preserve Markdown structure, headings, lists, code fences, and YAML frontmatter keys.\n"
-            "Translate frontmatter description/name values when they are natural language.\n"
-            "Do not invent new capabilities. Return only the translated document.\n\n"
-            "----- BEGIN DOCUMENT -----\n"
-            f"{source_text[:18000]}\n"
-            "----- END DOCUMENT -----\n"
-        )
-        # Prefer generate_json with a simple envelope for reliability, fall back to stream_answer join.
-        translated = ""
-        try:
-            result = provider.generate_json(
-                prompt
-                + "\nRespond as JSON object {\"translated_text\": \"...\"} with the full document.",
-                "skill_translation",
-                {
-                    "type": "object",
-                    "properties": {"translated_text": {"type": "string"}},
-                    "required": ["translated_text"],
-                    "additionalProperties": False,
-                },
-            )
-            translated = str(result.get("translated_text") or "").strip()
-        except Exception:
-            chunks: list[str] = []
-            for piece in provider.stream_answer(prompt):
-                if piece:
-                    chunks.append(piece)
-            translated = "".join(chunks).strip()
+        if len(source_text) > 128_000:
+            raise AppError(413, "translation_source_too_large", "文档超过本次翻译的 128000 字符上限。")
+        usage_ids: list[str] = []
+        translated = translate_document_fields(
+            provider, BillingService(self.db, self.workspace_id, self.actor_id),
+            {"document": source_text}, target, feature="skill_view_translation", usage_ids=usage_ids,
+        )["document"]
         if not translated:
             raise AppError(502, "translation_empty", "Model returned an empty translation")
 
         cache = SkillTranslationCache(
-            id=new_id(),
             workspace_id=self.workspace_id,
             skill_id=skill.id,
-            content_hash=content_hash,
+            content_hash=cache_key,
             source_path=path,
             source_locale=skill.locale_source or "",
             target_locale=target,
             translator_model_id=model_id,
             translator_provider_id=provider_id,
             translated_text=translated,
-            usage_event_id=None,
+            usage_event_id=usage_ids[-1] if usage_ids else None,
         )
-        self.db.add(cache)
+        try:
+            with self.db.begin_nested():
+                self.db.add(cache)
+                self.db.flush()
+        except IntegrityError:
+            existing = self.db.scalar(lookup)
+            if existing is None:
+                raise
+            if payload.force:
+                existing.translated_text = translated
+                existing.usage_event_id = cache.usage_event_id
+            else:
+                translated = existing.translated_text
+            cache = existing
         self.audit.record(
             actor_id=self.actor_id,
             action="skill.translate",
@@ -182,6 +176,7 @@ class SkillTranslationService:
                 "provider_id": provider_id,
                 "cached": False,
                 "feature": "skill_view_translation",
+                "usage_event_ids": usage_ids,
             },
         )
         self.db.commit()
@@ -193,5 +188,5 @@ class SkillTranslationService:
             translator_model_id=model_id,
             cached=False,
             translated_text=translated,
-            usage_event_id=None,
+            usage_event_id=cache.usage_event_id,
         )

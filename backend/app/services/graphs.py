@@ -35,6 +35,7 @@ from app.repositories.domain import (
     GraphRepository,
 )
 from app.services.billing import BillingService
+from app.services.model_attempt import settle_model_attempt
 from app.services.graph_cover import resolve_graph_cover
 
 
@@ -118,20 +119,10 @@ class GraphService:
         # long generate_json call; a dirty session would hold the single
         # SQLite write lock across the whole remote call.
         self.db.commit()
-        raw = self.model_provider.generate_json(prompt, schema_name, schema)
-        usage = dict(getattr(self.model_provider, "last_usage", {}) or {})
-        self.billing.record_usage(
-            quote,
-            input_tokens=int(usage.get("input_tokens") or 0),
-            output_tokens=int(usage.get("output_tokens") or 0),
-            cached_input_tokens=int(usage.get("cached_input_tokens") or 0),
-            cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens") or 0),
-            reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
-            attempt=attempt,
-            usage_reported=bool(usage), usage_units=usage,
-        )
-        self.db.commit()
-        return raw
+        try:
+            return self.model_provider.generate_json(prompt, schema_name, schema)
+        finally:
+            settle_model_attempt(self.billing, self.model_provider, quote, attempt=attempt)
 
     def list(self) -> list[Graph]:
         return list(self.db.scalars(self.graphs.query().order_by(Graph.updated_at.desc())).all())

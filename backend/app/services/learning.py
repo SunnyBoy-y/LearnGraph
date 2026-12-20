@@ -53,6 +53,7 @@ from app.repositories.domain import (
     GraphNodeRepository,
 )
 from app.services.billing import BillingService
+from app.services.model_attempt import settle_model_attempt
 from app.services.document_learning import DocumentLearningService
 from app.services.file_references import FileReferenceService
 from app.services.mastery import MasteryService
@@ -536,31 +537,18 @@ class ExerciseService:
             )
             # Release preflight writes BEFORE the long generate_json call.
             self.db.commit()
-            provider_returned = False
             result: Any = None
             failure = ""
             failure_error = None
             try:
                 raw = provider.generate_json(attempt_prompt, "exercise_generate", schema)
-                provider_returned = True
                 result = check(raw)
             except Exception as exc:  # noqa: BLE001
                 failure = f"{type(exc).__name__}: {exc}".strip()[:300]
                 failure_error = exc
                 errors.append(failure)
-            if provider_returned:
-                usage = dict(getattr(provider, "last_usage", {}) or {})
-                self.billing.record_usage(
-                    quote,
-                    input_tokens=int(usage.get("input_tokens") or 0),
-                    output_tokens=int(usage.get("output_tokens") or 0),
-                    cached_input_tokens=int(usage.get("cached_input_tokens") or 0),
-                    cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens") or 0),
-                    reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
-                    attempt=attempt,
-                    usage_reported=bool(usage), usage_units=usage,
-                )
-                self.db.commit()
+            finally:
+                settle_model_attempt(self.billing, provider, quote, attempt=attempt)
             if result is not None:
                 return result
             if failure and attempt < 3:
@@ -1061,7 +1049,6 @@ class ExerciseService:
 
             # Release preflight writes BEFORE the long generate_json call.
             self.db.commit()
-            provider_returned = False
             result: ModelShortAnswerGrade | None = None
             failure_error: BaseException | None = None
             try:
@@ -1070,28 +1057,12 @@ class ExerciseService:
                     "exercise_grade",
                     ModelShortAnswerGrade.model_json_schema(),
                 )
-                provider_returned = True
                 result = ModelShortAnswerGrade.model_validate(raw)
             except Exception as exc:  # noqa: BLE001
                 failure_error = exc
                 errors.append(type(exc).__name__)
-            if provider_returned:
-                usage = dict(getattr(provider, "last_usage", {}) or {})
-                try:
-                    self.billing.record_usage(
-                        quote,
-                        input_tokens=int(usage.get("input_tokens") or 0),
-                        output_tokens=int(usage.get("output_tokens") or 0),
-                        cached_input_tokens=int(usage.get("cached_input_tokens") or 0),
-                    cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens") or 0),
-                        reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
-                        attempt=attempt,
-                        usage_reported=bool(usage), usage_units=usage,
-                    )
-                    # Keep billing durable even if the outer answer transaction later rolls back.
-                    self.db.commit()
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(type(exc).__name__)
+            finally:
+                settle_model_attempt(self.billing, provider, quote, attempt=attempt)
             if result is None:
                 if not provider_failure_is_transient(failure_error):
                     # The provider rejected the grading request itself; the

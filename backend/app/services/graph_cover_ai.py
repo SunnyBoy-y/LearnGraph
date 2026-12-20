@@ -170,17 +170,6 @@ def fallback_draft(title: str, labels: list[str]) -> str:
 # Provider calls
 # --------------------------------------------------------------------------- #
 
-def _record_usage(billing, provider, quote) -> None:
-    usage = dict(getattr(provider, "last_usage", {}) or {})
-    billing.record_usage(
-        quote,
-        input_tokens=int(usage.get("input_tokens") or 0),
-        output_tokens=int(usage.get("output_tokens") or 0),
-        attempt=1,
-        usage_reported=bool(usage), usage_units=usage,
-    )
-
-
 def _coerce_text_payload(schema: type[BaseModel], text: str) -> dict[str, Any]:
     """Recover a structured payload when the JSON lane failed but text arrived."""
     candidate = _strip_code_fence(text)
@@ -215,6 +204,7 @@ def text_json_call(
     billed before the fallback runs, because those tokens were spent either way.
     """
     from app.domain.settings import GRAPH_COVER_MODEL_SETTING_KEY
+    from app.services.model_attempt import model_attempt, rejects_structured_output
     from app.providers.factory import feature_model_target, model_provider_for_workspace
     from app.services.billing import BillingService
 
@@ -233,45 +223,28 @@ def text_json_call(
             "请在设置中配置可用的生成模型后再试（或改用「按图谱绘制」）。",
         )
     billing = BillingService(db, workspace_id, actor_id)
-    quote = billing.preflight_model_call(
-        provider_id=provider.provider_id,
-        model_id=provider.model_id,
-        feature=feature,
-        estimated_input_tokens=max(1, len(prompt) // 2),
-        estimated_output_tokens=estimated_output_tokens,
-        remote_capability=provider.remote_capability,
-    )
-    db.commit()
     try:
-        payload = provider.generate_json(prompt, schema.__name__, schema.model_json_schema())
-    except AppError:
-        # A refusal is not an outage: falling back to a second call would both
-        # hide the reason from the user and spend their budget twice.
-        _record_usage(billing, provider, quote)
-        db.commit()
-        raise
-    except Exception:
-        _record_usage(billing, provider, quote)
-        db.commit()
+        with model_attempt(billing, provider, feature, prompt, output_tokens=estimated_output_tokens):
+            payload = provider.generate_json(prompt, schema.__name__, schema.model_json_schema())
+    except Exception as exc:
+        if not rejects_structured_output(exc):
+            raise
         chunks: list[str] = []
         total = 0
         limit = estimated_output_tokens * _TEXT_READ_LIMIT_FACTOR
-        for piece in provider.stream_answer(prompt):
-            if not piece:
-                continue
-            chunks.append(piece)
-            total += len(piece)
-            if total > limit:
-                break
-        _record_usage(billing, provider, quote)
-        db.commit()
+        with model_attempt(billing, provider, feature, prompt, output_tokens=estimated_output_tokens):
+            for piece in provider.stream_answer(prompt):
+                if not piece:
+                    continue
+                chunks.append(piece)
+                total += len(piece)
+                if total > limit:
+                    raise AppError(502, "graph_cover_response_too_long", "封面内容超过可用长度。")
         return (
             schema.model_validate(_coerce_text_payload(schema, "".join(chunks))),
             provider.provider_id,
             provider.model_id,
         )
-    _record_usage(billing, provider, quote)
-    db.commit()
     return schema.model_validate(payload), provider.provider_id, provider.model_id
 
 
@@ -330,6 +303,7 @@ def _generate_image_cover(
     from app.providers.factory import image_provider_for_workspace
     from app.providers.ports.image_generation import ImageGenerationRequest
     from app.services.billing import BillingService
+    from app.services.model_attempt import model_attempt
 
     provider = image_provider_for_workspace(
         db, workspace_id, get_settings(), model_id=model_id, provider_id=provider_id
@@ -341,35 +315,27 @@ def _generate_image_cover(
             "工作区未启用图片生成模型，请到 Provider 管理启用后再试。",
         )
     billing = BillingService(db, workspace_id, actor_id)
-    quote = billing.preflight_model_call(
-        provider_id=provider.provider_id,
-        model_id=provider.model_id,
-        feature=IMAGE_ENGINE_FEATURE,
-        estimated_input_tokens=max(1, len(prompt) // 2),
-        estimated_output_tokens=2000,
-        remote_capability=provider.remote_capability,
-    )
-    db.commit()
-
     def draw(size: str):
         final = None
-        for event in provider.stream_generate(
-            ImageGenerationRequest(prompt=prompt, partial_images=0, size=size)
-        ):
-            if event.type == "completed":
-                final = event
+        with model_attempt(billing, provider, IMAGE_ENGINE_FEATURE, prompt, output_tokens=2000,
+                           estimated_units={"images": 1, "requests": 1}):
+            for event in provider.stream_generate(
+                ImageGenerationRequest(prompt=prompt, partial_images=0, size=size)
+            ):
+                if event.type == "completed":
+                    final = event
         return final
 
     try:
         # Landscape first: a 2.13:1 cover crops far less out of a landscape frame
         # than out of a square default.
         final = draw("1536x1024")
-    except AppError:
-        raise
-    except Exception:
+    except Exception as exc:
+        detail = str(exc).lower()
+        if not ("size" in detail and any(term in detail for term in ("invalid", "unsupported", "not supported"))
+                and getattr(exc, "status_code", None) in (None, 400, 422)):
+            raise
         final = draw("auto")
-    _record_usage(billing, provider, quote)
-    db.commit()
     if (
         final is None
         or not final.image_bytes

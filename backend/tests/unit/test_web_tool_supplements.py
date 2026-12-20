@@ -72,11 +72,15 @@ def test_unknown_network_plugin_cannot_bypass_native_route_with_hashed_name():
 
 
 def test_official_qwen_companion_is_allowed_but_anysearch_is_not():
+    from app.providers.remote.qwen_tools import QwenResponsesToolProvider
+
     runtime, _ = plugin()
     bind_web_route(runtime, "model_native")
-    runtime.search_provider = type("QwenResponsesToolProvider", (), {})()
+    runtime.search_provider = object.__new__(QwenResponsesToolProvider)
     assert web_tool_allowed(runtime, "search_web")
     assert not web_tool_allowed(runtime, "sandbox_search_web")
+    runtime.search_provider = type("QwenResponsesToolProvider", (), {})()
+    assert not web_tool_allowed(runtime, "search_web")
     runtime.search_provider = type("AnySearchProvider", (), {})()
     assert not web_tool_allowed(runtime, "search_web")
 
