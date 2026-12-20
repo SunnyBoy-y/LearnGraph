@@ -22,6 +22,18 @@ describe("model-supported thinking stops", () => {
     expect(thinkingStopIndex("agentic", "max", stops)).toBe(3);
     expect(thinkingStopIndex("agentic", "xhigh", stops)).toBe(2);
   });
+  it("maps winter art to the model effort, keeping the original thumb and fill", () => {
+    const stops = supportedThinkingStops(["high", "max"], true);
+    const view = render(<ThinkingSlider stops={stops} value={0} onChange={vi.fn()} />);
+    const track = screen.getByRole("slider");
+    expect(track.querySelector("[data-effort]")).toHaveAttribute("data-effort", "high");
+    const thumb = track.querySelector(".thinking-slider__thumb");
+    view.rerender(<ThinkingSlider stops={stops} value={1} onChange={vi.fn()} />);
+    expect(track.querySelector("[data-effort]")).toHaveAttribute("data-effort", "max");
+    expect(track.querySelector(".thinking-slider__thumb")).toBe(thumb);
+    expect(thumb).toHaveStyle({ left: "100%" });
+    expect(track.querySelector(".thinking-slider__fill")).toHaveStyle({ width: "100%" });
+  });
   it("keeps a drag active across controlled value renders", () => {
     const changed = vi.fn();
     const modes = ["high", "max"];

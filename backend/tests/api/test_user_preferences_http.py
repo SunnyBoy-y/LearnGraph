@@ -47,6 +47,14 @@ def test_workspace_preference_patches_merge_on_the_server(client, register_user,
         'sidebar_project_folders': {'p': True}, 'sidebar_project_sort': 'title_asc', 'theme': 'dark',
     }
     assert client.patch(path, headers=headers, json={'sidebar_project_sort': 'invalid'}).status_code == 422
+    for enabled in (True, False):
+        saved = client.patch(path, headers=headers, json={'winterTheme': enabled})
+        assert saved.status_code == 200
+        assert saved.json()['value'] == {
+            'sidebar_project_folders': {'p': True}, 'sidebar_project_sort': 'title_asc',
+            'theme': 'dark', 'winterTheme': enabled,
+        }
+    assert client.patch(path, headers=headers, json={'winterTheme': 'false'}).status_code == 422
 
 
 def test_workspace_locale_patch_persists_without_overwriting_other_preferences(client, register_user, auth_headers):

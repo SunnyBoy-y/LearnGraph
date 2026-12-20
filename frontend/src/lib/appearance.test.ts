@@ -3,6 +3,7 @@ import { accessibleOnPrimary, accessibleThemeColor, APPEARANCE_STORAGE_KEY, appl
 
 afterEach(() => {
   document.documentElement.classList.remove('dark')
+  document.documentElement.removeAttribute('data-winter')
   delete document.documentElement.dataset.themeMode
   delete document.documentElement.dataset.colorMode
 })
@@ -17,14 +18,18 @@ describe('appearance restoration and contrast', () => {
   })
 
   it('restores both the custom color and mode after startup', () => {
-    const choice = { theme: 'dark', colorTheme: 'custom', customColor: '#ffea00' }
+    const choice = { theme: 'dark', colorTheme: 'custom', customColor: '#ffea00', winterTheme: true }
     applyAppearance(choice)
     document.documentElement.classList.remove('dark')
+    document.documentElement.removeAttribute('data-winter')
     const dispose = initializeAppearance()
+    expect(document.documentElement).toHaveAttribute('data-winter')
     expect(document.documentElement).toHaveClass('dark')
     expect(document.documentElement.dataset.colorMode).toBe('custom')
     expect(document.documentElement.style.getPropertyValue('--theme-color')).toBe('#ffea00')
     expect(readLocalAppearance()).toEqual(choice)
+    applyAppearance({ ...choice, winterTheme: 'false' })
+    expect(document.documentElement).not.toHaveAttribute('data-winter')
     dispose()
   })
 

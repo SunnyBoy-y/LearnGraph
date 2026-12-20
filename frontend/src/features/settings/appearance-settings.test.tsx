@@ -20,10 +20,30 @@ beforeEach(() => {
 })
 afterEach(() => {
   document.documentElement.classList.remove('dark')
+  document.documentElement.removeAttribute('data-winter')
   delete document.documentElement.dataset.colorMode
 })
 
 describe('workspace appearance settings', () => {
+  it('toggles winter independently and rolls back a rejected change', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<AppearanceSettings/>)
+    const control = await screen.findByRole('switch', { name: '圣诞冬日装扮' })
+    expect(control).not.toBeChecked()
+    await user.click(control)
+    await waitFor(() => expect(patchUiPreferences).toHaveBeenCalledWith({ winterTheme: true }))
+    expect(document.documentElement).toHaveAttribute('data-winter')
+    expect(readLocalAppearance()).toMatchObject({ winterTheme: true, theme: 'dark' })
+    await waitFor(() => expect(control).toBeEnabled())
+    vi.mocked(patchUiPreferences).mockRejectedValueOnce(new Error('offline'))
+    await user.click(control)
+    await waitFor(() => expect(control).toBeChecked())
+    expect(document.documentElement).toHaveAttribute('data-winter')
+    await user.click(control)
+    await waitFor(() => expect(document.documentElement).not.toHaveAttribute('data-winter'))
+    expect(remote).toMatchObject({ winterTheme: false, theme: 'dark', anotherPreference: 42 })
+  })
+
   it('saves a palette without dropping sidebar preferences or the selected mode', async () => {
     const user = userEvent.setup()
     renderWithProviders(<AppearanceSettings/>)

@@ -90,6 +90,9 @@ export function ThinkingSlider({ value, onChange, disabled, stops = THINKING_STO
           if (next !== null) { event.preventDefault(); event.stopPropagation(); commit(next); }
         }}
       >
+        <span aria-hidden="true" className="winter-sleigh" style={{ left: `${pct}%`, transform: `translateX(-${pct}%)` }}>
+          <span key={stops[current].thinking} data-effort={stops[current].thinking} />
+        </span>
         <div className="thinking-slider__fill" style={{ width: `${pct}%` }} />
         <div className="thinking-slider__dots">{stops.map((stop) => <span className="thinking-slider__dot" key={stop.thinking} />)}</div>
         <div className="thinking-slider__thumb" style={{ left: `${pct}%` }} />

@@ -4,11 +4,12 @@ import { patchUiPreferences } from '@/api/settings'
 import { ErrorState, LoadingState } from '@/components/shared/page-elements'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { currentWorkspaceQueryKey } from '@/lib/query-keys'
 import { applyAppearance, COLOR_THEMES, normalizeAppearance, readLocalAppearance, type AppearancePreferences } from '@/lib/appearance'
 import { useI18n } from '@/lib/i18n'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Monitor, Moon, Sun } from 'lucide-react'
+import { Check, Monitor, Moon, Snowflake, Sun } from 'lucide-react'
 import { useEffect, useId, useState, type CSSProperties } from 'react'
 import { toast } from '@/lib/notifications'
 import type { WorkspaceSetting } from '@/types/settings'
@@ -100,6 +101,13 @@ export function AppearanceSettings() {
       </div>
       {customError && <p id={errorId} role="alert" className="text-xs text-destructive">{tx('请输入六位十六进制颜色，例如 #2563eb。', 'Enter a 6-digit hex color, such as #2563eb.')}</p>}
     </fieldset>
+    <div className="flex items-center justify-between gap-4 py-2">
+      <label htmlFor={`${errorId}-winter`} className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+        <Snowflake size={17} aria-hidden="true" />{tx('圣诞冬日装扮', 'Christmas winter theme')}
+      </label>
+      <Switch id={`${errorId}-winter`} checked={preferences.winterTheme} disabled={save.isPending}
+        onCheckedChange={winterTheme => change({ winterTheme })} />
+    </div>
     {save.isPending && <div className="appearance-note" role="status">{tx('正在保存外观…', 'Saving appearance…')}</div>}
   </SettingsSection>
 }

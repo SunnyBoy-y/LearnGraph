@@ -9,13 +9,14 @@ export const COLOR_THEMES = [
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 export type ColorTheme = typeof COLOR_THEMES[number]['id'] | 'custom'
-export type AppearancePreferences = { theme: ThemeMode; colorTheme: ColorTheme; customColor: string }
-export const DEFAULT_APPEARANCE: AppearancePreferences = { theme: 'light', colorTheme: 'mono', customColor: '#2563eb' }
+export type AppearancePreferences = { theme: ThemeMode; colorTheme: ColorTheme; customColor: string; winterTheme: boolean }
+export const DEFAULT_APPEARANCE: AppearancePreferences = { theme: 'light', colorTheme: 'mono', customColor: '#2563eb', winterTheme: false }
 export const APPEARANCE_STORAGE_KEY = 'lg-appearance'
 
 export function normalizeAppearance(value: unknown): AppearancePreferences {
   const record = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
   return {
+    winterTheme: record.winterTheme === true,
     theme: record.theme === 'dark' || record.theme === 'system' ? record.theme : 'light',
     colorTheme: record.colorTheme === 'custom' || COLOR_THEMES.some(item => item.id === record.colorTheme)
       ? record.colorTheme as ColorTheme : 'mono',
@@ -151,6 +152,7 @@ export function applyAppearance(value: unknown, persist = true): AppearancePrefe
   const root = document.documentElement
   const dark = preferences.theme === 'dark' || (preferences.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
   root.classList.toggle('dark', dark)
+  root.toggleAttribute('data-winter', preferences.winterTheme)
   root.dataset.themeMode = preferences.theme
   root.dataset.colorMode = preferences.colorTheme
   const color = preferences.colorTheme === 'custom' ? preferences.customColor

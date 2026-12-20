@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from typing import Annotated, Literal
 
 from app.providers.realtime_information import search_cities
@@ -137,6 +137,7 @@ class UiPreferencesPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     locale: Literal["system", "zh-CN", "en-US"] | None = None
     theme: Literal["light", "dark", "system"] | None = None
+    winterTheme: StrictBool | None = None
     colorTheme: Annotated[str, StringConstraints(min_length=1, max_length=32)] | None = None
     customColor: Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
     sidebar_project_sort: Literal["recent_activity", "created_desc", "created_asc", "title_asc"] | None = None
