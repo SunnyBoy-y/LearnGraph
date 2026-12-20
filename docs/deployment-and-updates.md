@@ -26,6 +26,10 @@ LEARNGRAPH_EXPECTED_PROJECT=learngraph ./scripts/docker-update.sh --database-onl
 
 日常源码构建可使用 `docker compose build app`，复用上一次的依赖和运行时镜像层。只修改版本号不会重新安装系统依赖或重新打包前端。拉取发布镜像时，与本机已有镜像内容相同的层可直接复用。
 
+构建上下文采用 `.dockerignore` 白名单，只读取应用与 sandboxd 所需的源码、锁文件和资源；本地虚拟环境、工作树、桌面安装包及验证产物不参与扫描。新增 Docker `COPY` 输入时，需同步更新白名单。Python 依赖与应用资源使用独立镜像层，SQLite 更新不会连带重新复制整个虚拟环境。SQLite 编译与应用系统依赖使用不同的 apt 缓存，避免并行构建互相等待缓存锁。
+
+排查耗时时可执行 `docker compose --progress plain build app`，分别查看 `load build context`、依赖安装、前端编译和 `exporting to image` 的用时。首次生成新镜像层仍可能较慢；日常构建保留 BuildKit 缓存，不需要加 `--no-cache` 或清理缓存。构建配置回归检查：`python -m unittest discover -s docker/tests -v`；设置环境变量 `LEARNGRAPH_TEST_DOCKER_BUILD=1` 可额外验证 BuildKit 实际过滤后的上下文（需要 Docker）。
+
 局域网访问可在根目录 `.env` 中设置监听地址；交互式子应用的预览地址也需要让浏览器可访问：
 
 ```dotenv

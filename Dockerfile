@@ -80,7 +80,7 @@ RUN python -c "import os,pathlib; expected=pathlib.Path('/VERSION').read_text().
 # Build from the same verified source and options as the desktop packages.
 FROM ${PYTHON_IMAGE} AS sqlite-runtime
 ARG DEBIAN_MIRROR=deb.debian.org
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+RUN --mount=type=cache,id=learngraph-sqlite-apt,target=/var/cache/apt,sharing=locked \
     sed -i "s|http://deb.debian.org|https://${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=3 update \
     && apt-get -o Acquire::Retries=3 install -y --no-install-recommends gcc libc6-dev
@@ -169,8 +169,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 WORKDIR /app
 
-COPY --from=sqlite-runtime /libsqlite3.so.0 /usr/local/lib/libsqlite3.so.0
-COPY --from=backend --chown=learngraph:learngraph /app/.venv /app/.venv
+COPY --link --from=sqlite-runtime /libsqlite3.so.0 /usr/local/lib/libsqlite3.so.0
+# Keep the large dependency layer independent of SQLite and system packages.
+COPY --link --from=backend --chown=1000:1000 /app/.venv /app/.venv
 RUN --mount=type=bind,from=sqlite-runtime,source=/sqlite,target=/sqlite \
     ldconfig && /app/.venv/bin/python -I -B /sqlite/runtime.py verify
 
@@ -185,11 +186,11 @@ COPY --link --chmod=755 docker/entrypoint.sh /usr/local/bin/learngraph-entrypoin
 # ErrorFrame，并把上一轮答复重新拼进本轮 TTS 文本（用户会听到上一轮回答被
 # 重复朗读）。官方下载要访问 raw.githubusercontent.com（构建/运行容器都不可达），
 # 故直接内置最小语料：见 docker/nltk_data/.../README。
-COPY --chown=learngraph:learngraph docker/nltk_data /usr/local/share/nltk_data
+COPY --link --chown=1000:1000 docker/nltk_data /usr/local/share/nltk_data
 ENV NLTK_DATA=/usr/local/share/nltk_data
 
-COPY --from=backend --chown=learngraph:learngraph /app/app /app/app
-COPY --from=backend --chown=learngraph:learngraph /app/sandbox /app/sandbox
+COPY --link --from=backend --chown=1000:1000 /app/app /app/app
+COPY --link --from=backend --chown=1000:1000 /app/sandbox /app/sandbox
 
 ARG APP_VERSION=v0.8.4
 ARG UPDATE_COMPATIBILITY=1
