@@ -112,20 +112,37 @@ describe('ModelCapabilitiesDialog selection and discovery', () => {
     fireEvent.click(screen.getByRole('switch', { name: '启用模型 gpt-5.4-mini' }))
     fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
-    expect(patch).toHaveBeenCalledTimes(2)
-    expect(patch).toHaveBeenNthCalledWith(1, '/providers/provider-a', { provider_type: undefined, base_url: 'https://changed.invalid/v1', extra_headers: { 'X-Test': 'value' } }, expect.anything())
-    expect(patch).toHaveBeenNthCalledWith(2, '/providers/provider-a/models', { states: { 'gpt-5.4': true, 'gpt-5.4-mini': true } })
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith('/providers/provider-a', {
+      base_url: 'https://changed.invalid/v1', extra_headers: { 'X-Test': 'value' }, model_states: { 'gpt-5.4-mini': true },
+    }, expect.anything())
   })
 
   it('rotates only the Secret via the footer save button and closes directly after the update', async () => {
     const { onClose } = renderConfiguration()
     const post = vi.spyOn(apiClient, 'post').mockResolvedValue({})
-    const patch = vi.spyOn(apiClient, 'patch')
+    const patch = vi.spyOn(apiClient, 'patch').mockResolvedValue(buildProvider())
     fireEvent.change(screen.getByLabelText('Secret'), { target: { value: 'new-secret' } })
     fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
-    expect(post).toHaveBeenCalledWith('/providers/provider-a/rotate-secret', { api_key: 'new-secret' }, undefined)
-    expect(patch).not.toHaveBeenCalled()
+    expect(patch).toHaveBeenCalledWith('/providers/provider-a', { api_key: 'new-secret' }, expect.anything())
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('blocks discovery on connection drafts and retries the entire atomic patch after a failure', async () => {
+    const { onClose } = renderConfiguration()
+    const patch = vi.spyOn(apiClient, 'patch').mockRejectedValueOnce(new Error('写入失败')).mockResolvedValue(buildProvider())
+    fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://new.invalid/v1' } })
+    expect(screen.getByRole('button', { name: '刷新模型' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Secret'), { target: { value: 'new-secret' } })
+    fireEvent.click(screen.getByRole('switch', { name: '启用模型 gpt-5.4-mini' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
+    expect(await screen.findByText('写入失败')).toBeVisible()
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(patch.mock.calls[0]).toEqual(patch.mock.calls[1])
+    expect(patch.mock.calls[0][1]).toEqual({ base_url: 'https://new.invalid/v1', extra_headers: {}, api_key: 'new-secret', model_states: { 'gpt-5.4-mini': true } })
   })
 
   it('leaves manually added models unchecked and supports enabling all in selection mode', async () => {
@@ -155,15 +172,14 @@ describe('ModelCapabilitiesDialog selection and discovery', () => {
         },
       ],
     })
-    const patchSpy = vi.spyOn(apiClient, 'patch').mockResolvedValue({
-      provider_id: provider.id,
-      states: {
+    const patchSpy = vi.spyOn(apiClient, 'patch').mockResolvedValue(buildProvider({
+      capabilities: { model_states: {
         'gpt-5.4': true,
         'gpt-5.4-mini': true,
         'custom-model-1': true,
       },
-      default_model: 'gpt-5.4',
-    })
+      default_model: 'gpt-5.4' },
+    }))
 
     const onStatesSaved = vi.fn()
     renderWithProviders(
@@ -203,14 +219,15 @@ describe('ModelCapabilitiesDialog selection and discovery', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
     await waitFor(() => expect(onStatesSaved).toHaveBeenCalledOnce())
     expect(patchSpy).toHaveBeenCalledWith(
-      '/providers/provider-a/models',
+      '/providers/provider-a',
       {
-        states: {
+        model_states: {
           'gpt-5.4': true,
           'gpt-5.4-mini': true,
           'custom-model-1': true,
         },
       },
+      expect.anything(),
     )
   })
 

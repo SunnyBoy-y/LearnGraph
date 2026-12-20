@@ -14,6 +14,16 @@ UNKNOWN_MODEL_CONTEXT_SOURCE = "conservative_default"
 # Values are only used when a workspace has not saved a group or per-model
 # override.
 MODEL_CONTEXT_DEFAULTS: dict[str, dict[str, Any]] = {
+    "gpt-6.3-astra": {
+        "context_window_tokens": 1_050_000,
+        "context_limit_tokens": 922_000,
+        "max_output_tokens": 128_000,
+        "supports_image_input": True,
+        "supports_audio_input": True,
+        "supports_video_input": True,
+        "supports_structured_output": True,
+        "source_url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+    },
     "deepseek-v4-flash": {
         "context_window_tokens": 1_000_000,
         "max_output_tokens": 384_000,
@@ -115,8 +125,6 @@ def model_context_defaults(model_id: str) -> dict[str, Any]:
     exact = MODEL_CONTEXT_DEFAULTS.get(normalized)
     if exact is not None:
         return dict(exact)
-    if normalized.startswith("gpt-5.6"):
-        return dict(MODEL_CONTEXT_DEFAULTS["gpt-5.6-sol"])
     if normalized.startswith("kimi-k2."):
         return {
             "context_window_tokens": 256_000,
@@ -192,7 +200,17 @@ def unified_model_defaults(
     if not dashscope_hosted:
         for field in ("reasoning_efforts", "thinking_mapping", "reasoning_parameter", "default_thinking_mode", "thinking_required", "legacy_thinking_mapping"):
             base.pop(field, None)
-    overlay = capability_overlay(model_id, base)
+    # Only a concrete supplier binding identifies a channel. A compatible
+    # protocol alone says nothing about the company hosting the model.
+    supplier = {
+        "github_copilot": "github-copilot",
+        "deepseek_chat": "deepseek",
+        "ollama_cloud": "ollama-cloud",
+        "codex_chatgpt": "openai",
+    }.get(normalized_provider, "")
+    if dashscope_hosted and normalized_provider == "qwen":
+        supplier = "alibaba-cn"
+    overlay = capability_overlay(model_id, base, supplier=supplier)
     if overlay:
         base.update(overlay)
     if (

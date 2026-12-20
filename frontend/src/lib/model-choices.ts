@@ -86,6 +86,7 @@ export function providerModelOptions(
   defaultModelCapability = "default_model",
 ) {
   if (!provider) return [];
+  const hidden = excludedModelIds(provider);
   const persistedIds = Array.isArray(provider.capabilities.discovered_model_ids)
     ? provider.capabilities.discovered_model_ids.filter(
         (item): item is string => typeof item === "string" && Boolean(item.trim()),
@@ -118,9 +119,7 @@ export function providerModelOptions(
       capabilities: persistedCapabilities[id],
     }));
   const byId = new Map(
-    [...(discovered ?? persistedModels), ...manualModels.filter(model =>
-      !discovered?.some(item => item.id === model.id) || model.capabilities?.capability_source !== "official_catalog",
-    )].map((model) => [
+    [...manualModels, ...(discovered ?? persistedModels)].map((model) => [
       model.id,
       model,
     ]),
@@ -139,8 +138,6 @@ export function providerModelOptions(
     rawStates && typeof rawStates === "object" && !Array.isArray(rawStates)
       ? (rawStates as Record<string, unknown>)
       : {};
-  const hidden = new Set(Array.isArray(provider.capabilities.hidden_model_ids)
-    ? provider.capabilities.hidden_model_ids : []);
   const group = provider.capabilities.model_defaults_enabled === true
     && provider.capabilities.model_defaults && typeof provider.capabilities.model_defaults === "object"
     ? provider.capabilities.model_defaults as ProviderModel["capabilities"] : undefined;
@@ -148,9 +145,11 @@ export function providerModelOptions(
     .filter((model) => model.enabled !== false && states[model.id] !== false && !hidden.has(model.id))
     .map((model) => {
       const saved = persistedCapabilities[model.id];
-      const explicit = saved && saved.capability_source !== "official_catalog" ? saved : undefined;
+      const explicit = saved?.override_fields
+        ? Object.fromEntries(saved.override_fields.map(key => [key, saved[key as keyof typeof saved]]))
+        : saved && saved.capability_source !== "official_catalog" ? saved : undefined;
       const effective = group || explicit
-        ? { ...model.capabilities, ...group, ...explicit }
+        ? { ...(model.capabilities ?? saved), ...group, ...explicit }
         : model.capabilities ?? saved;
       return { ...model, capabilities: effective as ProviderModel["capabilities"] };
     })
@@ -158,6 +157,16 @@ export function providerModelOptions(
     // Existing selection is retained by callers; only their fallback uses this
     // order. A configured default must actually be available and enabled.
     .sort((a, b) => Number(b.id === configured) - Number(a.id === configured));
+}
+
+export function excludedModelIds(provider: Provider): Set<string> {
+  const ids = new Set<string>();
+  for (const list of [provider.capabilities.hidden_model_ids, provider.capabilities.retired_model_ids]) {
+    if (Array.isArray(list)) {
+      for (const id of list) if (typeof id === "string") ids.add(id);
+    }
+  }
+  return ids;
 }
 
 export function fuzzyModelMatch(value: string, query: string): boolean {

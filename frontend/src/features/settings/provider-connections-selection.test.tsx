@@ -234,6 +234,31 @@ describe('ProvidersPage unified single-layout selection', () => {
     post.mockRestore()
   })
 
+  it('treats an empty catalog as an advisory and probes without enabling the connection', async () => {
+    const user = userEvent.setup()
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ status: 'empty', discovered_model_count: 0 })
+    renderProvidersPage()
+    await user.click(await screen.findByRole('button', { name: '展开 自定义兼容服务 连接详情' }))
+    await user.click(screen.getByRole('button', { name: '检查连接' }))
+    expect(post).toHaveBeenCalledWith('/providers/p-1/connectivity')
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('目录为空')))
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it('separates login credentials from API-key presets and labels unconnected drafts', async () => {
+    const user = userEvent.setup()
+    renderProvidersPage()
+    await user.click(await screen.findByRole('button', { name: '添加连接' }))
+    const dialog = within(screen.getByRole('dialog', { name: '添加连接' }))
+    expect(dialog.getByRole('button', { name: '仅保存配置' })).toBeEnabled()
+    await user.click(dialog.getByRole('button', { name: /Xiaomi MiMo/ }))
+    await user.type(dialog.getByLabelText(/^API Key/), 'synthetic')
+    await user.click(dialog.getByRole('button', { name: /ChatGPT/ }))
+    expect(dialog.getByLabelText(/^Codex 凭据/)).toHaveValue('')
+    expect(dialog.getByLabelText(/^Base URL/)).toBeDisabled()
+    expect(dialog.getByLabelText(/^Base URL/)).not.toHaveValue('https://api.xiaomimimo.com/v1')
+  })
+
   it('uses persistent checkboxes, removes mode toggle and details filler text, and updates the toolbar in-place', async () => {
     const user = userEvent.setup()
     renderProvidersPage()

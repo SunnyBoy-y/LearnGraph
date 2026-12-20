@@ -34,81 +34,11 @@ CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
 CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 CODEX_ORIGINATOR = "codex_cli_rs"
-CODEX_USER_AGENT = f"{CODEX_ORIGINATOR}/0.104.0 (LearnGraph; codex direct login)"
+CODEX_CLIENT_VERSION = "0.104.0"
+CODEX_USER_AGENT = f"{CODEX_ORIGINATOR}/{CODEX_CLIENT_VERSION} (LearnGraph; codex direct login)"
 _AUTH_CLAIM = "https://api.openai.com/auth"
 # Codex refreshes when the access token is within five minutes of expiry.
 _REFRESH_WINDOW_SECONDS = 300
-
-# The ChatGPT Codex backend does not expose a public GET /models endpoint, so
-# discovery falls back to this reviewed ChatGPT-account catalog. Several API /
-# docs slugs (including the Power default ``gpt-5.6-sol`` and older 5.2 ids)
-# are rejected by the ChatGPT-auth path with HTTP 400. Users can still type an
-# unlisted model id manually if their plan later unlocks it.
-#
-# Verified against the free ChatGPT Codex backend with stream=true (2026-07-29):
-# terra / luna / gpt-5.5 / gpt-5.4-mini succeed; sol / pro / nano / 5.2–5.3 fail.
-CODEX_KNOWN_MODELS: tuple[str, ...] = (
-    "gpt-5.6-terra",
-    "gpt-5.6-luna",
-    "gpt-5.5",
-    "gpt-5.4-mini",
-    # Plan-gated / Power flagship: listed for paid accounts that can select it,
-    # but not used as the default because free ChatGPT accounts reject it.
-    "gpt-5.6-sol",
-    # ChatGPT-auth slugs reviewed for the catalog (2026-08-05).
-    "codex-auto-review",
-    "gpt-5.3-codex-spark",
-    "gpt-5.4",
-    "gpt-5.6",
-    "gpt-image-2",
-)
-CODEX_DEFAULT_MODEL = "gpt-5.6-terra"
-# Models that OpenAI still documents for Codex but the ChatGPT-auth backend
-# currently rejects. Kept for migration of older provider rows / UI cleanup.
-CODEX_UNSUPPORTED_CHATGPT_MODELS: frozenset[str] = frozenset(
-    {
-        "gpt-5.5-pro",
-        "gpt-5.4-nano",
-        "gpt-5.4-pro",
-        "gpt-5.3-codex",
-        "gpt-5.3-codex-xhigh",
-        "gpt-5.3-chat-latest",
-        "gpt-5.2",
-        "gpt-5.2-codex",
-        "gpt-5.2-pro",
-        "gpt-5.2-chat-latest",
-        "codex-mini-latest",
-    }
-)
-# Free ChatGPT accounts accept only a subset of the documented Codex catalog.
-# When the selected slug is known-unsupported on free, remap to a working
-# default instead of surfacing a hard 400 from the backend.
-CODEX_FREE_SUPPORTED_MODELS: frozenset[str] = frozenset(
-    {
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
-        "gpt-5.5",
-        "gpt-5.4-mini",
-    }
-)
-
-
-def resolve_codex_model_for_plan(model_id: str, plan_type: str | None) -> str:
-    """Return a ChatGPT-auth model slug that the caller's plan can use.
-
-    Paid plans keep the requested id (including ``gpt-5.6-sol``). Free plans
-    fall back to :data:`CODEX_DEFAULT_MODEL` when the selection is outside the
-    free-supported subset.
-    """
-
-    requested = (model_id or "").strip() or CODEX_DEFAULT_MODEL
-    plan = (plan_type or "").strip().casefold()
-    if plan and plan != "free":
-        return requested
-    if requested in CODEX_FREE_SUPPORTED_MODELS:
-        return requested
-    return CODEX_DEFAULT_MODEL
-
 
 class CodexAuthError(RuntimeError):
     """A safe, credential-free Codex authentication failure."""
@@ -362,6 +292,35 @@ def codex_request_headers(
         "thread-id": session,
         "x-client-request-id": session,
     }
+
+
+def discover_codex_models(
+    credentials: CodexCredentials, *, transport: httpx.BaseTransport | None = None,
+) -> list[str]:
+    """Use the account-scoped directory. Never substitute a public API catalog."""
+    with httpx.Client(transport=transport, timeout=15.0) as client:
+        try:
+            response = client.get(
+                f"{CODEX_BASE_URL}/models",
+                headers=codex_request_headers(credentials, accept="application/json"),
+                params={"client_version": CODEX_CLIENT_VERSION},
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except httpx.HTTPStatusError as exc:
+            raise CodexAuthError(f"Codex 模型目录返回 HTTP {exc.response.status_code}") from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            raise CodexAuthError("无法读取 Codex 模型目录") from exc
+    rows = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise CodexAuthError("Codex 模型目录格式无效")
+    ids = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("slug"), str) or not row["slug"].strip():
+            raise CodexAuthError("Codex 模型目录缺少模型标识")
+        if row.get("visibility", "list") == "list" and row.get("enabled") is not False:
+            ids.append(row["slug"].strip())
+    return list(dict.fromkeys(ids))
 
 
 @dataclass(frozen=True, slots=True)

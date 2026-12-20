@@ -70,14 +70,12 @@ import {
   listProviders,
   pollCodexDeviceLogin,
   pollCopilotDeviceLogin,
-  probeProvider,
+  checkProviderConnectivity,
   rotateProviderSecret,
   startCopilotDeviceLogin,
   startCodexDeviceLogin,
   syncProviderModelCatalogDefaults,
   updateProviderModelCapabilities,
-  updateProviderModelState,
-  updateProviderModelStates,
   updateProvider,
 } from "@/api";
 import { ApiError } from "@/api";
@@ -175,6 +173,7 @@ import type {
   ProviderModelsResponse,
   ProviderModelStatesView,
   ProviderCreateRequest,
+  ProviderUpdateRequest,
   ProviderRole,
   ProviderTypeCatalogItem,
   SpeechModelPreset,
@@ -190,7 +189,7 @@ import {
 } from "./speech-provider-config";
 import { ResidentAsrSection } from "./resident-asr-section";
 import { Textarea } from "@/components/ui/textarea";
-import { isRealtimeTranscriptionModel, thinkingLabels } from "@/lib/model-choices";
+import { getThinkingLabel, isRealtimeTranscriptionModel, thinkingLabels } from "@/lib/model-choices";
 
 import {
   mergeProviderModelLists,
@@ -468,10 +467,17 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
   }, [providers.data, capabilityTarget]);
 
   const probe = useMutation({
-    mutationFn: probeProvider,
-    onSuccess: () => {
-      toast.success(translateUi("Provider 健康探测通过", "Provider health check passed"));
-      void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
+    mutationFn: checkProviderConnectivity,
+    onSuccess: ({ status, discovered_model_count: count }) => {
+      if (status === "empty" || count === 0) {
+        toast.warning(translateUi("模型目录为空，请核对地址和账号权限", "Empty model catalog. Check the URL and account access."));
+      } else if (status === "healthy" && count !== undefined) {
+        toast.success(translateUi(`目录可达，发现 ${count} 个模型，尚未验证生成`, `Catalog reachable. ${count} models found. Generation untested.`));
+      } else if (status === "healthy" || status === "healthy_local") {
+        toast.success(translateUi("连接检查通过", "Connection check passed"));
+      } else {
+        toast.warning(translateUi("尚未验证可用性，请核对连接及启用的模型", "Unverified. Check the connection and enabled models."));
+      }
     },
     onError: (error) => toast.error(error),
   });
@@ -575,34 +581,8 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
     onError: (error) => toast.error(error),
   });
   const update = useMutation({
-    mutationFn: ({
-      id,
-      enabled,
-      default_model,
-      default_image_generation_model_id,
-      default_transcription_model_id,
-      default_realtime_transcription_model_id,
-      default_vision_model_id,
-      provider_priority,
-    }: {
-      id: string;
-      enabled?: boolean;
-      default_model?: string;
-      default_image_generation_model_id?: string;
-      default_transcription_model_id?: string;
-      default_realtime_transcription_model_id?: string;
-      default_vision_model_id?: string;
-      provider_priority?: number;
-    }) =>
-      updateProvider(id, {
-        enabled,
-        default_model,
-        default_image_generation_model_id,
-        default_transcription_model_id,
-        default_realtime_transcription_model_id,
-        default_vision_model_id,
-        provider_priority,
-      }),
+    mutationFn: ({ id, ...changes }: ProviderUpdateRequest & { id: string }) =>
+      updateProvider(id, changes),
     onSuccess: (provider, variables) => {
       const modelChanged = Object.entries(variables).some(([key, value]) => key.startsWith("default_") && value !== undefined);
       toast.success(modelChanged ? translateUi("默认模型已保存", "Default model saved") : variables.provider_priority !== undefined ? translateUi("优先级已保存", "Priority saved") : provider.enabled ? translateUi("供应商已启用", "Provider enabled") : translateUi("供应商已停用", "Provider disabled"));
@@ -1600,7 +1580,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             variant="outline"
                           >
                             <Activity className="size-3" />
-                            {translateUi("能力探测", "Probe capabilities")}
+                            {translateUi("检查连接", "Check connection")}
                           </Button>
                         ) : null}
                         {isModelProvider && <ProviderSub2Api compact provider={provider} />}
@@ -2206,12 +2186,12 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
             });
             void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
           }}
-                    onSetDefault={(nextModelId) => {
+          onSetDefault={(nextModelId, modelStates) => {
             const provider = capabilityTarget.provider;
             const spec = catalogByType.get(provider.provider_type);
             return update.mutateAsync({
               id: provider.id,
-              enabled: provider.enabled,
+              model_states: modelStates,
               default_model:
                 spec?.role === "model" || spec?.role === "embedding"
                   ? nextModelId
@@ -2544,6 +2524,10 @@ function parseExtraHeadersInput(input: string): Record<string, string> {
 
 type QuickProtocol = "openai" | "anthropic";
 
+function deviceLogin(type: string) {
+  return type === "github_copilot" || type === "codex_chatgpt";
+}
+
 type QuickProvider = {
   id: string;
   name: string;
@@ -2556,7 +2540,6 @@ type QuickProvider = {
   defaultModel?: string;
   endpoints?: Partial<Record<QuickProtocol, string>>;
   models?: Partial<Record<QuickProtocol, string>>;
-  capabilityOverrides?: Record<string, unknown>;
 };
 
 const QUICK_PROVIDERS: QuickProvider[] = [
@@ -2566,13 +2549,12 @@ const QUICK_PROVIDERS: QuickProvider[] = [
   { id: "gemini", name: "Google Gemini", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", brandId: "gemini", iconUrl: googleGeminiMark, protocol: "openai", keyUrl: "https://aistudio.google.com/apikey" },
   { id: "mimo", name: "Xiaomi MiMo", get description() { return translateUi("OpenAI / Anthropic 兼容", "OpenAI / Anthropic compatible") }, baseUrl: "https://api.xiaomimimo.com/v1", brandId: "mimo", iconUrl: xiaomiMark, protocol: "openai", keyUrl: "https://platform.xiaomimimo.com/#/console/api-keys", defaultModel: "mimo-v2.5-pro", endpoints: { openai: "https://api.xiaomimimo.com/v1", anthropic: "https://api.xiaomimimo.com/anthropic" }, models: { openai: "mimo-v2.5-pro", anthropic: "mimo-v2.5-pro" } },
   { id: "anthropic", name: "Anthropic", description: "Claude Messages API", baseUrl: "https://api.anthropic.com", brandId: "anthropic", iconUrl: anthropicMark, protocol: "anthropic", keyUrl: "https://platform.claude.com/settings/keys" },
-  { id: "github_copilot", name: "GitHub Copilot", get description() { return translateUi("GitHub 账号设备授权", "GitHub device authorization") }, baseUrl: "https://api.githubcopilot.com", brandId: "github", iconUrl: githubMark, protocol: "openai", defaultModel: "claude-sonnet-5", models: { openai: "claude-sonnet-5" } },
   { id: "qianfan", name: "Baidu Qianfan Coding Plan", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://qianfan.baidubce.com/anthropic/coding", brandId: "qianfan", iconUrl: baiduMark, protocol: "anthropic", keyUrl: "https://console.bce.baidu.com/qianfan/ais/console/applicationConsole/application", defaultModel: "qianfan-code-latest", models: { anthropic: "qianfan-code-latest" } },
   { id: "volc_agentplan", get name() { return translateUi("火山 Agentplan", "Volcengine Agentplan") }, get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://ark.cn-beijing.volces.com/api/coding", brandId: "volc_agentplan", iconUrl: bytedanceMark, protocol: "anthropic", keyUrl: "https://www.volcengine.com/activity/codingplan", defaultModel: "ark-code-latest", models: { anthropic: "ark-code-latest" } },
   { id: "openrouter", name: "OpenRouter", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://openrouter.ai/api", brandId: "openrouter", iconUrl: openrouterMark, protocol: "anthropic", keyUrl: "https://openrouter.ai/keys", defaultModel: "anthropic/claude-sonnet-5", models: { anthropic: "anthropic/claude-sonnet-5" } },
-  { id: "longcat", name: "Longcat", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://api.longcat.chat/anthropic", brandId: "longcat", iconUrl: longcatMark, protocol: "anthropic", keyUrl: "https://longcat.chat/platform/api_keys", defaultModel: "LongCat-2.0", models: { anthropic: "LongCat-2.0" }, capabilityOverrides: { max_output_tokens: 131072 } },
+  { id: "longcat", name: "Longcat", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://api.longcat.chat/anthropic", brandId: "longcat", iconUrl: longcatMark, protocol: "anthropic", keyUrl: "https://longcat.chat/platform/api_keys", defaultModel: "LongCat-2.0", models: { anthropic: "LongCat-2.0" } },
   { id: "kimi", name: "Kimi", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://api.moonshot.cn/anthropic", brandId: "kimi", iconUrl: moonshotMark, protocol: "anthropic", keyUrl: "https://platform.kimi.com/console/api-keys", defaultModel: "kimi-k2.7-code", models: { anthropic: "kimi-k2.7-code" } },
-  { id: "kimi_coding", name: "Kimi For Coding", get description() { return translateUi("Anthropic 兼容 Coding Plan", "Anthropic-compatible Coding Plan") }, baseUrl: "https://api.kimi.com/coding/", brandId: "kimi_coding", iconUrl: moonshotMark, protocol: "anthropic", keyUrl: "https://www.kimi.com/code/", defaultModel: "kimi-for-coding", models: { anthropic: "kimi-for-coding" }, capabilityOverrides: { context_window_tokens: 262144, context_limit_tokens: 262144 } },
+  { id: "kimi_coding", name: "Kimi For Coding", get description() { return translateUi("Anthropic 兼容 Coding Plan", "Anthropic-compatible Coding Plan") }, baseUrl: "https://api.kimi.com/coding/", brandId: "kimi_coding", iconUrl: moonshotMark, protocol: "anthropic", keyUrl: "https://www.kimi.com/code/", defaultModel: "kimi-for-coding", models: { anthropic: "kimi-for-coding" } },
   { id: "modelscope", name: "ModelScope", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://api-inference.modelscope.cn", brandId: "modelscope", iconUrl: modelscopeMark, protocol: "anthropic", keyUrl: "https://modelscope.cn/my/myaccesstoken", defaultModel: "ZhipuAI/GLM-5.1", models: { anthropic: "ZhipuAI/GLM-5.1" } },
   { id: "minimax", name: "MiniMax", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: "https://api.minimaxi.com/v1", brandId: "minimax", iconUrl: minimaxMark, protocol: "openai", keyUrl: "https://platform.minimaxi.com/user-center/basic-information/interface-key" },
   { id: "ollama", name: "Ollama", get description() { return translateUi("本地模型（无需 API Key）", "Local model (no API key)") }, baseUrl: "http://127.0.0.1:11434/v1", brandId: "ollama", iconUrl: ollamaMark, protocol: "openai" },
@@ -2591,7 +2573,6 @@ type RoleQuickProvider = {
   defaultModel?: string;
   endpoints?: QuickProvider["endpoints"];
   models?: QuickProvider["models"];
-  capabilityOverrides?: Record<string, unknown>;
   isCustom?: boolean;
 };
 
@@ -2606,7 +2587,6 @@ function roleQuickProviders(
   const compatibleChat = findType("openai_compatible_chat");
   const qwenChat = findType("qwen");
   const ollamaChat = findType("ollama");
-  const copilotChat = findType("github_copilot");
   const openAi = findType("openai_responses");
   const openAiVision = findType("openai_responses_vision");
   const compatibleVision = findType("openai_compatible_vision");
@@ -2616,7 +2596,7 @@ function roleQuickProviders(
   const ollamaEmbedding = findType("ollama_embedding");
 
   if (role === "model") {
-    return QUICK_PROVIDERS.flatMap((preset) => {
+    const providers: RoleQuickProvider[] = QUICK_PROVIDERS.flatMap((preset) => {
       const providerType =
         preset.id === "openai"
           ? openAi?.provider_type
@@ -2624,21 +2604,27 @@ function roleQuickProviders(
             ? (qwenChat ?? compatibleChat)?.provider_type
             : preset.id === "ollama"
               ? ollamaChat?.provider_type
-              : preset.id === "github_copilot"
-                ? copilotChat?.provider_type
-                : preset.protocol === "anthropic"
+              : preset.protocol === "anthropic"
                 ? findType("anthropic_messages")?.provider_type
                 : compatibleChat?.provider_type;
       return providerType ? [{ ...preset, providerType }] : [];
     });
+    const logins = catalog.filter((item) => item.create_allowed && deviceLogin(item.provider_type)).map((item) => ({
+      id: item.provider_type,
+      providerType: item.provider_type,
+      name: item.provider_type === "codex_chatgpt" ? "ChatGPT" : item.label,
+      description: translateUi("账号登录", "Sign in"),
+      iconUrl: item.provider_type === "codex_chatgpt" ? openAiMark : githubMark,
+      baseUrl: item.default_base_url ?? "",
+    }));
+    providers.splice(1, 0, ...logins);
+    return providers;
   }
 
   if (role === "vision") {
     return QUICK_PROVIDERS.flatMap((preset) => {
-      // DeepSeek and GitHub Copilot do not currently expose supported vision presets.
       if (
         preset.id === "deepseek" ||
-        preset.id === "github_copilot" ||
         preset.protocol === "anthropic"
       )
         return [];
@@ -3285,6 +3271,8 @@ function ProviderDialog({
   }
 
   function selectRole(nextRole: ProviderRole) {
+    setKey("");
+    setHeadersText("");
     setShowAllVendors(false);
     setRole(nextRole);
     const nextSpeechModels = speechModelsForRole(catalog, nextRole);
@@ -3301,16 +3289,25 @@ function ProviderDialog({
   function selectType(nextType: string) {
     const next = catalog.find((item) => item.provider_type === nextType);
     if (!next) return;
+    if (deviceLogin(nextType) || deviceLogin(type)) {
+      setKey("");
+      setHeadersText("");
+      applyCatalogItem(next);
+      return;
+    }
     if (role === "model" && next.role === "model") {
       const nextProtocol: QuickProtocol =
         next.provider_type === "anthropic_messages" ? "anthropic" : "openai";
-      if (
-        activeQuickProvider &&
-        activeQuickProvider.id !== "github_copilot" &&
-        isKnownQuickEndpoint(activeQuickProvider, baseUrl)
-      ) {
+      if (activeQuickProvider && isKnownQuickEndpoint(activeQuickProvider, baseUrl)) {
         const nextEndpoint = activeQuickProvider.endpoints?.[nextProtocol];
-        if (nextEndpoint) setBaseUrl(nextEndpoint);
+        if (nextEndpoint && ["anthropic_messages", "openai_compatible_chat"].includes(nextType)) {
+          setBaseUrl(nextEndpoint);
+        } else if (nextType !== type && !(activeQuickProvider.id === "openai" && nextType === "openai_compatible_chat")) {
+          setKey("");
+          setHeadersText("");
+          applyCatalogItem(next);
+          return;
+        }
       }
       setType(next.provider_type);
       return;
@@ -3319,6 +3316,10 @@ function ProviderDialog({
   }
 
   function selectQuickProvider(kind: string) {
+    if (kind !== quickPreset) {
+      setKey("");
+      setHeadersText("");
+    }
     if (kind === "compatible") {
       if (!customPreset) return;
       applyCatalogItem(customPreset);
@@ -3352,16 +3353,12 @@ function ProviderDialog({
   // For vendor-neutral "compatible" types the key console only matches while
   // the Base URL still points at the prefilled official endpoint.
   const normalizedBaseUrl = baseUrl.trim().replace(/\/+$/, "");
-  const quickKeyUrl =
-    activeQuickProvider?.keyUrl &&
-    (activeQuickProvider.brandId !== "openai_compatible" ||
-      normalizedBaseUrl === activeQuickProvider.baseUrl.replace(/\/+$/, ""))
-      ? activeQuickProvider.keyUrl
-      : undefined;
+  const endpointPreset = activeQuickProvider && isKnownQuickEndpoint(activeQuickProvider, baseUrl)
+    ? activeQuickProvider : undefined;
+  const quickKeyUrl = endpointPreset?.keyUrl;
   const specKeyUrl =
     selected?.key_management_url &&
-    (selected.brand_id !== "openai_compatible" ||
-      normalizedBaseUrl ===
+    (normalizedBaseUrl ===
         (selected.default_base_url ?? "").replace(/\/+$/, ""))
       ? selected.key_management_url
       : undefined;
@@ -3404,29 +3401,24 @@ function ProviderDialog({
     if (Object.keys(extraHeaders).length) {
       capabilities.extra_headers = extraHeaders;
     }
-    if (deepSeekPresetActive) {
+    if (deepSeekPresetActive && endpointPreset?.id === "deepseek") {
       capabilities.model_family = "deepseek";
     }
-    if (activeQuickProvider?.brandId) {
-      capabilities.brand_id = activeQuickProvider.brandId;
+    if (endpointPreset?.brandId) {
+      capabilities.brand_id = endpointPreset.brandId;
     }
-    if (role === "model" && activeQuickProvider?.defaultModel) {
-      const defaultModel =
-        activeQuickProvider.models?.[activeProtocol] ??
-        activeQuickProvider.defaultModel;
-      capabilities.default_model = defaultModel;
-      capabilities.discovered_model_ids = [defaultModel];
-      Object.assign(capabilities, activeQuickProvider.capabilityOverrides);
+    if (role === "model" && endpointPreset?.defaultModel && !selected.supports_model_discovery) {
+      capabilities.default_model = endpointPreset.models?.[activeProtocol] ?? endpointPreset.defaultModel;
     }
-    if (role === "embedding" && activeQuickProvider?.brandId === "qwen") {
+    if (role === "embedding" && endpointPreset?.brandId === "qwen") {
       capabilities.default_model = "text-embedding-v4";
       capabilities.default_embedding_model_id = "text-embedding-v4";
     }
-    if (role === "embedding" && activeQuickProvider?.brandId === "openai") {
+    if (role === "embedding" && endpointPreset?.brandId === "openai") {
       capabilities.default_model = "text-embedding-3-small";
       capabilities.default_embedding_model_id = "text-embedding-3-small";
     }
-    if (role === "embedding" && activeQuickProvider?.brandId === "ollama") {
+    if (role === "embedding" && endpointPreset?.brandId === "ollama") {
       capabilities.default_model = "nomic-embed-text";
       capabilities.default_embedding_model_id = "nomic-embed-text";
     }
@@ -3434,12 +3426,12 @@ function ProviderDialog({
       display_name: name.trim(),
       provider_type: selected.provider_type,
       base_url: trimmedBaseUrl || undefined,
-      api_key: key || undefined,
+      api_key: key.trim() || undefined,
       capabilities: Object.keys(capabilities).length ? capabilities : undefined,
     });
   }
 
-  const isDeepSeekQuick = deepSeekPresetActive && quickPreset === "deepseek";
+  const isDeepSeekQuick = deepSeekPresetActive && endpointPreset?.id === "deepseek";
   const trimmedBaseUrl = baseUrl.trim();
   // The backend probe can never issue an endpoint without an http(s) protocol;
   // intercept such URLs before submission instead of surfacing a 500.
@@ -3623,8 +3615,8 @@ function ProviderDialog({
             </div>
             <div className="flex items-center justify-between gap-2 border-t pt-3">
               <h3 className="text-sm font-semibold">{translateUi("连接配置", "Connection settings")}</h3>
-              {activeQuickProvider ? (
-                <span className="min-w-0 truncate text-xs text-muted-foreground">{activeQuickProvider.name} {translateUi("预设", "Preset")}</span>
+              {endpointPreset ? (
+                <span className="min-w-0 truncate text-xs text-muted-foreground">{endpointPreset.name} {translateUi("预设", "Preset")}</span>
               ) : null}
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -3659,6 +3651,7 @@ function ProviderDialog({
               </Label>
               <Input
                 id="provider-url"
+                disabled={deviceLogin(type)}
                 onChange={(event) => setBaseUrl(event.target.value)}
                 placeholder={
                   isDeepSeekQuick
@@ -3804,7 +3797,9 @@ function ProviderDialog({
               }
               type="submit"
             >
-              {busy ? translateUi("创建中…", "Creating…") : translateUi("保存并连接", "Save and connect")}
+              {busy ? translateUi("创建中…", "Creating…") : selected?.requires_secret && !(isSpeechRole ? speechDraft.apiKey : key).trim()
+                ? translateUi("仅保存配置", "Save without connecting")
+                : translateUi("保存并连接", "Save and connect")}
             </Button>
           </DialogFooter>
         </form>
@@ -3824,15 +3819,12 @@ const searchRoutes: SearchRoute[] = [
   "auto",
   "model_native",
   "external",
+  "disabled",
+  "local",
 ];
 
 function normalizeDefaultSearchRoute(route: SearchRoute | undefined): SearchRoute {
-  if (route === "model_native" || route === "external" || route === "auto") {
-    return route;
-  }
-  // Legacy "disabled" and "local" values are no longer exposed by this
-  // default-routing control.
-  return route === "local" ? "external" : "auto";
+  return route && searchRoutes.includes(route) ? route : "auto";
 }
 
 function normalizeReasoningParameter(value: unknown): ReasoningParameter {
@@ -3896,13 +3888,14 @@ function emptyModelCapabilities(): ProviderModelCapabilities {
     default_thinking_mode: "off",
     reasoning_parameter: "reasoning_effort",
     thinking_required: false,
-    hosted_web_search: true,
+    hosted_web_search: false,
     hosted_web_fetch: false,
     hosted_image_search: false,
     supports_image_input: false,
     supports_video_input: false,
+    supports_audio_input: false,
     supports_structured_output: false,
-    supports_agent_tools: true,
+    supports_agent_tools: false,
     image_input_mode: "auto",
     default_search_route: "auto",
     capability_source: "user_declared",
@@ -3940,11 +3933,10 @@ function searchRouteLabel(route: SearchRoute) {
       return translateUi("仅外挂", "External only");
     case "auto":
       return translateUi("自动（有原生则原生，否则外挂搜索）", "Auto (native if available, otherwise external search)");
-    // Retain labels for legacy values that can still arrive from saved data.
     case "disabled":
-      return translateUi("自动（有原生则原生，否则外挂搜索）", "Auto (native if available, otherwise external search)");
+      return translateUi("关闭", "Off");
     case "local":
-      return translateUi("仅外挂", "External only");
+      return translateUi("本地搜索", "Local search");
   }
 }
 
@@ -3962,7 +3954,7 @@ export function ModelCapabilitiesDialog({
   onClose: () => void;
   onConfigureBalance: () => void;
   onSaved: (snapshot: ProviderModelCapabilityView) => void;
-  onSetDefault: (modelId: string) => Promise<unknown>;
+  onSetDefault: (modelId: string, modelStates?: Record<string, boolean>) => Promise<unknown>;
   /** Bulk model on/off switches committed; keeps the parent model cache fresh. */
   onStatesSaved: (result: ProviderModelStatesView) => void;
   provider: Provider;
@@ -3975,22 +3967,23 @@ export function ModelCapabilitiesDialog({
     queryKey: ["provider-catalog"],
     queryFn: listProviderCatalog,
   });
-  const protocolOptions = (protocolCatalog.data ?? []).filter((item) => {
-    const current = (protocolCatalog.data ?? []).find(
-      (candidate) => candidate.provider_type === provider.provider_type,
-    );
-    return item.create_allowed && current && item.role === current.role;
-  });
+  const currentSpec = protocolCatalog.data?.find((item) => item.provider_type === provider.provider_type);
+  const fixedLogin = deviceLogin(provider.provider_type);
+  const protocolOptions = (protocolCatalog.data ?? []).filter((item) =>
+    item.provider_type === provider.provider_type ||
+    (!fixedLogin && !deviceLogin(item.provider_type) && item.create_allowed && item.role === currentSpec?.role),
+  );
   // Per-model parameters open in a nested dialog.
   const [editModelId, setEditModelId] = useState<string | null>(null);
   const [baseUrl, setBaseUrl] = useState(provider.base_url ?? "");
   const [protocolType, setProtocolType] = useState(provider.provider_type);
   const [headers, setHeaders] = useState(() => stringifyExtraHeaders(providerExtraHeaders(provider)));
-  const [savedConnection, setSavedConnection] = useState(() => ({ baseUrl, protocolType, headers }));
+  const [savedConnection] = useState(() => ({ baseUrl, protocolType, headers }));
   const [showAddModel, setShowAddModel] = useState(false);
   const [secret, setSecret] = useState("");
   const [modelSearch, setModelSearch] = useState("");
   const [batchDeletingModels, setBatchDeletingModels] = useState(false);
+  const [settingDefault, setSettingDefault] = useState(false);
   // The dialog can grow the list by pinning models manually, so it keeps its
   // own copy instead of reading the discovery-derived prop directly.
   const [modelsList, setModelsList] = useState(() => {
@@ -4030,14 +4023,7 @@ export function ModelCapabilitiesDialog({
     if (!discovered) return;
     const merged = mergeProviderModelLists(discovered, provider) ?? discovered;
     const mergedIds = new Set(merged.models.map((model) => model.id));
-    setModelsList((current) => {
-      const byId = new Map(merged.models.map((model) => [model.id, model]));
-      for (const model of current.models) {
-        if (!mergedIds.has(model.id) || byId.has(model.id)) continue;
-        byId.set(model.id, model);
-      }
-      return { ...merged, models: sortProviderModels([...byId.values()]) };
-    });
+    setModelsList(merged);
     setModelStates((current) => {
       const next = { ...current };
       for (const model of merged.models) {
@@ -4051,8 +4037,12 @@ export function ModelCapabilitiesDialog({
     });
   }, [latestModels.data, provider]);
   const addManualModel = useMutation({
-    mutationFn: (modelIds: string[]) => syncProviderModelCatalogDefaults(provider.id, modelIds),
-    onSuccess: (result) => {
+    mutationFn: ({ ids }: { ids: string[]; select: boolean }) => syncProviderModelCatalogDefaults(provider.id, ids),
+    onSuccess: (result, { select }) => {
+      for (const model of result.models) {
+        if (select) touchedModelIds.current.add(model.model_id);
+        else touchedModelIds.current.delete(model.model_id);
+      }
       setModelsList((current) => {
         const byId = new Map(current.models.map((model) => [model.id, model]));
         for (const snapshot of result.models) {
@@ -4074,14 +4064,15 @@ export function ModelCapabilitiesDialog({
         ...Object.fromEntries(
           result.models.map((model) => [
             model.model_id,
-            current[model.model_id] ?? model.enabled ?? false,
+            select || (model.enabled ?? false),
           ]),
         ),
       }));
       setManualModelId("");
       for (const snapshot of result.models) onSaved(snapshot);
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
-      toast.success(`已添加 ${result.models.length} 个模型，默认未启用，请按需勾选并保存`);
+      toast.success(select ? translateUi("模型已添加，保存配置后启用", "Models added. Save settings to enable them.") :
+        translateUi(`已添加 ${result.models.length} 个模型`, `Added ${result.models.length} models`));
     },
     onError: (error) => toast.error(error),
   });
@@ -4107,58 +4098,35 @@ export function ModelCapabilitiesDialog({
     },
     onError: (error) => toast.error(error),
   });
-  const [savingAll, setSavingAll] = useState(false);
-  const updateConnection = useMutation({
-    mutationFn: (draft: typeof savedConnection) =>
-      updateProvider(provider.id, {
-        provider_type: draft.protocolType === savedConnection.protocolType ? undefined : draft.protocolType,
-        base_url: draft.baseUrl.trim() || null,
-        extra_headers: parseExtraHeadersInput(draft.headers),
-      }, { headers: { 'X-Workspace-ID': providerWorkspaceId } }),
-    onSuccess: (updatedProvider, draft) => {
-      setSavedConnection(draft);
+  const saveConfiguration = useMutation({
+    mutationFn: (changes: ProviderUpdateRequest) => updateProvider(provider.id, changes, {
+      headers: { "X-Workspace-ID": providerWorkspaceId },
+    }),
+    onSuccess: (updatedProvider, changes) => {
+      setSecret("");
       queryClient.setQueryData<Provider[]>(workspaceQueryKey(providerWorkspaceId, "providers"), (current) =>
         current?.map((item) =>
           item.id === updatedProvider.id ? updatedProvider : item,
         ),
       );
+      if (changes.model_states) {
+        const states = updatedProvider.capabilities.model_states as Record<string, boolean> | undefined;
+        onStatesSaved({
+          provider_id: provider.id,
+          states: states ?? changes.model_states,
+          default_model: providerDefaultModelId(updatedProvider) || null,
+        });
+      }
+      queryClient.removeQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-model-capabilities", provider.id) });
+      void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-models", provider.id) });
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-balance-status", provider.id) });
       void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
-    },
-    onError: (error) => toast.error(error),
-  });
-  const saveModelStates = useMutation({
-    mutationFn: (input: { states: Record<string, boolean> }) =>
-      updateProviderModelStates(provider.id, input.states),
-    onSuccess: (result) => {
-      setModelsList((current) => ({
-        ...current,
-        models: current.models.map((model) => ({
-          ...model,
-          enabled: result.states[model.id] ?? model.enabled,
-          is_new: false,
-        })),
-      }));
-      queryClient.setQueryData<ProviderModelsResponse>(
-        workspaceQueryKey(providerWorkspaceId, "provider-models", "capability-dialog", provider.id),
-        (current) => current ? { ...current, models: current.models.map((model) => ({ ...model, enabled: result.states[model.id] ?? model.enabled, is_new: false })) } : current,
-      );
-      onStatesSaved(result);
-      void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
-    },
-    onError: (error) => toast.error(error),
-  });
-  const rotateSecretHere = useMutation({
-    mutationFn: () => rotateProviderSecret(provider.id, secret),
-    onSuccess: () => {
-      setSecret("");
-      void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-balance-status", provider.id) });
-      void queryClient.invalidateQueries({ predicate: query => query.queryKey[0] === "providers" || (query.queryKey[0] === "workspace" && query.queryKey[1] === providerWorkspaceId && query.queryKey[2] === "providers") });
+      toast.success(translateUi("供应商配置已保存", "Provider settings saved"));
+      onClose();
     },
     onError: (error) => toast.error(error),
   });
 
-  const connectionDraft = { baseUrl, protocolType, headers };
   const connectionDirty = baseUrl.trim() !== savedConnection.baseUrl.trim() || protocolType !== savedConnection.protocolType || headers.trim() !== savedConnection.headers.trim();
   const modelsDirty = modelsList.models.some((model) => modelStates[model.id] !== (model.enabled !== false));
   const secretDirty = Boolean(secret.trim());
@@ -4170,62 +4138,51 @@ export function ModelCapabilitiesDialog({
     Boolean(manualModelId.trim()) && translateUi("待添加的模型 ID", "Model IDs to add"),
   ].filter(Boolean);
   useSettingsDirty(`provider-configuration-${provider.id}`, unsavedSections.length > 0);
-  const saving = savingAll || saveModelStates.isPending || updateConnection.isPending || rotateSecretHere.isPending || addManualModel.isPending;
+  const saving = saveConfiguration.isPending || addManualModel.isPending || settingDefault || removeModel.isPending || batchDeletingModels || latestModels.isFetching;
+  const connectionPending = connectionDirty || secretDirty;
   const connectionUrl = baseUrl.trim();
-  const urlError = connectionUrl && !isValidHttpUrl(connectionUrl) ? invalidBaseUrlMessage(connectionUrl) : null;
+  const selectedSpec = protocolOptions.find((item) => item.provider_type === protocolType);
+  const urlError = !connectionUrl && selectedSpec?.requires_base_url
+    ? translateUi("请填写 Base URL", "Base URL required")
+    : connectionUrl && !isValidHttpUrl(connectionUrl) ? invalidBaseUrlMessage(connectionUrl) : null;
   const urlHint = urlError ? null : missingApiPathHint(connectionUrl);
   const configuredHeaderCount = (() => {
     try { return Object.keys(parseExtraHeadersInput(savedConnection.headers)).length; }
     catch { return 0; }
   })();
 
-  async function saveAll() {
-    if (saving || !hasSaveableChanges) return;
+  function saveAll() {
+    if (saving || !hasSaveableChanges || manualModelId.trim()) return;
+    const changes: ProviderUpdateRequest = {};
     if (connectionDirty) {
       if (urlError) {
         toast.error(urlError);
         return;
       }
       try {
-        parseExtraHeadersInput(headers);
+        changes.extra_headers = parseExtraHeadersInput(headers);
       } catch (error) {
         toast.error(error instanceof Error ? error : translateUi("请求头格式无效", "Invalid header format"));
         return;
       }
+      if (protocolType !== savedConnection.protocolType) changes.provider_type = protocolType;
+      if (!fixedLogin) changes.base_url = connectionUrl || null;
     }
-    setSavingAll(true);
-    try {
-      let savedCount = 0;
-      let lastLabel = translateUi("供应商配置已保存", "Provider settings saved");
-      if (connectionDirty) {
-        await updateConnection.mutateAsync(connectionDraft);
-        savedCount += 1;
-        lastLabel = translateUi("连接配置已保存", "Connection settings saved");
-      }
-      if (secretDirty) {
-        await rotateSecretHere.mutateAsync();
-        savedCount += 1;
-        lastLabel = translateUi("Secret 已更新", "Secret updated");
-      }
-      if (modelsDirty) {
-        await saveModelStates.mutateAsync({ states: modelStates });
-        savedCount += 1;
-        lastLabel = translateUi("模型开关已保存", "Model availability saved");
-      }
-      toast.success(savedCount > 1 ? translateUi("供应商配置已保存", "Provider settings saved") : lastLabel);
-      if (!manualModelId.trim()) onClose();
-    } catch {
-      // 失败提示已由各 mutation 的 onError 处理，保留弹窗以便用户重试
-    } finally {
-      setSavingAll(false);
+    if (secretDirty) changes.api_key = secret.trim();
+    if (modelsDirty) {
+      changes.model_states = Object.fromEntries(modelsList.models
+        .filter((model) => modelStates[model.id] !== (model.enabled !== false))
+        .map((model) => [model.id, modelStates[model.id]]));
     }
+    saveConfiguration.mutate(changes);
   }
 
-  function addManualModelHandler() {
+  function addManualModelHandler(select = false) {
+    if (saving || connectionPending) return;
     try {
       const ids = parseModelIds(manualModelId, modelsList.models.map((model) => model.id));
       if (!ids.length) { toast.error(translateUi("没有新的模型ID可添加", "No new model IDs to add")); return; }
-      addManualModel.mutate(ids);
+      addManualModel.mutate({ ids, select });
     } catch (error) { toast.error(error instanceof Error ? error : translateUi("模型输入无效", "Invalid model input")); }
   }
 
@@ -4234,7 +4191,9 @@ export function ModelCapabilitiesDialog({
     overridesRaw &&
     typeof overridesRaw === "object" &&
     !Array.isArray(overridesRaw)
-      ? Object.keys(overridesRaw as Record<string, unknown>)
+      ? Object.entries(overridesRaw as Record<string, ProviderModelCapabilities>)
+        .filter(([, snapshot]) => snapshot?.override_fields?.length || snapshot?.capability_source === "user_declared")
+        .map(([id]) => id)
       : [];
   const orderedModels = sortProviderModels(modelsList.models);
   const visibleModels = (() => {
@@ -4280,15 +4239,16 @@ export function ModelCapabilitiesDialog({
     if (!ids.length || batchDeletingModels) return;
     setBatchDeletingModels(true);
     try {
-      const results = await Promise.allSettled(
-        ids.map((id) => deleteProviderModel(provider.id, id)),
-      );
       const removedIds: string[] = [];
       let nextDefault = defaultModelId;
-      for (const result of results) {
-        if (result.status === "fulfilled") {
-          removedIds.push(result.value.model_id);
-          nextDefault = result.value.default_model ?? nextDefault;
+      // Each deletion may elect a new default. Use the last committed state.
+      for (const id of ids) {
+        try {
+          const result = await deleteProviderModel(provider.id, id);
+          removedIds.push(result.model_id);
+          nextDefault = result.default_model ?? "";
+        } catch {
+          // Keep failed rows selected for the retry below.
         }
       }
       if (removedIds.length) {
@@ -4302,7 +4262,7 @@ export function ModelCapabilitiesDialog({
           for (const id of removedIds) delete next[id];
           return next;
         });
-        if (drop.has(defaultModelId)) setDefaultModelId(nextDefault === defaultModelId ? "" : nextDefault);
+        setDefaultModelId(nextDefault);
         modelSelection.removeIds(removedIds);
         void queryClient.invalidateQueries({
           predicate: (query) =>
@@ -4359,19 +4319,20 @@ export function ModelCapabilitiesDialog({
                         <SquareCheck className="size-3" />{modelSelection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
                       </Button>
                     ) : null}
-                    <Button type="button" size="xs" variant="outline" disabled={latestModels.isFetching || saving} onClick={() => void latestModels.refetch()}>
+                    <Button type="button" size="xs" variant="outline" disabled={connectionPending || saving} onClick={() => void latestModels.refetch()}>
                       <RefreshCcw className="size-3" />{latestModels.isFetching ? translateUi("刷新中…", "Refreshing…") : translateUi("刷新模型", "Refresh models")}
                     </Button>
-                    <Button aria-expanded={showAddModel} type="button" size="xs" variant="outline" disabled={saving} onClick={() => setShowAddModel(!showAddModel)}>
+                    <Button aria-expanded={showAddModel} type="button" size="xs" variant="outline" disabled={saving || connectionPending || Boolean(manualModelId.trim())} onClick={() => setShowAddModel(!showAddModel)}>
                       <Plus className="size-3" />{translateUi("添加模型", "Add model")}
                     </Button>
                   </div>
                 </div>
+                {connectionPending && <p role="status" className="text-xs text-muted-foreground">{translateUi("连接有未保存的修改，保存后可刷新模型。", "Save connection changes before refreshing models.")}</p>}
                 {showAddModel ? <div className="flex flex-wrap items-center gap-2">
                   <Textarea
                     aria-label={translateUi("批量添加模型", "Add multiple models")}
                     className="min-h-16 min-w-0 flex-1 font-mono text-xs"
-                    disabled={addManualModel.isPending}
+                    disabled={saving}
                     onChange={(event) => setManualModelId(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -4383,14 +4344,18 @@ export function ModelCapabilitiesDialog({
                     value={manualModelId}
                   />
                   <Button
-                    disabled={addManualModel.isPending || !manualModelId.trim()}
-                    onClick={addManualModelHandler}
+                    disabled={saving || connectionPending || !manualModelId.trim()}
+                    onClick={() => addManualModelHandler()}
                     size="xs"
                     type="button"
                     variant="outline"
                   >
                     <Plus className="size-3" />
                     {addManualModel.isPending ? translateUi("添加中…", "Adding…") : translateUi("手动添加", "Add manually")}
+                  </Button>
+                  <Button disabled={saving || connectionPending || !manualModelId.trim()}
+                    size="xs" type="button" onClick={() => addManualModelHandler(true)}>
+                    {translateUi("添加并勾选", "Add and select")}
                   </Button>
                 </div> : null}
                 {latestModels.isError ? <p role="alert" className="text-xs text-destructive">{translateUi("模型刷新失败：", "Failed to refresh models: ")}{latestModels.error.message}{translateUi("；保留现有列表。", "; the current list was kept.")}</p> : null}
@@ -4457,7 +4422,7 @@ export function ModelCapabilitiesDialog({
                           {...modelSelection.checkboxProps(model.id)}
                         />
                       ) : null}
-                      <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 text-left" title={`编辑 ${model.id}`} onClick={() => setEditModelId(model.id)}>
+                      <button type="button" disabled={saving || connectionPending} className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 text-left" title={`编辑 ${model.id}`} onClick={() => setEditModelId(model.id)}>
                         <span className="min-w-0 truncate font-mono">{model.id}</span>
                         {model.is_new ? (
                           <span className="shrink-0 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
@@ -4469,14 +4434,15 @@ export function ModelCapabilitiesDialog({
                       {overrideModelIds.includes(model.id) ? <span className="shrink-0 text-muted-foreground">{translateUi("单独配置", "Configure model")}</span> : null}
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button aria-label={`模型 ${model.id} 的更多操作`} size="icon-xs" type="button" variant="ghost"><Ellipsis /></Button>
+                          <Button disabled={saving || connectionPending} aria-label={`模型 ${model.id} 的更多操作`} size="icon-xs" type="button" variant="ghost"><Ellipsis /></Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
                           <DropdownMenuItem onSelect={() => setEditModelId(model.id)}>{translateUi("编辑", "Edit")}</DropdownMenuItem>
                           <DropdownMenuItem disabled={saving || defaultModelId === model.id || modelStates[model.id] !== true} onSelect={async () => {
                             try {
+                              setSettingDefault(true);
+                              await onSetDefault(model.id, model.enabled === false ? { [model.id]: true } : undefined);
                               if (model.enabled === false) {
-                                await updateProviderModelState(provider.id, model.id, true);
                                 setModelsList((current) => ({
                                   ...current,
                                   models: current.models.map((item) =>
@@ -4484,9 +4450,9 @@ export function ModelCapabilitiesDialog({
                                   ),
                                 }));
                               }
-                              await onSetDefault(model.id);
                               setDefaultModelId(model.id);
                             } catch { /* parent mutation displays the actual PATCH failure */ }
+                            finally { setSettingDefault(false); }
                           }}>{translateUi("设为默认", "Set as default")}</DropdownMenuItem>
                           <DropdownMenuItem onSelect={async () => {
                             try {
@@ -4499,7 +4465,7 @@ export function ModelCapabilitiesDialog({
                           <DropdownMenuItem disabled={saving || removeModel.isPending || batchDeletingModels} variant="destructive" onSelect={() =>
                             confirm({
                               title: `移除模型「${model.id}」？`,
-                              description: translateUi("将从此供应商的模型列表移除，可通过刷新模型列表或手动添加重新恢复。", "The model will be removed from this provider. Restore it by refreshing the list or adding it manually."),
+                              description: translateUi("移除后，刷新列表会继续隐藏该模型。可手动添加相同 ID 恢复。", "Refresh keeps this model hidden. Add the same ID manually to restore it."),
                               label: translateUi("移除", "Remove"),
                               destructive: true,
                               run: () => removeModel.mutate(model.id),
@@ -4529,7 +4495,14 @@ export function ModelCapabilitiesDialog({
                 </div>
                 <div className="provider-config-field">
                   <Label className="whitespace-nowrap" htmlFor="provider-config-protocol">{translateUi("协议类型", "Protocol")}</Label>
-                  <Select disabled={saving} onValueChange={setProtocolType} value={protocolType}>
+                  <Select disabled={saving || fixedLogin} onValueChange={(value) => {
+                    const previous = selectedSpec?.default_base_url;
+                    const next = protocolOptions.find((item) => item.provider_type === value);
+                    if (previous && next?.default_base_url && normalizedQuickEndpoint(baseUrl) === normalizedQuickEndpoint(previous)) {
+                      setBaseUrl(next.default_base_url);
+                    }
+                    setProtocolType(value);
+                  }} value={protocolType}>
                     <SelectTrigger id="provider-config-protocol" className="!h-9 w-full min-w-0 sm:w-fit sm:max-w-full"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {protocolOptions.map((item) => (
@@ -4541,7 +4514,7 @@ export function ModelCapabilitiesDialog({
                 <div className="provider-config-field">
                   <Label className="whitespace-nowrap" htmlFor="provider-config-url">Base URL</Label>
                   <div className="min-w-0">
-                    <Input id="provider-config-url" className="h-9" disabled={saving} aria-invalid={Boolean(urlError)} aria-describedby={urlError || urlHint ? "provider-config-url-note" : undefined} onChange={(event) => setBaseUrl(event.target.value)} value={baseUrl} />
+                    <Input id="provider-config-url" className="h-9" disabled={saving || fixedLogin} aria-invalid={Boolean(urlError)} aria-describedby={urlError || urlHint ? "provider-config-url-note" : undefined} onChange={(event) => setBaseUrl(event.target.value)} value={fixedLogin ? currentSpec?.default_base_url ?? baseUrl : baseUrl} />
                     {urlError || urlHint ? (
                       <p id="provider-config-url-note" className={`mt-1 text-xs ${urlError ? "text-destructive" : "text-amber-700 dark:text-amber-400"}`} role={urlError ? "alert" : "note"}>{urlError || urlHint}</p>
                     ) : null}
@@ -4586,21 +4559,21 @@ export function ModelCapabilitiesDialog({
                   </CollapsibleContent>
                 </Collapsible>
               </section>
-              {saveModelStates.isError ? (
-                <p className="text-sm text-destructive" role="alert">
-                  {saveModelStates.error.message}
-                </p>
-              ) : null}
             </div>
           </div>
+          {saveConfiguration.isError && (
+            <p className="max-h-16 overflow-y-auto break-words px-5 py-1 text-sm text-destructive" role="alert">
+              {saveConfiguration.error.message}
+            </p>
+          )}
           <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none rounded-b-2xl px-5 py-4">
             <Button disabled={saving} onClick={requestClose} type="button" variant="outline">{translateUi("关闭", "Close")}</Button>
             <Button
-              disabled={saving || !hasSaveableChanges}
-              onClick={() => void saveAll()}
+              disabled={saving || !hasSaveableChanges || Boolean(manualModelId.trim()) || Boolean(connectionDirty && urlError)}
+              onClick={saveAll}
               type="button"
             >
-              {savingAll || saveModelStates.isPending ? translateUi("保存中…", "Saving…") : translateUi("保存配置", "Save settings")}
+              {saveConfiguration.isPending ? translateUi("保存中…", "Saving…") : translateUi("保存配置", "Save settings")}
             </Button>
           </DialogFooter>
         </div>
@@ -4625,6 +4598,15 @@ function clampCompactionPercent(value: number): number {
   return Math.min(100, Math.max(10, Math.round(value)));
 }
 
+// Preview unsaved edits with the same output headroom and safety margin as
+// clamp_max_output_tokens and ContextBudgetManager.evaluate in the backend.
+function previewInputBudget(capabilities: ProviderModelCapabilities): number {
+  const window = Math.min(capabilities.context_limit_tokens, capabilities.context_window_tokens);
+  const headroom = Math.max(Math.min(12_288, Math.floor(window / 2)), Math.floor(window / 4));
+  const output = Math.min(capabilities.max_output_tokens, Math.max(1, window - headroom));
+  return Math.max(0, window - output - Math.max(512, Math.floor(window * 0.1)));
+}
+
 function CompactionRatioField({
   description,
   label,
@@ -4640,6 +4622,8 @@ function CompactionRatioField({
 }) {
   useUiLocale();
   const percent = clampCompactionPercent(ratio * 100);
+  const effectiveThreshold = Math.max(1, Math.floor(tokenLimit * Math.min(0.75, ratio)));
+  const preTurnThreshold = Math.max(1, Math.floor(tokenLimit * ratio));
   const updatePercent = (value: number) => onChange(clampCompactionPercent(value) / 100);
 
   return (
@@ -4649,9 +4633,12 @@ function CompactionRatioField({
           <Label>{label}</Label>
           <p className="mt-1 text-xs text-muted-foreground">{description}</p>
         </div>
-        <span className="text-xs tabular-nums text-muted-foreground">
-          {translateUi("约", "About ")} {Math.round(tokenLimit * (percent / 100)).toLocaleString()} tokens
-        </span>
+        <div className="text-xs tabular-nums text-muted-foreground">
+          <p>{translateUi("实际门槛", "Effective")} {effectiveThreshold.toLocaleString()} tokens</p>
+          {preTurnThreshold !== effectiveThreshold && (
+            <p>{translateUi("轮前预检", "Pre-turn")} {preTurnThreshold.toLocaleString()} tokens</p>
+          )}
+        </div>
       </div>
       <Slider
         aria-label={`${label}百分比`}
@@ -4721,17 +4708,26 @@ function capabilityContextError(capabilities: ProviderModelCapabilities): string
 
 function capabilitiesForSave(
   capabilities: ProviderModelCapabilities,
+  baseline: ProviderModelCapabilities,
 ): ProviderModelCapabilities {
-  return {
+  const result = {
     ...capabilities,
-    // Confirming a saved form is an explicit choice, including filled defaults.
-    capability_source: "user_declared",
-    // Bound the legacy limit by the final value, never an unfinished input.
     context_limit_tokens: Math.min(
       capabilities.context_limit_tokens,
       capabilities.context_window_tokens,
     ),
   };
+  // Pre-field-tracking user snapshots represent full overrides. Keep that
+  // contract unless the user explicitly restores automatic defaults.
+  if (baseline.capability_source === "user_declared" && baseline.override_fields == null) {
+    return result;
+  }
+  const fields = new Set(baseline.override_fields ?? []);
+  for (const key of Object.keys(emptyModelCapabilities()) as (keyof ProviderModelCapabilities)[]) {
+    if (key === "capability_source") continue;
+    if (JSON.stringify(result[key]) !== JSON.stringify(baseline[key])) fields.add(key);
+  }
+  return { ...result, override_fields: [...fields] };
 }
 
 function CapabilityFormFields({
@@ -4747,6 +4743,14 @@ function CapabilityFormFields({
 }) {
   useUiLocale();
   const [showThinkingAdvanced, setShowThinkingAdvanced] = useState(false);
+  const inputBudget = previewInputBudget(capabilities);
+  const source = capabilities.capability_source === "provider_probe"
+    ? translateUi("供应商探测", "Provider probe")
+    : capabilities.capability_source === "runtime_observation"
+      ? translateUi("调用记录", "Runtime observation")
+      : capabilities.capability_source === "official_catalog"
+        ? translateUi("模型目录", "Model catalog")
+        : translateUi("手动声明", "Manual declaration");
 
   function toggleReasoningEffort(
     effort: Exclude<ThinkingMode, "off">,
@@ -4761,7 +4765,7 @@ function CapabilityFormFields({
         reasoning_efforts,
         default_thinking_mode:
           !checked && current.default_thinking_mode === effort
-            ? "off"
+            ? current.thinking_required ? reasoning_efforts[0] ?? "off" : "off"
             : current.default_thinking_mode,
       };
     });
@@ -4786,7 +4790,7 @@ function CapabilityFormFields({
           </p>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Label>
+          <Label className="block">
             {translateUi("最大输入上下文", "Maximum input context")}
             <Input
               className="mt-2"
@@ -4805,8 +4809,10 @@ function CapabilityFormFields({
               value={capabilities.context_window_tokens}
             />
           </Label>
-          <Label>
-            {translateUi("最大输出上下文", "Maximum output context")}
+          <Label className="block">
+            {providerType === "codex_chatgpt"
+              ? translateUi("本地输出估算（服务端自行限额）", "Estimated output (server controls limit)")
+              : translateUi("最大输出上下文", "Maximum output context")}
             <Input
               className="mt-2"
               max={1_000_000}
@@ -4833,7 +4839,7 @@ function CapabilityFormFields({
               }))
             }
             ratio={capabilities.chat_compaction_ratio}
-            tokenLimit={capabilities.context_window_tokens}
+            tokenLimit={inputBudget}
           />
           <CompactionRatioField
             description={translateUi("为后续工具调用和结果预留空间。", "Reserve space for subsequent tool calls and results.")}
@@ -4845,11 +4851,26 @@ function CapabilityFormFields({
               }))
             }
             ratio={capabilities.agent_compaction_ratio}
-            tokenLimit={capabilities.context_window_tokens}
+            tokenLimit={inputBudget}
           />
         </div>
       </section>
       <section className="space-y-3 rounded-xl border p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label htmlFor={`${idPrefix}-default-thinking`}>{translateUi("默认思考模式", "Default reasoning")}</Label>
+          <Select value={capabilities.default_thinking_mode}
+            disabled={!capabilities.reasoning_efforts.length}
+            onValueChange={(value) => value && setCapabilities((current) => ({
+              ...current, default_thinking_mode: value as ThinkingMode,
+            }))}>
+            <SelectTrigger id={`${idPrefix}-default-thinking`}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="off" disabled={capabilities.thinking_required}>{getThinkingLabel("off")}</SelectItem>
+              {capabilities.reasoning_efforts.map((effort) =>
+                <SelectItem value={effort} key={effort}>{getThinkingLabel(effort)}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
         <Collapsible
           open={showThinkingAdvanced}
           onOpenChange={setShowThinkingAdvanced}
@@ -4859,7 +4880,7 @@ function CapabilityFormFields({
               <span>
                 <p className="text-sm font-semibold">{translateUi("推理强度与映射（高级）", "Reasoning effort & mapping (advanced)")}</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {translateUi("已按官方文档自动适配，一般无需修改；展开可覆盖该模型实际接受的参数形状与档位映射。", "Configured from official documentation. Usually no changes are needed. Expand to override parameter shape and effort mapping.")}
+                  {translateUi("配置来源：", "Source: ")}{source}
                 </p>
               </span>
               <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
@@ -4915,7 +4936,7 @@ function CapabilityFormFields({
             <Label>{translateUi("实际参数形状", "Parameter format")}</Label>
             <Select
               onValueChange={(value) =>
-                setCapabilities((current) => ({
+                value && setCapabilities((current) => ({
                   ...current,
                   reasoning_parameter: value as ReasoningParameter,
                 }))
@@ -4947,6 +4968,7 @@ function CapabilityFormFields({
           <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
             <Label htmlFor={`${idPrefix}-thinking-required`}>{translateUi("仅支持思考模式", "Reasoning mode only")}</Label>
             <Switch
+              disabled={!capabilities.reasoning_efforts.length && !capabilities.thinking_required}
               checked={capabilities.thinking_required === true}
               id={`${idPrefix}-thinking-required`}
               onCheckedChange={(checked) =>
@@ -5024,17 +5046,14 @@ function CapabilityFormFields({
           capabilities.hosted_web_fetch ||
           capabilities.hosted_image_search) ? (
           <p className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs leading-5">
-            组合调度：该 Qwen 模型可作为其他主模型的联网搜索、网页抓取或图片搜索工具。
-            图片搜索与精细抓取使用 Responses 内置工具，模型 Token 与工具调用会分别计费。
-            当前目录参考价：Agent 搜索 ¥4/千次、文字搜图 ¥24/千次、反向搜图
-            ¥48/千次；最终以千问控制台账单为准。
+            {translateUi("千问的原生工具调用可能单独计费，实际费用以当前账号账单为准。", "Qwen hosted tools may incur separate charges. Refer to your account bill.")}
           </p>
         ) : null}
         <div className="space-y-2">
           <Label>{translateUi("默认联网路由", "Default search route")}</Label>
           <Select
             onValueChange={(value) =>
-              setCapabilities((current) => ({
+              value && setCapabilities((current) => ({
                 ...current,
                 default_search_route: value as SearchRoute,
               }))
@@ -5090,6 +5109,14 @@ function CapabilityFormFields({
           />
         </div>
         <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+          <Label htmlFor={`${idPrefix}-supports-audio-input`}>{translateUi("支持原生音频输入", "Supports native audio input")}</Label>
+          <Switch
+            checked={capabilities.supports_audio_input === true}
+            id={`${idPrefix}-supports-audio-input`}
+            onCheckedChange={(checked) => setCapabilities((current) => ({ ...current, supports_audio_input: checked }))}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
           <Label htmlFor={`${idPrefix}-supports-video-input`}>{translateUi("支持视频理解", "Supports video understanding")}</Label>
           <Switch
             checked={capabilities.supports_video_input === true}
@@ -5102,6 +5129,11 @@ function CapabilityFormFields({
             }
           />
         </div>
+        {(capabilities.supports_audio_input || capabilities.supports_video_input) && (
+          <p className="text-xs text-muted-foreground">
+            {translateUi("音视频能力为模型声明，实际可用性取决于当前接口和账号。", "Declared media support depends on endpoint and account availability.")}
+          </p>
+        )}
         {providerType === "qwen" &&
         (capabilities.supports_image_input ||
           capabilities.supports_video_input) ? (
@@ -5113,7 +5145,7 @@ function CapabilityFormFields({
           <Label>{translateUi("图片输入路径", "Image input route")}</Label>
           <Select
             onValueChange={(value) =>
-              setCapabilities((current) => ({
+              value && setCapabilities((current) => ({
                 ...current,
                 image_input_mode: value as
                   | "native"
@@ -5181,20 +5213,22 @@ export function ModelOverrideDialog({
     capabilitiesQuery.error.code === "model_capabilities_not_found";
   const [capabilities, setCapabilities] =
     useState<ProviderModelCapabilities>(emptyModelCapabilities);
+  const baseline = useRef<ProviderModelCapabilities>(emptyModelCapabilities());
 
   useEffect(() => {
     if (edited) return;
     if (capabilitiesQuery.data) {
       const next = capabilitiesQuery.data.capabilities;
-      setCapabilities(
-        normalizeLoadedCapabilities({
-          ...emptyModelCapabilities(),
-          ...next,
-          image_input_mode: next.image_input_mode ?? "auto",
-        }),
-      );
+      baseline.current = normalizeLoadedCapabilities({
+        ...emptyModelCapabilities(),
+        ...next,
+        image_input_mode: next.image_input_mode ?? "auto",
+        override_fields: next.override_fields ?? (next.capability_source === "user_declared" ? undefined : []),
+      });
+      setCapabilities(baseline.current);
     } else if (snapshotMissing) {
-      setCapabilities(emptyModelCapabilities());
+      baseline.current = { ...emptyModelCapabilities(), override_fields: [] };
+      setCapabilities(baseline.current);
     }
   }, [capabilitiesQuery.data, snapshotMissing, edited]);
 
@@ -5206,15 +5240,13 @@ export function ModelOverrideDialog({
         ...emptyModelCapabilities(),
         ...view.capabilities,
       } as ProviderModelCapabilities;
-      setCapabilities(
-        normalizeLoadedCapabilities({
-          ...merged,
-          // The catalog may report internal source labels the save schema
-          // rejects; a user-triggered fill is always an official-catalog value.
-          capability_source: "official_catalog",
-        }),
-      );
-      toast.success(translateUi("已填入官方默认参数，确认后请保存", "Official defaults filled in. Review and save"));
+      baseline.current = normalizeLoadedCapabilities({
+        ...merged,
+        capability_source: "official_catalog",
+        override_fields: [],
+      });
+      setCapabilities(baseline.current);
+      toast.success(translateUi("保存后将恢复自动跟随模型目录", "Save to resume automatic catalog updates"));
     },
     onError: (error) => toast.error(error),
   });
@@ -5223,10 +5255,11 @@ export function ModelOverrideDialog({
       updateProviderModelCapabilities(
         provider.id,
         modelId,
-        capabilitiesForSave(capabilities),
+        capabilitiesForSave(capabilities, baseline.current),
       ),
     onSuccess: (snapshot) => {
       setEdited(false);
+      void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(providerWorkspaceId, "provider-models", provider.id) });
       queryClient.setQueryData(
         workspaceQueryKey(providerWorkspaceId, "provider-model-capabilities", provider.id, modelId),
         snapshot,
@@ -5243,8 +5276,12 @@ export function ModelOverrideDialog({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (save.isPending) return;
+    if (save.isPending || loadCatalogDefaults.isPending) return;
     setValidationMessage("");
+    if (capabilities.thinking_required && capabilities.default_thinking_mode === "off") {
+      setValidationMessage(translateUi("仅支持思考模式时，请选择至少一个推理档位及默认模式", "Select a supported default for reasoning-only models."));
+      return;
+    }
     if (
       capabilities.default_thinking_mode !== "off" &&
       !capabilities.reasoning_efforts.includes(capabilities.default_thinking_mode)
@@ -5324,17 +5361,17 @@ export function ModelOverrideDialog({
             <Button
               className="mr-auto"
               disabled={
-                loadCatalogDefaults.isPending || capabilitiesQuery.isPending
+                loadCatalogDefaults.isPending || capabilitiesQuery.isPending || save.isPending
               }
               onClick={() => loadCatalogDefaults.mutate()}
               type="button"
               variant="outline"
             >
-              {loadCatalogDefaults.isPending ? translateUi("读取中…", "Loading…") : translateUi("填入官方默认参数", "Use official defaults")}
+              {loadCatalogDefaults.isPending ? translateUi("读取中…", "Loading…") : translateUi("恢复自动更新", "Restore automatic updates")}
             </Button>
             <Button
               disabled={save.isPending}
-              onClick={onClose}
+              onClick={requestClose}
               type="button"
               variant="outline"
             >
@@ -5342,7 +5379,7 @@ export function ModelOverrideDialog({
             </Button>
             <Button
               disabled={
-                capabilitiesQuery.isPending || terminalError || save.isPending
+                capabilitiesQuery.isPending || terminalError || save.isPending || loadCatalogDefaults.isPending
               }
               type="submit"
             >

@@ -564,7 +564,7 @@ def update_model_states(
 
 
 @router.patch(
-    "/{provider_id}/models/{model_id}",
+    "/{provider_id}/models/{model_id:path}",
     response_model=ProviderModelStateView,
 )
 def update_model_state(
@@ -596,6 +596,11 @@ def delete_model(
     return ProviderModelDeleteView.model_validate(
         service(db, context, settings).delete_model(provider_id, model_id)
     )
+
+
+@router.post("/{provider_id}/connectivity")
+def check_connectivity(provider_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
+    return service(db, context, settings).probe_connectivity(provider_id)
 
 
 @router.post("/{provider_id}/probe", response_model=ProviderView)

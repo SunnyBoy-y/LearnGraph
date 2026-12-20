@@ -307,6 +307,14 @@ export function probeProvider(providerId: string): Promise<Provider> {
   );
 }
 
+export function checkProviderConnectivity(providerId: string) {
+  return apiClient.post<{
+    status: string;
+    discovered_model_count?: number;
+    details: Record<string, unknown>;
+  }>(`/providers/${encodeURIComponent(providerId)}/connectivity`);
+}
+
 export function getSecretStoreStatus(): Promise<SecretStoreStatus> {
   return apiClient.get<SecretStoreStatus>("/providers/secret-store/status");
 }

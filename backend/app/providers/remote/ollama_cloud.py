@@ -19,6 +19,7 @@ from app.providers.remote.openai import (
     ProviderHTTPError,
     ProviderResponseError,
     ProviderTimeoutError,
+    ProviderTransportError,
     _StreamingHTTPProvider,
 )
 from app.providers.remote.search import (
@@ -43,6 +44,7 @@ class OllamaCloudChatProvider(_StreamingHTTPProvider):
     available = True
     remote_capability = True
     supports_agent_tools = True
+    supports_structured_chat = True
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -102,6 +104,56 @@ class OllamaCloudChatProvider(_StreamingHTTPProvider):
         finally:
             self._audit_thinking_off()
 
+    @staticmethod
+    def _native_messages(messages: list[Any]) -> list[dict[str, Any]]:
+        """Translate the shared template-normalized history to native /api/chat."""
+        body = coalesce_ollama_chat_messages(messages)
+        tool_names: dict[str, str] = {}
+        for message in body:
+            content = message.get("content")
+            if isinstance(content, list):
+                text, images = [], []
+                for part in content:
+                    if part.get("type") == "text":
+                        text.append(part["text"])
+                    elif part.get("type") == "image_url":
+                        url = part["image_url"]["url"]
+                        header, _, data = url.partition(",")
+                        if not header.startswith("data:image/") or not header.endswith(";base64") or not data:
+                            raise ProviderResponseError("Ollama Cloud images require base64 data URLs")
+                        images.append(data)
+                    else:
+                        raise ProviderResponseError(f"Ollama Cloud cannot send {part.get('type')}")
+                message["content"] = "\n".join(text)
+                if images:
+                    message["images"] = images
+            elif content is None:
+                message["content"] = ""
+            if "reasoning_content" in message:
+                message["thinking"] = message.pop("reasoning_content")
+            if message.get("tool_calls"):
+                native = []
+                for call in message["tool_calls"]:
+                    function = dict(call["function"])
+                    args = function.get("arguments") or {}
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except json.JSONDecodeError as exc:
+                            raise ProviderResponseError("Invalid Ollama tool arguments") from exc
+                    if not isinstance(args, dict):
+                        raise ProviderResponseError("Ollama tool arguments must be an object")
+                    function["arguments"] = args
+                    native.append({"function": function})
+                    if call.get("id"):
+                        tool_names[call["id"]] = function["name"]
+                message["tool_calls"] = native
+            if message.get("role") == "tool":
+                name = tool_names.get(message.pop("tool_call_id", None))
+                if name:
+                    message["tool_name"] = name
+        return body
+
     def stream_chat(
         self,
         messages: list[Any],
@@ -113,7 +165,7 @@ class OllamaCloudChatProvider(_StreamingHTTPProvider):
         self.last_request_id = None
         payload: dict[str, Any] = {
             "model": self.model_id,
-            "messages": coalesce_ollama_chat_messages(messages),
+            "messages": self._native_messages(messages),
             "stream": True,
         }
         if tools:
@@ -153,12 +205,16 @@ class OllamaCloudChatProvider(_StreamingHTTPProvider):
                             )
                         if event.get("done") is True:
                             completed = True
+                            for field, target in (("prompt_eval_count", "input_tokens"), ("eval_count", "output_tokens")):
+                                if type(event.get(field)) is int and event[field] >= 0:
+                                    self.last_usage[target] = event[field]
                             raw_reason = event.get("done_reason")
                             if isinstance(raw_reason, str) and raw_reason:
                                 done_reason = raw_reason
-                            break
                         message = event.get("message")
                         if not isinstance(message, dict):
+                            if completed:
+                                break
                             continue
                         thinking = message.get("thinking")
                         if isinstance(thinking, str) and thinking:
@@ -184,15 +240,19 @@ class OllamaCloudChatProvider(_StreamingHTTPProvider):
                                     )
                                     if normalized is not None:
                                         tool_calls.append(normalized)
+                        if completed:
+                            break
         except httpx.TimeoutException as exc:
             raise ProviderTimeoutError("Ollama Cloud chat stream timed out") from exc
         except httpx.HTTPError as exc:
-            raise ProviderHTTPError(
+            self.reset_transport()
+            raise ProviderTransportError(
                 f"Ollama Cloud stream transport failed ({type(exc).__name__})"
             ) from exc
 
         if not completed:
-            raise ProviderHTTPError(
+            self.reset_transport()
+            raise ProviderTransportError(
                 "Ollama Cloud stream ended before completion "
                 f"(done_reason={done_reason!r}, output={saw_model_output})"
             )

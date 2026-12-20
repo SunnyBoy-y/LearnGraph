@@ -8,9 +8,8 @@ support, reasoning availability, and native list prices. A bundled snapshot
 provides offline capabilities only. Prices come from the daily network refresh
 or its last successful persisted cache, never the bundled prices.
 
-Matching is intentionally by model name only ("只要模型名字对上号"): the same
-model id served through any Provider instance resolves to the same models.dev
-capability record. Prices retain their provider and currency binding. Workspace-level configuration saved for a specific Provider + model
+Exact model IDs take priority. Bare aliases are resolved only when unambiguous.
+Prices retain their provider and currency binding. Workspace-level configuration saved for a specific Provider + model
 always wins over this snapshot (merge happens in ``model_options``).
 """
 
@@ -77,6 +76,8 @@ _lock = threading.Lock()
 _refresh_lock = threading.Lock()
 _snapshot: dict[str, Any] | None = None
 _snapshot_cache_mtime: int | None = None
+_alias_source: dict | None = None
+_bare_aliases: dict[str, dict | None] = {}
 
 
 def _bundled_path() -> Path:
@@ -103,10 +104,11 @@ def _normalize(model_id: str) -> str:
 
 
 def build_snapshot(raw: dict[str, Any], *, origin: str, fetched_at: str) -> dict[str, Any]:
-    """Collapse the per-provider api.json tree into one index keyed by model id."""
+    """Keep supplier-specific records alongside the canonical ID index."""
 
     index: dict[str, tuple[int, str, dict[str, Any]]] = {}
     pricing_records: dict[str, dict[str, Any]] = {}
+    unpriced_records: dict[str, dict[str, Any]] = {}
     provider_count = 0
     for provider_id, provider in raw.items():
         if not isinstance(provider, dict):
@@ -128,6 +130,8 @@ def build_snapshot(raw: dict[str, Any], *, origin: str, fetched_at: str) -> dict
                 tariff["currency"] = provider["currency"]
             if cost:
                 pricing_records[f"{provider_id}:{key}"] = tariff
+            else:
+                unpriced_records[f"{provider_id}:{key}"] = tariff
             limit = model.get("limit") or {}
             score = _PREFERRED_PROVIDERS.get(provider_id, 10)
             score += 4 * bool(cost) + 2 * bool(limit.get("context"))
@@ -154,6 +158,7 @@ def build_snapshot(raw: dict[str, Any], *, origin: str, fetched_at: str) -> dict
         },
         "models": {key: value[2] for key, value in sorted(index.items())},
         "pricing_records": pricing_records,
+        "unpriced_records": unpriced_records,
     }
 
 
@@ -288,7 +293,8 @@ def snapshot_status() -> dict[str, Any]:
 
 
 def lookup_model(model_id: str) -> dict[str, Any] | None:
-    """Match by model name across every provider models.dev knows about."""
+    """Never borrow a different gateway's bare record for a qualified ID."""
+    global _alias_source, _bare_aliases
 
     models = get_snapshot().get("models") or {}
     key = _normalize(model_id)
@@ -297,20 +303,18 @@ def lookup_model(model_id: str) -> dict[str, Any] | None:
     record = models.get(key)
     if record is not None:
         return record
-    # Workspace model ids are often namespaced ("kimi/kimi-k3"); models.dev
-    # aggregator ids are too ("moonshotai/kimi-k2.6"). Fall back to the bare
-    # model name after the last slash on both sides.
     if "/" in key:
-        bare = key.rsplit("/", 1)[-1]
-        record = models.get(bare)
-        if record is not None:
-            return record
-    else:
-        bare = key
-    for candidate_key, candidate in models.items():
-        if "/" in candidate_key and candidate_key.rsplit("/", 1)[-1] == bare:
-            return candidate
-    return None
+        return None
+    with _lock:
+        if _alias_source is not models:
+            aliases = {}
+            for candidate_key, candidate in models.items():
+                if "/" in candidate_key:
+                    bare = candidate_key.rsplit("/", 1)[-1]
+                    aliases[bare] = None if bare in aliases else candidate
+            _bare_aliases = aliases
+            _alias_source = models
+        return _bare_aliases.get(key)
 
 
 def _thinking_overlay(record: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
@@ -377,10 +381,16 @@ def _is_always_thinking_claude(model_id: str) -> bool:
     return model.startswith(("claude-fable-", "claude-mythos-"))
 
 
-def capability_overlay(model_id: str, base: dict[str, Any]) -> dict[str, Any]:
+def capability_overlay(model_id: str, base: dict[str, Any], *, supplier: str = "") -> dict[str, Any]:
     """Project-shape defaults derived from the models.dev record, if any."""
 
     record = lookup_model(model_id)
+    if supplier:
+        snapshot = get_snapshot()
+        key = f"{supplier}:{_normalize(model_id)}"
+        exact = (snapshot.get("pricing_records") or {}).get(key) or (snapshot.get("unpriced_records") or {}).get(key)
+        if exact:
+            record = {**exact, "providers": [supplier]}
     if record is None:
         # A name prefix is neither a catalogue match nor a wire-protocol claim.
         # Private aliases must remain editable and must not become "known".

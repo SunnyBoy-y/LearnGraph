@@ -66,8 +66,8 @@ def build_entries(raw: dict, as_of: str) -> list[dict[str, Any]]:
         channel = CHANNELS[provider]
         thresholds = sorted({int(m[1]) for key in row if (m := TIER.fullmatch(key))})
         tiers = []
-        try:
-            for index, limit in enumerate([0, *thresholds]):
+        for index, limit in enumerate([0, *thresholds]):
+            try:
                 suffix = f"_above_{limit}k_tokens" if limit else ""
                 rates = _rates(row, suffix, provider)
                 if limit:
@@ -77,8 +77,9 @@ def build_entries(raw: dict, as_of: str) -> list[dict[str, Any]]:
                 tiers.append(dict(catalog_id=f"litellm:{name}:{limit}", provider_key=channel,
                                   model_id=model, source="litellm", source_url=URL, as_of=as_of,
                                   currency="USD", **rates))
-        except ValueError:
-            continue
+            except ValueError:
+                # Keep the bounds on valid tiers. Missing tiers remain unpriced.
+                continue
         entries.extend(tiers)
     return entries
 

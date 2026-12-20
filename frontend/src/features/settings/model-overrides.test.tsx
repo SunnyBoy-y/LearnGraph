@@ -16,6 +16,35 @@ beforeEach(() => {
 })
 
 describe('model parameter drafts', () => {
+  it('adds only explicit media overrides and keeps prior user fields and disabled search', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ capabilities: {
+      capability_source: 'user_declared', override_fields: ['max_output_tokens'], max_output_tokens: 3333,
+      context_window_tokens: 256000, context_limit_tokens: 256000, default_search_route: 'disabled',
+    } })
+    const put = vi.spyOn(apiClient, 'put').mockResolvedValue({ provider_id: provider.id, model_id: 'a/b', capabilities: {} })
+    renderWithProviders(<ModelOverrideDialog provider={provider} modelId="a/b" globalOverrideOn={false} onSaved={() => {}} onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: '最大输出上下文' })).toHaveValue(3333))
+    expect(screen.getAllByText(/170,300 tokens/)).toHaveLength(2)
+    expect(screen.getAllByText(/204,360 tokens/)).toHaveLength(2)
+    fireEvent.click(screen.getByRole('switch', { name: '支持原生音频输入' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存该模型配置' }))
+    await waitFor(() => expect(put).toHaveBeenCalledWith('/providers/provider-a/model-capabilities?model_id=a%2Fb', expect.objectContaining({
+      override_fields: ['max_output_tokens', 'supports_audio_input'], supports_audio_input: true, default_search_route: 'disabled',
+    })))
+  })
+
+  it('restores automatic configuration without pinning a full catalog snapshot', async () => {
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ capabilities: { capability_source: 'user_declared', max_output_tokens: 3333 } })
+      .mockResolvedValue({ capabilities: { max_output_tokens: 8192 } })
+    const put = vi.spyOn(apiClient, 'put').mockResolvedValue({ provider_id: provider.id, model_id: 'model-a', capabilities: {} })
+    renderWithProviders(<ModelOverrideDialog provider={provider} modelId="model-a" globalOverrideOn={false} onSaved={() => {}} onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: '最大输出上下文' })).toHaveValue(3333))
+    fireEvent.click(screen.getByRole('button', { name: '恢复自动更新' }))
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: '最大输出上下文' })).toHaveValue(8192))
+    fireEvent.click(screen.getByRole('button', { name: '保存该模型配置' }))
+    await waitFor(() => expect(put).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ override_fields: [] })))
+  })
+
   it.each([
     { edits: ['', '1', '10', '100', '1000', '10000', '100000'], window: 100000, limit: 100000 },
     { edits: ['', '3', '30', '300', '3000', '30000', '300000'], window: 300000, limit: 204000 },

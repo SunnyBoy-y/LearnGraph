@@ -140,6 +140,8 @@ export interface CcSwitchImportResult {
 }
 
 export interface ProviderUpdateRequest {
+  api_key?: string;
+  model_states?: Record<string, boolean>;
   billing_currency?: "USD" | "CNY" | null;
   enabled?: boolean;
   /** Catalog provider type, which determines the connection protocol. */
@@ -639,6 +641,7 @@ export type ModelCapabilitySource =
   | "runtime_observation";
 
 export interface ProviderModelCapabilities {
+  override_fields?: string[];
   thinking_mapping_version?: number;
   legacy_thinking_mapping?: Partial<Record<ThinkingMode, string | number | boolean | null>>;
   reasoning_controls?: Array<{ type: string; values?: string[]; min?: number; max?: number }>;
@@ -652,6 +655,7 @@ export interface ProviderModelCapabilities {
   hosted_image_search?: boolean;
   supports_image_input: boolean;
   supports_video_input?: boolean;
+  supports_audio_input?: boolean;
   supports_structured_output?: boolean;
   supports_agent_tools?: boolean;
   /** True for image generation/editing models (gpt-image-2, qwen-image-edit-*). */

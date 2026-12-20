@@ -15,9 +15,22 @@ _LOCK = Lock()
 _PREVIOUS: OrderedDict[str, tuple[dict[str, str], tuple[str, ...]]] = OrderedDict()
 
 
+def _compact_large_values(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _compact_large_values(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_compact_large_values(v) for v in value]
+    if isinstance(value, str) and len(value) > 65536:
+        digest = blake2b(key=_KEY, digest_size=16)
+        for offset in range(0, len(value), 65536):
+            digest.update(value[offset:offset + 65536].encode("utf-8", errors="surrogatepass"))
+        return {"length": len(value), "digest": digest.hexdigest()}
+    return value
+
+
 def fingerprint(value: Any) -> str:
     # Keep object insertion order: the wire serializer and tool schemas do too.
-    wire = json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+    wire = json.dumps(_compact_large_values(value), ensure_ascii=True, separators=(",", ":"))
     return blake2b(wire.encode(), key=_KEY, digest_size=16).hexdigest()
 
 

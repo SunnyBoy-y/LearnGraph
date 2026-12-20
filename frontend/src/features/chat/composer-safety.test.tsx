@@ -19,7 +19,7 @@ beforeEach(() => {
 })
 const dispose: Array<() => void> = []
 afterEach(() => { dispose.splice(0).forEach(cleanup => cleanup()) })
-function setup() {
+function setup(media?: { name: string; type: string; supportsAudio: boolean }) {
   const prefix = crypto.randomUUID()
   const a = `${prefix}-A`, b = `${prefix}-B`
   const gates = new Map<string, ReturnType<typeof deferred<void>>>()
@@ -30,7 +30,8 @@ function setup() {
     if (path === '/sessions') return records
     if (path === '/settings') return []
     if (path === '/providers') return [{ id: 'provider-1', provider_type: 'openai_compatible_chat', display_name: '测试模型', enabled: true, remote_capability: true, capabilities: { default_model: 'model-1' } }]
-    if (path === '/providers/provider-1/models') return { provider_id: 'provider-1', status: 'ok', models: [{ id: 'model-1', roles: ['llm'], enabled: true, remote: true, streaming: true }] }
+    if (path === '/providers/provider-1/models') return { provider_id: 'provider-1', status: 'ok', models: [{ id: 'model-1', roles: ['llm'], enabled: true, remote: true, streaming: true, capabilities: { supports_audio_input: media?.supportsAudio } }] }
+    if (media && path.startsWith('/files/lookup?')) return { id: 'media-id', original_name: media.name, mime_type: media.type }
     const message = Array.from(snapshots.values()).find(item => path.endsWith(`/messages/${item.id}`))
     if (message) return message
     if (path.endsWith('/messages')) return { items: [], total_count: 0, has_more_before: false }
@@ -67,6 +68,31 @@ function setup() {
 }
 
 describe('real chat composer safety', () => {
+  it.each([
+    { name: 'sample.mp3', type: 'audio/mpeg', supportsAudio: true },
+    { name: 'sample.mp4', type: 'video/mp4', supportsAudio: false },
+  ])('sends $name to the model attachment path without requiring a transcription provider', async (media) => {
+    const view = setup(media)
+    vi.spyOn(apiClient, 'upload').mockResolvedValue({ id: 'media-id', original_name: media.name, mime_type: media.type })
+    await waitFor(() => expect(view.input()).not.toBeDisabled())
+    const file = new File(['mock bytes'], media.name, { type: media.type })
+    fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [file] } })
+    await view.submit('请理解附件')
+    await waitFor(() => expect(view.send).toHaveBeenCalledWith(expect.any(String),
+      expect.objectContaining({ file_ids: ['media-id'], agent_mode: false }), expect.anything()))
+    expect([...vi.mocked(apiClient.get).mock.calls, ...view.post.mock.calls].some(([url]) => url.includes('transcription'))).toBe(false)
+  })
+
+  it('keeps an unsupported audio clip in the draft when there is no ASR route', async () => {
+    const view = setup()
+    await waitFor(() => expect(view.input()).not.toBeDisabled())
+    fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [new File(['test'], 'sample.mp3', { type: 'audio/mpeg' })] } })
+    await view.submit('请理解附件')
+    await waitFor(() => expect(document.querySelector('.composer-feedback')).toHaveTextContent('配置文件转写服务'))
+    expect(view.send).not.toHaveBeenCalled()
+    expect(view.input()).toHaveValue('请理解附件')
+  })
+
   it('submits rapid repeated Enter once and exposes stop after the message is sent', async () => {
     const view = setup()
     await waitFor(() => expect(view.input()).not.toBeDisabled())

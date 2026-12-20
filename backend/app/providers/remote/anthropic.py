@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
+from copy import deepcopy
 from typing import Any
 
 import httpx
@@ -13,6 +14,7 @@ from app.providers.remote.openai import (
     ProviderHTTPError,
     ProviderResponseError,
     ProviderTimeoutError,
+    ProviderTransportError,
     _ReusableHTTPClient,
     _StreamingHTTPProvider,
     merge_provider_request_headers,
@@ -46,6 +48,9 @@ def discover_anthropic_models(
     root = normalize_anthropic_api_base_url(base_url)
     # Accept both ``https://api.anthropic.com`` and ``…/v1``.
     models_url = f"{root}/v1/models" if not root.endswith("/v1") else f"{root}/models"
+    model_ids: set[str] = set()
+    cursors: set[str] = set()
+    params = {}
     try:
         with httpx.Client(
             headers=merge_provider_request_headers(
@@ -56,29 +61,37 @@ def discover_anthropic_models(
             timeout=timeout_seconds,
             transport=transport,
         ) as client:
-            response = client.get(models_url)
+            while True:
+                response = client.get(models_url, params=params)
+                if not response.is_success:
+                    raise ProviderHTTPError(
+                        f"Provider returned HTTP {response.status_code}", status_code=response.status_code,
+                    )
+                try:
+                    payload = response.json()
+                except json.JSONDecodeError as exc:
+                    raise ProviderResponseError("Provider returned non-JSON model discovery data") from exc
+                data = payload.get("data") if isinstance(payload, dict) else None
+                if not isinstance(data, list):
+                    raise ProviderResponseError("Provider model discovery response has no data array")
+                for item in data:
+                    model_id = item.get("id") if isinstance(item, dict) else None
+                    if not isinstance(model_id, str) or not model_id.strip():
+                        raise ProviderResponseError("Provider returned an invalid model identifier")
+                    model_ids.add(model_id.strip())
+                if payload.get("has_more") is not True:
+                    return sorted(model_ids)
+                cursor = payload.get("last_id")
+                if not isinstance(cursor, str) or not cursor.strip() or cursor in cursors or len(cursors) >= 99:
+                    raise ProviderResponseError("Anthropic model discovery returned invalid pagination")
+                cursors.add(cursor)
+                params = {"after_id": cursor}
     except httpx.TimeoutException as exc:
         raise ProviderTimeoutError("Anthropic model discovery timed out") from exc
     except httpx.HTTPError as exc:
         # Transport-level failures after URL validation (connection refused,
         # DNS, resets); without this catch they would escape as a raw 500.
         raise ProviderHTTPError(f"Anthropic model discovery failed: {exc}") from exc
-    if not response.is_success:
-        raise ProviderHTTPError(
-            f"Provider returned HTTP {response.status_code}",
-            status_code=response.status_code,
-        )
-    try:
-        payload = response.json()
-    except json.JSONDecodeError as exc:
-        raise ProviderResponseError("Provider returned non-JSON model discovery data") from exc
-    data = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(data, list):
-        raise ProviderResponseError("Provider model discovery response has no data array")
-    model_ids = [item.get("id") for item in data if isinstance(item, dict)]
-    if any(not isinstance(model_id, str) or not model_id.strip() for model_id in model_ids):
-        raise ProviderResponseError("Provider returned an invalid model identifier")
-    return sorted(set(model_ids))
 
 
 class AnthropicMessagesProvider(_StreamingHTTPProvider):
@@ -302,6 +315,7 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
     @staticmethod
     def _split_system(
         messages: list[ProviderChatMessage],
+        *, scope: str | None = None,
     ) -> tuple[str | None, str | None, list[dict[str, Any]]]:
         system_parts: list[str] = []
         dynamic_system_parts: list[str] = []
@@ -315,20 +329,29 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
                         system_parts.append(message.content)
                 continue
             if message.role == "tool":
+                result = {
+                    "type": "tool_result", "tool_use_id": message.tool_call_id or "",
+                    "content": message.content or "",
+                }
+                if body and body[-1]["role"] == "user" and isinstance(body[-1]["content"], list) and (
+                    body[-1]["content"] and body[-1]["content"][-1].get("type") == "tool_result"
+                ):
+                    body[-1]["content"].append(result)
+                    continue
                 body.append(
                     {
                         "role": "user",
-                        "content": [
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": message.tool_call_id or "",
-                                "content": message.content or "",
-                            }
-                        ],
+                        "content": [result],
                     }
                 )
                 continue
             if message.role == "assistant" and message.tool_calls:
+                state = message.response_items[0] if message.response_items else {}
+                if scope and state.get("type") == "lg_anthropic_blocks" and state.get("scope") == scope:
+                    blocks = state["blocks"]
+                    if [b["id"] for b in blocks if b["type"] == "tool_use"] == [c["id"] for c in message.tool_calls]:
+                        body.append({"role": "assistant", "content": deepcopy(blocks)})
+                        continue
                 content_blocks: list[dict[str, Any]] = []
                 if message.content:
                     content_blocks.append({"type": "text", "text": message.content})
@@ -361,10 +384,10 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
                     parts.append({"type": "text", "text": message.content})
                 for part in message.content_parts:
                     if part.get("type") != "input_image":
-                        continue
+                        raise ProviderResponseError(f"Anthropic Messages cannot send {part.get('type')}")
                     image_url = part.get("image_url")
                     if not isinstance(image_url, str) or not image_url.startswith("data:image/"):
-                        continue
+                        raise ProviderResponseError("Image input must be a data:image URL")
                     # data:image/png;base64,xxxx
                     header, _, data = image_url.partition(",")
                     media_type = "image/png"
@@ -389,9 +412,10 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
         return system, dynamic_system, body
 
     @staticmethod
-    def _tools_payload(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    def _tools_payload(tools: list[dict[str, Any]] | None, *, preserve_schema: bool = False) -> list[dict[str, Any]] | None:
         if not tools:
             return None
+        schema = deepcopy if preserve_schema else sanitize_json_schema
         converted: list[dict[str, Any]] = []
         for tool in tools:
             if not isinstance(tool, dict):
@@ -402,7 +426,7 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
                     {
                         "name": function.get("name") or "",
                         "description": function.get("description") or "",
-                        "input_schema": sanitize_json_schema(
+                        "input_schema": schema(
                             function.get("parameters")
                             or {"type": "object", "properties": {}}
                         ),
@@ -413,7 +437,7 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
                     {
                         "name": tool.get("name") or "",
                         "description": tool.get("description") or "",
-                        "input_schema": sanitize_json_schema(
+                        "input_schema": schema(
                             tool.get("input_schema")
                             or tool.get("parameters")
                             or {"type": "object", "properties": {}}
@@ -453,7 +477,7 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
     ) -> Iterable[ProviderStreamEvent]:
         self.last_usage = {}
         self.last_request_id = None
-        system, dynamic_system, body = self._split_system(messages)
+        system, dynamic_system, body = self._split_system(messages, scope=self._continuation_scope())
         self._apply_message_cache_breakpoint(body)
         payload: dict[str, Any] = {
             "model": self.model_id,
@@ -463,12 +487,16 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
         }
         if system or dynamic_system:
             payload["system"] = self._system_with_cache_control(system, dynamic_system)
-        tools_payload = self._tools_payload(tools)
+        tools_payload = self._tools_payload(tools, preserve_schema=self.capabilities.get(
+            "native_tool_schema", self.base_url in ("https://api.anthropic.com", "https://api.anthropic.com/v1")
+        ) is True)
         if tools_payload:
             payload["tools"] = tools_payload
         payload = self._apply_call_options(payload, responses=False)
 
         tool_aggregates: dict[str, dict[str, Any]] = {}
+        blocks: dict[int, dict[str, Any]] = {}
+        stop_reason = "stop"
         completed = False
         try:
             with self._client() as client:
@@ -489,6 +517,12 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
                             if not isinstance(delta, dict):
                                 continue
                             delta_type = delta.get("type")
+                            current = blocks.get(event.get("index", 0))
+                            if current is not None and delta_type in ("thinking_delta", "signature_delta", "text_delta"):
+                                field = delta_type.removesuffix("_delta")
+                                value = delta.get(field)
+                                if isinstance(value, str):
+                                    current[field] = current.get(field, "") + value
                             if delta_type == "text_delta":
                                 text = delta.get("text")
                                 if isinstance(text, str) and text:
@@ -525,6 +559,8 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
                             block = event.get("content_block")
                             if not isinstance(block, dict):
                                 continue
+                            if block.get("type") in ("thinking", "redacted_thinking", "text", "tool_use"):
+                                blocks[event.get("index", 0)] = deepcopy(block)
                             if block.get("type") == "tool_use":
                                 index = event.get("index", 0)
                                 key = str(index)
@@ -545,9 +581,8 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
                             if isinstance(usage, dict):
                                 self._merge_usage(usage)
                             delta = event.get("delta")
-                            if isinstance(delta, dict) and delta.get("stop_reason"):
-                                # Defer completed until message_stop so tool aggregates settle.
-                                pass
+                            if isinstance(delta, dict) and isinstance(delta.get("stop_reason"), str):
+                                stop_reason = delta["stop_reason"]
                         elif event_type == "message_start":
                             message = event.get("message")
                             if isinstance(message, dict):
@@ -567,18 +602,40 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
                                 .get("function", {})
                                 .get("name")
                             ]
+                            state = []
+                            if tool_calls and any(
+                                b["type"] in ("thinking", "redacted_thinking") for b in blocks.values()
+                            ):
+                                for index, block in blocks.items():
+                                    if block["type"] != "tool_use":
+                                        continue
+                                    args = tool_aggregates[str(index)]["function"]["arguments"]
+                                    if args:
+                                        try:
+                                            block["input"] = json.loads(args)
+                                        except json.JSONDecodeError as exc:
+                                            raise ProviderResponseError("Incomplete Anthropic tool input") from exc
+                                state = [{"type": "lg_anthropic_blocks", "scope": self._continuation_scope(),
+                                          "blocks": [blocks[i] for i in sorted(blocks)]}]
                             if tool_calls:
                                 yield ProviderStreamEvent("tool_calls", tool_calls=tool_calls)
-                            yield ProviderStreamEvent("completed", finish_reason="stop")
+                            yield ProviderStreamEvent("completed", finish_reason=stop_reason, response_items=state)
+                            break
                         elif event_type == "error":
                             raise ProviderHTTPError("Anthropic stream terminated with error")
         except httpx.TimeoutException as exc:
             raise ProviderTimeoutError("Anthropic Messages stream timed out") from exc
+        except httpx.HTTPError as exc:
+            self.reset_transport()
+            raise ProviderTransportError("Anthropic stream transport failed") from exc
         if not completed:
-            raise ProviderHTTPError("Anthropic stream ended without message_stop")
+            self.reset_transport()
+            raise ProviderTransportError("Anthropic stream ended without message_stop")
 
     def generate_json(self, prompt: str, schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
         del schema_name
+        self.last_usage = {}
+        self.last_request_id = None
         system = (
             "Respond with a single JSON object that validates against the provided schema. "
             "Do not wrap the object in markdown."
@@ -608,6 +665,11 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
             data = response.json()
         except json.JSONDecodeError as exc:
             raise ProviderResponseError("Anthropic returned non-JSON generation data") from exc
+        if not isinstance(data, dict):
+            raise ProviderResponseError("Anthropic structured response must be an object")
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            self.last_usage = self._normalized_usage(usage)
         texts = [
             block.get("text")
             for block in data.get("content") or []
@@ -621,7 +683,4 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
             raise ProviderResponseError("Anthropic structured text is invalid JSON") from exc
         if not isinstance(result, dict):
             raise ProviderResponseError("Anthropic structured result must be an object")
-        usage = data.get("usage")
-        if isinstance(usage, dict):
-            self._merge_usage(usage)
-        return result
+        return self._validate_structured_result(result, schema)

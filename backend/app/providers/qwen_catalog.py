@@ -402,6 +402,14 @@ def _supports_vision(model: str) -> bool:
     )
 
 
+def _supports_video(model: str) -> bool:
+    # Vision-only models and third-party weights need independent evidence
+    # (supplier metadata or a workspace override) before sending raw video.
+    return _supports_vision(model) and _starts(
+        model, ("qwen3-vl", "qwen3-omni", "qwen3.5-", "qwen3.6-", "qwen3.7-")
+    )
+
+
 def _supports_responses_tools(model: str) -> bool:
     return _starts(
         model,
@@ -572,7 +580,7 @@ def _qwen_model_defaults_raw(model_id: str) -> dict[str, Any]:
         "hosted_web_fetch": _supports_web_fetch(model),
         "hosted_image_search": _supports_image_search(model),
         "supports_image_input": _supports_vision(model),
-        "supports_video_input": _supports_vision(model),
+        "supports_video_input": _supports_video(model),
         "supports_structured_output": _starts(
             model,
             (

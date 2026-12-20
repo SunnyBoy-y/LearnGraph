@@ -284,17 +284,13 @@ PROVIDER_TYPE_SPECS: tuple[ProviderTypeSpec, ...] = (
         ),
         requires_base_url=True,
         requires_secret=True,
-        # Codex has no public GET /models; discovery returns the reviewed
-        # ChatGPT-auth catalog bundled with the adapter (terra/luna/5.5/…).
         supports_model_discovery=True,
-        supports_probe=False,
+        supports_probe=True,
         default_base_url="https://chatgpt.com/backend-api/codex",
         probe_notice=(
             "该接入使用 Codex CLI 的 OAuth 令牌，属于 OpenAI 未公开的内部端点，"
             "接口形态可能随 Codex 版本变化；请确认你的账号计划允许此用法。"
-            "「发现模型」会载入内置的 ChatGPT 直登可用目录（默认 gpt-5.6-terra），"
-            "不会向 Codex 后端发探测请求。部分文档中的模型（如 gpt-5.6-sol）"
-            "在免费 ChatGPT 账号上会被后端拒绝。"
+            "「发现模型」读取当前登录账号的目录。实际调用权限以账号套餐为准。"
         ),
         brand_id="openai",
         documentation_url="https://learn.chatgpt.com/docs/auth",

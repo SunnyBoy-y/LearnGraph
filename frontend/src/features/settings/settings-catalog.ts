@@ -26,7 +26,7 @@ export const settingsCatalog: SettingMetadata[] = [
   entry('stickers.import', '导入私有表情包与编辑中文描述', 'conversation', '表情包', 'account', '对话与学习', '/stickers/import', 'operation'),
   entry('stickers.market', '表情市场、授权素材预览安装与 ZIP 下载', 'conversation', '表情包', 'account', '对话与学习', '/stickers/market', 'operation'),
   entry('stickers.pipeline', '视觉模型自动分析表情配字、情绪与适用场景', 'conversation', '表情包', 'account', '对话与学习', '/stickers/pipeline'),
-  entry('ui.preferences', '显示模式与主题配色', 'general', '外观', 'workspace', '工作区设置', 'ui.preferences.theme / colorTheme / customColor'),
+  entry('ui.preferences', '显示模式、主题配色与圣诞冬日装扮', 'general', '外观', 'workspace', '工作区设置', 'ui.preferences.theme / colorTheme / customColor / winterTheme'),
   ...['base_style', 'warmth', 'enthusiasm', 'headings_and_lists', 'emoji', 'verbosity'].map((key, i) =>
     entry(`response-style.${key}`, [translateUi("基础风格", "Base style"), '温和体贴', '热情洋溢', '标题和列表', '表情符号', '回答详细度'][i],
       'general', translateUi("回答风格", "Response style"), 'workspace', '个性化', `chat.response_style.${key}`, 'explicit')),

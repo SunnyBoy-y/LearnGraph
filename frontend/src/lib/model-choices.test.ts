@@ -25,6 +25,15 @@ describe("server role is authoritative and old servers remain compatible", () =>
 });
 
 describe("model selection and effective saved capabilities", () => {
+  it("excludes retired snapshots and applies only explicit fields to the current model", () => {
+    const p = provider({ capabilities: { retired_model_ids: ['old'], default_model: 'old', models: {
+      old: caps({ capability_source: 'official_catalog' }),
+      current: caps({ capability_source: 'user_declared', override_fields: ['supports_video_input'], supports_video_input: true, supports_audio_input: false }),
+    } } })
+    const models = providerModelOptions(p, [model('current', { capabilities: caps({ supports_audio_input: true }) })])
+    expect(models.map(item => item.id)).toEqual(['current'])
+    expect(models[0].capabilities).toMatchObject({ supports_video_input: true, supports_audio_input: true })
+  })
   it("orders an available explicit default first without losing valid history choices", () => {
     const choices = providerModelOptions(provider({ capabilities: { default_model: "b" } }), [model("a"), model("b")]);
     expect(choices.map(m => m.id)).toEqual(["b", "a"]);

@@ -6,11 +6,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 from app.providers.remote.openai import (
     OpenAICompatibleChatProvider,
+    OpenAIResponsesProvider,
     ProviderHTTPError,
     ProviderResponseError,
     ProviderTimeoutError,
@@ -78,7 +80,7 @@ def _request_error(operation: str, exc: httpx.HTTPError) -> ProviderTimeoutError
     return ProviderResponseError(f"{operation} request failed")
 
 
-_RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
+_RETRY_STATUS_CODES = {500, 502, 503, 504}
 
 
 def _with_retries(
@@ -94,7 +96,7 @@ def _with_retries(
     retry the device-code login freezes ("no response after authorizing") and
     model discovery fails with ``provider_http_error`` before the provider
     ever becomes usable. Retries cover request timeouts, transport errors,
-    and 429/5xx responses (including proxy-injected error pages); the final
+    and 5xx responses (including proxy-injected error pages); the final
     attempt surfaces the same typed provider errors the previous
     single-attempt code raised.
     """
@@ -257,14 +259,16 @@ def exchange_github_token_for_copilot_token(
     return CopilotToken(value=token, expires_at=expires_at)
 
 
-def discover_copilot_models(
+def discover_copilot_catalog(
     *,
     base_url: str = COPILOT_BASE_URL,
     github_token: str,
     transport: httpx.BaseTransport | None = None,
     timeout_seconds: float = 15.0,
     extra_headers: dict[str, str] | None = None,
-) -> list[str]:
+) -> dict[str, str]:
+    if base_url.rstrip("/") != COPILOT_BASE_URL:
+        raise ProviderResponseError("Copilot requires its authenticated service origin")
     token = exchange_github_token_for_copilot_token(
         github_token,
         transport=transport,
@@ -288,12 +292,35 @@ def discover_copilot_models(
     data = payload.get("data")
     if not isinstance(data, list):
         raise ProviderResponseError("Copilot model discovery response has no data array")
-    model_ids = [
-        str(item.get("id") or "").strip()
-        for item in data
-        if isinstance(item, dict) and item.get("model_picker_enabled") is True
-    ]
-    return sorted({model_id for model_id in model_ids if model_id})
+    routes: dict[str, str] = {}
+    for item in data:
+        if not isinstance(item, dict) or item.get("model_picker_enabled") is not True:
+            continue
+        model_id = str(item.get("id") or "").strip()
+        endpoints = item.get("supported_endpoints", ["/chat/completions"])
+        if not model_id or not isinstance(endpoints, list):
+            continue
+        paths = set()
+        for endpoint in endpoints:
+            if not isinstance(endpoint, str):
+                continue
+            candidate = endpoint.strip()
+            path = urlsplit(candidate).path if "://" in candidate else candidate
+            if path.endswith("/chat/completions"):
+                paths.add("/chat/completions")
+            elif path.endswith("/responses"):
+                paths.add("/responses")
+        # Keep the established route when both encodings are offered. Never
+        # turn an upstream endpoint string into a destination for credentials.
+        if "/chat/completions" in paths:
+            routes[model_id] = "chat"
+        elif "/responses" in paths:
+            routes.setdefault(model_id, "responses")
+    return dict(sorted(routes.items()))
+
+
+def discover_copilot_models(**kwargs: Any) -> list[str]:
+    return list(discover_copilot_catalog(**kwargs))
 
 
 def normalize_copilot_model_id(model_id: str) -> str:
@@ -304,11 +331,16 @@ def normalize_copilot_model_id(model_id: str) -> str:
     return f"{match.group(1)}.{match.group(2)}"
 
 
-class GitHubCopilotChatProvider(OpenAICompatibleChatProvider):
-    """OpenAI Chat adapter that refreshes Copilot's short-lived bearer token."""
+class _CopilotAuth:
+    """Shared short-lived bearer authentication for both Copilot encodings."""
 
     def __init__(self, *, api_key: str, **kwargs: Any) -> None:
-        kwargs["model_id"] = normalize_copilot_model_id(str(kwargs["model_id"]))
+        model_id = str(kwargs["model_id"]).strip()
+        caps = kwargs.get("capabilities") or {}
+        discovered = caps.get("copilot_endpoint") or model_id in (caps.get("remote_model_ids") or [])
+        kwargs["model_id"] = model_id if discovered else normalize_copilot_model_id(model_id)
+        kwargs["base_url"] = COPILOT_BASE_URL
+        kwargs.setdefault("provider_type", "github_copilot")
         super().__init__(api_key=api_key, **kwargs)
         self.github_token = api_key
         self._copilot_token = CopilotToken(value="", expires_at=0.0)
@@ -320,53 +352,24 @@ class GitHubCopilotChatProvider(OpenAICompatibleChatProvider):
         return self._copilot_token.value
 
     def _refresh_copilot_token(self) -> CopilotToken:
-        """Exchange the GitHub token, retrying once on transient failures.
-
-        Chat calls inherit the ambient proxy just like discovery; a proxy
-        hiccup during the exchange should not fail a user-visible request
-        when the very next attempt would succeed. Definitive errors (401
-        invalid GitHub token, 4xx) surface immediately.
-        """
-
-        try:
-            return exchange_github_token_for_copilot_token(
-                self.github_token,
-                transport=self.transport,
-                timeout_seconds=min(self.timeout_seconds, 15.0),
-            )
-        except ProviderHTTPError as exc:
-            status = getattr(exc, "status_code", None)
-            if status is not None and status not in _RETRY_STATUS_CODES:
-                raise
-            time.sleep(0.5)
-            return exchange_github_token_for_copilot_token(
-                self.github_token,
-                transport=self.transport,
-                timeout_seconds=min(self.timeout_seconds, 15.0),
-            )
+        # The exchange owns the retry budget, including transport failures.
+        return exchange_github_token_for_copilot_token(
+            self.github_token,
+            transport=self.transport,
+            timeout_seconds=min(self.timeout_seconds, 15.0),
+        )
 
     def _client(self) -> httpx.Client:
-        last_error: ProviderHTTPError | None = None
-        for _attempt in range(2):
-            try:
-                return httpx.Client(
-                    headers=_copilot_headers(
-                        self._valid_copilot_token(),
-                        self.extra_headers,
-                        accept="text/event-stream",
-                    ),
-                    timeout=self.timeout_seconds,
-                    transport=self.transport,
-                )
-            except ProviderHTTPError as exc:
-                # _refresh_copilot_token already retried transient failures
-                # once; retry a further round before failing the chat request,
-                # but let definitive errors (e.g. 401 invalid GitHub token)
-                # surface immediately.
-                status = getattr(exc, "status_code", None)
-                if status is not None and status not in _RETRY_STATUS_CODES:
-                    raise
-                last_error = exc
-                time.sleep(0.5)
-        assert last_error is not None
-        raise last_error
+        return httpx.Client(
+            headers=_copilot_headers(self._valid_copilot_token(), self.extra_headers, accept="text/event-stream"),
+            timeout=self.timeout_seconds,
+            transport=self.transport,
+        )
+
+
+class GitHubCopilotChatProvider(_CopilotAuth, OpenAICompatibleChatProvider):
+    """Copilot Chat Completions route."""
+
+
+class GitHubCopilotResponsesProvider(_CopilotAuth, OpenAIResponsesProvider):
+    """Copilot Responses route."""

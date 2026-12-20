@@ -21,7 +21,31 @@ class ProviderUsage(TypedDict, total=False):
     reasoning_tokens: int
     cost_amount: str
     cost_currency: str
+    x_posts_fetched: int
+    x_users_fetched: int
     cache_conflict: bool
+
+
+def audio_part(part: dict[str, Any], *, chat: bool = False) -> dict[str, Any]:
+    audio = part.get("input_audio")
+    formats = ("wav", "mp3") if chat else ("wav", "mp3", "m4a", "ogg", "webm")
+    if not isinstance(audio, dict) or audio.get("format") not in formats:
+        raise ValueError("Unsupported audio format for this transport")
+    data = audio.get("data")
+    if not isinstance(data, str) or not data or data.startswith("data:"):
+        raise ValueError("Audio input requires raw base64 data")
+    return {"type": "input_audio", "input_audio": {"data": data, "format": audio["format"]}}
+
+
+def legacy_chat_image(part: dict[str, Any]) -> dict[str, str]:
+    """Older persisted messages used a Chat image_url object directly."""
+    value = part.get("image_url")
+    image = value if isinstance(value, dict) else {"url": value}
+    url = image.get("url")
+    detail = image.get("detail", part.get("detail"))
+    if not isinstance(url, str) or not url.startswith(("data:" + "image/", "https://", "http://")):
+        raise ValueError("Invalid image URL")
+    return {"url": url, **({"detail": detail} if detail in ("low", "high", "auto") else {})}
 
 
 def read_cache_count(result: ProviderUsage, *values: object) -> int | None:
@@ -84,7 +108,7 @@ class ProviderChatMessage:
                     if not isinstance(image_url, str) or not image_url.startswith(
                         "data:image/"
                     ):
-                        continue
+                        raise ValueError("Image input must be a data:image URL")
                     detail = part.get("detail")
                     payload_part: dict[str, Any] = {
                         "type": "image_url",
@@ -93,12 +117,16 @@ class ProviderChatMessage:
                     if detail in {"low", "high", "auto"}:
                         payload_part["image_url"]["detail"] = detail
                     parts.append(payload_part)
+                elif part.get("type") == "image_url":
+                    parts.append({"type": "image_url", "image_url": legacy_chat_image(part)})
+                elif part.get("type") == "input_audio":
+                    parts.append(audio_part(part))
                 elif part.get("type") == "input_video":
                     video_url = part.get("video_url")
                     if not isinstance(video_url, str) or not video_url.startswith(
                         "data:video/"
                     ):
-                        continue
+                        raise ValueError("Video input must be a data:video URL")
                     payload_part = {
                         "type": "video_url",
                         "video_url": {"url": video_url},
@@ -107,6 +135,8 @@ class ProviderChatMessage:
                     if isinstance(fps, (int, float)) and not isinstance(fps, bool):
                         payload_part["fps"] = max(0.1, min(float(fps), 10.0))
                     parts.append(payload_part)
+                else:
+                    raise ValueError(f"Unsupported chat content part: {part.get('type')}")
             payload["content"] = parts
         elif self.content is not None:
             # Chat Completions / DeepSeek: assistant turns that only emit tool

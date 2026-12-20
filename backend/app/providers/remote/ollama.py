@@ -150,7 +150,7 @@ def discover_ollama_models(
                 data = payload.get("data") if isinstance(payload, dict) else None
                 if isinstance(data, list):
                     model_ids = [
-                        item.get("id")
+                        item["id"].strip()
                         for item in data
                         if isinstance(item, dict)
                         and isinstance(item.get("id"), str)
@@ -376,12 +376,14 @@ def normalize_ollama_tool_definitions(tools: list[dict[str, Any]]) -> list[dict[
 
     tools = sanitize_tool_definitions(tools)
 
-    def normalize(value: Any) -> Any:
+    def normalize(value: Any, *, is_map: bool = False) -> Any:
         if isinstance(value, dict):
             return {
-                key: normalize(item)
+                key: normalize(item, is_map=not is_map and key in {
+                    "properties", "$defs", "definitions", "patternProperties", "dependentSchemas",
+                })
                 for key, item in value.items()
-                if key != "maxLength"
+                if is_map or key != "maxLength"
             }
         if isinstance(value, list):
             return [normalize(item) for item in value]
@@ -449,158 +451,11 @@ class OllamaChatProvider(OpenAICompatibleChatProvider):
                 return value
         return None
 
-    def _stream_answer(self, prompt: str):
-        self.last_usage = {}
-        with self._client() as client:
-            payload = self._apply_call_options(
-                {
-                    "model": self.model_id,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "stream": True,
-                },
-                responses=False,
-            )
-            with client.stream(
-                "POST",
-                f"{self.base_url}/chat/completions",
-                json=payload,
-            ) as response:
-                self._raise_for_status(response)
-                self.last_request_id = response.headers.get("x-request-id")
-                for event in self._sse_payloads(response):
-                    usage = self._usage_from_chat_chunk(event.get("usage"))
-                    if usage is not None:
-                        self.last_usage = usage
-                    choices = event.get("choices")
-                    if not isinstance(choices, list) or not choices:
-                        continue
-                    delta = choices[0].get("delta", {})
-                    if not isinstance(delta, dict):
-                        continue
-                    content = delta.get("content")
-                    if isinstance(content, str):
-                        yield from self._text_deltas(content)
-
-    def stream_chat(self, messages, *, tools=None):
-        # Copy of the parent stream with Ollama-specific payload tweaks and an
-        # extra reasoning field (``thinking`` / ``reasoning``) accepted from
-        # OpenAI-compat deltas.
-        from app.providers.ports.model import ProviderStreamEvent
-
-        self.last_usage = {}
-        self.last_sources = []
-        self.last_request_id = None
-        payload: dict[str, Any] = {
-            "model": self.model_id,
-            "messages": coalesce_ollama_chat_messages(messages),
-            "stream": True,
-        }
+    def _chat_payload(self, messages, tools):
+        payload = {"model": self.model_id, "messages": coalesce_ollama_chat_messages(messages), "stream": True}
         if tools:
             payload["tools"] = normalize_ollama_tool_definitions(tools)
-        payload = self._apply_call_options(payload, responses=False)
-        tool_aggregates: dict[int, dict[str, Any]] = {}
-        finish_reason: str | None = None
-        completed = False
-        saw_model_output = False
-        try:
-            with self._client() as client:
-                with client.stream(
-                    "POST",
-                    f"{self.base_url}/chat/completions",
-                    json=payload,
-                ) as response:
-                    self._raise_for_status(response)
-                    self.last_request_id = (
-                        response.headers.get("x-request-id")
-                        or response.headers.get("request-id")
-                    )
-                    for line in response.iter_lines():
-                        if not line or line.startswith(":") or not line.startswith("data:"):
-                            continue
-                        raw = line[5:].strip()
-                        if raw == "[DONE]":
-                            completed = True
-                            break
-                        try:
-                            event = json.loads(raw)
-                        except json.JSONDecodeError as exc:
-                            raise ProviderResponseError(
-                                "Ollama returned invalid SSE JSON"
-                            ) from exc
-                        if not isinstance(event, dict):
-                            raise ProviderResponseError(
-                                "Ollama returned an invalid SSE event"
-                            )
-                        if event.get("error"):
-                            raise ProviderHTTPError(
-                                self._chat_stream_error_message(event.get("error"))
-                            )
-                        self._capture_chat_sources(event)
-                        usage = self._usage_from_chat_chunk(event.get("usage"))
-                        if usage is not None:
-                            self.last_usage = usage
-                        choices = event.get("choices")
-                        if not isinstance(choices, list) or not choices:
-                            continue
-                        choice = choices[0]
-                        if not isinstance(choice, dict):
-                            continue
-                        raw_finish = choice.get("finish_reason")
-                        if isinstance(raw_finish, str) and raw_finish:
-                            finish_reason = raw_finish
-                            completed = True
-                        delta = choice.get("delta")
-                        if not isinstance(delta, dict):
-                            continue
-                        content = delta.get("content")
-                        if isinstance(content, str) and content:
-                            saw_model_output = True
-                            for text_delta in self._text_deltas(content):
-                                yield ProviderStreamEvent("text_delta", content=text_delta)
-                        reasoning_content = self._reasoning_delta_text(delta)
-                        if reasoning_content:
-                            saw_model_output = True
-                            for reasoning_delta in self._text_deltas(reasoning_content):
-                                yield ProviderStreamEvent(
-                                    "reasoning_delta",
-                                    content=reasoning_delta,
-                                    reasoning_kind="summary",
-                                )
-                        raw_tool_calls = delta.get("tool_calls")
-                        if isinstance(raw_tool_calls, list):
-                            for fallback_index, raw_tool_call in enumerate(raw_tool_calls):
-                                if isinstance(raw_tool_call, dict):
-                                    saw_model_output = True
-                                    index = self._merge_chat_tool_delta(
-                                        tool_aggregates,
-                                        raw_tool_call,
-                                        fallback_index,
-                                    )
-                                    aggregate = tool_aggregates[index]
-                                    yield ProviderStreamEvent("tool_call_delta", tool_calls=[{
-                                        "id": aggregate.get("id", ""), "index": index,
-                                        "function": {"name": aggregate["function"]["name"],
-                                            "arguments": (raw_tool_call.get("function") or {}).get("arguments", "")},
-                                    }])
-        except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError("Ollama chat stream timed out") from exc
-        except httpx.HTTPError as exc:
-            raise ProviderHTTPError(
-                f"Ollama stream transport failed ({type(exc).__name__})"
-            ) from exc
-
-        if not completed:
-            if finish_reason:
-                completed = True
-            else:
-                raise ProviderHTTPError(
-                    "Ollama stream ended before completion "
-                    f"(finish_reason={finish_reason!r}, output={saw_model_output})"
-                )
-        tool_calls = self._completed_chat_tool_calls(tool_aggregates)
-        if tool_calls:
-            yield ProviderStreamEvent("tool_calls", tool_calls=tool_calls)
-        yield ProviderStreamEvent("completed", finish_reason=finish_reason)
+        return payload
 
 
 class OllamaEmbeddingProvider(OpenAICompatibleEmbeddingProvider):

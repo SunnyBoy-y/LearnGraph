@@ -4,6 +4,7 @@ import logging
 from datetime import datetime
 import json
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import delete, func, select
@@ -122,14 +123,12 @@ from app.providers.remote.copilot import (
     ProviderHTTPError as CopilotProviderHTTPError,
     ProviderResponseError as CopilotProviderResponseError,
     ProviderTimeoutError as CopilotProviderTimeoutError,
-    discover_copilot_models,
+    discover_copilot_catalog,
     poll_copilot_device_login,
     start_copilot_device_login,
 )
 from app.providers.remote.codex import (
-    CODEX_DEFAULT_MODEL,
-    CODEX_KNOWN_MODELS,
-    CODEX_UNSUPPORTED_CHATGPT_MODELS,
+    discover_codex_models,
     CodexAuthError,
     ensure_fresh_codex_credentials,
     fetch_codex_usage,
@@ -455,13 +454,6 @@ class ProviderService:
                 "model_family": "codex",
                 "capability_source": "official_catalog",
                 "supports_agent_tools": True,
-                "discovered_model_ids": list(CODEX_KNOWN_MODELS),
-                "discovered_model_count": len(CODEX_KNOWN_MODELS),
-                "model_states": {
-                    model_id: (model_id == CODEX_DEFAULT_MODEL)
-                    for model_id in CODEX_KNOWN_MODELS
-                },
-                "default_model": CODEX_DEFAULT_MODEL,
             }
         ollama_defaults: dict[str, object] = {}
         if payload.provider_type == "ollama":
@@ -523,6 +515,14 @@ class ProviderService:
             }
         # Sanitize optional custom headers used by proxy / relay stations.
         incoming_capabilities = dict(payload.capabilities or {})
+        if payload.provider_type in {"github_copilot", "codex_chatgpt"}:
+            configured_base_url = spec.default_base_url
+            for field in ("brand_id", "model_family", "provider_family", "protocol_family",
+                          "default_model", "discovered_model_ids", "discovered_model_count",
+                          "models", "model_states", "manual_model_ids", "new_model_ids",
+                          "copilot_endpoints", "remote_model_ids", "retired_model_ids",
+                          "hidden_model_ids", "retired_model_overrides", "connection_revision"):
+                incoming_capabilities.pop(field, None)
         selected_speech_model_id = str(
             incoming_capabilities.get("speech_model_id") or ""
         ).strip()
@@ -1197,7 +1197,20 @@ class ProviderService:
         self, provider_id: str, payload: ProviderSecretRotateRequest
     ) -> dict:
         provider = self.providers.require(provider_id, "provider")
-        plaintext = payload.api_key.get_secret_value()
+        record = self._stage_secret(provider, payload.api_key)
+        provider.capabilities = {**(provider.capabilities or {}), "connection_revision": uuid4().hex}
+        self.db.commit()
+        invalidate_provider_plan_cache(self.workspace_id, provider_id=provider_id)
+        self.db.refresh(record)
+        spec = provider_type_spec(provider.provider_type)
+        if spec and spec.supports_probe and provider.provider_type in MODEL_PROVIDER_TYPES:
+            self._probe_after_configuration(provider.id)
+        return self._secret_lifecycle(provider, record)
+
+    def _stage_secret(self, provider: ProviderConfig, secret: SecretStr) -> ProviderSecret:
+        plaintext = secret.get_secret_value()
+        if not plaintext.strip():
+            raise AppError(422, "invalid_provider_secret", "Provider secret cannot be blank")
         try:
             encrypted = encrypt_provider_secret(self.settings, plaintext)
         except (SecretStoreUnavailable, ValueError) as exc:
@@ -1246,17 +1259,8 @@ class ProviderService:
                 "key_version": record.key_version,
             },
         )
-        self.db.commit()
-        invalidate_provider_plan_cache(self.workspace_id, provider_id=provider_id)
-        self.db.refresh(record)
-        spec = provider_type_spec(provider.provider_type)
-        if (
-            spec is not None
-            and spec.supports_probe
-            and provider.provider_type in MODEL_PROVIDER_TYPES
-        ):
-            self._probe_after_configuration(provider.id)
-        return self._secret_lifecycle(provider, record)
+        self.db.flush()
+        return record
 
     def rotate_master_key(self) -> dict:
         store = secret_store_from_settings(self.settings)
@@ -1320,6 +1324,12 @@ class ProviderService:
         was_enabled = provider.enabled
         capabilities = dict(provider.capabilities or {})
         fields_set = payload.model_fields_set
+        connection_before = (provider.provider_type, provider.base_url, capabilities.get("extra_headers") or {})
+        if payload.api_key is not None:
+            self._stage_secret(provider, payload.api_key)
+        if payload.model_states is not None:
+            self._stage_model_states(provider, payload.model_states)
+            capabilities = dict(provider.capabilities or {})
         if "billing_currency" in fields_set:
             if payload.billing_currency is None:
                 capabilities.pop("billing_currency", None)
@@ -1339,16 +1349,15 @@ class ProviderService:
                     "provider_protocol_incompatible",
                     "Provider protocol changes must use a supported type with the same role",
                 )
-            if payload.provider_type in {"codex_chatgpt", "github_copilot"}:
+            if {payload.provider_type, provider.provider_type} & {"codex_chatgpt", "github_copilot"}:
                 raise AppError(
                     409,
                     "provider_protocol_requires_device_login",
                     "Switch to this protocol by creating a Provider through its device-login flow",
                 )
             provider.provider_type = payload.provider_type
-            capabilities["remote_calls_enabled"] = False
-            provider.remote_capability = False
-            provider.status = "configured_disabled"
+            for key in ("model_family", "brand_id", "structured_output_mode", "companion_capabilities"):
+                capabilities.pop(key, None)
         if "base_url" in fields_set:
             updated_base_url = (
                 payload.base_url.strip().rstrip("/")
@@ -1377,6 +1386,22 @@ class ProviderService:
             capabilities["extra_headers"] = self._sanitize_extra_headers(
                 payload.extra_headers
             )
+        if provider.provider_type in {"github_copilot", "codex_chatgpt"}:
+            provider.base_url = provider_type_spec(provider.provider_type).default_base_url
+        if payload.api_key is not None or connection_before != (
+            provider.provider_type, provider.base_url, capabilities.get("extra_headers") or {}
+        ):
+            capabilities["connection_revision"] = uuid4().hex
+            if payload.api_key is not None and provider.provider_type == "github_copilot":
+                capabilities["copilot_endpoints"] = {}
+            capabilities["provider_family"] = provider.provider_type
+            capabilities["protocol_family"] = protocol_family_for(provider.provider_type, provider.base_url)
+            for key in ("last_probe_result", "last_probe_details"):
+                capabilities.pop(key, None)
+            if provider.provider_type in MODEL_PROVIDER_TYPES:
+                provider.remote_capability = was_enabled
+                capabilities["remote_calls_enabled"] = was_enabled
+                provider.status = "enabled_unverified" if was_enabled else "configured_disabled"
         if payload.default_model is not None:
             if (
                 provider.provider_type in MODEL_PROVIDER_TYPES
@@ -1840,9 +1865,8 @@ class ProviderService:
         )
         self.db.commit()
         self.db.refresh(provider)
-        invalidate_provider_plan_cache(
-            self.workspace_id, provider_id=provider.id
-        )
+        # An exclusive role can also disable a previously cached peer.
+        invalidate_provider_plan_cache(self.workspace_id)
         return provider
 
     def update_model_capabilities(
@@ -1871,6 +1895,15 @@ class ProviderService:
             validated["capability_source"] = "user_declared"
         capabilities = dict(provider.capabilities or {})
         models = dict(capabilities.get("models") or {})
+        if raw_payload.get("override_fields") is not None:
+            fields = sorted((set(raw_payload["override_fields"]) & validated.keys()) - {"capability_source"})
+            if fields:
+                validated["override_fields"] = fields
+            else:
+                validated = catalog_capability_snapshot(
+                    model_id, provider_type=provider.provider_type,
+                    dashscope_hosted=protocol_family_for(provider.provider_type, provider.base_url) == "dashscope",
+                )
         models[model_id] = validated
         capabilities["models"] = models
         provider.capabilities = capabilities
@@ -1957,7 +1990,7 @@ class ProviderService:
         }
 
     def sync_model_catalog_defaults(
-        self, provider_id: str, model_ids: list[str]
+        self, provider_id: str, model_ids: list[str], *, manual: bool = True
     ) -> dict:
         """Write official catalog defaults as the per-model snapshot of every model."""
 
@@ -1968,11 +2001,11 @@ class ProviderService:
         # was interrupted by ``database is locked``.
         return retry_sqlite_locked(
             self.db,
-            lambda: self._sync_model_catalog_defaults_impl(provider_id, model_ids),
+            lambda: self._sync_model_catalog_defaults_impl(provider_id, model_ids, manual=manual),
         )
 
     def _sync_model_catalog_defaults_impl(
-        self, provider_id: str, model_ids: list[str]
+        self, provider_id: str, model_ids: list[str], *, manual: bool = True
     ) -> dict:
         provider = self.providers.require(provider_id, "provider")
         if provider.provider_type not in _MODEL_MANAGEMENT_PROVIDER_TYPES:
@@ -2052,6 +2085,10 @@ class ProviderService:
                 422, "invalid_model_capabilities", "No valid model ids were provided"
             )
         capabilities["models"] = models
+        if manual:
+            added = {item["model_id"] for item in synced}
+            capabilities["manual_model_ids"] = sorted(set(capabilities.get("manual_model_ids") or []) | added)
+            capabilities["retired_model_ids"] = sorted(set(capabilities.get("retired_model_ids") or []) - added)
         capabilities["hidden_model_ids"] = sorted(hidden_model_ids)
         discovered = [
             str(item).strip()
@@ -2129,6 +2166,39 @@ class ProviderService:
             "default_embedding_model_id",
         }:
             capabilities["default_model"] = model_id
+
+    @staticmethod
+    def _reconcile_directory(capabilities: dict, discovered: list[str] | dict[str, str]) -> list[str]:
+        """Keep local pins separate from a successful, nonempty vendor snapshot."""
+        if isinstance(discovered, dict):
+            previous_routes = capabilities.get("copilot_endpoints") or {}
+            if any(previous_routes.get(key, "chat") != route for key, route in discovered.items()):
+                capabilities["connection_revision"] = uuid4().hex
+            capabilities["copilot_endpoints"] = discovered
+        hidden = set(capabilities.get("hidden_model_ids") or [])
+        ids = list(dict.fromkeys(item.strip() for item in discovered if item.strip() and item.strip() not in hidden))
+        if not discovered:
+            # An empty response is not enough evidence to discard saved overrides.
+            return []
+        models = dict(capabilities.get("models") or {})
+        previous = set(capabilities.get("remote_model_ids") or [])
+        pins = set(capabilities.get("manual_model_ids") or [])
+        retired = (set(capabilities.get("retired_model_ids") or []) | previous) - set(ids) - pins
+        archived = dict(capabilities.get("retired_model_overrides") or {})
+        for key in retired:
+            saved = models.pop(key, None)
+            if saved and saved.get("capability_source") != "official_catalog":
+                archived[key] = saved
+        for key in ids:
+            if key in archived:
+                models.setdefault(key, archived.pop(key))
+        capabilities.update(models=models, remote_model_ids=ids, retired_model_ids=sorted(retired),
+                            retired_model_overrides=archived)
+        for field in ("default_model", "default_embedding_model_id", "default_vision_model_id",
+                      "default_image_generation_model_id"):
+            if capabilities.get(field) in retired:
+                capabilities.pop(field)
+        return ids
 
     @staticmethod
     def _known_model_ids(capabilities: dict, discovered: list[str]) -> list[str]:
@@ -2236,6 +2306,7 @@ class ProviderService:
             if str(item).strip()
         }
         hidden_model_ids.add(normalized_model_id)
+        capabilities["manual_model_ids"] = sorted(set(capabilities.get("manual_model_ids") or []) - hidden_model_ids)
         states = {
             str(key): value is not False
             for key, value in dict(capabilities.get("model_states") or {}).items()
@@ -2379,6 +2450,12 @@ class ProviderService:
         self, provider_id: str, requested_states: dict[str, bool]
     ) -> dict:
         provider = self.providers.require(provider_id, "provider")
+        result = self._stage_model_states(provider, requested_states)
+        self.db.commit()
+        invalidate_provider_plan_cache(self.workspace_id, provider_id=provider.id)
+        return result
+
+    def _stage_model_states(self, provider: ProviderConfig, requested_states: dict[str, bool]) -> dict:
         if provider.provider_type not in _MODEL_MANAGEMENT_PROVIDER_TYPES:
             raise AppError(
                 409,
@@ -2459,10 +2536,6 @@ class ProviderService:
                 ),
             },
         )
-        self.db.commit()
-        invalidate_provider_plan_cache(
-            self.workspace_id, provider_id=provider.id
-        )
         return {
             "provider_id": provider.id,
             "states": states,
@@ -2494,6 +2567,7 @@ class ProviderService:
             str(key): value is not False
             for key, value in dict(capabilities.get("model_states") or {}).items()
         }
+        model_ids = self._reconcile_directory(capabilities, model_ids)
         known_ids = self._known_model_ids(capabilities, model_ids)
         states, new_model_ids = self._merge_discovered_model_states(
             capabilities, model_ids, mark_new_models=True,
@@ -2506,11 +2580,11 @@ class ProviderService:
         configured_default = self._read_model_default(capabilities, default_field)
         if (
             not configured_default
-            or configured_default not in model_ids
+            or configured_default not in known_ids
             or states.get(configured_default, False) is False
         ):
             next_default = next(
-                (item for item in model_ids if states.get(item, False)), ""
+                (item for item in known_ids if states.get(item, False)), ""
             )
             if next_default:
                 self._write_model_default(capabilities, default_field, next_default)
@@ -2592,7 +2666,7 @@ class ProviderService:
             result = {
                 "provider_id": provider.id,
                 "role": role,
-                "status": "healthy",
+                "status": self._directory_status(provider, model_ids),
                 "zero_cost": True,
                 "discovered_model_count": len(model_ids),
                 "discovered_model_ids": list(model_ids)[:100],
@@ -3497,30 +3571,13 @@ class ProviderService:
             )
         model_ids = self._discover(provider)
         capabilities = dict(provider.capabilities or {})
-        hidden_model_ids = {
-            str(item).strip()
-            for item in capabilities.get("hidden_model_ids") or []
-            if str(item).strip()
-        }
-        model_ids = [model_id for model_id in model_ids if model_id not in hidden_model_ids]
-        is_deepseek = is_deepseek_chat_configuration(
-            provider.provider_type,
-            provider.base_url,
-        ) or (
-            capabilities.get("model_family") == "deepseek"
-            or capabilities.get("brand_id") == "deepseek"
-            or provider.provider_type == "deepseek_chat"
-        )
+        model_ids = self._reconcile_directory(capabilities, model_ids)
         known_ids = self._known_model_ids(capabilities, model_ids)
         states, new_model_ids = self._merge_discovered_model_states(
             capabilities, model_ids, mark_new_models=mark_new_models,
         )
         capabilities["discovered_model_ids"] = list(model_ids)
         capabilities["discovered_model_count"] = len(model_ids)
-        if provider.provider_type == "codex_chatgpt":
-            for stale_id in list(states):
-                if stale_id not in model_ids and stale_id in CODEX_UNSUPPORTED_CHATGPT_MODELS:
-                    states.pop(stale_id, None)
         capabilities["model_states"] = states
         self._set_new_model_ids(capabilities, new_model_ids)
         configured_default = str(
@@ -3547,12 +3604,13 @@ class ProviderService:
             capabilities["default_model"] = configured_default
         provider.capabilities = capabilities
         self.db.commit()
+        invalidate_provider_plan_cache(self.workspace_id, provider_id=provider.id)
         self.db.refresh(provider)
         # Discovery populates the same persistent catalog snapshots as manual
         # additions, so model selection and supplier configuration stay aligned.
         warnings: list[dict[str, object]] = []
         if model_ids:
-            sync_result = self.sync_model_catalog_defaults(provider.id, model_ids)
+            sync_result = self.sync_model_catalog_defaults(provider.id, model_ids, manual=False)
             warnings = list(sync_result.get("warnings") or [])
             provider = self.providers.require(provider.id, "provider")
             self.db.refresh(provider)
@@ -3636,10 +3694,19 @@ class ProviderService:
             "capability_source": capabilities.get("capability_source", "official_catalog"),
         }
 
+    @staticmethod
+    def _directory_status(provider: ProviderConfig, model_ids: list[str] | dict[str, str]) -> str:
+        if not model_ids:
+            return "empty"
+        states = (provider.capabilities or {}).get("model_states") or {}
+        if provider.provider_type in MODEL_PROVIDER_TYPES and not any(states.get(key) for key in model_ids):
+            return "unverified"
+        return "healthy"
+
     def probe(self, provider_id: str, *, mark_new_models: bool = True) -> ProviderConfig:
         provider = self.providers.require(provider_id, "provider")
         details: dict[str, object]
-        discovered_model_ids: list[str] = []
+        discovered_model_ids: list[str] | dict[str, str] = []
         if provider.provider_type == "local_mock":
             provider.status = "healthy_local"
             details = {"capability": "development_demo", "remote": False}
@@ -3651,6 +3718,8 @@ class ProviderService:
         }:
             model_ids = self._discover(provider)
             discovered_model_ids = model_ids
+            if not model_ids:
+                raise AppError(409, "provider_empty_catalog", "模型目录为空，请确认账号权限或手动添加模型。")
             details = {
                 "capability": "model_discovery",
                 "discovered_model_count": len(model_ids),
@@ -3744,6 +3813,7 @@ class ProviderService:
             *IMAGE_GENERATION_PROVIDER_TYPES,
             *VISION_PROVIDER_TYPES,
         }:
+            discovered_model_ids = self._reconcile_directory(capabilities, discovered_model_ids)
             states, new_model_ids = self._merge_discovered_model_states(
                 capabilities, discovered_model_ids, mark_new_models=mark_new_models,
             )
@@ -3765,7 +3835,9 @@ class ProviderService:
                     ),
                     "",
                 )
-        capabilities["last_probe_result"] = "healthy"
+        if provider.provider_type in MODEL_PROVIDER_TYPES and not capabilities.get("default_model"):
+            provider.status = "enabled_unverified"
+        capabilities["last_probe_result"] = provider.status
         capabilities["last_probe_details"] = details
         capabilities["remote_calls_enabled"] = provider.provider_type != "local_mock"
         if provider.provider_type in MEMORY_PROVIDER_TYPES:
@@ -3809,9 +3881,10 @@ class ProviderService:
             details={"status": provider.status, "probe": details},
         )
         self.db.commit()
+        invalidate_provider_plan_cache(self.workspace_id)
         self.db.refresh(provider)
         if discovered_model_ids:
-            self.sync_model_catalog_defaults(provider.id, discovered_model_ids)
+            self.sync_model_catalog_defaults(provider.id, discovered_model_ids, manual=False)
             provider = self.providers.require(provider.id, "provider")
             self.db.refresh(provider)
         return provider
@@ -3847,6 +3920,7 @@ class ProviderService:
                 },
             )
             self.db.commit()
+            invalidate_provider_plan_cache(self.workspace_id, provider_id=provider_id)
 
     def _probe_search(self, provider: ProviderConfig) -> dict[str, object]:
         if not provider.base_url:
@@ -3912,10 +3986,19 @@ class ProviderService:
             raise AppError(502, "provider_probe_failed", str(exc)) from exc
 
 
-    def _discover(self, provider: ProviderConfig) -> list[str]:
-        # Static catalogues for endpoints without a public model list.
+    def _discover(self, provider: ProviderConfig) -> list[str] | dict[str, str]:
         if provider.provider_type == "codex_chatgpt":
-            return list(CODEX_KNOWN_MODELS)
+            try:
+                credentials, changed = ensure_fresh_codex_credentials(
+                    parse_codex_credentials(self._decrypt_secret(provider.id))
+                )
+                if changed:
+                    self._persist_codex_credentials(provider.id, credentials.to_secret())
+                    self.db.commit()
+                    invalidate_provider_plan_cache(self.workspace_id, provider_id=provider.id)
+                return discover_codex_models(credentials)
+            except CodexAuthError as exc:
+                raise AppError(502, "provider_discovery_failed", str(exc)) from exc
         if not provider.base_url:
             raise AppError(409, "provider_not_configured", "Provider base URL is missing")
         extra_headers = self._sanitize_extra_headers(
@@ -3963,8 +4046,7 @@ class ProviderService:
                 )
             api_key = self._decrypt_secret(provider.id)
             if provider.provider_type == "github_copilot":
-                return discover_copilot_models(
-                    base_url=provider.base_url,
+                return discover_copilot_catalog(
                     github_token=api_key,
                     extra_headers=extra_headers,
                 )

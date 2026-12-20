@@ -10,7 +10,7 @@ from hashlib import sha256
 from threading import Lock
 from time import monotonic
 from typing import Any
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from jsonschema import Draft202012Validator
@@ -19,7 +19,9 @@ from jsonschema.exceptions import SchemaError, ValidationError
 from app.providers.dialects import thinking_off_verdict
 from app.providers.model_options import ModelCallOptions
 from app.providers.qwen_catalog import is_dashscope_origin
-from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent, ProviderUsage, read_cache_count
+from app.providers.ports.model import (
+    ProviderChatMessage, ProviderStreamEvent, ProviderUsage, audio_part, legacy_chat_image, read_cache_count,
+)
 from app.providers.remote.response_citations import ResponseCitations
 from app.providers.remote.schema_compat import sanitize_tool_definitions
 
@@ -184,17 +186,17 @@ def _is_openai_origin(base_url: str) -> bool:
     return bool(host) and (host == "openai.com" or host.endswith(".openai.com"))
 
 
-def _gpt_generation(model_id: str) -> tuple[int, int]:
-    version = re.match(r"^gpt-(\d+)\.(\d+)(?:-|$)", model_id.casefold())
-    return (int(version[1]), int(version[2])) if version else (0, 0)
+def _cache_model(model_id: str) -> str:
+    return model_id.strip().casefold().removeprefix("openai/")
 
 
-def _supports_relay_cache_key(base_url: str, model_id: str) -> bool:
-    # Verified on this gateway's Responses endpoint. Its public-API cache
-    # breakpoint and instructions semantics have not been established.
-    origin = urlsplit(base_url)
-    return (origin.scheme == "https" and origin.hostname == "api.zyuou.com"
-            and model_id.casefold() == "gpt-6.2-sol")
+# Reviewed wire defaults. Future generations and arbitrary private aliases
+# require a declaration; do not assume a protocol extension from version order.
+_INSTRUCTION_SUFFIX = frozenset({"gpt-6.2-sol", "gpt-6.3-astra"})
+_CACHE_BREAKPOINTS = _INSTRUCTION_SUFFIX | {
+    "gpt-5.6", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.6-terra"
+}
+_X_SEARCH_FUNCTIONS = frozenset({"x_keyword_search", "x_semantic_search", "x_user_search", "x_thread_fetch"})
 
 
 def _ordered_schema(value: Any) -> Any:
@@ -347,7 +349,7 @@ def discover_remote_models(
     model_ids = [item.get("id") for item in data if isinstance(item, dict)]
     if any(not isinstance(model_id, str) or not model_id.strip() for model_id in model_ids):
         raise ProviderResponseError("Provider returned an invalid model identifier")
-    return sorted(set(model_ids))
+    return sorted({model_id.strip() for model_id in model_ids})
 
 
 class _ReusableHTTPClient:
@@ -374,11 +376,24 @@ class _ReusableHTTPClient:
 class _StreamingHTTPProvider:
     available = True
     remote_capability = True
+    _cache_lock = Lock()
+    _cache_rejections: dict[tuple[str, str], float] = {}
+
+    def _cache_breakpoints(self) -> bool:
+        return _is_openai_origin(self.base_url) and self.capabilities.get(
+            "prompt_cache_breakpoints", _cache_model(self.model_id) in _CACHE_BREAKPOINTS
+        ) is True
+
+    def _continuation_scope(self) -> str:
+        # Only a digest is kept with private, provider-owned conversation state.
+        scope = [self.provider_id, self.provider_type, self.base_url, self.model_id,
+                 self.api_key, self.extra_headers, self.capabilities.get("connection_revision")]
+        return sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
 
     def bind_prompt_cache_scope(self, workspace_id: str, actor_id: str, session_id: str) -> None:
         # On the newer public API, the key partitions reuse, rather than helping
         # route it. Share identical prefixes across chats of the same user.
-        user_partition = _is_openai_origin(self.base_url) and _gpt_generation(self.model_id) >= (5, 6)
+        user_partition = self._cache_breakpoints()
         partition = None if user_partition else session_id
         scope = json.dumps((workspace_id, actor_id, partition, self.provider_id, self.model_id))
         self.prompt_cache_key = "lg-" + sha256(scope.encode()).hexdigest()[:40]
@@ -386,21 +401,27 @@ class _StreamingHTTPProvider:
 
         self._prompt_cache_diagnostic_scope = fingerprint([workspace_id, actor_id, session_id])
 
+    def _stream_request(self, client, url, payload):
+        return client.stream("POST", url, json=payload)
+
     @contextmanager
     def _agent_stream(self, client: httpx.Client, protocol: str, payload: dict[str, Any]):
         # Scope is bound once per chat, not per tool round. Never add this
         # optional extension to unrelated gateways or non-agent API calls.
         path = 'responses' if protocol == 'responses' else 'chat/completions'
         key = getattr(self, 'prompt_cache_key', None)
-        eligible = (self.model_id.casefold() == 'gpt-6.3-astra' and key
-                    and not _is_openai_origin(self.base_url)
-                    and 'prompt_cache_key' not in payload
-                    and self.capabilities.get('prompt_cache_key') is not False)
-        rejected = getattr(self, '_rejected_cache_protocols', set())
-        probe = bool(eligible and protocol not in rejected)
+        default_probe = protocol == "responses" or _cache_model(self.model_id) == "gpt-6.3-astra"
+        eligible = bool(
+            key and self.capabilities.get("prompt_cache_key", default_probe) is True
+            and not _is_openai_origin(self.base_url) and self.provider_type != "codex_chatgpt"
+        )
+        negotiation = (self._continuation_scope(), protocol)
+        with self._cache_lock:
+            rejected = self._cache_rejections.get(negotiation, 0) > monotonic()
+        probe = bool(eligible and not rejected)
         while True:
             wire = {**payload, 'prompt_cache_key': key} if probe else payload
-            with client.stream('POST', f'{self.base_url}/{path}', json=wire) as response:
+            with self._stream_request(client, f'{self.base_url}/{path}', wire) as response:
                 # Only retry explicit validation failures before any SSE output.
                 if probe and response.status_code in (400, 422):
                     detail = response.read()[:8192].lower()
@@ -408,14 +429,18 @@ class _StreamingHTTPProvider:
                         b'unsupported', b'not supported', b'unknown', b'unrecognized',
                         b'not allowed', b'not permitted', b'extra_forbidden', b'unexpected',
                     )):
-                        self._rejected_cache_protocols = rejected = rejected | {protocol}
+                        rejected = True
+                        with self._cache_lock:
+                            if len(self._cache_rejections) >= 256:
+                                self._cache_rejections.pop(next(iter(self._cache_rejections)))
+                            self._cache_rejections[negotiation] = monotonic() + 900
                         probe = False
                         continue
                 self._observe_prompt_cache(protocol, wire)
-                if self.model_id.casefold() == 'gpt-6.3-astra' and isinstance(self.last_prompt_cache_diagnostics, dict):
+                if eligible and isinstance(self.last_prompt_cache_diagnostics, dict):
                     self.last_prompt_cache_diagnostics.update(
                         cache_key_sent='prompt_cache_key' in wire,
-                        cache_key_fallback=bool(eligible and protocol in rejected),
+                        cache_key_fallback=bool(eligible and rejected),
                     )
                 yield response
                 return
@@ -456,7 +481,7 @@ class _StreamingHTTPProvider:
         self.provider_id = provider_id
         self.provider_type = provider_type
         self.model_id = model_id
-        self.base_url = base_url.rstrip("/")
+        self.base_url = normalize_openai_api_base_url(base_url)
         self.api_key = api_key
         self.transport = transport
         self.timeout_seconds = timeout_seconds
@@ -558,9 +583,7 @@ class _StreamingHTTPProvider:
         # All request constructors (including native DeepSeek's streaming path)
         # pass here. Keep the output ceiling independent of thinking options.
         payload = self._apply_output_budget(payload, responses=responses)
-        if _is_openai_origin(self.base_url) or (
-            responses and _supports_relay_cache_key(self.base_url, self.model_id)
-        ):
+        if self.capabilities.get("prompt_cache_key") is not False and _is_openai_origin(self.base_url):
             cache_key = getattr(self, "prompt_cache_key", None)
             if isinstance(cache_key, str) and cache_key.strip():
                 payload.setdefault("prompt_cache_key", cache_key.strip()[:64])
@@ -623,6 +646,10 @@ class _StreamingHTTPProvider:
                     include.append("web_search_call.results")
                 payload["include"] = include
         return payload
+
+    def _supports_x_search(self) -> bool:
+        endpoint = urlsplit(self.base_url)
+        return endpoint.scheme == "https" and endpoint.hostname in {"api.grok.com", "api.x.ai"}
 
     def _supports_responses_image_search(self) -> bool:
         if getattr(self, "_native_image_search_unsupported", False):
@@ -807,19 +834,53 @@ class _StreamingHTTPProvider:
         )
 
     @staticmethod
-    def _sse_payloads(response: httpx.Response) -> Iterable[dict[str, Any]]:
+    def _sse_events(response: httpx.Response) -> Iterable[dict[str, Any] | None]:
+        """Accept complete JSON-per-line relays as well as multi-line SSE data."""
+        partial: list[str] = []
         for line in response.iter_lines():
+            if not line and partial:
+                raise ProviderResponseError("Provider returned invalid SSE JSON")
             if not line.startswith("data:"):
                 continue
-            raw = line[5:].strip()
-            if not raw or raw == "[DONE]":
+            data = line[5:].removeprefix(" ")
+            if not partial and data.strip() == "[DONE]":
+                yield None
+                return
+            if not data.strip() and not partial:
                 continue
+            partial.append(data)
             try:
-                payload = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                raise ProviderHTTPError("Provider returned invalid SSE JSON") from exc
-            if isinstance(payload, dict):
-                yield payload
+                payload = json.loads("\n".join(partial))
+            except json.JSONDecodeError:
+                continue
+            partial.clear()
+            if not isinstance(payload, dict):
+                raise ProviderResponseError("Provider returned an invalid SSE event")
+            yield payload
+        if partial:
+            raise ProviderResponseError("Provider returned invalid SSE JSON")
+
+    @classmethod
+    def _sse_payloads(cls, response: httpx.Response) -> Iterable[dict[str, Any]]:
+        return (event for event in cls._sse_events(response) if event is not None)
+
+    def _tool_schemas(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        native = self.capabilities.get("native_tool_schema", _is_openai_origin(self.base_url))
+        return sanitize_tool_definitions(tools, preserve_schema=native is True)
+
+    def _validate_media(self, messages: list[ProviderChatMessage]) -> None:
+        if not any(m.content_parts for m in messages):
+            return
+        from app.providers.remote.media_input import audio_transport, video_transport
+
+        for message in messages:
+            for part in message.content_parts:
+                if part.get("type") == "input_audio" and audio_transport(self) != "input_audio":
+                    raise ProviderResponseError("This model transport does not accept native audio")
+                if part.get("type") == "input_video" and not video_transport(self):
+                    raise ProviderResponseError("This model transport does not accept native video")
+                if part.get("type") == "input_video_reference" and video_transport(self) != "hosted":
+                    raise ProviderResponseError("This model transport does not accept hosted video references")
 
 
 class OpenAIResponsesProvider(_StreamingHTTPProvider):
@@ -836,12 +897,15 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
     supports_structured_chat = True
     supports_agent_tools = True
 
+    def __init__(self, *, provider_type: str = "openai_responses", **kwargs: Any) -> None:
+        super().__init__(provider_type=provider_type, **kwargs)
+
     @property
     def supports_stable_turn_time(self) -> bool:
         # The real-gateway comparison found no extra cache reads from
         # replaying timestamps. Keep the experiment opt-in per provider.
         return (self.capabilities.get("prompt_cache_replay_turn_time") is True
-                and _supports_relay_cache_key(self.base_url, self.model_id))
+                and self.capabilities.get("prompt_cache_key") is not False)
 
     # Provider instances are recreated between turns. Remember only successful
     # relay negotiations, and periodically recheck after gateway upgrades.
@@ -853,7 +917,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             return None
         if not any(m.role == "system" and not m.response_items for m in messages):
             return None
-        return self.provider_id, self.base_url, self.model_id
+        return self.provider_id, self._continuation_scope(), self.model_id
 
     def _remember_developer_relay(self, key: tuple[str, str, str]) -> None:
         with self._relay_lock:
@@ -865,9 +929,10 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
         self, messages: list[ProviderChatMessage], *, relay_developer: bool = False
     ) -> dict[str, Any]:
         official_api = _is_openai_origin(self.base_url)
-        generation = _gpt_generation(self.model_id)
-        breakpoints = official_api and generation >= (5, 6)
-        suffix = relay_developer or (official_api and generation >= (6, 2))
+        breakpoints = self._cache_breakpoints()
+        suffix = relay_developer or (official_api and self.capabilities.get(
+            "responses_instructions_suffix", _cache_model(self.model_id) in _INSTRUCTION_SUFFIX
+        ) is True)
         if not relay_developer and not breakpoints and self.provider_type != "codex_chatgpt":
             return {"input": self._response_input_from_messages(messages)}
         input_messages: list[ProviderChatMessage] = []
@@ -900,26 +965,34 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
     @staticmethod
     def _usage_from_response(response: object) -> ProviderUsage:
         usage = response.get("usage") if isinstance(response, dict) else None
-        if not isinstance(usage, dict) or usage.get("input_tokens") is None or usage.get("output_tokens") is None:
+        if not isinstance(usage, dict):
             return {}
+        cost = usage.get("cost_amount", usage.get("cost"))
+        result: ProviderUsage = {}
+        if cost is not None:
+            result["cost_amount"] = str(cost)
+            currency = usage.get("cost_currency", usage.get("currency"))
+            if currency is not None:
+                result["cost_currency"] = str(currency)
+        tool_counts = usage.get("server_side_tool_usage_details")
+        for key in ("x_posts_fetched", "x_users_fetched"):
+            count = tool_counts.get(key) if isinstance(tool_counts, dict) else usage.get(key)
+            if type(count) is int and count >= 0:
+                result[key] = count
+        if usage.get("input_tokens") is None or usage.get("output_tokens") is None:
+            return result
         input_details = usage.get("input_tokens_details")
         input_details = input_details if isinstance(input_details, dict) else {}
         prompt_details = usage.get("prompt_tokens_details")
         prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
         output_details = usage.get("output_tokens_details")
         output_details = output_details if isinstance(output_details, dict) else {}
-        result: ProviderUsage = {
+        result.update({
             "input_tokens": int(usage["input_tokens"]),
             "output_tokens": int(usage["output_tokens"]),
             "reasoning_tokens": int(output_details.get("reasoning_tokens") or 0),
-        }
+        })
         sources = (input_details, prompt_details, usage)
-        cost = usage.get("cost_amount", usage.get("cost"))
-        if cost is not None:
-            result["cost_amount"] = str(cost)
-            currency = usage.get("cost_currency", usage.get("currency"))
-            if currency is not None:
-                result["cost_currency"] = str(currency)
 
         def count(*keys: str) -> int | None:
             return read_cache_count(result, *(source.get(key) for source in sources for key in keys))
@@ -1065,7 +1138,10 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
 
         input_items: list[dict[str, Any]] = []
         for message in messages:
-            if message.response_items:
+            if message.response_items and not any(
+                isinstance(item, dict) and item.get("type") in {"lg_chat_extensions", "lg_anthropic_blocks"}
+                for item in message.response_items
+            ):
                 if any(not isinstance(item, dict) for item in message.response_items):
                     raise ProviderResponseError("Historical response_items must be objects")
                 # A native output already contains its assistant text, reasoning
@@ -1106,8 +1182,31 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                 if message.content:
                     content.append({"type": "input_text", "text": message.content})
                 for part in message.content_parts:
-                    if part.get("type") != "input_image":
+                    if part.get("type") == "image_url":
+                        image = legacy_chat_image(part)
+                        content.append({"type": "input_image", "image_url": image.pop("url"), **image})
                         continue
+                    if part.get("type") == "input_audio":
+                        from app.providers.remote.media_input import audio_data_url
+
+                        content.append({"type": "input_audio", "audio_url": audio_data_url(part)})
+                        continue
+                    if part.get("type") == "input_video_reference":
+                        if not part.get("file_id") or part.get("execution") != "server":
+                            raise ProviderResponseError("Video reference requires a server file ID")
+                        content.append({"type": "input_video_reference", "execution": "server", "file_id": part["file_id"]})
+                        continue
+                    if part.get("type") == "input_video":
+                        url = part.get("video_url")
+                        if not isinstance(url, str) or not url.startswith("data:video/"):
+                            raise ProviderResponseError("Video input must be a data:video URL")
+                        video = {"type": "input_video", "video_url": url}
+                        if type(part.get("fps")) in (int, float):
+                            video["fps"] = max(0.1, min(float(part["fps"]), 10.0))
+                        content.append(video)
+                        continue
+                    if part.get("type") != "input_image":
+                        raise ProviderResponseError(f"Unsupported Responses content part: {part.get('type')}")
                     image_url = part.get("image_url")
                     if not isinstance(image_url, str) or not image_url.startswith("data:image/"):
                         raise ProviderResponseError("Image input must be a data:image URL")
@@ -1287,85 +1386,59 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
         self.last_usage = self._usage_from_response(response)
         return response, self._response_items(response)
 
-    def _stream_answer(self, prompt: str) -> Iterable[str]:
-        with self._client() as client:
-            payload = self._apply_call_options(
-                {"model": self.model_id, "input": prompt, "stream": True, "store": False},
-                responses=True,
-            )
-            for attempt in (1, 2):
-                try:
-                    with client.stream(
-                        "POST",
-                        f"{self.base_url}/responses",
-                        json=payload,
-                    ) as response:
-                        self._raise_for_status(response)
-                        self.last_request_id = response.headers.get("x-request-id")
-                        completed = False
-                        citations = ResponseCitations()
-                        for event in self._sse_payloads(response):
-                            citations.observe(event)
-                            event_type = event.get("type")
-                            if event_type == "response.output_item.done":
-                                from app.providers.remote.image_search import extract_openai_responses_image_results
-                                self._merge_image_results(extract_openai_responses_image_results(event.get("item")))
-                            if event_type in {
-                                "response.output_text.delta",
-                                "response.refusal.delta",
-                            }:
-                                delta = event.get("delta")
-                                if isinstance(delta, str):
-                                    yield delta
-                            elif event_type == "response.completed":
-                                completed = True
-                                self._complete_response_metadata(event, citations)
-                            elif event_type in {
-                                "response.failed",
-                                "response.incomplete",
-                                "response.cancelled",
-                                "error",
-                            }:
-                                raise ProviderHTTPError(
-                                    f"Responses stream terminated with {event_type}"
-                                )
-                        if not completed:
-                            raise ProviderHTTPError("Responses stream ended without response.completed")
-                    return
-                except ProviderHTTPError as exc:
-                    if (
-                        attempt == 1
-                        and self._payload_uses_responses_image_search(payload)
-                        and self._is_image_search_compat_error(exc)
-                    ):
-                        logger.warning(
-                            "Responses endpoint %s rejected image search parameters; downgrading to text web_search",
-                            self.base_url,
-                        )
-                        self._native_image_search_unsupported = True
-                        payload = self._strip_responses_image_search(payload)
-                        continue
-                    raise
-
     def stream_answer(self, prompt: str) -> Iterable[str]:
-        self.last_usage = {}
-        self.last_request_id = None
-        self.last_prompt_cache_diagnostics = None
-        self.last_sources = []
-        self.last_citation_text = ""
-        self.last_image_results = []
         try:
-            yield from self._stream_answer(prompt)
-        except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError("Responses stream timed out") from exc
+            for event in self._stream_chat([], legacy_prompt=prompt):
+                if event.type == "text_delta" and event.content:
+                    yield event.content
+        except ProviderTransportError:
+            self.reset_transport()
+            raise
         finally:
             self._audit_thinking_off()
+
+    def _native_activity(self, event: dict[str, Any]) -> dict[str, Any] | None:
+        from app.providers.web_activity import native_web_activity
+
+        item = event.get("item")
+        if (isinstance(item, dict) and item.get("type") == "custom_tool_call"
+                and self._supports_x_search() and (item.get("name") in _X_SEARCH_FUNCTIONS
+                or str(item.get("call_id", "")).startswith("xs_"))):
+            status = item.get("status") or ("completed" if event.get("type") == "response.output_item.done" else "in_progress")
+            event = {**event, "item": {**item, "type": "web_search_call", "status": status,
+                                        "id": item.get("id") or item.get("call_id"),
+                                        "action": {"type": "search", "query": item.get("name", "x_search")}}}
+        return native_web_activity(event, self)
 
     def stream_chat(
         self,
         messages: list[ProviderChatMessage],
         *,
         tools: list[dict[str, Any]] | None = None,
+    ) -> Iterable[ProviderStreamEvent]:
+        self.last_usage = {}
+        self.last_request_id = None
+        self._validate_media(messages)
+        from app.providers.remote.media_input import hosted_videos
+        try:
+            with hosted_videos(self, messages) as prepared:
+                yield from self._stream_chat(prepared, tools=tools)
+        except (ProviderTransportError, ProviderTimeoutError):
+            # Finish hosted file cleanup before discarding a damaged connection.
+            self.reset_transport()
+            raise
+        except httpx.TimeoutException as exc:
+            raise ProviderTimeoutError("Video upload timed out") from exc
+        except httpx.HTTPError as exc:
+            self.reset_transport()
+            raise ProviderTransportError("Video upload transport failed") from exc
+
+    def _stream_chat(
+        self,
+        messages: list[ProviderChatMessage],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        legacy_prompt: str | None = None,
     ) -> Iterable[ProviderStreamEvent]:
         """Stream one stateless Responses turn with native tool continuation."""
 
@@ -1381,24 +1454,42 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
         negotiated_roles = False
         payload: dict[str, Any] = {
             "model": self.model_id,
-            **self._response_chat_context(messages, relay_developer=relay_developer),
             "stream": True,
             "store": False,
-            # Required by OpenAI for manual/stateless multi-turn continuation
-            # of reasoning models. The returned item is persisted verbatim.
-            "include": ["reasoning.encrypted_content"],
         }
+        if legacy_prompt is not None:
+            payload["input"] = legacy_prompt
+        else:
+            payload.update(self._response_chat_context(messages, relay_developer=relay_developer))
+            payload["include"] = ["reasoning.encrypted_content"]
         if tools:
-            payload["tools"] = self._response_tool_definitions(
-                sanitize_tool_definitions(tools)
-            )
-            if _supports_relay_cache_key(self.base_url, self.model_id):
-                # Registry refreshes can enumerate the same tools and schemas
-                # in a different order. Preserve every schema and description.
-                payload["tools"].sort(key=lambda tool: tool["name"])
-                for tool in payload["tools"]:
-                    tool["parameters"] = _ordered_schema(tool["parameters"])
+            hosted = [t for t in tools if t.get("type") == "x_search"]
+            if hosted and not (self._supports_x_search() and self.call_options and self.call_options.native_web_search
+                               and self.capabilities.get("native_x_search") is not False):
+                raise ProviderResponseError("X search requires enabled native search on a Grok Responses endpoint")
+            if len(hosted) > 1:
+                raise ProviderResponseError("X search can be declared only once")
+            payload["tools"] = self._response_tool_definitions(self._tool_schemas(
+                [t for t in tools if t.get("type") != "x_search"]
+            ))
+            payload["tools"].sort(key=lambda tool: tool["name"])
+            for tool in payload["tools"]:
+                tool["parameters"] = _ordered_schema(tool["parameters"])
+            payload["tools"].extend(hosted)
+        if any(part.get("type") == "input_video_reference" for message in messages for part in message.content_parts):
+            payload.setdefault("tools", []).append({"type": "video_read", "execution": "server"})
         payload = self._apply_call_options(payload, responses=True)
+        # X search follows the same per-turn, user-authorized hosted search
+        # route as web search. Never add it to offline or external-search turns.
+        if (self.call_options and self.call_options.native_web_search and self._supports_x_search()
+                and self.capabilities.get("native_x_search") is not False
+                and not any(t.get("type") == "x_search" for t in payload.get("tools", []))):
+            x_search: dict[str, Any] = {"type": "x_search"}
+            if self.supports_image_input:
+                x_search["enable_image_understanding"] = True
+            if self.supports_video_input:
+                x_search["enable_video_understanding"] = True
+            payload.setdefault("tools", []).append(x_search)
         if self.actual_reasoning_effort is not None and self.thinking_mode != "off":
             reasoning = payload.get("reasoning")
             if not isinstance(reasoning, dict):
@@ -1410,7 +1501,6 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             payload["reasoning"] = reasoning
 
         from app.providers.remote.image_search import extract_openai_responses_image_results
-        from app.providers.web_activity import native_web_activity
 
         completed = False
         try:
@@ -1420,6 +1510,8 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                     function_call_aggregates: dict[str, dict[str, Any]] = {}
                     commentary_items = set()
                     commentary_chunks: list[str] = []
+                    emitted_text = False
+                    finished_call_ids: set[str] = set()
                     citations = ResponseCitations()
                     completed = False
                     try:
@@ -1449,6 +1541,12 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                     if isinstance(delta, str):
                                         commentary_chunks.append(delta)
                                     continue
+                                if event_type == "response.completed" and not emitted_text:
+                                    for final_delta in self._final_text_events(event):
+                                        citations.observe(final_delta)
+                                        for text_delta in self._text_deltas(final_delta["delta"]):
+                                            yield ProviderStreamEvent("text_delta", content=text_delta)
+                                    emitted_text = True
                                 citations.observe(event)
                                 if commentary_chunks and event_type in {
                                     "response.output_text.done", "response.output_item.done",
@@ -1463,7 +1561,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                     extracted_images = self._merge_image_results(
                                         extract_openai_responses_image_results(event.get("item"))
                                     )
-                                activity = native_web_activity(event, self)
+                                activity = self._native_activity(event)
                                 if activity is not None:
                                     if extracted_images:
                                         activity = {**activity, "image_results": extracted_images}
@@ -1474,6 +1572,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                 }:
                                     delta = event.get("delta")
                                     if isinstance(delta, str) and delta:
+                                        emitted_text = True
                                         for text_delta in self._text_deltas(delta):
                                             yield ProviderStreamEvent(
                                                 "text_delta",
@@ -1498,6 +1597,10 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                         function_call_aggregates,
                                         event,
                                     )
+                                    if event_type == "response.output_item.done":
+                                        item = event.get("item")
+                                        if isinstance(item, dict) and item.get("type") == "function_call" and item.get("call_id"):
+                                            finished_call_ids.add(item["call_id"])
                                     if event_type == "response.function_call_arguments.delta":
                                         item_id = event.get("item_id") or event.get("call_id")
                                         aggregate = function_call_aggregates.get(item_id, {})
@@ -1512,12 +1615,12 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                     response_payload, response_items = self._complete_response_metadata(
                                         event,
                                         citations,
-                                        require_output=True,
+                                        require_output=legacy_prompt is None,
                                     )
                                     newly_completed_images = self.last_image_results[prev_image_count:]
                                     emitted_image_attach = False
                                     for item in response_items:
-                                        activity = native_web_activity({"type": "response.output_item.done", "item": item}, self)
+                                        activity = self._native_activity({"type": "response.output_item.done", "item": item})
                                         if activity is not None:
                                             item_images = extract_openai_responses_image_results(item)
                                             if item_images:
@@ -1541,6 +1644,8 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                     tool_calls = self._tool_calls_from_response_items(
                                         response_items
                                     )
+                                    if tool_calls and not finished_call_ids.issubset(call["id"] for call in tool_calls):
+                                        raise ProviderResponseError("Responses completion omitted a finished tool call")
                                     if not tool_calls:
                                         tool_calls = self._completed_stream_tool_calls(
                                             function_call_aggregates
@@ -1568,6 +1673,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                     "response.cancelled",
                                     "error",
                                 }:
+                                    self.last_usage = self._usage_from_response(event.get("response"))
                                     raise ProviderHTTPError(
                                         f"Responses stream terminated with {event_type}"
                                     )
@@ -1589,8 +1695,26 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                         raise
         except httpx.TimeoutException as exc:
             raise ProviderTimeoutError("Responses structured chat stream timed out") from exc
+        except httpx.HTTPError as exc:
+            raise ProviderTransportError("Responses stream transport failed") from exc
         if not completed:
-            raise ProviderHTTPError("Responses stream ended without response.completed")
+            raise ProviderTransportError("Responses stream ended without response.completed")
+
+    @staticmethod
+    def _final_text_events(event: dict[str, Any]) -> Iterable[dict[str, Any]]:
+        response = event.get("response")
+        if not isinstance(response, dict) or response.get("status") not in (None, "completed"):
+            return
+        for index, item in enumerate(response.get("output") or []):
+            if not isinstance(item, dict) or item.get("type") != "message" or item.get("phase") == "commentary":
+                continue
+            for part_index, part in enumerate(item.get("content") or []):
+                if not isinstance(part, dict) or part.get("type") not in ("output_text", "refusal"):
+                    continue
+                text = part.get("text") if part["type"] == "output_text" else part.get("refusal")
+                if isinstance(text, str) and text:
+                    yield {"type": "response.output_text.delta", "output_index": index,
+                           "content_index": part_index, "delta": text}
 
     def generate_json(self, prompt: str, schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
         self.last_sources = []
@@ -1655,68 +1779,33 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
         # prompt path merely because its selected model has no vision flag.
         self.supports_structured_chat = supports_structured_chat
         if structured_output_mode is None:
-            hostname = (urlparse(self.base_url).hostname or "").casefold()
-            structured_output_mode = (
-                "json_object"
-                if hostname == "deepseek.com" or hostname.endswith(".deepseek.com")
-                else "json_object"
-            )
+            structured_output_mode = "json_object"
         if structured_output_mode not in {"json_object", "json_schema"}:
             raise ValueError("structured_output_mode must be json_object or json_schema")
         self.structured_output_mode = structured_output_mode
-
-    def _stream_answer(self, prompt: str) -> Iterable[str]:
-        with self._client() as client:
-            payload = self._apply_call_options({
-                "model": self.model_id,
-                "messages": [{"role": "user", "content": prompt}],
-                "stream": True,
-                "stream_options": {"include_usage": True},
-            }, responses=False)
-            with client.stream(
-                "POST",
-                f"{self.base_url}/chat/completions",
-                json=payload,
-            ) as response:
-                self._raise_for_status(response)
-                self.last_request_id = response.headers.get("x-request-id")
-                for event in self._sse_payloads(response):
-                    # DashScope 原生联网（enable_search + enable_source）在兼容
-                    # 模式流式中返回 search_info，必须在此捕获，否则极速/思考
-                    # 模式的来源 URL 不会进入 last_sources 供前端渲染。
-                    self._capture_chat_sources(event)
-                    usage = self._usage_from_chat_chunk(event.get("usage"))
-                    if usage is not None:
-                        self.last_usage = usage
-                    choices = event.get("choices")
-                    if not isinstance(choices, list) or not choices:
-                        continue
-                    delta = choices[0].get("delta", {})
-                    content = delta.get("content") if isinstance(delta, dict) else None
-                    if isinstance(content, str):
-                        yield from self._text_deltas(content)
 
     def stream_answer(self, prompt: str) -> Iterable[str]:
         self.last_usage = {}
         self.last_request_id = None
         self.last_sources = []
         try:
-            yield from self._stream_answer(prompt)
-        except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError("Compatible Chat stream timed out") from exc
+            for event in self.stream_chat([ProviderChatMessage("user", prompt)]):
+                if event.type == "text_delta" and event.content:
+                    yield event.content
         finally:
             self._audit_thinking_off()
 
     @staticmethod
     def _usage_from_chat_chunk(usage: object) -> ProviderUsage | None:
-        if not isinstance(usage, dict) or usage.get("prompt_tokens") is None or usage.get("completion_tokens") is None:
+        if not isinstance(usage, dict):
             return None
         result = OpenAIResponsesProvider._usage_from_response({"usage": {
-            **usage, "input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"],
+            **usage, "input_tokens": usage.get("prompt_tokens", usage.get("input_tokens")),
+            "output_tokens": usage.get("completion_tokens", usage.get("output_tokens")),
             "input_tokens_details": usage.get("input_tokens_details") or usage.get("prompt_tokens_details"),
             "output_tokens_details": usage.get("completion_tokens_details"),
         }})
-        return result
+        return result or None
 
     @staticmethod
     def _merge_chat_tool_delta(
@@ -1767,14 +1856,23 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
         # identity and the completed tool call is dropped by the filter below,
         # which silently disables Agent mode on that gateway.
         if isinstance(raw.get("id"), str) and raw["id"]:
+            if ((item["id"] and item["id"] != raw["id"]) or any(
+                position != index and existing.get("id") == raw["id"]
+                for position, existing in aggregates.items()
+            )):
+                raise ProviderResponseError("Conflicting tool call ids or indices in Chat stream")
             item["id"] = raw["id"]
+        if isinstance(raw.get("extra_content"), dict):
+            item.setdefault("extra_content", {}).update(deepcopy(raw["extra_content"]))
         if isinstance(raw.get("type"), str) and raw["type"]:
             item["type"] = raw["type"]
         function = raw.get("function")
         if not isinstance(function, dict):
             return index
         target = item["function"]
-        if isinstance(function.get("name"), str) and function["name"]:
+        if isinstance(function.get("name"), str) and function["name"] and (
+            target["name"] != function["name"] or not raw.get("id")
+        ):
             target["name"] += function["name"]
         if isinstance(function.get("arguments"), str):
             target["arguments"] += function["arguments"]
@@ -1878,6 +1976,41 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
                 )
         self.last_sources = sources
 
+    def _chat_message(self, message: ProviderChatMessage) -> dict[str, Any]:
+        for part in message.content_parts:
+            if part.get("type") == "input_audio":
+                audio_part(part, chat=True)
+        payload = message.as_payload()
+        if message.role != "assistant" or not message.tool_calls:
+            return payload
+        extensions = {
+            item["id"]: item["extra_content"] for item in message.response_items
+            if item.get("type") == "lg_chat_extensions"
+            and item.get("scope") == self._continuation_scope()
+            and isinstance(item.get("extra_content"), dict) and item.get("id")
+        }
+        if extensions:
+            payload["tool_calls"] = [
+                {**call, "extra_content": extensions[call["id"]]} if call.get("id") in extensions else call
+                for call in message.tool_calls
+            ]
+        return payload
+
+    def _chat_payload(self, messages, tools):
+        payload = {
+            "model": self.model_id,
+            "messages": [self._chat_message(message) for message in messages],
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if tools:
+            payload["tools"] = self._tool_schemas(tools)
+        return payload
+
+    @staticmethod
+    def _reasoning_delta_text(delta: dict[str, Any]) -> str | None:
+        return delta.get("reasoning_content")
+
     def stream_chat(
         self,
         messages: list[ProviderChatMessage],
@@ -1895,14 +2028,8 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
         self.last_sources = []
         self.last_request_id = None
         self.last_prompt_cache_diagnostics = None
-        payload: dict[str, Any] = {
-            "model": self.model_id,
-            "messages": [message.as_payload() for message in messages],
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        }
-        if tools:
-            payload["tools"] = sanitize_tool_definitions(tools)
+        self._validate_media(messages)
+        payload = self._chat_payload(messages, tools)
         payload = self._apply_call_options(payload, responses=False)
         tool_aggregates: dict[int, dict[str, Any]] = {}
         finish_reason: str | None = None
@@ -1916,23 +2043,10 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
                         response.headers.get("x-request-id")
                         or response.headers.get("request-id")
                     )
-                    for line in response.iter_lines():
-                        if not line or line.startswith(":") or not line.startswith("data:"):
-                            continue
-                        raw = line[5:].strip()
-                        if raw == "[DONE]":
+                    for event in self._sse_events(response):
+                        if event is None:
                             completed = True
                             break
-                        try:
-                            event = json.loads(raw)
-                        except json.JSONDecodeError as exc:
-                            raise ProviderResponseError(
-                                "Compatible Chat returned invalid SSE JSON"
-                            ) from exc
-                        if not isinstance(event, dict):
-                            raise ProviderResponseError(
-                                "Compatible Chat returned an invalid SSE event"
-                            )
                         if event.get("error"):
                             raise ProviderHTTPError(
                                 self._chat_stream_error_message(event.get("error"))
@@ -1947,7 +2061,7 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
                             })
                         usage = self._usage_from_chat_chunk(event.get("usage"))
                         if usage is not None:
-                            self.last_usage = usage
+                            self.last_usage.update(usage)
                         choices = event.get("choices")
                         if not isinstance(choices, list) or not choices:
                             continue
@@ -1955,7 +2069,7 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
                         if not isinstance(choice, dict):
                             continue
                         raw_finish = choice.get("finish_reason")
-                        if isinstance(raw_finish, str) and raw_finish:
+                        if isinstance(raw_finish, str) and raw_finish.strip().casefold() not in {"", "null"}:
                             finish_reason = raw_finish
                             # Proxies may omit the trailing [DONE] after a terminal
                             # finish_reason. Treat that as a complete turn.
@@ -1968,7 +2082,7 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
                             saw_model_output = True
                             for text_delta in self._text_deltas(content):
                                 yield ProviderStreamEvent("text_delta", content=text_delta)
-                        reasoning_content = delta.get("reasoning_content")
+                        reasoning_content = self._reasoning_delta_text(delta)
                         if isinstance(reasoning_content, str) and reasoning_content:
                             saw_model_output = True
                             for reasoning_delta in self._text_deltas(reasoning_content):
@@ -2004,18 +2118,21 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
             ) from exc
 
         if not completed:
-            if finish_reason:
-                completed = True
-            else:
-                self.reset_transport()
-                raise ProviderTransportError(
-                    "Compatible Chat stream ended before completion "
-                    f"(finish_reason={finish_reason!r}, output={saw_model_output})"
-                )
+            self.reset_transport()
+            raise ProviderTransportError(
+                "Compatible Chat stream ended before completion "
+                f"(finish_reason={finish_reason!r}, output={saw_model_output})"
+            )
         tool_calls = self._completed_chat_tool_calls(tool_aggregates)
+        # Opaque signatures belong to private continuation state, not public tool events.
+        state = [
+            {"type": "lg_chat_extensions", "scope": self._continuation_scope(),
+             "id": call["id"], "extra_content": call.pop("extra_content")}
+            for call in tool_calls if "extra_content" in call
+        ]
         if tool_calls:
             yield ProviderStreamEvent("tool_calls", tool_calls=tool_calls)
-        yield ProviderStreamEvent("completed", finish_reason=finish_reason)
+        yield ProviderStreamEvent("completed", finish_reason=finish_reason, response_items=state)
 
     def _generate_prompted_json(
         self,
@@ -2300,21 +2417,10 @@ class QwenChatProvider(OpenAICompatibleChatProvider):
             ) as response:
                 self._raise_for_status(response)
                 self.last_request_id = response.headers.get("x-request-id")
-                for line in response.iter_lines():
-                    if not line or line.startswith(":") or not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if raw == "[DONE]":
+                for chunk in self._sse_events(response):
+                    if chunk is None:
                         completed = True
                         break
-                    try:
-                        chunk = json.loads(raw)
-                    except json.JSONDecodeError as exc:
-                        raise ProviderResponseError(
-                            "DashScope native stream returned invalid SSE JSON"
-                        ) from exc
-                    if not isinstance(chunk, dict):
-                        continue
                     if chunk.get("code") or chunk.get("message"):
                         # 原生协议业务错误以 HTTP 200 + code/message 返回。
                         raise ProviderHTTPError(
@@ -2386,28 +2492,6 @@ class QwenChatProvider(OpenAICompatibleChatProvider):
                 ) from exc
             return
         yield from super().stream_chat(messages, tools=tools)
-
-    def stream_answer(self, prompt: str) -> Iterable[str]:
-        messages = [ProviderChatMessage(role="user", content=prompt)]
-        if self._use_native_dashscope(messages):
-            self.last_usage = {}
-            self.last_request_id = None
-            self.last_sources = []
-            try:
-                for event in self._stream_native_dashscope(messages):
-                    if event.content:
-                        yield from self._text_deltas(event.content)
-            except httpx.TimeoutException as exc:
-                raise ProviderTimeoutError("DashScope native stream timed out") from exc
-            except httpx.HTTPError as exc:
-                raise ProviderHTTPError(
-                    f"DashScope native stream transport failed ({type(exc).__name__})"
-                ) from exc
-            finally:
-                # 原生分支自己走一套 HTTP，super() 的审计覆盖不到它。
-                self._audit_thinking_off()
-            return
-        yield from super().stream_answer(prompt)
 
     def generate_json(
         self,

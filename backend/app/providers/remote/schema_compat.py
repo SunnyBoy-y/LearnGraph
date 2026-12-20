@@ -85,7 +85,9 @@ def sanitize_json_schema(node: Any) -> Any:
     return result
 
 
-def sanitize_tool_definitions(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def sanitize_tool_definitions(
+    tools: list[dict[str, Any]], *, preserve_schema: bool = False
+) -> list[dict[str, Any]]:
     """Sanitize a list of tool definitions for cross-provider compatibility.
 
     Accepts the OpenAI Chat Completions shape
@@ -97,6 +99,10 @@ def sanitize_tool_definitions(tools: list[dict[str, Any]]) -> list[dict[str, Any
     still apply their own conversions afterwards.
     """
 
+    if preserve_schema:
+        # Native schemas and compatible subsets are distinct wire contracts.
+        from copy import deepcopy
+        return deepcopy(tools)
     sanitized: list[dict[str, Any]] = []
     for tool in tools:
         if not isinstance(tool, dict):

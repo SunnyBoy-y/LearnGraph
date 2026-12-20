@@ -1,4 +1,5 @@
 import type { Provider, ProviderModelCapabilities, ProviderModelsResponse } from "@/types/providers";
+import { excludedModelIds } from "@/lib/model-choices";
 
 export function providerDefaultModelId(provider: Provider): string {
   const capabilities = provider.capabilities;
@@ -38,12 +39,13 @@ function recordOrEmpty<T>(value: unknown): Record<string, T> {
 
 function savedProviderModelLists(provider: Provider) {
   const { discovered_model_ids, model_states, models, new_model_ids } = provider.capabilities;
-  const discovered = stringModelIds(discovered_model_ids);
+  const excluded = excludedModelIds(provider);
+  const discovered = stringModelIds(discovered_model_ids).filter((id) => !excluded.has(id));
   const known = new Set(discovered);
   const states = recordOrEmpty<unknown>(model_states);
   const snapshots = recordOrEmpty<ProviderModelCapabilities>(models);
   const newModels = new Set(stringModelIds(new_model_ids));
-  const manual = Object.keys(snapshots).filter((id) => !known.has(id));
+  const manual = Object.keys(snapshots).filter((id) => !known.has(id) && !excluded.has(id));
   const toModel = (id: string): ProviderModelsResponse["models"][number] => ({
     id,
     roles: ["llm"],

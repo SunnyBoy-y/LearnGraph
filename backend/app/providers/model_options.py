@@ -63,7 +63,7 @@ def clamp_max_output_tokens(max_output_tokens: int, context_window_tokens: int) 
     window = int(context_window_tokens or 0)
     if window <= 0:
         return min(declared, 1_000_000)
-    headroom = max(MIN_INPUT_HEADROOM_TOKENS, window // 4)
+    headroom = max(min(MIN_INPUT_HEADROOM_TOKENS, window // 2), window // 4)
     return min(declared, max(1, window - headroom), 1_000_000)
 
 
@@ -110,7 +110,13 @@ def _model_capabilities(capabilities: dict[str, Any], model_id: str) -> dict[str
         "reasoning_efforts", "thinking_mapping", "default_thinking_mode", "thinking_required",
         "reasoning_parameter", "thinking_mapping_version", "legacy_thinking_mapping", "reasoning_controls",
     ) if key in merged}
-    merged.update(capabilities)
+    # A per-model result must not embed the entire workspace directory.
+    directory_keys = {
+        "models", "model_states", "manual_model_ids", "remote_model_ids",
+        "discovered_model_ids", "new_model_ids", "hidden_model_ids",
+        "retired_model_ids", "retired_model_overrides", "copilot_endpoints",
+    }
+    merged.update((key, value) for key, value in capabilities.items() if key not in directory_keys)
     if capabilities.get("capability_source") == "official_catalog":
         merged.update(catalog_thinking)
     # Older Codex discovery rows cached hosted_web_search=false even though
@@ -130,6 +136,9 @@ def _model_capabilities(capabilities: dict[str, Any], model_id: str) -> dict[str
                       default_thinking_mode="off", thinking_required=False)
     configured_models = capabilities.get("models")
     selected = configured_models.get(model_id) if isinstance(configured_models, dict) else None
+    if isinstance(selected, dict) and isinstance(selected.get("override_fields"), list):
+        keys = set(selected["override_fields"]) | {"override_fields", "capability_source"}
+        selected = {key: value for key, value in selected.items() if key in keys}
     # Discovery snapshots are defaults, not explicit user overrides. A group
     # template applies to them, while a model explicitly edited by the user wins.
     if isinstance(selected, dict):
@@ -159,7 +168,8 @@ def _model_capabilities(capabilities: dict[str, Any], model_id: str) -> dict[str
     # catalogue's inferred historical mapping is not proof of a past request.
     merged.pop("legacy_thinking_mapping", None)
     explicit_group = capabilities.get("model_defaults_enabled") is True and isinstance(group, dict) and any(key in group for key in THINKING_FIELDS)
-    explicit_model = isinstance(selected, dict) and selected.get("capability_source") != "official_catalog"
+    explicit_model = (isinstance(selected, dict) and selected.get("capability_source") != "official_catalog"
+                      and any(key in selected for key in THINKING_FIELDS))
     if not explicit_group and not explicit_model:
         merged.update(automatic_thinking_metadata(merged, previous))
     return merged
@@ -473,6 +483,7 @@ def validate_model_capability_update(payload: dict[str, Any]) -> dict[str, Any]:
         "default_search_route": default_route,
         "supports_image_input": supports_image_input,
         "supports_video_input": payload.get("supports_video_input") is True,
+        "supports_audio_input": payload.get("supports_audio_input") is True,
         "supports_structured_output": payload.get("supports_structured_output") is True,
         "supports_agent_tools": payload.get("supports_agent_tools") is True,
         "image_input_mode": image_input_mode,

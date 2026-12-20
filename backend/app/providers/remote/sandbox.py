@@ -250,7 +250,11 @@ def validate_agent_argv(argv: tuple[str, ...], *, max_args: int = 32) -> tuple[s
         raise SandboxCapabilityMismatch("Agent command argv has an invalid number of arguments")
     normalized: list[str] = []
     for index, value in enumerate(argv):
-        if not isinstance(value, str) or not value or len(value) > 4_096:
+        is_shell_script = (
+            index == 2 and normalized and normalized[0].casefold() in SHELL_EXECUTABLES
+        )
+        max_arg_len = 16_384 if is_shell_script else 4_096
+        if not isinstance(value, str) or not value or len(value) > max_arg_len:
             raise SandboxCapabilityMismatch("Agent command arguments must be non-empty bounded strings")
         if "\x00" in value or "\r" in value:
             raise SandboxCapabilityMismatch("Agent command arguments cannot contain control characters")

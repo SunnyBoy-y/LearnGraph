@@ -2,6 +2,7 @@
  * Chat attachment mode policy (D-082 / D-083).
  * Keep extension lists aligned with backend `document_parsers.py`.
  */
+import type { Provider, ProviderModel } from "@/types/providers";
 
 export const LOCAL_TEXT_EXTENSIONS = new Set([
   ".txt",
@@ -82,6 +83,9 @@ export const AUDIO_EXTENSIONS = new Set([
   ".m4a",
   ".wav",
   ".ogg",
+  ".opus",
+  ".silk",
+  ".amr",
   ".flac",
   ".aac",
 ]);
@@ -132,7 +136,36 @@ export function isAudioNameOrMime(name: string, mime?: string | null): boolean {
 
 export function isVideoNameOrMime(name: string, mime?: string | null): boolean {
   const type = (mime ?? "").toLowerCase().split(";", 1)[0].trim();
+  if (type.startsWith("audio/")) return false;
   return type.startsWith("video/") || VIDEO_EXTENSIONS.has(fileExtension(name));
+}
+
+const AUDIO_FORMATS = new Map([
+  ["audio/mpeg", ".mp3"], ["audio/wav", ".wav"], ["audio/mp4", ".m4a"],
+  ["audio/ogg", ".ogg"], ["audio/webm", ".webm"],
+]);
+
+/** Mirrors providers/remote/media_input.py for the non-Agent upload preflight. */
+export function canSendNativeAudio(
+  provider: Pick<Provider, "provider_type" | "base_url"> | undefined,
+  model: Pick<ProviderModel, "capabilities"> | undefined,
+  name: string,
+  mime?: string | null,
+): boolean {
+  if (!provider || model?.capabilities?.supports_audio_input !== true || !isAudioNameOrMime(name, mime)) return false;
+  const type = (mime ?? "").toLowerCase().split(";", 1)[0].trim();
+  const format = AUDIO_FORMATS.get(type) ?? fileExtension(name);
+  if (provider.provider_type === "qwen" || provider.provider_type === "openai_compatible_chat") {
+    return format === ".mp3" || format === ".wav";
+  }
+  if (provider.provider_type !== "openai_responses" || !provider.base_url) return false;
+  try {
+    const url = new URL(provider.base_url);
+    return url.protocol === "https:" && url.hostname === "api.openai.com" &&
+      [".mp3", ".wav", ".m4a", ".ogg", ".webm"].includes(format);
+  } catch {
+    return false;
+  }
 }
 
 export function isSpecialBinaryName(name: string): boolean {
@@ -159,6 +192,7 @@ export function classifyNonAgentAttachment(options: {
   mime?: string | null;
   parseStatus?: string | null;
   asrAvailable: boolean;
+  nativeAudio?: boolean;
   requireReady?: boolean;
 }): { ok: boolean; reason: AttachmentBlockReason } {
   const {
@@ -172,14 +206,13 @@ export function classifyNonAgentAttachment(options: {
   if (isImageNameOrMime(name, mime)) {
     return { ok: true, reason: null };
   }
-  if (isVideoNameOrMime(name, mime)) {
-    return { ok: false, reason: "unsupported" };
-  }
   if (isAudioNameOrMime(name, mime)) {
-    return asrAvailable
+    return options.nativeAudio || asrAvailable
       ? { ok: true, reason: null }
       : { ok: false, reason: "audio_needs_asr" };
   }
+  // Only the server knows which video companion is available for this turn.
+  if (isVideoNameOrMime(name, mime)) return { ok: true, reason: null };
   if (!isFastThinkingWhitelistDocument(name)) {
     return { ok: false, reason: "unsupported" };
   }
@@ -193,10 +226,8 @@ export function nonAgentAttachmentBlockedMessage(names: string[]): string {
   const uniqueNames = [...new Set(names.filter(Boolean))];
   const preview = uniqueNames.slice(0, 5).map((name) => `「${name}」`).join("、");
   const remainder = uniqueNames.length > 5 ? ` 等 ${uniqueNames.length} 个文件` : "";
-  const videoNames = uniqueNames.filter((name) => VIDEO_EXTENSIONS.has(fileExtension(name)));
-  const others = uniqueNames.filter((name) => !VIDEO_EXTENSIONS.has(fileExtension(name)));
-  if (videoNames.length && !others.length) {
-    return `视频附件仅支持智能体模式：${videoNames.slice(0, 5).map((name) => `「${name}」`).join("、")}。请切换到智能体模式后发送。`;
+  if (uniqueNames.length && uniqueNames.every((name) => AUDIO_EXTENSIONS.has(fileExtension(name)))) {
+    return `当前模型无法直接读取${preview}${remainder}。请选择支持该音频格式的模型，或配置文件转写服务。`;
   }
-  return `极速/思考模式不支持以下附件：${preview}${remainder}。视频仅支持智能体模式；请切换到智能体模式，或者删除不受支持的文件后再发送。`;
+  return `当前模式不支持以下附件：${preview}${remainder}。请切换到智能体模式，或者删除不受支持的文件后再发送。`;
 }

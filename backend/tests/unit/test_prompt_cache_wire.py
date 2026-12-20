@@ -107,18 +107,23 @@ def test_new_cache_fields_are_not_sent_to_older_models_or_relays(base_url, model
     assert "instructions" not in payload
 
 
-def test_verified_relay_uses_a_stable_key_without_public_api_cache_fields():
-    origin = "https://api.zyuou.com/v1"
+@pytest.mark.parametrize("origin", ["https://relay.invalid/v1", "https://other.invalid/custom/v1"])
+def test_verified_relay_uses_a_stable_key_without_public_api_cache_fields(origin):
     bodies = []
+
+    def handle(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, text='data: {"type":"response.completed","response":{"output":[]}}\n\n')
+
     for question in ("First", "Second"):
-        provider = OpenAIResponsesProvider(provider_id="relay", model_id="gpt-6.2-sol", api_key="fixture", base_url=origin)
+        provider = OpenAIResponsesProvider(provider_id="relay", model_id="gpt-6.2-sol", api_key="fixture", base_url=origin,
+                                           transport=httpx.MockTransport(handle))
         provider.bind_prompt_cache_scope("workspace", "user", "session")
-        context = provider._response_chat_context([
+        list(provider.stream_chat([
             ProviderChatMessage("system", "stable policy"),
             ProviderChatMessage("system", f"runtime {question}", context_kind="turn_runtime_policy"),
             ProviderChatMessage("user", question),
-        ])
-        bodies.append(provider._apply_call_options(context, responses=True))
+        ]))
     assert bodies[0]["prompt_cache_key"] == bodies[1]["prompt_cache_key"]
     assert bodies[0]["input"][0] == bodies[1]["input"][0] == {
         "type": "message", "role": "system", "content": "stable policy",
@@ -144,7 +149,7 @@ def test_relay_tool_registry_reordering_preserves_the_wire_prefix():
                 [tool("alpha", reverse_props), tool("zeta", reverse_props)]]
     for tools in variants:
         provider = OpenAIResponsesProvider(provider_id="relay", model_id="gpt-6.2-sol", api_key="fixture",
-            base_url="https://api.zyuou.com/v1", transport=httpx.MockTransport(handle))
+            base_url="https://relay.invalid/v1", transport=httpx.MockTransport(handle))
         list(provider.stream_chat([ProviderChatMessage("user", "question")], tools=tools))
 
     assert json.dumps(requests[0]["tools"]) == json.dumps(requests[1]["tools"])
@@ -184,7 +189,7 @@ def test_relay_replays_durable_user_time_and_preserves_private_evidence_boundary
     scope = str(uuid4())
 
     def build(question, when, evidence="", *, replay_time=True):
-        provider = OpenAIResponsesProvider(provider_id="relay", base_url="https://api.zyuou.com/v1",
+        provider = OpenAIResponsesProvider(provider_id="relay", base_url="https://relay.invalid/v1",
             model_id="gpt-6.2-sol", api_key="fixture",
             capabilities={"prompt_cache_replay_turn_time": True} if replay_time else None)
         service = ChatService(None, "workspace", "user", provider, settings=Settings(_env_file=None))

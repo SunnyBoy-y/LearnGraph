@@ -104,13 +104,12 @@ from app.providers.remote.openai import (
     normalize_openai_api_base_url,
 )
 from app.providers.remote.anthropic import AnthropicMessagesProvider, normalize_anthropic_api_base_url
-from app.providers.remote.copilot import GitHubCopilotChatProvider
+from app.providers.remote.copilot import COPILOT_BASE_URL, GitHubCopilotChatProvider, GitHubCopilotResponsesProvider
 from app.providers.remote.codex import (
     CODEX_BASE_URL,
     CodexAuthError,
     ensure_fresh_codex_credentials,
     parse_codex_credentials,
-    resolve_codex_model_for_plan,
 )
 from app.providers.remote.codex_provider import CodexResponsesProvider
 from app.providers.remote.images import (
@@ -395,6 +394,8 @@ def _pinned_model_rejection(capabilities: dict, model_id: str) -> str | None:
             "The selected model was removed from this Provider's model list; "
             "pick another model or discover models again"
         )
+    if model_id in (capabilities.get("retired_model_ids") or []):
+        return "This model was removed from the current Provider directory"
     known = {
         str(item).strip()
         for item in capabilities.get("discovered_model_ids") or []
@@ -427,7 +428,8 @@ def model_provider_for_workspace(
             db, workspace_id, "chat"
         )
     provider = cached_first_provider_row(
-        db, workspace_id, MODEL_PROVIDER_TYPES, provider_id=provider_id
+        db, workspace_id, MODEL_PROVIDER_TYPES, provider_id=provider_id,
+        priority_order=() if provider_id else _provider_priority_order(),
     )
     if provider_id and provider is None:
         return UnavailableModelProvider(
@@ -594,7 +596,7 @@ def model_provider_for_workspace(
         elif provider.provider_type == "openai_responses":
             effective_base_url = normalize_openai_api_base_url(resolved_base_url)
         elif provider.provider_type == "github_copilot":
-            effective_base_url = "https://api.githubcopilot.com"
+            effective_base_url = COPILOT_BASE_URL
         elif provider.provider_type == "anthropic_messages":
             effective_base_url = normalize_anthropic_api_base_url(resolved_base_url)
         elif is_ollama_provider_type(provider.provider_type) or provider.provider_type == "ollama_cloud":
@@ -662,6 +664,7 @@ def model_provider_for_workspace(
         # image routing without another DB round-trip.
         common["capabilities"] = {
             **effective_model_capabilities,
+            "connection_revision": capabilities.get("connection_revision", ""),
             "supports_image_input": common["supports_image_input"],
             "supports_video_input": (
                 effective_model_capabilities.get("supports_video_input") is True
@@ -697,24 +700,22 @@ def model_provider_for_workspace(
                     provider_id=provider.id,
                     model_id=resolved_model_id,
                 )
-            # Free ChatGPT plans reject several documented Codex slugs
-            # (notably gpt-5.6-sol). Remap before the first stream request.
-            plan_model_id = resolve_codex_model_for_plan(
-                resolved_model_id,
-                credentials.plan_type,
-            )
-            if plan_model_id != resolved_model_id:
-                common["model_id"] = plan_model_id
-                common["capabilities"] = {
-                    **common["capabilities"],
-                    "requested_model_id": resolved_model_id,
-                    "resolved_model_id": plan_model_id,
-                    "codex_plan_type": credentials.plan_type,
-                }
+            common["capabilities"]["codex_plan_type"] = credentials.plan_type
             return CodexResponsesProvider(**common, credentials=credentials)
         if provider.provider_type == "openai_responses":
             return OpenAIResponsesProvider(**common)
         if provider.provider_type == "github_copilot":
+            routes = capabilities.get("copilot_endpoints")
+            if isinstance(routes, dict):
+                route = routes.get(resolved_model_id)
+                if route not in ("chat", "responses"):
+                    return UnavailableModelProvider(
+                        "当前 Copilot 目录未提供此模型的可用端点，请刷新模型列表。",
+                        provider_id=provider.id, model_id=resolved_model_id,
+                    )
+                common["capabilities"]["copilot_endpoint"] = route
+                if route == "responses":
+                    return GitHubCopilotResponsesProvider(**common)
             return GitHubCopilotChatProvider(
                 **common,
                 structured_output_mode="json_schema",

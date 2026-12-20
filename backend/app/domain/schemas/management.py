@@ -892,6 +892,8 @@ class CodexDeviceLoginPollView(BaseModel):
 
 
 class ProviderUpdateRequest(BaseModel):
+    api_key: SecretStr | None = Field(default=None, min_length=1)
+    model_states: dict[str, bool] | None = None
     billing_currency: Literal["USD", "CNY"] | None = None
     enabled: bool | None = None
     provider_type: str | None = Field(default=None, min_length=1, max_length=80)
@@ -929,12 +931,15 @@ class ProviderUpdateRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_change(self) -> "ProviderUpdateRequest":
+        if "enabled" in self.model_fields_set and self.enabled is None:
+            raise ValueError("enabled must be a boolean")
         if not self.model_fields_set:
             raise ValueError("At least one provider setting is required")
         return self
 
 
 class ProviderModelCapabilityUpdateRequest(BaseModel):
+    override_fields: list[str] | None = None
     # Only meaningful for the group endpoint: updates every known snapshot in
     # place, preserving unrelated metadata instead of deleting configuration.
     apply_to_all: bool = False
@@ -959,6 +964,7 @@ class ProviderModelCapabilityUpdateRequest(BaseModel):
     hosted_image_search: bool = False
     supports_image_input: bool = False
     supports_video_input: bool = False
+    supports_audio_input: bool = False
     supports_structured_output: bool = False
     supports_agent_tools: bool = True
     image_input_mode: Literal["native", "external_vision", "auto"] = "auto"

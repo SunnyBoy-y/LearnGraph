@@ -203,7 +203,9 @@ def cached_provider_rows(
         if remote_capability is False
         else ""
     )
-    cache_key = ("row", workspace_id, types_key, provider_id or "", rc_key)
+    # ORDER BY expressions may include bound values (notably JSON paths).
+    order_key = tuple(str(expr.compile(compile_kwargs={"literal_binds": True})) for expr in priority_order)
+    cache_key = ("row", workspace_id, types_key, provider_id or "", rc_key, order_key)
     cached = _provider_plan_cache.get(cache_key)
     if cached is not _PROVIDER_PLAN_MISS:
         return cached

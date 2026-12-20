@@ -16,6 +16,7 @@ import {
 } from "react";
 import { motion } from "motion/react";
 import { MOTION_DURATION_MS, MOTION_EASE, usePrefersReducedMotion } from "@/lib/motion";
+import { captureWinterSend, launchWinterSend } from "@/lib/winter-send";
 import { createPortal } from "react-dom";
 import { createUuid } from "@/lib/uuid";
 import { StickerPicker } from "@/components/chat/sticker-picker";
@@ -214,6 +215,7 @@ import {
   type DictationOrchestratorHandle,
 } from "@/lib/dictation-orchestrator";
 import {
+  canSendNativeAudio,
   classifyNonAgentAttachment,
   fileExtension,
   isAudioNameOrMime,
@@ -4445,6 +4447,10 @@ export function ChatCanvasPage() {
   const selectedModel = modelOptions.find(
     (model) => model.id === selectedModelId,
   );
+  const nativeAudioAvailable = useCallback(
+    (name: string, mime?: string | null) => canSendNativeAudio(activeModelProvider, selectedModel, name, mime),
+    [activeModelProvider, selectedModel],
+  );
   const retryProvider = modelProviders.find(
     (provider) => provider.id === retryProviderId,
   );
@@ -7595,7 +7601,7 @@ export function ChatCanvasPage() {
       )
         return file;
       if (isAudioNameOrMime(file.original_name, file.mime_type)) {
-        if (agentMode) return file;
+        if (agentMode || nativeAudioAvailable(file.original_name, file.mime_type)) return file;
         const prior = await listAudioTranscriptions(file.id);
         const completed = prior.find(
           (item) =>
@@ -7654,7 +7660,7 @@ export function ChatCanvasPage() {
         await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
       }
     },
-    [queryClient, storedAudioTranscriptionProvider, workspaceId, uiLocale()],
+    [nativeAudioAvailable, queryClient, storedAudioTranscriptionProvider, workspaceId, uiLocale()],
   );
 
   const uploadAndIndex = useCallback(
@@ -7746,6 +7752,7 @@ export function ChatCanvasPage() {
       const clearSubmittedDraft = () => {
         // Queue replay owns its snapshot, not the draft currently being edited.
         if (draft) return;
+        launchWinterSend(_event);
         setPendingFiles(current => current.filter(file => !effectivePendingFiles.some(sent => sent.id === file.id)));
         setPendingStickers(current => current.filter(sticker => !effectiveStickers.some(sent => sent.id === sticker.id)));
         setComposerText(current => current === message.text ? "" : current);
@@ -7997,18 +8004,20 @@ export function ChatCanvasPage() {
               .filter(
                 (part) =>
                   !classifyNonAgentAttachment({
-                    name: part.filename ?? translateUi("未命名附件", "Untitled attachment"),
-                    mime: part.mediaType,
+                    name: part.filename ?? part.localFile?.name ?? translateUi("未命名附件", "Untitled attachment"),
+                    mime: part.mediaType || part.localFile?.type,
+                    nativeAudio: nativeAudioAvailable(part.filename ?? part.localFile?.name ?? "", part.mediaType || part.localFile?.type),
                     asrAvailable: storedAudioAsrAvailable,
                   }).ok,
               )
-              .map((part) => part.filename ?? translateUi("未命名附件", "Untitled attachment")),
+              .map((part) => part.filename ?? part.localFile?.name ?? translateUi("未命名附件", "Untitled attachment")),
             ...effectivePendingFiles
               .filter(
                 (file) =>
                   !classifyNonAgentAttachment({
                     name: file.original_name,
                     mime: file.mime_type,
+                    nativeAudio: nativeAudioAvailable(file.original_name, file.mime_type),
                     asrAvailable: storedAudioAsrAvailable,
                   }).ok,
               )
@@ -8225,6 +8234,7 @@ export function ChatCanvasPage() {
       selectedModel,
       send,
       sessionId,
+      nativeAudioAvailable,
       storedAudioAsrAvailable,
       uploadAndIndex,
       voiceModeOpen,
@@ -11932,6 +11942,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           onFileDialogReady={registerFileDialog}
           attachments={composerFiles}
           onAttachmentsChange={setComposerFiles}
+          onSubmitCapture={captureWinterSend}
           onSubmit={submitPrompt}
         >
           <PromptInputAttachments portalTarget={attachmentRowHost}>
