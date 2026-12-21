@@ -631,7 +631,7 @@ export function readSessionArchiveEntry(sessionId: string, location: SessionArch
 /** List every durable file tied to a chat session (unified file-area view). */
 export function listSessionFiles(sessionId: string): Promise<SessionFile[]> {
   return apiClient.get<SessionFile[]>(
-    `/sessions/${encodeURIComponent(sessionId)}/files`,
+    workspaceFilesPath(sessionId),
   );
 }
 

@@ -110,9 +110,7 @@ function GoalModeRedirect() {
   return <Navigate replace to={`/w/${workspaceId}/chat/new?${search.toString()}`} />
 }
 
-/** 联网搜索与网页获取页（SearchPage）对全部用户下线：入口与页面同时撤下，
- *  老书签或手输的 /w/:id/research/search 统一回工作台首页。
- *  只动前端 UI，聊天内的联网搜索与网页抓取能力不受影响。 */
+/** 兼容旧版研究页书签。 */
 function SearchFetchRemovedRedirect() {
   const { workspaceId = '' } = useParams()
   return <Navigate replace to={`/w/${workspaceId}/home`} />
@@ -191,7 +189,6 @@ function AppRoutes() {
         <Route element={<SourcesPage />} path="sources" />
         <Route element={<DocumentLearningPage />} path="documents/:fileId" />
         <Route
-          // 联网搜索与网页获取（Search & fetch）页面已下线：入口与页面同时撤下。
           element={<SearchFetchRemovedRedirect />}
           path="research/search"
         />

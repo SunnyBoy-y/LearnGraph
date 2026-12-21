@@ -22,7 +22,6 @@ export const archiveSession = (id: string) => apiClient.post<Session>(`/sessions
 export const restoreSession = (id: string) => apiClient.post<Session>(`/sessions/${encodeURIComponent(id)}/restore`)
 export const getSessionDeleteImpact = (id: string, options?: ApiRequestOptions) => apiClient.get<DeleteImpact>(`/sessions/${encodeURIComponent(id)}/delete-impact`, options)
 export const deleteSession = (id: string, confirmation_text: string, options?: ApiRequestOptions) => apiClient.post(`/sessions/${encodeURIComponent(id)}/delete`, { confirmation_text }, options)
-export const fetchSource = (url: string) => { const host = new URL(url).hostname; return apiClient.post<SourceRecord, { url: string; authorized_domains: string[] }>('/sources/fetch', { url, authorized_domains: [host] }) }
 export const listSourceRecords = () => apiClient.get<SourceRecord[]>('/sources')
 export const getSourceRecord = (sourceId: string) => apiClient.get<SourceRecord>(`/sources/${encodeURIComponent(sourceId)}`)
 export const listSourceLinks = (sourceId: string) => apiClient.get<SourceLink[]>(`/sources/${encodeURIComponent(sourceId)}/links`)

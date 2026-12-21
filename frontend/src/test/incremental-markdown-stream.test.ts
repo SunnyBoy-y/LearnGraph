@@ -31,19 +31,6 @@ vi.mock("@/components/ai-elements/lazy-streamdown", async () => {
   };
 });
 
-/**
- * Describe the rendered block partition: leaf blocks report their source slice,
- * container elements (list/blockquote) report their tag and recurse. Everything
- * downstream is derived from the split, so equal descriptions mean equal splits.
- */
-function describeBlocks(container: HTMLElement): unknown[] {
-  return Array.from(container.children).map((child) => {
-    const block = child.getAttribute("data-block");
-    if (block !== null) return ["block", block];
-    return [child.tagName, describeBlocks(child as HTMLElement)];
-  });
-}
-
 function resetStreams(): void {
   streams.mounts.length = 0;
   streams.renders.length = 0;

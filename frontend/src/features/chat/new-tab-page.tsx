@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import {
   Archive,
   ArrowDownWideNarrow,
+  BookOpenText,
   Box,
   Check,
   ChevronLeft,
@@ -16,6 +17,7 @@ import {
   Image,
   LoaderCircle,
   MessageCircle,
+  Presentation,
   MoreHorizontal,
   Music,
   PanelRight,
@@ -24,7 +26,6 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { NotesLibrary } from '@/features/notes/notes'
 import { listArtifactCards } from '@/api/artifacts'
 import { listFiles } from '@/api/files'
 import { listGraphs } from '@/api/graphs'
@@ -66,6 +67,7 @@ type Props = {
   openTabs: WorkspaceTab[]
   creatingChat: boolean
   onCreateChat: () => void
+  onTeachBack?: () => void
   onSelectTab: (tab: WorkspaceTab) => void
 }
 
@@ -188,13 +190,13 @@ export function NewTabPage({
   openTabs,
   creatingChat,
   onCreateChat,
+  onTeachBack,
   onSelectTab,
 }: Props) {
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [composing, setComposing] = useState(false)
   const [viewMode, setViewMode] = useState<ViewMode>(initialView)
-  const [notesOpen, setNotesOpen] = useState(false)
   const [fileCategory, setFileCategory] = useState<FileCategory>('all')
   const [sortOrder, setSortOrder] = useState<SortOrder>('recent')
   const [menuOpen, setMenuOpen] = useState(false)
@@ -500,7 +502,6 @@ export function NewTabPage({
     </button>
   )
 
-  if (notesOpen) return <NotesLibrary workspaceId={workspaceId} compact onBack={() => setNotesOpen(false)} />
   return (
     <div className="new-tab-page">
       <div className={`new-tab-page__inner${isSubView ? ' new-tab-page__inner--subview' : ''}`}>
@@ -614,6 +615,10 @@ export function NewTabPage({
               {creatingChat ? <LoaderCircle size={20} className="animate-spin" /> : <MessageCircle size={20} />}
               <span>{creatingChat ? tx('创建中…', 'Creating…') : mainSessionId && mainSessionId !== 'new' ? tx('基于当前会话追问', 'Follow up on current chat') : tx('新建侧边对话', 'New side chat')}</span>
             </button>
+            {onTeachBack && <button type="button" className="new-tab-page__card" disabled={creatingChat} onClick={onTeachBack}>
+              <Presentation size={20} />
+              <span>{tx('换我来讲', 'Teach back')}</span>
+            </button>}
             <button type="button" className="new-tab-page__card" onClick={() => setViewMode('chat')}>
               <PanelRight size={20} />
               <span>{tx('打开已有会话', 'Open existing chat')}</span>
@@ -633,6 +638,10 @@ export function NewTabPage({
             <button type="button" className="new-tab-page__card" onClick={() => onSelectTab(toolTab('files'))}>
               <FolderOpen size={20} />
               <span>{tx('会话文件', 'Chat files')}</span>
+            </button>
+            <button type="button" className="new-tab-page__card" onClick={() => onSelectTab(toolTab('notes'))}>
+              <BookOpenText size={20} />
+              <span>{tx('学习笔记', 'Notes')}</span>
             </button>
           </div>
         )}
@@ -684,10 +693,10 @@ export function NewTabPage({
 
           {isFileView && !normalizedQuery && fileCategory === 'all' && (
             <button type="button" className="new-tab-page__row new-tab-page__row--file new-tab-page__row--pinned"
-              onClick={() => setNotesOpen(true)}>
+              onClick={() => onSelectTab(toolTab('notes'))}>
               <span className="new-tab-page__thumb" aria-hidden="true"><NotebookPen size={15} /></span>
               <span className="new-tab-page__row-title">{tx('学习笔记', 'Notes')}</span>
-              <ChevronRight size={14} />
+              <span className="new-tab-page__row-time">{isTabOpen('notes') ? tx('已打开', 'Opened') : tx('面板', 'Panel')}</span>
             </button>
           )}
           {isFileView && !normalizedQuery && fileCategory === 'all' && (

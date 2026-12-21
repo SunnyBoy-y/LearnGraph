@@ -13,6 +13,7 @@ import { tx, getLocale } from '@/lib/i18n'
 import { toast } from '@/lib/notifications'
 import { Board } from './drawing'
 import { useAutosave } from './autosave'
+import { ExportNoteMenu } from './export'
 
 const drawing = createReactBlockSpec({ type: 'drawing', propSchema: { ink: { default: '[]' } }, content: 'none' }, {
   render: ({ block, editor }) => <Board ink={block.props.ink} save={ink => editor.updateBlock(block, { props: { ink } })} />,
@@ -130,6 +131,12 @@ export default function Editor({ initial, compact, onBack, onCopy }: Props) {
       }}>{save.label}</button> : <button disabled={save.status !== 'error'} onClick={() => void save.flush()}>{save.label}</button>}
       <span className="flex-1" />
       {count > 0 && <button aria-pressed={reviewing} onClick={() => setReviewing(!reviewing)}>{tx('审阅', 'Review')} {count}</button>}
+      <ExportNoteMenu
+        noteId={initial.id}
+        getTitle={() => draft.current.title}
+        disabled={busy}
+        beforeExport={() => save.flush()}
+      />
       <button title={expanded ? tx('还原', 'Restore') : tx('全屏编辑', 'Expand')} onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 /> : <Maximize2 />}</button>
     </header>
     <fieldset className="study-tools" disabled={busy} onMouseDown={event => event.preventDefault()}>

@@ -8,6 +8,22 @@ from app.services import file_library
 ROOT = "/api/v1/files/library"
 
 
+def test_library_operations_are_registered_once():
+    import warnings
+
+    from fastapi import FastAPI
+
+    from app.api.routers.files import router
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="Duplicate Operation ID .*")
+        paths = app.openapi()["paths"]
+    assert {"get", "post"} <= paths[f"{ROOT}/folders"].keys()
+    assert {"get", "post"} <= paths[f"{ROOT}/cleanup"].keys()
+
+
 @pytest.fixture
 def library(client, register_user, auth_headers):
     token, workspace, _, _ = register_user("library")

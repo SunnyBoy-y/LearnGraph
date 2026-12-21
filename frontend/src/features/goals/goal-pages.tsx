@@ -18,14 +18,20 @@ import {
 import { toast } from '@/lib/notifications';
 
 import {
+  confirmGoal,
   deleteGraphNode,
+  generateCandidateGraph,
+  getGraph,
   getRoadmap,
+  listGoals,
+  listGraphs,
+  publishGoal,
   replanRoadmap,
   retryGraphNode,
   updateGraphNode,
   updateGoalPlanning,
 } from "@/api";
-import { ApiError, apiClient } from "@/api/client";
+import { ApiError } from "@/api/client";
 import {
   EmptyState,
   ErrorState,
@@ -58,21 +64,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { workspaceQueryKey } from "@/lib/query-keys";
-import type {
-  Goal,
-  Graph,
-  GraphNode,
-  GraphSummary,
-} from "@/types/domain";
+import type { Goal, GoalPlanningUpdate } from "@/types/goals";
+import type { Graph, GraphNode } from "@/types/graphs";
 
-type GoalConfirmBody = {
-  title: string;
-  intent: string;
-  time_limit: string;
-  desired_outcome: string;
-  constraints: Record<string, unknown>;
-  assumptions: Array<Record<string, unknown>>;
-};
+type GoalConfirmBody = Pick<Goal,
+  "title" | "intent" | "time_limit" | "desired_outcome" | "constraints" | "assumptions"
+>;
 
 type GoalPlanningDraft = {
   targetWeight: number;
@@ -165,7 +162,7 @@ export function GoalConfirmPage() {
   const queryClient = useQueryClient();
   const goals = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "goals"),
-    queryFn: () => apiClient.get<Goal[]>("/goals"),
+    queryFn: listGoals,
   });
   const goal = goals.data?.find((item) => item.id === goalId);
   const [draft, setDraft] = useState<GoalConfirmBody | null>(null);
@@ -190,8 +187,7 @@ export function GoalConfirmPage() {
   }, [goal, planningDraft]);
 
   const confirm = useMutation({
-    mutationFn: (body: GoalConfirmBody) =>
-      apiClient.put<Goal, GoalConfirmBody>(`/goals/${goalId}/confirm`, body),
+    mutationFn: (body: GoalConfirmBody) => confirmGoal(goalId, body),
     onSuccess: (data) => {
       void queryClient.invalidateQueries({
         queryKey: workspaceQueryKey(workspaceId, "goals"),
@@ -200,22 +196,10 @@ export function GoalConfirmPage() {
     },
   });
   const candidate = useMutation({
-    mutationFn: () =>
-      apiClient.post<GraphSummary, { seed_concepts: string[] }>(
-        `/goals/${goalId}/candidate-graph`,
-        { seed_concepts: [] },
-      ),
+    mutationFn: () => generateCandidateGraph(goalId, { seed_concepts: [] }),
   });
   const updatePlanning = useMutation({
-    mutationFn: (payload: {
-      target_weight: number;
-      deadline_at: string | null;
-      availability: { minutes_per_day: number; days_per_week: number };
-      preferences: {
-        preferred_action_types: string[];
-        session_minutes: number;
-      };
-    }) => updateGoalPlanning(goalId, payload),
+    mutationFn: (payload: GoalPlanningUpdate) => updateGoalPlanning(goalId, payload),
   });
   const initialRoadmap = useMutation({
     mutationFn: () => replanRoadmap(goalId),
@@ -540,7 +524,7 @@ export function GraphReviewPage() {
   const queryClient = useQueryClient();
   const graphs = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "graphs"),
-    queryFn: () => apiClient.get<GraphSummary[]>("/graphs"),
+    queryFn: listGraphs,
   });
   const graphId =
     requestedGraph ??
@@ -548,7 +532,7 @@ export function GraphReviewPage() {
   const graph = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "graph", graphId),
     enabled: Boolean(graphId),
-    queryFn: () => apiClient.get<Graph>(`/graphs/${graphId}`),
+    queryFn: () => getGraph(graphId!),
   });
   const roadmap = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "roadmap", goalId),
@@ -575,14 +559,10 @@ export function GraphReviewPage() {
     toast.error(error);
   }
   const publish = useMutation({
-    mutationFn: () =>
-      apiClient.post<
-        { status: string; graph_id: string },
-        { graph_id: string; expected_revision: number }
-      >(
-        `/goals/${goalId}/publish`,
-        { graph_id: graphId!, expected_revision: graph.data!.revision },
-      ),
+    mutationFn: () => publishGoal(goalId, {
+      graph_id: graphId!,
+      expected_revision: currentGraphRevision(),
+    }),
     onSuccess: (data) => {
       toast.success("图谱已发布为正式版本");
       void Promise.all([

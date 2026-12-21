@@ -367,6 +367,23 @@ def _parse_pptx(payload: bytes) -> ParsedDocument:
             ),
             key=lambda item: item[0],
         )
+        # Moving a slide changes presentation order but not slideN.xml.
+        if {"ppt/presentation.xml", "ppt/_rels/presentation.xml.rels"} <= set(archive.namelist()):
+            deck = _read_xml(archive, "ppt/presentation.xml")
+            relations = _read_xml(archive, "ppt/_rels/presentation.xml.rels")
+            targets = {rel.get("Id"): rel.get("Target", "").removeprefix("/ppt/")
+                       for rel in relations if rel.get("TargetMode") != "External"}
+            ordered = []
+            for item in deck.findall("./{*}sldIdLst/{*}sldId"):
+                rid = next((v for k, v in item.attrib.items() if k.endswith("}id")), None)
+                name = targets.get(rid, "")
+                if not re.fullmatch(r"slides/slide\d+\.xml", name):
+                    raise DocumentParseError("Invalid slide reference")
+                ordered.append("ppt/" + name)
+            if ordered:
+                if len(ordered) != len(set(ordered)):
+                    raise DocumentParseError("Duplicate slide reference")
+                slide_names = list(enumerate(ordered, 1))
         chunks: list[ParsedChunk] = []
         for slide_number, name in slide_names:
             root = _read_xml(archive, name)

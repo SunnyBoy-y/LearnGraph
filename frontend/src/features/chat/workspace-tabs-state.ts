@@ -4,12 +4,12 @@ import type { ArtifactCard } from '@/types/artifacts'
 import { tx } from '@/lib/i18n'
 
 export const workspaceToolLabels = {
-  get learning() { return translateUi("图谱", "Graph") }, get files() { return translateUi("会话文件", "Chat files") }, get capability() { return translateUi("能力成长", "Learning growth") }, get voice() { return translateUi("语音延迟", "Voice latency") },
+  get learning() { return translateUi("图谱", "Graph") }, get files() { return translateUi("会话文件", "Chat files") }, get notes() { return translateUi("学习笔记", "Notes") }, get capability() { return translateUi("能力成长", "Learning growth") }, get voice() { return translateUi("语音延迟", "Voice latency") },
 } as const
 export type WorkspaceTool = keyof typeof workspaceToolLabels
 
 const workspaceToolLabelsEn: Record<WorkspaceTool, string> = {
-  learning: 'Graph', files: 'Session files', capability: 'Capabilities', voice: 'Voice latency',
+  learning: 'Graph', files: 'Session files', notes: 'Notes', capability: 'Capabilities', voice: 'Voice latency',
 }
 
 export function getWorkspaceToolLabel(kind: WorkspaceTool): string {

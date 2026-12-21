@@ -169,6 +169,7 @@ describe('workspace tabs', () => {
     expect(within(launcher).getByRole('button', { name: '资料' })).toBeInTheDocument()
     expect(within(launcher).getByRole('button', { name: '产物' })).toBeInTheDocument()
     expect(within(launcher).getByRole('button', { name: '会话文件', exact: true })).toBeInTheDocument()
+    expect(within(launcher).getByRole('button', { name: '学习笔记', exact: true })).toBeInTheDocument()
     expect(createSession).not.toHaveBeenCalled()
 
     // Selecting 知识图谱 replaces the NewTabPage and activates the existing 图谱 tab
@@ -202,6 +203,16 @@ describe('workspace tabs', () => {
     await user.click(screen.getByRole('button', { name: '会话文件', exact: true }))
     expect(screen.getAllByRole('tab', { name: '会话文件' })).toHaveLength(1)
     await waitFor(() => expect(screen.getByRole('tab', { name: '会话文件', selected: true })).toBeVisible())
+  })
+
+  it('opens study notes as an independent tab from the launcher', async () => {
+    const user = userEvent.setup()
+    setup()
+    await user.click(screen.getByRole('button', { name: '打开工作台标签' }))
+    await user.click(screen.getByRole('button', { name: '学习笔记', exact: true }))
+    await waitFor(() => expect(screen.getByRole('tab', { name: '学习笔记', selected: true })).toBeVisible())
+    expect(screen.getByRole('tabpanel', { name: '学习笔记' })).toHaveTextContent('notes')
+    expect(screen.queryByRole('tab', { name: '新标签页' })).not.toBeInTheDocument()
   })
 
   it('renders the redesigned files subview without duplicate headings and filters by segmented tabs and sort', async () => {
@@ -254,6 +265,18 @@ describe('workspace tabs', () => {
     expect(await screen.findByRole('tab', { name: '侧边对话', selected: true })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: '新标签页' })).not.toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '图谱' })).toBeInTheDocument()
+  })
+
+  it('opens teach back with the current chat as source', async () => {
+    vi.mocked(createSession).mockResolvedValueOnce({ id: 'teach', title: '换我来讲' } as Awaited<ReturnType<typeof createSession>>)
+    const user = userEvent.setup()
+    setup()
+    await chooseSession(user, /换我来讲/)
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({
+      teach_back: true, resume_teach_back: true, parent_session_id: 'main', reference_session_id: 'main',
+    }))
+    await waitFor(() => expect(screen.getByRole('tab', { name: '换我来讲', selected: true })).toBeVisible())
+    expect(await screen.findByTestId('session-teach')).toBeVisible()
   })
 
   it('labels the main session, keeps independent drafts, and switches via tabs', async () => {

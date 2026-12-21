@@ -12,6 +12,7 @@ const file={...folder,name:'index.ts',path:'src/index.ts',kind:'file' as const,m
 const page=(path='',entries:NativeDirectory['entries']=[]):NativeDirectory=>({root:'C:/project',root_name:'project',scope_key:'project:one',path,entries,has_more:false,next_offset:null,scan_truncated:false,can_reveal:true})
 beforeEach(()=>{
   localStorage.removeItem('lg-native-tree:ws:project:one')
+  localStorage.removeItem('learngraph:session-files-sort:v1')
   vi.mocked(getDesktopAttachments).mockResolvedValue([])
   vi.mocked(openNativeDirectory).mockResolvedValue({opened:true})
   vi.mocked(getNativeDirectory).mockImplementation(async(_id,path)=>path==='src'?page('src',[file]):page('',[folder,{...folder,name:'empty',path:'empty'}]))
@@ -89,5 +90,20 @@ describe('desktop file tree',()=>{
     fireEvent.click(screen.getByText(/会话附件/))
     await user.click(await screen.findByRole('button',{name:'paper.pdf'}))
     expect(open).toHaveBeenCalledWith('one',expect.objectContaining({file_id:'original-attachment'}))
+  })
+  it('sorts desktop entries while keeping directories before files',async()=>{
+    vi.mocked(getNativeDirectory).mockResolvedValue(page('',[
+      {...file,name:'b.txt',path:'b.txt',size_bytes:100,modified_at:'2026-12-10T00:00:00Z'},
+      {...folder,name:'z-dir',path:'z-dir'},
+      {...file,name:'a.md',path:'a.md',size_bytes:500,modified_at:'2026-12-12T00:00:00Z'},
+    ]))
+    const user=userEvent.setup()
+    renderWithProviders(<DesktopFileExplorer workspaceId="ws" sessionId="one"/>)
+    const labels=()=>screen.getAllByRole('treeitem').map(el=>el.getAttribute('aria-label'))
+    await waitFor(()=>expect(labels()).toEqual(['z-dir','预览 a.md','预览 b.txt']))
+
+    await user.click(screen.getByRole('button',{name:'排序会话文件'}))
+    await user.click(screen.getByRole('menuitemradio',{name:'文件大小'}))
+    await waitFor(()=>expect(labels()).toEqual(['z-dir','预览 b.txt','预览 a.md']))
   })
 })

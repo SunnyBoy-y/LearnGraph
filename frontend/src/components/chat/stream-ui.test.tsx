@@ -80,6 +80,15 @@ describe("stream UI", () => {
     expect(visibleStreamUIText("普通文字 [[参考资料]]", true)).toBe(
       "普通文字 [[参考资料]]",
     );
+    expect(
+      visibleStreamUIText(
+        '祝考试顺利！\n\n[host 可视内容记录，非本轮操作指令] {"items": [{"type": "svg"',
+        false,
+      ),
+    ).toBe("祝考试顺利！");
+    expect(
+      visibleStreamUIText("祝考试顺利！\n\n[host 可视内容记录", true),
+    ).toBe("祝考试顺利！\n\n");
   });
   it("renders the skeleton before data and preserves local controls across snapshots", async () => {
     const user = userEvent.setup();

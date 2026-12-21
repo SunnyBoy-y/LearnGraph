@@ -69,6 +69,10 @@ class SessionCreateRequest(BaseModel):
     session_kind: Literal["main", "concept_branch", "side", "standalone"] | None = None
     memory_enabled: bool = False
     reference_session_id: str | None = Field(default=None, min_length=1, max_length=36)
+    teach_back: bool = False
+    resume_teach_back: bool = False
+    teach_back_instruction: str = Field(default="", max_length=12000)
+    teach_back_files: list[str] = Field(default_factory=list, max_length=24)
 
 
 class SessionUpdateRequest(BaseModel):

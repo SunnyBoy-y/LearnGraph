@@ -37,6 +37,7 @@ dependencies = [
   "httpcore>=1,<2",
   "pysilk-mod>=1.6.4,<2",
   "playwright>=1.49,<2",
+  "pymupdf==1.26.7",
 ]
 
 [project.optional-dependencies]
@@ -50,7 +51,6 @@ desktop-skills = [
   "odfpy==1.4.1",
   "openpyxl==3.1.5",
   "pandas==2.3.2",
-  "pymupdf==1.26.7",
   "python-pptx==1.0.2",
   "pyxlsb==1.0.10",
   "striprtf==0.0.29",

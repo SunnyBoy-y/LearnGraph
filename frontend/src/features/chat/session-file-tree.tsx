@@ -3,7 +3,14 @@ import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { Folder, FolderOpen } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import type { SessionFile } from "@/types/files";
-import { sessionFileKey, sessionFilePath } from "@/lib/session-files";
+import {
+  compareSessionFileNames,
+  compareSessionFiles,
+  DEFAULT_SESSION_FILE_SORT,
+  sessionFileKey,
+  sessionFilePath,
+  type SessionFileSort,
+} from "@/lib/session-files";
 
 interface FileDirectory {
   name: string;
@@ -12,11 +19,12 @@ interface FileDirectory {
   files: SessionFile[];
 }
 
-export function SessionFileTree({ files, renderFile, folders, renderFolderActions }: {
+export function SessionFileTree({ files, renderFile, folders, renderFolderActions, sort = DEFAULT_SESSION_FILE_SORT }: {
   files: SessionFile[];
   folders?: string[];
   renderFolderActions?: (path: string) => ReactNode;
   renderFile: (file: SessionFile, name: string) => ReactNode;
+  sort?: SessionFileSort;
 }) {
   useUiLocale();
   const root = useMemo(() => {
@@ -39,8 +47,9 @@ export function SessionFileTree({ files, renderFile, folders, renderFolderAction
   }, [files, folders]);
 
   function entries(directory: FileDirectory): ReactNode {
+    const locale = uiLocale();
     return <ul className="session-file-tree__entries">
-      {[...directory.directories.values()].sort((a, b) => a.name.localeCompare(b.name, uiLocale(), { numeric: true })).map(child => (
+      {[...directory.directories.values()].sort((a, b) => compareSessionFileNames(a.name, b.name, locale, sort.by === "name" ? sort.direction : "asc")).map(child => (
         <li key={`directory:${child.path}`}>
           {renderFolderActions?.(child.path.slice(1))}
           <details className="session-file-tree__directory">
@@ -53,7 +62,7 @@ export function SessionFileTree({ files, renderFile, folders, renderFolderAction
           </details>
         </li>
       ))}
-      {[...directory.files].sort((a, b) => sessionFilePath(a).localeCompare(sessionFilePath(b), uiLocale(), { numeric: true })).map(file => (
+      {[...directory.files].sort((a, b) => compareSessionFiles(a, b, sort, locale)).map(file => (
         <li key={`file:${sessionFileKey(file)}`}>{renderFile(file, sessionFilePath(file).split("/").at(-1) || file.filename)}</li>
       ))}
     </ul>;

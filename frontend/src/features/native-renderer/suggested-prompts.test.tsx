@@ -103,7 +103,9 @@ describe('native follow-up prompts use the original Web component and generation
     expect(screen.queryByText('接下来可以问')).toBeNull()
     vi.mocked(getSessionSuggestedPrompts).mockResolvedValue(batch())
     const options = vi.mocked(toast.error).mock.calls.at(-1)?.[1]
-    await act(async () => { (options?.action as { onClick: () => void }).onClick() })
+    const retry = options?.action as { onClick: () => void } | undefined
+    if (!retry) throw new Error('Missing retry action')
+    await act(async () => { retry.onClick() })
     await screen.findByRole('button', { name: '下一步如何练习？' })
     expect(generateSessionSuggestedPrompts).not.toHaveBeenCalled()
   })

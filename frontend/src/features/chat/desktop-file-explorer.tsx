@@ -8,11 +8,12 @@ import { Input } from '@/components/ui/input'
 import { createNativeFolder, performNativeFileAction, type NativeFileAction, getDesktopAttachments, getNativeDirectory, openNativeDirectory, type NativeDirectory, type NativeFileEntry } from '@/api/desktop-files'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
-import { tx, useI18n } from '@/lib/i18n'
+import { getLocale as uiLocale, tx, useI18n } from '@/lib/i18n'
 import { toast } from '@/lib/notifications'
-import { nativeSessionFile } from '@/lib/session-files'
+import { compareNativeEntries, compareSessionFiles, nativeSessionFile, type SessionFileSort } from '@/lib/session-files'
 import type { SessionFile } from '@/types/files'
 import { SessionFilePreview } from './session-file-preview'
+import { SessionFileSortMenu, useSessionFileSort } from './session-file-sort'
 import './desktop-file-explorer.css'
 
 function useDirectory(workspaceId:string,sessionId:string,path:string,hidden:boolean,enabled=true) {
@@ -58,6 +59,7 @@ type TreeState = {
   sessionId: string
   hidden: boolean
   expanded: Set<string>
+  sort: SessionFileSort
   confirmDelete: (entry: NativeFileEntry) => React.ReactNode
   toggle: (path: string) => void
   choose: (entry: NativeFileEntry) => void
@@ -83,7 +85,9 @@ function DirectoryRow({entry,depth,state}:{entry:NativeFileEntry;depth:number;st
   </li>
 }
 function DirectoryEntries({pages,state,depth}:{pages:NativeDirectory[];state:TreeState;depth:number}) {
-  return <>{pages.flatMap(page=>page.entries).map(entry=>entry.kind==='directory'
+  const locale=uiLocale()
+  const entries=pages.flatMap(page=>page.entries).sort((a,b)=>compareNativeEntries(a,b,state.sort,locale))
+  return <>{entries.map(entry=>entry.kind==='directory'
     ?<DirectoryRow key={entry.path} entry={entry} depth={depth} state={state}/>
     :<li role="none" key={entry.path}><button {...state.bindEntry(entry)} role="treeitem" aria-label={`${tx('预览','Preview')} ${entry.path}`}
       title={entry.path} className="desktop-tree-row" style={{paddingInlineStart:26+depth*16}} onClick={()=>state.choose(entry)}>
@@ -124,6 +128,7 @@ export function DesktopFileExplorer({workspaceId, sessionId, draftProjectId, onO
   const id = savedSessionId || (draftProjectId ? `project:${draftProjectId}` : '')
   const client=useQueryClient()
   const [hidden,setHidden]=useState(false)
+  const [sort,setSort]=useSessionFileSort()
   const root=useDirectory(workspaceId,id,'',hidden,Boolean(id))
   const reveal=useMutation({mutationFn:(path:string)=>path ? openNativeDirectory(id, path) : openNativeDirectory(id),
     onError:(error:Error)=>toast.error(error)})
@@ -221,7 +226,7 @@ export function DesktopFileExplorer({workspaceId, sessionId, draftProjectId, onO
   const renaming = dialog?.operation === 'rename'
   const invalidName = !name.trim() || /[<>:"/\\|?*]|[. ]$/.test(name)
   const nameUnchanged = dialog?.operation === 'rename' && name === dialog.entry.name
-  const state:TreeState={confirmDelete,bindEntry,workspaceId,sessionId:id,hidden,expanded,
+  const state:TreeState={confirmDelete,bindEntry,workspaceId,sessionId:id,hidden,expanded,sort,
     toggle:path=>setSaved(current=>{const paths=current.scope===storageKey?current.paths:[];return {scope:storageKey,paths:paths.includes(path)?paths.filter(p=>p!==path):[...paths,path].slice(-200)}}),
     choose:entry=>{const file=nativeSessionFile(entry);if(onOpenFile)onOpenFile(id,file);else setSelected(file)}}
   const metadata=root.data?.pages[0]
@@ -271,6 +276,7 @@ export function DesktopFileExplorer({workspaceId, sessionId, draftProjectId, onO
       <header className="right-rail-panel__header">
         <div className="right-rail-panel__heading"><strong>{tx('文件树','File tree')}</strong><small title={metadata?.root}>{metadata?.root_name}</small></div>
         <div className="flex shrink-0 gap-1">
+          <SessionFileSortMenu sort={sort} onChange={setSort}/>
           <Button size="icon-xs" variant="ghost" aria-label={tx('新建文件夹', 'New folder')} title={tx('新建文件夹', 'New folder')}
             disabled={!metadata?.can_reveal || action.isPending} onClick={() => promptName({operation: 'mkdir', path: ''})}><FolderPlus/></Button>
           <Button size="icon-xs" variant="ghost" disabled={!id||root.isError||!metadata?.can_reveal||reveal.isPending}
@@ -292,7 +298,7 @@ export function DesktopFileExplorer({workspaceId, sessionId, draftProjectId, onO
           {root.data.pages.some(page=>page.scan_truncated)?<li role="none" className="desktop-tree-note">{tx('目录过大，部分条目未显示。','This directory is too large. Some entries are not shown.')}</li>:null}
         </ul>}
       {savedSessionId?<details className="desktop-tree-attachments"><summary>{tx('会话附件','Conversation attachments')} ({attachments.data?.length??0})</summary>
-        {attachments.isError?<p className="desktop-tree-note">{tx('附件读取失败','Unable to read attachments')}</p>:attachments.data?.map(file=><button type="button" key={file.file_id??file.path??file.filename} className="desktop-tree-row" title={file.filename}
+        {attachments.isError?<p className="desktop-tree-note">{tx('附件读取失败','Unable to read attachments')}</p>:[...(attachments.data??[])].sort((a,b)=>compareSessionFiles(a,b,sort,uiLocale())).map(file=><button type="button" key={file.file_id??file.path??file.filename} className="desktop-tree-row" title={file.filename}
           onClick={()=>onOpenFile?onOpenFile(id,file):setSelected(file)}><FileText/><span>{file.filename}</span></button>)}
       </details>:null}
     </div>

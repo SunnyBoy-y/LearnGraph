@@ -74,6 +74,10 @@ export interface SubagentTaskPartData {
 }
 
 export interface SessionCreateRequest {
+  teach_back?: boolean
+  resume_teach_back?: boolean
+  teach_back_instruction?: string
+  teach_back_files?: string[]
   title?: string
   goal_id?: string | null
   graph_id?: string | null
@@ -411,8 +415,6 @@ export interface MessagePartStreamEvent {
   message_id: string
   part: MessagePart
 }
-
-export type MessagePartDeltaEvent = MessagePartStreamEvent
 
 export interface MessageCompletedEvent {
   event: 'message.completed'

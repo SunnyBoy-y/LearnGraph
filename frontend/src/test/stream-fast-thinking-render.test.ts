@@ -1,124 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { groupPartsForDisplay } from '@/features/chat/chat-message-parts'
+import { applyStreamUpdates } from '@/features/chat/chat-stream-updates'
 import type { Message, MessagePart } from '@/types/sessions'
-
-/**
- * 复制 chat-pages.tsx 中 appendPart 的核心合并逻辑（流式 delta 累积），
- * 用真实后端 SSE 事件序列（StubModelProvider 验证输出）驱动，
- * 验证极速/思考模式下文本 part 最终落在 answer body（而非思考链）。
- */
-function appendPart(
-  parts: MessagePart[],
-  incoming: MessagePart,
-): MessagePart[] {
-  const visibleParts =
-    incoming.type === 'image'
-      ? parts.filter((part) => part.data?.optimistic !== true)
-      : parts;
-  const index = visibleParts.findIndex((part) => part.id === incoming.id);
-  const nextContent =
-    typeof incoming.content === 'string'
-      ? incoming.content
-      : `${visibleParts[index]?.content ?? ''}${incoming.content_delta ?? ''}`;
-  if (index === -1)
-    return [
-      ...visibleParts,
-      {
-        ...incoming,
-        content: nextContent,
-        sequence:
-          typeof incoming.sequence === 'number'
-            ? incoming.sequence
-            : visibleParts.length,
-      },
-    ];
-  return visibleParts.map((part, partIndex) =>
-    partIndex === index
-      ? {
-          ...part,
-          ...incoming,
-          data: { ...(part.data ?? {}), ...(incoming.data ?? {}) },
-          content: nextContent,
-          sequence:
-            typeof incoming.sequence === 'number'
-              ? incoming.sequence
-              : (part.sequence ?? partIndex),
-        }
-      : part,
-  );
-}
-
-/** 修复后的解析：answer.started 边界字段从 data.payload 读取（真实后端位置）。 */
-const applyStreamUpdatesFixed = (
-  message: Message,
-  updates: Array<{ type?: string; part?: MessagePart; payload?: Record<string, unknown> }>,
-): Message =>
-  updates.reduce<Message>((current, data) => {
-    const eventType = data.type ?? '';
-    if (eventType === 'answer.started') {
-      const payload =
-        typeof data.payload === 'object' && data.payload !== null
-          ? data.payload
-          : {};
-      return {
-        ...current,
-        finalAnswerStarted: {
-          finalPartId:
-            typeof payload.final_part_id === 'string'
-              ? payload.final_part_id
-              : undefined,
-          boundarySequence:
-            typeof payload.boundary_sequence === 'number'
-              ? payload.boundary_sequence
-              : undefined,
-          thinkingDurationMs:
-            typeof payload.thinking_duration_ms === 'number'
-              ? payload.thinking_duration_ms
-              : undefined,
-        },
-      } as Message;
-    }
-    if (data.part) {
-      return {
-        ...current,
-        parts: appendPart(current.parts, data.part),
-      } as Message;
-    }
-    return current;
-  }, message);
-
-/** 修复前的解析：从顶层 data.final_part_id 读取（真实后端顶层没有该字段）。 */
-const applyStreamUpdatesBroken = (
-  message: Message,
-  updates: Array<{ type?: string; part?: MessagePart; payload?: Record<string, unknown> }>,
-): Message =>
-  updates.reduce<Message>((current, data) => {
-    const eventType = data.type ?? '';
-    const raw = data as Record<string, unknown>;
-    if (eventType === 'answer.started') {
-      return {
-        ...current,
-        finalAnswerStarted: {
-          finalPartId:
-            typeof raw.final_part_id === 'string'
-              ? raw.final_part_id
-              : undefined,
-          boundarySequence:
-            typeof raw.boundary_sequence === 'number'
-              ? raw.boundary_sequence
-              : undefined,
-        },
-      } as Message;
-    }
-    if (data.part) {
-      return {
-        ...current,
-        parts: appendPart(current.parts, data.part),
-      } as Message;
-    }
-    return current;
-  }, message);
 
 function message(overrides: Partial<Message> & { id: string }): Message {
   return {
@@ -136,7 +20,6 @@ function message(overrides: Partial<Message> & { id: string }): Message {
   }
 }
 
-/** 极速/思考模式真实 SSE 事件序列（verify_stream_fast_structured.py / verify_stream_thinking.py 输出）。 */
 function streamEvents(textId: string, reasoningId?: string) {
   const events: Array<{ type?: string; part?: MessagePart; payload?: Record<string, unknown> }> = [
     { type: 'part.started', part: { id: 'ack-persisted', type: 'acknowledgement', status: 'pending', content: '正在思考' } as MessagePart },
@@ -157,7 +40,40 @@ function streamEvents(textId: string, reasoningId?: string) {
   return events;
 }
 
-describe('极速/思考模式 answer.started 边界解析（payload 修复）', () => {
+describe('流式消息合并', () => {
+  it('重试时允许清空旧正文和元数据，后续增量保留原顺序', () => {
+    const text = { id: 'text', type: 'text', status: 'streaming' } as const
+    const initial = message({
+      id: 'reply',
+      parts: [{ ...text, sequence: 7, content: '旧内容', data: { stale: true } }],
+    })
+    const result = applyStreamUpdates(initial, [
+      { type: 'part.replaced', part: { ...text, content: '', data: { attempt: 2 } } },
+      { type: 'part.delta', part: { ...text, content_delta: '新内容', data: { kind: 'final_answer' } } },
+    ])
+    expect(result.parts[0].content).toBe('新内容')
+    expect(result.parts[0].sequence).toBe(7)
+    expect(result.parts[0].data).toEqual({ attempt: 2, kind: 'final_answer' })
+    expect(initial.parts[0].content).toBe('旧内容')
+    expect(initial.parts[0].data).toEqual({ stale: true })
+  })
+
+  it('收到真实图片时移除临时占位，保留其他消息片段', () => {
+    const initial = message({
+      id: 'reply',
+      parts: [
+        { id: 'intro', type: 'text', status: 'completed', content: '图示' },
+        { id: 'temp', type: 'image', status: 'pending', data: { optimistic: true } },
+      ],
+    })
+    const result = applyStreamUpdates(initial, [
+      { type: 'part.completed', part: { id: 'real', type: 'image', status: 'completed' } },
+    ])
+    expect(result.parts.map(part => part.id)).toEqual(['intro', 'real'])
+    expect(result.parts[0]).toBe(initial.parts[0])
+    expect(result.parts[1].sequence).toBe(1)
+  })
+
   it('旧事件缺失边界字段时，未分类的流式正文仍然可见', () => {
     const textId = 'text-record-id-bug';
     const assistant = message({
@@ -165,11 +81,9 @@ describe('极速/思考模式 answer.started 边界解析（payload 修复）', 
       parts: [{ id: 'temp-ack', type: 'acknowledgement', status: 'pending', content: '' }],
     });
 
-    const state = streamEvents(textId).reduce<Message>(
-      (current, event) => applyStreamUpdatesBroken(current, [event]),
-      assistant,
-    );
-    // 边界字段确实丢失
+    const state = applyStreamUpdates(assistant, streamEvents(textId).map((event) =>
+      event.type === 'answer.started' ? { type: event.type } : event,
+    ));
     expect(state.finalAnswerStarted?.finalPartId).toBeUndefined();
     expect(state.finalAnswerStarted?.boundarySequence).toBeUndefined();
 
@@ -184,17 +98,14 @@ describe('极速/思考模式 answer.started 边界解析（payload 修复）', 
     expect(answer?.kind === 'parts' ? answer.parts.some((p) => p.type === 'text' && p.content === '你好，世界') : false).toBe(true);
   })
 
-  it('修复后：从 payload 读取 → 边界有效 → 极速模式文本流式显示在 answer body', () => {
+  it('从 payload 读取边界，极速模式文本流式显示在正文', () => {
     const textId = 'text-record-id-1';
     const assistant = message({
       id: 'temp-assistant-1',
       parts: [{ id: 'temp-ack-1', type: 'acknowledgement', status: 'pending', content: '' }],
     });
 
-    const state = streamEvents(textId).reduce<Message>(
-      (current, event) => applyStreamUpdatesFixed(current, [event]),
-      assistant,
-    );
+    const state = applyStreamUpdates(assistant, streamEvents(textId));
     expect(state.finalAnswerStarted?.finalPartId).toBe(textId);
     expect(state.finalAnswerStarted?.boundarySequence).toBe(1);
     expect(state.finalAnswerStarted?.thinkingDurationMs).toBe(1234);
@@ -212,7 +123,7 @@ describe('极速/思考模式 answer.started 边界解析（payload 修复）', 
     expect(chain?.kind === 'chain' ? chain.parts.some((p) => p.type === 'text' && p.content === '你好，世界') : false).toBe(false);
   })
 
-  it('修复后：思考模式 reasoning 在 chain、文本流式显示在 answer body', () => {
+  it('思考模式将推理过程和流式正文分开显示', () => {
     const textId = 'text-record-id-2';
     const reasoningId = 'reasoning-record-id-2';
     const assistant = message({
@@ -220,10 +131,7 @@ describe('极速/思考模式 answer.started 边界解析（payload 修复）', 
       parts: [{ id: 'temp-ack-2', type: 'acknowledgement', status: 'pending', content: '' }],
     });
 
-    const state = streamEvents(textId, reasoningId).reduce<Message>(
-      (current, event) => applyStreamUpdatesFixed(current, [event]),
-      assistant,
-    );
+    const state = applyStreamUpdates(assistant, streamEvents(textId, reasoningId));
 
     const segments = groupPartsForDisplay(state.parts, {
       boundary: state.finalAnswerStarted,

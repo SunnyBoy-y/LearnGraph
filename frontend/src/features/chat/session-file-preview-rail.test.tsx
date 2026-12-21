@@ -141,9 +141,53 @@ describe("session file directory and preview", () => {
     expect(listSessionFiles).not.toHaveBeenCalled();
   });
 
+  it("inherits project files immediately for a new draft session in a project", async () => {
+    renderWithProviders(<SessionFilePreviewRail workspaceId="ws" sessionId="new" draftProjectId="proj-1" />);
+    await waitFor(() => expect(listSessionFiles).toHaveBeenCalledWith("project:proj-1"));
+    expect(await screen.findByRole("button", { name: "预览 package.json" })).toBeVisible();
+  });
+
   it("normalizes directory separators without inventing folders for attachments", () => {
     expect(sessionFilePath(file("a.txt", "src\\nested\\a.txt"))).toBe("src/nested/a.txt");
     expect(sessionFilePath(file("a.txt", "./src//a.txt"))).toBe("src/a.txt");
     expect(sessionFilePath(file("a.txt"))).toBe("a.txt");
+  });
+
+  it("sorts session files by name, time, size, and type and persists the selection", async () => {
+    localStorage.removeItem("learngraph:session-files-sort:v1");
+    vi.mocked(listSessionFiles).mockResolvedValue([
+      { ...file("alpha.txt"), size_bytes: 500, created_at: "2026-12-10T00:00:00Z" },
+      { ...file("beta.md"), size_bytes: 100, created_at: "2026-12-12T00:00:00Z" },
+      { ...file("gamma.csv"), size_bytes: 300, created_at: "2026-12-11T00:00:00Z" },
+    ]);
+    const user = userEvent.setup();
+    const view = renderWithProviders(<SessionFilePreviewRail workspaceId="ws" sessionId="one" />);
+    const names = () =>
+      screen
+        .getAllByRole("button", { name: /^预览 / })
+        .map((button) => button.getAttribute("aria-label")?.replace("预览 ", ""));
+
+    await waitFor(() => expect(names()).toEqual(["alpha.txt", "beta.md", "gamma.csv"]));
+
+    await user.click(screen.getByRole("button", { name: "排序会话文件" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "文件大小" }));
+    await waitFor(() => expect(names()).toEqual(["beta.md", "gamma.csv", "alpha.txt"]));
+
+    await user.click(screen.getByRole("button", { name: "排序会话文件" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "降序" }));
+    await waitFor(() => expect(names()).toEqual(["alpha.txt", "gamma.csv", "beta.md"]));
+
+    await user.click(screen.getByRole("button", { name: "排序会话文件" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "修改时间" }));
+    await waitFor(() => expect(names()).toEqual(["beta.md", "gamma.csv", "alpha.txt"]));
+
+    await user.click(screen.getByRole("button", { name: "排序会话文件" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "文件类型" }));
+    await waitFor(() => expect(names()).toEqual(["alpha.txt", "beta.md", "gamma.csv"]));
+
+    view.unmount();
+    renderWithProviders(<SessionFilePreviewRail workspaceId="ws" sessionId="one" />);
+    await waitFor(() => expect(names()).toEqual(["alpha.txt", "beta.md", "gamma.csv"]));
+    localStorage.removeItem("learngraph:session-files-sort:v1");
   });
 });

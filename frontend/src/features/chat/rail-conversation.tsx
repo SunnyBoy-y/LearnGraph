@@ -158,8 +158,10 @@ export function RailConversationMessage({
   thinkingChainDefaultOpen = false,
   interactive,
   renderPartAccessory,
+  userContent,
 }: {
   message: Message;
+  userContent?: ReactNode;
   onAction?: (action: TrustedComponentAction) => void | Promise<void>;
   onRetry?: (message: Message) => void;
   onOpenProviderSettings?: () => void;
@@ -182,7 +184,7 @@ export function RailConversationMessage({
       {!user || (message.content.trim() && message.content !== "[表情]") ? (
         <MessageContent className={user ? undefined : "message-reading-surface w-full gap-1 overflow-visible"} data-message-content>
           {user ? (
-            <p className="whitespace-pre-wrap break-words">{message.content}</p>
+            <p className="whitespace-pre-wrap break-words">{userContent ?? message.content}</p>
           ) : (
             <RailMessageContent message={message} onAction={onAction} thinkingChainDefaultOpen={thinkingChainDefaultOpen} interactive={interactive} renderPartAccessory={renderPartAccessory} />
           )}

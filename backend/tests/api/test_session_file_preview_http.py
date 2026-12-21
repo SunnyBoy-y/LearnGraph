@@ -142,6 +142,17 @@ def test_docker_project_file_actions(client, register_user, auth_headers, monkey
     assert item['filename'] == '笔记.txt' and item['file_id'] == file_id
     assert client.get(first.replace('project-tree', 'workspace-content'), headers=headers,
                       params={'path': item['path']}).content == b'hello'
+    # Draft sessions inside a project inherit the project's file list and tree before sending text.
+    project_files_res = client.get(f'/api/v1/projects/{project.id}/files', headers=headers)
+    assert project_files_res.status_code == 200
+    assert [f['file_id'] for f in project_files_res.json()] == [file_id]
+    project_tree_res = client.get(f'/api/v1/projects/{project.id}/files/project-tree', headers=headers)
+    assert project_tree_res.status_code == 200
+    assert project_tree_res.json()['folders'] == ['复习']
+    assert project_tree_res.json()['can_write'] is False
+    assert [f['file_id'] for f in project_tree_res.json()['files']] == [file_id]
+    assert client.get(f'/api/v1/projects/{project.id}/files/workspace-content', headers=headers,
+                      params={'path': item['path']}).content == b'hello'
 
 
 def test_large_jpeg_reduced_before_model_input(monkeypatch):

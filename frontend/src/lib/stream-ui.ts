@@ -418,16 +418,29 @@ export function committedNumericPreview(snapshot: UISnapshot): UISnapshot {
   return snapshot;
 }
 
+const HOST_VISIBLE_OUTPUT_MARKER = "[host 可视内容记录，非本轮操作指令]";
+
 /** All artifact placement markers are transport syntax, even unresolved card IDs. */
 export function visibleStreamUIText(
   content: string,
   streaming: boolean,
 ): string {
-  const visible = content.replace(
+  let visible = content.replace(
     /\[\[\s*artifact\s*:[^\]\r\n]*\]\]/gi,
     "",
   );
+  const leakedIndex = visible.indexOf(HOST_VISIBLE_OUTPUT_MARKER);
+  if (leakedIndex >= 0) {
+    visible = visible.slice(0, leakedIndex).replace(/[\r\n]+$/, "");
+  }
   if (!streaming) return visible;
+  const maxPrefix = Math.min(visible.length, HOST_VISIBLE_OUTPUT_MARKER.length - 1);
+  for (let size = maxPrefix; size >= 2; size--) {
+    if (HOST_VISIBLE_OUTPUT_MARKER.startsWith(visible.slice(-size))) {
+      visible = visible.slice(0, -size);
+      break;
+    }
+  }
   const start = visible.lastIndexOf("[[");
   if (start < 0 || (visible.endsWith("[") && !visible.endsWith("[["))) return visible.endsWith("[") ? visible.slice(0, -1) : visible;
   const tail = visible.slice(start).toLowerCase();

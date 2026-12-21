@@ -61,7 +61,7 @@ function assetUrl(module: string | { default: string }) {
   return typeof module === "string" ? module : module.default;
 }
 
-function loadPdfjs() {
+export function loadPdfjs() {
   if (!pdfjsPromise) {
     pdfjsPromise = Promise.all([
       import("pdfjs-dist"),
@@ -497,7 +497,8 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
   const [heights, setHeights] = useState<Record<number, number>>({});
   const [naturalWidth, setNaturalWidth] = useState<number>(0);
   const [surfaceWidth, setSurfaceWidth] = useState<number>(0);
-  const [scrollTop, setScrollTop] = useState(0);
+  const [, setScrollTop] = useState(0);
+  const latestScrollTop = useRef(0);
   const [height, setHeight] = useState(720);
   const pan = useRef<{ pointer: number; x: number; y: number; left: number; top: number } | undefined>(undefined);
   const [internalJump, setInternalJump] = useState<{ page: number }>();
@@ -543,6 +544,20 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
     }
     return left + 1;
   };
+  const lastPosition = previous.current;
+  const explicitJump = jumpTo && jumpTo !== lastPosition?.jump;
+  const linkedPage = internalJump !== lastInternalJump.current ? internalJump?.page : undefined;
+  const requested = !lastPosition || (pageNumber !== lastPosition.page && pageNumber !== visiblePage.current) || explicitJump || linkedPage;
+  const targetPage = linkedPage ?? pageNumber;
+  let viewportTop = latestScrollTop.current;
+  if (requested) {
+    const targetY = explicitJump ? jumpTo.rect?.y ?? 0 : 0;
+    viewportTop = offsets[targetPage - 1] + targetY * (offsets[targetPage] - offsets[targetPage - 1] - 20);
+  } else if (offsets !== lastPosition.offsets) {
+    const page = pageAt(latestScrollTop.current, lastPosition.offsets);
+    const fraction = (latestScrollTop.current - lastPosition.offsets[page - 1]) / (lastPosition.offsets[page] - lastPosition.offsets[page - 1]);
+    viewportTop = offsets[page - 1] + fraction * (offsets[page] - offsets[page - 1]);
+  }
   useLayoutEffect(() => {
     const element = surface.current;
     if (!element) return;
@@ -559,33 +574,26 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
   useLayoutEffect(() => {
     const element = surface.current;
     if (!element) return;
-    const last = previous.current;
     previous.current = { offsets, page: pageNumber, jump: jumpTo };
-    const explicitJump = jumpTo && jumpTo !== last?.jump;
-    const linkedPage = internalJump !== lastInternalJump.current ? internalJump?.page : undefined;
     lastInternalJump.current = internalJump;
-    const requested = !last || (pageNumber !== last.page && pageNumber !== visiblePage.current) || explicitJump || linkedPage;
+    element.scrollTop = viewportTop;
+    latestScrollTop.current = element.scrollTop;
     if (requested) {
-      const target = linkedPage ?? pageNumber;
-      const targetY = explicitJump ? jumpTo.rect?.y ?? 0 : 0;
-      element.scrollTop = offsets[target - 1] + targetY * (offsets[target] - offsets[target - 1] - 20);
-      visiblePage.current = target;
-      if (linkedPage) onVisiblePageChange?.(target);
-    } else if (offsets !== last.offsets) {
-      const page = pageAt(scrollTop, last.offsets);
-      const fraction = (scrollTop - last.offsets[page - 1]) / (last.offsets[page] - last.offsets[page - 1]);
-      element.scrollTop = offsets[page - 1] + fraction * (offsets[page] - offsets[page - 1]);
+      visiblePage.current = targetPage;
+      if (linkedPage) onVisiblePageChange?.(targetPage);
     }
     setScrollTop(element.scrollTop);
-  }, [offsets, pageNumber, jumpTo, internalJump, onVisiblePageChange]);
+  }, [offsets, pageNumber, jumpTo, internalJump, onVisiblePageChange, viewportTop, requested, targetPage, linkedPage]);
   const followLink = useCallback((page: number) => setInternalJump({ page }), []);
   const onPageSize = useCallback((page: number, naturalHeight: number) => {
     setHeights((current) => current[page] === naturalHeight ? current : { ...current, [page]: naturalHeight });
   }, []);
   const scrollFrameRef = useRef<number>(0);
   useEffect(() => () => cancelAnimationFrame(scrollFrameRef.current), []);
-  const first = Math.max(1, pageAt(scrollTop) - 1);
-  const last = Math.min(pdf.numPages, pageAt(scrollTop + height) + 1);
+  // Use the same anchored position for virtualization and the DOM scroll update.
+  // Old scroll pixels with new page heights would unmount the page during zoom.
+  const first = Math.max(1, pageAt(viewportTop) - 1);
+  const last = Math.min(pdf.numPages, pageAt(viewportTop + height) + 1);
   return (
     <div ref={surface} className="document-pdf-surface document-pdf-surface--continuous" data-theme={theme} data-tool={ink?.tool}
       onPointerDownCapture={event => {
@@ -615,6 +623,7 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
       onPointerCancel={event => { pan.current = undefined; delete event.currentTarget.dataset.panning; }}
       tabIndex={0} aria-label={translateUi("PDF 阅读区", "PDF reader")} onScroll={(event) => {
         const top = event.currentTarget.scrollTop;
+        latestScrollTop.current = top;
         const page = pageAt(top + Math.min(48, height / 4));
         if (page !== visiblePage.current) {
           visiblePage.current = page;
@@ -622,7 +631,7 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
         }
         cancelAnimationFrame(scrollFrameRef.current);
         scrollFrameRef.current = requestAnimationFrame(() => {
-          setScrollTop(top);
+          setScrollTop(latestScrollTop.current);
         });
       }}>
       <div className="relative min-w-full" style={{ height: offsets[pdf.numPages] + Math.max(0, height - 48) }}>

@@ -1,8 +1,7 @@
-import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n'
+import { tx as translateUi, getLocale as uiLocale } from '@/lib/i18n';
 import { runtimeUnavailableNotice } from "@/lib/execution-runtime";
 import { scheduleSessionRefresh } from "@/lib/session-refresh";
 import {
-  memo,
   useCallback,
   useEffect,
   useId,
@@ -12,11 +11,11 @@ import {
   useState,
   useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
-  type ReactNode,
 } from "react";
 import { motion } from "motion/react";
 import { MOTION_DURATION_MS, MOTION_EASE, usePrefersReducedMotion } from "@/lib/motion";
 import { captureWinterSend, launchWinterSend } from "@/lib/winter-send";
+import { WinterView } from "@/components/chat/winter-view";
 import { createPortal } from "react-dom";
 import { createUuid } from "@/lib/uuid";
 import { StickerPicker } from "@/components/chat/sticker-picker";
@@ -34,33 +33,21 @@ import { useMobileChatViewport } from "./use-mobile-chat-viewport";
 import "./mobile-chat-layout.css";
 import { useLiveChatMessages } from "./use-live-chat-messages";
 import { useComposerField, promoteComposerScope } from "./composer-session-state";
-import {
-  syncComposerTextareaHeight,
-  type ComposerCollapsedMetrics,
-} from "./composer-height";
+import { syncComposerTextareaHeight, type ComposerCollapsedMetrics } from "./composer-height";
 import { requestConfirmedStop, type StopState } from "./confirmed-cancellation";
 import { workspaceContextBridge } from "./workspace-context-bridge";
 import { WorkspaceContextBar } from "./workspace-context-bar";
-import {
-  useMutation,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUp,
   Bot,
   CalendarDays,
   Check,
-  ChevronLeft,
   ChevronDown,
-  ChevronRight,
   Copy,
   FilePlus2,
   FileText,
   GitBranch,
-  GitCompareArrows,
-  History,
   LayoutDashboard,
   ImageIcon,
   Languages,
@@ -68,7 +55,6 @@ import {
   LoaderCircle,
   Maximize2,
   Minimize2,
-  Camera,
   MessageSquareQuote,
   Mic,
   MoreHorizontal,
@@ -83,29 +69,21 @@ import {
   Sparkles,
   Square,
   Target,
-  TerminalSquare,
   X,
 } from "lucide-react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { TeachBackRail, requestsTeachBack } from "./teach-back/teach-back-rail";
 import { type SandboxAuthRequest } from "@/components/chat/sandbox-auth-dialog";
 import { ToolApprovalBar } from "@/components/chat/tool-approval-bar";
 import { CheckpointRewindDialog } from "@/components/chat/checkpoint-rewind-dialog";
-import { SandboxBuildProgress } from "@/components/shared/sandbox-build-progress";
-import { StreamStatsAction, StreamStatsBadge } from "@/components/chat/stream-stats-badge";
-import { RetryAnswerMenu, RetryMenuSettings } from "@/components/chat/retry-answer-menu";
+import { RetryMenuSettings } from "@/components/chat/retry-answer-menu";
 import { NativeModelSettingsContext } from "@/features/chat/native-widget-context";
-import {
-  FloatingMenuContent,
-  GenerationConfigMenu,
-  ModelSelector,
-} from "@/components/chat/generation-config";
+import { FloatingMenuContent, GenerationConfigMenu, ModelSelector } from "@/components/chat/generation-config";
 import {
   buildModelSelectorGroups,
   resolveHistoricalGenerationConfig,
   type GenerationConfig,
 } from "@/lib/generation-config";
-import { RetryDetailsBlock } from "@/components/chat/retry-details-block";
-import { TurnErrorNotice } from "@/components/chat/turn-error-notice";
 import { FollowUpPrompts } from "@/components/chat/suggested-prompts";
 import { MemoryOpeningSuggestions } from "./memory-opening-suggestions";
 import { ComposerActionMenu } from "./composer-action-menu";
@@ -124,27 +102,12 @@ import {
   requeueQueuedTurn,
   updateQueuedTurn,
 } from "@/api/queued-turns";
-import {
-  extractRetryAttemptsFromTrace,
-  mergeRetryEventIntoTrace,
-} from "@/features/chat/retry-attempts";
-import {
-  extractLastErrorFromTrace,
-  extractStructuredErrorFromEvent,
-} from "@/features/chat/turn-error";
-import {
-  beginStreamStats,
-  deltaTextOf,
-  recordStreamDelta,
-} from "@/features/chat/stream-stats";
-
+import { beginStreamStats, deltaTextOf, recordStreamDelta } from "@/features/chat/stream-stats";
 import { toast } from '@/lib/notifications';
 import { adaptivePollInterval, useNetworkQuality } from '@/lib/network-quality';
 import { ComposerFeedback, useComposerFeedback } from '@/components/chat/composer-feedback';
-import { CopyMessageAction, useCopyFeedback } from '@/components/shared/copy-feedback';
+import { useCopyFeedback } from '@/components/shared/copy-feedback';
 import { createStreamRenderQueue } from "@/features/chat/stream-render-queue";
-import { markStreamTextUpdate } from "@/lib/stream-text-epoch";
-
 import {
   ApiError,
   autoTitleSession,
@@ -153,16 +116,12 @@ import {
   cleanupDictation,
   closeSession,
   compactSessionContext,
-  confirmCompositeDraft,
   confirmGraphChangeSet,
   createSession,
-  createCompositeDraft,
   discoverProviderModels,
   generateSessionSuggestedPrompts,
   getAgentSandboxReadiness,
-  getCurrentUser,
   getGraph,
-  getSandboxBootstrapStatus,
   getMessageSnapshot,
   getSessionContextUsage,
   getSessionSuggestedPrompts,
@@ -171,7 +130,6 @@ import {
   listProviders,
   listGraphs,
   listProjects,
-  listSessionMessages,
   listSessionMessagesPage,
   listSettings,
   listFiles,
@@ -180,7 +138,6 @@ import {
   pollParseJob,
   rejectGraphChangeSet,
   retrySessionMessage,
-  startSandboxBootstrap,
   streamSessionMessage,
   undoGraphChangeSet,
   updateSession,
@@ -204,7 +161,11 @@ import { VoiceConversationNotice } from "@/features/voice/voice-conversation-not
 import { voiceSessionController } from "@/features/voice/voice-session-controller";
 import type { VoiceRenderUpdate } from "@/features/voice/voice-session-controller";
 import { hashFileSha256 } from "@/lib/file-hash";
-import { PREFILL_COMPOSER_EVENT, PREFILL_COMPOSER_READY_EVENT, PREFILL_COMPOSER_APPLIED_EVENT } from "@/features/mobile/PendingShareConsumer";
+import {
+  PREFILL_COMPOSER_EVENT,
+  PREFILL_COMPOSER_READY_EVENT,
+  PREFILL_COMPOSER_APPLIED_EVENT,
+} from "@/features/mobile/PendingShareConsumer";
 import { migrateThinkingPreference } from "@/lib/thinking-effort-migration";
 import { DictationBar } from "@/components/chat/dictation-bar";
 import { DictationFinishing, DictationOptions } from "@/components/chat/dictation-options";
@@ -224,26 +185,10 @@ import {
   LOCAL_TEXT_EXTENSIONS,
   nonAgentAttachmentBlockedMessage,
 } from "@/lib/chat-attachment-policy";
-import {
-  Conversation,
-  ConversationContent,
-  ConversationScrollButton,
-} from "@/components/ai-elements/conversation";
+import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { useConversationScrollController } from "@/features/chat/use-conversation-scroll-controller";
-import {
-  shouldCommitVoiceRender,
-  voiceRenderStartsSession,
-} from "@/features/voice/voice-render-policy";
-import {
-  mergeAdjacentVoiceUserMessages,
-  voiceActionsVisible,
-} from "@/features/voice/voice-rows";
-import {
-  Message as AiMessage,
-  MessageAction,
-  MessageActions,
-  MessageContent,
-} from "@/components/ai-elements/message";
+import { shouldCommitVoiceRender, voiceRenderStartsSession } from "@/features/voice/voice-render-policy";
+import { mergeAdjacentVoiceUserMessages } from "@/features/voice/voice-rows";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -264,11 +209,8 @@ import {
   PromptInputTextarea,
   type PromptInputMessage,
 } from "@/components/ai-elements/prompt-input";
-import { ChatStreamPartRenderer } from "@/components/chat/chat-stream-part-renderer";
-import { UserMessageParts } from "@/components/chat/user-message-parts";
 import {
   dataUrlToFile,
-  isNativeApp,
   takePhoto,
   startReplyVibration,
   stopReplyVibration,
@@ -276,32 +218,18 @@ import {
   celebration,
   chime as nativeChime,
 } from "@/lib/native-bridge";
-import { AnswerParts } from "@/components/chat/answer-parts";
-import {
-  PartUIStateProvider,
-  patchMessagesUIState,
-} from "@/lib/part-ui-state";
+import { PartUIStateProvider, patchMessagesUIState } from "@/lib/part-ui-state";
 import type { TrustedComponentAction } from "@/components/chat/trusted-component-renderer";
+import { locateSelectionInContent } from "@/features/chat/text-selection";
 import {
-  readVoiceCaptionParts,
-  VoiceCaptions,
-} from "@/components/chat/voice-captions";
-import {
-  locateSelectionInContent,
-  selectionToolbarPoint,
-} from "@/features/chat/text-selection";
-import {
-  decorateSelectionExplanationMarks,
   listSelectionExplanations,
   openSelectionExplanation,
   selectionExplanationRecordsEventName,
-  splitTextWithSelectionMarks,
   type SelectionExplanationRecord,
 } from "@/features/chat/selection-explanation";
 import {
   computeTranslationPopoverPosition,
   createSelectionTranslationId,
-  decorateSelectionTranslationMarks,
   listSelectionTranslations,
   removeSelectionTranslation,
   runSelectionTranslationRequest,
@@ -316,7 +244,11 @@ import {
   markSessionTouched,
   markSessionViewed,
 } from "@/lib/session-activity";
-import { ConditionalSessionTimeline, readVisibleSessionTimeline, timelinePollInterval } from "@/lib/session-timeline-sync";
+import {
+  ConditionalSessionTimeline,
+  readVisibleSessionTimeline,
+  timelinePollInterval,
+} from "@/lib/session-timeline-sync";
 import {
   abortSessionStream,
   clearSessionStream,
@@ -327,27 +259,8 @@ import {
   setSessionStreamMessageId,
   subscribeSessionStreams,
 } from "@/lib/session-streams";
-import {
-  PageFrame,
-  PageIntro,
-  SectionHeading,
-  StatePill,
-  Surface,
-} from "@/components/shared/page-elements";
-import { ExpandableContent } from "@/components/shared/expandable-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import {
   Dialog,
   DialogContent,
@@ -359,13 +272,7 @@ import {
 import { ChatComposerBody, ChatComposerEnd, ChatComposerStart } from "./composer-input-layout";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { FileRecord } from "@/types/files";
 import {
   isDashscopeProvider,
@@ -425,7 +332,6 @@ import {
   CHAT_ASR_HOTWORDS_SETTING_KEY,
   CHAT_AUTO_TITLE_MODEL_SETTING_KEY,
   CHAT_DICTATION_CLEANUP_MODEL_SETTING_KEY,
-  CHAT_DICTATION_CLEANUP_SETTING_KEY,
   CHAT_SUGGESTED_PROMPTS_MODEL_SETTING_KEY,
 } from "@/lib/workspace-settings";
 import type { AsrHotword } from "@/lib/workspace-settings";
@@ -441,27 +347,10 @@ import {
 } from "@/lib/session-goal-mode";
 import { cn } from "@/lib/utils";
 import { matchesSessionLearningNode } from "@/lib/learning-node-binding";
-import {
-  workspaceQueryKey,
-} from "@/lib/query-keys";
+import { workspaceQueryKey } from "@/lib/query-keys";
 import { useSessionNeighborhood } from "@/lib/session-queries";
-import {
-  groupPartsForDisplay,
-  finalAnswerUpdate,
-  isReasoningTextPart,
-  orderedMessageParts,
-  thinkingDurationSeconds,
-  toolCallCount,
-} from "@/features/chat/chat-message-parts";
-import { messageCopyText } from "@/features/chat/message-copy";
-import { ThinkingChain } from "@/components/chat/thinking-chain";
-import { MessageReading } from "@/components/chat/message-reading";
 import { ConversationReplyOutline } from "@/components/chat/conversation-reply-outline";
-import { ReasoningSummaryRow } from "@/components/chat/reasoning-summary-row";
-import {
-  GoalSetupConversation,
-  useGoalSetupFlow,
-} from "@/features/goals/goal-chat-flow";
+import { GoalSetupConversation, useGoalSetupFlow } from "@/features/goals/goal-chat-flow";
 import type { Goal } from "@/types/goals";
 import type { Graph } from "@/types/graphs";
 import type {
@@ -472,8 +361,55 @@ import type {
   MessageSelectionContext,
   MessageSnapshot,
   Session,
-  SessionMessageStreamData,
 } from "@/types/sessions";
+import { usePhoneLayout, useHorizontalDragScroll } from "./chat-viewport";
+import {
+  type ImChannelStatusPayload,
+  ImChannelSessionBanner,
+  SandboxReadinessNotice,
+} from "./chat-session-notices";
+import { ConversationJumpNav, ConversationQuickActions } from "./conversation-quick-actions";
+import {
+  type BrowserSpeechRecognition,
+  type DictationCleanupSession,
+  extractHotwordCandidates,
+  dictationCleanupActive,
+  DICTATION_CLEANUP_MAX_CHUNK_CHARS,
+  DICTATION_CLEANUP_CONTEXT_CHARS,
+  DICTATION_CLEANUP_MAX_FAILURES,
+  resetDictationFinal,
+  dedupeDictationFinal,
+  type BrowserSpeechRecognitionConstructor,
+  shouldFallbackEnableDictationCleanup,
+} from "./chat-dictation";
+import { applyStreamUpdates, streamEventType, isMessagePart, streamData } from "./chat-stream-updates";
+import {
+  type StreamConnectionNotice,
+  streamEventFailure,
+  DEFAULT_STREAM_RECONNECTS,
+  streamErrorDetail,
+  waitForStreamReconnect,
+  STREAM_RECONNECT_DELAYS_MS,
+} from "./stream-reconnect";
+import { StreamConnectionFeedback } from "./stream-connection";
+import {
+  findPersistedUserTwin,
+  findOptimisticCounterpart,
+  isVoiceTrace,
+  TERMINAL_MESSAGE_STATUSES,
+  IN_FLIGHT_MESSAGE_STATUSES,
+  confirmedSessionMessages,
+  mergeMessageIntoCache,
+} from "./chat-message-cache";
+import { type TextSelectionMenu, readTextSelection, selectionRequestContext } from "./chat-text-selection";
+import {
+  type MessageVersionNavigation,
+  LazyMessageMount,
+  UserMessage,
+  AssistantMessage,
+} from "./conversation-messages";
+
+export { VersionsPage } from "./versions-page";
 
 type ChatStatus = "ready" | "submitted" | "streaming" | "error";
 type GraphAction = NonNullable<MessageCreateRequest["graph_action"]>;
@@ -562,566 +498,6 @@ type LearningNodeContext = {
   sessionId?: string;
 };
 
-type TextSelectionMenu = MessageSelectionContext & {
-  /** False when the browser selection could not be mapped onto durable content. */
-  contentMatched: boolean;
-  left: number;
-  occurrenceIndex: number;
-  top: number;
-};
-
-type ConversationJumpItem = {
-  id: string;
-  label: string;
-  branch: boolean;
-  active: boolean;
-};
-type ConversationBranchLink = { id: string; label: string; active: boolean };
-
-/** Matches the phone breakpoint used by the workspace CSS (index.css). */
-const PHONE_LAYOUT_QUERY = "(max-width: 1024px)";
-
-function usePhoneLayout() {
-  const [isPhone, setIsPhone] = useState(
-    () => isNativeApp() || window.matchMedia(PHONE_LAYOUT_QUERY).matches,
-  );
-  useEffect(() => {
-    // APK 内强制手机布局：不跟随窗口宽度变化
-    if (isNativeApp()) {
-      setIsPhone(true);
-      return;
-    }
-    const query = window.matchMedia(PHONE_LAYOUT_QUERY);
-    const update = () => setIsPhone(query.matches);
-    update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-  return isPhone;
-}
-
-/**
- * Mouse drag-to-scroll for horizontally overflowing rows (e.g. the composer
- * capability toolbar). Touch keeps its native swipe, and the handlers are
- * inert when the row fits — so ordinary clicks on the row's buttons keep
- * working. While an overflow exists the element gets `data-draggable="true"`
- * (grab cursor affordance); during an active drag it gets `is-drag-scrolling`.
- *
- * Deliberately NOT using pointer capture: capture retargets the click derived
- * from a tap to the capture element, breaking plain clicks on the row's
- * buttons. Instead we track the drag with window-level listeners, which keeps
- * taps on the button target and still lets the drag follow the cursor even
- * when it drifts outside the row. The click that follows a real drag is
- * suppressed via a flag consumed in capture phase (only a click matching the
- * drag — release over the same button or inside the row — passes through it).
- */
-function useHorizontalDragScroll<T extends HTMLElement>() {
-  const ref = useRef<T | null>(null);
-  const drag = useRef<{
-    pointerId: number;
-    startX: number;
-    startScrollLeft: number;
-  } | null>(null);
-  const suppressClick = useRef(false);
-  /** Clears the suppression flag shortly after a drag that produced no
-   *  derived click, so a later click on a toolbar button is not eaten. */
-  const resetSuppressTimer = useRef<number | null>(null);
-  const bound = useRef<{
-    move: (event: PointerEvent) => void;
-    up: (event: PointerEvent) => void;
-  } | null>(null);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const update = () => {
-      el.dataset.draggable =
-        el.scrollWidth > el.clientWidth + 1 ? "true" : "false";
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => {
-      observer.disconnect();
-      if (bound.current) {
-        window.removeEventListener("pointermove", bound.current.move);
-        window.removeEventListener("pointerup", bound.current.up);
-        window.removeEventListener("pointercancel", bound.current.up);
-        bound.current = null;
-      }
-      if (resetSuppressTimer.current !== null) {
-        window.clearTimeout(resetSuppressTimer.current);
-        resetSuppressTimer.current = null;
-      }
-    };
-  }, []);
-
-  const stopDrag = useCallback(() => {
-    if (!bound.current) return;
-    window.removeEventListener("pointermove", bound.current.move);
-    window.removeEventListener("pointerup", bound.current.up);
-    window.removeEventListener("pointercancel", bound.current.up);
-    bound.current = null;
-    drag.current = null;
-    if (ref.current) ref.current.classList.remove("is-drag-scrolling");
-    // The derived click (if any) fires in the same task as pointerup and
-    // consumes the flag via onClickCapture; anything later must pass.
-    if (resetSuppressTimer.current !== null) {
-      window.clearTimeout(resetSuppressTimer.current);
-    }
-    resetSuppressTimer.current = window.setTimeout(() => {
-      suppressClick.current = false;
-      resetSuppressTimer.current = null;
-    }, 250);
-  }, []);
-
-  const onPointerDown = useCallback(
-    (event: React.PointerEvent<T>) => {
-      if (event.pointerType !== "mouse" || event.button !== 0) return;
-      const el = ref.current;
-      if (!el || el.scrollWidth <= el.clientWidth + 1) return;
-      suppressClick.current = false;
-      drag.current = {
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        startScrollLeft: el.scrollLeft,
-      };
-      el.classList.add("is-drag-scrolling");
-      const move = (native: PointerEvent) => {
-        const state = drag.current;
-        const target = ref.current;
-        if (!state || !target || native.pointerId !== state.pointerId) return;
-        const dx = native.clientX - state.startX;
-        if (Math.abs(dx) > 4) suppressClick.current = true;
-        target.scrollLeft = state.startScrollLeft - dx;
-        if (native.cancelable) native.preventDefault();
-      };
-      const up = (native: PointerEvent) => {
-        if (native.pointerId !== drag.current?.pointerId) return;
-        stopDrag();
-      };
-      bound.current = { move, up };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", up);
-      window.addEventListener("pointercancel", up);
-    },
-    [stopDrag],
-  );
-
-  const onClickCapture = useCallback((event: React.MouseEvent<T>) => {
-    if (!suppressClick.current) return;
-    suppressClick.current = false;
-    event.preventDefault();
-    event.stopPropagation();
-  }, []);
-
-  return { ref, onPointerDown, onClickCapture };
-}
-
-function SandboxReadinessNotice({ workspaceId }: { workspaceId: string }) {
-  useUiLocale();
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-  const readiness = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "agent-sandbox-readiness"),
-    queryFn: getAgentSandboxReadiness,
-    refetchInterval: (query) =>
-      adaptivePollInterval(query.state.data?.available === false ? 5_000 : false),
-  });
-  const bootstrap = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "sandbox-bootstrap-status"),
-    queryFn: getSandboxBootstrapStatus,
-    // Banner also needs bootstrap state when the daemon is reachable but the
-    // runner image is not initialized (readiness probe only pings Docker).
-    enabled: readiness.data?.backend_id !== "desktop" && (
-      readiness.data?.code === "sandbox_backend_unavailable" ||
-      readiness.data?.available === true),
-    refetchInterval: (query) =>
-      adaptivePollInterval(query.state.data?.active_job ? 1_500 : false),
-  });
-  const initialize = useMutation({
-    mutationFn: startSandboxBootstrap,
-    onSuccess: (result) => {
-      setConfirmOpen(false);
-      if (!result.accepted && result.error_message) {
-        toast.error(translateUi("沙箱初始化未启动", "Sandbox initialization did not start"), {
-          description: result.error_message,
-        });
-        return;
-      }
-      toast.info(translateUi("正在准备运行环境", "Preparing the runtime"));
-      queryClient.setQueryData(
-        workspaceQueryKey(workspaceId, "sandbox-bootstrap-status"),
-        result.status,
-      );
-      void queryClient.invalidateQueries({
-        queryKey: workspaceQueryKey(workspaceId, "sandbox-bootstrap-status"),
-      });
-    },
-    onError: (error) =>
-      toast.error(translateUi("沙箱初始化失败", "Sandbox initialization failed"), {
-        description: error instanceof Error ? error.message : translateUi("请稍后重试", "Please try again later"),
-      }),
-  });
-  const currentUser = useQuery({
-    queryKey: ["auth-me"],
-    queryFn: getCurrentUser,
-    staleTime: 5 * 60_000,
-  });
-  const isAdmin = Boolean(currentUser.data?.is_system_admin);
-
-  useEffect(() => {
-    if (!bootstrap.data?.image_ready) return;
-    void queryClient.invalidateQueries({
-      queryKey: workspaceQueryKey(workspaceId, "agent-sandbox-readiness"),
-    });
-  }, [bootstrap.data?.image_ready, queryClient, workspaceId]);
-
-  if (
-    dismissed ||
-    readiness.data?.backend_id === "desktop" ||
-    !readiness.data ||
-    (readiness.data.code !== "sandbox_backend_unavailable" &&
-      !(readiness.data.available && bootstrap.data && !bootstrap.data.image_ready))
-  )
-    return null;
-
-  const status = bootstrap.data;
-  const dockerMissing = status?.docker_installed === false;
-  const dockerStopped =
-    status?.docker_installed === true && status.docker_reachable === false;
-  const needsInitialization =
-    status?.docker_reachable === true && status.image_ready === false;
-  const activeJob = status?.active_job;
-  const memberGateRestricted = status?.member_bootstrap_allowed === false;
-  const canTriggerInit = !memberGateRestricted || isAdmin;
-  const title = dockerMissing
-    ? translateUi("服务器执行环境尚未就绪", "Server execution environment is not ready")
-    : dockerStopped
-      ? translateUi("服务器执行服务未启动", "Server execution service is not running")
-      : activeJob
-        ? translateUi("正在初始化智能体沙箱", "Initializing agent sandbox")
-        : needsInitialization
-          ? translateUi("智能体沙箱尚未初始化", "Agent sandbox is not initialized")
-          : translateUi("智能体沙箱暂不可用", "Agent sandbox is unavailable");
-  const description = dockerMissing
-    ? translateUi("部署服务器未检测到 Docker 执行环境，请联系工作区管理员配置。无需在浏览器所在的设备上安装 Docker；对话仍可继续。", "The deployment server has no Docker execution environment. Ask a workspace administrator to configure it. Docker is not required on your browser device; chat is still available.")
-    : dockerStopped
-      ? translateUi("部署服务器的 Docker 引擎当前不可达，请联系工作区管理员检查服务状态。文件与代码执行暂不可用，对话仍可继续。", "The deployment server's Docker engine is unreachable. Ask a workspace administrator to check it. File and code execution are unavailable; chat is still available.")
-      : activeJob
-        ? ""
-        : needsInitialization
-          ? canTriggerInit
-            ? translateUi("已检测到可用的 Docker。是否现在构建并初始化智能体沙箱？首次初始化可能需要几分钟。未初始化前，沙箱工具不可用，但智能体对话仍可发送。", "Docker is ready. Build and initialize the agent sandbox now? The first initialization may take a few minutes. Agent chat is available even without sandbox tools.")
-            : translateUi("已检测到可用的 Docker，但当前账号暂未被允许初始化沙箱。请联系工作区管理员在沙箱设置中开启「允许普通成员初始化沙箱」。", "Docker is ready, but this account cannot initialize the sandbox. Ask a workspace administrator to allow members to initialize it in sandbox settings.")
-          : readiness.data.message;
-
-  return (
-    <>
-      <div
-        className="mb-2 flex w-full flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-950 shadow-sm dark:border-amber-800 dark:bg-amber-950/45 dark:text-amber-100 sm:flex-row sm:items-center"
-        role="alert"
-      >
-        <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-amber-200/70 dark:bg-amber-900">
-          <TerminalSquare className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold">{title}</p>
-          {description ? (
-            <p className="mt-0.5 text-xs leading-5 opacity-85">{description}</p>
-          ) : null}
-          {activeJob ? (
-            <SandboxBuildProgress
-              className="mt-2"
-              job={activeJob}
-              tone="amber"
-            />
-          ) : null}
-        </div>
-        <div className="flex shrink-0 flex-wrap gap-2">
-          {needsInitialization && !activeJob && canTriggerInit ? (
-            <Button
-              disabled={initialize.isPending || !status?.can_initialize}
-              onClick={() => setConfirmOpen(true)}
-              size="xs"
-            >
-              <TerminalSquare className="size-3.5" />
-              {translateUi("立即初始化", "Initialize now")}
-            </Button>
-          ) : null}
-          <Button
-            onClick={() =>
-              navigate(`/w/${workspaceId}/settings/extensions?tab=sandbox`)
-            }
-            size="xs"
-            variant="outline"
-          >
-            <Settings2 className="size-3.5" />
-            {translateUi("前往沙箱设置", "Open sandbox settings")}
-          </Button>
-          <Button
-            aria-label={translateUi("关闭沙箱提醒", "Dismiss sandbox notice")}
-            onClick={() => setDismissed(true)}
-            size="icon-xs"
-            variant="ghost"
-          >
-            <X className="size-3.5" />
-          </Button>
-        </div>
-      </div>
-      <AlertDialog onOpenChange={setConfirmOpen} open={confirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{translateUi("初始化智能体沙箱？", "Initialize agent sandbox?")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {translateUi("LearnGraph 将使用本机 Docker 构建并登记隔离运行镜像。首次构建需要下载基础镜像，可能需要几分钟。", "LearnGraph will use local Docker to build and register an isolated runtime image. The first build downloads base images and may take a few minutes.")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{translateUi("暂不初始化", "Not now")}</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={initialize.isPending}
-              onClick={() => initialize.mutate()}
-            >
-              {initialize.isPending ? translateUi("正在启动…", "Starting…") : translateUi("同意并初始化", "Agree and initialize")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
-  );
-}
-
-type ImChannelStatusPayload = {
-  configured?: boolean;
-  connected?: boolean;
-  bound?: boolean;
-  connection_status?: string | null;
-  session_expired?: boolean;
-  last_error?: string | null;
-  preferred_provider_id?: string | null;
-  preferred_model_id?: string | null;
-  active_reply_in_progress?: boolean;
-};
-
-function ImChannelSessionBanner({
-  channel,
-  workspaceId,
-  externalGenerating = false,
-}: {
-  channel: "wechat" | "feishu";
-  workspaceId: string;
-  externalGenerating?: boolean;
-}) {
-  useUiLocale();
-  const navigate = useNavigate();
-  const statusQuery = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "im-channel-status", channel),
-    queryFn: () =>
-      apiClient.get<ImChannelStatusPayload>(
-        channel === "wechat" ? "/im/wechat" : "/im/feishu",
-      ),
-    staleTime: 15_000,
-    refetchInterval: (query) =>
-      query.state.data?.active_reply_in_progress || externalGenerating
-        ? 2_500
-        : 30_000,
-    retry: false,
-  });
-
-  const channelName = channel === "wechat" ? translateUi("微信", "WeChat") : translateUi("飞书", "Feishu");
-  const label = translateUi("{v0} · 学习助手", "{v0} · Learning assistant", { v0: String(channelName) });
-  const data = statusQuery.data;
-  let statusBadge = translateUi("检查连接中", "Checking connection");
-  let statusTone =
-    "bg-muted text-muted-foreground border-border/70";
-  if (statusQuery.isError) {
-    statusBadge = translateUi("状态获取失败", "Failed to load status");
-    statusTone =
-      "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20";
-  } else if (statusQuery.isSuccess && data) {
-    if (data.session_expired) {
-      statusBadge = translateUi("登录已失效", "Login expired");
-      statusTone =
-        "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20";
-    } else if (!data.connected || !data.bound) {
-      statusBadge = translateUi("未连接", "Disconnected");
-      statusTone =
-        "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20";
-    } else if (
-      data.connection_status === "retrying" ||
-      data.connection_status === "error"
-    ) {
-      statusBadge = translateUi("重连中", "Reconnecting");
-      statusTone =
-        "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20";
-    } else {
-      statusBadge = translateUi("已连接", "Connected");
-      statusTone =
-        "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20";
-    }
-  }
-
-  const showLastError = Boolean(
-    statusQuery.isSuccess &&
-      data?.last_error &&
-      (data.session_expired ||
-        !data.connected ||
-        data.connection_status === "retrying" ||
-        data.connection_status === "error"),
-  );
-  const showGenerating = Boolean(
-    data?.active_reply_in_progress || externalGenerating,
-  );
-
-  return (
-    <div
-      className="shrink-0 border-b border-border/60 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80"
-      data-testid="im-channel-session-banner-bar"
-    >
-      <div className="mx-auto w-full max-w-[var(--chat-rail-max-width,48rem)] px-3 py-2 sm:px-6">
-        <div
-          className="flex flex-col gap-1 rounded-xl border border-border/70 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
-          data-testid="im-channel-session-banner"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                <Bot className="size-3.5 text-primary" />
-                {label}
-              </span>
-              <span
-                className={cn(
-                  "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium",
-                  statusTone,
-                )}
-              >
-                {statusBadge}
-              </span>
-              {showGenerating ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
-                  <LoaderCircle className="size-3 animate-spin" />
-                  {channelName}{translateUi("端正在生成回复…", " is generating a response…")}
-                </span>
-              ) : null}
-              {data?.preferred_model_id ? (
-                <span
-                  className="max-w-[14rem] truncate rounded-md bg-background/70 px-1.5 py-0.5 text-[11px] text-muted-foreground"
-                  title={translateUi("IM 端当前模型：{v0}", "Current IM model: {v0}", { v0: String(data.preferred_model_id) })}
-                >
-                  {translateUi("IM 模型：", "IM model: ")}{data.preferred_model_id}
-                </span>
-              ) : null}
-              <span className="min-w-0">
-                {translateUi("此会话同步自", "This conversation is synced from ")}{channelName}{translateUi("，网页端发送的新消息不会推送到", ". Messages sent here are not pushed to the ")}{channelName}{translateUi("客户端。", " client.")}
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {statusQuery.isError ? (
-                <Button
-                  onClick={() => void statusQuery.refetch()}
-                  size="xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  {translateUi("重试", "Retry")}
-                </Button>
-              ) : null}
-              <Button
-                onClick={() =>
-                  navigate(`/w/${workspaceId}/channels`)
-                }
-                size="xs"
-                type="button"
-                variant="ghost"
-              >
-                {translateUi("打开渠道中心", "Open channels")}
-              </Button>
-              <Button
-                onClick={() =>
-                  navigate(`/w/${workspaceId}/settings/extensions?tab=im`)
-                }
-                size="xs"
-                type="button"
-                variant="ghost"
-              >
-                <Settings2 className="size-3" />
-                {translateUi("渠道设置", "Channel settings")}
-              </Button>
-            </div>
-          </div>
-          {showLastError ? (
-            <p className="text-[11px] text-rose-600 dark:text-rose-400">
-              {data?.last_error}
-            </p>
-          ) : null}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ConversationJumpNav({
-  items,
-  branches = [],
-  onJump,
-  onBranchJump,
-}: {
-  items: ConversationJumpItem[];
-  branches?: ConversationBranchLink[];
-  onJump: (id: string) => void;
-  onBranchJump: (id: string) => void;
-}) {
-  useUiLocale();
-  if (!items.length && !branches.length) return null;
-  return (
-    <nav
-      aria-label={translateUi("对话快速跳转", "Jump to a conversation")}
-      className="conversation-jump-nav"
-    >
-      <div className="conversation-jump-nav__handle" aria-hidden="true">
-        {items.map((item) => (
-          <span className={item.active ? "is-active" : undefined} key={item.id} />
-        ))}
-      </div>
-      <div className="conversation-jump-nav__panel">
-        <p>{translateUi("本次问答", "This exchange")}</p>
-        <div className="conversation-jump-nav__list">
-          {items.map((item, index) => (
-            <button
-              aria-current={item.active ? "location" : undefined}
-              key={item.id}
-              onClick={() => onJump(item.id)}
-              type="button"
-            >
-              <span>{index + 1}</span>
-              <strong>{item.label}</strong>
-              {item.branch ? <GitBranch aria-label={translateUi("分支问答", "Branch exchange")} role="img" /> : null}
-            </button>
-          ))}
-        </div>
-        {branches.length ? (
-          <div className="conversation-jump-nav__branches">
-            {branches.map((branch) => (
-              <button
-                aria-current={branch.active ? "page" : undefined}
-                key={branch.id}
-                onClick={() => onBranchJump(branch.id)}
-                type="button"
-              >
-                <strong>{branch.label}</strong>
-                <GitBranch aria-label={translateUi("分支会话", "Branch conversation")} role="img" />
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </div>
-    </nav>
-  );
-}
-
 type ComposerCommandId =
   | "goal"
   | "long-goal"
@@ -1136,18 +512,6 @@ type ComposerCommandId =
   | "usage";
 
 const LEARNING_NODE_CONTEXT_STORAGE_KEY = "learngraph:active-learning-node";
-const TERMINAL_MESSAGE_STATUSES = [
-  "completed",
-  "failed",
-  "cancelled",
-  // A non-terminal-yet-parked state: the backend process restarted after a
-  // checkpoint, the durable partial is preserved, and the task can be resumed
-  // (batch 2) or retried. It is treated as terminal for stream polling so a
-  // parked `interrupted` message does not trigger phantom 400ms replay, but the
-  // UI renders a "已中断（后端重启）" affordance + retry button instead of error.
-  "interrupted",
-] as const;
-const IN_FLIGHT_MESSAGE_STATUSES = ["pending", "submitted", "streaming"] as const;
 
 /** Default composer draft when a learning node becomes the active context. */
 function learningNodeComposerDraft(nodeLabel: string): string {
@@ -1171,38 +535,6 @@ function isLearningNodeComposerDraft(
   return /^什么是\s+.+？$/.test(trimmed) && !trimmed.includes("\n");
 }
 
-async function confirmedSessionMessages(
-  sessionId: string,
-  messageId: string,
-  statuses: readonly string[],
-  minimumVersion = 0,
-) {
-  // Snapshot one message instead of re-downloading the entire timeline just to
-  // confirm a terminal status — the old path re-materialized multi-MB agent
-  // histories on every stream completion.
-  const snapshot = await getMessageSnapshot(sessionId, messageId);
-  if (
-    !statuses.includes(snapshot.status) ||
-    snapshot.version < minimumVersion
-  )
-    throw new Error(translateUi("持久消息尚未同步到预期终态。", "The saved message has not reached its expected final state."));
-  return snapshot;
-}
-
-function mergeMessageIntoCache(
-  current: Message[] | undefined,
-  message: Message,
-): Message[] {
-  if (!current?.length) return [message];
-  let found = false;
-  const next = current.map((item) => {
-    if (item.id !== message.id) return item;
-    found = true;
-    return message;
-  });
-  return found ? next : [...next, message];
-}
-
 function optimisticAttachmentParts(files: FileRecord[]): MessagePart[] {
   const seen = new Set<string>();
   return files.flatMap((file, index) => {
@@ -1224,124 +556,6 @@ function optimisticAttachmentParts(files: FileRecord[]): MessagePart[] {
       },
     ];
   });
-}
-
-type BrowserSpeechRecognitionResult = {
-  0: { transcript: string };
-  isFinal: boolean;
-};
-type BrowserSpeechRecognitionEvent = {
-  resultIndex: number;
-  results: ArrayLike<BrowserSpeechRecognitionResult>;
-};
-type BrowserSpeechRecognitionErrorEvent = { error?: string };
-type BrowserSpeechRecognition = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
-  onerror: ((event: BrowserSpeechRecognitionErrorEvent) => void) | null;
-  onend: (() => void) | null;
-};
-type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
-
-// 语音转写 LLM 整理:为避免打断讲话与中途资费,仅在本次听写结束
-// (用户停止,或识别无法恢复)后一次性整理;收尾只显示简短处理状态,
-// 可跳过整理并保留原始转写。
-type DictationCleanupSession = {
-  prefix: string;
-  cleaned: string; // 已整理文本(不可变,只追加)
-  active: string; // 整理请求在途的片段
-  pending: string; // 已定稿、等待整理的原始转写
-  interim: string; // 浏览器临时识别结果(不发送)
-  cleanupEnabled: boolean;
-  degraded: boolean; // 用户跳过或连续失败后保留原始转写,停止继续消耗资费
-  failures: number;
-  inFlight: boolean;
-  recognitionEnded: boolean;
-  providerId?: string;
-  modelId?: string;
-  lastRendered: string | null; // 最近一次程序写入输入框的值
-};
-
-// 单次请求的片段上限(后端 schema 上限 2000,留余量);超长听写按序分段。
-const DICTATION_CLEANUP_MAX_CHUNK_CHARS = 1_800;
-// 只携带已整理文本的尾部作为只读语境,token 消耗随语音长度线性增长。
-const DICTATION_CLEANUP_CONTEXT_CHARS = 80;
-const DICTATION_CLEANUP_MAX_FAILURES = 2;
-
-/**
- * 上游 WS 通道会对同一句重复下发 final（增量假设曾因带 end_time 被误判为
- * final，见 backend/app/services/dictation.py 的 final 判定修复）。这里做
- * 前端兜底：短窗口内文本相同的 final 只追加一次，避免「一句话原样重复四遍」。
- * 窗口很短（2.5s），不会误伤用户刻意重复的同一句话。
- */
-const DICTATION_FINAL_DEDUP_WINDOW_MS = 2_500;
-let lastDictationFinal: { text: string; at: number } = { text: "", at: 0 };
-
-/** 返回可追加的干净文本；重复 final 返回 null（调用方跳过追加）。 */
-function dedupeDictationFinal(text: string): string | null {
-  const clean = String(text ?? "").trim();
-  if (!clean) return null;
-  const now = Date.now();
-  if (
-    clean === lastDictationFinal.text &&
-    now - lastDictationFinal.at < DICTATION_FINAL_DEDUP_WINDOW_MS
-  ) {
-    return null;
-  }
-  lastDictationFinal = { text: clean, at: now };
-  return clean;
-}
-
-// 听写文本 → 热词候选：按标点/空白分词，过滤单字、纯数字与常见语气词。
-const ASR_HOTWORD_STOPWORDS = new Set([
-  "这个", "那个", "然后", "就是", "一个", "我们", "你们", "他们", "可以",
-  "还有", "所以", "但是", "因为", "如果", "没有", "什么", "怎么", "为什么",
-  "非常", "比较", "应该", "可能", "需要", "现在", "这样", "那样", "其实",
-  "真的", "特别", "一般", "主要", "其他", "一些", "这些", "那些", "之后",
-  "之前", "时候", "地方", "东西", "问题", "事情", "方式", "方法", "结果",
-  "原因", "情况", "过程", "阶段", "部分", "内容", "方面", "里面", "上面",
-  "下面", "前面", "后面", "比如", "例如",
-]);
-
-/** 从听写文本提取可加入热词表的候选词（去重、过滤、上限 10 个）。 */
-function extractHotwordCandidates(
-  text: string,
-  existing: AsrHotword[],
-): string[] {
-  const seen = new Set(existing.map((item) => item.text));
-  const candidates = new Set<string>();
-  // oxlint-disable-next-line no-useless-escape -- 字符类内 [ 需转义（TS1127），oxlint 误报
-  for (const part of text.split(/[\s,，。;；、.!！?？:："“”‘’()（）\[\]【】/\\-]+/)) {
-    const word = part.trim();
-    if (word.length < 2 || word.length > 24) continue;
-    if (/^\d+$/.test(word)) continue;
-    if (ASR_HOTWORD_STOPWORDS.has(word)) continue;
-    if (seen.has(word)) continue;
-    candidates.add(word);
-  }
-  return [...candidates].slice(0, 10);
-}
-
-function dictationCleanupActive(session: DictationCleanupSession): boolean {
-  return session.cleanupEnabled && !session.degraded;
-}
-
-/** 浏览器本地引擎(webkitSpeechRecognition)不识别标点,转写结果没有
- * 标点符号:本次听写结束时若原始文本仍无标点,用智能整理按语境补标点。
- * 开关已存在(含被管理员显式关闭)时尊重现状不自动开启;仅在从未设置
- * 过时写入默认值启用。云端 ASR 自带标点,不使用该兜底。 */
-function shouldFallbackEnableDictationCleanup(
-  settings: WorkspaceSetting[] | undefined,
-): boolean {
-  if (isChatDictationCleanupEnabled(settings)) return true;
-  return !(settings ?? []).some(
-    (item) => item.key === CHAT_DICTATION_CLEANUP_SETTING_KEY,
-  );
 }
 
 function readLearningNodeContext(
@@ -1380,128 +594,11 @@ function clearLearningNodeContext() {
     // A new session can still clear its in-memory context.
   }
 }
-
-function appendPart(
-  parts: MessagePart[],
-  incoming: MessagePart,
-  replaceData = false,
-): MessagePart[] {
-  const visibleParts =
-    incoming.type === "image"
-      ? parts.filter((part) => part.data?.optimistic !== true)
-      : parts;
-  const index = visibleParts.findIndex((part) => part.id === incoming.id);
-  // Prefer an explicit full content replace (part.replaced / part.completed)
-  // over delta-append so agent-tool-round rewinds and timeout retries work.
-  const nextContent =
-    typeof incoming.content === "string"
-      ? incoming.content
-      : `${visibleParts[index]?.content ?? ""}${incoming.content_delta ?? ""}`;
-  if (index === -1) {
-    const next = {
-        ...incoming,
-        content: nextContent,
-        sequence:
-          typeof incoming.sequence === "number"
-            ? incoming.sequence
-            : visibleParts.length,
-      };
-    if (incoming.type === "text") markStreamTextUpdate(next, undefined, typeof incoming.content === "string");
-    return [...visibleParts, next];
-  }
-  return visibleParts.map((part, partIndex) =>
-    partIndex === index
-      ? (() => {
-          const next = {
-          ...part,
-          ...incoming,
-          data:
-            replaceData && incoming.data !== undefined
-              ? { ...incoming.data }
-              : { ...(part.data ?? {}), ...(incoming.data ?? {}) },
-          content: nextContent,
-          sequence:
-            typeof incoming.sequence === "number"
-              ? incoming.sequence
-              : (part.sequence ?? partIndex),
-          };
-          if (next.type === "text") markStreamTextUpdate(next, part, typeof incoming.content === "string");
-          return next;
-        })()
-      : part,
-  );
-}
-
-function isMessagePart(value: unknown): value is MessagePart {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as MessagePart).id === "string" &&
-    typeof (value as MessagePart).type === "string" &&
-    typeof (value as MessagePart).status === "string"
-  );
-}
-
-function streamData(value: SessionMessageStreamData): Record<string, unknown> {
-  return typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function streamEventType(data: Record<string, unknown>): string {
-  return typeof data.type === "string"
-    ? data.type
-    : typeof data.event === "string"
-      ? data.event
-      : "";
-}
-
-
-const DEFAULT_STREAM_RECONNECTS = 5;
 /** Newest-window size for the initial chat hydrate. Older turns load on scroll-up. */
 const INITIAL_MESSAGE_PAGE = 50;
 const OLDER_MESSAGE_PAGE = 40;
 /** Keep the active session plus a short recent window; drop the rest on switch. */
 const MESSAGE_CACHE_KEEP_RECENT = 1;
-const STREAM_RECONNECT_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000] as const;
-
-type StreamConnectionNotice = {
-  phase: "reconnecting" | "failed";
-  attempt: number;
-  maxAttempts: number;
-  detail: string;
-};
-
-function streamErrorDetail(error: unknown): string {
-  if (error instanceof ApiError) {
-    return `HTTP ${error.status} · ${error.code} · ${error.message}`;
-  }
-  if (error instanceof Error) return error.message;
-  return translateUi("连接意外中断", "Connection interrupted");
-}
-
-function streamEventFailure(data: Record<string, unknown>): string {
-  const payload =
-    typeof data.payload === "object" && data.payload !== null
-      ? (data.payload as Record<string, unknown>)
-      : {};
-  const error =
-    typeof payload.error === "object" && payload.error !== null
-      ? (payload.error as Record<string, unknown>)
-      : typeof data.error === "object" && data.error !== null
-        ? (data.error as Record<string, unknown>)
-        : {};
-  const code = typeof error.code === "string" ? error.code : "provider_error";
-  const message =
-    typeof error.message === "string" ? error.message : translateUi("模型提供商返回失败", "The model provider returned an error");
-  const status =
-    typeof error.status === "number"
-      ? `HTTP ${error.status} · `
-      : typeof error.status_code === "number"
-        ? `HTTP ${error.status_code} · `
-        : "";
-  return `${status}${code} · ${message}`;
-}
 
 /** Read a PromptInput data URL without issuing a CSP-controlled fetch. */
 function dataUrlToBlob(url: string): Blob | null {
@@ -1529,1383 +626,6 @@ async function attachmentUrlToBlob(url: string): Promise<Blob> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(translateUi("附件读取失败（HTTP {v0}）", "Failed to read attachment (HTTP {v0})", { v0: String(response.status) }));
   return response.blob();
-}
-
-async function waitForStreamReconnect(
-  reconnectAttempt: number,
-  signal: AbortSignal,
-): Promise<void> {
-  if (signal.aborted) throw signal.reason;
-  const baseDelay =
-    STREAM_RECONNECT_DELAYS_MS[
-      Math.min(reconnectAttempt, STREAM_RECONNECT_DELAYS_MS.length - 1)
-    ];
-  const delay = Math.round(baseDelay * (0.5 + Math.random() * 0.5));
-  await new Promise<void>((resolve, reject) => {
-    let timer: number | undefined;
-    const cleanup = () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      window.removeEventListener("online", finish);
-      signal.removeEventListener("abort", abort);
-    };
-    const finish = () => {
-      cleanup();
-      resolve();
-    };
-    const abort = () => {
-      cleanup();
-      reject(signal.reason);
-    };
-    signal.addEventListener("abort", abort, { once: true });
-    if (!window.navigator.onLine) {
-      window.addEventListener("online", finish, { once: true });
-      return;
-    }
-    timer = window.setTimeout(finish, delay);
-  });
-}
-
-function StreamConnectionFeedback({
-  notice,
-  onOpenProviderSettings,
-}: {
-  notice: StreamConnectionNotice;
-  onOpenProviderSettings?: () => void;
-}) {
-  useUiLocale();
-  const reconnecting = notice.phase === "reconnecting";
-  if (!reconnecting) {
-    return (
-      <TurnErrorNotice
-        error={notice.detail}
-        onOpenProviderSettings={onOpenProviderSettings}
-      />
-    );
-  }
-  return (
-    <div
-      aria-live="polite"
-      className={`chat-stream-connection chat-stream-connection--${notice.phase}`}
-      role="status"
-    >
-      <LoaderCircle aria-hidden="true" className="animate-spin" />
-      <div>
-        <strong>
-          {notice.attempt > 0
-            ? translateUi("连接中断，正在重连（{v0}/{v1}）", "Connection interrupted. Reconnecting ({v0}/{v1})", { v0: String(notice.attempt), v1: String(notice.maxAttempts) })
-            : translateUi("正在续接生成任务", "Reconnecting to generation")}
-        </strong>
-        <span>{notice.detail}</span>
-      </div>
-    </div>
-  );
-}
-
-function expandStreamUpdate(
-  data: Record<string, unknown>,
-  _options: { animate?: boolean } = {},
-) {
-  const part = isMessagePart(data.part) ? data.part : undefined;
-  // Text is batched by the render queue in token-sized network updates. Keep
-  // reasoning/tool events intact so their existing chain semantics remain.
-  if (part?.type === "text") return [data];
-  return [data];
-}
-
-function applyStreamUpdates(
-  message: Message,
-  updates: Record<string, unknown>[],
-): Message {
-  return updates.reduce<Message>((current, data) => {
-    const eventType = streamEventType(data);
-    const finalAnswer = finalAnswerUpdate(data);
-    if (finalAnswer.deferred) return current;
-    if (
-      eventType === "provider.retry.scheduled" ||
-      eventType === "provider.retry.started" ||
-      eventType === "provider.retry.exhausted"
-    ) {
-      return {
-        ...current,
-        provider_trace: mergeRetryEventIntoTrace(
-          current.provider_trace,
-          eventType,
-          data,
-        ),
-      };
-    }
-    if (eventType === "message.completed") {
-      const nextTrace = (data.provider_trace ?? {}) as Record<string, unknown>;
-      const mergedTrace =
-        !nextTrace.retry_attempts && current.provider_trace?.retry_attempts
-          ? { ...nextTrace, retry_attempts: current.provider_trace.retry_attempts }
-          : nextTrace;
-      return {
-        ...current,
-        status: "completed",
-        parts: finalAnswer.parts ?? current.parts,
-        provider_trace: mergedTrace,
-      };
-    }
-    if (eventType === "message.failed" || eventType === "message.cancelled") {
-      const structuredError =
-        eventType === "message.failed"
-          ? extractStructuredErrorFromEvent(data)
-          : null;
-      return {
-        ...current,
-        status: eventType === "message.cancelled" ? "cancelled" : "failed",
-        provider_trace: structuredError
-          ? {
-              ...(current.provider_trace ?? {}),
-              last_error: {
-                ...(structuredError.kind ? { kind: structuredError.kind } : {}),
-                ...(structuredError.code ? { code: structuredError.code } : {}),
-                ...(structuredError.message ? { message: structuredError.message } : {}),
-                ...(structuredError.statusCode !== null && structuredError.statusCode !== undefined
-                  ? { status_code: structuredError.statusCode }
-                  : {}),
-                ...(structuredError.retryable !== null && structuredError.retryable !== undefined
-                  ? { retryable: structuredError.retryable }
-                  : {}),
-              },
-            }
-          : current.provider_trace,
-        parts: current.parts.map((part) =>
-          part.data?.optimistic === true
-            ? { ...part, status: "failed" as const }
-            : part,
-        ),
-      };
-    }
-    if (eventType === "answer.started") {
-      // 后端 SSE envelope 把 final_part_id / boundary_sequence /
-      // thinking_duration_ms 放在 payload 里（顶层只提升 part/status/
-      // provider_trace）。从 payload 读取，并兼容顶层直读的旧事件源。
-      const payload =
-        typeof data.payload === "object" && data.payload !== null
-          ? (data.payload as Record<string, unknown>)
-          : {};
-      return {
-        ...current,
-        finalAnswerStarted: {
-          finalPartId:
-            typeof payload.final_part_id === "string"
-              ? payload.final_part_id
-              : typeof data.final_part_id === "string"
-                ? data.final_part_id
-                : undefined,
-          boundarySequence:
-            typeof payload.boundary_sequence === "number"
-              ? payload.boundary_sequence
-              : typeof data.boundary_sequence === "number"
-                ? data.boundary_sequence
-                : undefined,
-          thinkingDurationMs:
-            typeof payload.thinking_duration_ms === "number"
-              ? payload.thinking_duration_ms
-              : typeof data.thinking_duration_ms === "number"
-                ? data.thinking_duration_ms
-                : undefined,
-        },
-      };
-    }
-    if (isMessagePart(data.part))
-      return {
-        ...current,
-        parts: appendPart(current.parts, data.part, eventType === "part.replaced"),
-      };
-    return current;
-  }, message);
-}
-
-/**
- * Find the most recent persisted user message that is the durable twin of an
- * optimistic user copy (same session + role + content). Reverse scan prefers
- * the newest match so a repeated question overlays its own counterpart.
- */
-function findPersistedUserTwin(
-  message: Message,
-  persisted: Message[],
-): Message | undefined {
-  for (let index = persisted.length - 1; index >= 0; index -= 1) {
-    const item = persisted[index];
-    if (
-      item.session_id === message.session_id &&
-      item.role === "user" &&
-      item.content === message.content
-    ) {
-      return item;
-    }
-  }
-  return undefined;
-}
-
-/**
- * Resolve the durable twin of an optimistic temp message so the UI overlays
- * (or eventually drops) the optimistic copy instead of rendering it twice.
- *
- * User turns match by session + role + content. Assistant turns resolve their
- * parent temp user to the persisted user (via `tempUserToPersisted`), then
- * match the child assistant by parent_message_id — the backend persists
- * assistant.parent_message_id as its user message id, and the temp assistant
- * points at the temp user id, so the chain lands on the real answer bubble
- * even when the temp answer itself has no content yet.
- */
-/**
- * Whether a message came from a voice turn.
- *
- * Two spellings of the same fact exist on purpose: the durable trace the server
- * writes (`voice`) and the optimistic row this page creates while the call is
- * live (`voice_turn`). Reading only one of them is what made a voice answer lose
- * its sentence captions -- and its voice-only affordances -- the moment the
- * history was refetched from the server.
- */
-function isVoiceTrace(trace: Message["provider_trace"]): boolean {
-  return trace?.voice_turn === true || trace?.voice === true;
-}
-
-function findVoiceCounterpart(
-  message: Message,
-  persisted: Message[],
-): Message | undefined {
-  // A voice turn has no optimistic id mapping: the server persists it under its
-  // own message id while the canvas renders a temp-voice row. Identity is the
-  // durable turn id / client message id recorded in provider_trace, so the
-  // overlay survives a history refetch instead of painting a second bubble.
-  const trace = message.provider_trace;
-  if (!isVoiceTrace(trace)) return undefined;
-  const turnId = typeof trace.turn_id === "string" ? trace.turn_id : undefined;
-  const clientMessageId =
-    typeof trace.client_message_id === "string" ? trace.client_message_id : undefined;
-  if (!turnId && !clientMessageId) return undefined;
-  return persisted.find((item) => {
-    if (item.session_id !== message.session_id) return false;
-    if (item.role !== message.role) return false;
-    const itemTrace = item.provider_trace;
-    if (!isVoiceTrace(itemTrace)) return false;
-    return (
-      (turnId !== undefined && itemTrace.voice_turn_id === turnId) ||
-      (clientMessageId !== undefined &&
-        itemTrace.client_message_id === clientMessageId)
-    );
-  });
-}
-
-function findOptimisticCounterpart(
-  message: Message,
-  persisted: Message[],
-  tempUserToPersisted: Map<string, string>,
-): Message | undefined {
-  const voiceCounterpart = findVoiceCounterpart(message, persisted);
-  if (voiceCounterpart) return voiceCounterpart;
-  if (isVoiceTrace(message.provider_trace)) return undefined;
-  if (message.role === "user") {
-    return findPersistedUserTwin(message, persisted);
-  }
-  if (message.role === "assistant") {
-    const parentPersistedId = tempUserToPersisted.get(
-      message.parent_message_id ?? "",
-    );
-    if (!parentPersistedId) return undefined;
-    return persisted.find(
-      (item) =>
-        item.session_id === message.session_id &&
-        item.role === "assistant" &&
-        item.parent_message_id === parentPersistedId,
-    );
-  }
-  return undefined;
-}
-
-function readTextSelection(): TextSelectionMenu | null {
-  const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed)
-    return null;
-  const selectedText = selection.toString().trim().slice(0, 500);
-  if (!selectedText) return null;
-  const range = selection.getRangeAt(0);
-  const startElement =
-    range.startContainer instanceof HTMLElement
-      ? range.startContainer
-      : range.startContainer.parentElement;
-  const endElement =
-    range.endContainer instanceof HTMLElement
-      ? range.endContainer
-      : range.endContainer.parentElement;
-  const selectableStart = startElement?.closest<HTMLElement>(
-    "[data-message-selectable-text]",
-  );
-  const selectableEnd = endElement?.closest<HTMLElement>(
-    "[data-message-selectable-text]",
-  );
-  // Cross-message selections stay unsupported; multi-block text inside one
-  // selectable root (tables, lists, multiple markdown paragraphs) is fine.
-  if (!selectableStart || selectableStart !== selectableEnd) return null;
-  const messageElement = selectableStart.closest<HTMLElement>("[data-message-id]");
-  const sourceMessageId = messageElement?.dataset.messageId;
-  if (
-    !messageElement ||
-    !sourceMessageId ||
-    sourceMessageId.startsWith("temp") ||
-    sourceMessageId === "welcome-local" ||
-    messageElement.dataset.selectionDisabled === "true"
-  )
-    return null;
-  const contentElement = selectableStart;
-  let prefix = "";
-  let suffix = "";
-  let occurrenceIndex = 0;
-  try {
-    const before = range.cloneRange();
-    before.selectNodeContents(contentElement);
-    before.setEnd(range.startContainer, range.startOffset);
-    prefix = before.toString().slice(-500);
-    const precedingText = before.toString();
-    // Count prior exact occurrences of the *raw* browser selection; multi-line
-    // selections rarely collide exactly, so this is only a soft preference.
-    let precedingOffset = 0;
-    while (precedingOffset <= precedingText.length - selectedText.length) {
-      const occurrence = precedingText.indexOf(selectedText, precedingOffset);
-      if (occurrence < 0) break;
-      occurrenceIndex += 1;
-      precedingOffset = occurrence + Math.max(1, selectedText.length);
-    }
-    const after = range.cloneRange();
-    after.selectNodeContents(contentElement);
-    after.setStart(range.endContainer, range.endOffset);
-    suffix = after.toString().slice(0, 500);
-  } catch {
-    const allText = contentElement.textContent ?? "";
-    const selectedIndex = allText.indexOf(selectedText);
-    if (selectedIndex >= 0) {
-      prefix = allText.slice(Math.max(0, selectedIndex - 500), selectedIndex);
-      suffix = allText.slice(
-        selectedIndex + selectedText.length,
-        selectedIndex + selectedText.length + 500,
-      );
-    }
-  }
-  const point = selectionToolbarPoint(range);
-  if (!point) return null;
-  return {
-    source_message_id: sourceMessageId,
-    selected_text: selectedText,
-    prefix,
-    suffix,
-    occurrenceIndex,
-    contentMatched: false,
-    left: point.left,
-    top: point.top,
-  };
-}
-
-function selectionRequestContext(
-  selection: TextSelectionMenu,
-): MessageSelectionContext | null {
-  if (!selection.contentMatched) return null;
-  return {
-    source_message_id: selection.source_message_id,
-    selected_text: selection.selected_text,
-    prefix: selection.prefix,
-    suffix: selection.suffix,
-  };
-}
-
-type MessageVersionNavigation = {
-  currentIndex: number;
-  total: number;
-  onNext: () => void;
-  onPrevious: () => void;
-};
-
-const USER_MESSAGE_LINE_LIMIT = 12;
-
-function MessageVersionNavigator({
-  navigation,
-}: {
-  navigation?: MessageVersionNavigation;
-}) {
-  useUiLocale();
-  if (!navigation || navigation.total <= 1) return null;
-  return (
-    <MessageActions className="min-h-7 justify-end text-xs text-muted-foreground">
-      <MessageAction
-        disabled={navigation.currentIndex === 0}
-        label={translateUi("上一版本", "Previous version")}
-        onClick={navigation.onPrevious}
-        tooltip={translateUi("上一版本", "Previous version")}
-      >
-        <ChevronLeft className="size-3.5" />
-      </MessageAction>
-      <span aria-live="polite" className="min-w-8 text-center tabular-nums">
-        {navigation.currentIndex + 1}/{navigation.total}
-      </span>
-      <MessageAction
-        disabled={navigation.currentIndex === navigation.total - 1}
-        label={translateUi("下一版本", "Next version")}
-        onClick={navigation.onNext}
-        tooltip={translateUi("下一版本", "Next version")}
-      >
-        <ChevronRight className="size-3.5" />
-      </MessageAction>
-    </MessageActions>
-  );
-}
-
-function UserMessage({
-  message,
-  editing,
-  editValue,
-  disabled,
-  versionNavigation,
-  selectionMarks = [],
-  translationMarks = [],
-  onOpenSelectionExplanation,
-  onOpenSelectionTranslation,
-  onCancelEdit,
-  onEditValueChange,
-  onSaveEdit,
-  onStartEdit,
-  onRetryVoice,
-}: {
-  message: Message;
-  editing: boolean;
-  editValue: string;
-  disabled: boolean;
-  versionNavigation?: MessageVersionNavigation;
-  selectionMarks?: SelectionExplanationRecord[];
-  translationMarks?: SelectionTranslationRecord[];
-  onOpenSelectionExplanation?: (recordId: string) => void;
-  onOpenSelectionTranslation?: (recordId: string, anchorEl: HTMLElement) => void;
-  onCancelEdit: () => void;
-  onEditValueChange: (value: string) => void;
-  onSaveEdit: () => void;
-  onStartEdit: () => void;
-  onRetryVoice?: () => void;
-}) {
-  useUiLocale();
-  const userTextRef = useRef<HTMLParagraphElement | null>(null);
-  const stickerText = message.parts.filter(part => part.type === "sticker").map(part => translateUi("[表情：{v0}]", "[Sticker: {v0}]", { v0: String(String(part.data?.alt ?? translateUi("表情包", "Stickers"))) })).join("\n");
-  const copyText = [message.content === "[表情]" ? "" : message.content, stickerText].filter(Boolean).join("\n");
-  const hasStickerOnly =
-    message.parts.some((part) => part.type === "sticker") &&
-    !message.parts.some((part) => part.type === "text");
-  const hasUserText = Boolean(message.content.trim()) && !hasStickerOnly;
-
-  const markedSegments = useMemo(() => {
-    const marks = selectionMarks
-      .filter((item) => item.sourceMessageId === message.id)
-      .map((item) => ({
-        id: item.id,
-        selectedText: item.selectedText,
-        prefix: item.prefix,
-        suffix: item.suffix,
-      }));
-    return splitTextWithSelectionMarks(message.content, marks);
-  }, [message.content, message.id, selectionMarks]);
-
-  useEffect(() => {
-    if (editing || !userTextRef.current) return;
-    const marks = translationMarks
-      .filter((item) => item.sourceMessageId === message.id)
-      .map((item) => ({
-        id: item.id,
-        selectedText: item.selectedText,
-        prefix: item.prefix,
-        suffix: item.suffix,
-      }));
-    if (!marks.length) {
-      return decorateSelectionTranslationMarks(userTextRef.current, [], () => {});
-    }
-    return decorateSelectionTranslationMarks(
-      userTextRef.current,
-      marks,
-      (recordId, anchorEl) => onOpenSelectionTranslation?.(recordId, anchorEl),
-    );
-  }, [editing, message.content, message.id, onOpenSelectionTranslation, translationMarks]);
-
-  return (
-    <AiMessage
-      className="relative"
-      data-message-id={message.id}
-      from="user"
-      id={`conversation-jump-${message.id}`}
-    >
-      {!editing ? (
-        <div className="user-message-parts-stack">
-          <UserMessageParts includeStickers parts={message.parts} />
-        </div>
-      ) : null}
-      {editing || hasUserText ? (
-        <MessageContent
-          className={editing ? "w-full sm:max-w-xl" : undefined}
-          data-message-content
-        >
-          {editing ? (
-            <div className="space-y-2">
-              <Textarea
-                aria-label={translateUi("编辑消息", "Edit message")}
-                autoFocus
-                className="min-h-24 bg-background/80 text-sm"
-                disabled={disabled}
-                onChange={(event) => onEditValueChange(event.currentTarget.value)}
-                onKeyDown={(event) => {
-                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                    event.preventDefault();
-                    onSaveEdit();
-                  }
-                }}
-                value={editValue}
-              />
-              <div className="flex justify-end gap-2">
-                <Button
-                  disabled={disabled}
-                  onClick={onCancelEdit}
-                  size="xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  {translateUi("取消", "Cancel")}
-                </Button>
-                <Button
-                  disabled={disabled || !editValue.trim()}
-                  onClick={onSaveEdit}
-                  size="xs"
-                  type="button"
-                >
-                  <Check className="size-3.5" />
-                  {translateUi("保存并重新回答", "Save and regenerate")}
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <ExpandableContent
-              className="user-message-text-expandable"
-              contentClassName="user-message-text-expandable__body"
-              label={translateUi("消息正文", "Message text")}
-              lineLimit={USER_MESSAGE_LINE_LIMIT}
-              storageKey={`learngraph:expanded:user-message:${message.id}`}
-            >
-              <p
-                className="whitespace-pre-wrap leading-6"
-                data-message-selectable-text
-                ref={userTextRef}
-              >
-                {markedSegments.map((segment, index) =>
-                  segment.type === "mark" ? (
-                    <button
-                      aria-label={translateUi("打开划词解释：{v0}", "Open text explanation: {v0}", { v0: String(segment.value.slice(0, 40)) })}
-                      className="selection-explain-mark"
-                      data-selection-explain-id={segment.id}
-                      key={`${segment.id}-${index}`}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        onOpenSelectionExplanation?.(segment.id);
-                      }}
-                      title={translateUi("打开历史划词解释", "Open previous text explanations")}
-                      type="button"
-                    >
-                      {segment.value}
-                    </button>
-                  ) : (
-                    <span key={`text-${index}`}>{segment.value}</span>
-                  ),
-                )}
-              </p>
-            </ExpandableContent>
-          )}
-        </MessageContent>
-      ) : null}
-      {!editing && message.provider_trace?.voice_segment !== true ? (
-        <MessageActions className="chat-message-actions--user min-h-8 justify-end opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-          {message.provider_trace?.retryable === true && onRetryVoice ? (
-            <MessageAction label={translateUi("重试发送", "Retry sending")} onClick={onRetryVoice} tooltip={translateUi("重试发送", "Retry sending")}>
-              <RefreshCcw className="size-3.5" />
-            </MessageAction>
-          ) : null}
-          <CopyMessageAction label={translateUi("复制消息", "Copy message")} text={copyText} scope={message.id} />
-          <MessageAction
-            disabled={disabled}
-            label={translateUi("编辑消息", "Edit message")}
-            onClick={onStartEdit}
-            tooltip={translateUi("编辑消息", "Edit message")}
-          >
-            <Pencil className="size-3.5" />
-          </MessageAction>
-        </MessageActions>
-      ) : null}
-      <MessageVersionNavigator navigation={versionNavigation} />
-    </AiMessage>
-  );
-}
-
-/**
- * Defer heavy Streamdown/Shiki trees until the row nears the viewport, and
- * release them again once the user scrolls far away. Once-visible-always-mounted
- * was the previous behaviour and kept every revealed agent answer resident for
- * the rest of the session.
- */
-function LazyMessageMount({
-  children,
-  eager = false,
-  messageId,
-  minHeight = 96,
-}: {
-  children: ReactNode;
-  eager?: boolean;
-  /** 稳定行标识：懒挂载卸载子内容后，宿主仍留在 DOM 中，可继续充当阅读锚点。 */
-  messageId?: string;
-  minHeight?: number;
-}) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(eager);
-  const measuredHeightRef = useRef(minHeight);
-
-  useEffect(() => {
-    if (eager) {
-      setVisible(true);
-      return;
-    }
-    const node = hostRef.current;
-    if (!node) return;
-    if (typeof IntersectionObserver === "undefined") {
-      setVisible(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        if (entry.isIntersecting) {
-          measuredHeightRef.current = Math.max(
-            minHeight,
-            Math.round(node.getBoundingClientRect().height) || minHeight,
-          );
-          setVisible(true);
-        } else {
-          // Keep a stable placeholder height so stick-to-bottom / scroll
-          // position does not jump when far-above rows unmount.
-          measuredHeightRef.current = Math.max(
-            minHeight,
-            Math.round(node.getBoundingClientRect().height) ||
-              measuredHeightRef.current,
-          );
-          setVisible(false);
-        }
-      },
-      {
-        // Prefetch a screenful above/below; unmount well outside that band.
-        rootMargin: "900px 0px",
-        threshold: 0,
-      },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [eager, minHeight]);
-
-  return (
-    <div
-      ref={hostRef}
-      className="chat-message-mount"
-      data-message-mount-id={messageId}
-      style={
-        visible
-          ? undefined
-          : {
-              minHeight: measuredHeightRef.current,
-              contentVisibility: "auto",
-              containIntrinsicSize: `auto ${measuredHeightRef.current}px`,
-            }
-      }
-    >
-      {visible ? children : null}
-    </div>
-  );
-}
-
-function AssistantMessageInner({
-  message,
-  sessionId,
-  workspaceId,
-  onRetry,
-  onRetryClose,
-  retryMenuContent,
-  retryMenuOpen = false,
-  retryPending = false,
-  onBranch,
-  onRewindCheckpoint,
-  checkpointFileCount = 0,
-  onOpenProviderSettings,
-  onCompactAndRetry,
-  compactPending = false,
-  onComponentAction,
-  selectionMarks = [],
-  translationMarks = [],
-  onOpenSelectionExplanation,
-  onOpenSelectionTranslation,
-  retryDisabled = false,
-  retryDisabledReason,
-  branchDisabled = false,
-  branchDisabledReason,
-  componentsInteractive = true,
-  thinkingChainDefaultOpen = false,
-}: {
-  message: Message;
-  sessionId: string;
-  workspaceId: string;
-  onRetry: (shown?: Message) => void;
-  onRetryClose: () => void;
-  retryMenuContent?: ((shown: Message) => ReactNode) | null;
-  retryMenuOpen?: boolean;
-  retryPending?: boolean;
-  onBranch: () => void;
-  onRewindCheckpoint?: () => void;
-  checkpointFileCount?: number;
-  onOpenProviderSettings?: () => void;
-  onCompactAndRetry?: () => void;
-  compactPending?: boolean;
-  onComponentAction: (action: TrustedComponentAction) => void | Promise<void>;
-  selectionMarks?: SelectionExplanationRecord[];
-  translationMarks?: SelectionTranslationRecord[];
-  onOpenSelectionExplanation?: (recordId: string) => void;
-  onOpenSelectionTranslation?: (recordId: string, anchorEl: HTMLElement) => void;
-  retryDisabled?: boolean;
-  retryDisabledReason?: string;
-  branchDisabled?: boolean;
-  branchDisabledReason?: string;
-  /** False while the assistant turn is still streaming so review cards stay locked. */
-  componentsInteractive?: boolean;
-  /** Processing-phase default open state of the thinking chain (user setting). */
-  thinkingChainDefaultOpen?: boolean;
-}) {
-  useUiLocale();
-  const messageContentRef = useRef<HTMLDivElement | null>(null);
-  const persisted =
-    !message.id.startsWith("temp") && message.id !== "welcome-local";
-  // Lazily fetch message versions only after the user shows interest in the
-  // message's action area (hover/focus), instead of firing a query for every
-  // persisted assistant message on mount. Most messages have a single version
-  // (the version row never renders), so eager fetching was pure overhead: N
-  // messages ⇒ N subscriptions + N effects. The snapshot query below was
-  // already gated on `selectedVersionId`; this gates its prerequisite too.
-  const [versionsRequested, setVersionsRequested] = useState(false);
-  const versions = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "message-versions", sessionId, message.id),
-    queryFn: () => listMessageVersions(sessionId, message.id),
-    enabled: persisted && versionsRequested,
-  });
-  const [selectedVersionId, setSelectedVersionId] = useState<
-    string | undefined
-  >();
-  useEffect(() => {
-    setSelectedVersionId(undefined);
-  }, [message.id, message.version]);
-  const snapshot = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "message-snapshot", sessionId, message.id, selectedVersionId),
-    queryFn: () => getMessageSnapshot(sessionId, message.id, selectedVersionId),
-    enabled: persisted && Boolean(selectedVersionId),
-  });
-  const shown = snapshot.data ?? message;
-  const imageInputTrace =
-    shown.provider_trace?.image_input &&
-    typeof shown.provider_trace.image_input === "object" &&
-    !Array.isArray(shown.provider_trace.image_input)
-      ? shown.provider_trace.image_input as Record<string, unknown>
-      : null;
-  const visionModelId =
-    imageInputTrace?.image_input_mode === "external_vision" &&
-    typeof imageInputTrace.model_id === "string" &&
-    imageInputTrace.model_id.trim()
-      ? imageInputTrace.model_id.trim()
-      : null;
-  const orderedParts = useMemo(
-    () => orderedMessageParts(shown.parts),
-    [shown.parts],
-  );
-  const messageSettled =
-    shown.status !== "streaming" && shown.status !== "pending";
-  const isCurrentVersion = !selectedVersionId || shown.version === message.version;
-  const effectiveInteractive = componentsInteractive && isCurrentVersion;
-  const finalAnswerStarted =
-    shown.finalAnswerStarted ?? message.finalAnswerStarted;
-  // Thinking chain (reasoning + tools) is always rendered above the final body.
-  // With the final-answer boundary we cut exactly once: everything before it
-  // stays inside the chain in raw stream order, the final answer renders
-  // outside. While streaming without a boundary everything lives in the chain.
-  const displaySegments = groupPartsForDisplay(shown.parts, {
-    boundary: finalAnswerStarted,
-    live: shown.status === "streaming",
-  });
-  // Budget approval needs a clickable card outside the collapsed thinking fold.
-  const fullText = messageCopyText(shown.parts, shown.content);
-    const renderPart = (part: MessagePart) => {
-    const rendered = (
-    <ChatStreamPartRenderer
-      interactive={effectiveInteractive}
-      key={part.id}
-      onAction={onComponentAction}
-      part={part}
-      settled={messageSettled}
-      siblingParts={orderedParts}
-      streaming={
-        shown.status === "streaming" &&
-        (part.status === "streaming" || part.status === "pending")
-      }
-    />
-  );
-    // 语音中央画布只显示播放账本确认过的句子。
-    if (
-      isVoiceTrace(shown.provider_trace) &&
-      shown.role === "assistant" &&
-      shown.status === "streaming"
-    ) {
-      const captions = readVoiceCaptionParts(part.data);
-      if (captions.length) {
-        return <VoiceCaptions key={part.id} parts={captions} />;
-      }
-    }
-    return rendered;
-  };
-  const renderAnswerParts = (parts: MessagePart[]) => (
-    <AnswerParts
-      interactive={effectiveInteractive}
-      onAction={onComponentAction}
-      parts={parts}
-      renderPart={renderPart}
-      siblingParts={orderedParts}
-    />
-  );
-
-  useEffect(() => {
-    if (selectedVersionId || !messageContentRef.current) return;
-    const marks = selectionMarks
-      .filter((item) => item.sourceMessageId === message.id)
-      .map((item) => ({
-        id: item.id,
-        selectedText: item.selectedText,
-        prefix: item.prefix,
-        suffix: item.suffix,
-      }));
-    if (!marks.length) return;
-    let dispose: (() => void) | undefined;
-    // Streamdown can replace text nodes after paint; decorate on the next frame
-    // and once more shortly after so marks survive late markdown hydration.
-    const apply = () => {
-      dispose?.();
-      if (!messageContentRef.current) return;
-      dispose = decorateSelectionExplanationMarks(
-        messageContentRef.current,
-        marks,
-        (recordId) => onOpenSelectionExplanation?.(recordId),
-      );
-    };
-    const frame = window.requestAnimationFrame(apply);
-    const timer = window.setTimeout(apply, 120);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
-      dispose?.();
-    };
-  }, [
-    message.id,
-    message.content,
-    message.parts,
-    onOpenSelectionExplanation,
-    selectedVersionId,
-    selectionMarks,
-    shown.status,
-  ]);
-
-  useEffect(() => {
-    if (selectedVersionId || !messageContentRef.current) return;
-    const marks = translationMarks
-      .filter((item) => item.sourceMessageId === message.id)
-      .map((item) => ({
-        id: item.id,
-        selectedText: item.selectedText,
-        prefix: item.prefix,
-        suffix: item.suffix,
-      }));
-    let dispose: (() => void) | undefined;
-    const apply = () => {
-      dispose?.();
-      if (!messageContentRef.current) return;
-      dispose = decorateSelectionTranslationMarks(
-        messageContentRef.current,
-        marks,
-        (recordId, anchorEl) => onOpenSelectionTranslation?.(recordId, anchorEl),
-      );
-    };
-    if (!marks.length) {
-      apply();
-      return () => {
-        dispose?.();
-      };
-    }
-    const frame = window.requestAnimationFrame(apply);
-    const timer = window.setTimeout(apply, 120);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
-      dispose?.();
-    };
-  }, [
-    message.id,
-    message.content,
-    message.parts,
-    onOpenSelectionTranslation,
-    selectedVersionId,
-    translationMarks,
-    shown.status,
-  ]);
-  // 分支创建与「消息 ID 复制」都已并入「更多」二级菜单：原先挂在操作行上的
-  // ID 徽标（长按/右键复制）被移除，改为菜单项 + 头尾截断展示。
-  const copyMessageId = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(message.id);
-      toast.success(translateUi("消息 ID 已复制", "Message ID copied"));
-    } catch {
-      toast.error(translateUi("复制失败", "Copy failed"));
-    }
-  }, [message.id, uiLocale()]);
-
-  const shortMessageId =
-    message.id.length > 14
-      ? `${message.id.slice(0, 7)}…${message.id.slice(-4)}`
-      : message.id;
-
-  return (
-    <AiMessage
-      className="max-w-none"
-      data-message-id={message.id}
-      data-selection-disabled={selectedVersionId ? "true" : undefined}
-      data-streaming={
-        IN_FLIGHT_MESSAGE_STATUSES.includes(
-          shown.status as (typeof IN_FLIGHT_MESSAGE_STATUSES)[number],
-        )
-          ? "true"
-          : undefined
-      }
-      from="assistant"
-      // Lazy versions trigger — see `versionsRequested` above.
-      onMouseEnter={() => setVersionsRequested(true)}
-      onFocus={() => setVersionsRequested(true)}
-    >
-      {versions.data && versions.data.length > 1 ? (
-        <div className="chat-message-version-row mb-2 flex items-center gap-1 text-xs text-muted-foreground">
-          {translateUi("版本：", "Version: ")}
-          {versions.data.map((version) => (
-            <Button
-              key={version.id}
-              onClick={() => setSelectedVersionId(version.id)}
-              size="xs"
-              variant={
-                selectedVersionId === version.id ||
-                (!selectedVersionId && version.version === message.version)
-                  ? "secondary"
-                  : "ghost"
-              }
-            >
-              v{version.version}
-            </Button>
-          ))}
-        </div>
-      ) : null}
-      <MessageContent className="message-reading-surface w-full gap-1 overflow-visible" data-message-content>
-        {visionModelId ? (
-          <p className="text-xs text-muted-foreground">
-            {translateUi("图像由", "Image generated by ")} {visionModelId} {translateUi("模型提供", " model")}
-          </p>
-        ) : null}
-        <MessageReading
-          answerRef={messageContentRef}
-          managedOutline
-          key={shown.version}
-          process={displaySegments.filter(segment => segment.kind === "chain").map(segment => (
-            <div key={`chain-wrap-${message.id}`}>
-              <ThinkingChain
-                chainParts={segment.parts}
-                completedDurationSec={thinkingDurationSeconds(
-                  shown.provider_trace,
-                )}
-                defaultOpen={thinkingChainDefaultOpen}
-                finalAnswerStarted={Boolean(finalAnswerStarted)}
-                messageStatus={shown.status}
-                renderPart={(part) =>
-                  isReasoningTextPart(part) ? (
-                    <ReasoningSummaryRow
-                      key={part.id}
-                      part={part}
-                      streaming={shown.status === "streaming"}
-                    />
-                  ) : (
-                    renderPart(part)
-                  )
-                }
-                startedAt={
-                  typeof shown.provider_trace.generation_started_at === "string"
-                    ? shown.provider_trace.generation_started_at
-                    : shown.created_at
-                }
-                thinkingDurationMs={finalAnswerStarted?.thinkingDurationMs}
-                toolCallCount={toolCallCount(orderedParts)}
-              />
-            </div>
-          ))}
-        >
-          {displaySegments.filter(segment => segment.kind !== "chain").map(segment => (
-            <div className="message-answer-segment answer-flow" key={`parts-${message.id}`}>
-              {renderAnswerParts(segment.parts)}
-            </div>
-          ))}
-        </MessageReading>
-      </MessageContent>
-      {(() => {
-        const retryAttempts = extractRetryAttemptsFromTrace(shown.provider_trace);
-        const isInFlight = IN_FLIGHT_MESSAGE_STATUSES.includes(
-          shown.status as (typeof IN_FLIGHT_MESSAGE_STATUSES)[number],
-        );
-        const lastError =
-          shown.status === "failed"
-            ? extractLastErrorFromTrace(shown.provider_trace) ?? {
-                message: translateUi("本次回答生成失败，请重试或查看服务端日志。", "This response failed to generate. Retry or check the server logs."),
-              }
-            : null;
-        return (
-          <>
-            {retryAttempts.length > 0 ? (
-              <RetryDetailsBlock attempts={retryAttempts} isActive={isInFlight} />
-            ) : null}
-            {lastError ? (
-              <TurnErrorNotice
-                error={lastError}
-                onRetry={persisted ? onRetry : undefined}
-                onOpenProviderSettings={onOpenProviderSettings}
-                onCompactAndRetry={persisted ? onCompactAndRetry : undefined}
-                busy={retryPending}
-                retryDisabled={retryDisabled}
-                compactPending={compactPending}
-              />
-            ) : null}
-          </>
-        );
-      })()}
-      {
-        // A voice answer is not a token stream, so this badge has nothing to
-        // measure: while the answer was being read aloud it sat underneath it
-        // showing a pre-first-token indicator for text already on screen.
-        isVoiceTrace(shown.provider_trace) ? null : (
-          <StreamStatsBadge
-            messageId={message.id}
-            showCompleted={false}
-            status={shown.status}
-            providerTrace={shown.provider_trace}
-          />
-        )
-      }
-      {!voiceActionsVisible(shown) ? null : (
-        <MessageActions className="opacity-60 transition-opacity focus-within:opacity-100 hover:opacity-100 has-[[data-state=open]]:opacity-100">
-          <CopyMessageAction label={translateUi("复制全文", "Copy full text")} text={fullText} scope={shown.id + ':' + shown.version} />
-        {retryMenuContent === undefined ? (
-          <MessageAction disabled={retryDisabled} label={translateUi("重试并保留版本", "Retry and keep this version")} onClick={() => onRetry(shown)} tooltip={retryDisabledReason ?? translateUi("重试并保留版本", "Retry and keep this version")}>
-            <RefreshCcw className="size-3.5" />
-          </MessageAction>
-        ) : (
-          <RetryAnswerMenu open={retryMenuOpen} onOpenChange={(open) => open ? onRetry(shown) : onRetryClose()} content={retryMenuContent?.(shown)}>
-            <MessageAction disabled={retryDisabled} label={retryPending ? translateUi("正在生成新版本", "Generating a new version") : translateUi("重试并保留版本", "Retry and keep this version")} title={retryDisabledReason ?? translateUi("重新生成", "Regenerate")} className="data-[state=open]:bg-muted data-[state=open]:text-foreground">
-              {retryPending ? <LoaderCircle className="size-3.5 animate-spin" /> : <RefreshCcw className="size-3.5" />}
-            </MessageAction>
-          </RetryAnswerMenu>
-        )}
-        {isVoiceTrace(shown.provider_trace) ? null : (
-          <StreamStatsAction
-            messageId={shown.id}
-            status={shown.status}
-            providerTrace={shown.provider_trace}
-          />
-        )}
-        {/* 低频动作（创建分支 / 复制消息 ID）收进「更多」二级菜单，操作行只留高频按钮。 */}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <MessageAction label={translateUi("更多操作", "More actions")} title={translateUi("更多操作", "More actions")}>
-              <MoreHorizontal className="size-3.5" />
-            </MessageAction>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-64">
-            <DropdownMenuItem
-              className={
-                branchDisabled && branchDisabledReason
-                  ? "flex-col items-start gap-0.5"
-                  : undefined
-              }
-              disabled={branchDisabled}
-              onSelect={onBranch}
-              title={branchDisabledReason ?? translateUi("从此创建分支", "Branch from here")}
-            >
-              <span className="flex items-center gap-1.5">
-                <GitBranch className="size-3.5" />
-                {translateUi("从此创建分支", "Branch from here")}
-              </span>
-              {branchDisabled && branchDisabledReason ? (
-                <span className="pl-5 text-xs text-muted-foreground">
-                  {branchDisabledReason}
-                </span>
-              ) : null}
-            </DropdownMenuItem>
-            {sessionId && shown.session_id === sessionId && shown.status === "completed" && fullText.trim() ? (
-              <DropdownMenuItem onSelect={() => openSelectionExplanation({
-                parentSessionId: sessionId,
-                sourceMessageId: shown.id,
-                selectedText: fullText.trim().slice(0, 3000),
-                action: "explain",
-              })}>
-                <GitBranch className="size-3.5" />{translateUi("在工作台继续讨论", "Continue in workspace")}
-              </DropdownMenuItem>
-            ) : null}
-            {onRewindCheckpoint && checkpointFileCount > 0 ? (
-              <DropdownMenuItem
-                disabled={branchDisabled}
-                onSelect={onRewindCheckpoint}
-                title={translateUi("预览并安全回退本轮修改的沙箱工作区文件", "Preview and rewind sandbox files changed in this turn")}
-              >
-                <History className="size-3.5" />
-                {translateUi("回退沙箱文件（", "Rewind sandbox files (")}{checkpointFileCount}）
-              </DropdownMenuItem>
-            ) : null}
-            {sessionId ? (
-              <DropdownMenuItem
-                onSelect={() => void copyMessageId()}
-                title={translateUi("复制消息 ID：{v0}", "Copy message ID: {v0}", { v0: String(message.id) })}
-              >
-                <Copy className="size-3.5" />
-                {translateUi("复制消息 ID", "Copy message ID")}
-                <span className="ml-auto font-mono text-xs text-muted-foreground">
-                  {shortMessageId}
-                  {" · "}v{shown.version}
-                </span>
-              </DropdownMenuItem>
-            ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </MessageActions>
-      )}
-    </AiMessage>
-  );
-}
-
-/**
- * Memoized AssistantMessage.
- *
- * Why a custom comparator: the call site passes `onRetry` / `onBranch` as
- * inline closures (intentionally — they capture the latest volatile state such
- * as selected model/response mode at click time, avoiding stale closures).
- * Those closures change identity every render, which would defeat a default
- * shallow `memo`. The comparator deliberately ignores the callback identities
- * and compares only the props that drive the rendered output: the `message`
- * object reference, `sessionId`, and the disabled/state-reason flags. When a
- * streaming frame mutates only the in-flight message, every other assistant
- * message keeps a stable `message` reference and (during streaming) stable
- * disabled flags, so they short-circuit and skip re-parsing Streamdown
- * markdown — the dominant per-frame cost in long multi-agent threads.
- *
- * Inline callbacks are fine here: a skipped render never calls them, and a
- * rendered render always re-creates them with the freshest captured state.
- */
-const areEqualAssistantMessage = (
-  prev: AssistantMessageMemoProps,
-  next: AssistantMessageMemoProps,
-): boolean =>
-  prev.message === next.message &&
-  prev.sessionId === next.sessionId &&
-  prev.workspaceId === next.workspaceId &&
-  prev.retryDisabled === next.retryDisabled &&
-  prev.retryMenuOpen === next.retryMenuOpen &&
-  prev.retryMenuContent === next.retryMenuContent &&
-  prev.retryPending === next.retryPending &&
-  prev.branchDisabled === next.branchDisabled &&
-  prev.retryDisabledReason === next.retryDisabledReason &&
-  prev.branchDisabledReason === next.branchDisabledReason &&
-  prev.componentsInteractive === next.componentsInteractive &&
-  prev.selectionMarks === next.selectionMarks &&
-  prev.translationMarks === next.translationMarks &&
-  prev.onOpenSelectionExplanation === next.onOpenSelectionExplanation &&
-  prev.onOpenSelectionTranslation === next.onOpenSelectionTranslation &&
-  prev.thinkingChainDefaultOpen === next.thinkingChainDefaultOpen &&
-  prev.checkpointFileCount === next.checkpointFileCount &&
-  Boolean(prev.onRewindCheckpoint) === Boolean(next.onRewindCheckpoint) &&
-  prev.compactPending === next.compactPending;
-
-type AssistantMessageMemoProps = Parameters<typeof AssistantMessageInner>[0];
-
-const AssistantMessage = memo(
-  AssistantMessageInner,
-  areEqualAssistantMessage,
-);
-
-/** 工作台工具栏的一个能力入口；窄屏按 primary 决定是否收进「更多」。 */
-type WorkbenchCapability = {
-  key: string;
-  label: string;
-  ariaLabel?: string;
-  icon: ReactNode;
-  title: string;
-  onClick: () => void;
-  disabled?: boolean;
-  pressed?: boolean;
-  primary?: boolean;
-};
-
-function ConversationQuickActions({
-  voiceHint,
-  attachDisabled,
-  goalActive,
-  goalDisabled,
-  graphActive,
-  graphDisabled,
-  imageActive,
-  imageDisabled,
-  onAttach,
-  onGoal,
-  onGraph,
-  onImage,
-  onPractice,
-  onSearch,
-  practiceDisabled,
-  searchActive,
-  searchDisabled,
-  onPhoto,
-}: {
-  voiceHint?: string;
-  attachDisabled: boolean;
-  goalActive: boolean;
-  goalDisabled: boolean;
-  graphActive: boolean;
-  graphDisabled: boolean;
-  imageActive: boolean;
-  imageDisabled: boolean;
-  onAttach: () => void;
-  onGoal: () => void;
-  onGraph: () => void;
-  onImage: () => void;
-  onPractice: () => void;
-  onSearch: () => void;
-  practiceDisabled: boolean;
-  searchActive: boolean;
-  searchDisabled: boolean;
-  /** 仅 APK：现场拍照并作为附件（与「资料」同层按钮） */
-  onPhoto?: () => void;
-}) {
-  useUiLocale();
-  const dragScroll = useHorizontalDragScroll<HTMLElement>();
-  // Keep the reading surface quiet on every screen. Active modes stay visible
-  // so their state is never hidden in the overflow menu.
-  const capabilities: WorkbenchCapability[] = [
-    {
-      key: "attach",
-      label: translateUi("资料", "Sources"),
-      icon: <FilePlus2 aria-hidden="true" />,
-      title: translateUi("添加文件或图片，发送时按文件权限和解析状态处理", "Add files or images, subject to file permissions and parsing status"),
-      onClick: onAttach,
-      disabled: attachDisabled,
-    },
-    ...(isNativeApp() && onPhoto
-      ? [
-          {
-            key: "photo",
-            label: translateUi("拍照", "Take photo"),
-            ariaLabel: translateUi("现场拍照并作为附件", "Take a photo and attach it"),
-            icon: <Camera aria-hidden="true" />,
-            title: translateUi("打开系统相机拍照，照片将作为附件加入本轮对话", "Open the camera and attach a photo to this turn"),
-            onClick: onPhoto,
-            disabled: attachDisabled,
-            primary: true,
-          },
-        ]
-      : []),
-    {
-      key: "goal",
-      label: translateUi("目标", "Goal"),
-      icon: <Target aria-hidden="true" />,
-      title: goalActive ? translateUi("退出目标设定", "Exit goal setup") : translateUi("在当前对话中设定学习目标", "Set a learning goal in this conversation"),
-      onClick: onGoal,
-      disabled: goalDisabled,
-      pressed: goalActive,
-      primary: true,
-    },
-    {
-      key: "search",
-      label: searchActive ? translateUi("联网中", "Searching") : translateUi("联网", "Web search"),
-      icon: <Search aria-hidden="true" />,
-      title: searchActive
-        ? translateUi("关闭本轮联网搜索", "Disable web search for this turn")
-        : searchDisabled
-          ? translateUi("请先在「设置 → 工具与扩展 → 搜索与网页抓取」启用搜索服务，或切换支持联网的模型", "Enable a search service in Settings > Tools & extensions > Search & web fetching, or select a model with web search")
-          : translateUi("下一条消息使用已授权的联网搜索", "Use authorized web search for the next message"),
-      onClick: onSearch,
-      disabled: searchDisabled,
-      pressed: searchActive,
-      primary: true,
-    },
-    {
-      key: "graph",
-      label: graphActive ? translateUi("图谱变更", "Graph changes") : translateUi("图谱", "Graph"),
-      icon: <Network aria-hidden="true" />,
-      title: graphActive
-        ? translateUi("取消图谱变更：下一条消息将不再生成增量提案", "Cancel graph changes for the next message")
-        : translateUi("图谱变更：围绕当前节点细化/增补子节点（去重后生成需审核的变更提案）", "Refine or add child nodes and prepare a deduplicated proposal for review"),
-      onClick: onGraph,
-      disabled: graphDisabled,
-      pressed: graphActive,
-    },
-    {
-      key: "image",
-      label: imageActive ? translateUi("绘图中", "Generating image") : translateUi("绘图", "Image"),
-      icon: <ImageIcon aria-hidden="true" />,
-      title: imageActive ? translateUi("退出绘图模式", "Exit image mode") : translateUi("使用已配置的图片生成模型", "Use the configured image generation model"),
-      onClick: onImage,
-      disabled: imageDisabled,
-      pressed: imageActive,
-    },
-    {
-      key: "practice",
-      label: translateUi("生成练习", "Generate exercise"),
-      icon: <Sparkles aria-hidden="true" />,
-      title: translateUi("基于当前目标、节点和资料，在对话框中预填练习请求", "Prepare an exercise request based on the current goal, node and sources"),
-      onClick: onPractice,
-      disabled: practiceDisabled,
-    },
-  ];
-  const toolbarCapabilities = capabilities.filter(
-    (capability) => capability.primary || capability.pressed,
-  );
-  return (
-    <section
-      aria-label={translateUi("对话工作台功能", "Conversation tools")}
-      className="chat-workbench-toolbar"
-      {...dragScroll}
-    >
-      <div className="chat-workbench-toolbar__actions">
-        {toolbarCapabilities.map((capability) => (
-          <button
-            aria-label={capability.ariaLabel ?? capability.label}
-            aria-pressed={capability.pressed}
-            className="chat-workbench-toolbar__action"
-            disabled={capability.disabled}
-            key={capability.key}
-            onClick={capability.onClick}
-            title={capability.key === "search" ? capability.title : voiceHint ?? capability.title}
-            style={voiceHint && capability.key !== "search" ? { pointerEvents: "auto" } : undefined}
-            type="button"
-          >
-            {capability.icon}
-            {capability.label}
-          </button>
-        ))}
-      </div>
-    </section>
-  );
 }
 
 export function ChatCanvasPage() {
@@ -5207,9 +2927,7 @@ export function ChatCanvasPage() {
           setStatus("streaming");
           setStreamConnectionNotice(null);
         }
-        expandStreamUpdate(data, { animate: isViewing() }).forEach((update) =>
-          frameQueue.push(update),
-        );
+        frameQueue.push(data);
       };
       try {
         let consecutiveFailures = 0;
@@ -5443,7 +3161,6 @@ export function ChatCanvasPage() {
     // keep replaying until the user stops this session or it finishes.
     return undefined;
   }, [history.data, history.isSuccess, queryClient, sessionId, setLocalMessages, status, workspaceId]);
-
 
   useEffect(() => {
     if (!history.data?.length) return;
@@ -7346,9 +5063,7 @@ export function ChatCanvasPage() {
               }
               if (type === "message.cancelled")
                 terminalFailure = translateUi("生成已取消。", "Generation canceled.");
-              expandStreamUpdate(data, {
-                animate: isViewingStream(),
-              }).forEach((update) => frameQueue.push(update));
+              frameQueue.push(data);
             }
           } catch (error) {
             if (controller.signal.aborted) throw error;
@@ -8032,6 +5747,7 @@ export function ChatCanvasPage() {
           requestedGenerationMode === "text" &&
           effectiveAgentMode &&
           !goalMode &&
+          !requestsTeachBack(trimmedText) &&
           !(await ensureAgentSandboxReady())
         ) {
           return false;
@@ -8134,6 +5850,24 @@ export function ChatCanvasPage() {
             showComposerNotice(translateUi("请补充要生成的画面描述。", "Describe the image you want to generate."));
           return false;
         }
+        if (!goalMode && requestedGenerationMode === "text" && requestsTeachBack(content)) {
+          const source = sessionId !== "new" ? sessionId : undefined;
+          const practice = await createSession({
+            title: translateUi("换我来讲", "Teach back"), teach_back: true,
+            parent_session_id: currentSession?.parent_session_id ?? source,
+            reference_session_id: source, project_id: currentSession?.project_id ?? draftProjectId,
+            teach_back_instruction: content, teach_back_files: fileIds,
+          });
+          setSessionComposerPrefs(practice.id, {
+            providerId: activeModelProvider?.id, modelId: selectedModel?.id,
+            thinkingMode: effectiveThinkingMode, responseMode,
+          });
+          const search = new URLSearchParams(location.search);
+          search.set("splitSession", practice.id);
+          clearSubmittedDraft();
+          navigate(`${location.pathname}?${search.toString()}`, { replace: true });
+          return true;
+        }
         if (goalMode && requestedGenerationMode === "text") {
           if (!effectiveAgentMode && (goalFlow.stage !== "capture" || goalFlow.busy)) {
             showComposerNotice(translateUi("请先完成上方的目标审核。", "Complete the goal review above first."));
@@ -8197,6 +5931,7 @@ export function ChatCanvasPage() {
     [
       activeImageProvider,
       activeModelProvider,
+      currentSession?.parent_session_id, currentSession?.project_id, draftProjectId,
       longGoal.refetch, longGoalActive, supportsAgentMode, ensureDraftSession,
       effectiveThinkingMode, searchRoute, hasAuthorizedAgentSearchProvider,
       queryClient, rememberCreatedSession, navigate,
@@ -9294,7 +7029,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       dictationStopRequestedRef.current = false;
       setDictationFinalizing(null);
       dictationCleanupSessionRef.current = session;
-      lastDictationFinal = { text: "", at: 0 };
+      resetDictationFinal();
       const appendFinalText = (text: string) => {
         const clean = dedupeDictationFinal(text);
         if (!clean) return;
@@ -9541,7 +7276,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     // Each gesture owns its callbacks, including the results returned by stop().
     const hold = { ...holdRef.current, active: true, canceled: false, starting: null as Promise<DictationOrchestratorHandle> | null, finishSpeech: null as (() => void) | null, final: "", interim: "", handle: null as DictationOrchestratorHandle | null, speech: null as BrowserSpeechRecognition | null };
     holdRef.current = hold;
-    lastDictationFinal = { text: "", at: 0 };
+    resetDictationFinal();
     setVoiceBarActive(true);
     setVoiceLevel(0);
     const acceptsResults = () => holdRef.current === hold && !hold.canceled;
@@ -9890,9 +7625,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         if (type === "message.cancelled") terminalFailure = translateUi("生成已取消。", "Generation canceled.");
         if ((type || isMessagePart(data.part)) && isViewingRetry())
           setStatus("streaming");
-        expandStreamUpdate(data, { animate: isViewingRetry() }).forEach(
-          (update) => frameQueue.push(update),
-        );
+        frameQueue.push(data);
       };
       try {
         let streamError: unknown;
@@ -10637,7 +8370,6 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     });
   }, [focusComposer, setPendingFiles, uiLocale()]);
 
-
   // Text, files and queued snapshots are now saved synchronously by composer-session-state.
   const selectComposerMenuCommand = useCallback(
     (command: ComposerCommandId) => {
@@ -10869,8 +8601,13 @@ ${detail.text!.trim()}` : detail.text!.trim(),
   const goalSetupStarted = goalMode && Boolean(goalFlow.submittedPrompt || goalFlow.stage !== "capture");
   const showNewChatWelcome = isEmptySession && !roundTasks.length && !longGoal.data && !voiceModeOpen && !goalSetupStarted;
 
+  if (currentSession?.context_capsule?.teach_back && currentSession.id === sessionId) {
+    return <div className="chat-canvas-page h-full"><TeachBackRail key={sessionId} workspaceId={workspaceId} session={currentSession} /></div>;
+  }
+
   return (
     <div ref={chatCanvasRef} className={cn("chat-canvas-page relative flex h-full min-h-0 flex-col bg-background", isPhoneLayout && "is-phone-chat", showNewChatWelcome && "is-new-chat-welcome")} data-chat-pane-tier={chatPaneTier} data-session-id={sessionId}>
+      <WinterView welcome={showNewChatWelcome} />
       {currentSession?.session_kind === "agent" && currentSession.parent_session_id ? <ManagedChildSessionControls sessionId={sessionId} parentId={currentSession.parent_session_id} /> : null}
       {imChannel ? (
         <ImChannelSessionBanner
@@ -12721,163 +10458,5 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         </DialogContent>
       </Dialog>
     </div>
-  );
-}
-
-export function VersionsPage() {
-  useUiLocale();
-  const { sessionId = "", workspaceId = "" } = useParams();
-  const queryClient = useQueryClient();
-  const [messageId, setMessageId] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
-  const [draftId, setDraftId] = useState("");
-  const [draftContent, setDraftContent] = useState("");
-  const messages = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "messages", sessionId),
-    queryFn: () => listSessionMessages(sessionId, { limit: 100, compact: false }),
-    enabled: Boolean(sessionId),
-    gcTime: 15_000,
-  });
-  const assistants = (messages.data ?? []).filter(
-    (item) => item.role === "assistant",
-  );
-  const targetId = messageId || assistants.at(-1)?.id || "";
-  const versions = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "message-versions", sessionId, targetId),
-    queryFn: () => listMessageVersions(sessionId, targetId),
-    enabled: Boolean(targetId),
-  });
-  const create = useMutation({
-    mutationFn: () => createCompositeDraft(targetId, selected),
-    onSuccess: (draft) => {
-      setDraftId(draft.id);
-      setDraftContent(draft.content);
-    },
-    onError: (error) => toast.error(error),
-  });
-  const confirm = useMutation({
-    mutationFn: () => confirmCompositeDraft(draftId),
-    onSuccess: () => {
-      toast.success(translateUi("合并版本已保存并设为当前版本", "Merged version saved and set as current"));
-      setDraftId("");
-      setSelected([]);
-      void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "messages", sessionId) });
-      void versions.refetch();
-    },
-    onError: (error) => toast.error(error),
-  });
-  return (
-    <PageFrame>
-      <PageIntro
-        description={translateUi("重试、换模型和创建分支都产生新版本或新 Session，原回答与 Provider Trace 不会被覆盖。", "Retries, model changes and branches create new versions or conversations. Original responses and provider traces are preserved.")}
-        eyebrow="Session history"
-        title={translateUi("会话分支与版本对比", "Branches & version comparison")}
-      />
-      <Surface className="p-5">
-        <SectionHeading title={translateUi("选择助手消息", "Select assistant message")} />
-        <Select
-          onValueChange={(value) => {
-            setMessageId(value);
-            setSelected([]);
-          }}
-          value={targetId}
-        >
-          <SelectTrigger className="mt-4">
-            <SelectValue placeholder={translateUi("选择消息", "Select message")} />
-          </SelectTrigger>
-          <SelectContent>
-            {assistants.map((item) => (
-              <SelectItem key={item.id} value={item.id}>
-                {item.content.slice(0, 80) || item.id}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Surface>
-      <Surface className="p-5">
-        <SectionHeading
-          action={
-            <Button
-              disabled={selected.length < 2 || create.isPending}
-              onClick={() => create.mutate()}
-              size="sm"
-            >
-              <GitCompareArrows className="size-4" />
-              {translateUi("合并所选版本", "Merge selected versions")}
-            </Button>
-          }
-          title={translateUi("真实版本", "Saved versions")}
-        />
-        {versions.data?.length ? (
-          <label className="mt-4 flex w-fit cursor-pointer items-center gap-2 text-sm">
-            <Checkbox
-              checked={versions.data.every((version) => selected.includes(version.id))
-                ? true
-                : versions.data.some((version) => selected.includes(version.id)) ? "indeterminate" : false}
-              onCheckedChange={(checked) =>
-                setSelected(checked === true ? (versions.data ?? []).map((version) => version.id) : [])
-              }
-            />
-            {translateUi("全选版本", "Select all versions")}
-          </label>
-        ) : null}
-        <div className="mt-4 grid gap-4 lg:grid-cols-2">
-          {versions.data?.map((version) => (
-            <label className="rounded-xl border p-4" key={version.id}>
-              <div className="flex items-center gap-3">
-                <Checkbox
-                  checked={selected.includes(version.id)}
-                  onCheckedChange={(checked) =>
-                    setSelected((current) =>
-                      checked === true
-                        ? [...current, version.id]
-                        : current.filter((id) => id !== version.id),
-                    )
-                  }
-                />
-                <p className="text-sm font-semibold">v{version.version}</p>
-                <StatePill label={version.status} status={version.status} />
-              </div>
-              <div className="mt-4 font-mono text-xs text-muted-foreground">
-                {String(version.provider_trace.provider_id ?? "unknown")} ·{" "}
-                {version.id}
-              </div>
-            </label>
-          ))}
-        </div>
-        {!versions.data?.length ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            {translateUi("该消息还没有可比较版本。", "This message has no versions to compare yet.")}
-          </p>
-        ) : null}
-      </Surface>
-      <Dialog
-        onOpenChange={(open) => {
-          if (!open) setDraftId("");
-        }}
-        open={Boolean(draftId)}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{translateUi("确认合并后的新版本", "Confirm merged version")}</DialogTitle>
-            <DialogDescription>
-              {translateUi("来源版本会永久保留；确认后新版本自动成为当前展示版本。", "Source versions will be preserved. The new version becomes current after confirmation.")}
-            </DialogDescription>
-          </DialogHeader>
-          <Textarea className="min-h-64" readOnly value={draftContent} />
-          <div className="flex justify-end gap-2">
-            <Button onClick={() => setDraftId("")} variant="outline">
-              {translateUi("取消", "Cancel")}
-            </Button>
-            <Button
-              disabled={confirm.isPending}
-              onClick={() => confirm.mutate()}
-            >
-              {confirm.isPending ? translateUi("保存中…", "Saving…") : translateUi("确认并设为当前版本", "Confirm and set as current")}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-    </PageFrame>
   );
 }

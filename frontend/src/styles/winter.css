@@ -1,40 +1,208 @@
 /* Seasonal surfaces never replace the user's saved accent or chart palette. */
 :root[data-winter] {
-  --winter-ink: #193e42;
-  --winter-pine: #116957;
-  --winter-glass: #ffffffdf;
-  --winter-line: #82aeba57;
-  --winter-surface: #edf5f8;
-  --winter-sky: #e0eff5;
-  --winter-scene: url('../assets/winter/day.webp');
-  --winter-portrait: url('../assets/winter/day-portrait.webp');
-  --winter-tint: #cbe5e788;
+  --winter-ink: #222a27;
+  --winter-pine: #236449;
+  --winter-glass: #f9fcfbef;
+  --winter-card: #ffffffd9;
+  --winter-line: #7a9c9640;
+  --winter-surface: #eef4f3;
+  --winter-paper: #fafcfb;
+  --winter-scene: url('../assets/winter/christmas-sleigh.png');
+  --winter-panel-wash: color-mix(in srgb, var(--winter-surface) 72%, transparent);
+  --winter-tint: #dcebe3;
+  --winter-bubble: #edf4f1;
+  --winter-frost-top: #dcecf2;
 }
 :root.dark[data-winter] {
-  --winter-ink: #ecf9ff;
-  --winter-pine: #99e5cc;
-  --winter-glass: #1b3542eb;
-  --winter-line: #95bac45c;
-  --winter-surface: #10212d;
-  --winter-sky: #0c1923;
-  --winter-scene: url('../assets/winter/night.webp');
-  --winter-portrait: url('../assets/winter/night-portrait.webp');
-  --winter-tint: #88d3db22;
+  --winter-ink: #eef1ef;
+  --winter-pine: #9cd6b4;
+  --winter-glass: #1b2427f2;
+  --winter-card: #202a2dd9;
+  --winter-line: #7ba39b38;
+  --winter-surface: #172023;
+  --winter-panel-wash: color-mix(in srgb, var(--winter-surface) 83%, transparent);
+  --winter-paper: #131a1d;
+  --winter-tint: #94c5a624;
+  --winter-bubble: #222d30;
+  --winter-frost-top: #1d2d35;
 }
 [data-winter] .workspace-shell {
   --sidebar: var(--winter-surface);
   --sidebar-foreground: var(--winter-ink);
   --lg-panel-bg: var(--winter-surface);
-}
-[data-winter] .workspace-shell :is(.sidebar-nav, .workspace-sidebar, .context-rail, .chat-graph-rail, .chat-graph-rail__canvas) {
+  --lg-panel-border: var(--winter-line);
   background: var(--winter-surface);
+}
+:root[data-winter] .workspace-shell .workspace-sidebar {
+  border-right: 1px solid var(--winter-line) !important;
+}
+:root[data-winter] .workspace-shell .sidebar-nav,
+:root[data-winter] .mobile-nav-drawer .sidebar-nav {
+  position: relative;
+  /* Frame the navigation with the village and firs below the sleigh. */
+  background: linear-gradient(var(--winter-panel-wash), var(--winter-panel-wash)),
+    var(--winter-scene) left bottom / auto 140% no-repeat var(--winter-surface) !important;
+}
+[data-winter] .sidebar-nav .sidebar-user-menu {
+  background: var(--winter-panel-wash);
+}
+:root[data-winter] .workspace-shell .sidebar-nav::before,
+:root[data-winter] .mobile-nav-drawer .sidebar-nav::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 18px;
+  pointer-events: none;
+  z-index: 1;
+  background: url('../assets/winter/lights.webp') top center / 210px 16px repeat-x;
+  opacity: .56;
+}
+:root.dark[data-winter] .workspace-shell .sidebar-nav::before,
+:root.dark[data-winter] .mobile-nav-drawer .sidebar-nav::before {
+  opacity: .48;
+}
+[data-winter] .workspace-shell .context-rail {
+  background: linear-gradient(var(--winter-panel-wash), var(--winter-panel-wash)),
+    var(--winter-scene) 80% top / auto 165% no-repeat var(--winter-surface) !important;
+  border-color: var(--winter-line) !important;
+}
+[data-winter] .workspace-shell :is(.chat-graph-rail, .chat-graph-rail__canvas, .chat-graph-rail__switch, .chat-graph-rail__panel) {
+  background: transparent;
   border-color: var(--winter-line);
 }
-[data-winter] .sidebar-brand__mark { background: #146554; color: white; }
-[data-winter] :is(.generation-config-menu, [data-slot='dropdown-menu-content'], [data-slot='popover-content'], [data-slot='dialog-content']) {
+[data-winter] .context-rail .right-rail-panel__header {
+  background: transparent !important;
+}
+[data-winter] .workspace-shell .workspace-main {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--winter-frost-top) 45%, var(--winter-paper)) 0%,
+    var(--winter-paper) 200px,
+    color-mix(in srgb, var(--winter-tint) 18%, var(--winter-paper)) 100%
+  ) !important;
+}
+[data-winter] .workspace-shell .workspace-topbar {
+  background: color-mix(in srgb, var(--winter-paper) 76%, transparent) !important;
+  backdrop-filter: blur(12px);
+  border-bottom-color: var(--winter-line) !important;
+}
+[data-winter] .workspace-main--chat:has(.winter-view) > .workspace-topbar {
+  background: transparent !important;
+  backdrop-filter: none;
+}
+[data-winter] .sidebar-brand__mark {
+  background: linear-gradient(145deg, #2b7556, #1a4f38);
+  color: white;
+  box-shadow: inset 0 1px 1px #ffffff40, 0 2px 6px #1848342e;
+}
+[data-winter] .sidebar-nav .sidebar-version {
+  background: color-mix(in srgb, var(--winter-tint) 65%, var(--winter-glass));
+  border-color: var(--winter-line);
+  color: var(--winter-pine);
+}
+[data-winter] .sidebar-nav [data-nav-label]:hover:not([aria-current='page']),
+[data-winter] .sidebar-nav .sidebar-nav__more > button:hover,
+[data-winter] .sidebar-nav .sidebar-project__session:not(.is-active):hover,
+[data-winter] .sidebar-nav .sidebar-user-menu:hover {
+  background: color-mix(in srgb, var(--winter-glass) 72%, transparent);
+}
+[data-winter] .sidebar-nav [data-nav-label][aria-current='page'] {
+  background: color-mix(in srgb, var(--winter-pine) 12%, var(--winter-glass));
+  color: var(--winter-pine);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--winter-pine) 22%, transparent);
+}
+[data-winter] .sidebar-nav [data-nav-label][aria-current='page'] > svg {
+  color: var(--winter-pine);
+}
+[data-winter] .sidebar-nav .sidebar-project__session.is-active {
+  background: color-mix(in srgb, var(--winter-pine) 11%, var(--winter-glass)) !important;
+  color: var(--winter-ink) !important;
+  box-shadow: inset 2px 0 0 var(--winter-pine), inset 0 0 0 1px color-mix(in srgb, var(--winter-pine) 16%, transparent);
+}
+[data-winter] .sidebar-nav .sidebar-projects__divider {
+  background: var(--winter-line);
+}
+[data-winter] .workspace-shell .project-bookshelf__message {
+  flex-direction: column;
+  align-items: center;
+}
+[data-winter] .project-bookshelf__message[role="status"]:not(:has(svg))::before {
+  content: '';
+  display: block;
+  width: min(100%, 180px);
+  aspect-ratio: 180 / 112;
+  margin: 8px auto;
+  background: url('../assets/winter/books.webp') center / contain no-repeat;
+}
+[data-winter] .workspace-shell .chat-graph-rail input { background-color: var(--winter-paper); }
+[data-winter] .sidebar-user-avatar { box-shadow: 0 0 0 2px var(--winter-surface), 0 0 0 3px #467b5a; }
+[data-winter] :is(.generation-config-menu, [data-slot='dropdown-menu-content'], [data-slot='popover-content'], [data-slot='dialog-content'], [data-slot='select-content'], [data-slot='sheet-content']) {
   background: var(--winter-glass);
   border-color: var(--winter-line);
   backdrop-filter: blur(16px) saturate(115%);
+}
+
+/* Settings modal & settings views: unified frosted winter glass */
+[data-winter] .settings-modal {
+  background: linear-gradient(
+    165deg,
+    color-mix(in srgb, var(--winter-frost-top) 55%, var(--winter-glass)) 0%,
+    var(--winter-glass) 36%,
+    color-mix(in srgb, var(--winter-tint) 30%, var(--winter-glass)) 100%
+  ) !important;
+  border-color: var(--winter-line) !important;
+  box-shadow: 0 24px 64px #0f2a3430, inset 0 1px 0 #ffffff8c;
+}
+:root.dark[data-winter] .settings-modal {
+  box-shadow: 0 24px 64px #00000066, inset 0 1px 0 #ffffff14;
+}
+[data-winter] .settings-modal > nav {
+  position: relative;
+  background: color-mix(in srgb, var(--winter-surface) 84%, transparent) !important;
+  border-color: var(--winter-line) !important;
+}
+[data-winter] .settings-modal > nav::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 16px;
+  pointer-events: none;
+  background: url('../assets/winter/lights.webp') top center / 192px 14px repeat-x;
+  opacity: .42;
+}
+[data-winter] .settings-modal > nav > div {
+  border-color: var(--winter-line) !important;
+}
+[data-winter] .settings-modal > nav button[aria-current="page"] {
+  background: color-mix(in srgb, var(--winter-pine) 13%, var(--winter-glass)) !important;
+  color: var(--winter-pine) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--winter-pine) 22%, transparent);
+}
+[data-winter] .settings-modal > nav button[aria-current="page"] svg {
+  color: var(--winter-pine) !important;
+}
+[data-winter] .settings-modal > nav button:not([aria-current="page"]):hover {
+  background: color-mix(in srgb, var(--winter-glass) 65%, transparent) !important;
+}
+[data-winter] .settings-modal__topbar {
+  background: color-mix(in srgb, var(--winter-glass) 78%, transparent) !important;
+  backdrop-filter: blur(12px);
+  border-color: var(--winter-line) !important;
+}
+[data-winter] :is(.settings-modal__body, .workspace-main) [data-slot="card"] {
+  background: var(--winter-card);
+  border-color: var(--winter-line);
+}
+[data-winter] :is(.settings-modal__body, .workspace-main) [data-slot="switch"][data-state="checked"] {
+  background-color: var(--winter-pine);
+}
+[data-winter] :is(.settings-modal__body, .workspace-main) [data-slot="tabs-list"] {
+  background: color-mix(in srgb, var(--winter-surface) 85%, transparent);
+  border: 1px solid var(--winter-line);
+}
+[data-winter] :is(.settings-modal__body, .workspace-main) [data-slot="tabs-trigger"][data-state="active"] {
+  background: var(--winter-glass);
+  color: var(--winter-pine);
 }
 [data-winter] [data-slot='button'][data-variant='outline'] {
   background-color: var(--winter-glass);
@@ -42,38 +210,166 @@
   box-shadow: inset 0 1px #ffffff38, 0 2px 4px #1632440b;
 }
 [data-winter] [data-slot='button'][data-variant='outline']:hover { background-color: var(--accent); }
-[data-winter] .workspace-shell .chat-canvas-page.is-new-chat-welcome {
-  background: var(--winter-scene) bottom center / 100% 100% no-repeat var(--winter-sky);
+[data-winter] .workspace-shell .chat-canvas-page:has(> .winter-view) {
+  background: var(--winter-paper);
   isolation: isolate;
+  scrollbar-gutter: auto;
 }
-[data-winter] .workspace-shell .is-new-chat-welcome.is-phone-chat {
-  background-color: var(--winter-surface);
-  background-position: top center;
-  background-size: 100% max(0px, calc(100% - 186px));
+.winter-view {
+  container-type: size;
+  --fringe: max(12px, (100% - var(--chat-rail-max-width, 760px)) / 2);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: -1;
 }
-@media (max-width: 600px) and (orientation: portrait) {
-  [data-winter] .workspace-shell .chat-canvas-page.is-new-chat-welcome { background-image: var(--winter-portrait); }
+.winter-landscape {
+  position: absolute;
+  inset: 0;
+  background: var(--winter-scene) center / 100% 100% no-repeat;
+  opacity: .4;
 }
-[data-winter] .is-new-chat-welcome .new-chat-heading { color: var(--winter-ink); }
-[data-winter] .is-new-chat-welcome :is(.chat-composer-dock, .new-chat-conversation) { background: transparent; }
-@media (prefers-reduced-motion: no-preference) {
-  [data-winter] .is-new-chat-welcome::before {
+.dark .winter-landscape {
+  opacity: .46;
+  filter: brightness(.64);
+}
+/* Keep the illustrated corners in proportion and blend into the painting's
+   own snowfield, so changing pane widths never exposes the paper underneath. */
+@container (aspect-ratio < 1.4) {
+  .winter-landscape {
+    --scene-width: clamp(100cqw, 105cqh, 180cqw);
+    background-size: auto 200%;
+    background-position: center 80%;
+  }
+  .winter-landscape::before,
+  .winter-landscape::after {
     content: '';
     position: absolute;
-    pointer-events: none;
-    z-index: -1;
-    inset: -320px -24px 0;
-    background-image: radial-gradient(circle, #fff 1.7px, transparent 2.5px),
-      radial-gradient(circle, #fff 1px, transparent 2px), radial-gradient(circle, #fff 1px, transparent 1.5px);
-    background-size: 263px 320px, 185px 320px, 133px 160px;
-    background-position: 0 0, 61px -42px, 14px 57px;
-    opacity: .72;
-    animation: winter-snow 8s linear infinite;
+    inset: 0;
+    background: var(--winter-scene) left top / var(--scene-width) auto no-repeat;
+    mask-image: linear-gradient(174deg, black calc(var(--scene-width) * .25), transparent calc(var(--scene-width) * .32));
+  }
+  .winter-landscape::after {
+    background-position: right bottom;
+    mask-image: linear-gradient(354deg, black calc(var(--scene-width) * .34), transparent calc(var(--scene-width) * .415));
   }
 }
-@keyframes winter-snow {
-  50% { transform: translate(-17px, 160px); }
-  to { transform: translateY(320px); }
+@container (aspect-ratio < .8) {
+  .is-phone-chat .winter-landscape::before {
+    /* Leave sky behind the menu and mode controls. */
+    background: var(--winter-scene) left 46px / var(--scene-width) auto no-repeat,
+      var(--winter-scene) center top / auto 100% no-repeat;
+    mask-image: linear-gradient(black calc(46px + var(--scene-width) * .24), transparent calc(46px + var(--scene-width) * .32));
+  }
+}
+.winter-view canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.winter-view:not([data-welcome]) canvas { opacity: .68; }
+.winter-view[data-welcome] .winter-landscape {
+  opacity: .94;
+  filter: none;
+}
+.dark .winter-view[data-welcome] .winter-landscape {
+  opacity: .88;
+  filter: saturate(.93) brightness(.52);
+}
+.winter-trim {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 44px;
+  z-index: 1;
+  background: url('../assets/winter/lights.webp') top center / 256px 25px repeat-x;
+  filter: drop-shadow(0 2px 5px #c17f3333);
+}
+.winter-trim::before, .winter-trim::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  width: min(var(--fringe), 218px);
+  aspect-ratio: 560/250;
+  background: url('../assets/winter/branch.webp') left top / contain no-repeat;
+}
+.winter-trim::after { right: 0; transform: scaleX(-1); }
+.winter-view[data-welcome] .winter-trim { background-size: 240px 22px; }
+.winter-view .winter-trim::before { display:none; }
+.winter-view[data-welcome] .winter-trim::before, .winter-view[data-welcome] .winter-trim::after {
+  width: min(31%, 274px);
+}
+@container chat-pane (max-width: 900px) {
+  .winter-view:not([data-welcome]) .winter-landscape { opacity: .35; }
+  .dark .winter-view:not([data-welcome]) .winter-landscape { opacity: .4; }
+  .winter-view:not([data-welcome]) .winter-trim::before,
+  .winter-view:not([data-welcome]) .winter-trim::after { width: min(30%, 115px); }
+  [data-winter] .chat-composer-dock > .context-usage-status {
+    background: var(--winter-glass);
+  }
+}
+[data-winter] .tb-rail.right-rail-panel {
+  isolation:isolate;
+  background:var(--winter-paper);
+}
+[data-winter] .tb-rail::before {
+  content:'';
+  position:absolute;
+  inset:0;
+  pointer-events:none;
+  z-index:-1;
+  background:var(--winter-scene) left top / 100% auto no-repeat,
+             var(--winter-scene) right bottom / 100% auto no-repeat;
+  opacity:.22;
+  mask-image:linear-gradient(black,transparent 34cqw,transparent calc(100% - 34cqw),black);
+}
+[data-winter] .chat-canvas-page .is-user > [data-message-content] {
+  background: var(--winter-glass);
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 0 0 1px var(--winter-line);
+  color: var(--winter-ink);
+}
+[data-winter] .is-new-chat-welcome .new-chat-heading {
+  color: var(--winter-ink);
+  text-shadow: 0 1px 8px var(--winter-paper);
+}
+:root.dark[data-winter] .is-new-chat-welcome .new-chat-heading {
+  text-shadow: 0 2px 12px #000000a6;
+}
+[data-winter] .is-new-chat-welcome .new-chat-suggestions:not(.is-hidden) {
+  background-color: var(--winter-glass);
+  border-radius: 8px;
+}
+[data-winter] .chat-canvas-page .chat-workbench-toolbar__action {
+  background: var(--winter-glass);
+  color: var(--winter-ink);
+  box-shadow: inset 0 0 0 1px var(--winter-line);
+}
+[data-winter] .chat-canvas-page .chat-workbench-toolbar__action[aria-pressed='true'],
+[data-winter] .chat-canvas-page .chat-workbench-toolbar__action:hover:not(:disabled),
+[data-winter] .chat-canvas-page .chat-workbench-toolbar__action:focus-visible {
+  color: var(--winter-pine);
+  background: color-mix(in srgb, var(--winter-pine) 12%, var(--winter-glass));
+  box-shadow: inset 0 0 0 1px var(--winter-pine);
+}
+[data-winter] .workspace-main--chat .workspace-topbar :is(.topbar-rail-toggle, .topbar-graph-toggle) {
+  background: var(--winter-glass);
+  color: var(--winter-ink);
+}
+[data-winter] .is-new-chat-welcome :is(.chat-composer-dock, .new-chat-conversation) { background: transparent; }
+@media (prefers-reduced-motion: no-preference) {
+  .winter-landscape { transition: opacity .75s; }
+  .winter-trim::before, .winter-trim::after {
+    transform-origin: top center;
+    animation: winter-bough 7s ease-in-out infinite alternate;
+  }
+  .winter-trim::after { animation-delay: -3s; }
+}
+@keyframes winter-bough {
+  from { rotate: -1deg; }
+  to { rotate: 1.8deg; }
 }
 
 @supports (mask-image: url('')) {

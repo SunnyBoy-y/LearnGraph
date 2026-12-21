@@ -17,7 +17,6 @@ export * from "./graphs";
 export * from "./sessions";
 export * from "./session-sharing";
 export * from "./files";
-export * from "./search";
 export * from "./evidence";
 export * from "./voice";
 export * from "./mastery";

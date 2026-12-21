@@ -26,8 +26,12 @@ it('recovers anonymous JSONL in desktop history and renders the safe SVG in plac
   expect(label?.textContent, container.innerHTML.slice(-1200)).toBe('编写代码')
   expect(label?.closest('svg')).toHaveAttribute('viewBox', '0 0 740 285')
 })
-it('leaves web, fenced examples and rejected diagrams untouched', () => {
-  expect(project(source, 'production')[0].content).toBe(source)
+it('recovers anonymous SVG in web history too', () => {
+  expect(project(source, 'production')).toMatchObject([
+    { type: 'svg', data: { title: '当前 Harness 的测试闭环问题', view_box: '0 0 740 285' } },
+  ])
+})
+it('leaves fenced examples and rejected diagrams untouched', () => {
   for (const value of ['```md\n' + source + '\n```', source.replace('"x":5', '"onload":"bad"'), source.replace('rect', 'script'), source.slice(0, -3)]) {
     expect(project(value)[0].content).toBe(value)
   }

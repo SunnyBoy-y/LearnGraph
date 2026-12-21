@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Input } from '@/components/ui/input'
 import { tx } from '@/lib/i18n'
 import { toast } from '@/lib/notifications'
-import { sessionFilePath } from '@/lib/session-files'
+import { sessionFilePath, workspaceFilesPath } from '@/lib/session-files'
 import type { SessionFile } from '@/types/files'
 import { downloadSessionFile } from './session-file-preview'
 import { SessionFileTree } from './session-file-tree'
@@ -22,7 +22,7 @@ interface Tree {
 type Edit = { kind: 'folder' } | { kind: 'move' | 'rename', file: SessionFile }
 
 function endpoint(sessionId: string) {
-  return `/sessions/${encodeURIComponent(sessionId)}/files/project-tree`
+  return `${workspaceFilesPath(sessionId)}/project-tree`
 }
 
 export function getProjectTree(sessionId: string) {
@@ -33,7 +33,7 @@ function join(folder: string, name: string) {
   return folder ? `${folder}/${name}` : name
 }
 
-export function ProjectFileTree({ workspaceId, sessionId, files, tree, renderFile }: ComponentProps<typeof SessionFileTree> & {
+export function ProjectFileTree({ workspaceId, sessionId, files, tree, renderFile, sort }: ComponentProps<typeof SessionFileTree> & {
   workspaceId: string
   sessionId: string
   tree?: Tree
@@ -45,7 +45,7 @@ export function ProjectFileTree({ workspaceId, sessionId, files, tree, renderFil
   const [name, setName] = useState('')
   const [destination, setDestination] = useState('')
   const [error, setError] = useState('')
-  if (!tree?.can_write) return <SessionFileTree files={files} folders={tree?.folders} renderFile={renderFile}/>
+  if (!tree?.can_write) return <SessionFileTree files={files} folders={tree?.folders} sort={sort} renderFile={renderFile}/>
 
   const root = tx('项目根目录', 'Project root')
   const upload = tx('上传文件', 'Upload files')
@@ -112,7 +112,7 @@ export function ProjectFileTree({ workspaceId, sessionId, files, tree, renderFil
         if (failures.length) throw new Error(failures.join('\n'))
       })
     }}/>
-    <SessionFileTree files={files} folders={tree.folders} renderFolderActions={controls} renderFile={(file, filename) => {
+    <SessionFileTree files={files} folders={tree.folders} sort={sort} renderFolderActions={controls} renderFile={(file, filename) => {
       const path = sessionFilePath(file)
       const parent = path.slice(0, Math.max(0, path.lastIndexOf('/')))
       return <div className="flex min-w-0 items-center rounded-md hover:bg-muted">

@@ -1,5 +1,4 @@
-import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n'
-import { useFileStreamUrl } from "@/hooks/use-file-stream-url";
+import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n';
 import { ContextMenuProvider, useContextMenu } from "@/components/shared/context-menu";
 import type { ContextTarget } from "@/components/shared/context-actions";
 import { downloadFile as readDownloadFile, renameFile } from "@/api/files";
@@ -13,7 +12,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -24,17 +22,8 @@ import {
   ArrowDownWideNarrow,
   ChevronDown,
   Download,
-  File,
-  FileImage,
-  FileText,
-  FileSpreadsheet,
-  Presentation,
-  FileCode,
-  Music,
-  Video,
   LayoutGrid,
   List,
-  Globe2,
   HardDrive,
   LoaderCircle,
   Menu,
@@ -44,11 +33,8 @@ import {
   SlidersHorizontal,
   Trash2,
   UploadCloud,
-  X,
   SquareCheck,
   Paperclip,
-  BookOpen,
-  Box,
   Info,
   Maximize2,
   PanelLeftClose,
@@ -57,13 +43,11 @@ import {
 } from "lucide-react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from '@/lib/notifications';
-
 import {
   deleteFileConfirmed,
   deleteFilesBatch,
   deleteSourceConfirmed,
   fileStreamUrl,
-  fetchSource,
   getFileBatchDeleteImpact,
   getFileDeleteImpact,
   getSourceDeleteImpact,
@@ -72,30 +56,23 @@ import {
   listSourceRecords,
   parseFile,
   pollParseJob,
-  searchWeb,
   uploadFile,
 } from "@/api";
 import { FileDiagnosticsDialog } from "@/components/resources/file-diagnostics-dialog";
 import { SourceAssociationDialog } from "@/components/resources/source-association-dialog";
 import { SourceDetailDialog } from "@/components/resources/source-detail-dialog";
-import { PaperSearchPanel } from "@/features/resources/paper-panels";
 import { ClearableSearchInput } from "@/components/shared/clearable-search-input";
 import { DeleteImpactDialog } from "@/components/shared/delete-impact-dialog";
-import { ResearchDomainAllowlistEditor } from "@/components/shared/domain-allowlist-editor";
-import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
-import { applyRangeSelection, useEscapeKey, useListSelection } from "@/lib/list-selection";
-import { downloadViaNative, nativeDownloadSupported, nativeLargeDownloadSupported, NATIVE_EXPORT_MAX_BYTES, saveBlobViaNative, toAbsoluteApiUrl } from "@/lib/native-download";
+import { applyRangeSelection, useEscapeKey } from "@/lib/list-selection";
+import {
+  downloadViaNative,
+  nativeLargeDownloadSupported,
+  NATIVE_EXPORT_MAX_BYTES,
+  toAbsoluteApiUrl,
+} from "@/lib/native-download";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import { resolveFilePreviewKind } from "@/lib/file-preview";
-import {
-  ErrorState,
-  LoadingState,
-  PageFrame,
-  PageIntro,
-  SectionHeading,
-  StatePill,
-  Surface,
-} from "@/components/shared/page-elements";
+import { ErrorState, LoadingState, PageFrame, StatePill, Surface } from "@/components/shared/page-elements";
 import { Pagination } from "@/components/shared/pagination";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -109,10 +86,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
-import { listSettings, updateSetting } from "@/api/settings";
-import type { WebFetchPolicy } from "@/types/settings";
-import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -121,9 +94,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { SearchResponse } from "@/types/search";
-import type { SearchResult } from "@/types/search";
-import type { FileParserCapability, FileRecord } from "@/types/files";
+import type { FileRecord } from "@/types/files";
 import type { SourceRecord } from "@/types/workflow";
 import { FileSessionPicker } from "./file-session-picker";
 import { FileGraphLinks } from "./file-graph-links";
@@ -132,6 +103,41 @@ import { notifyLibraryBatch, runLibraryBatch, type LibraryBatchItem } from "./li
 import { LibraryCleanup, LibraryDirectories } from "./library-storage";
 import { LIBRARY_FILE_DRAG_TYPE } from "./library-folders";
 import "./file-library.css";
+import {
+  primaryFilters,
+  secondaryFilters,
+  fileCategories,
+  originFilters,
+  fileSorts,
+  type FileFilter,
+  type FileCategory,
+  type OriginFilter,
+  type FileSort,
+  BLOCKED_UPLOAD_EXTENSIONS,
+  uploadExtension,
+  type IndexStatus,
+  fileStatus,
+  fileOrigin,
+  fileCategory,
+  compareFiles,
+  parserCapabilityForFile,
+  isAttachmentOnlyFile,
+  bytes,
+  statusFilterMenu,
+  indexStatuses,
+  fileType,
+  formatUploadTime,
+  saveLibraryZip,
+  parserModeLabel,
+} from "./file-library-model";
+import {
+  FileFilterChip,
+  LibraryBatchProgress,
+  FileThumbnail,
+  FileIcon,
+  IndexStatusButton,
+} from "./file-library-display";
+import { WebSourcesSection } from "./web-sources-section";
 
 const MIN_LIST_WIDTH = 220;
 const COLLAPSE_LIST_THRESHOLD = 150;
@@ -152,300 +158,7 @@ function readStoredWidth(key: string, fallback: number, min: number, max: number
 const FILE_PAGE_SIZE = 20;
 const MAX_LIBRARY_ZIP_BYTES = 18 * 1024 * 1024;
 const FILE_PAGE_SIZES = [20, 40, 60];
-const MAX_BATCH_DELETE_FILES = 100; // FileBatchSelection API limit.
-
-function bytes(value: number) {
-  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GB`;
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${(value / 1024 / 1024).toFixed(1)} MB`;
-}
-
-type IndexStatus = "indexed" | "pending" | "attachment" | "processing" | "failed" | "unavailable";
-type FileFilter = "all" | IndexStatus;
-
-const indexStatuses: Record<IndexStatus, { label: string; description: string; color: string }> = {
-  indexed: { get label() { return translateUi("可问答", "Ready for questions") }, get description() { return translateUi("已建立知识索引，可以被 Agent 检索。", "Indexed and available for agent retrieval.") }, color: "text-emerald-700 dark:text-emerald-400" },
-  attachment: { get label() { return translateUi("仅附件", "Attachment only") }, get description() { return translateUi("文件已保存，但不进入知识检索范围。", "Saved, but not included in knowledge retrieval.") }, color: "text-muted-foreground" },
-  pending: { get label() { return translateUi("未建索引", "Not indexed") }, get description() { return translateUi("尚未建立知识索引，可按需建立。", "Not indexed yet. Build an index when needed.") }, color: "text-amber-700 dark:text-amber-400" },
-  processing: { get label() { return translateUi("解析中", "Parsing") }, get description() { return translateUi("已排队或正在提取内容、建立索引。", "Queued or extracting content and building an index.") }, color: "text-blue-700 dark:text-blue-400" },
-  failed: { label: "解析失败", description: "请查看失败原因，或重新解析文件。", color: "text-destructive" },
-  unavailable: { label: "缺少解析器", description: "当前环境缺少此格式所需的解析器。", color: "text-amber-700 dark:text-amber-400" },
-};
-
-const primaryFilters: FileFilter[] = ["all", "indexed", "attachment"];
-const secondaryFilters: IndexStatus[] = ["pending", "processing", "failed", "unavailable"];
-/** 筛选菜单里的状态顺序：先看"能不能用"，再看处理链路的状态。 */
-const statusFilterMenu: FileFilter[] = [...primaryFilters, ...secondaryFilters];
-const originFilters = [
-  { value: "all", label: "全部文件", icon: null },
-  { value: "learning", get label() { return translateUi("学习资料", "Learning sources") }, icon: BookOpen },
-  { value: "conversation", label: "会话附件", icon: Paperclip },
-  { value: "generated", label: "生成文件", icon: Box },
-] as const;
-type OriginFilter = typeof originFilters[number]["value"];
-
-function fileOrigin(file: FileRecord) {
-  return file.origin ?? (file.source === "chat_attachment" ? "conversation" : !file.source || file.source === "upload" ? "learning" : "other");
-}
-
-/** 已应用的筛选条件：只在用户真的筛过之后才出现。 */
-function FileFilterChip({ label, onClear }: { label: string; onClear: () => void }) {
-  return (
-    <span className="file-library-chip">
-      {label}
-      <button aria-label={`移除筛选 ${label}`} onClick={onClear} type="button">
-        <X aria-hidden="true" className="size-3" />
-      </button>
-    </span>
-  );
-}
-
-const fileSorts = [
-  ["recent", "最近上传"], ["oldest", "最早上传"],
-  ["name-asc", "名称正序"], ["name-desc", "名称倒序"],
-  ["size-desc", "大小从大到小"], ["size-asc", "大小从小到大"],
-] as const;
-type FileSort = typeof fileSorts[number][0];
-const fileNameCollator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
-
-function compareFiles(a: FileRecord, b: FileRecord, sort: FileSort) {
-  const recent = () => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0);
-  switch (sort) {
-    case "oldest": return -recent();
-    case "name-asc": return fileNameCollator.compare(a.original_name, b.original_name) || recent();
-    case "name-desc": return fileNameCollator.compare(b.original_name, a.original_name) || recent();
-    case "size-desc": return b.size_bytes - a.size_bytes || recent();
-    case "size-asc": return a.size_bytes - b.size_bytes || recent();
-    default: return recent();
-  }
-}
-
-function fileType(file: Pick<FileRecord, "original_name" | "mime_type">) {
-  const extension = file.original_name.split(".").pop()?.toLowerCase();
-  const extensionLabels: Record<string, string> = {
-    csv: "CSV",
-    doc: "Word",
-    docx: "Word",
-    md: "Markdown",
-    pdf: "PDF",
-    ppt: "PowerPoint",
-    pptx: "PowerPoint",
-    txt: "文本",
-    xls: "Excel",
-    xlsx: "Excel",
-  };
-  if (extension && extensionLabels[extension]) return extensionLabels[extension];
-  if (file.mime_type.startsWith("image/")) return translateUi("图片", "Images");
-  if (file.mime_type.startsWith("audio/")) return translateUi("音频", "Audio");
-  if (file.mime_type.startsWith("video/")) return translateUi("视频", "Video");
-  return extension ? extension.toUpperCase() : translateUi("文件", "File");
-}
-
-/**
- * 资料库状态口径（与后端 parse_status / parse_capability 对齐）：
- * - 可问答：已建文本索引；
- * - 未建索引：本可解析、但还没请求过解析（需要时才做）；
- * - 仅附件：按设计只作附件直接使用（图片/音视频/压缩包/SVG，以及智能体产物导出的文件），
- *   不建立文本索引，因此不能叫「待解析」；
- * - 缺少解析器 / 解析失败 / 解析中：解析链路自己的状态。
- */
-const ATTACHMENT_ONLY_CATEGORIES: ReadonlySet<FileCategory> = new Set([
-  "image",
-  "audio",
-  "video",
-  "archive",
-]);
-
-function isAttachmentOnlyFile(file: FileRecord) {
-  if (file.parse_capability === "attachment_only") return true;
-  return ATTACHMENT_ONLY_CATEGORIES.has(fileCategory(file));
-}
-
-function fileStatus(file: FileRecord, active = false): IndexStatus {
-  if (active || ["queued", "running", "processing"].includes(file.parse_status)) return "processing";
-  if (file.parse_status === "indexed") return "indexed";
-  if (file.parse_status === "failed") return "failed";
-  if (file.parse_status === "processor_required") return "unavailable";
-  return isAttachmentOnlyFile(file) ? "attachment" : "pending";
-}
-
-function IndexStatusButton({ status, onClick }: { status: IndexStatus; onClick: () => void }) {
-  const { label, color } = indexStatuses[status];
-  return (
-    <button
-      aria-label={`${label}：查看索引详情`}
-      className={`inline-flex min-h-7 items-center gap-1.5 whitespace-nowrap rounded-sm text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${color}`}
-      onClick={onClick}
-      type="button"
-    >
-      <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-      {label}
-    </button>
-  );
-}
-
-function formatUploadTime(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(uiLocale(), {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
-function parserModeLabel(mode: FileParserCapability["mode"]) {
-  if (mode === "built_in") return "内置";
-  if (mode === "optional") return translateUi("可选", "Optional");
-  return "隔离处理";
-}
-
-const fileCategories = [
-  ["all", "全部类型"], ["image", "图片"], ["document", "文档"],
-  ["spreadsheet", "电子表格"], ["powerpoint", "演示文稿"], ["pdf", "PDF"],
-  ["audio", "音频"], ["video", "视频"], ["archive", "压缩包"], ["other", "其他"],
-] as const;
-type FileCategory = typeof fileCategories[number][0];
-
-function fileCategory(file: FileRecord): FileCategory {
-  const ext = file.original_name.split(".").pop()?.toLowerCase();
-  if (["zip", "rar", "7z", "tar", "gz"].includes(ext ?? "")) return "archive";
-  if (["xls", "csv", "tsv", "ods"].includes(ext ?? "")) return "spreadsheet";
-  if (["ppt", "odp"].includes(ext ?? "")) return "powerpoint";
-  if (["doc", "odt", "rtf"].includes(ext ?? "")) return "document";
-  const kind = resolveFilePreviewKind(file.original_name, file.mime_type);
-  if (["word", "rtf", "text", "html"].includes(kind)) return "document";
-  if (["image", "spreadsheet", "powerpoint", "pdf", "audio", "video"].includes(kind)) return kind as FileCategory;
-  return "other";
-}
-
-const fileTones: Record<FileCategory, string> = {
-  all: "slate", other: "slate", image: "violet", document: "blue", spreadsheet: "green",
-  powerpoint: "amber", pdf: "rose", audio: "violet", video: "violet", archive: "amber",
-};
-
-function FileIcon({ file }: { file: FileRecord }) {
-  const category = fileCategory(file);
-  const Icon = { image: FileImage, document: FileText, spreadsheet: FileSpreadsheet,
-    powerpoint: Presentation, pdf: FileText, audio: Music, video: Video,
-    archive: Archive, other: File, all: File }[category];
-  const DisplayIcon = /\.(html?|jsx?|tsx?|py|json|css)$/i.test(file.original_name) ? FileCode : Icon;
-  return <span aria-hidden="true" className={`file-library-tone file-library-tone--${fileTones[category]} grid size-8 shrink-0 place-items-center rounded-md`}><DisplayIcon className="size-4" /></span>;
-}
-
-async function saveLibraryZip(blob: Blob) {
-  const name = "资料库.zip";
-  if (nativeDownloadSupported()) {
-    if (!(await saveBlobViaNative(blob, name))) toast.error("无法保存压缩包，请单独下载文件。");
-    return;
-  }
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-}
-
-function LibraryBatchProgress({ title, items, onDismiss }: { title: string; items: LibraryBatchItem[]; onDismiss: () => void }) {
-  useUiLocale();
-  if (!items.length) return null;
-  const finished = items.filter(({ phase }) => phase === "done" || phase === "failed").length;
-  const failed = items.filter(({ phase }) => phase === "failed").length;
-  return (
-    <details className="mb-2 rounded-md border px-3 py-2 text-sm" open={failed > 0 || undefined}>
-      <summary className="cursor-pointer">
-        <span role="status">{title} · 已处理 {finished}/{items.length}{failed ? ` · ${failed} 项失败` : ""}</span>
-      </summary>
-      <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">
-        {items.map((item) => <li key={item.id} className="break-all">{item.name} · <span className={item.phase === "failed" ? "text-destructive" : "text-muted-foreground"}>{item.detail}</span></li>)}
-      </ul>
-      {finished === items.length ? <Button size="xs" variant="ghost" onClick={onDismiss}>{translateUi("收起", "Collapse")}{title}结果</Button> : null}
-    </details>
-  );
-}
-
-function FileThumbnail({ file }: { file: FileRecord }) {
-  const isImage = fileCategory(file) === "image";
-  const thumbnailRef = useRef<HTMLSpanElement>(null);
-  const [nearViewport, setNearViewport] = useState(() => typeof IntersectionObserver === "undefined");
-  useEffect(() => {
-    const element = thumbnailRef.current;
-    if (!element || !isImage || nearViewport) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) setNearViewport(true);
-    }, { rootMargin: "160px" });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [isImage, nearViewport]);
-  const { source: url, failed: streamFailed } = useFileStreamUrl(isImage && nearViewport ? file.id : undefined);
-  const [failedId, setFailedId] = useState("");
-  const failed = failedId === file.id || streamFailed;
-  const format = uploadExtension(file.original_name).slice(1).toUpperCase();
-  const archive = fileCategory(file) === "archive";
-  return (
-    <span ref={thumbnailRef} className={`file-library-tone file-library-tone--${fileTones[fileCategory(file)]} grid ${isImage ? "h-24" : "h-20"} w-full place-items-center overflow-hidden rounded-md`}>
-      {url && !failed ? (
-        <img alt="" className="size-full min-h-0 object-contain" decoding="async" loading="lazy" onError={() => setFailedId(file.id)} src={url} />
-      ) : (
-        <span aria-hidden="true" className="relative grid h-14 w-11 place-items-center">
-          <svg className="size-full" fill="none" viewBox="0 0 56 72">
-            <path className="fill-card stroke-current" d="M8 3h27l13 13v49H8z" strokeWidth="1.25" />
-            <path d="M35 3v13h13" stroke="currentColor" strokeWidth="1.25" />
-            {archive ? <path d="M25 13v4m5 1v4m-5 1v4m5 1v4m-5 1v4m5 1v4" stroke="currentColor" strokeWidth="4" opacity=".55" /> : <path d="M16 25h23m-23 8h23m-23 8h16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" opacity=".5" />}
-          </svg>
-          <span className="file-library-format absolute bottom-0 max-w-full truncate rounded px-1.5 text-[10px] leading-4 font-semibold">{format || fileType(file)}</span>
-        </span>
-      )}
-    </span>
-  );
-}
-
-function parserCapabilityForFile(
-  file: Pick<FileRecord, "original_name">,
-  capabilities: FileParserCapability[] | undefined,
-) {
-  const extensionIndex = file.original_name.lastIndexOf(".");
-  if (extensionIndex < 0) return undefined;
-  const extension = file.original_name.slice(extensionIndex).toLowerCase();
-  return capabilities?.find((capability) =>
-    capability.extensions.some((item) => item.toLowerCase() === extension),
-  );
-}
-
-/**
- * 可执行文件 / 脚本 / 磁盘镜像：与后端 `SPECIAL_BINARY_EXTENSIONS` 对齐。
- * 上传前先给即时提示，服务端仍会二次校验（前端提示不是安全边界）。
- */
-const BLOCKED_UPLOAD_EXTENSIONS = new Set([
-  ".exe",
-  ".dll",
-  ".so",
-  ".dylib",
-  ".msi",
-  ".bat",
-  ".cmd",
-  ".com",
-  ".scr",
-  ".sys",
-  ".apk",
-  ".dmg",
-  ".iso",
-  ".img",
-  ".bin",
-  ".appimage",
-]);
-
-/** 小写扩展名（含点）；无扩展名时返回空串。 */
-function uploadExtension(name: string) {
-  const index = name.lastIndexOf(".");
-  if (index <= 0) return "";
-  return name.slice(index).toLowerCase();
-}
+const MAX_BATCH_DELETE_FILES = 100;
 
 let pendingLibraryReturn: { url: string; mainTop: number; documentTop: number } | undefined;
 
@@ -2270,473 +1983,5 @@ function SourcesPageContent() {
         </DialogContent>
       </Dialog>
     </div>
-  );
-}
-
-function WebSourcesSection({
-  sources,
-  onInspect,
-  onRequestDelete,
-}: {
-  sources: SourceRecord[];
-  onInspect: (source: SourceRecord) => void;
-  onRequestDelete: (source: SourceRecord) => void;
-}) {
-  useUiLocale();
-  const queryClient = useQueryClient();
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(12);
-  const { confirm, dialog } = useActionConfirmation();
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLocaleLowerCase();
-    if (!q) return sources;
-    return sources.filter((source) =>
-      `${source.title || ""} ${source.final_url || ""} ${source.authorized_domain || ""}`
-        .toLocaleLowerCase()
-        .includes(q),
-    );
-  }, [search, sources]);
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const paged = useMemo(
-    () => filtered.slice((safePage - 1) * pageSize, safePage * pageSize),
-    [filtered, pageSize, safePage],
-  );
-  const visibleIds = useMemo(() => paged.map((source) => source.id), [paged]);
-  const selection = useListSelection(visibleIds);
-
-  const selectedSources = useMemo(
-    () => sources.filter((source) => selection.selectedIds.has(source.id)),
-    [selection.selectedIds, sources],
-  );
-
-  const batchDelete = useMutation({
-    mutationFn: async (targets: SourceRecord[]) => {
-      const deleted: string[] = [];
-      for (const source of targets) {
-        try {
-          const impact = await getSourceDeleteImpact(source.id);
-          await deleteSourceConfirmed(source.id, impact.confirmation_text);
-          deleted.push(source.id);
-        } catch {
-          // continue deleting remaining selected web sources
-        }
-      }
-      return { deleted, failed: targets.length - deleted.length };
-    },
-    onSuccess: async ({ deleted, failed }) => {
-      selection.removeIds(deleted);
-      await queryClient.invalidateQueries({ queryKey: ["source-records"] });
-      if (failed === 0) toast.success(`已删除 ${deleted.length} 条网页资料`);
-      else if (deleted.length > 0) toast.warning(`已删除 ${deleted.length} 条网页资料，${failed} 条失败`);
-      else toast.error("批量删除网页资料失败");
-    },
-    onError: (error) => toast.error(error instanceof Error ? error : "批量删除网页资料失败"),
-  });
-
-  const allFilteredIds = useMemo(() => filtered.map((item) => item.id), [filtered]);
-  const allFilteredSelected =
-    allFilteredIds.length > 0 && allFilteredIds.every((id) => selection.selectedIds.has(id));
-
-  return (
-    <Surface className="p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <SectionHeading
-          description="正文按规范化 URL 或内容哈希复用，关联关系单独保存。"
-          title="网页资料"
-        />
-        <Button
-          aria-pressed={selection.multiSelect}
-          onClick={selection.toggleMultiSelect}
-          size="sm"
-          type="button"
-          variant={selection.multiSelect ? "secondary" : "outline"}
-        >
-          <SquareCheck className="size-4" />
-          {selection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
-        </Button>
-      </div>
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <ClearableSearchInput
-          aria-label="搜索网页资料"
-          containerClassName="min-w-48 flex-1 sm:max-w-sm"
-          inputClassName="h-9"
-          onChange={(value) => {
-            setSearch(value);
-            setPage(1);
-          }}
-          placeholder="搜索标题、网址或域名…"
-          value={search}
-        />
-        {selection.multiSelect && paged.length > 0 ? (
-          <>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                aria-label="全选当前页网页资料"
-                checked={selection.visibleCheckboxState}
-                disabled={batchDelete.isPending}
-                onCheckedChange={(checked) => selection.toggleVisible(checked === true)}
-              />
-              全选当前页
-            </label>
-            {filtered.length > paged.length ? (
-              <Button
-                disabled={batchDelete.isPending}
-                onClick={() =>
-                  allFilteredSelected ? selection.clear() : selection.selectAll(allFilteredIds)
-                }
-                size="xs"
-                type="button"
-                variant="link"
-              >
-                {allFilteredSelected ? translateUi("取消全选", "Deselect all") : `全选筛选结果 (${filtered.length})`}
-              </Button>
-            ) : null}
-          </>
-        ) : null}
-      </div>
-
-      {selection.multiSelect && selection.selectedCount > 0 ? (
-        <div
-          aria-label="网页资料批量操作"
-          className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/35 px-3 py-2 text-xs"
-          role="region"
-        >
-          <span className="font-medium tabular-nums">
-            {translateUi("已选", "Selected ")} {selection.selectedCount} {translateUi("条", " items")}
-            {selection.otherSelectedCount > 0
-              ? `（本页 ${selection.selectedVisibleCount} 条，其他页 ${selection.otherSelectedCount} 条）`
-              : ""}
-          </span>
-          <div className="ml-auto flex items-center gap-1.5">
-            <Button
-              disabled={batchDelete.isPending}
-              onClick={() =>
-                confirm({
-                  title: `删除选中的 ${selectedSources.length} 条网页资料？`,
-                  description: "删除后将解除对应来源引用并永久移除网页缓存，此操作不可撤销。",
-                  label: `删除 ${selectedSources.length} 条`,
-                  destructive: true,
-                  run: () => batchDelete.mutate(selectedSources),
-                })
-              }
-              size="xs"
-              type="button"
-              variant="destructive"
-            >
-              <Trash2 className="size-3.5" />
-              {batchDelete.isPending ? "删除中…" : translateUi("批量删除", "Delete selected")}
-            </Button>
-            <Button disabled={batchDelete.isPending} onClick={selection.clear} size="xs" type="button" variant="ghost">
-              {translateUi("取消选择", "Deselect")}
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      {!filtered.length ? (
-        <p className="py-8 text-center text-sm text-muted-foreground">
-          {translateUi("没有匹配「", "No files matching “")}{search.trim()}」的网页资料。
-        </p>
-      ) : (
-        <div className="mt-4 divide-y">
-          {paged.map((source) => {
-            const selected = selection.selectedIds.has(source.id);
-            return (
-              <div
-                className={`flex items-center gap-3 py-3 ${selected ? "rounded-lg bg-primary/5 px-2" : ""}`}
-                key={source.id}
-              >
-                {selection.multiSelect ? (
-                  <Checkbox
-                    aria-label={`选择网页资料 ${source.title}`}
-                    disabled={batchDelete.isPending}
-                    {...selection.checkboxProps(source.id)}
-                  />
-                ) : null}
-                <Globe2 className="size-4 shrink-0 text-muted-foreground" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{source.title}</p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {source.final_url}
-                  </p>
-                </div>
-                <StatePill
-                  label={source.cache_status}
-                  status={source.cache_status}
-                />
-                <Button
-                  aria-label={`查看 ${source.title} 的详情与关联`}
-                  onClick={() => onInspect(source)}
-                  size="xs"
-                  variant="outline"
-                >
-                  详情与关联
-                </Button>
-                <Button
-                  aria-label={`删除网页资料 ${source.title}`}
-                  disabled={batchDelete.isPending}
-                  onClick={() => onRequestDelete(source)}
-                  size="icon-xs"
-                  title="删除网页资料"
-                  variant="ghost"
-                >
-                  <Trash2 className="size-3.5 text-destructive" />
-                </Button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {filtered.length > pageSize || pageSize !== 12 ? (
-        <div className="mt-3 border-t pt-3">
-          <Pagination
-            onPageChange={setPage}
-            onPageSizeChange={(size) => {
-              setPageSize(size);
-              setPage(1);
-            }}
-            page={safePage}
-            pageSize={pageSize}
-            sizes={[12, 24, 48]}
-            total={filtered.length}
-          />
-        </div>
-      ) : null}
-      {dialog}
-    </Surface>
-  );
-}
-
-export function SearchPage() {
-  useUiLocale();
-  const { workspaceId = "" } = useParams();
-  const [query, setQuery] = useState("");
-  const [result, setResult] = useState<SearchResponse | null>(null);
-  const [saved, setSaved] = useState<SourceRecord | null>(null);
-  const [domainInput, setDomainInput] = useState("");
-  const queryClient = useQueryClient();
-  const settingsQueryKey = workspaceQueryKey(workspaceId, "settings");
-  const settings = useQuery({ queryKey: settingsQueryKey, queryFn: listSettings });
-  const fetchPolicy = useMemo<WebFetchPolicy>(() => {
-    const raw = settings.data?.find((item) => item.key === "web_fetch.policy")?.value;
-    if (!raw || typeof raw !== "object") return { allow_without_confirmation: false, allowed_domains: [] };
-    const value = raw as Partial<WebFetchPolicy>;
-    return {
-      allow_without_confirmation: value.allow_without_confirmation === true,
-      allowed_domains: Array.isArray(value.allowed_domains) ? value.allowed_domains.filter((item): item is string => typeof item === "string") : [],
-    };
-  }, [settings.data]);
-  const updateFetchPolicy = useMutation({
-    mutationFn: (policy: WebFetchPolicy) => updateSetting("web_fetch.policy", policy),
-    onSuccess: (updated) => {
-      queryClient.setQueryData(settingsQueryKey, (current: unknown) =>
-        Array.isArray(current)
-          ? [...current.filter((item) => item?.key !== updated.key), updated]
-          : [updated],
-      );
-    },
-    onError: (error) => toast.error(error instanceof Error ? error : "网页抓取权限更新失败"),
-  });
-  const search = useMutation({
-    mutationFn: () => searchWeb({ query, max_results: 6 }),
-    onSuccess: setResult,
-  });
-  const save = useMutation({
-    mutationFn: (item: SearchResult) => fetchSource(item.url),
-    onSuccess: (source) => {
-      setSaved(source);
-      toast.success("已保存到资料库，请选择关联目标");
-    },
-    onError: (error) => toast.error(error),
-  });
-  const fetchUrl = useMutation({
-    mutationFn: () => fetchSource(query.trim()),
-    onSuccess: (source) => {
-      setSaved(source);
-      toast.success("全文已抓取并保存，请选择关联目标");
-    },
-    onError: (error) => toast.error(error),
-  });
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    if (query.trim()) search.mutate();
-  }
-  return (
-    <PageFrame>
-      <PageIntro
-        description="SearchProvider 负责秒级查询，FetchProvider 负责正文获取。"
-        eyebrow="Search & fetch"
-        title="联网搜索与网页获取"
-      />
-      <PaperSearchPanel key={workspaceId} workspaceId={workspaceId} />
-      <Surface className="p-5">
-        <form className="flex flex-col gap-3 sm:flex-row" onSubmit={submit}>
-          <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              className="pl-10"
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索关键词，或输入完整 URL 后抓全文"
-              value={query}
-            />
-          </div>
-          <Button disabled={search.isPending} type="submit">
-            {search.isPending ? (
-              <LoaderCircle className="size-4 animate-spin" />
-            ) : (
-              <Search className="size-4" />
-            )}
-            {translateUi("搜索", "Search")}
-          </Button>
-          <Button
-            disabled={fetchUrl.isPending || !query.trim().startsWith("http")}
-            onClick={() => fetchUrl.mutate()}
-            type="button"
-            variant="outline"
-          >
-            <Globe2 className="size-4" />
-            {fetchUrl.isPending ? "抓取中…" : "抓全文"}
-          </Button>
-        </form>
-      </Surface>
-      <Surface className="space-y-4 p-5">
-        <SectionHeading
-          description="管理当前工作区的网页抓取确认规则；即使关闭确认，仍会保留公共 URL 与重定向安全校验。"
-          title="网页抓取权限"
-        />
-        <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
-          <div className="min-w-0">
-            <Label htmlFor="allow-web-fetch-without-confirmation">允许抓取任意网页，不再询问</Label>
-            <p className="mt-1 text-xs text-muted-foreground">默认关闭。开启后，智能体抓取公共网页时不显示授权卡片。</p>
-          </div>
-          <Switch
-            checked={fetchPolicy.allow_without_confirmation}
-            disabled={updateFetchPolicy.isPending}
-            id="allow-web-fetch-without-confirmation"
-            onCheckedChange={(checked) => updateFetchPolicy.mutate({ ...fetchPolicy, allow_without_confirmation: checked })}
-          />
-        </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Input
-            onChange={(event) => setDomainInput(event.target.value)}
-            placeholder="添加域名，例如 github.com"
-            value={domainInput}
-          />
-          <Button
-            disabled={updateFetchPolicy.isPending || !domainInput.trim()}
-            onClick={() => {
-              const domain = domainInput.trim();
-              if (!domain) return;
-              updateFetchPolicy.mutate({ ...fetchPolicy, allowed_domains: [...fetchPolicy.allowed_domains, domain] }, { onSuccess: () => setDomainInput("") });
-            }}
-            variant="outline"
-          >{translateUi("添加", "Add")}</Button>
-        </div>
-        {fetchPolicy.allowed_domains.length ? (
-          <div className="flex flex-wrap gap-2">
-            {fetchPolicy.allowed_domains.map((domain) => (
-              <Badge className="gap-1.5 py-1" key={domain} variant="secondary">
-                {domain}
-                <button
-                  aria-label={`移除 ${domain}`}
-                  className="text-muted-foreground hover:text-destructive"
-                  disabled={updateFetchPolicy.isPending}
-                  onClick={() => updateFetchPolicy.mutate({ ...fetchPolicy, allowed_domains: fetchPolicy.allowed_domains.filter((item) => item !== domain) })}
-                  type="button"
-                >×</button>
-              </Badge>
-            ))}
-          </div>
-        ) : <p className="text-sm text-muted-foreground">尚未设置永久允许的域名。需要时可在聊天授权卡片中选择“以后都允许”。</p>}
-      </Surface>
-      <Surface className="space-y-4 p-5">
-        <SectionHeading
-          description="工作区级来源限制会同时用于普通联网搜索；请求级域名只能进一步缩小范围。"
-          title="搜索来源白名单"
-        />
-        <ResearchDomainAllowlistEditor />
-      </Surface>
-      {result ? (
-        <div className="rounded-xl border border-blue-200 bg-blue-50/55 px-4 py-3 text-sm text-blue-800 dark:border-blue-900 dark:bg-blue-950/25 dark:text-blue-200">
-          <strong>
-            {result.remote_capability ? "远程搜索结果" : "本地演示索引"}
-          </strong>
-          ：{result.notice}
-        </div>
-      ) : null}
-      <Surface className="p-5">
-        <SectionHeading
-          description="加入来源后只形成证据包候选，不直接发布路线"
-          title="搜索结果与引用预览"
-        />
-        <div className="mt-4 divide-y">
-          {(result?.results ?? []).map((item, index) => (
-            <article
-              className="flex flex-col gap-3 py-5 sm:flex-row sm:items-center"
-              key={`${item.url}-${index}`}
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <p className="truncate text-sm font-semibold">{item.title}</p>
-                  <StatePill
-                    status={
-                      item.source_type === "local_notice"
-                        ? "pending"
-                        : "approved"
-                    }
-                    label={item.source_type}
-                  />
-                </div>
-                <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
-                  {item.snippet}
-                </p>
-                <p className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
-                  {item.url}
-                </p>
-              </div>
-              <div className="flex shrink-0 gap-2">
-                <Button asChild size="sm" variant="outline">
-                  <a href={item.url} rel="noreferrer" target="_blank">
-                    {translateUi("打开", "Open")}
-                  </a>
-                </Button>
-                <Button
-                  disabled={save.isPending || !item.url.startsWith("http")}
-                  onClick={() => save.mutate(item)}
-                  size="sm"
-                >
-                  {save.isPending ? translateUi("保存中…", "Saving…") : "保存到资料库"}
-                </Button>
-              </div>
-            </article>
-          ))}
-          {!result ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">
-              输入关键词后开始搜索。
-            </p>
-          ) : null}
-          {result && !result.results.length ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">
-              没有找到可保存的结果。
-            </p>
-          ) : null}
-        </div>
-      </Surface>
-      {saved ? (
-        <SourceAssociationDialog
-          onOpenChange={(open) => {
-            if (!open) setSaved(null);
-          }}
-          open
-          requireAssociation
-          source={saved}
-        />
-      ) : null}
-    </PageFrame>
   );
 }

@@ -52,11 +52,11 @@ import { RailConversationComposer, RailConversationMessage } from "./rail-conver
 import { ConversationReferenceCard } from "./conversation-reference-card";
 import { ProjectFileTree, getProjectTree } from "./project-file-tree";
 import { DesktopFileExplorer } from './desktop-file-explorer';
+import { SessionFileSortMenu, useSessionFileSort } from "./session-file-sort";
 import { isNativeDesktop, useDesktopDeployment } from '@/lib/deployment-profile';
 import { sessionFileKey as fileKey, sessionFilePath } from "@/lib/session-files";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SessionFilePreview, downloadSessionFile } from "./session-file-preview";
-import { NotesRail } from "@/features/notes/notes";
 import { useContextMenu } from "@/components/shared/context-menu";
 import type { SessionFile } from "@/types/files";
 import { Button } from "@/components/ui/button";
@@ -65,6 +65,7 @@ import {
   getSessionComposerPrefs,
 } from "@/lib/session-composer-prefs";
 import { useRailConversationModel } from "./use-rail-conversation-model";
+import { TeachBackRail } from "./teach-back/teach-back-rail";
 import {
   bindExplanationSession,
   buildSelectionExplainPrompt,
@@ -1053,6 +1054,10 @@ export function SideConversationRail({
     };
   }, []);
 
+  if (selectedSession?.context_capsule?.teach_back) {
+    return <TeachBackRail key={selectedSession.id} workspaceId={workspaceId} session={selectedSession}
+      visible={workspaceTab?.visible} onRunning={workspaceTab?.onRunning} />;
+  }
   return (
     <section aria-label={translateUi("侧边对话", "Side conversation")} className="right-rail-panel right-rail-conversation">
       {workspaceTab ? null : <><header className="right-rail-panel__header">
@@ -1199,7 +1204,7 @@ export function SideConversationRail({
 
 /** Session directory and full-rail preview share the resource document renderer. */
 export function SessionFilePreviewRail(props: {workspaceId:string;projectId?:string | null;sessionId?:string;draftProjectId?:string;onOpenFile?:(sessionId:string,file:SessionFile)=>void}) {
-  return <NotesRail key={props.workspaceId} workspaceId={props.workspaceId}><SessionFiles {...props} /></NotesRail>;
+  return <SessionFiles {...props} />;
 }
 
 function SessionFiles(props: Parameters<typeof SessionFilePreviewRail>[0]) {
@@ -1212,34 +1217,39 @@ function SessionFiles(props: Parameters<typeof SessionFilePreviewRail>[0]) {
 
 function ServerSessionFilePreviewRail({
   projectId,
+  draftProjectId,
   workspaceId,
   sessionId,
   onOpenFile,
 }: {
   projectId?: string | null;
+  draftProjectId?: string;
   workspaceId: string;
   sessionId?: string;
   onOpenFile?: (sessionId: string, file: SessionFile) => void;
 }) {
   useUiLocale();
   const contextMenu = useContextMenu();
-  const enabled = Boolean(sessionId && sessionId !== "new");
-  const key = ["workspaces", workspaceId, "sessions", sessionId, "files"];
+  const savedSessionId = sessionId && sessionId !== "new" ? sessionId : "";
+  const effectiveProjectId = draftProjectId ?? projectId ?? undefined;
+  const fileScope = savedSessionId || (effectiveProjectId ? `project:${effectiveProjectId}` : "");
+  const enabled = Boolean(fileScope);
+  const key = ["workspaces", workspaceId, "sessions", fileScope, "files"];
   const tree = useQuery({
     queryKey: [...key, "project-tree", projectId],
-    queryFn: () => getProjectTree(sessionId!),
+    queryFn: () => getProjectTree(fileScope),
     enabled: enabled && Boolean(projectId),
     retry: false,
   });
   const plainFiles = useQuery({
     queryKey: key,
-    queryFn: () => listSessionFiles(sessionId!),
+    queryFn: () => listSessionFiles(fileScope),
     enabled: enabled && (!projectId || tree.isError),
     staleTime: 10_000,
   });
   const files = projectId && !tree.isError ? tree : plainFiles;
   const list = tree.data?.files ?? plainFiles.data ?? [];
-  const scope = `${workspaceId}:${sessionId}`;
+  const scope = `${workspaceId}:${fileScope}`;
   const [selection, setSelection] = useState<{ scope: string; key: string } | null>(null);
   const selectedFile = selection?.scope === scope
     ? list.find((file) => fileKey(file) === selection.key) ?? null
@@ -1247,6 +1257,7 @@ function ServerSessionFilePreviewRail({
   const selectedButton = useRef<HTMLButtonElement | null>(null);
   const closeButton = useRef<HTMLButtonElement | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [sort, setSort] = useSessionFileSort();
   useEffect(() => {
     setSelection(null);
   }, [scope]);
@@ -1267,7 +1278,7 @@ function ServerSessionFilePreviewRail({
     if ((!selectedFile?.file_id && !selectedFile?.path) || downloading) return;
     setDownloading(true);
     try {
-      await downloadSessionFile(sessionId!, selectedFile);
+      await downloadSessionFile(fileScope, selectedFile);
     } catch (reason) {
       toast.error(reason instanceof Error ? reason : translateUi("下载失败", "Download failed"));
     } finally { setDownloading(false); }
@@ -1287,16 +1298,19 @@ function ServerSessionFilePreviewRail({
           <strong>{translateUi("会话文件", "Chat files")}</strong>
           <small>{list.length} {translateUi("个文件", " files")}</small>
         </div>
-        <Button
-          aria-label={translateUi("刷新会话文件", "Refresh conversation files")}
-          disabled={files.isFetching}
-          onClick={() => void files.refetch()}
-          size="icon-xs"
-          title={translateUi("刷新会话文件", "Refresh conversation files")}
-          variant="ghost"
-        >
-          <RefreshCw className={files.isFetching ? "size-3.5 animate-spin" : "size-3.5"} />
-        </Button>
+        <div className="right-rail-panel__header-actions">
+          <SessionFileSortMenu sort={sort} onChange={setSort} />
+          <Button
+            aria-label={translateUi("刷新会话文件", "Refresh conversation files")}
+            disabled={files.isFetching}
+            onClick={() => void files.refetch()}
+            size="icon-xs"
+            title={translateUi("刷新会话文件", "Refresh conversation files")}
+            variant="ghost"
+          >
+            <RefreshCw className={files.isFetching ? "size-3.5 animate-spin" : "size-3.5"} />
+          </Button>
+        </div>
       </header>
       {files.isPending ? (
         <div className="right-rail-empty right-rail-empty--tall"><LoaderCircle className="size-4 animate-spin" />{translateUi("正在读取文件…", "Loading files…")}</div>
@@ -1307,14 +1321,14 @@ function ServerSessionFilePreviewRail({
       ) : (
         <>
           <div className="right-rail-files__list" aria-label={translateUi("文件列表", "File list")} hidden={Boolean(selectedFile)}>
-            <ProjectFileTree key={scope} workspaceId={workspaceId} sessionId={sessionId!} tree={tree.data} files={list} renderFile={(file, name) => {
+            <ProjectFileTree key={scope} workspaceId={workspaceId} sessionId={fileScope} tree={tree.data} files={list} sort={sort} renderFile={(file, name) => {
               const { Icon, label } = fileKind(file.filename, file.mime_type);
               return (
                 <button
                   aria-label={translateUi("预览 {v0}", "Preview {v0}", { v0: String(sessionFilePath(file)) })}
                   className="right-rail-file-card"
                   onClick={(event) => {
-                    if (onOpenFile && sessionId) { onOpenFile(sessionId, file); return; }
+                    if (onOpenFile && fileScope) { onOpenFile(fileScope, file); return; }
                     selectedButton.current = event.currentTarget;
                     setSelection({ scope, key: fileKey(file) });
                   }}
@@ -1342,7 +1356,7 @@ function ServerSessionFilePreviewRail({
                 </div>
               </header>
               <div className="right-rail-files__preview-body">
-                <SessionFilePreview key={fileKey(selectedFile)} workspaceId={workspaceId} sessionId={sessionId!} file={selectedFile} />
+                <SessionFilePreview key={fileKey(selectedFile)} workspaceId={workspaceId} sessionId={fileScope} file={selectedFile} />
               </div>
             </div>
           ) : null}

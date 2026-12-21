@@ -180,23 +180,6 @@ export interface MemoryRevision {
   created_at: IsoDateTime
 }
 
-export interface MemoryJournalEntry {
-  id: string
-  memory_id: string
-  revision: number
-  operation: string
-  provider_id: string
-  provider_epoch: number
-  provider_record_id: string | null
-  content_hash: string
-  payload: Record<string, unknown>
-  tombstone: boolean
-  recoverable_until: IsoDateTime | null
-  audit_retention_until: IsoDateTime | null
-  content_scrubbed_at: IsoDateTime | null
-  created_at: IsoDateTime
-}
-
 export interface MemoryBinding {
   id: string
   provider_instance_id: string

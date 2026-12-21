@@ -317,3 +317,43 @@ def test_list_session_files_endpoint(client, register_user, auth_headers):
     # 未知会话 → 404（ACL 门）
     r = client.get(f"/api/v1/sessions/{uuid.uuid4()}/files", headers=headers)
     assert r.status_code == 404
+
+
+def test_second_session_stream_retries_transient_sqlite_locked(client, register_user, auth_headers, stub_chat_service, monkeypatch):
+    """第二个会话首轮持久化遇到瞬时 SQLite database is locked 时自动重试并成功流式返回。"""
+    import sqlite3
+    from sqlalchemy.exc import OperationalError
+    from app.services.chat import ChatService
+
+    token, ws, _, _ = register_user()
+    headers = auth_headers(token, ws)
+    sid1 = _create_session(client, headers)
+    r1 = client.post(
+        f"/api/v1/sessions/{sid1}/messages/stream",
+        headers={**headers, "Idempotency-Key": f"k1-{uuid.uuid4()}"},
+        json={"content": "第一条会话消息"},
+    )
+    assert r1.status_code == 200, r1.text
+    assert "message.completed" in r1.text
+
+    sid2 = _create_session(client, headers)
+    original_fallback = ChatService._apply_first_message_title_fallback
+    attempts = {"count": 0}
+
+    def flaky_fallback(self, session, content):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise OperationalError(None, None, sqlite3.OperationalError("database is locked"))
+        return original_fallback(self, session, content)
+
+    monkeypatch.setattr(ChatService, "_apply_first_message_title_fallback", flaky_fallback)
+    r2 = client.post(
+        f"/api/v1/sessions/{sid2}/messages/stream",
+        headers={**headers, "Idempotency-Key": f"k2-{uuid.uuid4()}"},
+        json={"content": "第二个会话首条消息"},
+    )
+    assert r2.status_code == 200, r2.text
+    assert attempts["count"] == 2
+    assert "message.accepted" in r2.text
+    assert "message.completed" in r2.text
+    assert "message.failed" not in r2.text

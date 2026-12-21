@@ -6,7 +6,7 @@ import { apiClient, ApiError } from '@/api/client'
 import { preferenceScope, useUserPreference, type Preference } from '@/lib/user-preferences'
 import { getArtifactCardPreview } from '@/api/artifacts'
 import { WORKSPACE_ARTIFACT_PARAM, WORKSPACE_FILE_PARAM } from '@/components/resources/workspace-file-link'
-import { ArrowLeft, Box, Check, ChevronLeft, ChevronRight, Files, FileText, GitFork, LoaderCircle, MessageCircle, Pin, Plus, X } from 'lucide-react'
+import { ArrowLeft, BookOpenText, Box, Check, ChevronLeft, ChevronRight, Files, FileText, GitFork, LoaderCircle, MessageCircle, Pin, Plus, X } from 'lucide-react'
 import { LayoutGroup, motion } from 'motion/react'
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -17,6 +17,7 @@ import type { ContextTarget } from '@/components/shared/context-actions'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/lib/notifications'
 import { cacheCreatedSession } from '@/lib/session-queries'
+import { inheritSessionComposerPrefs } from '@/lib/session-composer-prefs'
 import { ensureSelectionExplanationRecord, type SelectionExplanationOpenDetail } from './selection-explanation'
 import { workspaceContextBridge } from './workspace-context-bridge'
 import { nativeSessionFile, sessionFileKey } from '@/lib/session-files'
@@ -55,6 +56,7 @@ const ArtifactPreview = lazy(() => import('@/features/artifacts/card-preview').t
 const toolIcons = {
   learning: GitFork,
   files: Files,
+  notes: BookOpenText,
   file: FileText,
   artifact: Box,
   capability: GitFork,
@@ -452,13 +454,19 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, open
     })
     navigate(`/w/${encodeURIComponent(workspaceId)}/chat/${encodeURIComponent(target.sessionId)}`)
   }
-  const create = async (launcherId: string) => {
+  const create = async (launcherId: string, teachBack = false) => {
     if (creatingRef.current) return
     creatingRef.current = true
     setCreating(true)
     try {
       const sourceId = sessionId && sessionId !== 'new' ? sessionId : undefined
-      const created = await createSession({ title: sourceId ? translateUi("侧边追问", "Side follow-up") : translateUi("侧边对话", "Side conversation"), session_kind: 'side', parent_session_id: session?.parent_session_id ?? sourceId, project_id: projectId, reference_session_id: sourceId })
+      const created = await createSession({
+        title: teachBack ? tx('换我来讲', 'Teach back') : sourceId ? tx('侧边追问', 'Side follow-up') : tx('侧边对话', 'New side chat'),
+        session_kind: 'side', parent_session_id: session?.parent_session_id ?? sourceId, project_id: projectId,
+        reference_session_id: sourceId, ...(teachBack ? {teach_back: true, resume_teach_back: !!sourceId} : {}),
+      })
+      const practice = created.context_capsule?.teach_back as {revision?: number} | undefined
+      if (teachBack && sourceId && !practice?.revision) inheritSessionComposerPrefs(sourceId, created.id)
       cacheCreatedSession(client, workspaceId, created)
       openFromLauncher(launcherId, chatTab(created))
     } catch (error) {
@@ -571,6 +579,7 @@ function WorkspaceTabsContent({ workspaceId, sessionId, session, projectId, open
           openTabs={visible}
           creatingChat={creating}
           onCreateChat={() => void create(launcher.id)}
+          onTeachBack={() => void create(launcher.id, true)}
           onSelectTab={tab => openFromLauncher(launcher.id, tab)}
         />
       </div>

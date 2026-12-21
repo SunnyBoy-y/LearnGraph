@@ -1,14 +1,5 @@
 import type { IsoDateTime } from './common'
 
-export interface WebFetchPolicy {
-  allow_without_confirmation: boolean
-  allowed_domains: string[]
-}
-
-export interface ResearchPolicy {
-  allowed_domains: string[]
-}
-
 /** 统一白名单（搜索 / 网页抓取 / 出站 Egress 共用一层）。 */
 export interface AccessAllowlist {
   /** 白名单内域名：搜索、抓取、沙箱出站均不拦截。 */

@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import sessionmaker
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB, WorkspaceContext, authenticate_principal, bearer, workspace_context
 from app.core.admission import (
@@ -42,12 +42,13 @@ from app.core.admission import (
     snapshot_admission_metrics,
 )
 from app.core.errors import AppError
+from app.domain.schemas import teach_back as tb
+from app.services.teach_back import TeachBackService
 from app.services.project_files import ProjectFileAction, ProjectFiles
 from app.services.location import LocationPreferences, LocationRequest, LocationResolver, WeatherLocationRequest, location_preference_key
 from app.services.user_preferences import WorkspaceUserPreferences
 from app.repositories.domain import SessionRepository
 from app.domain.models import (
-    Message,
     Workspace,
 )
 from app.domain.schemas.chat import (
@@ -61,7 +62,6 @@ from app.domain.schemas.chat import (
     MessageListPageView,
     MessageRetryRequest,
     MessageSnapshotView,
-    MessageView,
     MessageVersionView,
     PartUIStateUpdateRequest,
     PartUIStateView,
@@ -106,9 +106,7 @@ from app.domain.schemas.opening_prompts import OpeningPromptRequest, OpeningProm
 from app.domain.schemas.stream_ui import UIAction
 from app.domain.schemas.graphs import GraphChangeSetView, RejectGraphChangeSetRequest
 from app.providers.factory import (
-    fetch_provider_for_workspace,
     image_provider_for_workspace,
-    model_provider_for_workspace,
     transcription_provider_for_workspace,
 )
 from app.services.chat import ChatService
@@ -212,13 +210,14 @@ SSE_KEEPALIVE_COMMENT = ": keepalive\n\n"
 
 
 def _detached_sse_transport(
-    producer: Callable[[], Iterable[str]],
+    producer: Callable[..., Iterable[str]],
     *,
     session_id: str,
     thread_name: str,
     on_disconnect: Callable[[], None] | None = None,
     lease: AdmissionTicket | None = None,
     keepalive_interval_seconds: float | None = None,
+    push_events: bool = False,
 ):
     output: queue.Queue[tuple[object, int]] = queue.Queue(maxsize=2048)
     capacity = threading.Condition()
@@ -243,7 +242,7 @@ def _detached_sse_transport(
 
     def produce() -> None:
         try:
-            for chunk in producer():
+            for chunk in (producer(publish) if push_events else producer()):
                 # Once the client leaves, discard transport chunks while
                 # continuing the provider iterator and its durable writes.
                 if subscriber_active.is_set():
@@ -698,6 +697,73 @@ def create_session(
             idempotency_key=idempotency_key,
         )
     )
+
+
+@router.get("/{session_id}/teach-back")
+def read_teach_back(session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    require_session_access(session_id, "read", db, context)
+    return TeachBackService(service(db, context, settings, agent_mode=False)).read(session_id)
+
+
+def _teach_back(session_id, payload, db, context, settings):
+    require_session_access(session_id, "write", db, context)
+    chat = service(db, context, settings, model_id=payload.model_id, provider_id=payload.provider_id,
+                   thinking_mode=payload.thinking_mode, agent_mode=False)
+    return TeachBackService(chat).run(session_id, payload)
+
+
+@router.post("/{session_id}/teach-back/prepare")
+def prepare_teach_back(session_id: str, payload: tb.Prepare, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    return _teach_back(session_id, payload, db, context, settings)
+
+
+@router.patch("/{session_id}/teach-back/topics")
+def edit_teach_back(session_id: str, payload: tb.Topics, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    return _teach_back(session_id, payload, db, context, settings)
+
+
+@router.post("/{session_id}/teach-back/turn")
+def teach_back_turn(session_id: str, payload: tb.Turn, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    return _teach_back(session_id, payload, db, context, settings)
+
+
+@router.post("/{session_id}/teach-back/stream")
+def stream_teach_back(session_id: str, payload: tb.Turn | tb.Prepare, lease: AgentStreamLease,
+                      db: DB, context: CurrentWorkspace, settings: AppSettings):
+    require_session_access(session_id, "write", db, context)
+    factory = sessionmaker(bind=db.get_bind(), autoflush=False, expire_on_commit=False)
+    workspace_id = context.workspace_id
+
+    def produce(publish):
+        def emit(kind, value):
+            data = json.dumps(jsonable_encoder({"type": kind, "value": value}), ensure_ascii=False)
+            publish(f"event: teach_back\ndata: {data}\n\n")
+
+        with factory() as worker:
+            workspace = worker.get(Workspace, workspace_id)
+            if workspace is None:
+                raise AppError(404, "workspace_not_found", "Workspace not found")
+            actor = WorkspaceContext(principal=context.principal, workspace=workspace, permissions=context.permissions)
+            require_session_access(session_id, "write", worker, actor)
+            chat = service(worker, actor, settings, model_id=payload.model_id, provider_id=payload.provider_id,
+                           thinking_mode=payload.thinking_mode, agent_mode=False)
+            result = TeachBackService(chat, emit).run(session_id, payload)
+            emit("snapshot", result)
+        return ()
+
+    stream = _detached_sse_transport(produce, session_id=session_id, thread_name=f"teach-back-{session_id[:8]}",
+                                     lease=lease, push_events=True)
+    db.close()
+    return StreamingResponse(stream, media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
+
+
+@router.get("/{session_id}/teach-back/material/{message_id}/{index}")
+def teach_back_material(session_id: str, message_id: str, index: int, db: DB, context: CurrentWorkspace,
+                        settings: AppSettings):
+    require_session_access(session_id, "read", db, context)
+    reader = TeachBackService(service(db, context, settings, agent_mode=False))
+    return reader.material(session_id, message_id, index)
 
 
 # Static path registered before the /{session_id}/... routes below so a
@@ -1534,8 +1600,9 @@ def require_workspace_file_access(scope: str, db: DB, context: CurrentWorkspace,
         require_session_access(scope, 'read', db, context)
         return
 
-    from app.services import desktop_projects
-    desktop_projects.require_owner(settings, context.workspace_id, context.principal)
+    from app.services import desktop_projects, desktop_shell
+    if desktop_shell.is_native_host(settings):
+        desktop_projects.require_owner(settings, context.workspace_id, context.principal)
     project_id = scope.removeprefix('project:')
     if not AuthorizationService(db, context.principal).can_access_resource(
         context.workspace, 'project', project_id, 'read',
@@ -1684,6 +1751,34 @@ def session_file_archive(
         require_workspace_file_access(session_id, db, context, settings)
     item = session_file_object(db, context, settings, session_id, path=path, file_id=file_id)
     return archive_response(item, entry, revision, settings)
+
+
+@project_files_router.get('', response_model=list[SessionFileView])
+def list_project_files(
+    project_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    settings: AppSettings,
+    include_native: bool = True,
+) -> list[SessionFileView]:
+    scope = f'project:{project_id}'
+    require_workspace_file_access(scope, db, context, settings)
+    from app.services.session_files import collect_session_files
+    return [
+        SessionFileView.model_validate(item)
+        for item in collect_session_files(
+            db, workspace_id=context.workspace_id, session_id=scope, settings=settings, include_native=include_native,
+        )
+    ]
+
+
+@project_files_router.get('/project-tree')
+def read_project_file_tree(project_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    scope = f'project:{project_id}'
+    require_workspace_file_access(scope, db, context, settings)
+    tree = ProjectFiles(db, context, settings, scope, write=False)
+    return {'folders': sorted(tree.folders), 'can_write': tree.can_write,
+            'files': [SessionFileView.model_validate(item) for item in tree.files]}
 
 
 @project_files_router.get('/native-directory')

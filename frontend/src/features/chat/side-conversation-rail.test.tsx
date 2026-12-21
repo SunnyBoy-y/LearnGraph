@@ -156,6 +156,43 @@ describe("SideConversationRail selection entry", () => {
 
   });
 
+  it("groups saved conversation quotes above the question and keeps the reply visible", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listSessions).mockResolvedValue([sideSession]);
+    const quotes = ["你好", "你好呀！有什么我可以帮你的？", "这个文件的重点是什么？", "这份课件的重点是完成一个思维转变。"];
+    vi.mocked(listSessionMessages).mockResolvedValue([
+      {
+        id: "saved-question", session_id: sideSession.id, role: "user", status: "completed",
+        content: "sla 是什么意思", provider_trace: {}, created_at: sideSession.created_at,
+        parts: quotes.map((content, index) => ({
+          id: `quote-${index}`, type: "selection_quote", status: "completed", content,
+          data: { source_session_id: PARENT_SESSION_ID, source_message_id: `source-${index}`, source_role: index % 2 ? "assistant" : "user" },
+        })),
+      },
+      {
+        id: "saved-answer", session_id: sideSession.id, role: "assistant", status: "completed",
+        content: "SLA 是服务等级协议。", parts: [], provider_trace: {}, created_at: sideSession.created_at,
+      },
+    ] as Message[]);
+    renderWithProviders(<SideConversationRail workspaceId={WORKSPACE_ID} currentSessionId={PARENT_SESSION_ID} focusSessionId={sideSession.id} />);
+
+    const toggle = await screen.findByRole("button", { name: "引用了 4 条消息" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("引用模型回答")).not.toBeInTheDocument();
+    expect(screen.getByText("sla 是什么意思")).toBeVisible();
+    expect(screen.getByText("SLA 是服务等级协议。")).toBeVisible();
+
+    await user.click(toggle);
+    expect(screen.getAllByLabelText("引用会话内容")).toHaveLength(2);
+    expect(screen.getAllByLabelText("引用模型回答")).toHaveLength(2);
+    for (const quote of quotes) expect(screen.getByText(quote)).toBeVisible();
+
+    await user.click(toggle);
+    expect(screen.queryByText(quotes[0])).not.toBeInTheDocument();
+    expect(screen.getByText("sla 是什么意思")).toBeVisible();
+    expect(screen.getByText("SLA 是服务等级协议。")).toBeVisible();
+  });
+
   it("sends only the bound source message IDs and stops attaching them after removal", async () => {
     const user = userEvent.setup();
     const source = { ...sideSession, id: PARENT_SESSION_ID, title: "操作系统概论", session_kind: "main" as const, parent_session_id: null };
