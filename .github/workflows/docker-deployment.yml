@@ -1,0 +1,186 @@
+name: Docker deployment release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing stable release tag to complete
+        required: true
+        default: v0.8.5
+  release:
+    types: [published]
+
+concurrency:
+  group: docker-deployment-${{ inputs.version || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    name: Publish ${{ matrix.role }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: sandboxd
+            context: .release-source
+            dockerfile: .release-source/sandboxd/Dockerfile
+          - role: updater
+            context: .release-source/updater
+            dockerfile: docker/release-updater.Dockerfile
+          - role: runner
+            context: .release-source/backend/sandbox
+            dockerfile: .release-source/backend/sandbox/Dockerfile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require a fresh GitHub-hosted Docker daemon
+        run: python -m updater.tests.ci_docker_isolation
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.version || github.event.release.tag_name }}
+          path: .release-source
+          persist-credentials: false
+      - name: Validate the tagged release
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, re, subprocess
+          tag = os.environ['RELEASE_TAG']
+          if not re.fullmatch(r'v[0-9]+\.[0-9]+(?:\.[0-9]+)?', tag):
+              raise SystemExit('A stable release tag is required')
+          if pathlib.Path('.release-source/VERSION').read_text().strip() != tag:
+              raise SystemExit('Source VERSION differs from the requested release')
+          release = json.loads(subprocess.check_output(['gh', 'release', 'view', tag, '--json', 'isDraft,isPrerelease']))
+          if release['isDraft'] or release['isPrerelease']:
+              raise SystemExit('Only an existing published stable release can be completed')
+          revision = subprocess.check_output(['git', '-C', '.release-source', 'rev-parse', 'HEAD'], text=True).strip()
+          image = 'ghcr.io/' + os.environ['GITHUB_REPOSITORY_OWNER'].lower() + '/learngraph'
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              output.write(f'APP_VERSION={tag}\nIMAGE_NAME={image}\nSOURCE_REVISION={revision}\n')
+          PY
+      - name: Prepare the Docker-only installer and release configuration
+        if: matrix.role == 'updater'
+        run: |
+          python scripts/docker-release.py --source .release-source --version "$APP_VERSION" --image "$IMAGE_NAME" --output .release-source/updater/deployment
+          cp updater/install.py .release-source/updater/install.py
+          python -m unittest discover -s docker/tests -v
+          python -m unittest updater.tests.test_install -v
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the tagged component
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }}-${{ matrix.role }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.APP_VERSION }}
+            org.opencontainers.image.revision=${{ env.SOURCE_REVISION }}
+          cache-from: type=gha,scope=release-${{ matrix.role }}
+          cache-to: type=gha,mode=max,scope=release-${{ matrix.role }}
+      - name: Exercise the component before publishing
+        env:
+          ROLE: ${{ matrix.role }}
+        run: |
+          set -eu
+          image="$IMAGE_NAME:$APP_VERSION-$ROLE"
+          case "$ROLE" in
+            sandboxd)
+              docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python "$image" -c 'import sandboxd.api, sandboxd.controller; print("sandboxd imports passed")'
+              ;;
+            updater)
+              docker run --rm --network none --read-only --tmpfs /tmp -w /tmp "$image" --init-only
+              docker run --rm --network none --read-only --entrypoint python3 "$image" /opt/learngraph/install.py --help
+              ;;
+            runner)
+              docker run --rm --network none --read-only --cap-drop ALL \
+                --security-opt no-new-privileges:true \
+                --security-opt seccomp=.release-source/backend/sandbox/seccomp_profile.json \
+                --memory 2g --pids-limit 512 --shm-size 256m \
+                --tmpfs /tmp:rw,noexec,nosuid,nodev,size=67108864,mode=1777 \
+                --entrypoint sh "$image" -c 'python -c "import fitz, docx, pptx, pandas; print(\"Python dependencies passed\")" && node /opt/learngraph/browser-smoke.js'
+              ;;
+          esac
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish in the existing public package
+        env:
+          ROLE: ${{ matrix.role }}
+        run: docker push "$IMAGE_NAME:$APP_VERSION-$ROLE"
+
+  deployment:
+    name: Verify anonymous NAS installation and attach the bundle
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require a fresh GitHub-hosted Docker daemon
+        run: python -m updater.tests.ci_docker_isolation
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.version || github.event.release.tag_name }}
+          path: .release-source
+          persist-credentials: false
+      - name: Install exactly as a NAS user with only Docker
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
+        run: |
+          set -eu
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/learngraph"
+          # This job never logs in to GHCR: every download must be public.
+          for suffix in '' '-sandboxd' '-updater' '-runner'; do
+            docker manifest inspect "$image:$RELEASE_TAG$suffix" >/dev/null
+          done
+          directory="$RUNNER_TEMP/learngraph-nas"
+          mkdir -p "$directory"
+          cd "$directory"
+          trap 'docker compose logs --no-color || true; docker compose down -v' EXIT
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD:$PWD" -w "$PWD" --entrypoint python3 \
+            "$image:$RELEASE_TAG-updater" /opt/learngraph/install.py --host 127.0.0.1
+          curl -fsS http://127.0.0.1:18000/api/v1/health
+          curl -fsS http://127.0.0.1:18000/ | grep -q '<div id="root">'
+          curl -fsS http://127.0.0.1:18001/api/v1/livez
+          diff -u <(printf '%s\n' app egress-proxy release-updater sandboxd) <(docker compose ps --status running --services | sort)
+          for service in app egress-proxy; do
+            id=$(docker compose ps -q "$service")
+            if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$id" | grep -q /var/run/docker.sock; then
+              echo 'A business container unexpectedly has a Docker socket' >&2
+              exit 1
+            fi
+          done
+          # Repeat the exact installation command to verify safe resumability.
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD:$PWD" -w "$PWD" --entrypoint python3 \
+            "$image:$RELEASE_TAG-updater" /opt/learngraph/install.py --host 127.0.0.1
+      - name: Generate and attach the verified deployment files
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/learngraph"
+          python scripts/docker-release.py --source .release-source --version "$RELEASE_TAG" --image "$image" --output "$RUNNER_TEMP/bundle"
+          sed "s/v0.8.5/$RELEASE_TAG/g" docs/docker-nas.md > "$RUNNER_TEMP/bundle/NAS_INSTALL.md"
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/bundle/docker-compose.yml" "$RUNNER_TEMP/bundle/VERSION" "$RUNNER_TEMP/bundle/NAS_INSTALL.md" --clobber

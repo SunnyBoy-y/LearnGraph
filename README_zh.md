@@ -113,6 +113,10 @@
 
 ### Docker Compose 自托管部署｜适合多人使用
 
+NAS 或服务器只安装 Docker、希望直接拉取完整发布镜像，请使用[无源码 NAS 安装命令](docs/docker-nas.md)。安装器会启动四个服务并初始化沙箱，无需在 NAS 上构建镜像。当前发布镜像支持 Linux x86_64 / amd64。
+
+以下为从源码构建的方式：
+
 安装 [Docker](https://www.docker.com/) 后执行：
 
 ```bash

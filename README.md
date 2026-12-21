@@ -113,6 +113,10 @@ Install the APK, enter the address of your Docker-hosted LearnGraph server, and 
 
 ### Docker Compose — self-hosting for multiple users
 
+For a Docker-only NAS/server installation using the complete prebuilt release, see the [NAS installation command](docs/docker-nas.md). The installer starts all four services and initializes the sandbox without building images on the NAS. Current release images support Linux x86_64 / amd64.
+
+To build from source instead:
+
 With [Docker](https://www.docker.com/) installed:
 
 ```bash
