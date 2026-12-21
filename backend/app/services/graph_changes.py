@@ -708,8 +708,10 @@ class GraphChangeSetService:
                     continue
                 part_id = snapshot.get("id")
                 if isinstance(part_id, str) and part_id:
-                    item.component_part_id = part_id
-                    return
+                    exists = self.db.get(MessagePartRecord, part_id)
+                    if exists is not None:
+                        item.component_part_id = part_id
+                        return
         # Fall back: scan component MessagePart rows for this proposal_id.
         candidates = list(
             self.db.scalars(
@@ -793,7 +795,8 @@ class GraphChangeSetService:
             ):
                 is_target = True
                 if not item.component_part_id and isinstance(snapshot.get("id"), str):
-                    item.component_part_id = snapshot["id"]
+                    if self.db.get(MessagePartRecord, snapshot["id"]) is not None:
+                        item.component_part_id = snapshot["id"]
             if is_target:
                 matched = True
                 updated_parts.append(

@@ -12,6 +12,7 @@ import { LocalDataSettings } from './local-data-settings'
 import { SiteBackupPanel } from './site-backup-panel'
 import { IMChannelsSettings } from './im-channels-settings'
 import { GitHubSettings } from './github-settings'
+import { ACPAgentsSettings } from './acp-agents-settings'
 
 const AboutPage = lazy(() => import('./about-page').then(m => ({ default: m.AboutPage })))
 const UpdatesPage = lazy(() => import('./updates-page').then(m => ({ default: m.UpdatesPage })))
@@ -51,6 +52,7 @@ export function ToolsSettingsPage() {
   return <PageFrame><PageIntro title={tx("工具与扩展", "Tools & Extensions")} description={tx("管理扩展、搜索与网页抓取能力。", "Manage extensions, search, web fetch, and messaging channels.")}/>
     <SettingsTabs items={[
       { id: 'extensions', label: tx('已安装工具与扩展', 'Installed extensions'), content: <ExtensionsPage/> },
+      { id: 'acp', label: tx('ACP代理', 'ACP Agents'), content: <ACPAgentsSettings/> },
       { id: 'search', label: tx('搜索与网页抓取', 'Search & fetch'), content: <SearchFetchPage/> },
       { id: 'im', label: tx('消息渠道', 'Messaging channels'), content: <IMChannelsSettings/> },
       ...(import.meta.env.MODE === 'desktop' ? [{ id: 'github', label: 'GitHub', content: <GitHubSettings/> }] : []),

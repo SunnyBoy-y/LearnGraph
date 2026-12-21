@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.core.config import get_settings
 from app.api.routers import (
+    acp,
     artifact_gateway,
     audit_settings,
     auth,
@@ -111,6 +112,7 @@ api_groups = (
     memory.router,
     mcp_skills.router,
     mcp_content.router,
+    acp.router,
     scheduled_tasks.router,
     reflections.router,
     provider_imports.router,
