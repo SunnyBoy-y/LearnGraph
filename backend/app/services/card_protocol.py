@@ -165,7 +165,9 @@ def show(db, workspace_id: str, session_id: str, actor_id: str, arguments: dict,
             from app.services.chat_goals import round_submission
 
             submission = round_submission(db, goal)
-            if (goal.actor_id != actor_id or goal.status != "running"
+            # A pause drains the current round. Persist its review gate before
+            # the worker parks the task so resume still requires approval.
+            if (goal.actor_id != actor_id or goal.status not in {"running", "pausing"}
                     or submission is None or submission.assistant_message_id != message_id):
                 raise AppError(409, "card_goal_not_ready", "当前任务不能等待卡片操作后续跑。")
         data["goal_id"] = goal.id

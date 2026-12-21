@@ -29,10 +29,9 @@ injection carrier: static file here, inline there).
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import Annotated
 
 import httpx
-from fastapi import APIRouter, FastAPI, Path
+from fastapi import APIRouter, FastAPI
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 

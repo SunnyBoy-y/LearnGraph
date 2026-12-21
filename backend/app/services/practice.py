@@ -27,12 +27,10 @@ from app.core.errors import AppError
 from app.domain.memory_event_models import LearningNodeState
 from app.domain.models import (
     AnswerRecord,
-    Evidence,
     Exercise,
     GraphNode,
     MasterySchedule,
     PracticeSession,
-    new_id,
     utc_now,
 )
 from app.domain.schemas.learning import AnswerRequest
@@ -1117,7 +1115,6 @@ class PracticeService:
         *,
         tz_offset_minutes: int = 0,
     ) -> PracticeSessionView:
-        now = utc_now()
         exercise_counts, exercises_by_node = self._exercise_stats()
         history = self._answer_history()
         history_by_exercise: dict[str, int] = defaultdict(int)

@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Iterable
-from typing import Iterable, Mapping
+from typing import Mapping
 
 from app.services.sandbox_network_policy import NetworkCapability
 

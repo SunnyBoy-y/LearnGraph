@@ -386,10 +386,8 @@ class DashScopeAsyncTranscriptionProvider:
         deadline = time.monotonic() + (
             self.poll_timeout_seconds if max_wait_seconds is None else max_wait_seconds
         )
-        last_snapshot: dict = {}
         while True:
             snapshot = self.poll(task_id)
-            last_snapshot = snapshot
             status = snapshot.get("status")
             if status == "SUCCEEDED":
                 return self._parse_result(task_id, snapshot.get("body") or {})

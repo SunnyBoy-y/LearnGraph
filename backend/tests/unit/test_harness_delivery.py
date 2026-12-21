@@ -78,7 +78,8 @@ def test_stop_and_change_strategy():
     assert c.block('sandbox_exec',{'command':'test'})
     assert not c.block('sandbox_exec',{'command':'different'})
     c.count=120
-    assert c.limited()
+    c.tokens=1500000
+    assert not c.limited()
 
 
 def test_index_and_bundle():

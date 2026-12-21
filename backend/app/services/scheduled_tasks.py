@@ -15,7 +15,6 @@ from croniter import croniter
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.security import Principal
 from app.domain.extension_models import ScheduledExtensionTask as Task, ScheduledExtensionRun as Run

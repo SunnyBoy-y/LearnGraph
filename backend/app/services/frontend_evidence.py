@@ -1,5 +1,4 @@
 """Session scoped browser probes. The agent never supplies the verdict or browser URL."""
-import atexit
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import hashlib
 import json

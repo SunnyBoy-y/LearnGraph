@@ -10,7 +10,6 @@ from app.domain.living_agent_models import (
     AgentActivityEvent,
     AgentActivityLog,
     AgentAutobiographicalMemory,
-    AgentIntention,
     AgentSelfState,
     default_self_interests,
 )

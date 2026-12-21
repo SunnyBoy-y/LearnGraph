@@ -11,11 +11,9 @@ from app.domain.living_agent_models import AgentAutobiographicalMemory, AgentSel
 from app.domain.models import utc_now
 from app.domain.rsi_models import BehaviorPolicy, EvolutionChangeSet, EvolutionPatch
 from app.domain.schemas.rsi import (
-    BehaviorPolicyView,
     EvolutionChangeSetView,
     EvolutionPatchView,
 )
-from app.services.rsi_policy_resolver import serialize_policy
 
 
 MAX_RSI_AUTONOMOUS_SCHEDULES = 6

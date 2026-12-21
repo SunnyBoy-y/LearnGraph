@@ -38,7 +38,7 @@ from app.domain.schemas.management import (
     MemoryUpdateRequest,
 )
 from app.providers.factory import memory_provider_for_workspace, model_provider_for_workspace
-from app.services.model_attempt import rejected_request_shape as _rejected_request_shape, rejected_thinking_option
+from app.services.model_attempt import rejected_thinking_option
 from app.services.billing import BillingService
 from app.services.memory import MemoryService
 from app.services.memory_enhancement import load_enhancement_config

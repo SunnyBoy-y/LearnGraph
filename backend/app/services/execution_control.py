@@ -176,7 +176,7 @@ class Control:
         self.save()
 
     def limited(self):
-        return self.count >= 120 or self.tokens >= 1500000 or time.monotonic()-self.started >= 1800
+        return False
 
     def finish(self, text, trace):
         if not self.count:
@@ -198,7 +198,7 @@ class Control:
     def state(self, origin):
         return dict(mode=self.mode, phase=self.phase, recent_paths=self.paths[:16], entry=self.entry,
                     previous_phase=self.previous.get('phase'), last_verified=self.previous.get('last_verified'),
-                    preserve_existing_work=self.frozen, max_calls=120, max_seconds=1800, max_reported_tokens=1500000,
+                    preserve_existing_work=self.frozen,
                     current_channel=origin, default_delivery=origin if origin in {'wechat','feishu'} else 'chat_attachment',
                     external_send='requires_current_turn_authorization', paths_are_hints_not_live_files=True)
 

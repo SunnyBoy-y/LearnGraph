@@ -20,7 +20,7 @@ from app.providers.factory import (
 )
 from app.services.agent_execution_profiles import resolve_agent_execution_profile
 from app.services.chat_service_factory import build_agent_tool_runtime
-from app.voice.capabilities import VOICE_CAPABILITIES, VoiceCapabilitySpec
+from app.voice.capabilities import VOICE_CAPABILITIES
 from app.voice.tts_engine import VoiceTTSEngine
 
 

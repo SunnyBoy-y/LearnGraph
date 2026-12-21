@@ -2308,13 +2308,13 @@ class ReflectionService:
             headlines = {
                 "gentle": f"这个月，你正在「{top_topic}」里长出自己的节奏。",
                 "humorous_friend": f"一个月过去，你把「{top_topic}」盘得越来越有模有样了。",
-                "sharp": f"月度体检：探索很广，但长期主线需要更果断的取舍。",
+                "sharp": "月度体检：探索很广，但长期主线需要更果断的取舍。",
                 "professional": f"{period_key} 月度成长报告：知识演进与目标校准。",
             }
             roasts = {
                 "gentle": f"拉长到一个月的尺度来看，你在「{top_topic}」上的投入已经连成了一条清晰的轨迹。",
                 "humorous_friend": f"这个月你一边嫌系统太复杂，一边又不断往「{top_topic}」里加新想法——好消息是，你已经开始本能地追求更简洁、高密度的解法了。",
-                "sharp": f"月度数据很诚实：你的灵感上限很高，但真正决定长期复利的，是把最关键的那 20% 决策彻底落地。",
+                "sharp": "月度数据很诚实：你的灵感上限很高，但真正决定长期复利的，是把最关键的那 20% 决策彻底落地。",
                 "professional": f"本月共记录 {stats['session_count']} 次有效会话与 {stats['knowledge_nodes_touched']} 个知识点变动，建议结合目标偏移检测微调下月重心。",
             }
 
@@ -2423,7 +2423,7 @@ class ReflectionService:
                 f"注意力最多停留在「{top_topic}」"
                 + (f"和「{second_topic}」" if second_topic else "")
                 + "。相比单次对话里的零散提问，把整月拼在一起看，能很明显感觉到你正在从“到处探索可能性”走向“主动筛选真正重要的事”。\n\n"
-                f"下个月不必追求把所有灵感一口气做完，选定一两个最想交付的里程碑，把它们做透，时间会给你很踏实的回响。"
+                "下个月不必追求把所有灵感一口气做完，选定一两个最想交付的里程碑，把它们做透，时间会给你很踏实的回响。"
             )
 
         # 5. Evidence-backed Candidate Memories (strictly derived from real sessions/episodes, NEVER roast!)

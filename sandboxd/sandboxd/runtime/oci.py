@@ -17,13 +17,11 @@ Requires: runc binary + root privileges (WSL distro root or native Linux).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
 import subprocess
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -304,7 +302,8 @@ class OciRuntimeBackend:
         if not isinstance(labels, dict):
             labels = {}
 
-        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        target = self.runtime_dir
+        target.mkdir(parents=True, exist_ok=True)
         # Stage OUTSIDE the runtime dir: a rootfs that contains the runtime
         # dir would otherwise be copied into itself (infinite recursion).
         staging = self.runtime_dir.parent / f".staging-{uuid.uuid4().hex[:8]}"
@@ -411,15 +410,6 @@ class OciRuntimeBackend:
         merged = instance / "merged"
         workspace = self._workspace_dir(spec.sandbox_id)
         base_rootfs = self.runtime_dir / "rootfs"
-        overlay_argv = [
-            "mount",
-            "-t",
-            "overlay",
-            "overlay",
-            "-o",
-            f"lowerdir={base_rootfs},upperdir={upper},workdir={work}",
-            str(merged),
-        ]
         instance.mkdir(parents=True, exist_ok=True)
         for path in (upper, work, merged, workspace):
             path.mkdir(parents=True, exist_ok=True)

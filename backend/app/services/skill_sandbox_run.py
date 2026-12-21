@@ -17,7 +17,6 @@ from app.domain.models import ChatSession, ContentBlob, Workspace, new_id, utc_n
 from app.domain.schemas.extensions import SkillSandboxRunRequest, SkillSandboxRunResponse
 from app.domain.schemas.sandbox import (
     SandboxAgentCommandRequest,
-    SandboxAgentFileWriteRequest,
     SandboxAgentSessionCreateRequest,
 )
 from app.repositories.audit import AuditRepository
@@ -31,42 +30,6 @@ def _hash(value: Any) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-
-
-def _is_utf8(body: bytes) -> bool:
-    try:
-        body.decode("utf-8")
-        return True
-    except UnicodeDecodeError:
-        return False
-
-
-def _skill_readme(skill: Any, script_paths: list[str]) -> str:
-    """Container README for a shared skill package (usage + scope limits).
-
-    The sandbox stays offline and secret-free; scripts can only read files
-    inside the shared skill directory and the user's workspace volume.
-    """
-    scripts = "".join(f"- `{path}`\n" for path in script_paths if path.startswith("scripts/"))
-    return (
-        f"# {skill.name or skill.skill_key}\n\n"
-        f"Skill key: `{skill.skill_key}`\n\n"
-        "## 脚本（scripts/）\n"
-        f"{scripts or '- 无 scripts/'}\n"
-        "## 用法\n"
-        "在沙箱中运行（沙箱内离线，无网络、无凭据）：\n\n"
-        "```bash\n"
-        "# 查看本文件\n"
-        "cat README.md\n"
-        "# 运行脚本（示例）\n"
-        "python scripts/xxx.py --help\n"
-        "```\n"
-        "## 范围限制\n"
-        "- 沙箱默认离线：`pip install`、`npm install`、网络请求会失败。\n"
-        "- 脚本只能访问共用区 `shared/skills/` 与当前会话工作区，不能访问宿主文件。\n"
-        "- 脚本不得读取或写入密钥、凭据；沙箱不携带任何密钥。\n"
-        "- 超出沙箱 wall-time / 输出上限会被任务级终止（不会影响其他任务）。\n"
-    )
 
 
 def materialize_skill_package(agent, chat_session_id: str, sandbox_session_id: str,

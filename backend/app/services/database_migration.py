@@ -11,7 +11,6 @@ import hashlib
 import heapq
 import json
 import math
-import os
 import re
 import sqlite3
 import threading

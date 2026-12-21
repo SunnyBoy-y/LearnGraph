@@ -10,17 +10,55 @@ from app.services.execution_control import Control
 from app.services.sandbox import SandboxAgentWorkspaceService
 
 
-def test_execution_control_allows_pure_delivery_after_budget_limit():
+def test_execution_control_has_no_call_token_or_time_budget_limit():
     c = Control("")
-    c.tokens = 1_500_000
-    assert c.limited() is True
-    assert c.block("sandbox_exec", {"command": "ls"}) == "Task budget reached. Summarize completed work and pending checks."
-    assert c.block("sandbox_publish_file", {"path": "out.html", "content": "<html/>"}) == "Task budget reached. Summarize completed work and pending checks."
+    c.count = 500
+    c.tokens = 10_000_000
+    c.started -= 7200
+    assert c.limited() is False
+    assert c.block("sandbox_exec", {"command": "ls"}) is None
     assert c.block("sandbox_publish_file", {"path": "Snowfall.mp4"}) is None
     assert c.block("sandbox_publish_image", {"path": "cover.jpg"}) is None
-    for _ in range(3):
-        c.checkpoint("sandbox_publish_file", {"path": "Snowfall.mp4"}, {})
-    assert c.block("sandbox_publish_file", {"path": "Snowfall.mp4"}) == "Task budget reached. Summarize completed work and pending checks."
+
+
+def test_budget_exhausted_wrapup_notice_and_fallback_constant():
+    from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent
+    from app.services.rich_response import TOOL_PROTOCOL_SUPPRESSED_FALLBACK, rich_events
+
+    messages = [ProviderChatMessage(role="user", content="整理考点")]
+    ChatService._append_budget_exhausted_wrapup_notice(messages, strict=False)
+    ChatService._append_budget_exhausted_wrapup_notice(messages, strict=False)
+    assert len(messages) == 2
+    assert messages[-1].context_kind == "execution_budget"
+    assert "工具已关闭" in messages[-1].content
+
+    ChatService._append_budget_exhausted_wrapup_notice(messages, strict=True)
+    ChatService._append_budget_exhausted_wrapup_notice(messages, strict=True)
+    assert len(messages) == 3
+    assert messages[-1].context_kind == "execution_budget_retry"
+    assert "绝对不要再调用任何工具" in messages[-1].content
+
+    suppressed = list(
+        rich_events(
+            [
+                ProviderStreamEvent("text_delta", content="<tool_call>{}</tool_call>"),
+                ProviderStreamEvent("completed", finish_reason="stop"),
+            ],
+            allow_tool_calls=False,
+        )
+    )
+    assert suppressed[0].type == "text_delta"
+    assert suppressed[0].content == TOOL_PROTOCOL_SUPPRESSED_FALLBACK
+
+
+def test_effective_turn_tools_preserves_tools_without_budget_limits():
+    svc = ChatService.__new__(ChatService)
+    c = Control("")
+    c.count = 500
+    c.tokens = 1_500_000
+    svc._turn_control = c
+    tools = [{"type": "function", "function": {"name": "sandbox_exec"}}]
+    assert svc._effective_turn_tools(tools) == tools
 
 
 def test_validate_agent_command_argv_allows_long_shell_scripts_up_to_16384():

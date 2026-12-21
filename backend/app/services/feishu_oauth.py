@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.domain.im_models import FeishuUserOAuthToken, IMChannelConfig
+from app.domain.im_models import FeishuUserOAuthToken
 from app.domain.models import utc_now
 from app.services.im_channels import decrypt_feishu_credentials, feishu_config_for_user
 from app.services.im_feishu import accounts_base, open_api_base

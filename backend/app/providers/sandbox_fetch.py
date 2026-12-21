@@ -39,7 +39,6 @@ from urllib.parse import urlparse
 
 from app.core.config import Settings
 from app.domain.models import new_id
-from app.providers.ports.fetch import FetchProviderPort
 from app.providers.remote.fetch import (
     FetchedDocument,
     FetchProviderError,
@@ -407,7 +406,7 @@ class SandboxFetchProvider:
                     egress=egress,
                 )
             )
-            input_path = f"input/fetch-spec.json"
+            input_path = "input/fetch-spec.json"
             output_path = f"output/{sandbox_session_id}.json"
             backend.write(
                 handle,

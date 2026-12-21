@@ -10,7 +10,7 @@ import logging
 import time
 from collections.abc import Callable, Iterator
 from typing import Any
-from datetime import datetime, timezone
+from datetime import datetime
 from uuid import uuid4
 
 from jsonschema import ValidationError, validate

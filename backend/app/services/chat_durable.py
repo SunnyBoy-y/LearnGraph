@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal
-from app.domain.models import DurableJob, Message, MessageVersion, ProviderResponseState
+from app.domain.models import Message, MessageVersion, ProviderResponseState
 from app.repositories.audit import AuditRepository
 from app.services.durable_queue import DurableQueue
 

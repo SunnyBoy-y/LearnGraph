@@ -23,7 +23,7 @@ so they survive provider changes and export/import.
 
 from __future__ import annotations
 
-from app.services.model_attempt import rejected_request_shape as _rejected_request_shape, rejected_thinking_option
+from app.services.model_attempt import rejected_thinking_option
 
 from app.services.memory_job_guard import guarded_session_job, current_lease, extraction_batch
 
@@ -73,7 +73,6 @@ from app.providers.factory import (
 from app.services.billing import BillingService
 from app.services.memory_plan import (
     PLAN_STATES,
-    canonical_plan_key,
     ensure_plan_canonical_key,
     normalize_plan_status,
     plan_change_text,
@@ -2177,7 +2176,6 @@ def extract_session_memories(
     existing_records, existing_lines = _existing_memory_context(
         db, workspace.id, session_id, query_text=batch_query_text
     )
-    known_ids = {record.id for record in existing_records}
     pending_draft_rows = list(
         db.execute(
             select(MemoryDraft.memory_type, MemoryDraft.title, MemoryDraft.content)
@@ -2231,12 +2229,13 @@ def extract_session_memories(
             )
         except AppError as exc:
             state.last_status = "budget_blocked"
-            state.last_error = str(getattr(exc, "message", exc))[:500]
+            error_message = str(getattr(exc, "message", exc))[:500]
+            state.last_error = error_message
             commit_with_locked_retry(
                 db,
                 redo=lambda: (
                     setattr(state, "last_status", "budget_blocked"),
-                    setattr(state, "last_error", str(getattr(exc, "message", exc))[:500]),
+                    setattr(state, "last_error", error_message),
                 ),
             )
             if force:

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.domain.memory_event_models import MemoryScopeContext
-from app.services.memory_crypto import MemoryPayloadCipher
 from app.services.memory_event_ingestor import event_cipher_from_settings
 from app.services.memory_event_store import MemoryEventStore
 

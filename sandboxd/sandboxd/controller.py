@@ -1046,7 +1046,7 @@ class SandboxController:
         fence: int | None = None,
     ) -> ExecOutcome:
         validated_argv = self._validate_argv(argv)
-        safe_cwd = _safe_path(cwd or ".", allow_dot=True)
+        _safe_path(cwd or ".", allow_dot=True)
         # A cold resume must acquire capacity before claiming the execution key.
         with self._sandbox_lock(sandbox_id):
             record = self._require(sandbox_id, scope, fence=fence)

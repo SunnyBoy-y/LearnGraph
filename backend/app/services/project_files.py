@@ -57,7 +57,8 @@ class ProjectFiles:
         if not available(settings) or not scope.key.startswith('project:'):
             raise AppError(404, 'project_required', '仅项目会话支持管理文件。')
         project_id = scope.key.removeprefix('project:')
-        self.can_write = self.allowed('project', project_id, 'write') and self.allowed('session', session_id, 'write')
+        is_project_scope = session_id.startswith('project:')
+        self.can_write = False if is_project_scope else (self.allowed('project', project_id, 'write') and self.allowed('session', session_id, 'write'))
         if not self.allowed('project', project_id) or (write and not self.can_write):
             raise AppError(403, 'project_access_denied', '无权管理项目文件。')
         if write:

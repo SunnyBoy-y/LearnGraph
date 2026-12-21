@@ -1171,9 +1171,6 @@ class GoalService:
             )
             layer_by_index[index] = max(1, min(2, spec.layer))
         node_by_index = {index: node for index, node in enumerate(created)}
-        layer1_ids = {
-            node.id for index, node in enumerate(created) if layer_by_index.get(index) == 1
-        }
         first_layer1 = next(
             (
                 node

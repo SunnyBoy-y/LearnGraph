@@ -10,7 +10,6 @@ import json
 import time
 from dataclasses import asdict
 from datetime import timezone
-from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import select, update

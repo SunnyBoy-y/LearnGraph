@@ -21,7 +21,6 @@ Only the Python kernel is implemented in v1 (the schema restricts
 
 from __future__ import annotations
 
-import json
 
 # The server and client sources are embedded here and materialized into the
 # workspace by the docker runtime at kernel start.  They must remain

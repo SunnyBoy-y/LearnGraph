@@ -17,7 +17,6 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.domain.models import (
     FileRecord,
-    ImageGenerationTask,
     Message,
     MessageControl,
     MessagePartRecord,

@@ -11,7 +11,6 @@ from app.core.errors import AppError
 from app.domain.memory_event_models import (
     MemoryAccessLog,
     MemoryContextPackage,
-    MemoryScopeContext,
 )
 from app.domain.models import ChatSession, MemoryRecord
 from app.domain.schemas.context_builds import ContextBuildRequest, ContextBuildView

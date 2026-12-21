@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import base64
-import binascii
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib

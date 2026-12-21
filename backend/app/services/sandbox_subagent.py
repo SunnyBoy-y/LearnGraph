@@ -18,7 +18,7 @@ from itertools import count
 import logging
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from app.services.sandbox_agent_executor import SubagentTurn, _extract_tool_call, _inject_session_id

@@ -16,8 +16,6 @@ from app.domain.memory_event_models import (
     MemoryStream,
 )
 from app.domain.models import MemoryRecord, Workspace
-from app.services.memory_commands import MemoryCommandService
-from app.services.memory_event_store import MemoryEventStore
 
 
 @dataclass(frozen=True, slots=True)

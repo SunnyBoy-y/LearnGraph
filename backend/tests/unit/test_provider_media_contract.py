@@ -5,7 +5,13 @@ import httpx
 import pytest
 
 from app.providers.ports.model import ProviderChatMessage
-from app.providers.remote.codex import CodexCredentials, discover_codex_models
+from app.providers.model_catalog import unified_model_defaults
+from app.providers.remote.codex import (
+    CODEX_CLIENT_VERSION,
+    CodexAuthExpired,
+    CodexCredentials,
+    discover_codex_models,
+)
 from app.providers.remote.media_input import video_transport, video_turn
 from app.providers.remote.openai import OpenAIResponsesProvider, ProviderHTTPError
 from app.services.context_compaction import estimate_provider_messages_tokens
@@ -17,7 +23,10 @@ from app.core.errors import AppError
 def test_account_directory_only_lists_visible_models():
     def send(request):
         assert request.url.path == "/backend-api/codex/models"
-        assert request.url.params["client_version"]
+        assert request.url.params["client_version"] == CODEX_CLIENT_VERSION
+        assert request.headers["Version"] == CODEX_CLIENT_VERSION
+        assert request.headers["originator"] == "codex_cli_rs"
+        assert request.headers["User-Agent"].startswith(f"codex_cli_rs/{CODEX_CLIENT_VERSION} ")
         assert request.headers["ChatGPT-Account-ID"] == "fixture"
         return httpx.Response(200, json={"models": [
             {"slug": "new", "visibility": "list"}, {"slug": "hidden", "visibility": "hide"},
@@ -25,6 +34,42 @@ def test_account_directory_only_lists_visible_models():
         ]})
     credentials = CodexCredentials("test", "test", account_id="fixture")
     assert discover_codex_models(credentials, transport=httpx.MockTransport(send)) == ["new"]
+
+
+def test_codex_models_discovery_supports_sub2api_fields_and_filters():
+    def send(request):
+        assert request.url.params["client_version"] == "0.180.0"
+        assert request.headers["Version"] == "0.180.0"
+        return httpx.Response(200, json={"data": [
+            {"id": "models/gpt-6.3-astra"},
+            {"model": "gpt-6.2-sol"},
+            {"slug": "codex-auto-review"},
+            {"slug": "gpt-6-*"},
+            {"name": "gpt-5.6-sol"},
+        ]})
+    credentials = CodexCredentials("test", "test", account_id="fixture")
+    assert discover_codex_models(
+        credentials, client_version="0.180.0", transport=httpx.MockTransport(send)
+    ) == ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-5.6-sol"]
+
+
+def test_codex_models_discovery_raises_expired_on_401():
+    credentials = CodexCredentials("test", "test", account_id="fixture")
+    with pytest.raises(CodexAuthExpired):
+        discover_codex_models(
+            credentials,
+            transport=httpx.MockTransport(lambda _req: httpx.Response(401, json={"error": "unauthorized"})),
+        )
+
+
+def test_codex_model_catalog_includes_gpt62_defaults():
+    sol = unified_model_defaults("gpt-6.2-sol", provider_type="codex_chatgpt")
+    astra = unified_model_defaults("gpt-6.2-astra", provider_type="codex_chatgpt")
+    assert sol["context_window_tokens"] == 500_000
+    assert sol["supports_audio_input"] is True
+    assert sol["hosted_web_search"] is True
+    assert astra["context_window_tokens"] == 272_000
+    assert astra["supports_image_input"] is True
 
 
 @pytest.mark.parametrize("fail", [True, False])

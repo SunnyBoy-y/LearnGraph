@@ -44,10 +44,6 @@ from typing import Any
 from app.core.config import Settings
 from app.domain.models import new_id
 from app.providers.ports.sandbox import SandboxCreateSpec, SandboxSessionHandle
-from app.providers.remote.sandbox import (
-    SandboxBackendError,
-    SandboxBackendUnavailable,
-)
 from app.services.sandbox import (
     _initialize_workspace,
     _sandbox_workspace_path,

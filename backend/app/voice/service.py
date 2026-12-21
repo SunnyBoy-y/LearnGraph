@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
@@ -35,7 +35,6 @@ from .capabilities import capability_id_for_tools, resolve_voice_capability
 from .events import (
     VoiceEventSink,
     claim_runtime_owner,
-    close_session_record,
     heartbeat_runtime_owner,
     replay_events,
     release_runtime_owner,
@@ -172,7 +171,6 @@ class VoiceSessionService:
         ).order_by(VoiceSessionRecord.updated_at.desc()))
         if existing is not None:
             return self._to_schema(existing)
-        now = datetime.now(timezone.utc)
         sid = f"vs_{uuid4().hex[:24]}"
         runtime = runtime_info(self.settings)
         row = VoiceSessionRecord(

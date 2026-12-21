@@ -20,6 +20,8 @@ def test_host(bundle: Path) -> None:
         profile = Path(tmp)
         environment = dict(os.environ, LEARNGRAPH_DATABASE_URL="postgresql://invalid/must-not-be-used",
                            LEARNGRAPH_SANDBOX_ENABLED="true")
+        previous = None
+        previous_port = None
         for launch in range(2):
             args = [str(bundle / "python/python.exe"), "-I", "-u", str(bundle / "desktop_host.py"),
                     str(profile), str(bundle / "ui"), "--port", "0"]
@@ -115,6 +117,7 @@ def test_host(bundle: Path) -> None:
                         else:
                             raise AssertionError("Port did not have an exclusive owner")
                     if launch:
+                        assert previous is not None
                         get("/api/v1/auth/me", 401, headers={"Authorization": "Bearer " + previous})
                     previous = session["learngraph.access_token"]
                     previous_port = address.port

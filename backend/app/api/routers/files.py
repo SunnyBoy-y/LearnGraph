@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from app.api.deps import AppSettings, CurrentWorkspace, DB, authenticate_principal, bearer, workspace_context
 from app.core.errors import AppError
 from app.domain.schemas.common import ActionResponse
-from app.domain.models import ChatSession, FileReference, ImageGenerationTask, Message, SessionWorkspaceEntry
+from app.domain.models import ChatSession, FileRecord, FileReference, ImageGenerationTask, Message, SessionWorkspaceEntry
 from app.domain.schemas.files import (
     ChunkUploadInitRequest,
     ChunkUploadPartView,
@@ -44,8 +44,6 @@ from app.api.routers.file_library import router as file_library_router
 
 
 router = APIRouter(prefix="/files", tags=["files"])
-router.include_router(file_library_router)
-
 router.include_router(file_library_router)
 
 

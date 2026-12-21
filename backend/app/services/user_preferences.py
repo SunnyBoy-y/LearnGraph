@@ -29,7 +29,7 @@ class MemoryComposerPreference(PreferencePayload):
 
 
 class WorkbenchTabPreference(PreferencePayload):
-    kind: Literal["learning", "files", "capability", "voice", "chat", "file", "artifact"]
+    kind: Literal["learning", "files", "notes", "capability", "voice", "chat", "file", "artifact"]
     id: Annotated[str, Field(min_length=1, max_length=1800)]
     resource_id: Identifier | None = None
     session_id: Identifier | None = None

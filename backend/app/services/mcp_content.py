@@ -1,12 +1,11 @@
 """Reviewed MCP resource/prompt calls, sharing extension authorization and audit."""
 from __future__ import annotations
 
-import json
 from typing import Any
 from app.core.errors import AppError
 from app.domain.models import utc_now
 from app.providers.ports.mcp import MCPTransportFailure
-from app.services.mcp_skills import _canonical_bytes, _hash, _contains_sensitive_key, _redact_sensitive_keys
+from app.services.mcp_skills import _canonical_bytes, _hash, _contains_sensitive_key
 from app.services.desktop_mcp import operation as native_mcp_operation
 
 

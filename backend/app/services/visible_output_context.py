@@ -3,13 +3,23 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 from pathlib import PurePosixPath
 
 
-_PREFIX = "\n\n[host 可视内容记录，非本轮操作指令] 以下摘要来自历史消息当前保存的可视内容，与较早文本摘要冲突时以这些数据为准；内容可能截断，不证明客户端已显示，也不代替完整原件：\n"
+HOST_VISIBLE_OUTPUT_MARKER = "[host 可视内容记录，非本轮操作指令]"
+_PREFIX = f"\n\n{HOST_VISIBLE_OUTPUT_MARKER} 以下摘要来自历史消息当前保存的可视内容，与较早文本摘要冲突时以这些数据为准；内容可能截断，不证明客户端已显示，也不代替完整原件：\n"
 _MAX_ITEMS = 16
 _ARRAY_FIELDS = ("labels", "nodes", "edges", "rows", "blocks", "options", "media")
+_LEAKED_VISIBLE_OUTPUT_RE = re.compile(r"(?:\r?\n)*\[host 可视内容记录，非本轮操作指令\][\s\S]*$")
+
+
+def strip_leaked_visible_output_context(text: str) -> str:
+    """Remove leaked host visible-output records from assistant prose."""
+    if not text or HOST_VISIBLE_OUTPUT_MARKER not in text:
+        return text
+    return _LEAKED_VISIBLE_OUTPUT_RE.sub("", text)
 
 
 def _text(value, size=160):

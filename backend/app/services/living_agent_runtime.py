@@ -29,7 +29,7 @@ from app.domain.living_agent_models import (
     default_special_dates,
 )
 from app.domain.im_models import ChannelConversation, IMBinding
-from app.domain.models import ChatSession, Workspace, utc_now
+from app.domain.models import ChatSession, utc_now
 from app.domain.reflection_models import ReflectionReport
 from app.domain.schemas.living_agent import (
     ActivityFeedbackRequest,
@@ -2056,7 +2056,7 @@ def flush_delivery_outbox(
 ) -> dict[str, Any]:
     """Flush pending Delivery Outbox on reconnect, coalescing 2+ items into one digest."""
     current = now or utc_now()
-    state = get_or_create_self_state(db, workspace_id=workspace_id, user_id=user_id)
+    get_or_create_self_state(db, workspace_id=workspace_id, user_id=user_id)
     pending = list(
         db.scalars(
             select(AgentDeliveryOutbox)

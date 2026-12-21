@@ -111,7 +111,6 @@ def restore_offline(payload: bytes, password: str, settings: Settings, env_file:
 
 
 def _restore_offline(payload: bytes, password: str, settings: Settings, env_file: Path) -> dict:
-    from app.services.site_backup import backup_database_kind, ensure_restore_target
     with read_backup(payload, password, settings.max_backup_bytes, directory=work_root(settings)) as members:
         return _restore_validated(members, settings, env_file)
 

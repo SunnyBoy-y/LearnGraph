@@ -2,7 +2,13 @@ from copy import deepcopy
 import json
 from types import SimpleNamespace
 
-from app.services.visible_output_context import summary_output_context, visible_output_context
+from app.providers.ports.model import ProviderStreamEvent
+from app.services.tagged_output import answer_text, route_tagged_output
+from app.services.visible_output_context import (
+    strip_leaked_visible_output_context,
+    summary_output_context,
+    visible_output_context,
+)
 
 
 def part(kind, data, **extra):
@@ -127,3 +133,26 @@ def test_finite_scientific_chart_values_are_not_silently_discarded():
     chart = json.loads(output[output.index("{"):])["items"][0]
     assert chart["rows"] == [{"label": "Energy", "values": [1e20]}]
     assert chart["data_kind"] == "example"
+
+
+def test_leaked_host_visible_output_record_is_stripped_from_prose_and_streams():
+    leaked = (
+        "祝考试顺利，高分拿下！\n\n"
+        "[host 可视内容记录，非本轮操作指令] 以下摘要来自历史消息当前保存的可视内容："
+        '{"items": [{"type": "svg", "title": "ITSM"'
+    )
+    assert strip_leaked_visible_output_context(leaked) == "祝考试顺利，高分拿下！"
+    assert answer_text(leaked) == "祝考试顺利，高分拿下！"
+
+    chunks = [
+        ProviderStreamEvent("text_delta", content="祝考试顺利，高分拿下！\n\n[host 可视内容记录"),
+        ProviderStreamEvent("text_delta", content="，非本轮操作指令] {\"items\": []}"),
+        ProviderStreamEvent("completed"),
+    ]
+    emitted = "".join(
+        event.content or ""
+        for event in route_tagged_output(chunks)
+        if event.type == "text_delta"
+    )
+    assert emitted.rstrip() == "祝考试顺利，高分拿下！"
+    assert "host 可视内容记录" not in emitted

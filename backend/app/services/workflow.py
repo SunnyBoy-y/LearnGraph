@@ -1459,17 +1459,6 @@ class WorkflowService:
             )
         return entries
 
-    def _prerequisite_blockers(
-        self,
-        node: GraphNode,
-        prerequisites: dict[str, list[GraphNode]],
-    ) -> list[dict[str, Any]]:
-        return [
-            entry
-            for entry in self._prerequisite_entries(node, prerequisites)
-            if not entry.get("satisfied")
-        ]
-
     def _score_action(
         self,
         goal: Goal,

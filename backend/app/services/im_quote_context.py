@@ -6,7 +6,7 @@ from hashlib import sha256
 
 from sqlalchemy import func, select
 
-from app.domain.im_models import ChannelConversation, ChannelDeliveryRecord, ChannelMessage, ChannelMessagePart, IMQuoteCache
+from app.domain.im_models import ChannelDeliveryRecord, ChannelMessage, ChannelMessagePart, IMQuoteCache
 from app.domain.models import utc_now
 from app.services.channel_rich_content import QUOTE_ANCHOR_PART_TYPE, SNAPSHOT_PART_TYPE
 from app.services.visible_output_context import visible_output_context

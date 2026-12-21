@@ -132,24 +132,16 @@ class VoiceContextService:
             }
             for item in timeline
         ]
-        context_build_id: str | None = None
-        memories: list[dict[str, Any]] = []
-        learning: list[dict[str, Any]] = []
-        task_state: dict[str, Any] | None = None
-        telemetry: dict[str, Any] = {}
         # Long-term memory is ephemeral per-turn input, never pinned in a
         # reconnect snapshot. This also avoids duplicate startup retrieval.
-        telemetry = {"stage": "per_turn_recall", "request_sent": False}
-        # Keep the snapshot transport-safe and useful to the UI/reconnect path.
-        # Detailed evidence remains in the ContextBuilder event/telemetry rows.
         return VoiceContextSnapshot(
             chat_session_id=chat_session_id,
-            context_build_id=context_build_id,
+            context_build_id=None,
             prompt_block=prompt,
             history=history,
-            memories=memories,
-            learning_states=learning,
-            task_state=task_state,
+            memories=[],
+            learning_states=[],
+            task_state=None,
             token_budget=int(token_budget or self.chat._input_token_budget()),
             provider_id=getattr(self.chat.model_provider, "provider_id", None),
             model_id=getattr(self.chat.model_provider, "model_id", None),

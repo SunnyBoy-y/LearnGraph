@@ -163,7 +163,6 @@ def web_fetch_runtime_status(
         )
     from app.providers.factory import (
         _qwen_companion_for_workspace,
-        _sandbox_fetch_available,
         resolve_fetch_channel,
     )
 

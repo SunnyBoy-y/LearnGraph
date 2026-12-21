@@ -13,7 +13,6 @@ from sqlalchemy.pool import StaticPool
 from app.domain.memory_event_models import (
     MemoryRetrievalTrace,
     MemoryScopeContext,
-    MemorySearchDocument,
 )
 from app.services.memory_occurrence import OccurrenceWindow, temporal_recall_window
 from app.services.memory_projector import probe_memory_search_fts_capability

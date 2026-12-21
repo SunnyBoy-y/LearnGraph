@@ -11,11 +11,10 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_STORED, ZipFile
 
-from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 from app.core.config import Settings
-from app.core.database_routing import OperationLease, atomic_json, postgres_engine, read_json, state_root
+from app.core.database_routing import OperationLease, atomic_json, read_json, state_root
 from app.core.errors import AppError
 from app.core.secret_store import secret_store_from_settings
 from app.services.postgresql_backup import effective_url, snapshot

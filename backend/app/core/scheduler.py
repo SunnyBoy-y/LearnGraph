@@ -17,7 +17,7 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.database import active_stream_count
 from app.core.database import commit_with_locked_retry
-from app.core.database import run_sqlite_gate_watchdog
+from app.core.database import run_sqlite_gate_watchdog, run_wal_checkpoint
 from app.core.admission import snapshot_admission_metrics
 from app.core.database import snapshot_sqlite_metrics
 from app.core.process_lock import acquire_advisory_lock, release_advisory_lock
@@ -742,13 +742,14 @@ def run_sandbox_cleanup_sweep(*, now: datetime | None = None) -> dict[str, int]:
                         )
                     except Exception as exc:
                         session.cleanup_status = "cleanup_blocked"
-                        session.cleanup_error_class = type(exc).__name__
+                        error_class = type(exc).__name__
+                        session.cleanup_error_class = error_class
                         totals["cleanup_blocked"] += 1
                         commit_with_locked_retry(
                             db,
                             redo=lambda: (
                                 setattr(session, "cleanup_status", "cleanup_blocked"),
-                                setattr(session, "cleanup_error_class", type(exc).__name__),
+                                setattr(session, "cleanup_error_class", error_class),
                             ),
                         )
                         continue
@@ -1331,14 +1332,10 @@ async def wal_checkpoint_scheduler(
     ``wal_checkpoint_interval_seconds`` is 0.
     """
 
-    interval = max(
-        5,
-        interval_seconds
-        if interval_seconds is not None
-        else get_settings().wal_checkpoint_interval_seconds,
-    )
+    interval = interval_seconds if interval_seconds is not None else get_settings().wal_checkpoint_interval_seconds
     if interval <= 0:
         return
+    interval = max(5, interval)
     metrics_ticks = 0
     while not stop.is_set():
         try:

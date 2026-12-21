@@ -1,5 +1,9 @@
 """Route explicit provider-emitted markup before rich text interpretation."""
 from app.providers.ports.model import ProviderStreamEvent
+from app.services.visible_output_context import (
+    HOST_VISIBLE_OUTPUT_MARKER,
+    strip_leaked_visible_output_context,
+)
 
 
 class TaggedOutput:
@@ -58,23 +62,61 @@ class TaggedOutput:
 
 def route_tagged_output(events):
     parser = TaggedOutput()
+    pending_marker = ""
+    leaked_visible_output = False
+
+    def filter_text(chunk):
+        nonlocal pending_marker, leaked_visible_output
+        if leaked_visible_output or not chunk:
+            return ""
+        text = pending_marker + chunk
+        pending_marker = ""
+        idx = text.find(HOST_VISIBLE_OUTPUT_MARKER)
+        if idx >= 0:
+            leaked_visible_output = True
+            return text[:idx].rstrip("\r\n")
+        max_prefix = min(len(text), len(HOST_VISIBLE_OUTPUT_MARKER) - 1)
+        for size in range(max_prefix, 0, -1):
+            if HOST_VISIBLE_OUTPUT_MARKER.startswith(text[-size:]):
+                pending_marker = text[-size:]
+                return text[:-size]
+        return text
+
     for event in events:
         if event.type == 'text_delta' and event.content:
             # Raw markup is not a provider-approved public summary.
-            yield from (item for item in parser.feed(event.content) if item.type == 'text_delta')
+            for item in parser.feed(event.content):
+                if item.type == 'text_delta' and item.content:
+                    if filtered := filter_text(item.content):
+                        yield ProviderStreamEvent('text_delta', content=filtered)
         else:
             if event.type in {'tool_calls', 'completed'}:
-                yield from (item for item in parser.feed('', end=True) if item.type == 'text_delta')
+                for item in parser.feed('', end=True):
+                    if item.type == 'text_delta' and item.content:
+                        if filtered := filter_text(item.content):
+                            yield ProviderStreamEvent('text_delta', content=filtered)
+                if pending_marker and not leaked_visible_output:
+                    yield ProviderStreamEvent('text_delta', content=pending_marker)
+                pending_marker = ""
+                leaked_visible_output = False
                 parser = TaggedOutput()
             yield event
-    yield from (item for item in parser.feed('', end=True) if item.type == 'text_delta')
+    for item in parser.feed('', end=True):
+        if item.type == 'text_delta' and item.content:
+            if filtered := filter_text(item.content):
+                yield ProviderStreamEvent('text_delta', content=filtered)
+    if pending_marker and not leaked_visible_output:
+        yield ProviderStreamEvent('text_delta', content=pending_marker)
 
 
 def answer_text(text):
     """Project legacy assistant prose only. Never mutate stored history or user input."""
-    if not text or '<' not in text:
+    if not text:
         return text
-    return ''.join(e.content for e in TaggedOutput().feed(text, end=True) if e.type == 'text_delta')
+    cleaned = text if '<' not in text else ''.join(
+        e.content for e in TaggedOutput().feed(text, end=True) if e.type == 'text_delta'
+    )
+    return strip_leaked_visible_output_context(cleaned)
 
 
 def answer_projection(parts, fallback, *, completed_only=False):

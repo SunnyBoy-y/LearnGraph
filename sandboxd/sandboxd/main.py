@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -146,7 +145,7 @@ def create_app(
     async def _error_envelope(request: Request, call_next):
         try:
             return await call_next(request)
-        except Exception as exc:  # noqa: BLE001 - never leak daemon internals
+        except Exception:  # noqa: BLE001 - never leak daemon internals
             logger.exception("unhandled sandboxd error on %s", request.url.path)
             return JSONResponse(
                 status_code=500,

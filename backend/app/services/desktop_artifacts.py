@@ -1,5 +1,4 @@
 """Deliver a stable, read-only snapshot of an existing native project file."""
-import hashlib
 from pathlib import PurePosixPath
 
 from app.core.errors import AppError

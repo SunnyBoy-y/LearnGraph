@@ -237,7 +237,7 @@ def execute_analyze_events(runtime: Any, arguments: dict[str, Any]) -> tuple[str
 
     # Audit ledger: record the analysis request (best-effort, never blocks).
     try:
-        from app.domain.models import SubAppAnalysisRequest, utc_now
+        from app.domain.models import SubAppAnalysisRequest
 
         db.add(
             SubAppAnalysisRequest(

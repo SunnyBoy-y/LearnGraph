@@ -3,13 +3,13 @@ from __future__ import annotations
 import html
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Response, status
+from fastapi import APIRouter, status
 from fastapi.responses import HTMLResponse, StreamingResponse
 from sqlalchemy import select
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.core.errors import AppError
-from app.domain.models import ArtifactVersion, FileRecord
+from app.domain.models import FileRecord
 from app.domain.schemas.artifacts import (
     ArtifactCardPreviewView,
     ArtifactCardPublish,

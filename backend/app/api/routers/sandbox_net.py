@@ -34,7 +34,6 @@ from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.core.errors import AppError
 from app.domain.models import AuditEvent
 from app.services.sandbox_network_policy import (
-    EgressPolicyDenied,
     classify_ip_address,
     system_resolver,
 )

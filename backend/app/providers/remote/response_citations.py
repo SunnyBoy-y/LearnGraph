@@ -88,9 +88,9 @@ class ResponseCitations:
             chunks.append(text)
 
         sources: dict[str, dict[str, Any]] = {}
-        for key, annotations in self._annotations.items():
+        for key, citations in self._annotations.items():
             span = spans.get(key)
-            for annotation in annotations:
+            for annotation in citations:
                 url, title = annotation["url"], annotation["title"]
                 entry = sources.setdefault(url, {
                     "url": url, "title": title, "index": len(sources) + 1, "end_indexes": [],

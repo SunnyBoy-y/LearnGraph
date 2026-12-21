@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from app.providers.model_options import ModelCallOptions, ModelCapabilityError
+from app.providers.model_options import ModelCapabilityError
 from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent, ProviderUsage, read_cache_count
 from app.providers.remote.openai import (
     ProviderHTTPError,

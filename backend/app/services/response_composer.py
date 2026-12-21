@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from html import unescape
 from xml.etree import ElementTree as ET
 from typing import Any, Callable
 

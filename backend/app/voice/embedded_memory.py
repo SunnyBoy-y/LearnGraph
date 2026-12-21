@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 
-from app.voice.turn_plan import filter_memory_block, plan_turn, project_request_messages
+from app.voice.turn_plan import filter_memory_block, project_request_messages
 
 logger = logging.getLogger(__name__)
 

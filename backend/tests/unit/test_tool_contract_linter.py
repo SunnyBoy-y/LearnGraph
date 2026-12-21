@@ -46,6 +46,29 @@ def _collect_all_tool_definitions() -> list[dict]:
     return all_defs
 
 
+def test_runtime_snapshot_uses_session_goal_graph_and_durable_files(monkeypatch):
+    import json
+    from unittest.mock import Mock
+
+    from app.services import session_files
+    from app.services.agent_handlers import goals
+
+    db = Mock()
+    runtime = AgentToolRuntime(
+        workspace_id="w", actor_id="u", extensions=SimpleNamespace(db=db),
+        search_provider=None, sandbox=None, sandbox_authorized=False,
+    )
+    goal = SimpleNamespace(id="goal", title="Math", status="confirmed")
+    monkeypatch.setattr(goals, "load_session_goal", lambda *_: (None, goal, SimpleNamespace(id="graph")))
+    collect = Mock(return_value=[{}, {}])
+    monkeypatch.setattr(session_files, "collect_session_files", collect)
+    content, _, _ = runtime._agent_runtime_snapshot(chat_session_id="s")
+    snapshot = json.loads(content)
+    assert snapshot["goal"] == {"id": "goal", "title": "Math", "status": "confirmed", "graph_id": "graph"}
+    assert snapshot["resources"]["session_files_count"] == 2
+    collect.assert_called_once_with(db, workspace_id="w", session_id="s", settings=None, include_native=False)
+
+
 def test_tool_contract_linter_and_responses_strict_false():
     all_defs = _collect_all_tool_definitions()
     assert len(all_defs) >= 100

@@ -103,7 +103,6 @@ from app.voice.journal import (
     _stage_for_processor,
 )
 from app.providers.dialects import ThinkingOffVerdict, thinking_off_verdict
-from app.providers.thinking_policy import ThinkingOff
 from app.services.provider_capabilities import record_thinking_off_observation
 from app.voice.policy import resolve_llm_thinking_off
 from app.voice.runner_registry import (

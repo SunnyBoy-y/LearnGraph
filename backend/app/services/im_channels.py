@@ -29,7 +29,7 @@ from app.domain.im_models import (
     IMQuoteCache,
 )
 from app.domain.migration_models import MaintenanceLock
-from app.domain.models import ChatSession, DurableJob, FileRecord, Message, MessageSubmission, User, Workspace, utc_now
+from app.domain.models import ChatSession, DurableJob, FileRecord, MessageSubmission, User, Workspace, utc_now
 from app.domain.schemas.chat import MessageCreateRequest, SessionCreateRequest
 from app.services.authorization import AuthorizationService
 from app.services.durable_queue import DurableQueue
@@ -1377,41 +1377,6 @@ def _list_workspace_chat_models(db: Session, workspace_id: str) -> list[tuple[st
             seen.add((provider.id, mid))
             candidates.append((provider.id, label, mid))
     return candidates
-
-
-_HELP_RE = re.compile(
-    r"^\s*(?:/help|帮助|指令|菜单|\?)\s*$",
-    re.IGNORECASE,
-)
-_NEW_CHAT_RE = re.compile(
-    r"^\s*(?:/new|/clear|新对话|开启新对话|清空上下文)\s*$",
-    re.IGNORECASE,
-)
-
-
-def _handle_session_command(db: Session, binding: IMBinding, text: str) -> str | None:
-    stripped = (text or "").strip()
-    if not stripped:
-        return None
-    if _HELP_RE.match(stripped):
-        return (
-            "LearnGraph 学习助手指令说明：\n"
-            "- 直接发送文字、图片、文档或语音即可开始学习问答\n"
-            "- 「用语音回复」或「/tts 问题」：附带语音播报回复\n"
-            "- 「/model」或「/model 模型名」：查看或切换当前对话模型\n"
-            "- 「/new」或「新对话」：开启新对话并清空当前上下文\n"
-            "- 「/help」：查看本帮助"
-        )
-    if _NEW_CHAT_RE.match(stripped):
-        if binding.session_id:
-            old_chat = db.get(ChatSession, binding.session_id)
-            if old_chat and old_chat.title in {"微信 · 学习助手", "飞书 · 学习助手"}:
-                stamp = utc_now().strftime("%m-%d %H:%M")
-                old_chat.title = f"{old_chat.title}（{stamp}）"
-        binding.session_id = None
-        db.commit()
-        return "已开启新对话，当前上下文已重置。请直接发送你的新问题。"
-    return None
 
 
 def _finish_stopped_reply(db: Session, row: IMInbound) -> bool:

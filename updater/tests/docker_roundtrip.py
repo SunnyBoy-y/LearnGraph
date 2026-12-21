@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 
-from updater.agent import SERVICES, TERMINAL, UpdateError
+from updater.agent import SERVICES, TERMINAL
 from updater.tests.docker_isolation import IsolatedAgent, initialize_fixture, require, validate_location
 
 

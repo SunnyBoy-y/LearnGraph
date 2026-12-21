@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 from http.server import ThreadingHTTPServer
 import json
-import os
 from pathlib import Path
 import threading
 import time
@@ -209,7 +208,6 @@ HEALTHCHECK --interval=2s --timeout=4s --start-period=35s --retries=5 CMD python
         after = client.post("/sessions", json={"title": "after backup must disappear"}); after.raise_for_status()
         after_id = after.json()["id"]
         agent.command(["exec", app_id, "python", "-c", "from pathlib import Path; Path('/data/restored.env').write_text('LEARNGRAPH_MAX_UPLOAD_BYTES=12345678\\n')"])
-        old_auth = client.headers["Authorization"]
         agent.compose(["stop", *SERVICES], 90)
         script = "import getpass; from pathlib import Path; from app.core.config import Settings; from app.services.site_restore import restore_offline; print(restore_offline(Path(" + repr(staged.json()["restore_path"]) + ")," + repr(BACKUP_PASSWORD) + ",Settings(),Path('/data/restored.env'))['status'])"
         agent.compose(["run", "--rm", "--no-deps", "app", "python", "-c", script], 3600 if args.large else 240)

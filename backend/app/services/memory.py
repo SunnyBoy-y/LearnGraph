@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from contextlib import contextmanager
 from sqlalchemy import update as atomic_sql_update
 
@@ -595,16 +597,6 @@ class MemoryService:
         for snapshot in snapshots:
             snapshot.status = "stale"
             snapshot.stale_reason = reason[:240]
-
-    def _apply_type_defaults(self, record: MemoryRecord) -> None:
-        type_def = get_memory_type(record.record_kind)
-        if not getattr(record, "merge_strategy", None):
-            record.merge_strategy = type_def.merge_strategy
-        if not getattr(record, "decay_policy", None) or record.decay_policy == "SLOW":
-            # Keep explicit non-default policies; seed registry default on create.
-            pass
-        if not getattr(record, "scope_type", None):
-            record.scope_type = type_def.default_scope
 
     def _canonical(
         self,
@@ -2277,9 +2269,6 @@ class MemoryService:
             ),
             "auto_confirm_all": bool(data.get("auto_confirm_all", True)),
         }
-
-    def _workspace_policy(self) -> bool:
-        return self._workspace_policy_values()["workspace_enabled"]
 
     def policy(self, session_id: str | None = None) -> MemoryPolicyView:
         workspace_policy = self._workspace_policy_values()

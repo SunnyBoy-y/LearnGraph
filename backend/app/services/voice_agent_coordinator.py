@@ -21,7 +21,7 @@ from typing import Any, Mapping
 from sqlalchemy import select
 
 from app.core.errors import AppError
-from app.domain.models import Message, SandboxAgentTask, VoiceTaskLinkRecord, utc_now
+from app.domain.models import Message, SandboxAgentTask, VoiceTaskLinkRecord
 from app.domain.schemas.sandbox import (
     AgentTaskResult,
     SandboxAgentSubagentCancelRequest,

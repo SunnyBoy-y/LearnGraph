@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import hashlib
-import hmac
 import json
 import mimetypes
 from pathlib import PurePosixPath

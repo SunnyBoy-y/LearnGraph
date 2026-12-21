@@ -389,6 +389,9 @@ class InlineUIParser:
             self.header = ""
 
 
+TOOL_PROTOCOL_SUPPRESSED_FALLBACK = "\n\n这部分内容未能生成，本轮没有执行相应操作。请重试。\n"
+
+
 def rich_events(events, *, tool_names=(), allow_tool_calls=True):
     from app.services.tagged_output import route_tagged_output
     events = route_tagged_output(events)
@@ -427,7 +430,7 @@ def rich_events(events, *, tool_names=(), allow_tool_calls=True):
             yield from record(parser.feed(guard.finish()))
         yield from record(parser.finish())
         if guard is not None and guard.suppressed and not completed_document and not parser.failed_declaration:
-            yield ProviderStreamEvent("text_delta", content="\n\n这部分内容未能生成，本轮没有执行相应操作。请重试。\n")
+            yield ProviderStreamEvent("text_delta", content=TOOL_PROTOCOL_SUPPRESSED_FALLBACK)
 
     try:
         for event in events:

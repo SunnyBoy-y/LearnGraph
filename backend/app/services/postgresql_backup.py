@@ -5,7 +5,6 @@ The application role needs no superuser or CREATEDB privilege.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil

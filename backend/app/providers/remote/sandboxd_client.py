@@ -17,7 +17,6 @@ from typing import Any
 
 import httpx
 
-from app.core.config import Settings
 
 
 class SandboxdUnavailable(RuntimeError):

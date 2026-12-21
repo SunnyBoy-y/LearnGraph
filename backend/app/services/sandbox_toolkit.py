@@ -15,9 +15,7 @@ Security invariants (see doc/sandbox-toolkit-design.md):
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
-import threading
 import time
 from typing import Any
 
@@ -38,7 +36,6 @@ from app.domain.schemas.sandbox import (
     SandboxAgentBashRequest,
     SandboxAgentCommandRequest,
     SandboxAgentFileDeleteRequest,
-    SandboxAgentFileReadRequest,
     SandboxAgentFileWriteRequest,
     SandboxAgentDownloadRequest,
     SandboxAgentFetchRequest,
@@ -50,6 +47,10 @@ from app.domain.schemas.sandbox import (
     SandboxAgentSkillListRequest,
     SandboxAgentSkillReadRequest,
     SandboxAgentSubagentRequest,
+    SandboxAgentSubagentCancelRequest,
+    SandboxAgentSubagentRetryRequest,
+    SandboxAgentSubagentStatusRequest,
+    SandboxAgentSubagentWaitRequest,
     SandboxAgentTodoRequest,
 )
 from app.providers.remote.fetch import FetchProviderError, FetchProviderTimeout, UnsafeFetchURL, require_public_http_url
@@ -57,8 +58,6 @@ from app.providers.remote.sandbox import (
     SandboxBackendError,
     SandboxBackendUnavailable,
     SandboxCapabilityMismatch,
-    SandboxOutputLimitExceeded,
-    SandboxWorkspaceQuotaExceeded,
     validate_agent_workspace_path,
 )
 from app.providers.remote.search import SearchProviderError, SearchProviderTimeout
@@ -1223,7 +1222,6 @@ class SandboxToolkitMixin:
         spec = next((item for item in OFFICIAL_SKILLS if item.key == payload.skill_key), None)
         if spec is None:
             raise AppError(404, "sandbox_skill_not_found", "Skill was not found in the official skill catalog")
-        import os
         from pathlib import Path
 
         base = Path(__file__).resolve().parents[1] / "skills"

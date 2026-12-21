@@ -43,7 +43,6 @@ from app.domain.schemas.sandbox import (
     SandboxWebAppValidationView,
     SandboxPreviewConfigUpdateRequest,
     SandboxPreviewConfigView,
-    SubAppBundlePreviewView,
     SandboxDestructiveGrantRequest,
     SandboxDestructiveGrantView,
     SandboxExecutionView,
@@ -74,7 +73,6 @@ from app.services.sandbox_runtime import (
     save_bootstrap_policy,
     save_bootstrap_source,
 )
-from app.services.session_workspace import SessionWorkspaceService
 
 
 router = APIRouter(prefix="/sandbox", tags=["sandbox"])
@@ -618,7 +616,6 @@ def cancel_agent_task(
     service.toolkit_subagent_cancel(
         SandboxAgentSubagentCancelRequest(chat_session_id=task.chat_session_id, subagent_id=task_id)
     )
-    from app.domain.models import SandboxAgentTask
 
     task = db.scalar(
         select_sandbox_task(db, context, task_id)
@@ -675,7 +672,6 @@ def retry_agent_task(
             prompt_override=payload.prompt_override,
         )
     )
-    from app.domain.models import SandboxAgentTask
 
     task = db.scalar(select_sandbox_task(db, context, task_id))
     return _agent_task_view(task)
