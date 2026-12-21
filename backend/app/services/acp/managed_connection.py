@@ -7,7 +7,7 @@ from typing import Any
 from acp.client.connection import ClientSideConnection
 from acp.connection import StreamDirection, StreamEvent
 
-from app.services.acp.transport import PopenNdjsonTransport
+from app.services.acp.transport import ACPTransportError, PopenNdjsonTransport
 
 
 def dump_model(value: Any) -> Any:
@@ -85,6 +85,12 @@ class ManagedACPConnection:
                 buf["current_mode"] = dumped.get("currentModeId") or dumped.get("current_mode_id")
             elif kind == "config_option_update":
                 buf["config_options"] = dumped.get("configOptions") or dumped.get("config_options") or []
+                for option in buf["config_options"]:
+                    if isinstance(option, dict) and option.get("id") == "model" and option.get("currentValue"):
+                        model_id = str(option["currentValue"])
+                        buf["current_model"] = model_id
+                        buf["models"] = {**dict(buf.get("models") or {}), "currentModelId": model_id}
+                        break
         queue = self.session_queues.get(ext_sid)
         if queue is not None:
             queue.put_nowait(dumped)
@@ -93,6 +99,20 @@ class ManagedACPConnection:
         queue = self.session_queues.get(ext_sid)
         if queue is not None:
             queue.put_nowait({"__direct_event__": event})
+
+    async def set_session_model(self, *, session_id: str, model_id: str) -> Any:
+        """Use the SDK's JSON-RPC transport for the legacy session model API."""
+        if self.connection is None:
+            raise ACPTransportError("ACP connection is closed")
+        typed_method = getattr(self.connection, "set_session_model", None)
+        if callable(typed_method):
+            return await typed_method(session_id=session_id, model_id=model_id)
+        # agent-client-protocol 1.1.0 has no typed wrapper for this legacy
+        # method. ext_method() prepends '_', so use SDK Connection.send_request
+        # to retain session/set_model's exact wire name and error handling.
+        return await self.connection._conn.send_request(
+            "session/set_model", {"sessionId": session_id, "modelId": model_id},
+        )
 
     async def shutdown(self) -> None:
         if self.connection is not None:

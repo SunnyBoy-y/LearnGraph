@@ -136,6 +136,11 @@ class ACPAgentRegistryService:
             agent.launch_status = "unapproved"
             agent.launch_approved_by = None
             agent.launch_approved_at = None
+        if command_changed or payload.env is not None or payload.clear_env or "default_cwd" in payload.model_fields_set:
+            agent.capabilities_json = {
+                key: value for key, value in (agent.capabilities_json or {}).items()
+                if key != "session_models"
+            }
 
         self.audit.record(
             actor_id=self.actor_id,

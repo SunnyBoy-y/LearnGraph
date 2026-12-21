@@ -52,6 +52,8 @@ def build_mcp_servers_for_session(
             actor_id=actor_id,
             tenant_id=tenant_id,
             permissions=permissions,
+            agent_id=agent.id,
+            launch_spec_hash=agent.launch_spec_hash,
         )
         servers.append(
             {

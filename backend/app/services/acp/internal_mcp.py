@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -84,6 +84,8 @@ class ACPInternalMCPScope:
     tenant_id: str
     permissions: frozenset[str]
     expires_at: datetime
+    agent_id: str | None = None
+    launch_spec_hash: str | None = None
 
 
 class ACPInternalMCPTokenRegistry:
@@ -102,6 +104,8 @@ class ACPInternalMCPTokenRegistry:
         tenant_id: str,
         permissions: frozenset[str],
         ttl_hours: int = DEFAULT_TOKEN_TTL_HOURS,
+        agent_id: str | None = None,
+        launch_spec_hash: str | None = None,
     ) -> str:
         token = secrets.token_urlsafe(32)
         scope = ACPInternalMCPScope(
@@ -111,12 +115,15 @@ class ACPInternalMCPTokenRegistry:
             tenant_id=tenant_id,
             permissions=frozenset(permissions),
             expires_at=datetime.now(timezone.utc) + timedelta(hours=ttl_hours),
+            agent_id=agent_id,
+            launch_spec_hash=launch_spec_hash,
         )
         with self._lock:
             self._prune_expired_unlocked()
             # Replace prior tokens for the same session to keep active set bounded.
             stale = [
-                k for k, v in self._tokens.items() if v.chat_session_id == chat_session_id
+                k for k, v in self._tokens.items()
+                if v.workspace_id == workspace_id and v.chat_session_id == chat_session_id
             ]
             for k in stale:
                 self._tokens.pop(k, None)
@@ -135,10 +142,25 @@ class ACPInternalMCPTokenRegistry:
                 return None
             return scope
 
-    def revoke_session(self, chat_session_id: str) -> None:
+    def revoke(self, token: str) -> None:
+        with self._lock:
+            self._tokens.pop(token, None)
+
+    def revoke_agent(self, workspace_id: str, agent_id: str) -> None:
         with self._lock:
             stale = [
-                k for k, v in self._tokens.items() if v.chat_session_id == chat_session_id
+                k for k, v in self._tokens.items()
+                if v.workspace_id == workspace_id and v.agent_id == agent_id
+            ]
+            for k in stale:
+                self._tokens.pop(k, None)
+
+    def revoke_session(self, chat_session_id: str, *, workspace_id: str | None = None) -> None:
+        with self._lock:
+            stale = [
+                k for k, v in self._tokens.items()
+                if v.chat_session_id == chat_session_id
+                and (workspace_id is None or v.workspace_id == workspace_id)
             ]
             for k in stale:
                 self._tokens.pop(k, None)
@@ -175,6 +197,52 @@ def is_valid_acp_mcp_token(authorization_header: str | None) -> bool:
     """Fast token check safe to invoke from DesktopBoundary."""
     token = extract_bearer_token(authorization_header)
     return _token_registry.resolve(token) is not None
+
+
+def _authorized_scope(
+    token: str, session_factory: Any,
+) -> ACPInternalMCPScope | None:
+    """Recheck the live grant; an issued token must never outlive its authority."""
+    from app.domain.acp_models import ACPAgentConfig
+    from app.domain.models import ChatSession, User, Workspace
+    from app.services.acp.protocol import compute_launch_spec_hash
+    from app.services.authorization import AuthorizationService
+
+    scope = _token_registry.resolve(token)
+    if scope is None:
+        return None
+    with session_factory() as db:
+        user = db.get(User, scope.actor_id)
+        workspace = db.get(Workspace, scope.workspace_id)
+        chat_session = db.get(ChatSession, scope.chat_session_id)
+        if (
+            user is None or user.status != "active" or user.tenant_id != scope.tenant_id
+            or workspace is None or workspace.tenant_id != scope.tenant_id
+            or chat_session is None or chat_session.workspace_id != scope.workspace_id
+            or chat_session.status != "active"
+        ):
+            return None
+        if scope.agent_id is not None:
+            agent = db.get(ACPAgentConfig, scope.agent_id)
+            if (
+                agent is None or agent.workspace_id != scope.workspace_id
+                or not agent.enabled or not agent.inject_learngraph_mcp
+                or agent.launch_status != "approved"
+                or agent.launch_spec_hash != scope.launch_spec_hash
+                or agent.launch_spec_hash != compute_launch_spec_hash(agent.command, agent.args)
+            ):
+                return None
+        principal = Principal(
+            user_id=user.id, username=user.username, tenant_id=user.tenant_id,
+            session_id=scope.chat_session_id, display_name=user.display_name or "",
+            is_system_admin=user.is_system_admin,
+        )
+        permissions = AuthorizationService(db, principal).workspace_permissions(workspace)
+        if "workspace.read" not in permissions:
+            return None
+        effective_scope = replace(scope, permissions=scope.permissions & permissions)
+    # A disconnect may have revoked the token while the DB check was running.
+    return effective_scope if _token_registry.resolve(token) is scope else None
 
 
 _LG_GRAPH_LIST_TOOL: dict[str, Any] = {
@@ -438,8 +506,10 @@ async def handle_mcp_http_request(
 ) -> Response:
     """Handle one Streamable HTTP JSON-RPC 2.0 MCP request."""
     token = extract_bearer_token(authorization_header)
-    scope = _token_registry.resolve(token)
+    scope = await asyncio.to_thread(_authorized_scope, token, session_factory) if token else None
     if scope is None:
+        if token:
+            _token_registry.revoke(token)
         return JSONResponse(status_code=401, content={"error": "Invalid or expired ACP MCP token"})
 
     if not isinstance(body, dict) or body.get("jsonrpc") != "2.0" or not isinstance(body.get("method"), str):

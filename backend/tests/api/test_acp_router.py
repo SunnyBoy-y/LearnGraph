@@ -295,6 +295,13 @@ def test_acp_router_full_lifecycle(client, register_user, auth_headers, tmp_path
     updated_binding = cfg_resp.json()
     assert updated_binding["current_mode"] == "plan"
     assert updated_binding["config_options_json"][0]["currentValue"] == "mock-model-2"
+    assert updated_binding["current_model"] == "mock-model-2"
+    assert updated_binding["models_json"]["currentModelId"] == "mock-model-2"
+    from app.services.acp import acp_supervisor
+
+    model_meta = acp_supervisor()._connections[(workspace, agent_id)].meta_buffers[updated_binding["external_session_id"]]
+    assert model_meta["current_model"] == "mock-model-2"
+    assert model_meta["models"]["currentModelId"] == "mock-model-2"
 
     # Cancel endpoint responds cleanly.
     cancel_resp = client.post(

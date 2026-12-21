@@ -16,6 +16,7 @@ from app.domain.schemas.acp import (
     ACPAgentCreateRequest,
     ACPAgentUpdateRequest,
     ACPAgentView,
+    ACPAgentModelsView,
     ACPConfigUpdateRequest,
     ACPDetectedAgentView,
     ACPPermissionDecisionRequest,
@@ -116,8 +117,12 @@ async def update_acp_agent(
     reg = _registry(db, context, settings)
     before = reg.get_agent(agent_id)
     prev_hash = before.launch_spec_hash
+    prev_mcp_flags = (before.inject_learngraph_mcp, before.passthrough_external_mcp)
     agent = reg.update_agent(agent_id, payload)
-    if agent.launch_spec_hash != prev_hash:
+    if (
+        agent.launch_spec_hash != prev_hash or not agent.enabled
+        or prev_mcp_flags != (agent.inject_learngraph_mcp, agent.passthrough_external_mcp)
+    ):
         await acp_supervisor().disconnect_agent(context.workspace_id, agent.id)
     return ACPAgentView.model_validate(reg.agent_view_data(agent))
 
@@ -131,8 +136,8 @@ async def delete_acp_agent(
 ) -> Response:
     _require_permission(db, context, "workspace.manage")
     reg = _registry(db, context, settings)
-    await acp_supervisor().disconnect_agent(context.workspace_id, agent_id)
     reg.delete_agent(agent_id)
+    await acp_supervisor().disconnect_agent(context.workspace_id, agent_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -157,8 +162,9 @@ async def revoke_acp_agent(
 ) -> ACPAgentView:
     _require_permission(db, context, "workspace.manage")
     reg = _registry(db, context, settings)
+    agent = reg.revoke_agent(agent_id)
     await acp_supervisor().disconnect_agent(context.workspace_id, agent_id)
-    return ACPAgentView.model_validate(reg.agent_view_data(reg.revoke_agent(agent_id)))
+    return ACPAgentView.model_validate(reg.agent_view_data(agent))
 
 
 @router.post("/agents/{agent_id}/probe", response_model=ACPProbeResultView)
@@ -184,11 +190,40 @@ async def probe_acp_agent(
         agent.last_probed_at = utc_now()
         db.commit()
         raise AppError(502, "acp_probe_failed", str(exc)) from exc
-    agent.capabilities_json = result
+    cached_models = (agent.capabilities_json or {}).get("session_models")
+    agent.capabilities_json = {
+        **result, **({"session_models": cached_models} if isinstance(cached_models, dict) else {}),
+    }
     agent.last_error = None
     agent.last_probed_at = utc_now()
     db.commit()
     return ACPProbeResultView.model_validate(result)
+
+
+@router.get("/agents/{agent_id}/models", response_model=ACPAgentModelsView)
+async def get_acp_agent_models(
+    agent_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+) -> ACPAgentModelsView:
+    _require_permission(db, context, "workspace.read")
+    reg = _registry(db, context, settings)
+    agent = reg.get_agent(agent_id)
+    reg.require_approved(agent)
+    launch_signature = (agent.launch_spec_hash, agent.env_ciphertext, agent.default_cwd)
+    try:
+        discovered = await acp_supervisor().discover_agent_models(
+            workspace_id=context.workspace_id, agent=agent, env=reg.decrypt_env(agent),
+        )
+    except ACPTransportError as exc:
+        raise AppError(502, "acp_models_failed", str(exc)) from exc
+    # Approval may have changed while the temporary agent was running.
+    db.expire(agent)
+    agent = reg.get_agent(agent_id)
+    reg.require_approved(agent)
+    if (agent.launch_spec_hash, agent.env_ciphertext, agent.default_cwd) != launch_signature:
+        raise AppError(409, "acp_agent_changed", "ACP agent changed during model discovery")
+    agent.capabilities_json = {**dict(agent.capabilities_json or {}), "session_models": discovered}
+    db.commit()
+    return ACPAgentModelsView(agent_id=agent_id, **discovered)
 
 
 @router.get("/sessions/{session_id}", response_model=ACPSessionBindingView | None)
@@ -203,6 +238,31 @@ def get_acp_session_binding(
     reg = _registry(db, context, settings)
     binding = reg.get_binding(session_id)
     return ACPSessionBindingView.model_validate(binding, from_attributes=True) if binding else None
+
+
+@router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def detach_acp_session(
+    session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+) -> Response:
+    _require_permission(db, context, "workspace.write")
+    _require_chat_session(db, context.workspace_id, session_id)
+    reg = _registry(db, context, settings)
+    binding = reg.get_binding(session_id)
+    agent_id = binding.acp_agent_id if binding is not None else None
+    external_session_id = binding.external_session_id if binding is not None else None
+    if binding is not None:
+        db.delete(binding)
+        AuditRepository(db, context.workspace_id).record(
+            actor_id=context.principal.user_id, action="acp.session_detach",
+            resource_type="chat_session", resource_id=session_id,
+            details={"agent_id": agent_id},
+        )
+        db.commit()
+    await acp_supervisor().detach_session(
+        workspace_id=context.workspace_id, chat_session_id=session_id,
+        agent_id=agent_id, external_session_id=external_session_id,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/mcp")
@@ -293,8 +353,13 @@ async def attach_acp_session(
             mcp_servers=mcp_servers,
         )
     except ACPTransportError as exc:
-        acp_mcp_token_registry().revoke_session(session_id)
+        if _issued_token:
+            acp_mcp_token_registry().revoke(_issued_token)
         raise AppError(502, "acp_attach_failed", str(exc)) from exc
+    except BaseException:
+        if _issued_token:
+            acp_mcp_token_registry().revoke(_issued_token)
+        raise
     return ACPSessionBindingView.model_validate(binding, from_attributes=True)
 
 
@@ -396,8 +461,10 @@ async def update_acp_session_config(
 ) -> ACPSessionBindingView:
     _require_permission(db, context, "workspace.write")
     _require_chat_session(db, context.workspace_id, session_id)
-    if payload.mode_id is None and (payload.config_id is None or payload.value is None):
-        raise AppError(422, "acp_config_invalid", "Provide mode_id or config_id with value")
+    if payload.mode_id is None and payload.model_id is None and (payload.config_id is None or payload.value is None):
+        raise AppError(422, "acp_config_invalid", "Provide mode_id, model_id or config_id with value")
+    if payload.model_id is not None and payload.config_id == "model":
+        raise AppError(422, "acp_config_invalid", "Provide either model_id or config_id=model, not both")
     reg = _registry(db, context, settings)
     binding = reg.get_binding(session_id)
     if binding is None:
@@ -437,6 +504,7 @@ async def update_acp_session_config(
             binding_external_session_id=binding.external_session_id,
             cwd=binding.cwd,
             mode_id=payload.mode_id,
+            model_id=payload.model_id,
             config_id=payload.config_id,
             value=payload.value,
             mcp_servers_builder=_build_mcp_servers,

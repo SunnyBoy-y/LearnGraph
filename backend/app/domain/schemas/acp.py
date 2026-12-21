@@ -93,6 +93,17 @@ class ACPProbeResultView(BaseModel):
     auth_methods: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class ACPModelView(BaseModel):
+    id: str
+    name: str
+
+
+class ACPAgentModelsView(BaseModel):
+    agent_id: str
+    current_model: str | None = None
+    models: list[ACPModelView] = Field(default_factory=list)
+
+
 class ACPSessionAttachRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -131,6 +142,7 @@ class ACPConfigUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode_id: str | None = Field(default=None, min_length=1, max_length=80)
+    model_id: str | None = Field(default=None, min_length=1, max_length=200)
     config_id: str | None = Field(default=None, min_length=1, max_length=80)
     value: str | None = Field(default=None, min_length=1, max_length=200)
 

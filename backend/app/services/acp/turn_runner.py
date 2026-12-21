@@ -236,6 +236,10 @@ async def run_acp_prompt_turn(
                     binding.usage_json = merged_meta["usage"]
                 if "current_mode" in merged_meta:
                     binding.current_mode = merged_meta["current_mode"]
+                if "current_model" in merged_meta:
+                    binding.current_model = merged_meta["current_model"]
+                if "models" in merged_meta:
+                    binding.models_json = merged_meta["models"]
                 if "config_options" in merged_meta:
                     binding.config_options_json = merged_meta["config_options"]
             db.commit()

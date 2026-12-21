@@ -22,10 +22,12 @@ from app.services.acp.managed_connection import (
     dump_model as _dump_model,
 )
 from app.services.acp.permission_gate import ACPPermissionGate
+from app.services.acp.internal_mcp import acp_mcp_token_registry
 from app.services.acp.session_naming import (
     build_session_system_prompt_kwargs,
     session_needs_auto_title,
 )
+from app.services.acp.session_models import extract_session_models
 from app.services.acp.protocol import (
     ACP_PROTOCOL_VERSION,
     build_client_capabilities,
@@ -52,6 +54,9 @@ class ACPSessionSupervisor:
         self.bridge.set_update_sink(self._dispatch_session_update)
         self._ext_to_conn: dict[str, _ManagedConnection] = {}
         self._chat_to_ext: dict[str, str] = {}
+        self._prompt_tasks: dict[tuple[str, str, str], set[asyncio.Task[Any]]] = {}
+        self._detaching_tasks: set[asyncio.Task[Any]] = set()
+        self._model_probes: dict[tuple[str, str], list[_ManagedConnection]] = {}
 
     def _dispatch_session_update(self, ext_sid: str, update: Any) -> None:
         conn = self._ext_to_conn.get(ext_sid)
@@ -110,11 +115,18 @@ class ACPSessionSupervisor:
             )
             self._connections[key] = conn
 
+        await self._initialize_connection(conn)
+        return conn
+
+    async def _initialize_connection(
+        self, conn: _ManagedConnection, *, bridge: ACPClientBridge | None = None,
+        allow_client_tools: bool = True,
+    ) -> None:
         async with conn.lock:
             if not conn.initialized:
                 await conn.transport.start()
                 conn.connection = ClientSideConnection(
-                    self.bridge,
+                    bridge if bridge is not None else self.bridge,
                     conn.transport,
                     observers=[conn.observe_stream],
                 )
@@ -123,9 +135,9 @@ class ACPSessionSupervisor:
                         conn.connection.initialize(
                             protocol_version=ACP_PROTOCOL_VERSION,
                             client_capabilities=build_client_capabilities(
-                                fs_read=True,
-                                fs_write=True,
-                                terminal=True,
+                                fs_read=allow_client_tools,
+                                fs_write=allow_client_tools,
+                                terminal=allow_client_tools,
                             ),
                             client_info=build_client_info(),
                         ),
@@ -136,31 +148,73 @@ class ACPSessionSupervisor:
                 dumped = _dump_model(init_resp)
                 conn.initialize_result = dumped if isinstance(dumped, dict) else {}
                 conn.initialized = True
-        return conn
 
     async def disconnect_agent(self, workspace_id: str, agent_id: str) -> None:
+        acp_mcp_token_registry().revoke_agent(workspace_id, agent_id)
         key = (workspace_id, agent_id)
+        model_probes = self._model_probes.pop(key, [])
         async with self._pool_lock:
             conn = self._connections.pop(key, None)
+        chat_sids = {
+            chat_sid for ws, aid, chat_sid in self._prompt_tasks
+            if ws == workspace_id and aid == agent_id
+        }
         if conn is not None:
-            ext_sids = [sid for sid, owner in list(self._ext_to_conn.items()) if owner is conn]
-            for sid in ext_sids:
-                self._ext_to_conn.pop(sid, None)
-                await self.bridge.release_session(sid)
-            ext_set = set(ext_sids)
-            for chat_sid, mapped_ext in list(self._chat_to_ext.items()):
-                if mapped_ext in ext_set:
-                    self._chat_to_ext.pop(chat_sid, None)
+            chat_sids.update(
+                chat_sid for chat_sid, ext_sid in self._chat_to_ext.items()
+                if self._ext_to_conn.get(ext_sid) is conn
+            )
+        for chat_sid in chat_sids:
+            await self.detach_session(
+                workspace_id=workspace_id, chat_session_id=chat_sid, agent_id=agent_id,
+            )
+        if conn is not None:
             await conn.shutdown()
+        if model_probes:
+            await asyncio.gather(*(probe.shutdown() for probe in model_probes), return_exceptions=True)
+
+    async def detach_session(
+        self, *, workspace_id: str, chat_session_id: str,
+        agent_id: str | None = None, external_session_id: str | None = None,
+    ) -> None:
+        """Release one session without shutting down its agent's other sessions."""
+        acp_mcp_token_registry().revoke_session(chat_session_id, workspace_id=workspace_id)
+        tasks: set[asyncio.Task[Any]] = set()
+        for key in list(self._prompt_tasks):
+            ws, aid, chat_sid = key
+            if ws == workspace_id and chat_sid == chat_session_id and (agent_id is None or aid == agent_id):
+                tasks.update(self._prompt_tasks.pop(key))
+        current_task = asyncio.current_task()
+        tasks.discard(current_task)
+        for task in tasks:
+            self._detaching_tasks.add(task)
+            task.cancel()
+        self.permissions.cancel_session(chat_session_id)
+        self.permissions.clear_remembered(chat_session_id)
+        ext_sid = self._chat_to_ext.pop(chat_session_id, None) or external_session_id
+        conn = self._ext_to_conn.get(ext_sid) if ext_sid else None
+        if conn is not None and conn.workspace_id == workspace_id and (agent_id is None or conn.agent_id == agent_id):
+            self._ext_to_conn.pop(ext_sid, None)
+            if conn.transport.running and conn.connection is not None:
+                try:
+                    await asyncio.wait_for(conn.connection.cancel(session_id=ext_sid), timeout=2.0)
+                except (ACPTransportError, RequestError, ConnectionError, asyncio.TimeoutError):
+                    pass
+            await self.bridge.release_session(ext_sid)
+            conn.session_queues.pop(ext_sid, None)
+            conn.meta_buffers.pop(ext_sid, None)
+            conn._raw_models_by_session.pop(ext_sid, None)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def shutdown_all(self) -> None:
         async with self._pool_lock:
             conns = list(self._connections.values())
             self._connections.clear()
+        conns.extend(probe for probes in self._model_probes.values() for probe in probes)
+        self._model_probes.clear()
         self._ext_to_conn.clear()
         self._chat_to_ext.clear()
-        from app.services.acp.internal_mcp import acp_mcp_token_registry
-
         acp_mcp_token_registry().revoke_all()
         await self.bridge.close_all()
         if conns:
@@ -195,6 +249,61 @@ class ACPSessionSupervisor:
         conn = await self._ensure_connection(workspace_id=workspace_id, agent=agent, env=env, cwd=cwd)
         caps = conn.initialize_result.get("agentCapabilities")
         return caps if isinstance(caps, dict) else {}
+
+    async def discover_agent_models(
+        self, *, workspace_id: str, agent: ACPAgentConfig, env: dict[str, str],
+    ) -> dict[str, Any]:
+        """Read a disposable session's model menu, without credentials or a prompt."""
+        cwd = agent.default_cwd or str(Path.cwd().resolve())
+        conn = _ManagedConnection(
+            workspace_id=workspace_id, agent_id=agent.id, spec_hash=agent.launch_spec_hash,
+            transport=PopenNdjsonTransport(list(agent.command or []), list(agent.args or []), env=env, cwd=cwd),
+        )
+        bridge = ACPClientBridge(ACPPermissionGate())
+        bridge.set_update_sink(conn.handle_session_update)
+        key = (workspace_id, agent.id)
+        self._model_probes.setdefault(key, []).append(conn)
+        ext_sid: str | None = None
+        try:
+            await self._initialize_connection(conn, bridge=bridge, allow_client_tools=False)
+            assert conn.connection is not None
+            try:
+                created = await asyncio.wait_for(
+                    conn.connection.new_session(cwd=cwd, mcp_servers=[]), timeout=30.0,
+                )
+            except (RequestError, ConnectionError, asyncio.TimeoutError) as exc:
+                raise ACPTransportError(f"ACP model discovery failed: {exc}") from exc
+            result = _dump_model(created)
+            result = result if isinstance(result, dict) else {}
+            ext_sid = str(getattr(created, "session_id", "") or result.get("sessionId") or "")
+            if not ext_sid:
+                raise ACPTransportError("ACP agent returned no sessionId during model discovery")
+            raw_models = result.get("models")
+            observed_models = conn.pop_raw_models(ext_sid)
+            if not isinstance(raw_models, dict) or not raw_models:
+                raw_models = observed_models
+            options = _dump_list(result.get("configOptions"))
+            deadline = asyncio.get_running_loop().time() + _HANDSHAKE_META_WAIT_SECONDS
+            while not raw_models and not options and asyncio.get_running_loop().time() < deadline:
+                options = list((conn.meta_buffers.get(ext_sid) or {}).get("config_options") or [])
+                if not options:
+                    await asyncio.sleep(0.05)
+            return extract_session_models(raw_models, options)
+        finally:
+            caps = conn.initialize_result.get("agentCapabilities") or {}
+            session_caps = caps.get("sessionCapabilities") or {}
+            if ext_sid and conn.connection is not None and isinstance(session_caps, dict) and "close" in session_caps:
+                try:
+                    await asyncio.wait_for(conn.connection.close_session(session_id=ext_sid), timeout=2.0)
+                except (ACPTransportError, RequestError, ConnectionError, asyncio.TimeoutError):
+                    pass
+            await bridge.close_all()
+            await conn.shutdown()
+            probes = self._model_probes.get(key)
+            if probes is not None:
+                probes[:] = [probe for probe in probes if probe is not conn]
+                if not probes:
+                    self._model_probes.pop(key, None)
 
     def resolve_default_cwd(
         self,
@@ -291,6 +400,7 @@ class ACPSessionSupervisor:
             same_agent = bool(existing and existing.acp_agent_id == agent.id)
             existing_ext_id = existing.external_session_id if same_agent else None
             saved_mode = existing.current_mode if same_agent else None
+            saved_model = existing.current_model if same_agent else None
             saved_config_options = (
                 list(existing.config_options_json)
                 if same_agent and isinstance(existing.config_options_json, list)
@@ -383,6 +493,21 @@ class ACPSessionSupervisor:
             if isinstance(opt, dict) and str(opt.get("id") or "") == "model" and opt.get("currentValue"):
                 current_model = str(opt["currentValue"])
                 break
+        if saved_model and saved_model != current_model and not any(
+            isinstance(opt, dict) and opt.get("id") == "model" for opt in effective_options
+        ):
+            available_models = extract_session_models(models, [])["models"]
+            if any(model["id"] == saved_model for model in available_models):
+                try:
+                    await asyncio.wait_for(conn.set_session_model(session_id=ext_sid, model_id=saved_model), timeout=15.0)
+                    current_model = saved_model
+                except (ACPTransportError, RequestError, ConnectionError, asyncio.TimeoutError) as exc:
+                    logger.warning("Failed to replay ACP legacy session model %s: %s", saved_model, exc)
+        if current_model:
+            models = {**models, "currentModelId": str(current_model)}
+            conn.meta_buffers.setdefault(ext_sid, {}).update({
+                "current_model": str(current_model), "models": models,
+            })
 
         with session_factory() as db:
             binding = db.scalar(
@@ -439,32 +564,58 @@ class ACPSessionSupervisor:
         context_blocks: list[dict[str, Any]] | None = None,
         mcp_servers_builder: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        conn, active_ext_sid = await self.ensure_session_ready(
-            session_factory=session_factory,
-            workspace_id=workspace_id,
-            chat_session_id=chat_session_id,
-            agent=agent,
-            env=env,
-            external_session_id=external_session_id,
-            cwd=cwd,
-            mcp_servers_builder=mcp_servers_builder,
-        )
-        async for event in run_acp_prompt_turn(
-            conn=conn,
-            session_factory=session_factory,
-            workspace_id=workspace_id,
-            chat_session_id=chat_session_id,
-            agent=agent,
-            external_session_id=active_ext_sid,
-            content=content,
-            context_blocks=context_blocks,
-            cancel_fn=lambda: self.cancel_prompt(
+        key = (workspace_id, agent.id, chat_session_id)
+        task = asyncio.current_task()
+        started_message_id: str | None = None
+        if task is not None:
+            self._prompt_tasks.setdefault(key, set()).add(task)
+        try:
+            conn, active_ext_sid = await self.ensure_session_ready(
+                session_factory=session_factory,
                 workspace_id=workspace_id,
-                agent_id=agent.id,
+                chat_session_id=chat_session_id,
+                agent=agent,
+                env=env,
+                external_session_id=external_session_id,
+                cwd=cwd,
+                mcp_servers_builder=mcp_servers_builder,
+            )
+            async for event in run_acp_prompt_turn(
+                conn=conn,
+                session_factory=session_factory,
+                workspace_id=workspace_id,
+                chat_session_id=chat_session_id,
+                agent=agent,
                 external_session_id=active_ext_sid,
-            ),
-        ):
-            yield event
+                content=content,
+                context_blocks=context_blocks,
+                cancel_fn=lambda: self.cancel_prompt(
+                    workspace_id=workspace_id,
+                    agent_id=agent.id,
+                    external_session_id=active_ext_sid,
+                ),
+            ):
+                if event.get("type") == "message.started":
+                    started_message_id = event.get("message_id")
+                yield event
+        except asyncio.CancelledError:
+            if task not in self._detaching_tasks:
+                raise
+            # Finish the HTTP iterator normally after the turn's finally has
+            # persisted cancellation; cancelling Starlette's stream task alone
+            # can leave its disconnect listener waiting forever.
+            if started_message_id:
+                yield {
+                    "type": "message.cancelled", "session_id": chat_session_id,
+                    "message_id": started_message_id,
+                }
+        finally:
+            self._detaching_tasks.discard(task)
+            tasks = self._prompt_tasks.get(key)
+            if tasks is not None and task is not None:
+                tasks.discard(task)
+                if not tasks:
+                    self._prompt_tasks.pop(key, None)
 
     async def cancel_prompt(
         self,
@@ -493,6 +644,7 @@ class ACPSessionSupervisor:
         binding_external_session_id: str,
         cwd: str,
         mode_id: str | None = None,
+        model_id: str | None = None,
         config_id: str | None = None,
         value: str | None = None,
         mcp_servers_builder: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
@@ -514,6 +666,10 @@ class ACPSessionSupervisor:
                 await asyncio.wait_for(
                     conn.connection.set_session_mode(session_id=active_ext_sid, mode_id=mode_id),
                     timeout=15.0,
+                )
+            if model_id is not None:
+                await asyncio.wait_for(
+                    conn.set_session_model(session_id=active_ext_sid, model_id=model_id), timeout=15.0,
                 )
             if config_id is not None and value is not None:
                 res = await asyncio.wait_for(
@@ -548,12 +704,18 @@ class ACPSessionSupervisor:
                 binding.current_mode = mode_id
             if updated_options is not None:
                 binding.config_options_json = updated_options
-            if config_id == "model" and value is not None:
-                binding.current_model = value
-            elif config_id == "mode" and value is not None:
+            effective_model = model_id or (value if config_id == "model" else None)
+            if effective_model is not None:
+                binding.current_model = effective_model
+                binding.models_json = {**dict(binding.models_json or {}), "currentModelId": effective_model}
+            if config_id == "mode" and value is not None:
                 binding.current_mode = value
             db.commit()
             db.refresh(binding)
+            if effective_model is not None:
+                conn.meta_buffers.setdefault(active_ext_sid, {}).update({
+                    "current_model": effective_model, "models": dict(binding.models_json),
+                })
             return binding
 
 
