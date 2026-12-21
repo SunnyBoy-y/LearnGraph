@@ -25,7 +25,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type FormEvent,
+  type SetStateAction,
 } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from '@/lib/notifications';
@@ -48,6 +50,10 @@ import { useComposerField } from "./composer-session-state";
 import type { Sticker } from "@/api/stickers";
 import { ComposerStickers } from "@/components/chat/composer-stickers";
 import { finalAnswerUpdate } from "./chat-message-parts";
+import { useACPSession } from "@/features/acp/use-acp-session";
+import { ACPSessionBar } from "@/features/acp/acp-session-bar";
+import { ACPPermissionBanner } from "@/features/acp/acp-permission-banner";
+import { ACPSlashMenu } from "@/features/acp/acp-slash-menu";
 import { RailConversationComposer, RailConversationMessage } from "./rail-conversation";
 import { ConversationReferenceCard } from "./conversation-reference-card";
 import { ProjectFileTree, getProjectTree } from "./project-file-tree";
@@ -416,6 +422,43 @@ export function SideConversationRail({
     onError: (error) => toast.error(error instanceof Error ? error : translateUi("创建侧边对话失败", "Failed to create side conversation")),
   });
 
+  const acpSessionIdRef = useRef<string | undefined>(activeSessionId);
+  acpSessionIdRef.current = activeSessionId;
+  const setRailACPMessages = useCallback<Dispatch<SetStateAction<Message[]>>>(
+    (updater) => {
+      const targetId = acpSessionIdRef.current;
+      if (!targetId) return;
+      patchMessages(targetId, (current) =>
+        typeof updater === "function" ? updater(current) : updater,
+      );
+    },
+    [patchMessages],
+  );
+  const ensureExplanationSessionRef = useRef<((record: SelectionExplanationRecord) => Promise<Session>) | null>(null);
+  const ensureRailACPSessionId = useCallback(async () => {
+    if (activeSessionId) return activeSessionId;
+    if (selection && ensureExplanationSessionRef.current) {
+      const created = await ensureExplanationSessionRef.current(selection);
+      acpSessionIdRef.current = created.id;
+      return created.id;
+    }
+    const created = await createSideSession.mutateAsync();
+    acpSessionIdRef.current = created.id;
+    return created.id;
+  }, [activeSessionId, createSideSession, selection]);
+  const acpSession = useACPSession({
+    workspaceId,
+    sessionId: activeSessionId,
+    ensureSessionId: ensureRailACPSessionId,
+    setLocalMessages: setRailACPMessages,
+    onTurnFinished: (targetSessionId) => {
+      void queryClient.invalidateQueries({ queryKey: messageKey(targetSessionId) });
+    },
+    onSessionTitleUpdated: (targetSessionId, title) => {
+      tabRef.current?.onTitle(targetSessionId, title);
+    },
+  });
+
   const ensureExplanationSession = useCallback(async (record: SelectionExplanationRecord): Promise<Session> => {
     if (record.explanationSessionId) {
       try {
@@ -457,6 +500,7 @@ export function SideConversationRail({
       creatingExplanationsRef.current.delete(record.id);
     }
   }, [sessions.data, creationParentSessionId, parentSessionId, currentSession?.project_id, persistComposerPrefs, queryClient, workspaceId, messageKey, uiLocale()]);
+  ensureExplanationSessionRef.current = ensureExplanationSession;
 
   const send = useCallback(
     async (
@@ -473,6 +517,16 @@ export function SideConversationRail({
       const content = (retry?.request.content ?? contentOverride ?? inputDraft).trim();
       const stickers = !retry && contentOverride === undefined ? pendingStickers : [];
       const hasStickers = retry ? Boolean(retry.request.sticker_ids?.length) : stickers.length > 0;
+      if (acpSession.isActive && !retry && content) {
+        if (selectedSession?.status === "closed" || acpSession.isStreaming) return;
+        acpSessionIdRef.current = acpSession.binding?.chat_session_id ?? activeSessionId;
+        if (contentOverride === undefined) {
+          updateDraft("");
+          setPendingStickers([]);
+        }
+        await acpSession.sendPrompt(content);
+        return;
+      }
       if ((!content && !hasStickers) || !canSend || selectedSession?.status === "closed") return;
       let targetSession = selectedSession;
       if (!targetSession && selection && !selection.explanationSessionId) {
@@ -726,10 +780,17 @@ export function SideConversationRail({
       workspaceId,
       sourceId,
       excerpts,
-      referenceUnavailable, uiLocale()],
+      referenceUnavailable,
+      acpSession,
+      activeSessionId,
+      uiLocale()],
   );
 
   const stop = useCallback(async () => {
+    if (acpSession.isActive && acpSession.isStreaming) {
+      await acpSession.cancel();
+      return;
+    }
     if (!activeSessionId) return;
     const handle = streamHandlesRef.current.get(activeSessionId);
     if (!handle) return;
@@ -756,7 +817,7 @@ export function SideConversationRail({
       ),
     );
     handle.controller.abort();
-  }, [patchMessages, activeSessionId]);
+  }, [acpSession, patchMessages, activeSessionId]);
 
   const retryMessage = useCallback(
     async (target: Message) => {
@@ -1163,15 +1224,46 @@ export function SideConversationRail({
           </PreviewPauseScopeContext.Provider>
           <RailConversationComposer
             workspaceId={workspaceId}
-            busy={Boolean(activeSessionId && streamingSessionIds.has(activeSessionId))}
-            disabled={!canSend || Boolean(activeSessionId && messages.isPending) || Boolean(sourceId && !selection && (referenceMessages.isPending || referenceUnavailable)) || createSideSession.isPending || selectedSession?.status === "closed"}
-            inputRef={composerRef} label={translateUi("侧边会话输入", "Side conversation input")} placeholder={translateUi("输入消息…", "Enter a message…")} sendLabel={translateUi("发送侧边会话消息", "Send side conversation message")} stopLabel={translateUi("停止侧边会话生成", "Stop side conversation generation")}
+            busy={acpSession.isStreaming || Boolean(activeSessionId && streamingSessionIds.has(activeSessionId))}
+            disabled={(!acpSession.isActive && !canSend) || Boolean(activeSessionId && messages.isPending) || Boolean(sourceId && !selection && (referenceMessages.isPending || referenceUnavailable)) || createSideSession.isPending || selectedSession?.status === "closed"}
+            inputRef={composerRef} label={translateUi("侧边会话输入", "Side conversation input")} placeholder={acpSession.isActive ? translateUi(`询问 ${acpSession.activeAgent?.display_name ?? "ACP"}`, `Ask ${acpSession.activeAgent?.display_name ?? "ACP"}`) : translateUi("输入消息…", "Enter a message…")} sendLabel={translateUi("发送侧边会话消息", "Send side conversation message")} stopLabel={translateUi("停止侧边会话生成", "Stop side conversation generation")}
             scrollButtonHostRef={setScrollButtonHost}
-            value={inputDraft} onChange={updateDraft} onSubmit={() => void send()} onStop={() => void stop()} controls={modelControl}
+            value={inputDraft} onChange={updateDraft} onSubmit={() => void send()} onStop={() => void stop()} controls={acpSession.isActive ? undefined : modelControl}
             hasAttachments={pendingStickers.length > 0}
             onSelectSticker={sticker => setPendingStickers(current => current.some(item => item.id === sticker.id) ? current : [...current, sticker])}
           >
             <ComposerStickers stickers={pendingStickers} onRemove={id => setPendingStickers(current => current.filter(sticker => sticker.id !== id))} />
+            <ACPPermissionBanner
+              permissions={acpSession.pendingPermissions}
+              onResolve={acpSession.resolvePermission}
+            />
+            {acpSession.isActive ? (
+              <ACPSlashMenu
+                query={inputDraft}
+                commands={acpSession.binding?.available_commands_json ?? []}
+                onSelect={(commandName) => {
+                  updateDraft(`/${commandName} `);
+                  composerRef.current?.focus({ preventScroll: true });
+                }}
+              />
+            ) : null}
+            <ACPSessionBar
+              agents={acpSession.approvedAgents}
+              binding={acpSession.binding}
+              isStreaming={acpSession.isStreaming}
+              attaching={acpSession.attaching}
+              attachingAgentId={acpSession.attachingAgentId}
+              error={acpSession.error}
+              onSelectAgent={(agentId) => void acpSession.attach(agentId)}
+              onDetach={acpSession.detach}
+              onUpdateConfig={(patch) => void acpSession.updateConfig(patch)}
+              onChangeCwd={(cwd) => {
+                if (acpSession.binding) {
+                  void acpSession.attach(acpSession.binding.acp_agent_id, cwd);
+                }
+              }}
+              onCancel={() => void acpSession.cancel()}
+            />
             {sourceId ? <ConversationReferenceCard
               key={`${sourceId}:${selection?.id || "session"}`}
               title={source.data?.title || (initialSource?.session_id === sourceId && typeof initialSource.title === "string" ? initialSource.title : translateUi("来源会话", "Source conversation"))}
@@ -1184,7 +1276,7 @@ export function SideConversationRail({
                 <Button key={action} aria-pressed={selection.action === action} onClick={() => setSelectionAction(action)} size="xs" type="button" variant={selection.action === action ? "secondary" : "ghost"}>{action === "define" ? "定义" : translateUi("解释", "Explain")}</Button>,
               )}</div> : undefined}
             /> : canAddReference ? <div className="rail-reference-add"><Button type="button" variant="ghost" size="xs" onClick={() => setReferenceOverride(workspaceTab!.mainSessionId!)}><Quote className="size-3.5" /> {translateUi("引用左侧会话", "Reference left conversation")}</Button></div> : null}
-            {!modelsPending && !canSend ? <div className="mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            {!acpSession.isActive && !modelsPending && !canSend ? <div className="mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>{translateUi("没有可用的模型，请先配置。", "No models available. Configure one first.")}</span>
               <Button onClick={() => navigate(`/w/${workspaceId}/settings/providers`)} size="xs" type="button" variant="outline">配置</Button>
             </div> : null}

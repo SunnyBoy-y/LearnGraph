@@ -1041,6 +1041,7 @@ def describe_pending_sqlite_migrations() -> list[str]:
     if not is_sqlite:
         return []
     from app.domain import (  # noqa: F401
+        acp_models,
         extension_models,
         graph_cover_models,
         im_models,
@@ -1258,6 +1259,7 @@ def init_database() -> None:
 
 def _init_database_under_route_lease() -> None:
     from app.domain import (  # noqa: F401
+        acp_models,
         extension_models,
         graph_cover_models,
         im_models,
@@ -1414,13 +1416,13 @@ def _apply_sqlite_subapp_persistence_migration() -> None:
 # Current schema revision identifier.  Bump this whenever an additive or
 # destructive migration is applied (via apply_schema_migrations) so the startup
 # check catches stale databases before they cause data integrity issues.
-CURRENT_SCHEMA_REVISION = "v1.32.0"
-CURRENT_SCHEMA_DESCRIPTION = "Queued chat request fingerprints and dispatch leases"
+CURRENT_SCHEMA_REVISION = "v1.33.0"
+CURRENT_SCHEMA_DESCRIPTION = "ACP agent configurations and session bindings"
 
 
 def _compute_schema_checksum() -> str:
     """Hash of all table/schema metadata for drift detection."""
-    from app.domain import extension_models, graph_cover_models, im_models, channel_task_models, migration_models, models, learning_package_models, queued_turn_models, sandbox_checkpoint_models  # noqa: F401
+    from app.domain import acp_models, extension_models, graph_cover_models, im_models, channel_task_models, migration_models, models, learning_package_models, queued_turn_models, sandbox_checkpoint_models  # noqa: F401
 
     h = hashlib.sha256()
     for table_name in sorted(Base.metadata.tables):

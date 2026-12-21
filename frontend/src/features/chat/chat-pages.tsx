@@ -1,4 +1,8 @@
 import { tx as translateUi, getLocale as uiLocale } from '@/lib/i18n';
+import { useACPSession } from "@/features/acp/use-acp-session";
+import { ACPSessionBar } from "@/features/acp/acp-session-bar";
+import { ACPPermissionBanner } from "@/features/acp/acp-permission-banner";
+import { ACPSlashMenu } from "@/features/acp/acp-slash-menu";
 import { runtimeUnavailableNotice } from "@/lib/execution-runtime";
 import { scheduleSessionRefresh } from "@/lib/session-refresh";
 import {
@@ -665,6 +669,7 @@ export function ChatCanvasPage() {
     notifyUserTurnStarted,
     resetConversation,
     restoreScrollSnapshot,
+    returnToLatest,
     scrollMessageIntoView,
   } = conversationScroll;
   const persistedGoalMode = new URLSearchParams(location.search).get("mode") === "goal";
@@ -720,6 +725,27 @@ export function ChatCanvasPage() {
     setTopbarModelSlot(document.getElementById("topbar-model-slot"));
   }, []);
   const [localMessages, setLocalMessages] = useLiveChatMessages(workspaceId);
+  const ensureACPSessionIdRef = useRef<(() => Promise<string>) | null>(null);
+  const acpSession = useACPSession({
+    workspaceId,
+    sessionId: sessionId === "new" ? undefined : sessionId,
+    ensureSessionId: async () => {
+      if (!ensureACPSessionIdRef.current) {
+        throw new Error("Session creator is not ready");
+      }
+      return ensureACPSessionIdRef.current();
+    },
+    setLocalMessages,
+    onTurnFinished: (targetSessionId) => {
+      void scheduleSessionRefresh(queryClient, workspaceId);
+      void queryClient.invalidateQueries({
+        queryKey: workspaceQueryKey(workspaceId, "sessions", targetSessionId, "messages"),
+      });
+    },
+    onSessionTitleUpdated: () => {
+      void scheduleSessionRefresh(queryClient, workspaceId);
+    },
+  });
   // Keep the mounted row when SSE hands its temporary id over to history.
   const optimisticRowKeys = useRef(new Map<string, string>());
   const [status, setStatus] = useState<ChatStatus>("ready");
@@ -2255,7 +2281,7 @@ export function ChatCanvasPage() {
     // Wait for the provider catalog before downgrading: while `providers` is
     // still pending the restored per-session provider would look "missing" and
     // get clobbered to the first provider (and persisted as an empty value).
-    if (providers.isPending) return;
+    if (providers.isPending || acpSession.bindingPending || acpSession.isActive) return;
     const current = selectedProviderId;
     const next = modelProviders[0]?.id ?? "";
     if (!modelProviders.some((provider) => provider.id === current)) {
@@ -2272,7 +2298,7 @@ export function ChatCanvasPage() {
       }
       if (current !== next) setSelectedProviderId(next);
     }
-  }, [modelProviders, providers.isPending, selectedProviderId, sessionId]);
+  }, [acpSession.bindingPending, acpSession.isActive, modelProviders, providers.isPending, selectedProviderId, sessionId]);
   useEffect(() => {
     if (providers.isPending) return;
     setSelectedImageProviderId((current) =>
@@ -2788,6 +2814,7 @@ export function ChatCanvasPage() {
       .find(
         (message) =>
           message.role === "assistant" &&
+          message.provider_trace?.transport !== "acp" &&
           IN_FLIGHT_MESSAGE_STATUSES.includes(
             message.status as (typeof IN_FLIGHT_MESSAGE_STATUSES)[number],
           ),
@@ -3161,6 +3188,29 @@ export function ChatCanvasPage() {
     // keep replaying until the user stops this session or it finishes.
     return undefined;
   }, [history.data, history.isSuccess, queryClient, sessionId, setLocalMessages, status, workspaceId]);
+
+  const initialScrolledSessionRef = useRef<string | null>(null);
+  const initialScrollRaf2Ref = useRef<number | null>(null);
+  useEffect(() => {
+    if (sessionId === "new" || !history.isSuccess || messages.length === 0) return;
+    if (new URLSearchParams(location.search).get("message")) return;
+    if (initialScrolledSessionRef.current === sessionId) return;
+    const raf1 = window.requestAnimationFrame(() => {
+      returnToLatest();
+      initialScrollRaf2Ref.current = window.requestAnimationFrame(() => {
+        returnToLatest();
+        initialScrolledSessionRef.current = sessionId;
+        initialScrollRaf2Ref.current = null;
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (initialScrollRaf2Ref.current !== null) {
+        window.cancelAnimationFrame(initialScrollRaf2Ref.current);
+        initialScrollRaf2Ref.current = null;
+      }
+    };
+  }, [history.isSuccess, location.search, messages.length, returnToLatest, sessionId]);
 
   useEffect(() => {
     if (!history.data?.length) return;
@@ -3687,7 +3737,9 @@ export function ChatCanvasPage() {
   //
   // 空会话的开场问题单独从授权记忆生成，不创建会话或持久化回合批次。
   const canPrepareSuggestedPrompts = Boolean(
-    !goalMode &&
+    !acpSession.isActive &&
+      !acpSession.bindingPending &&
+      !goalMode &&
       !imChannel &&
       !voiceBlocksComposer &&
       !suggestionAnchorIsVoice &&
@@ -3711,7 +3763,13 @@ export function ChatCanvasPage() {
     ),
     queryFn: () =>
       listMessageVersions(suggestionAnchor!.session_id, suggestionAnchor!.id),
-    enabled: Boolean(canPrepareSuggestedPrompts && suggestionAnchor),
+    enabled: Boolean(
+      canPrepareSuggestedPrompts &&
+        suggestionAnchor &&
+        !acpSession.isActive &&
+        !acpSession.bindingPending &&
+        !suggestionAnchor.id.startsWith("acp-"),
+    ),
     retry: false,
   });
   const suggestionAnchorVersion =
@@ -4089,6 +4147,14 @@ export function ChatCanvasPage() {
       workspaceId,
      setPendingFiles, setComposerText, uiLocale()],
   );
+  ensureACPSessionIdRef.current = async () => {
+    const created = await ensureDraftSession();
+    rememberCreatedSession(created);
+    if (sessionId === "new") {
+      navigate(`/w/${workspaceId}/chat/${created.id}`, { replace: true });
+    }
+    return created.id;
+  };
   const goalFlow = useGoalSetupFlow({
     enabled: goalMode,
     onPublished: completeGoalSetup,
@@ -5481,6 +5547,29 @@ export function ChatCanvasPage() {
         activeStreamSessionId.current === sessionId ||
         isSessionStreaming(sessionId);
       const trimmedText = message.text.trim();
+      if (acpSession.isActive && trimmedText && !goalMode) {
+        const acpTargetSessionId = acpSession.binding?.chat_session_id ?? sessionId;
+        if (acpTargetSessionId && acpTargetSessionId !== "new") {
+          const sessionsCached = queryClient.getQueryData<Session[]>(
+            workspaceQueryKey(workspaceId, "sessions"),
+          );
+          const acpTargetSession = sessionsCached?.find((item) => item.id === acpTargetSessionId);
+          if (!acpTargetSession || isDefaultDraftTitle(acpTargetSession.title)) {
+            applyFallbackSessionTitle(acpTargetSessionId, trimmedText);
+            if (getDraftSessionId() === acpTargetSessionId) {
+              clearDraftSessionId(acpTargetSessionId);
+            }
+          }
+          window.dispatchEvent(
+            new CustomEvent("learngraph:session-started", {
+              detail: { sessionId: acpTargetSessionId },
+            }),
+          );
+          markSessionTouched(acpTargetSessionId);
+        }
+        clearSubmittedDraft();
+        return acpSession.sendPrompt(trimmedText);
+      }
       const goalCommand = parseGoalCommand(trimmedText);
       if (goalCommand) {
         if (voiceModeOpen && !voiceTextFallback) {
@@ -5975,7 +6064,7 @@ export function ChatCanvasPage() {
       voiceModeOpen,
       voiceTextFallback,
       voiceBlocksComposer,
-     autoDispatchBlockedRef, uiLocale()],
+     autoDispatchBlockedRef, uiLocale(), acpSession],
   );
 
   // --- 待发送队列：打断 / 编辑 / 取消 / 自动发送 ---------------------------
@@ -7825,9 +7914,10 @@ ${detail.text!.trim()}` : detail.text!.trim(),
   //
   // 目标流程（`goalFlow.busy`）没有取消 API，期间不给中断键，语音入口维持
   // 渲染但置灰 —— 否则那一格会空掉。
-  const voiceDialBlocked = streamOrSubmitted || goalFlow.busy || longGoalActive || stopState.phase !== "idle";
+  const acpInterruptible = acpSession.isActive && acpSession.isStreaming;
+  const voiceDialBlocked = streamOrSubmitted || acpInterruptible || goalFlow.busy || longGoalActive || stopState.phase !== "idle";
   const composerShowsInterrupt =
-    !voiceModeOpen && !composerHasDraft && streamOrSubmitted && !goalFlow.busy;
+    !voiceModeOpen && !composerHasDraft && (streamOrSubmitted || acpInterruptible) && !goalFlow.busy;
   const showComposerSubmit = composerHasDraft || composerShowsInterrupt;
   const enterGoalMode = useCallback(() => {
     goalModeExitedManuallyRef.current = false;
@@ -9265,6 +9355,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           </div>
         ) : null}
         {providers.isError ? <ComposerFeedback id={`${mentionMenuId}-provider`} notice={{ message: translateUi("未能载入模型配置", "Failed to load model configuration"), tone: "error", action: { label: translateUi("重新加载", "Reload"), onClick: () => void providers.refetch() } }} />
+          : acpSession.isActive ? null
           : !providers.isPending && !activeGenerationProvider ? <ComposerFeedback id={`${mentionMenuId}-provider`} notice={{ message: generationMode === "image" ? translateUi("尚未配置绘图模型", "No image model configured") : translateUi("尚未配置对话模型", "No chat model configured"), action: { label: translateUi("配置模型", "Configure models"), onClick: configureModels } }} />
           : !providers.isPending && !discoveredModels?.isPending && !discoveredImageModels?.isPending && !activeGenerationModelId ? <ComposerFeedback id={`${mentionMenuId}-provider`} notice={{ message: translateUi("请选择可用的模型", "Select an available model"), action: { label: translateUi("选择模型", "Select model"), onClick: () => setModelMenuOpen(true) } }} /> : null}
         {closeSessionMutation.isPending ? <ComposerFeedback id={`${mentionMenuId}-closing`} notice={{ message: translateUi("正在结束学习会话…", "Ending learning conversation…") }} />
@@ -9649,6 +9740,37 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         {longGoal.data ? (
           <ChatGoalPanel key={longGoal.data.id} workspaceId={workspaceId} sessionId={sessionId} goal={longGoal.data} readOnly={sessionIsClosed} />
         ) : null}
+        <ACPPermissionBanner
+          permissions={acpSession.pendingPermissions}
+          onResolve={acpSession.resolvePermission}
+        />
+        {acpSession.isActive ? (
+          <ACPSlashMenu
+            query={composerText}
+            commands={acpSession.binding?.available_commands_json ?? []}
+            onSelect={(commandName) => {
+              setComposerText(`/${commandName} `);
+              composerTextareaRef.current?.focus({ preventScroll: true });
+            }}
+          />
+        ) : null}
+        <ACPSessionBar
+          agents={acpSession.approvedAgents}
+          binding={acpSession.binding}
+          isStreaming={acpSession.isStreaming}
+          attaching={acpSession.attaching}
+          attachingAgentId={acpSession.attachingAgentId}
+          error={acpSession.error}
+          onSelectAgent={(agentId) => void acpSession.attach(agentId)}
+          onDetach={acpSession.detach}
+          onUpdateConfig={(patch) => void acpSession.updateConfig(patch)}
+          onChangeCwd={(cwd) => {
+            if (acpSession.binding) {
+              void acpSession.attach(acpSession.binding.acp_agent_id, cwd);
+            }
+          }}
+          onCancel={() => void acpSession.cancel()}
+        />
         <PromptInput
           key={composerInstanceKey}
           aria-hidden={voiceBarActive || isListening || dictationFinalizing === "transcribing" || undefined}
@@ -9818,9 +9940,10 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               className="chat-composer__textarea"
               id={`${mentionMenuId}-input`}
               disabled={
-                (goalMode
-                  ? !activeModelProvider
-                  : !activeModelProvider && !activeImageProvider) ||
+                (!acpSession.isActive &&
+                  (goalMode
+                    ? !activeModelProvider
+                    : !activeModelProvider && !activeImageProvider)) ||
                 sessionIsClosed ||
                 closeSessionMutation.isPending ||
                 goalFlow.busy
@@ -9893,6 +10016,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     : goalComposerLocked
                       ? tx("完成审核，或开启搜索", "Complete review or enable search")
                       : tx("描述你的学习目标…", "Describe your learning goal…")
+                  : acpSession.isActive
+                    ? tx(`询问 ${acpSession.activeAgent?.display_name ?? "ACP"}`, `Ask ${acpSession.activeAgent?.display_name ?? "ACP"}`)
                   : generationMode === "image"
                     ? pendingFiles.length
                       ? tx("描述你想如何修改参考图片…", "Describe how to edit the reference image…")
@@ -9916,7 +10041,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
              {(() => {
                const foldStickerIntoMore =
                  !isPhoneLayout && (chatPaneTier === "narrow" || chatPaneTier === "minimal");
-               const foldModelIntoMore = !isPhoneLayout && chatPaneTier === "minimal";
+               const foldModelIntoMore = !acpSession.isActive && !isPhoneLayout && chatPaneTier === "minimal";
                const canShowSticker = !voiceModeOpen && generationMode === "text";
                const showMoreMenu =
                  foldModelIntoMore || (foldStickerIntoMore && canShowSticker);
@@ -10069,7 +10194,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                  : modelMenu;
                return (
                  <>
-                   {renderedModelMenu}
+                   {acpSession.isActive ? null : renderedModelMenu}
                    {canShowSticker ? (
                      <StickerPicker
                        disabled={
@@ -10177,16 +10302,27 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               )}
               disabled={
                 composerShowsInterrupt
-                  ? stopState.phase === "requesting"
-                  : !activeGenerationProvider ||
-                    !activeGenerationModelId ||
-                    sessionIsClosed ||
-                    closeSessionMutation.isPending ||
-                    goalFlow.busy ||
-                    goalComposerLocked
+                  ? acpInterruptible
+                    ? false
+                    : stopState.phase === "requesting"
+                  : acpSession.isActive
+                    ? acpSession.isStreaming ||
+                      sessionIsClosed ||
+                      closeSessionMutation.isPending ||
+                      goalFlow.busy
+                    : !activeGenerationProvider ||
+                      !activeGenerationModelId ||
+                      sessionIsClosed ||
+                      closeSessionMutation.isPending ||
+                      goalFlow.busy ||
+                      goalComposerLocked
               }
               onStop={
-                composerShowsInterrupt ? stopCurrentGeneration : undefined
+                composerShowsInterrupt
+                  ? acpInterruptible
+                    ? () => void acpSession.cancel()
+                    : stopCurrentGeneration
+                  : undefined
               }
               status={
                 // 中断态一律按 streaming 渲染：图标是方块而不是 spinner，

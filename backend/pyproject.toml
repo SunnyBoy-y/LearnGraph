@@ -38,6 +38,7 @@ dependencies = [
   "pysilk-mod>=1.6.4,<2",
   "playwright>=1.49,<2",
   "pymupdf==1.26.7",
+  "agent-client-protocol>=1.1.0",
 ]
 
 [project.optional-dependencies]

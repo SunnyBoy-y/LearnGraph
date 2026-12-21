@@ -663,59 +663,66 @@ function SessionProjectsContent({
               </Button>
             </form>
           ) : (
-            <button
-              className="sidebar-project__session-title min-w-0 flex-1 truncate text-left"
-              onClick={(event) => {
-                if (selectionMode || event.ctrlKey || event.metaKey || event.shiftKey) {
-                  if (!selectionMode) beginSelection();
-                  toggleSessionSelection(session.id, event.shiftKey);
-                  return;
-                }
-                // Folder rows no longer show a collapse arrow: the whole row
-                // remains the single, quiet-line interaction target.
-                if (hasChildren) toggleSessionFolder(session.id);
-                onSelectSession(session.id, options.project);
-              }}
-              type="button"
-            >
-              {hasChildren ? (
-                effectivelyOpen ? (
-                  <FolderOpen
-                    aria-hidden="true"
-                    className="size-3.5 shrink-0"
-                  />
-                ) : (
-                  <Folder
-                    aria-hidden="true"
-                    className="size-3.5 shrink-0"
-                  />
-                )
-              ) : null}
-              <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
-              {voiceActive ? <span aria-label={translateUi("语音导师已开启", "Voice tutor enabled")} className="sidebar-session__voice" title={translateUi("语音导师已开启", "Voice tutor enabled")}>◉</span> : null}
-              {activity.running || activity.unreadCompleted || activity.unreadError ? (
-                <span className="sidebar-session__activity" role="status">
-                  {activity.running ? (
-                    <LoaderCircle
-                      aria-label={translateUi("生成中", "Generating")}
-                      className="sidebar-session__running size-3 shrink-0"
-                    />
-                  ) : activity.unreadError ? (
-                    <span
-                      aria-label={translateUi("异常出错了", "Generation failed")}
-                      className="sidebar-session__error-dot"
-                      title={translateUi("异常出错了", "Generation failed")}
-                    />
-                  ) : (
-                    <span
-                      aria-label={translateUi("模型回复已完成", "Response complete")}
-                      className="sidebar-session__unread-dot"
-                      title={translateUi("模型回复已完成", "Response complete")}
-                    />
-                  )}
-                </span>
-              ) : null}
-            </button>
+            <Tooltip delayDuration={400}>
+              <TooltipTrigger asChild>
+                <button
+                  className="sidebar-project__session-title min-w-0 flex-1 truncate text-left"
+                  onClick={(event) => {
+                    if (selectionMode || event.ctrlKey || event.metaKey || event.shiftKey) {
+                      if (!selectionMode) beginSelection();
+                      toggleSessionSelection(session.id, event.shiftKey);
+                      return;
+                    }
+                    // Folder rows no longer show a collapse arrow: the whole row
+                    // remains the single, quiet-line interaction target.
+                    if (hasChildren) toggleSessionFolder(session.id);
+                    onSelectSession(session.id, options.project);
+                  }}
+                  type="button"
+                >
+                  {hasChildren ? (
+                    effectivelyOpen ? (
+                      <FolderOpen
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0"
+                      />
+                    ) : (
+                      <Folder
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0"
+                      />
+                    )
+                  ) : null}
+                  <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
+                  {voiceActive ? <span aria-label={translateUi("语音导师已开启", "Voice tutor enabled")} className="sidebar-session__voice" title={translateUi("语音导师已开启", "Voice tutor enabled")}>◉</span> : null}
+                  {activity.running || activity.unreadCompleted || activity.unreadError ? (
+                    <span className="sidebar-session__activity" role="status">
+                      {activity.running ? (
+                        <LoaderCircle
+                          aria-label={translateUi("生成中", "Generating")}
+                          className="sidebar-session__running size-3 shrink-0"
+                        />
+                      ) : activity.unreadError ? (
+                        <span
+                          aria-label={translateUi("异常出错了", "Generation failed")}
+                          className="sidebar-session__error-dot"
+                          title={translateUi("异常出错了", "Generation failed")}
+                        />
+                      ) : (
+                        <span
+                          aria-label={translateUi("模型回复已完成", "Response complete")}
+                          className="sidebar-session__unread-dot"
+                          title={translateUi("模型回复已完成", "Response complete")}
+                        />
+                      )}
+                    </span>
+                  ) : null}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top" align="start" className="break-words">
+                {displayTitle}
+              </TooltipContent>
+            </Tooltip>
           )}
           {!selectionMode && renamingSessionId !== session.id ? (
             <>
@@ -901,13 +908,27 @@ function SessionProjectsContent({
       }}>
         {open ? <FolderOpen aria-hidden="true" className="size-3.5" /> : <Folder aria-hidden="true" className="size-3.5" />}
       </button>
-      <button aria-label={translateUi("选择项目 {v0}", "Select project {v0}", { v0: String(project.title) })} aria-expanded={selectionMode ? undefined : open} aria-pressed={selectedProjectId === project.id} className="sidebar-project__header" type="button" onClick={() => {
-        if (selectionMode) { toggleProjectSelection(project); return; }
-        onSelectProject(project.id);
-        onToggleFolder("project", project.id, !open);
-      }}>
-        <span title={project.localPath}>{project.title}</span>{project.status === "archived" ? <small>{translateUi("已归档", "Archived")}</small> : null}
-      </button>
+      <Tooltip delayDuration={400}>
+        <TooltipTrigger asChild>
+          <button aria-label={translateUi("选择项目 {v0}", "Select project {v0}", { v0: String(project.title) })} aria-expanded={selectionMode ? undefined : open} aria-pressed={selectedProjectId === project.id} className="sidebar-project__header" type="button" onClick={() => {
+            if (selectionMode) { toggleProjectSelection(project); return; }
+            onSelectProject(project.id);
+            onToggleFolder("project", project.id, !open);
+          }}>
+            <span>{project.title}</span>{project.status === "archived" ? <small>{translateUi("已归档", "Archived")}</small> : null}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="top" align="start" className="break-words">
+          {project.localPath ? (
+            <div className="flex flex-col gap-0.5">
+              <span>{project.title}</span>
+              <span className="break-all font-mono text-[11px] opacity-75">{project.localPath}</span>
+            </div>
+          ) : (
+            project.title
+          )}
+        </TooltipContent>
+      </Tooltip>
       {!selectionMode && isPinned ? <Pin aria-label={translateUi("已置顶", "Pinned")} className="sidebar-project__pin-badge size-3" /> : null}
       {!selectionMode && project.status !== "archived" ? <Button aria-label={translateUi("在文件夹 {v0} 中新建对话", "Create conversation in folder {v0}", { v0: String(project.title) })} className="sidebar-project__new-session" disabled={creatingConversation} size="icon-xs" type="button" variant="ghost" onClick={() => {
         onSelectProject(project.id); onToggleFolder("project", project.id, true); void onCreateConversation(project.id);
