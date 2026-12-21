@@ -182,12 +182,14 @@ LearnGraph 桌面后端（FastAPI + DesktopBoundary）
 | `current_mode_update` | `acp.session_meta` | 更新绑定 `current_mode` |
 | `config_option_update` | `acp.session_meta` | 更新绑定 `config_options_json` |
 
-## 8. 前端 Zed 风格交互规范（阶段 4）
+## 8. 前端统一模型交互规范
 
 - **默认浅色主题**，无多余说明文字与交互提示词。
-- **设置页 ACP Agent 管理卡片**：一键探测本机 `agy`、审批/撤回启动命令、配置 `inject_learngraph_mcp` 与 `passthrough_external_mcp`。
-- **会话顶栏引擎切换器**：在 LearnGraph 内置 Agent 与已审批 ACP Agent 之间切换，展示当前 `cwd`。
-- **输入框底部控制条**：绑定 `model`、`thought_level`、`mode` 动态下拉框与上下文窗口用量条。
+- **模型配置入口**：在“模型与服务 → 服务连接 → 模型 → ACP 接入”中探测本机代理、审批/撤回命令、获取真实模型列表，并配置 MCP 注入策略；工具与扩展不再重复提供 ACP 入口。
+- **统一模型选择**：主会话和侧边会话共用现有模型选择器，将 API 模型与各 ACP 代理提供的模型分组展示。不增加会话引擎切换器，选择模型后自动建立或解绑 ACP 连接。
+- **真实模型目录**：通过 GET /api/v1/acp/agents/{agent_id}/models 按需探测并缓存，普通列表读取不会自动启动代理；未获取模型时明确显示“代理默认模型”。
+- **ACP 专属选项**：工作目录、运行模式、思考深度及上下文用量放入模型菜单；模型选择成功后才同步显示，失败时显示错误并保留实际绑定。
+- **草稿保留**：文字和长粘贴合并进入持久化消息；当前未支持的文件、表情、绘图请求明确拦截并保留草稿，不静默清除。
 - **输入框补全与引用**：`/` 动态加载 `available_commands_update`；`@` 引用项目文件、图谱节点与资料。
 - **消息流增强**：`tool_call` 卡片支持 Diff 与终端输出折叠视图；行内权限审批条承接 `session/request_permission`。
 
@@ -206,4 +208,9 @@ LearnGraph 桌面后端（FastAPI + DesktopBoundary）
 - **服务/子进程重启自动恢复**：`stream_prompt` 与 `update_session_config` 通过 `ensure_session_ready` 检测当前连接是否持有活跃 `external_session_id`；若缺失则按需重建 Scoped MCP Token 并自动 `session/load`（失败回退 `session/new`），正常热路径零额外DB开销。
 - **默认 `cwd` 启发式**：后端从仓库 `backend/` 子目录启动且未指定项目目录时，默认回退至仓库根目录。
 - **`tool_call` 结构化渲染**：`event_mapper.py` 补全 `tool_name` 与摘要文本；前端 `ACPToolContent` 在展开工具卡片时渲染 `locations`、统一 `diff` 预览与 `terminal` 输出。
-- **前端ACP会话体验**：ACP绑定期间与加载期跳过无关内置模型降级/推荐问题失败toast，隐藏灰置内置模型选择器，主发送/中断按钮直连 `acpSession.cancel()`，控制条支持内联编辑切换 `cwd`。
+- **前端 ACP 会话体验**：绑定期间跳过无关内置模型降级及推荐问题请求，保留统一模型选择入口。停止后将消息与未完成内容落为终态；选择 API 模型时持久解绑 ACP，重新进入页面不会恢复旧绑定。
+- **权限与连接回收**：撤销、删除、禁用、启动配置变更及解绑会话时回收对应 MCP 凭证；接收 MCP 请求时复核实时授权。解绑单一会话不终止同代理的其他会话。
+
+### 本地交互预览
+
+开发服务启动后打开 /scripts/fixtures/acp-integration.html。预览复用实际设置页、模型选择器、会话 Hook、权限审批与工具结果组件，数据仅保存在预览中，不启动真实代理或修改用户资料。

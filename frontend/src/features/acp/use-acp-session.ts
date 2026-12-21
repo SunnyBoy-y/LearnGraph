@@ -4,20 +4,24 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   attachACPSession,
   cancelACPPrompt,
+  detachACPSession,
   getACPSessionBinding,
   listACPAgents,
   resolveACPPermission,
   streamACPPrompt,
   updateACPSessionConfig,
   type ACPAgent,
+  type ACPConfigPatch,
   type ACPConfigOption,
   type ACPPendingPermission,
   type ACPSessionBinding,
   type ACPSlashCommand,
 } from '@/api/acp'
 import { applyStreamUpdates } from '@/features/chat/chat-stream-updates'
+import { tx as translateUi } from '@/lib/i18n'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import type { Message, MessagePart, Session } from '@/types/sessions'
+import { ACP_DEFAULT_MODEL_ID, buildACPModelGroups, getACPSelectedModelId } from './acp-model-options'
 
 export interface UseACPSessionOptions {
   workspaceId: string
@@ -26,6 +30,34 @@ export interface UseACPSessionOptions {
   setLocalMessages: Dispatch<SetStateAction<Message[]>>
   onTurnFinished?: (targetSessionId: string) => void
   onSessionTitleUpdated?: (targetSessionId: string, title: string) => void
+}
+
+interface ACPTurn {
+  controller: AbortController
+  sessionId: string
+  workspaceId: string
+  scope: string
+  stopRequest?: Promise<unknown>
+}
+
+function settleUnfinishedParts(message: Message, status: 'cancelled' | 'failed'): Message {
+  return {
+    ...message,
+    status,
+    parts: message.parts.map((part) =>
+      part.status === 'pending' || part.status === 'streaming'
+        ? {
+            ...part,
+            // Preserve partial text, without presenting an unfinished tool as successful.
+            status: status === 'cancelled' && (
+              part.type === 'text' || part.type === 'reasoning_content' || part.type === 'reasoning_summary'
+            )
+              ? 'completed'
+              : 'failed',
+          }
+        : part,
+    ),
+  }
 }
 
 export function useACPSession({
@@ -38,13 +70,21 @@ export function useACPSession({
 }: UseACPSessionOptions) {
   const queryClient = useQueryClient()
   const [localBinding, setLocalBinding] = useState<ACPSessionBinding | null>(null)
-  const [detachedForSession, setDetachedForSession] = useState<string | null>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   const [attaching, setAttaching] = useState(false)
+  const [detachingScope, setDetachingScope] = useState<string | null>(null)
   const [attachingAgentId, setAttachingAgentId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [pendingPermissions, setPendingPermissions] = useState<ACPPendingPermission[]>([])
-  const abortRef = useRef<AbortController | null>(null)
+  const activeTurnRef = useRef<ACPTurn | null>(null)
+  const attachingRef = useRef(false)
+  const modelSelectionRef = useRef(false)
+  const detachingRef = useRef<string | null>(null)
+  const bindingRevisionRef = useRef(new Map<string, number>())
+  const scope = JSON.stringify([workspaceId, sessionId ?? 'new'])
+  const currentScopeRef = useRef(scope)
+  currentScopeRef.current = scope
+  const detaching = detachingScope === scope
   const justCreatedSessionRef = useRef<string | null>(null)
 
   const agentsQuery = useQuery({
@@ -56,7 +96,7 @@ export function useACPSession({
 
   const bindingQuery = useQuery({
     queryKey: workspaceQueryKey(workspaceId, 'acp-binding', sessionId ?? 'new'),
-    queryFn: () => getACPSessionBinding(sessionId!),
+    queryFn: ({ signal }) => getACPSessionBinding(sessionId!, { signal }),
     enabled: Boolean(workspaceId && sessionId),
     staleTime: 15_000,
   })
@@ -69,18 +109,20 @@ export function useACPSession({
       return
     }
     setError(null)
-  }, [sessionId])
+  }, [sessionId, workspaceId])
 
   const approvedAgents: ACPAgent[] = (agentsQuery.data ?? []).filter(
     (agent) => agent.enabled && agent.launch_status === 'approved',
   )
 
-  const binding: ACPSessionBinding | null =
-    detachedForSession && detachedForSession === (sessionId ?? 'new')
-      ? null
-      : (localBinding ?? bindingQuery.data ?? null)
+  const visibleLocalBinding = localBinding?.workspace_id === workspaceId && (
+    localBinding.chat_session_id === sessionId || (
+      !sessionId && justCreatedSessionRef.current === localBinding.chat_session_id
+    )
+  ) ? localBinding : null
+  const binding: ACPSessionBinding | null = visibleLocalBinding ?? bindingQuery.data ?? null
 
-  const bindingPending = Boolean(sessionId) && bindingQuery.isPending && localBinding === null
+  const bindingPending = Boolean(sessionId) && bindingQuery.isPending && visibleLocalBinding === null
   const activeAgent: ACPAgent | null = binding
     ? (approvedAgents.find((a) => a.id === binding.acp_agent_id) ??
         (agentsQuery.data ?? []).find((a) => a.id === binding.acp_agent_id) ??
@@ -88,6 +130,8 @@ export function useACPSession({
     : null
 
   const isActive = binding !== null
+  const modelGroups = buildACPModelGroups(approvedAgents, binding)
+  const selectedModelId = getACPSelectedModelId(binding)
 
   const syncSessionTitle = useCallback(
     (targetSessionId: string, title: string) => {
@@ -109,17 +153,21 @@ export function useACPSession({
 
   const syncBinding = useCallback(
     (next: ACPSessionBinding | null, targetId?: string) => {
-      setLocalBinding(next)
       const sid = targetId ?? sessionId
+      if (currentScopeRef.current === scope || currentScopeRef.current === JSON.stringify([workspaceId, sid])) {
+        setLocalBinding(next)
+      }
       if (sid) {
         queryClient.setQueryData(workspaceQueryKey(workspaceId, 'acp-binding', sid), next)
       }
     },
-    [queryClient, sessionId, workspaceId],
+    [queryClient, scope, sessionId, workspaceId],
   )
 
   const attach = useCallback(
     async (agentId: string, cwd?: string | null) => {
+      if (detachingRef.current || attachingRef.current || modelSelectionRef.current) return null
+      attachingRef.current = true
       setAttaching(true)
       setAttachingAgentId(agentId)
       setError(null)
@@ -129,13 +177,13 @@ export function useACPSession({
           justCreatedSessionRef.current = targetId
         }
         const attached = await attachACPSession(targetId, { agent_id: agentId, cwd })
-        setDetachedForSession(null)
         syncBinding(attached, targetId)
         return attached
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
         return null
       } finally {
+        attachingRef.current = false
         setAttaching(false)
         setAttachingAgentId(null)
       }
@@ -143,28 +191,147 @@ export function useACPSession({
     [ensureSessionId, sessionId, syncBinding],
   )
 
-  const detach = useCallback(() => {
-    setDetachedForSession(sessionId ?? 'new')
-    setPendingPermissions([])
-  }, [sessionId])
+  const detach = useCallback(async () => {
+    if (!binding || detachingRef.current || attachingRef.current || modelSelectionRef.current) return false
+    const targetId = binding.chat_session_id
+    const bindingKey = workspaceQueryKey(workspaceId, 'acp-binding', targetId)
+    const revisionKey = JSON.stringify(bindingKey)
+    detachingRef.current = targetId
+    setDetachingScope(scope)
+    setError(null)
+    const activeTurn = activeTurnRef.current
+    const targetTurn = activeTurn?.sessionId === targetId && activeTurn.workspaceId === workspaceId
+      ? activeTurn
+      : null
+    const previousStopRequest = targetTurn?.stopRequest
+    let stopRequest: Promise<unknown> | undefined
+    try {
+      const operation = detachACPSession(targetId).then(async () => {
+        bindingRevisionRef.current.set(revisionKey, (bindingRevisionRef.current.get(revisionKey) ?? 0) + 1)
+        await queryClient.cancelQueries({ queryKey: bindingKey, exact: true })
+        queryClient.setQueryData(bindingKey, null)
+        void queryClient.invalidateQueries({ queryKey: bindingKey, exact: true, refetchType: 'none' })
+        if (currentScopeRef.current === scope) {
+          setLocalBinding(null)
+          setPendingPermissions([])
+        }
+        // Leave the active stream and permission prompt intact if DELETE failed.
+        targetTurn?.controller.abort()
+      })
+      // A closing SSE stream must wait for DELETE, cache cleanup, and the local abort.
+      if (targetTurn) {
+        stopRequest = operation.catch(() => undefined)
+        targetTurn.stopRequest = stopRequest
+      }
+      await operation
+      return true
+    } catch (err) {
+      if (targetTurn && targetTurn.stopRequest === stopRequest) targetTurn.stopRequest = previousStopRequest
+      if (currentScopeRef.current === scope) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
+      return false
+    } finally {
+      detachingRef.current = null
+      setDetachingScope(null)
+    }
+  }, [binding, queryClient, scope, workspaceId])
 
   const updateConfig = useCallback(
-    async (patch: { mode_id?: string | null; config_id?: string | null; value?: string | null }) => {
-      if (!binding) return
+    async (patch: ACPConfigPatch) => {
+      if (!binding || detachingRef.current || modelSelectionRef.current) return
+      const bindingKey = workspaceQueryKey(workspaceId, 'acp-binding', binding.chat_session_id)
+      const revisionKey = JSON.stringify(bindingKey)
+      const revision = bindingRevisionRef.current.get(revisionKey) ?? 0
       setError(null)
       try {
         const updated = await updateACPSessionConfig(binding.chat_session_id, patch)
-        syncBinding(updated, binding.chat_session_id)
+        if (revision === (bindingRevisionRef.current.get(revisionKey) ?? 0)) {
+          queryClient.setQueryData(bindingKey, updated)
+          if (currentScopeRef.current === scope) setLocalBinding(updated)
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
+        if (revision === (bindingRevisionRef.current.get(revisionKey) ?? 0) && currentScopeRef.current === scope) {
+          setError(err instanceof Error ? err.message : String(err))
+        }
       }
     },
-    [binding, syncBinding],
+    [binding, queryClient, scope, workspaceId],
+  )
+
+  const selectModel = useCallback(
+    async (agentId: string, modelId: string): Promise<boolean> => {
+      if (detachingRef.current || attachingRef.current || modelSelectionRef.current || activeTurnRef.current) {
+        setError(translateUi('请先等待当前操作完成，再切换 ACP 模型。', 'Wait for the current operation to finish before switching the ACP model.'))
+        return false
+      }
+      const agent = approvedAgents.find((item) => item.id === agentId)
+      if (!agent || !modelId.trim()) {
+        setError(translateUi('请选择已启用且获准启动的 ACP 代理和有效模型。', 'Select an enabled, approved ACP agent and a valid model.'))
+        return false
+      }
+      modelSelectionRef.current = true
+      attachingRef.current = true
+      setAttaching(true)
+      setAttachingAgentId(agentId)
+      setError(null)
+      let targetId = binding?.chat_session_id ?? sessionId
+      const confirmBinding = async (next: ACPSessionBinding) => {
+        if (next.workspace_id !== workspaceId || next.chat_session_id !== targetId || next.acp_agent_id !== agentId) {
+          throw new Error(translateUi('ACP 返回了不匹配的会话绑定。', 'ACP returned a mismatched session binding.'))
+        }
+        const key = workspaceQueryKey(workspaceId, 'acp-binding', next.chat_session_id)
+        const revisionKey = JSON.stringify(key)
+        bindingRevisionRef.current.set(revisionKey, (bindingRevisionRef.current.get(revisionKey) ?? 0) + 1)
+        await queryClient.cancelQueries({ queryKey: key, exact: true })
+        syncBinding(next, next.chat_session_id)
+      }
+      try {
+        let targetBinding = binding?.acp_agent_id === agentId ? binding : null
+        if (!targetBinding) {
+          targetId ??= await ensureSessionId()
+          if (!sessionId) justCreatedSessionRef.current = targetId
+          targetBinding = await attachACPSession(targetId, { agent_id: agentId })
+          await confirmBinding(targetBinding)
+        }
+        if (modelId === ACP_DEFAULT_MODEL_ID || getACPSelectedModelId(targetBinding) === modelId) {
+          if (currentScopeRef.current === scope || currentScopeRef.current === JSON.stringify([workspaceId, targetId])) setError(null)
+          return true
+        }
+
+        const modelConfig = targetBinding.config_options_json.find((option) => option.id === 'model')
+        if (modelConfig?.options?.length && !modelConfig.options.some((option) => option.value === modelId)) {
+          throw new Error(translateUi('ACP 会话未提供所选模型。', 'The ACP session does not offer the selected model.'))
+        }
+        // Older ACP agents expose models through session/set_model rather than config options.
+        const patch: ACPConfigPatch = modelConfig
+          ? { config_id: modelConfig.id, value: modelId }
+          : { model_id: modelId }
+        const updated = await updateACPSessionConfig(targetBinding.chat_session_id, patch)
+        await confirmBinding(updated)
+        if (getACPSelectedModelId(updated) !== modelId) {
+          throw new Error(translateUi('ACP 代理未确认切换到所选模型。', 'The ACP agent did not confirm the selected model.'))
+        }
+        if (currentScopeRef.current === scope || currentScopeRef.current === JSON.stringify([workspaceId, targetId])) setError(null)
+        return true
+      } catch (err) {
+        if (currentScopeRef.current === scope || currentScopeRef.current === JSON.stringify([workspaceId, targetId])) {
+          setError(err instanceof Error ? err.message : String(err))
+        }
+        return false
+      } finally {
+        modelSelectionRef.current = false
+        attachingRef.current = false
+        setAttaching(false)
+        setAttachingAgentId(null)
+      }
+    },
+    [approvedAgents, binding, ensureSessionId, queryClient, scope, sessionId, syncBinding, workspaceId],
   )
 
   const sendPrompt = useCallback(
     async (content: string, contextBlocks: Array<Record<string, unknown>> = []) => {
-      if (!binding || !content.trim() || isStreaming) return false
+      if (!binding || !content.trim() || isStreaming || activeTurnRef.current || detachingRef.current || modelSelectionRef.current) return false
       const targetSessionId = binding.chat_session_id
       const nowIso = new Date().toISOString()
       const tempUserId = `acp-user-${Date.now()}`
@@ -201,7 +368,10 @@ export function useACPSession({
       setIsStreaming(true)
       setError(null)
       const controller = new AbortController()
-      abortRef.current = controller
+      const turn: ACPTurn = { controller, sessionId: targetSessionId, workspaceId, scope }
+      activeTurnRef.current = turn
+      const matchesAssistant = (message: Message) =>
+        message.id === assistantId && message.session_id === targetSessionId && message.workspace_id === workspaceId
 
       try {
         for await (const sse of streamACPPrompt(
@@ -209,6 +379,7 @@ export function useACPSession({
           { content, context_blocks: contextBlocks },
           { signal: controller.signal },
         )) {
+          if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
           const data = sse.data
           if (!data || typeof data !== 'object') continue
           const type = data.type || sse.event
@@ -218,7 +389,7 @@ export function useACPSession({
             const oldId = assistantId
             assistantId = realId
             setLocalMessages((current) =>
-              current.map((msg) => (msg.id === oldId ? { ...msg, id: realId } : msg)),
+              current.map((msg) => (msg.id === oldId && msg.session_id === targetSessionId && msg.workspace_id === workspaceId ? { ...msg, id: realId } : msg)),
             )
             if (typeof data.session_title === 'string' && data.session_title.trim()) {
               syncSessionTitle(targetSessionId, data.session_title)
@@ -232,6 +403,7 @@ export function useACPSession({
           }
 
           if (type === 'acp.permission_request' && data.request_id) {
+            if (currentScopeRef.current !== turn.scope) continue
             setPendingPermissions((prev) =>
               prev.some((p) => p.request_id === data.request_id)
                 ? prev
@@ -249,7 +421,9 @@ export function useACPSession({
           }
 
           if (type === 'acp.session_meta' && data.key) {
+            if (currentScopeRef.current !== turn.scope) continue
             setLocalBinding((prev) => {
+              if (currentScopeRef.current !== turn.scope || controller.signal.aborted) return prev
               const base = prev ?? binding
               if (!base) return prev
               const next: ACPSessionBinding = { ...base }
@@ -280,41 +454,69 @@ export function useACPSession({
             }
             setLocalMessages((current) =>
               current.map((msg) =>
-                msg.id === assistantId ? applyStreamUpdates(msg, [updatePayload]) : msg,
+                matchesAssistant(msg) && msg.status === 'streaming'
+                  ? type === 'message.cancelled' || type === 'message.failed'
+                    ? settleUnfinishedParts(applyStreamUpdates(msg, [updatePayload]), type === 'message.cancelled' ? 'cancelled' : 'failed')
+                    : applyStreamUpdates(msg, [updatePayload])
+                  : msg,
               ),
             )
           }
         }
-        onTurnFinished?.(targetSessionId)
         return true
       } catch (err) {
-        if ((err as { name?: string })?.name !== 'AbortError') {
+        const aborted = controller.signal.aborted || (err as { name?: string })?.name === 'AbortError'
+        if (!aborted && currentScopeRef.current === turn.scope) {
           setError(err instanceof Error ? err.message : String(err))
-          setLocalMessages((current) =>
-            current.map((msg) =>
-              msg.id === assistantId ? { ...msg, status: 'failed' } : msg,
-            ),
-          )
         }
+        setLocalMessages((current) =>
+          current.map((msg) =>
+            matchesAssistant(msg) && msg.status === 'streaming'
+              ? settleUnfinishedParts(msg, aborted ? 'cancelled' : 'failed')
+              : msg,
+          ),
+        )
         return false
       } finally {
-        abortRef.current = null
-        setIsStreaming(false)
-        setPendingPermissions([])
+        await turn.stopRequest
+        // Some stream readers finish cleanly on abort instead of throwing AbortError.
+        if (controller.signal.aborted) {
+          setLocalMessages((current) => current.map((msg) =>
+            matchesAssistant(msg) && msg.status === 'streaming'
+              ? settleUnfinishedParts(msg, 'cancelled')
+              : msg,
+          ))
+        }
+        if (activeTurnRef.current === turn) {
+          activeTurnRef.current = null
+          setIsStreaming(false)
+        }
+        if (currentScopeRef.current === turn.scope) {
+          setPendingPermissions((current) => current.filter((item) => item.session_id !== targetSessionId))
+        }
+        onTurnFinished?.(targetSessionId)
       }
     },
-    [binding, isStreaming, onTurnFinished, setLocalMessages, syncSessionTitle, workspaceId],
+    [binding, isStreaming, onTurnFinished, scope, setLocalMessages, syncSessionTitle, workspaceId],
   )
 
   const cancel = useCallback(async () => {
-    if (!binding) return
-    abortRef.current?.abort()
-    try {
-      await cancelACPPrompt(binding.chat_session_id)
-    } catch {
-      // Stream abort already notifies server disconnect.
+    const turn = activeTurnRef.current
+    if (!binding || !turn || turn.sessionId !== binding.chat_session_id || turn.workspaceId !== workspaceId) return
+    if (turn.stopRequest) {
+      await turn.stopRequest
+      if (turn.controller.signal.aborted || activeTurnRef.current !== turn) return
     }
-  }, [binding])
+    if (!turn.stopRequest) {
+      turn.stopRequest = cancelACPPrompt(turn.sessionId).catch((err) => {
+        if (currentScopeRef.current === turn.scope) {
+          setError(err instanceof Error ? err.message : String(err))
+        }
+      })
+      turn.controller.abort()
+    }
+    await turn.stopRequest
+  }, [binding, workspaceId])
 
   const resolvePermission = useCallback(
     async (requestId: string, outcome: 'selected' | 'cancelled', optionId?: string) => {
@@ -338,14 +540,18 @@ export function useACPSession({
     binding,
     bindingPending,
     isActive,
+    modelGroups,
+    selectedModelId,
     isStreaming,
     attaching,
+    detaching,
     attachingAgentId,
     error,
     pendingPermissions,
     attach,
     detach,
     updateConfig,
+    selectModel,
     sendPrompt,
     cancel,
     resolvePermission,

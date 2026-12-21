@@ -54,6 +54,7 @@ import { useACPSession } from "@/features/acp/use-acp-session";
 import { ACPSessionBar } from "@/features/acp/acp-session-bar";
 import { ACPPermissionBanner } from "@/features/acp/acp-permission-banner";
 import { ACPSlashMenu } from "@/features/acp/acp-slash-menu";
+import { buildACPComposerRequest } from "@/features/acp/acp-composer-request";
 import { RailConversationComposer, RailConversationMessage } from "./rail-conversation";
 import { ConversationReferenceCard } from "./conversation-reference-card";
 import { ProjectFileTree, getProjectTree } from "./project-file-tree";
@@ -359,8 +360,6 @@ export function SideConversationRail({
   useEffect(() => {
     if (selectedSession) tabRef.current?.onTitle(selectedSession.id, selectedSession.title || translateUi("新会话", "New chat"));
   }, [selectedSession?.id, selectedSession?.title]);
-  const { canSend, pending: modelsPending, control: modelControl, persistComposerPrefs, requestPreferences } =
-    useRailConversationModel(workspaceId, activeSessionId || currentSessionId || "", activeSessionId, (selectedSession ?? currentSession)?.model_snapshot);
   const messages = useQuery({
     // Keep the same cache key as the main canvas. A message sent from the
     // split pane is therefore immediately available when that session is
@@ -458,6 +457,30 @@ export function SideConversationRail({
       tabRef.current?.onTitle(targetSessionId, title);
     },
   });
+  const { canSend, pending: modelsPending, control: modelControl, persistComposerPrefs, requestPreferences } =
+    useRailConversationModel(workspaceId, activeSessionId || currentSessionId || "", activeSessionId, (selectedSession ?? currentSession)?.model_snapshot, {
+      groups: acpSession.modelGroups,
+      providerId: acpSession.binding ? 'acp:' + acpSession.binding.acp_agent_id : '',
+      modelId: acpSession.selectedModelId,
+      active: acpSession.isActive,
+      busy: acpSession.attaching || acpSession.detaching || acpSession.isStreaming,
+      onSelect: async (providerId, modelId) => {
+        if (providerId.startsWith('acp:')) {
+          await acpSession.selectModel(providerId.slice(4), modelId);
+          return false;
+        }
+        return !acpSession.isActive || acpSession.detach();
+      },
+      extraContent: acpSession.isActive ? <ACPSessionBar
+        agents={acpSession.approvedAgents} binding={acpSession.binding}
+        showEngine={false} showModel={false}
+        isStreaming={acpSession.isStreaming} attaching={acpSession.attaching}
+        error={null} onSelectAgent={() => {}} onDetach={() => {}}
+        onUpdateConfig={(patch) => void acpSession.updateConfig(patch)}
+        onChangeCwd={(cwd) => { if (acpSession.binding) void acpSession.attach(acpSession.binding.acp_agent_id, cwd) }}
+        onCancel={() => void acpSession.cancel()}
+      /> : undefined,
+    });
 
   const ensureExplanationSession = useCallback(async (record: SelectionExplanationRecord): Promise<Session> => {
     if (record.explanationSessionId) {
@@ -514,17 +537,27 @@ export function SideConversationRail({
       retry?: { assistant: RailOptimisticMessage; request: MessageCreateRequest },
     ) => {
       event?.preventDefault();
+      if (acpSession.attaching || acpSession.detaching) return;
       const content = (retry?.request.content ?? contentOverride ?? inputDraft).trim();
       const stickers = !retry && contentOverride === undefined ? pendingStickers : [];
       const hasStickers = retry ? Boolean(retry.request.sticker_ids?.length) : stickers.length > 0;
-      if (acpSession.isActive && !retry && content) {
+      if (acpSession.isActive && !retry) {
         if (selectedSession?.status === "closed" || acpSession.isStreaming) return;
+        const acpRequest = buildACPComposerRequest({
+          text: content,
+          fileCount: options?.fileIds?.length ?? 0,
+          stickerCount: stickers.length,
+        });
+        if (!acpRequest.ok) {
+          toast.error(acpRequest.message);
+          return;
+        }
         acpSessionIdRef.current = acpSession.binding?.chat_session_id ?? activeSessionId;
         if (contentOverride === undefined) {
           updateDraft("");
           setPendingStickers([]);
         }
-        await acpSession.sendPrompt(content);
+        await acpSession.sendPrompt(acpRequest.content);
         return;
       }
       if ((!content && !hasStickers) || !canSend || selectedSession?.status === "closed") return;
@@ -1228,7 +1261,7 @@ export function SideConversationRail({
             disabled={(!acpSession.isActive && !canSend) || Boolean(activeSessionId && messages.isPending) || Boolean(sourceId && !selection && (referenceMessages.isPending || referenceUnavailable)) || createSideSession.isPending || selectedSession?.status === "closed"}
             inputRef={composerRef} label={translateUi("侧边会话输入", "Side conversation input")} placeholder={acpSession.isActive ? translateUi(`询问 ${acpSession.activeAgent?.display_name ?? "ACP"}`, `Ask ${acpSession.activeAgent?.display_name ?? "ACP"}`) : translateUi("输入消息…", "Enter a message…")} sendLabel={translateUi("发送侧边会话消息", "Send side conversation message")} stopLabel={translateUi("停止侧边会话生成", "Stop side conversation generation")}
             scrollButtonHostRef={setScrollButtonHost}
-            value={inputDraft} onChange={updateDraft} onSubmit={() => void send()} onStop={() => void stop()} controls={acpSession.isActive ? undefined : modelControl}
+            value={inputDraft} onChange={updateDraft} onSubmit={() => void send()} onStop={() => void stop()} controls={modelControl}
             hasAttachments={pendingStickers.length > 0}
             onSelectSticker={sticker => setPendingStickers(current => current.some(item => item.id === sticker.id) ? current : [...current, sticker])}
           >
@@ -1247,23 +1280,8 @@ export function SideConversationRail({
                 }}
               />
             ) : null}
-            <ACPSessionBar
-              agents={acpSession.approvedAgents}
-              binding={acpSession.binding}
-              isStreaming={acpSession.isStreaming}
-              attaching={acpSession.attaching}
-              attachingAgentId={acpSession.attachingAgentId}
-              error={acpSession.error}
-              onSelectAgent={(agentId) => void acpSession.attach(agentId)}
-              onDetach={acpSession.detach}
-              onUpdateConfig={(patch) => void acpSession.updateConfig(patch)}
-              onChangeCwd={(cwd) => {
-                if (acpSession.binding) {
-                  void acpSession.attach(acpSession.binding.acp_agent_id, cwd);
-                }
-              }}
-              onCancel={() => void acpSession.cancel()}
-            />
+            {acpSession.attaching || acpSession.detaching ? <p role="status" className="mb-2 text-xs text-muted-foreground">{translateUi("正在切换模型…", "Switching model…")}</p> : null}
+            {acpSession.error ? <p role="alert" className="mb-2 text-xs text-destructive">{acpSession.error}</p> : null}
             {sourceId ? <ConversationReferenceCard
               key={`${sourceId}:${selection?.id || "session"}`}
               title={source.data?.title || (initialSource?.session_id === sourceId && typeof initialSource.title === "string" ? initialSource.title : translateUi("来源会话", "Source conversation"))}

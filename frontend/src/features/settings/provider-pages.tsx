@@ -103,6 +103,8 @@ import {
 } from "./provider-presets";
 import { ProviderDialog } from "./provider-dialog";
 import { ModelCapabilitiesDialog } from "./model-capabilities-dialog";
+import { ACPAgentsSettings } from "./acp-agents-settings";
+import { AdvancedSettings } from "./settings-primitives";
 
 export { ModelCapabilitiesDialog } from "./model-capabilities-dialog";
 export { ModelOverrideDialog } from "./model-override-dialog";
@@ -613,6 +615,16 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
             ))}
           </div>
         </div>
+        {roleFilter === "model" ? (
+          <div className="border-b px-5">
+            <AdvancedSettings
+              title={translateUi("ACP 接入", "ACP connections")}
+              description={translateUi("连接本机代理，统一在对话模型选择器中使用其模型。", "Connect local agents and use their models in the conversation model picker.")}
+            >
+              <ACPAgentsSettings embedded />
+            </AdvancedSettings>
+          </div>
+        ) : null}
         {roleFilter === "image_search" ? (
           <div className="border-b px-5 py-3">
             <p className="mb-2 text-xs font-medium text-muted-foreground">
@@ -687,7 +699,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
           <div className="flex shrink-0 items-center gap-1">
             {providerSelection.selectedCount === 0 ? (
               <span className="tabular-nums whitespace-nowrap text-muted-foreground">
-                {translateUi("共", "Total ")} {filteredProviders.length} {translateUi("个连接", " connections")}
+                {translateUi("共", "Total ")} {filteredProviders.length} {roleFilter === "model" ? translateUi("个 API 连接", " API connections") : translateUi("个连接", " connections")}
               </span>
             ) : (
               <>

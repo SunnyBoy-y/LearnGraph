@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '@/api/client'
@@ -168,6 +168,27 @@ describe('ProvidersPage unified single-layout selection', () => {
     expect(await screen.findByRole('tab', { name: label, selected: true })).toBeInTheDocument()
   })
 
+  it('exposes ACP inside model connections on the existing providers route', async () => {
+    renderProvidersPage(`/w/${WORKSPACE_ID}/settings/providers?role=model`)
+    const summary = await screen.findByText('ACP 接入', { exact: true })
+    expect(summary.closest('details')).not.toHaveAttribute('open')
+    expect(apiClient.get).not.toHaveBeenCalledWith('/acp/agents', expect.anything())
+    const details = summary.closest('details')!
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+    expect(await screen.findByRole('button', { name: '探测本机CLI' })).toBeInTheDocument()
+    expect(screen.getByText('审批并获取模型后，在对话模型选择器中选择该代理提供的模型。')).toBeInTheDocument()
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/acp/agents', undefined))
+    expect(screen.getByText('尚未配置 ACP 接入，请探测本机 CLI 或手动新增代理。')).toBeInTheDocument()
+  })
+
+  it('keeps ACP configuration out of unrelated connection categories', async () => {
+    renderProvidersPage(`/w/${WORKSPACE_ID}/settings/providers?role=search`)
+    await screen.findByRole('tab', { name: '搜索', selected: true })
+    expect(screen.queryByText('ACP 接入', { exact: true })).not.toBeInTheDocument()
+    expect(apiClient.get).not.toHaveBeenCalledWith('/acp/agents', expect.anything())
+  })
+
   it('keeps the vendor preview compact and restores the selected vendor when collapsed', async () => {
     const user = userEvent.setup()
     const modelType = CATALOG[0]
@@ -272,7 +293,7 @@ describe('ProvidersPage unified single-layout selection', () => {
     const selectAll = within(toolbar).getByRole('checkbox', { name: '全选当前列表' })
     expect(selectAll).toHaveAttribute('aria-checked', 'false')
     expect(within(toolbar).getByText('全选')).toBeInTheDocument()
-    expect(within(toolbar).getByText('共 3 个连接')).toBeInTheDocument()
+    expect(within(toolbar).getByText('共 3 个 API 连接')).toBeInTheDocument()
 
     // Every visible row always has a checkbox.
     const row1Box = screen.getByRole('checkbox', { name: '选择供应商 自定义兼容服务' })
@@ -308,7 +329,7 @@ describe('ProvidersPage unified single-layout selection', () => {
     // Clicking 取消选择 resets back to unselected toolbar state.
     await user.click(within(toolbar).getByRole('button', { name: '取消选择' }))
     expect(selectAll).toHaveAttribute('aria-checked', 'false')
-    expect(within(toolbar).getByText('共 3 个连接')).toBeInTheDocument()
+    expect(within(toolbar).getByText('共 3 个 API 连接')).toBeInTheDocument()
     expect(row1Box).not.toBeChecked()
   })
 
@@ -320,7 +341,7 @@ describe('ProvidersPage unified single-layout selection', () => {
     const toolbar = screen.getByRole('region', { name: '连接列表工具栏' })
 
     await user.type(screen.getByRole('textbox', { name: '搜索供应商' }), '章鱼')
-    expect(within(toolbar).getByText('共 1 个连接')).toBeInTheDocument()
+    expect(within(toolbar).getByText('共 1 个 API 连接')).toBeInTheDocument()
 
     await user.click(within(toolbar).getByRole('checkbox', { name: '全选当前列表' }))
     expect(within(toolbar).getByText('已选 1 项')).toBeInTheDocument()
@@ -393,7 +414,7 @@ describe('ProvidersPage unified single-layout selection', () => {
 
     await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(3))
     expect(toast.success).toHaveBeenCalledWith('已删除 3 个供应商')
-    await waitFor(() => expect(within(toolbar).getByText('共 0 个连接')).toBeInTheDocument())
+    await waitFor(() => expect(within(toolbar).getByText('共 0 个 API 连接')).toBeInTheDocument())
   })
 
   it('reports partial failure toast and isolates single-row enable toggle from selection or details', async () => {

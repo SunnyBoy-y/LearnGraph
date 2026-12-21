@@ -180,6 +180,8 @@ export interface GenerationConfigMenuProps extends GenerationConfigRowsProps {
   layout?: "submenu" | "inline";
   title?: string;
   extraContent?: ReactNode;
+  /** External ACP models supply their own mode/reasoning controls. */
+  modelOnly?: boolean;
   contentClassName?: string;
 }
 
@@ -192,6 +194,7 @@ export function GenerationConfigMenu({
   layout = "submenu",
   title = translateUi("生成配置", "Generation settings"),
   extraContent,
+  modelOnly = false,
   contentClassName,
   groups,
   providerId,
@@ -241,7 +244,20 @@ export function GenerationConfigMenu({
           {title}
         </DropdownMenuLabel>
 
-        {layout === "inline" ? (
+        {modelOnly ? (
+          <ModelSelector
+            groups={groups}
+            providerId={providerId}
+            modelId={modelId}
+            onSelect={onModelChange}
+            onManageModels={onManageModels}
+            onRefreshModels={onRefreshModels}
+            modelError={modelError}
+            search={modelSearch}
+            onSearchChange={onModelSearchChange}
+            listClassName="max-h-[min(44vh,300px)]"
+          />
+        ) : layout === "inline" ? (
           <div className="flex min-h-0 flex-1 flex-col">
             <div className="shrink-0 space-y-2.5 px-2 pb-2 pt-1">
               <div className="space-y-1">

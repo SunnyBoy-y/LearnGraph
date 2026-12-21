@@ -3,6 +3,7 @@ import { useACPSession } from "@/features/acp/use-acp-session";
 import { ACPSessionBar } from "@/features/acp/acp-session-bar";
 import { ACPPermissionBanner } from "@/features/acp/acp-permission-banner";
 import { ACPSlashMenu } from "@/features/acp/acp-slash-menu";
+import { buildACPComposerRequest } from "@/features/acp/acp-composer-request";
 import { runtimeUnavailableNotice } from "@/lib/execution-runtime";
 import { scheduleSessionRefresh } from "@/lib/session-refresh";
 import {
@@ -2190,6 +2191,7 @@ export function ChatCanvasPage() {
       }),
     [modelProviders, providerModelQueries],
   );
+  const composerTextModelGroups = [...textModelGroups, ...(!goalMode ? acpSession.modelGroups : [])];
   const selectedModel = modelOptions.find(
     (model) => model.id === selectedModelId,
   );
@@ -4370,7 +4372,8 @@ export function ChatCanvasPage() {
   // SSE 请求体在发送那一刻就按当时的 provider/model/思考力度构建完毕，事后改
   // state 不会回写到它，因此这里不再把入口灰掉（浅灰胶囊不再出现）。
   const modelTriggerDisabled =
-    !activeGenerationProvider ||
+    (!activeGenerationProvider && !acpSession.approvedAgents.length) ||
+    acpSession.attaching || acpSession.detaching || acpSession.isStreaming ||
     sessionIsClosed ||
     closeSessionMutation.isPending ||
     goalFlow.busy;
@@ -5520,6 +5523,7 @@ export function ChatCanvasPage() {
     ) => {
       if (viewingComposerScopeRef.current !== conversationResetKey) return false;
       if (closeSessionMutation.isPending || sessionIsClosed) return false;
+      if (acpSession.attaching || acpSession.detaching) return false;
       clearComposerNotice();
       if (stopState.phase !== "idle") { showComposerNotice(translateUi("请先确认当前任务已停止，草稿已保留。", "Confirm that the current task has stopped first. Your draft was kept.")); return false; }
       const effectiveFiles = draft?.files ?? message.files;
@@ -5547,7 +5551,19 @@ export function ChatCanvasPage() {
         activeStreamSessionId.current === sessionId ||
         isSessionStreaming(sessionId);
       const trimmedText = message.text.trim();
-      if (acpSession.isActive && trimmedText && !goalMode) {
+      if (acpSession.isActive && !goalMode) {
+        if (acpSession.isStreaming) return false;
+        const acpRequest = buildACPComposerRequest({
+          text: message.text,
+          fileCount: effectiveFiles.length + effectivePendingFiles.length,
+          stickerCount: effectiveStickers.length,
+          longPaste: effectiveLongPaste,
+          generationMode: effectiveGenerationMode,
+        });
+        if (!acpRequest.ok) {
+          showComposerNotice(acpRequest.message);
+          return false;
+        }
         const acpTargetSessionId = acpSession.binding?.chat_session_id ?? sessionId;
         if (acpTargetSessionId && acpTargetSessionId !== "new") {
           const sessionsCached = queryClient.getQueryData<Session[]>(
@@ -5555,7 +5571,7 @@ export function ChatCanvasPage() {
           );
           const acpTargetSession = sessionsCached?.find((item) => item.id === acpTargetSessionId);
           if (!acpTargetSession || isDefaultDraftTitle(acpTargetSession.title)) {
-            applyFallbackSessionTitle(acpTargetSessionId, trimmedText);
+            applyFallbackSessionTitle(acpTargetSessionId, acpRequest.content);
             if (getDraftSessionId() === acpTargetSessionId) {
               clearDraftSessionId(acpTargetSessionId);
             }
@@ -5568,7 +5584,7 @@ export function ChatCanvasPage() {
           markSessionTouched(acpTargetSessionId);
         }
         clearSubmittedDraft();
-        return acpSession.sendPrompt(trimmedText);
+        return acpSession.sendPrompt(acpRequest.content);
       }
       const goalCommand = parseGoalCommand(trimmedText);
       if (goalCommand) {
@@ -9754,23 +9770,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             }}
           />
         ) : null}
-        <ACPSessionBar
-          agents={acpSession.approvedAgents}
-          binding={acpSession.binding}
-          isStreaming={acpSession.isStreaming}
-          attaching={acpSession.attaching}
-          attachingAgentId={acpSession.attachingAgentId}
-          error={acpSession.error}
-          onSelectAgent={(agentId) => void acpSession.attach(agentId)}
-          onDetach={acpSession.detach}
-          onUpdateConfig={(patch) => void acpSession.updateConfig(patch)}
-          onChangeCwd={(cwd) => {
-            if (acpSession.binding) {
-              void acpSession.attach(acpSession.binding.acp_agent_id, cwd);
-            }
-          }}
-          onCancel={() => void acpSession.cancel()}
-        />
+        {acpSession.attaching || acpSession.detaching ? <p role="status" className="mb-2 text-xs text-muted-foreground">{translateUi("正在切换模型…", "Switching model…")}</p> : null}
+        {acpSession.error ? <p role="alert" className="mb-2 text-xs text-destructive">{acpSession.error}</p> : null}
         <PromptInput
           key={composerInstanceKey}
           aria-hidden={voiceBarActive || isListening || dictationFinalizing === "transcribing" || undefined}
@@ -10050,7 +10051,11 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   ? tx("选择绘图模型", "Select image model")
                   : tx("选择响应模式、思考力度和模型", "Select response mode, thinking effort, and model");
                const modelTriggerChipLabel =
-                 generationMode === "image"
+                 acpSession.isActive
+                  ? acpSession.selectedModelId === '__acp_default__'
+                    ? tx("代理默认模型", "Agent default model")
+                    : acpSession.selectedModelId
+                  : generationMode === "image"
                   ? tx("绘图", "Image")
                    : responseMode === "fast"
                     ? tx("极速", "Fast")
@@ -10059,7 +10064,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                // (极速/思考/智能, or 绘图 for image mode) instead of the full
                // label + arrow.
                const phoneModelTriggerLabel =
-                 generationMode === "image"
+                 acpSession.isActive ? tx("模型", "Model") : generationMode === "image"
                   ? tx("绘图", "Image")
                    : responseMode === "fast"
                     ? tx("极速", "Fast")
@@ -10096,7 +10101,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                          }
                    }
                  >
-                   <span>{modelTriggerChipLabel}</span>
+                   <span className={acpSession.isActive ? "max-w-40 truncate" : undefined}>{modelTriggerChipLabel}</span>
                    <ChevronDown aria-hidden="true" className="size-4" />
                  </PromptInputButton>
                );
@@ -10148,9 +10153,10 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                    side={isPhoneLayout ? "bottom" : "top"}
                    layout={isPhoneLayout ? "inline" : "submenu"}
                    contentClassName="chat-model-menu"
-                   groups={textModelGroups}
-                   providerId={activeModelProvider?.id ?? ""}
-                   modelId={selectedModelId}
+                   groups={composerTextModelGroups}
+                   providerId={acpSession.isActive ? 'acp:' + acpSession.binding!.acp_agent_id : activeModelProvider?.id ?? ""}
+                   modelId={acpSession.isActive ? acpSession.selectedModelId : selectedModelId}
+                   modelOnly={acpSession.isActive}
                    responseMode={responseMode}
                    thinkingMode={effectiveThinkingMode}
                    thinkingModes={thinkingModes}
@@ -10158,9 +10164,17 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                    thinkingRequired={thinkingRequired}
                    modelError={Boolean(discoveredModels?.isError)}
                    onModelChange={(providerId, modelId) => {
-                     setSelectedProviderId(providerId);
-                     setSelectedModelId(modelId);
-                     syncImChannelModel(providerId, modelId);
+                     void (async () => {
+                       if (providerId.startsWith('acp:')) {
+                         await acpSession.selectModel(providerId.slice(4), modelId);
+                         setGenerationMode("text");
+                         return;
+                       }
+                       if (acpSession.isActive && !(await acpSession.detach())) return;
+                       setSelectedProviderId(providerId);
+                       setSelectedModelId(modelId);
+                       syncImChannelModel(providerId, modelId);
+                     })();
                    }}
                    onModeChange={handleComposerModeChange}
                    onThinkingChange={(mode) => {
@@ -10175,7 +10189,17 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                    modelSearch={modelSearch}
                    onModelSearchChange={setModelSearch}
                    extraContent={
-                     voiceModeOpen ? (
+                     acpSession.isActive ? (
+                       <ACPSessionBar
+                         agents={acpSession.approvedAgents} binding={acpSession.binding}
+                         showEngine={false} showModel={false}
+                         isStreaming={acpSession.isStreaming} attaching={acpSession.attaching}
+                         error={null} onSelectAgent={() => {}} onDetach={() => {}}
+                         onUpdateConfig={(patch) => void acpSession.updateConfig(patch)}
+                         onChangeCwd={(cwd) => { if (acpSession.binding) void acpSession.attach(acpSession.binding.acp_agent_id, cwd) }}
+                         onCancel={() => void acpSession.cancel()}
+                       />
+                     ) : voiceModeOpen ? (
                        <VoiceLowLatencyToggle
                          enabled={Boolean(voiceSnapshotForGating.lowLatencyMode)}
                          pending={voiceSnapshotForGating.lowLatencySaving}
@@ -10194,7 +10218,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                  : modelMenu;
                return (
                  <>
-                   {acpSession.isActive ? null : renderedModelMenu}
+                   {renderedModelMenu}
                    {canShowSticker ? (
                      <StickerPicker
                        disabled={

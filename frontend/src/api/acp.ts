@@ -29,6 +29,10 @@ export interface ACPAgent {
       [key: string]: unknown
     }
     auth_methods?: Array<{ id: string; name: string; description?: string }>
+    session_models?: {
+      current_model?: string | null
+      models?: Array<{ id: string; name: string }>
+    }
     [key: string]: unknown
   }
   last_error: string | null
@@ -88,6 +92,19 @@ export interface ACPModelOption {
   modelId: string
   name: string
   description?: string
+}
+
+export interface ACPAgentModels {
+  agent_id: string
+  current_model: string | null
+  models: Array<{ id: string; name: string }>
+}
+
+export interface ACPConfigPatch {
+  mode_id?: string | null
+  model_id?: string | null
+  config_id?: string | null
+  value?: string | null
 }
 
 export interface ACPConfigOptionChoice {
@@ -220,6 +237,10 @@ export function probeACPAgent(agentId: string, options?: ApiRequestOptions): Pro
   return apiClient.post<ACPProbeResult>(`/acp/agents/${agentId}/probe`, undefined, options)
 }
 
+export function discoverACPAgentModels(agentId: string, options?: ApiRequestOptions): Promise<ACPAgentModels> {
+  return apiClient.get<ACPAgentModels>(`/acp/agents/${agentId}/models`, options)
+}
+
 export function getACPSessionBinding(
   sessionId: string,
   options?: ApiRequestOptions,
@@ -233,6 +254,10 @@ export function attachACPSession(
   options?: ApiRequestOptions,
 ): Promise<ACPSessionBinding> {
   return apiClient.post<ACPSessionBinding>(`/acp/sessions/${sessionId}/attach`, payload, options)
+}
+
+export function detachACPSession(sessionId: string, options?: ApiRequestOptions): Promise<void> {
+  return apiClient.delete<void>(`/acp/sessions/${sessionId}`, options)
 }
 
 export function streamACPPrompt(
@@ -255,7 +280,7 @@ export function cancelACPPrompt(
 
 export function updateACPSessionConfig(
   sessionId: string,
-  payload: { mode_id?: string | null; config_id?: string | null; value?: string | null },
+  payload: ACPConfigPatch,
   options?: ApiRequestOptions,
 ): Promise<ACPSessionBinding> {
   return apiClient.patch<ACPSessionBinding>(`/acp/sessions/${sessionId}/config`, payload, options)

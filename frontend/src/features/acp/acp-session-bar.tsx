@@ -25,6 +25,8 @@ export function ACPSessionBar({
   onUpdateConfig,
   onChangeCwd,
   onCancel,
+  showEngine = true,
+  showModel = true,
 }: {
   agents: ACPAgent[]
   binding: ACPSessionBinding | null
@@ -37,6 +39,8 @@ export function ACPSessionBar({
   onUpdateConfig: (patch: { mode_id?: string | null; config_id?: string | null; value?: string | null }) => void
   onChangeCwd?: (cwd: string) => void
   onCancel: () => void
+  showEngine?: boolean
+  showModel?: boolean
 }) {
   const { tx } = useI18n()
   const [editingCwd, setEditingCwd] = useState(false)
@@ -47,7 +51,9 @@ export function ACPSessionBar({
   }
 
   const selectedEngine = (attaching && attachingAgentId) ? attachingAgentId : (binding?.acp_agent_id ?? NATIVE_ENGINE)
-  const configOptions = binding?.config_options_json ?? []
+  const configOptions = (binding?.config_options_json ?? []).filter(
+    (option) => showModel || (option.id !== 'model' && option.category !== 'model'),
+  )
   const fallbackModes =
     !configOptions.some((opt) => opt.id === 'mode' || opt.category === 'mode')
       ? (binding?.modes_json?.availableModes ?? [])
@@ -59,7 +65,7 @@ export function ACPSessionBar({
 
   return (
     <div className="mb-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-border/80 bg-card/90 px-2.5 py-1.5 text-xs">
-      <select
+      {showEngine ? <select
         aria-label={tx('会话引擎', 'Session engine')}
         className="h-6 rounded border border-border bg-background px-2 text-xs font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring"
         value={selectedEngine}
@@ -76,7 +82,7 @@ export function ACPSessionBar({
             {agent.display_name}
           </option>
         ))}
-      </select>
+      </select> : null}
 
       {attaching ? (
         <span

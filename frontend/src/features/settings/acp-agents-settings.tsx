@@ -1,16 +1,18 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, Radar, ShieldCheck, ShieldOff, Trash2, PlugZap } from 'lucide-react'
+import { ListFilter, Plus, Radar, ShieldCheck, ShieldOff, Trash2, PlugZap } from 'lucide-react'
 import {
   approveACPAgent,
   createACPAgent,
   deleteACPAgent,
   detectLocalACPAgents,
+  discoverACPAgentModels,
   listACPAgents,
   probeACPAgent,
   revokeACPAgent,
   updateACPAgent,
   type ACPAgent,
+  type ACPAgentModels,
   type ACPDetectedAgent,
 } from '@/api/acp'
 import { Badge } from '@/components/ui/badge'
@@ -23,7 +25,18 @@ import { useI18n } from '@/lib/i18n'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import { SettingsSection } from './settings-primitives'
 
-export function ACPAgentsSettings() {
+function cachedModelCatalog(agent: ACPAgent): Omit<ACPAgentModels, 'agent_id'> | null {
+  const cached = agent.capabilities_json?.session_models
+  if (!cached || typeof cached !== 'object' || !('models' in cached) || !Array.isArray(cached.models)) return null
+  return {
+    current_model: 'current_model' in cached && typeof cached.current_model === 'string' ? cached.current_model : null,
+    models: cached.models.filter((model): model is { id: string; name: string } =>
+      Boolean(model && typeof model === 'object' && typeof model.id === 'string' && typeof model.name === 'string'),
+    ),
+  }
+}
+
+export function ACPAgentsSettings({ embedded = false }: { embedded?: boolean } = {}) {
   const { tx } = useI18n()
   const { workspaceId } = useAuth()
   const queryClient = useQueryClient()
@@ -135,8 +148,8 @@ export function ACPAgentsSettings() {
 
   return (
     <SettingsSection
-      title={tx('ACP代理', 'ACP Agents')}
-      description={tx('管理外部ACP协议代理连接与MCP注入策略。', 'Manage external ACP agent connections and MCP injection policies.')}
+      title={embedded ? undefined : tx('ACP 接入', 'ACP connections')}
+      description={tx('审批并获取模型后，在对话模型选择器中选择该代理提供的模型。', 'Approve the agent and fetch its models, then select them in the conversation model picker.')}
     >
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
@@ -165,7 +178,7 @@ export function ACPAgentsSettings() {
         </div>
 
         {errorMessage ? (
-          <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+          <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
             {errorMessage}
           </div>
         ) : null}
@@ -238,6 +251,13 @@ export function ACPAgentsSettings() {
         ) : null}
 
         <div className="space-y-3">
+          {agentsQuery.isPending ? (
+            <p role="status" className="text-xs text-muted-foreground">{tx('正在加载 ACP 接入…', 'Loading ACP connections…')}</p>
+          ) : agentsQuery.isError ? (
+            <p role="alert" className="text-xs text-destructive">{agentsQuery.error.message}</p>
+          ) : agents.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{tx('尚未配置 ACP 接入，请探测本机 CLI 或手动新增代理。', 'No ACP connections configured. Detect a local CLI or add an agent manually.')}</p>
+          ) : null}
           {agents.map((agent) => (
             <ACPAgentCard
               key={agent.id}
@@ -274,7 +294,21 @@ function ACPAgentCard({
   onToggle: (patch: Parameters<typeof updateACPAgent>[1]) => void
 }) {
   const { tx } = useI18n()
+  const { workspaceId } = useAuth()
+  const queryClient = useQueryClient()
   const approved = agent.launch_status === 'approved'
+  const modelCatalog = cachedModelCatalog(agent)
+  const discoverModels = useMutation({
+    mutationFn: () => discoverACPAgentModels(agent.id, { noRetry: true }),
+    onSuccess: (result) => {
+      const queryKey = workspaceQueryKey(workspaceId, 'acp-agents')
+      queryClient.setQueryData<ACPAgent[]>(queryKey, (current) => current?.map((item) => item.id === agent.id ? {
+        ...item,
+        capabilities_json: { ...item.capabilities_json, session_models: { models: result.models, current_model: result.current_model } },
+      } : item))
+      void queryClient.invalidateQueries({ queryKey })
+    },
+  })
   const caps = agent.capabilities_json?.agent_capabilities
   const supportsHttpMcp = Boolean(caps?.mcpCapabilities?.http ?? caps?.mcp_capabilities?.http)
   const serverInfo = agent.capabilities_json?.agent_info
@@ -324,6 +358,51 @@ function ACPAgentCard({
             <Trash2 className="size-4 text-muted-foreground" />
           </Button>
         </div>
+      </div>
+
+      <div className="space-y-2 border-t border-border/60 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium">{tx('可用模型', 'Available models')}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!approved || !agent.enabled || discoverModels.isPending}
+            onClick={() => discoverModels.mutate()}
+          >
+            <ListFilter className="mr-1 size-3.5" />
+            {discoverModels.isPending ? tx('正在获取…', 'Fetching…') : tx('获取模型', 'Fetch models')}
+          </Button>
+        </div>
+        {discoverModels.isError ? (
+          <p role="alert" className="text-xs text-destructive">
+            {tx('获取模型失败：', 'Failed to fetch models: ')}{discoverModels.error.message}
+          </p>
+        ) : null}
+        {modelCatalog && modelCatalog.models.length > 0 ? (
+          <>
+            {discoverModels.isError ? <p className="text-xs text-muted-foreground">{tx('以下为上次获取的模型。', 'Showing previously fetched models.')}</p> : null}
+            <ul aria-label={tx('可用模型', 'Available models')} className="divide-y divide-border/60 rounded-md border border-border/60 px-3">
+              {modelCatalog.models.map((model) => (
+                <li key={model.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="break-words font-medium">{model.name}</div>
+                    {model.name !== model.id ? <div className="break-all font-mono text-muted-foreground">{model.id}</div> : null}
+                  </div>
+                  {modelCatalog.current_model === model.id ? <Badge variant="secondary">{tx('代理当前模型', 'Agent current model')}</Badge> : null}
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {!approved || !agent.enabled
+              ? tx('请先审批并启用代理，再获取模型列表。', 'Approve and enable the agent before fetching its models.')
+              : modelCatalog
+                ? tx('代理未返回可选择的模型，请检查代理配置后重试。', 'The agent returned no selectable models. Check its configuration and try again.')
+                : tx('尚未获取模型，点击“获取模型”读取代理实际提供的模型。', 'No models fetched yet. Fetch the models offered by this agent.')}
+          </p>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border/60 pt-3">

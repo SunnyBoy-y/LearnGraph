@@ -73,7 +73,7 @@ export function ModelSelector({
       .map((group) => ({
         ...group,
         models: group.models.filter((model) =>
-          fuzzyModelMatch(`${model.id} ${group.label}`, trimmedQuery),
+          fuzzyModelMatch([model.id, model.label, group.label].filter(Boolean).join(' '), trimmedQuery),
         ),
       }))
       .filter((group) => group.models.length > 0);
@@ -159,7 +159,7 @@ export function ModelSelector({
                       className={cn(CONFIG_MENU_ROW, "pr-8")}
                     >
                       <span className="min-w-0 flex-1 truncate">
-                        {model.id}
+                        {model.label ?? model.id}
                       </span>
                       {model.capabilities?.supports_image_input ? (
                         <span
