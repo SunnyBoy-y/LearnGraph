@@ -10,7 +10,7 @@
 
 ## 2. 本机 `agy` 实测协议基线
 
-已对本机 `C:\Users\Peyton\AppData\Local\agy\bin\agy.EXE`（版本 `1.6.1`）执行只读 `initialize` 与 `session/new` 握手探测，确认以下能力基线：
+已对本机 `~\AppData\Local\agy\bin\agy.EXE`（版本 `1.6.1`）执行只读 `initialize` 与 `session/new` 握手探测，确认以下能力基线：
 
 | 协议能力字段 | 实测值 | 设计影响 |
 | --- | --- | --- |
