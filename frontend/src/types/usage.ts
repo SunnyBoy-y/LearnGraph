@@ -48,7 +48,7 @@ export interface PriceCatalogItem {
   native_cache_write_per_million: Money | null; native_output_per_million: Money;
   native_fixed_per_call: Money; rates_by_unit: Record<string, Money>;
   conditions: Record<string, unknown>; source_url: string; as_of: string;
-  source: "builtin" | "models_dev" | "litellm";
+  source: "builtin" | "models_dev" | "litellm" | "official_rule" | "sub2api";
 }
 export interface ModelsDevStatus {
   litellm_fetched_at?: string | null;

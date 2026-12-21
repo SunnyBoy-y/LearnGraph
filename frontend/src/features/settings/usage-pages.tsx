@@ -475,6 +475,7 @@ function UsageWindow({
 
       {view === "events" ? (
         <UsageEventsPanel
+          scope={scope}
           anomalyMode={anomalyMode}
           archived={archived}
           archiving={archive.isPending}

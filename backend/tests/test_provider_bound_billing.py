@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.database import Base
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.domain.models import ProviderConfig, Workspace
+from app.domain.models import ProviderConfig, UsageEvent, Workspace
 from app.providers import litellm_prices, models_dev
 from app.providers.factory import embedding_provider_for_workspace
 from app.providers.remote.anthropic import AnthropicMessagesProvider
@@ -254,14 +254,17 @@ def test_deepseek_and_beijing_daily_and_holiday_windows(billing):
     }), holiday) == '1'
 
 
-def test_gemini_context_and_no_direct_rates_on_relay(billing):
+def test_gemini_context_and_model_default_on_relay(billing):
     add_provider(billing, 'google', 'https://generativelanguage.googleapis.com/v1beta/openai')
     add_provider(billing, 'relay', 'https://relay.invalid/v1')
     model = 'gemini-3.1-pro-preview'
     d = quote(billing, 'google', model, 200000)
     assert d.input_per_million == '2'
     assert settle(billing, d, {'input_tokens': 200001, 'output_tokens': 1}).cost_amount == '0.800022'
-    assert quote(billing, 'relay', model).price_version_id is None
+    default = quote(billing, 'relay', model)
+    assert default.tariff_conditions['catalog_provider_key'] == 'google'
+    assert default.tariff_conditions['model_default'] is True
+    assert settle(billing, default, {'input_tokens': 200001, 'output_tokens': 1}).cost_amount == '0.800022'
 
 
 def test_same_model_fallback_has_its_own_channel_tariff(billing, monkeypatch):
@@ -284,7 +287,7 @@ def test_same_model_fallback_has_its_own_channel_tariff(billing, monkeypatch):
 def test_missing_holiday_calendar_keeps_currency_and_limits_budget_scope(billing):
     add_provider(billing, 'deepseek', 'https://api.deepseek.com')
     billing.create_budget_policy(name='USD cap', currency='USD', hard_limit='0')
-    peak = NOW.replace(hour=6)
+    peak = datetime(2028, 11, 20, 6, tzinfo=timezone.utc)
     decision = quote(billing, 'deepseek', 'deepseek-flash', 1000, now=peak)
     assert (decision.currency, decision.price_version_id, decision.projected_amount) == ('CNY', None, None)
     event = settle(billing, decision, {'input_tokens': 1000, 'output_tokens': 10})
@@ -295,6 +298,150 @@ def test_missing_holiday_calendar_keeps_currency_and_limits_budget_scope(billing
     with pytest.raises(AppError) as exc:
         quote(billing, 'deepseek', 'deepseek-flash', 1000, now=peak)
     assert exc.value.code == 'usage_price_required'
+
+
+def test_relay_astra_stays_on_exact_model_and_uses_actual_tier(billing):
+    add_provider(billing, "relay", "https://relay.invalid/v1")
+    decision = quote(billing, "relay", "gpt-6.3-astra", 100)
+    assert decision.tariff_conditions["catalog_provider_key"] == "openai"
+    assert decision.for_input(272000).input_per_million == "8"
+    event = settle(billing, decision, {"input_tokens": 272001, "cached_input_tokens": 200000,
+        "cache_creation_input_tokens": 1000, "cache_write_tokens_by_ttl": {"12h": 1000}, "output_tokens": 1})
+    assert event.cost_amount == "1.336076"
+    assert event.pricing_snapshot["tariff_conditions"]["context_tier"] == "long"
+    assert quote(billing, "relay", "gpt-6.3-astra-unknown", reserve=False).price_version_id is None
+
+
+@pytest.mark.parametrize("when,expected", [
+    (NOW.replace(hour=1), "0.1232"), (NOW.replace(hour=4), "0.0616"),
+    (NOW.replace(hour=6), "0.1232"), (NOW.replace(hour=10), "0.0616"),
+    (datetime(2026, 12, 20, 2, tzinfo=timezone.utc), "0.0616"),
+    (datetime(2027, 1, 1, 2, tzinfo=timezone.utc), "0.0616"),
+])
+def test_relay_deepseek_peak_windows_and_holidays(billing, when, expected):
+    add_provider(billing, "relay", "https://relay.invalid/v1")
+    d = quote(billing, "relay", "deepseek-v4.1-flash", now=when)
+    assert d.currency == "CNY"
+    assert settle(billing, d, {"input_tokens": 100000, "output_tokens": 10000,
+                                "cached_input_tokens": 80000}).cost_amount == expected
+
+
+def test_model_default_respects_provider_and_currency(billing, monkeypatch):
+    name = "deepseek-v4.1-flash"
+    add_provider(billing, "relay", "https://relay.invalid/v1", billing_currency="USD")
+    d = quote(billing, "relay", name, now=NOW.replace(hour=1))
+    assert d.currency == "USD"
+    assert settle(billing, d, {"input_tokens": 100000, "output_tokens": 10000,
+                               "cached_input_tokens": 80000}).cost_amount == "0.01848"
+    raw = {key: {"models": {"gpt-test": {"id": "gpt-test", "cost": {"input": cost, "output": 1}}}}
+           for key, cost in (("openai", 8), ("specific", 3), ("unrelated", 1))}
+    snapshot = models_dev.build_snapshot(raw, origin="test", fetched_at=NOW.isoformat())
+    monkeypatch.setattr(models_dev, "get_snapshot", lambda: snapshot)
+    add_provider(billing, "specific", "https://specific.invalid", pricing_provider_key="specific")
+    assert quote(billing, "specific", "gpt-test", reserve=False).input_per_million == "3"
+    assert quote(billing, "relay", "gpt-test", reserve=False).input_per_million == "8"
+
+
+def test_backfill_uses_historical_currency_before_current_binding(billing):
+    add_provider(billing, "relay", "https://relay.invalid/v1", billing_currency="USD")
+    for currency in (None, "USD", "CNY"):
+        billing.db.add(UsageEvent(workspace_id="w", provider_id="relay", model_id="deepseek-v4.1-flash",
+            feature="chat", created_at=NOW.replace(hour=1), input_tokens=100000, cached_input_tokens=80000,
+            output_tokens=10000, total_tokens=110000, currency=currency))
+    billing.db.commit()
+    assert billing.backfill_prices() == {"updated": 3, "USD": 2, "CNY": 1, "missing_usage": 0, "missing_price": 0}
+    usage = UsageService(billing.db, "w")
+    assert usage.summary(currency="CNY").cost_amount == "0.1232"
+    assert usage.summary(currency="USD").cost_amount == "0.03696"
+    assert billing.db.get(ProviderConfig, "relay").capabilities["billing_currency"] == "USD"
+
+
+def test_price_backfill_updates_aggregates_once_and_preserves_paid_rows(billing):
+    add_provider(billing, "relay", "https://relay.invalid/v1")
+    billing.create_budget_policy(name="CNY", currency="CNY", hard_limit="20")
+    def row(at, **values):
+        event = UsageEvent(workspace_id="w", provider_id="relay", model_id="deepseek-v4.1-flash",
+            feature="chat", created_at=at, input_tokens=100000, cached_input_tokens=80000, output_tokens=10000,
+            total_tokens=110000, **values)
+        billing.db.add(event)
+        return event
+    peak = row(NOW.replace(hour=6), reserved_amount="1", pricing_snapshot={"remote_request_id": "preserve"})
+    row(NOW, archived_at=NOW)
+    row(NOW, cost_status="interrupted_usage_missing")
+    row(NOW, usage_units={"cache_conflict": True})
+    row(NOW, pricing_snapshot={"provider_report_issue": "currency_missing"})
+    row(NOW, record_stage="reserved")
+    paid = row(NOW, cost_amount="3", cost_status="provider_reported", currency="CNY")
+    billing.db.commit()
+    assert billing.backfill_prices(unknown_currency=True, archived="exclude")["updated"] == 1
+    assert peak.reserved_amount is None and peak.pricing_snapshot["remote_request_id"] == "preserve"
+    assert peak.pricing_snapshot["tariff_conditions"]["time_band"] == "peak"
+    assert billing.backfill_prices()["updated"] == 1
+    assert billing.backfill_prices()["updated"] == 0
+    assert paid.cost_amount == "3"
+    totals = UsageService(billing.db, "w").summary(currency="CNY")
+    assert (totals.cost_amount, totals.unknown_currency_events, totals.attempts) == ("3.1848", 3, 3)
+    assert billing.budget_statuses(now=NOW)[0]["spent_amount"] == "3.1848"
+
+
+def test_sub2api_public_group_import_tiers_peak_manual_and_removal(billing, monkeypatch):
+    import httpx
+    from app.services import sub2api_pricing as upstream
+    add_provider(billing, "relay", "https://relay.invalid/v1")
+    name = "gpt-6.3-astra"
+    def serve(request):
+        assert str(request.url) == "https://relay.invalid/api/v1/model-plaza"
+        assert "authorization" not in request.headers
+        return httpx.Response(200, json={"code": 0, "data": {"groups": [{
+            "id": 1, "name": "basic", "rate_multiplier": 0.5, "models": [{
+                "name": name, "time_pricing": {"timezone": "Asia/Shanghai", "weekdays_only": True,
+                    "periods": [{"start_time": "14:00", "end_time": "18:00", "multiplier": 3}]},
+                "pricing": {"billing_mode": "token", "intervals": [
+                    {"min_tokens": 0, "max_tokens": 100, "input_price": 0.000002, "output_price": 0.000003},
+                    {"min_tokens": 100, "input_price": 0.000004, "output_price": 0.000006}]}}]}]}})
+    monkeypatch.setattr(upstream, "PinnedMCPTransport", lambda *a, **kw: httpx.MockTransport(serve))
+    assert upstream.sync_prices(billing, "relay", None, "UTC", False)["groups"][0]["id"] == 1
+    assert upstream.sync_prices(billing, "relay", 1, "UTC", False)["imported"] == 1
+    cards = upstream.imported_prices(billing)
+    assert len(cards) == 2 and all("endpoint" not in card["conditions"] for card in cards)
+    future = datetime(2027, 1, 4, 6, tzinfo=timezone.utc)
+    decision = quote(billing, "relay", name, 100, now=future)
+    assert decision.source == "sub2api" and decision.projected_amount == "0.0003"
+    assert settle(billing, decision, {"input_tokens": 101, "output_tokens": 1}).cost_amount == "0.000615"
+    with pytest.raises(AppError):
+        upstream.sync_prices(billing, "relay", 99, "UTC", False)
+    assert quote(billing, "relay", name, now=future, reserve=False).source == "sub2api"
+    manual = billing.upsert_manual_price(provider_id="relay", model_id=name, currency="USD",
+                                        input_per_million="7", output_per_million="9")
+    assert quote(billing, "relay", name, now=future, reserve=False).source == MANUAL_PRICE_SOURCE
+    billing.remove_manual_price(manual["id"])
+    upstream.sync_prices(billing, "relay", None, "UTC", True)
+    assert quote(billing, "relay", name, now=future, reserve=False).input_per_million == "8"
+
+
+def test_sub2api_login_uses_only_confirmed_endpoint_and_user_multiplier(billing, monkeypatch):
+    import httpx
+    from app.services import sub2api_pricing as upstream
+    endpoint = "https://relay.invalid/v1"
+    add_provider(billing, "relay", endpoint)
+    def serve(request):
+        assert str(request.url) == "https://relay.invalid/api/v1/model-plaza"
+        assert request.headers["Authorization"] == "Bearer session"
+        return httpx.Response(200, json={"code": 0, "data": {"groups": [{
+            "id": 1, "name": "tier", "rate_multiplier": 2, "user_rate_multiplier": 0, "models": []}]}})
+    monkeypatch.setattr(upstream, "PinnedMCPTransport", lambda *a, **kw: httpx.MockTransport(serve))
+    with pytest.raises(AppError, match="服务地址"):
+        upstream.sync_prices(billing, "relay", None, "UTC", False, token="session", expected_endpoint="https://old")
+    result = upstream.sync_prices(billing, "relay", None, "UTC", False, token="session", expected_endpoint=endpoint)
+    assert result["groups"][0]["multiplier"] == "0"
+
+
+def test_second_precision_midnight_window():
+    from app.services.sub2api_pricing import _window
+    rule = _window("23:59:30", "00:00:00", "2", "UTC")
+    midnight = NOW.replace(hour=0)
+    assert BillingService._time_multiplier(rule, midnight) == "1"
+    assert BillingService._time_multiplier(rule, NOW.replace(hour=23, minute=59, second=30)) == "2"
 
 
 def test_beijing_dashscope_embedding_uses_reviewed_cny_card_only_on_direct_endpoint(billing):

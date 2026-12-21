@@ -38,6 +38,7 @@ import type {
   UsageEvent,
 } from "@/types/usage";
 import { ProviderSub2Api } from "./provider-sub2api";
+import { BackfillPrices, UpstreamPrices } from "./usage-prices";
 import {
   USAGE_CARD_CLASS,
   field,
@@ -55,6 +56,12 @@ import {
 } from "./usage-shared";
 
 const CATALOG_PAGE_SIZE = 100;
+
+function priceSource(item: PriceCatalogItem) {
+  if (item.source === "sub2api") return `Sub2API · ${item.conditions.group_name} ×${item.conditions.token_multiplier}`;
+  if (item.source === "official_rule") return "官方价格";
+  return item.source === "litellm" ? "LiteLLM" : "models.dev";
+}
 
 export function CatalogPanel({
   scope,
@@ -220,7 +227,7 @@ export function CatalogPanel({
         <div>
           <h3 className="text-sm font-semibold">价格配置 · {scope.currency}</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {manualOnly ? "按服务连接配置手动覆盖价格。" : "同一连接优先采用手动价格，其次为官方规则、models.dev 和 LiteLLM。"}
+            {manualOnly ? "按服务连接配置手动覆盖价格。" : "优先采用手动价和上游价，供应商未收录的模型按原厂同型号计价。"}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -233,13 +240,20 @@ export function CatalogPanel({
       </div>
 
       {!manualOnly && <>
+      {canManage && <>
+        <div className="flex flex-wrap items-center gap-2">
+          <BackfillPrices scope={scope} />
+          <span className="text-xs text-muted-foreground">全部历史缺价记录，含归档和各币种</span>
+        </div>
+        <UpstreamPrices scope={scope} providers={providers} initial={targetProvider?.id} />
+      </>}
       {canManage && priceTarget && targetProvider && (
         <section className={cn(USAGE_CARD_CLASS, "space-y-3 p-4")}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="break-all text-sm font-semibold">{targetProvider.display_name} · {priceTarget.model_id}</h4>
             <ProviderSub2Api compact provider={targetProvider} />
           </div>
-          <p className="text-xs text-muted-foreground">核对中转站的结算币种、基价和倍率。每个价档分别保存，仅用于后续调用。</p>
+          <p className="text-xs text-muted-foreground">手动价按档保存，历史缺价记录可在保存后补算。</p>
           <QuerySection query={catalog} loadingLabel="匹配同名模型…">
             {(items) => {
               const matches = items.filter((item) => item.model_id === priceTarget.model_id);
@@ -259,7 +273,7 @@ export function CatalogPanel({
                   {matches.filter((item) => !selected || item.provider_key === selected).map((item) => (
                     <div key={item.catalog_id} className="flex flex-wrap items-center justify-between gap-2 py-2 pr-2 text-xs">
                       <div className="space-y-1">
-                        <p className="font-medium">{item.provider_key} · {item.source === "litellm" ? "LiteLLM" : "models.dev"}</p>
+                        <p className="font-medium">{item.provider_key} · {priceSource(item)}</p>
                         <p className="text-muted-foreground">输入 {String(item.conditions.min_input_tokens ?? 0)}–{String(item.conditions.max_input_tokens ?? "∞")} Token</p>
                       </div>
                       <div className="space-y-1 tabular-nums">
@@ -554,18 +568,18 @@ export function CatalogPanel({
                     .map((item) => (
                       <tr className="align-top hover:bg-muted/20" key={item.catalog_id}>
                         <td className="p-3">
-                          {item.source}
+                          {priceSource(item)}
                           <br />
                           {item.provider_key}
                           <br />
-                          <a
+                          {item.source_url && <a
                             className="underline underline-offset-2"
                             href={item.source_url}
                             rel="noreferrer"
                             target="_blank"
                           >
                             原始来源
-                          </a>
+                          </a>}
                         </td>
                         <td className="max-w-56 break-all p-3 font-mono">{item.model_id}</td>
                         <td className="whitespace-nowrap p-3 font-mono tabular-nums">
@@ -603,7 +617,12 @@ export function CatalogPanel({
                           ))}
                         </td>
                         <td className="max-w-60 break-all p-3 font-mono text-[11px] text-muted-foreground">
-                          {JSON.stringify(item.conditions)}
+                          {item.conditions.peak_windows && Array.isArray(item.conditions.peak_windows) ? (
+                            <span>{String(item.conditions.time_zone)} · 高峰 ×{String(item.conditions.peak_multiplier)}
+                              <br />{item.conditions.peak_windows.join(" / ")}
+                              {item.conditions.require_holiday_calendar === true && <><br />周一至周五，节假日除外</>}
+                            </span>
+                          ) : JSON.stringify(item.conditions)}
                         </td>
                         <td className="p-3">
                           {canManage ? (

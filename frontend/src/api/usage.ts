@@ -46,6 +46,21 @@ export function clearUsageEvents(scope: UsageScope, filters: UsageFilters = {}):
 export function listPriceCatalog(scope = currentScope(), signal?: AbortSignal): Promise<PriceCatalogItem[]> {
   return apiClient.get("/usage/price-catalog", options(scope, signal));
 }
+export type PriceBackfill = {
+  updated: number; USD: number; CNY: number; missing_usage: number; missing_price: number;
+};
+export function backfillPrices(scope: UsageScope, filters: UsageFilters, allCurrencies = false): Promise<PriceBackfill> {
+  const request = options(scope, undefined, filters);
+  if (allCurrencies) request.query = { ...filters };
+  return apiClient.post("/usage/prices/backfill", undefined, request);
+}
+export type UpstreamGroup = { id: number; name: string; multiplier: string; models: number };
+export function syncSub2ApiPrices(scope: UsageScope, providerId: string, groupId?: number, remove = false,
+  groupTimezone = "Asia/Shanghai", login?: { token: string; endpoint: string }): Promise<{ groups?: UpstreamGroup[]; imported?: number }> {
+  return apiClient.post("/usage/prices/sub2api", login, {
+    ...options(scope), query: { provider_id: providerId, group_id: groupId, remove, group_timezone: groupTimezone },
+  });
+}
 export function getModelsDevStatus(scope = currentScope(), signal?: AbortSignal): Promise<ModelsDevStatus> {
   return apiClient.get("/usage/models-dev", options(scope, signal));
 }

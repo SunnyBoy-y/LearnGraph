@@ -8,7 +8,6 @@ from app.providers.model_catalog import (
     unified_model_defaults,
 )
 from app.providers.qwen_catalog import (
-    DASHSCOPE_ONLY_CAPABILITY_FIELDS,
     PROTOCOL_FAMILY_DASHSCOPE,
     strip_dashscope_private_capabilities,
 )

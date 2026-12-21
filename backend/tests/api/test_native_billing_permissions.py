@@ -46,6 +46,7 @@ def test_billing_permissions_follow_membership_not_system_admin(client, register
             response = client.get(f"/api/v1/usage/{endpoint}?currency=USD", headers=member_headers)
             assert response.status_code == 200, (endpoint, response.text)
         writes = [("post", "budget-policies", {"name": "blocked", "currency": "CNY", "hard_limit": "2"}),
+            ("post", "prices/backfill", None), ("post", "prices/sub2api?provider_id=missing", None),
             ("put", f"budget-policies/{policy_id}", {"name": "blocked", "hard_limit": "2"}),
             ("delete", f"budget-policies/{policy_id}", None), ("delete", "events?currency=USD", None),
             ("put", "manual-prices", {"provider_id": "*", "model_id": "blocked", "currency": "USD", "input_per_million": "0", "output_per_million": "0"}),

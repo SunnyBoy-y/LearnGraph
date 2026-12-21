@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Query, Response, status
+from pydantic import BaseModel, SecretStr
 
 from app.api.deps import CurrentWorkspace, DB, SystemAdminContext
 from app.domain.schemas.management import (
@@ -30,6 +31,8 @@ from app.providers.models_dev import (
 from app.providers import litellm_prices
 from app.services import alert_email
 from app.services.billing import BillingService
+from app.services.pricing_catalog import reviewed_catalog
+from app.services.sub2api_pricing import imported_prices, sync_prices
 from app.services.management import UsageService
 from app.core.errors import AppError
 
@@ -118,11 +121,37 @@ def clear_usage_events(
 
 @router.get("/price-catalog", response_model=list[PriceCatalogItem])
 def list_price_catalog(db: DB, context: CurrentWorkspace, currency: Literal["USD", "CNY"] = "USD") -> list[PriceCatalogItem]:
-    del db, context
-    entries = pricing_entries()
+    entries = [*reviewed_catalog(datetime.now(timezone.utc)), *pricing_entries()]
     if currency == "USD":
-        entries = [*entries, *litellm_prices.snapshot()["entries"]]
+        entries = [*imported_prices(billing_service(db, context)), *entries, *litellm_prices.snapshot()["entries"]]
     return [PriceCatalogItem.model_validate(item) for item in entries if item["currency"] == currency]
+
+
+@router.post("/prices/backfill")
+def backfill_usage_prices(
+    db: DB, context: CurrentWorkspace, currency: Literal["USD", "CNY"] | None = None,
+    provider_id: str | None = None, model_id: str | None = None, feature: str | None = None,
+    start_at: datetime | None = None, end_at: datetime | None = None,
+    archived: Literal["include", "exclude", "only"] = "include", unknown_currency: bool = False,
+) -> dict[str, int]:
+    context.require_permission("workspace.manage")
+    return billing_service(db, context).backfill_prices(currency=currency, provider_id=provider_id,
+        model_id=model_id, feature=feature, start_at=start_at, end_at=end_at,
+        archived=archived, unknown_currency=unknown_currency)
+
+
+class Sub2ApiLogin(BaseModel):
+    token: SecretStr
+    endpoint: str
+
+
+@router.post("/prices/sub2api")
+def sub2api_prices(db: DB, context: CurrentWorkspace, provider_id: str, group_id: int | None = None,
+                   group_timezone: str = "Asia/Shanghai", remove: bool = False,
+                   login: Sub2ApiLogin | None = None) -> dict:
+    context.require_permission("workspace.manage")
+    return sync_prices(billing_service(db, context), provider_id, group_id, group_timezone, remove,
+        token=login.token.get_secret_value() if login else "", expected_endpoint=login.endpoint if login else "")
 
 
 @router.get("/models-dev", response_model=ModelsDevSnapshotStatus)

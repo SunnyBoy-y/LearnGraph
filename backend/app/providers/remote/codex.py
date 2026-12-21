@@ -34,8 +34,12 @@ CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
 CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 CODEX_ORIGINATOR = "codex_cli_rs"
-CODEX_CLIENT_VERSION = "0.104.0"
-CODEX_USER_AGENT = f"{CODEX_ORIGINATOR}/{CODEX_CLIENT_VERSION} (LearnGraph; codex direct login)"
+# Upstream /backend-api/codex rejects client versions below 0.144.0 with 404
+# and gates newer models on minimal_client_version; keep aligned with Codex CLI.
+CODEX_CLIENT_VERSION = "0.177.3"
+CODEX_USER_AGENT = (
+    f"{CODEX_ORIGINATOR}/{CODEX_CLIENT_VERSION} (Ubuntu 22.4.0; x86_64) xterm-256color"
+)
 _AUTH_CLAIM = "https://api.openai.com/auth"
 # Codex refreshes when the access token is within five minutes of expiry.
 _REFRESH_WINDOW_SECONDS = 300
@@ -288,38 +292,73 @@ def codex_request_headers(
         "ChatGPT-Account-ID": credentials.account_id,
         "originator": CODEX_ORIGINATOR,
         "User-Agent": CODEX_USER_AGENT,
+        "Version": CODEX_CLIENT_VERSION,
         "session-id": session,
         "thread-id": session,
         "x-client-request-id": session,
     }
 
 
+def _extract_codex_model_id(row: dict[str, Any]) -> str:
+    for key in ("slug", "id", "model", "model_id", "modelId", "name"):
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            model_id = value.strip()
+            if model_id.startswith("models/"):
+                model_id = model_id[len("models/"):].strip()
+            if model_id:
+                return model_id
+    return ""
+
+
 def discover_codex_models(
-    credentials: CodexCredentials, *, transport: httpx.BaseTransport | None = None,
+    credentials: CodexCredentials,
+    *,
+    client_version: str | None = None,
+    transport: httpx.BaseTransport | None = None,
 ) -> list[str]:
     """Use the account-scoped directory. Never substitute a public API catalog."""
+    effective_version = (client_version or "").strip() or CODEX_CLIENT_VERSION
+    headers = codex_request_headers(credentials, accept="application/json")
+    if effective_version != CODEX_CLIENT_VERSION:
+        headers["Version"] = effective_version
+        headers["User-Agent"] = (
+            f"{CODEX_ORIGINATOR}/{effective_version} (Ubuntu 22.4.0; x86_64) xterm-256color"
+        )
     with httpx.Client(transport=transport, timeout=15.0) as client:
         try:
             response = client.get(
                 f"{CODEX_BASE_URL}/models",
-                headers=codex_request_headers(credentials, accept="application/json"),
-                params={"client_version": CODEX_CLIENT_VERSION},
+                headers=headers,
+                params={"client_version": effective_version},
             )
+            if response.status_code in {401, 403}:
+                raise CodexAuthExpired("Codex 登录已失效，请重新直登授权")
             response.raise_for_status()
             payload = response.json()
         except httpx.HTTPStatusError as exc:
             raise CodexAuthError(f"Codex 模型目录返回 HTTP {exc.response.status_code}") from exc
         except (httpx.HTTPError, ValueError) as exc:
             raise CodexAuthError("无法读取 Codex 模型目录") from exc
-    rows = payload.get("models") if isinstance(payload, dict) else None
+    rows = None
+    if isinstance(payload, dict):
+        if isinstance(payload.get("models"), list):
+            rows = payload["models"]
+        elif isinstance(payload.get("data"), list):
+            rows = payload["data"]
     if not isinstance(rows, list):
         raise CodexAuthError("Codex 模型目录格式无效")
-    ids = []
+    ids: list[str] = []
     for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("slug"), str) or not row["slug"].strip():
+        if not isinstance(row, dict):
             raise CodexAuthError("Codex 模型目录缺少模型标识")
+        model_id = _extract_codex_model_id(row)
+        if not model_id:
+            raise CodexAuthError("Codex 模型目录缺少模型标识")
+        if "*" in model_id or model_id.startswith("codex-auto-"):
+            continue
         if row.get("visibility", "list") == "list" and row.get("enabled") is not False:
-            ids.append(row["slug"].strip())
+            ids.append(model_id)
     return list(dict.fromkeys(ids))
 
 

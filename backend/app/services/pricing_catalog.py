@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 
 CATALOG_AS_OF = "2026-07-25"
@@ -194,12 +197,50 @@ for model, embed_input in [
     _add("qwen", model, "CNY", embed_input, 0, source_url=QWEN)
 
 
+# Only explicit manufacturer families are eligible. In particular, an arbitrary
+# reseller listing the same ID is not evidence of a manufacturer's price.
+_FAMILIES = {
+    "openai": ("gpt-", "o1", "o3", "o4-", "text-embedding-3-"),
+    "deepseek": ("deepseek-",),
+    "anthropic": ("claude-",),
+    "google": ("gemini-",),
+    "alibaba-cn": ("qwen",),
+    "moonshotai": ("kimi-", "moonshot-"),
+    "zai": ("glm-",),
+    "minimax": ("minimax-",),
+    "xiaomi": ("mimo-",),
+    "xai": ("grok-",),
+    "mistral": ("mistral-", "codestral-", "devstral-"),
+}
+_DEEPSEEK_FLASH = {
+    "deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
+    "deepseek-v4.1-flash-1214", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp",
+}
+
+
+def model_origin(model_id: str) -> tuple[str | None, str]:
+    model = model_id.strip().casefold().removeprefix("models/")
+    for vendor, prefixes in _FAMILIES.items():
+        name = model.removeprefix(f"{vendor}/")
+        if name.startswith(prefixes):
+            return vendor, name
+    return None, model
+
+
+# Flash rules start in November 2026, after the last holiday that year.
+# https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm
+_HOLIDAYS_2027 = [
+    f"2027-{month:02}-{day:02}"
+    for month, first, last in ((1, 1, 3), (2, 5, 13), (4, 3, 5), (5, 1, 5),
+                               (6, 9, 9), (9, 15, 15), (10, 1, 7))
+    for day in range(first, last + 1)
+]
+
+
 def official_price_entries(vendor: str | None, model_id: str, base_url: str | None,
-                           capabilities: dict[str, Any], now: Any) -> list[dict[str, Any]]:
-    """Reviewed local overrides, scoped to first-party endpoints only."""
-    from datetime import date
-    from urllib.parse import urlparse
-    from zoneinfo import ZoneInfo
+                           capabilities: dict[str, Any], now: datetime, *,
+                           model_default: bool = False) -> list[dict[str, Any]]:
+    """Use endpoint-specific rules only on that endpoint, never on a relay."""
 
     try:
         host = urlparse(base_url or "").hostname
@@ -221,10 +262,18 @@ def official_price_entries(vendor: str | None, model_id: str, base_url: str | No
                     source="official_rule", as_of="2026-11-11", original_unit="per_million_tokens")
         items.append(item)
 
-    if (vendor, host, model) == ("openai", "api.openai.com", "gpt-5.6-sol"):
+    if vendor == "openai" and model == "gpt-6.3-astra" and (model_default or host == "api.openai.com"):
+        src = "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+        for inp, out, read, write, long_write, tier in [
+            ("8", "40", "0.4", "10", "20", {"max_input_tokens": 272000, "context_tier": "short"}),
+            ("16", "60", "0.8", "20", "40", {"min_input_tokens": 272001, "context_tier": "long"}),
+        ]:
+            add(inp, out, read, source=src, conditions=tier, ttl={"30m": write, "12h": long_write})
+            items[-1].update(native_cache_write_per_million=write, as_of="2026-12-20")
+    elif vendor == "openai" and model == "gpt-5.6-sol" and (model_default or host == "api.openai.com"):
         add("4", "20", "0.4", source=OPENAI, conditions={"max_input_tokens": 272000, "context_tier": "short"}, ttl={"30m": "5", "12h": "10"})
         add("8", "30", "0.8", source=OPENAI, conditions={"min_input_tokens": 272001, "context_tier": "long"}, ttl={"30m": "10", "12h": "20"})
-    elif (vendor, host) == ("anthropic", "api.anthropic.com"):
+    elif vendor == "anthropic" and (model_default or host == "api.anthropic.com"):
         src = "https://platform.claude.com/docs/en/about-claude/pricing"
         if model == "claude-sonnet-4-6":
             add("3", "15", "0.3", source=src, ttl={"5m": "3.75", "1h": "6"})
@@ -233,7 +282,7 @@ def official_price_entries(vendor: str | None, model_id: str, base_url: str | No
         elif model == "claude-haiku-5-5":
             add("0.1", "0.5", "0.01", source=src, conditions={"max_input_tokens": 100000, "context_tier": "short"}, ttl={"5m": "0.125", "1h": "0.2"})
             add("0.5", "2.5", "0.05", source=src, conditions={"min_input_tokens": 100001, "context_tier": "long"}, ttl={"5m": "0.625", "1h": "1"})
-    elif (vendor, host, model) == ("google", "generativelanguage.googleapis.com", "gemini-3.1-pro-preview"):
+    elif vendor == "google" and model == "gemini-3.1-pro-preview" and (model_default or host == "generativelanguage.googleapis.com"):
         for item in PRICING_CATALOG:
             if item["provider_key"] == vendor and item["model_id"] == model:
                 add(item["native_input_per_million"], item["native_output_per_million"],
@@ -243,7 +292,8 @@ def official_price_entries(vendor: str | None, model_id: str, base_url: str | No
     } and capabilities.get("region") in (None, "", "cn-beijing"):
         item = next(item for item in PRICING_CATALOG if item["provider_key"] == "qwen" and item["model_id"] == model)
         add(item["native_input_per_million"], item["native_output_per_million"], None, currency="CNY", source=QWEN)
-    elif ((vendor, host, model) == ("deepseek", "api.deepseek.com", "deepseek-flash")
+    elif ((vendor == "deepseek" and (model_default or host == "api.deepseek.com")
+           and model in _DEEPSEEK_FLASH | {"deepseek-v4-pro"})
           or ((vendor, host) == ("alibaba-cn", "dashscope.aliyuncs.com")
               and model in {"deepseek-v4.1-flash", "deepseek-v4.1-flash-1017"}
               and capabilities.get("region") in (None, "", "cn-beijing"))):
@@ -254,11 +304,26 @@ def official_price_entries(vendor: str | None, model_id: str, base_url: str | No
         conditions = {"time_zone": "Asia/Shanghai", "peak_multiplier": "2", "require_cache_read_usage": True}
         if vendor == "deepseek":
             conditions.update(peak_windows=["09:00-12:00", "14:00-18:00"], peak_weekdays=list(range(5)),
-                peak_excluded_dates=list(capabilities.get("billing_holidays") or []),
-                holiday_calendar_years=list(capabilities.get("billing_holiday_calendar_years") or []),
+                peak_excluded_dates=sorted(set(_HOLIDAYS_2027 + list(capabilities.get("billing_holidays") or []))),
+                holiday_calendar_years=sorted({2026, 2027, *(capabilities.get("billing_holiday_calendar_years") or [])}),
                 require_holiday_calendar=True)
         else:
             conditions.update(peak_windows=["08:00-22:00"])
-        add("1", "4", "0.02" if updated else None, currency="CNY", source=DS if vendor == "deepseek" else QWEN,
-            conditions=conditions, effective="2026-11-11" if updated else None)
+        pro = model == "deepseek-v4-pro"
+        if vendor == "deepseek" and capabilities.get("billing_currency") == "USD":
+            rates = ("0.66", "1.98", "0.022") if pro else ("0.15", "0.6", "0.003")
+            add(*rates, source=DS, conditions=conditions, effective="2026-11-11")
+        else:
+            rates = ("4.5", "13.5", "0.15") if pro else ("1", "4", "0.02" if updated else None)
+            add(*rates, currency="CNY", source="https://api-docs.deepseek.com/zh-cn/quick_start/pricing"
+                if vendor == "deepseek" else QWEN, conditions=conditions, effective="2026-11-11" if updated else None)
+        if vendor == "deepseek":
+            items[-1].update(as_of="2026-12-20")
     return items
+
+
+def reviewed_catalog(now: datetime) -> list[dict[str, Any]]:
+    models = ["gpt-6.3-astra", "gpt-5.6-sol", "claude-sonnet-4-6", "claude-opus-5-5",
+              "claude-haiku-5-5", "gemini-3.1-pro-preview", "deepseek-v4-pro", *sorted(_DEEPSEEK_FLASH)]
+    return [item for name in models for caps in ([{}, {"billing_currency": "USD"}] if name.startswith("deepseek-") else [{}])
+            for item in official_price_entries(model_origin(name)[0], name, None, caps, now, model_default=True)]

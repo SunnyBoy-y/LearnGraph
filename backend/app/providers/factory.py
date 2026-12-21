@@ -11,9 +11,7 @@ from app.core.config import Settings
 from app.core.secret_store import SecretStoreUnavailable, secret_store_from_settings
 from app.domain.models import (
     ProviderConfig,
-    ProviderSecret,
     Workspace,
-    WorkspaceSetting,
 )
 from app.domain.settings import FUNCTIONAL_MODEL_DEFAULTS_SETTING_KEY
 from app.providers.local.memory import LocalWorkspaceMemoryProvider
@@ -32,7 +30,6 @@ from app.providers.catalog import (
     provider_type_spec,
 )
 from app.providers.host_service_resolver import (
-    is_loopback_url,
     HOST_BRIDGE_TOKEN_HEADER,
     is_loopback_url,
     read_bridge_token,
@@ -147,11 +144,12 @@ from app.providers.remote.memory import (
     mem0_entity_id,
 )
 from app.providers.provider_plan_cache import (
+    ProviderRowSnapshot,
     cached_first_provider_row,
     cached_provider_rows,
     cached_secret_for_provider,
     cached_workspace_setting_value,
-    invalidate_provider_plan_cache,
+    invalidate_provider_plan_cache as invalidate_provider_plan_cache,
 )
 from app.services.provider_secrets import (
     ProviderSecretRevoked,

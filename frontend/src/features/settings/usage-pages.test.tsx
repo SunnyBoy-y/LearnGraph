@@ -278,6 +278,20 @@ describe("UsagePage information architecture", () => {
     });
   });
 
+  it("backfills the filtered anomaly set across pages and refreshes totals", async () => {
+    const post = vi.spyOn(apiClient, "post").mockResolvedValue({
+      updated: 3, USD: 2, CNY: 1, missing_price: 4, missing_usage: 1,
+    });
+    renderUsagePage("/w/ws-usage-test/settings/models?tab=usage&usage_view=events");
+    await userEvent.click(await screen.findByRole("tab", { name: /缺失币种/ }));
+    await userEvent.click(screen.getByRole("button", { name: "一键补齐官方价格" }));
+    expect(await screen.findByText(/已补算 3 条/)).toBeInTheDocument();
+    expect(post).toHaveBeenCalledWith("/usage/prices/backfill", undefined, expect.objectContaining({
+      query: { archived: "exclude", unknown_currency: true, currency: "USD" },
+    }));
+    expect(vi.mocked(apiClient.get).mock.calls.filter(([path]) => path === "/usage/summary").length).toBeGreaterThan(1);
+  });
+
   it("limits cache ratios to reported input and distinguishes missing writes from zero", async () => {
     renderUsagePage();
     const section = within(await screen.findByLabelText("缓存命中"));

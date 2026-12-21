@@ -54,7 +54,8 @@ def test_budgets_are_independent_and_atomic(client, register_user):
     _, workspace, provider = setup_native(register_user)
     with SessionLocal() as db:
         billing = BillingService(db, workspace, "test")
-        usd = billing.create_budget_policy(name="USD", currency="USD", hard_limit="0.1")
+        # Each reservation covers the most expensive input rate (cache writes at 0.3/M).
+        usd = billing.create_budget_policy(name="USD", currency="USD", hard_limit="0.3")
         billing.create_budget_policy(name="CNY", currency="CNY", hard_limit="0")
         assert len(billing.list_budget_policies()) == 2
         with pytest.raises(AppError) as failure:
@@ -78,8 +79,8 @@ def test_budgets_are_independent_and_atomic(client, register_user):
     with SessionLocal() as db:
         billing = BillingService(db, workspace, "test")
         status = billing.budget_statuses(currency="USD")[0]
-        assert status["spent_amount"] == "0" and status["reserved_amount"] == "0.06"
-        assert status["remaining_amount"] == "0.04"
+        assert status["spent_amount"] == "0" and status["reserved_amount"] == "0.18"
+        assert status["remaining_amount"] == "0.12"
         billing.release_reservation(next(item for item in outcomes if not isinstance(item, str)))
         assert billing.budget_statuses(currency="USD")[0]["reserved_amount"] == "0"
 
@@ -90,7 +91,7 @@ def test_unknown_is_not_zero_and_provider_report_currency_is_retained(client, re
         billing = BillingService(db, workspace, "test")
         decision = quote(billing, provider)
         event = billing.record_usage(decision, input_tokens=0, output_tokens=0, attempt=1, usage_reported=False)
-        assert event.cost_amount is None and event.reserved_amount == "0.1"
+        assert event.cost_amount is None and event.reserved_amount == "0.3"
         billing.create_budget_policy(name="cap", currency="USD", hard_limit="10")
         with pytest.raises(AppError) as failure:
             quote(billing, provider)
@@ -130,7 +131,7 @@ def test_interrupted_calls_and_expired_leases_remain_unknown(client, register_us
         first_id = first.reservation_id
     with SessionLocal() as db:
         event = db.get(UsageEvent, first_id)
-        assert event.record_stage == "settled" and event.cost_amount is None and event.reserved_amount == "0.1"
+        assert event.record_stage == "settled" and event.cost_amount is None and event.reserved_amount == "0.3"
         billing = BillingService(db, workspace, "test")
         second = billing.preflight_model_call(provider_id=provider, model_id="exact", feature="chat", remote_capability=True,
             estimated_input_tokens=1000000, estimated_output_tokens=0, durable_reservation=True)
@@ -139,7 +140,7 @@ def test_interrupted_calls_and_expired_leases_remain_unknown(client, register_us
         assert BillingService.reconcile_expired(db) == 1
         assert BillingService.reconcile_expired(db) == 0
         summary = UsageService(db, workspace).summary(currency="USD")
-        assert summary.cost_amount == "0" and summary.unpriced_events == 2 and summary.reserved_amount == "0.2"
+        assert summary.cost_amount == "0" and summary.unpriced_events == 2 and summary.reserved_amount == "0.6"
         billing.record_usage(second, input_tokens=100000, output_tokens=0, attempt=1)
         summary = UsageService(db, workspace).summary(currency="USD")
         assert summary.cost_amount == "0.01" and summary.unpriced_events == 1 and summary.attempts == 2
@@ -307,8 +308,9 @@ def test_network_price_updates_new_calls_and_keeps_manual_prices_and_history(cli
         assert billing.list_manual_prices("USD")[0]["input_per_million"] == "0.123456789"
 
     catalog = client.get("/api/v1/usage/price-catalog?currency=USD", headers=auth_headers(token, workspace)).json()
-    assert len(catalog) == 1 and catalog[0]["source"] == "models_dev"
-    assert catalog[0]["native_input_per_million"] == "3"
+    synced = [item for item in catalog if item["source"] == "models_dev"]
+    assert len(synced) == 1 and synced[0]["native_input_per_million"] == "3"
+    assert {item["native_input_per_million"] for item in catalog if item["model_id"] == "gpt-6.3-astra"} == {"8", "16"}
 
 
 def test_missing_models_dev_price_never_reuses_an_old_automatic_tariff(client, register_user, monkeypatch):

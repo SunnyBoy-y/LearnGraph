@@ -89,6 +89,7 @@ export function formatCostStatus(status: string): string {
 }
 
 export function formatAmountSource(source: string): string {
+  if (source === "sub2api") return "Sub2API 上游";
   if (source === "workspace_manual") return "手动价格";
   if (source === "provider_reported") return "服务商回报";
   if (source === "non_billable") return "本地免计费";

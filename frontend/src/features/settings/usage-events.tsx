@@ -3,7 +3,8 @@ import { useMemo, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Download, Info } from "lucide-react";
 
-import type { UsageFilters } from "@/api/usage";
+import type { UsageFilters, UsageScope } from "@/api/usage";
+import { BackfillPrices } from "./usage-prices";
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,6 +48,7 @@ import {
 export type EventAnomalyMode = "all" | "unpriced" | "unknown_currency";
 
 export function UsageEventsPanel({
+  scope,
   currency,
   onCurrencyChange,
   filters,
@@ -74,6 +76,7 @@ export function UsageEventsPanel({
   unknownCurrencyCount,
   onOpenCatalog,
 }: {
+  scope: UsageScope;
   currency: BillingCurrency;
   onCurrencyChange: (next: BillingCurrency) => void;
   filters: UsageFilters;
@@ -235,15 +238,13 @@ export function UsageEventsPanel({
             <Info className="size-3.5 shrink-0" />
             <span>
               {anomalyMode === "unpriced"
-                ? "这些调用缺少单价或完整用量。已预留的金额可在详情中查看。"
-                : "这些记录缺少明确币种。可核对历史账单，或为后续调用配置价格。"}
+                ? "当前范围内的缺价记录可按调用时间补算。用量不完整的记录仍待核实。"
+                : "按当前价格补算筛选范围内的缺失记录，费用按原币种统计。"}
             </span>
           </div>
-          {anomalyMode === "unpriced" && canManage ? (
-            <Button onClick={() => onOpenCatalog()} size="xs" type="button" variant="outline">
-              前往价格配置
-            </Button>
-          ) : null}
+          {canManage && <BackfillPrices key={JSON.stringify([anomalyMode, filters, archived, currency])}
+            scope={scope} filters={{ ...filters, archived, unknown_currency: anomalyMode === "unknown_currency" }}
+            onUpdated={() => onPageChange(0)} />}
         </div>
       ) : null}
 
@@ -361,14 +362,14 @@ function EventTable({
                       </span>
                     ) : null}
                   </div>
-                  <p className="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">
+                  <p className="mt-0.5 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
                     {row.model_id}
                   </p>
                 </td>
                 <td className="p-3">
                   <span title={row.feature}>{featureLabel}</span>
                   {row.attempt > 1 ? (
-                    <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                    <span className="mt-0.5 block whitespace-nowrap text-[11px] text-muted-foreground">
                       {translateUi("第", "No. ")} {row.attempt} {translateUi("次尝试", " attempts")}
                     </span>
                   ) : null}
@@ -527,6 +528,16 @@ function EventDetailDialog({
               <dd className="text-muted-foreground">
                 {formatAmountSource(event.amount_source)}（{event.amount_source}）
               </dd>
+              {Boolean(event.pricing_snapshot?.backfilled_at) && <dd>历史补算</dd>}
+              {(() => {
+                const rule = event.pricing_snapshot?.tariff_conditions as Record<string, unknown> | undefined;
+                return rule && <dd>{[
+                  rule.model_default && `模型默认价 · ${rule.catalog_provider_key}`,
+                  rule.group_name && `分组 ${rule.group_name}`,
+                  rule.time_band && (rule.time_band === "peak" ? "高峰" : "空闲"),
+                  rule.context_tier && (rule.context_tier === "long" ? "长上下文" : "短上下文"),
+                ].filter(Boolean).join(" · ")}</dd>;
+              })()}
             </div>
             <div>
               <dt className="text-muted-foreground">输入 / 缓存读 / 缓存写</dt>

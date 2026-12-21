@@ -16,11 +16,12 @@ from app.core.money import amount_text, currency_code, decimal_amount, exact_mon
 from app.domain.models import BudgetAlert, BudgetPolicy, PriceVersion, ProviderConfig, UsageEvent, Workspace, utc_now
 from app.providers.models_dev import model_price_entries
 from app.providers import litellm_prices
-from app.services.pricing_catalog import official_price_entries
+from app.services.pricing_catalog import model_origin, official_price_entries
 from app.repositories.audit import AuditRepository
 from app.repositories.domain import BudgetAlertRepository, BudgetPolicyRepository, PriceVersionRepository, UsageRepository
 
 MANUAL_PRICE_SOURCE = "workspace_manual"
+SUB2API_SOURCE = "sub2api"
 
 
 @dataclass(slots=True)
@@ -680,23 +681,41 @@ class BillingService:
             and self._conditions_match(price.conditions or {}, None, provider)
             and not (price.conditions or {}).get("native_unpriced")]
 
-    def _freeze_tariffs(self, provider: ProviderConfig, model_id: str, feature: str, now: datetime) -> tuple[list[dict[str, Any]], str | None]:
+    def _freeze_tariffs(self, provider: ProviderConfig, model_id: str, feature: str, now: datetime, *,
+                        backfill: bool = False, event_currency: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
         capabilities = provider.capabilities or {}
+        if backfill and event_currency:
+            capabilities = {**capabilities, "billing_currency": event_currency}
         declared = capabilities.get("billing_currency")
         vendor = self._provider_catalog_key(provider)
         official = official_price_entries(vendor, model_id, provider.base_url, capabilities, now)
+        origin, name = model_origin(model_id)
+        if not official and vendor and vendor == origin:
+            official = official_price_entries(origin, name, None, capabilities, now, model_default=True)
         catalog = model_price_entries(model_id, provider_key=vendor) if vendor else []
         def eligible(currency: str, conditions: dict[str, Any]) -> bool:
             return (not declared or currency == currency_code(declared)) and self._conditions_match(conditions, None, provider)
         official, catalog = ([item for item in group if eligible(item["currency"], item["conditions"])]
                              for group in (official, catalog))
         standard = all(capabilities.get(key) in (None, "", "standard") for key in ("billing_tier", "deployment", "plan", "mode"))
-        if vendor and standard and not official and not catalog and (not declared or currency_code(declared) == "USD"):
-            catalog = litellm_prices.snapshot()["index"].get((vendor, model_id), [])
+        if standard and not official and not catalog:
+            if vendor and (not declared or currency_code(declared) == "USD"):
+                catalog = litellm_prices.snapshot()["index"].get((vendor, model_id), [])
+            if origin and not catalog:
+                defaults = official_price_entries(origin, name, None, capabilities, now, model_default=True)
+                if not defaults:
+                    defaults = model_price_entries(name, provider_key=origin)
+                if not defaults:
+                    defaults = litellm_prices.snapshot()["index"].get((origin, name), [])
+                catalog = [
+                    {**item, "conditions": {**item["conditions"], "model_default": True, "origin_model": name}}
+                    for item in defaults if eligible(item["currency"], item["conditions"])
+                ]
         persisted = self._matching_prices(provider, model_id, feature, now)
-        manual = [price for price in persisted if price.source == MANUAL_PRICE_SOURCE and eligible(price.currency, price.conditions or {})]
+        overrides = [price for price in persisted if price.source in (MANUAL_PRICE_SOURCE, SUB2API_SOURCE)
+                     and eligible(price.currency, price.conditions or {})]
         boundaries = {0}
-        for conditions in [*(price.conditions or {} for price in manual), *(item["conditions"] for item in official + catalog)]:
+        for conditions in [*(price.conditions or {} for price in overrides), *(item["conditions"] for item in official + catalog)]:
             if conditions.get("min_input_tokens") is not None:
                 boundaries.add(int(conditions["min_input_tokens"]))
             if conditions.get("max_input_tokens") is not None:
@@ -706,9 +725,9 @@ class BillingService:
         currencies = set()
         for index, start in enumerate(starts):
             maximum = starts[index + 1] - 1 if index + 1 < len(starts) else None
-            overrides = [price for price in manual if self._conditions_match(price.conditions or {}, start)]
-            if overrides:
-                price = self._select_manual_price(overrides, model_id, feature)
+            matching = [price for price in overrides if self._conditions_match(price.conditions or {}, start)]
+            if matching:
+                price = self._select_manual_price(matching, model_id, feature)
             else:
                 choices = [item for item in official if self._conditions_match(item["conditions"], start)]
                 if not choices:
@@ -720,7 +739,7 @@ class BillingService:
                 price = self._seed_default_catalog_price(provider.id, model_id, feature, now, choices[0], persisted)
             conditions = dict(price.conditions or {})
             currencies.add(price.currency)
-            multiplier = self._price_multiplier(price, now)
+            multiplier = "1" if backfill else self._price_multiplier(price, now)
             if multiplier is None:
                 continue
             tariffs.append({"minimum": start, "maximum": maximum, "rates": dict(
@@ -731,12 +750,111 @@ class BillingService:
                 fixed_per_call=price.fixed_per_call, rates_by_unit=dict(price.rates_by_unit or {}),
                 token_multiplier=conditions.get("token_multiplier", "1"),
                 price_multiplier=amount_text(multiplier), tariff_conditions={**conditions,
-                    "time_band": ("peak" if decimal_amount(multiplier) != 1 else "off_peak") if conditions.get("peak_windows") else None,
-                    "pricing_time_basis": "preflight"},
+                    "time_band": ("peak" if decimal_amount(multiplier) != 1 else "off_peak")
+                        if conditions.get("peak_windows") or conditions.get("time_rules") else None,
+                    "pricing_time_basis": "event" if backfill else "preflight"},
             )})
         if len(currencies) > 1:
             raise AppError(409, "pricing_currency_ambiguous", "Select the provider's native billing currency before execution")
         return tariffs, next(iter(currencies), None)
+
+    @exact_money
+    def backfill_prices(self, *, currency: str | None = None, provider_id: str | None = None,
+                        model_id: str | None = None, feature: str | None = None,
+                        start_at: datetime | None = None, end_at: datetime | None = None,
+                        archived: str = "include", unknown_currency: bool = False) -> dict[str, int]:
+        """Apply current tariffs to missing amounts only, using the original request time."""
+        if start_at and end_at and self._as_utc(start_at) >= self._as_utc(end_at):
+            raise AppError(422, "invalid_usage_period", "Period start must precede its exclusive end")
+        self._lock_budget()
+        now = utc_now()
+        statement = self.usage.query().where(UsageEvent.record_stage == "settled",
+            UsageEvent.cost_amount.is_(None), UsageEvent.cost_status != "non_billable")
+        for name, value in (("provider_id", provider_id), ("model_id", model_id), ("feature", feature)):
+            if value:
+                statement = statement.where(getattr(UsageEvent, name) == value)
+        if unknown_currency:
+            statement = statement.where(UsageEvent.currency.is_(None))
+        elif currency:
+            statement = statement.where(UsageEvent.currency == currency)
+        if archived == "exclude":
+            statement = statement.where(UsageEvent.archived_at.is_(None))
+        elif archived == "only":
+            statement = statement.where(UsageEvent.archived_at.is_not(None))
+        if start_at:
+            statement = statement.where(UsageEvent.created_at >= self._as_utc(start_at))
+        if end_at:
+            statement = statement.where(UsageEvent.created_at < self._as_utc(end_at))
+        providers = {p.id: p for p in self.db.scalars(select(ProviderConfig).where(
+            ProviderConfig.workspace_id == self.workspace_id, ProviderConfig.remote_capability.is_(True)))}
+        counts = {"updated": 0, "USD": 0, "CNY": 0, "missing_usage": 0, "missing_price": 0}
+        price_cache = {}
+        for event in self.db.scalars(statement.execution_options(yield_per=300)):
+            snapshot, units = event.pricing_snapshot or {}, event.usage_units or {}
+            inp, out = event.input_tokens, event.output_tokens
+            read, write = event.cached_input_tokens, event.cache_creation_input_tokens
+            if (event.cost_status not in ("unpriced", "unpriced_units", "legacy_unknown")
+                    or snapshot.get("usage_reported") is False or snapshot.get("provider_report_issue")
+                    or units.get("cost_amount") is not None or units.get("cache_conflict")
+                    or units.get("cache_status") == "invalid" or min(inp, out, read, write) < 0
+                    or read + write > inp or not inp + out or event.total_tokens not in (0, inp + out)
+                    or units.get("uncached_input_tokens", inp - read - write) != inp - read - write
+                    or units.get("cached_input_tokens", read) != read
+                    or units.get("cache_creation_input_tokens", write) != write):
+                counts["missing_usage"] += 1
+                continue
+            key = event.provider_id, event.model_id, event.feature, event.currency
+            provider = providers.get(event.provider_id)
+            if not provider or event.currency not in (None, "USD", "CNY"):
+                counts["missing_price"] += 1
+                continue
+            if key not in price_cache:
+                try:
+                    price_cache[key] = self._freeze_tariffs(provider, event.model_id, event.feature, now,
+                        backfill=True, event_currency=event.currency)[0]
+                except AppError as exc:
+                    if exc.code != "pricing_currency_ambiguous":
+                        raise
+                    price_cache[key] = []
+            quote = BillingQuote(event.provider_id, event.model_id, event.feature, True, event.currency,
+                                 tariffs=price_cache[key]).for_input(inp)
+            conditions = quote.tariff_conditions
+            if not quote.price_version_id or (event.currency and quote.currency != event.currency):
+                counts["missing_price"] += 1
+                continue
+            if conditions.get("require_cache_read_usage") and inp and not read and "cached_input_tokens" not in units:
+                counts["missing_usage"] += 1
+                continue
+            when = self._as_utc(event.created_at)
+            factor = self._time_multiplier(conditions, when)
+            effective = conditions.get("rule_effective_date")
+            if factor is None or (effective and (when + timedelta(hours=8)).date().isoformat() < effective):
+                counts["missing_price"] += 1
+                continue
+            quote.price_multiplier = factor
+            if conditions.get("time_band"):
+                conditions = {**conditions, "time_band": "peak" if decimal_amount(factor) != 1 else "off_peak"}
+            parts = self._cost_components(quote, inp, out, read, write, units)
+            if parts is None:
+                counts["missing_price"] += 1
+                continue
+            event.cost_amount, event.currency = sum_amounts(parts.values()), quote.currency
+            event.cost_status, event.amount_source = "priced", quote.source.split(":", 1)[0]
+            event.price_version_id, event.reserved_amount = quote.price_version_id, None
+            event.pricing_snapshot = {**snapshot, **{name: getattr(quote, name) for name in (
+                "price_version_id", "source", "currency", "price_multiplier", "token_multiplier",
+                "input_per_million", "output_per_million", "cached_input_per_million",
+                "cache_write_per_million", "cache_write_rates", "fixed_per_call", "rates_by_unit")},
+                "tariff_conditions": conditions, "ordinary_input_tokens": inp - read - write,
+                "cost_components": parts, "backfilled_at": now.isoformat(),
+                "previous_price_version_id": snapshot.get("price_version_id")}
+            counts["updated"] += 1
+            counts[quote.currency] += 1
+        if counts["updated"]:
+            self.audit.record(actor_id=self.actor_id, action="usage.prices.backfilled",
+                resource_type="workspace", resource_id=self.workspace_id, details=counts)
+        self.db.commit()
+        return counts
 
     @staticmethod
     def _select_manual_price(candidates: list[PriceVersion], model_id: str, feature: str) -> PriceVersion:
@@ -827,7 +945,18 @@ class BillingService:
 
     @staticmethod
     def _price_multiplier(price: PriceVersion, now: datetime) -> Any:
-        conditions = price.conditions or {}
+        return BillingService._time_multiplier(price.conditions or {}, now)
+
+    @staticmethod
+    def _time_multiplier(conditions: dict[str, Any], now: datetime) -> str | None:
+        if conditions.get("time_rules"):
+            result = Decimal(1)
+            for rule in conditions["time_rules"]:
+                factor = BillingService._time_multiplier(rule, now)
+                if factor is None:
+                    return None
+                result *= decimal_amount(factor)
+            return amount_text(result)
         windows = conditions.get("peak_windows") or []
         if windows:
             from zoneinfo import ZoneInfo
@@ -835,13 +964,15 @@ class BillingService:
             weekdays = conditions.get("peak_weekdays")
             if weekdays is not None and local.weekday() not in weekdays:
                 return "1"
-            minute = local.hour*60 + local.minute
+            def seconds(clock: str) -> int:
+                hour, minute, *second = map(int, clock.split(":"))
+                return hour * 3600 + minute * 60 + (second[0] if second else 0)
+
+            current = local.hour * 3600 + local.minute * 60 + local.second
             for window in windows:
                 start, end = str(window).split("-", 1)
-                sh, sm = map(int, start.split(":"))
-                eh, em = map(int, end.split(":"))
-                first, last = sh*60+sm, eh*60+em
-                if (first <= minute < last) if first <= last else (minute >= first or minute < last):
+                first, last = seconds(start), seconds(end)
+                if (first <= current < last) if first <= last else (current >= first or current < last):
                     if local.date().isoformat() in conditions.get("peak_excluded_dates", []):
                         return "1"
                     if conditions.get("require_holiday_calendar") and local.year not in conditions.get("holiday_calendar_years", []):

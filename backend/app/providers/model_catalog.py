@@ -24,6 +24,21 @@ MODEL_CONTEXT_DEFAULTS: dict[str, dict[str, Any]] = {
         "supports_structured_output": True,
         "source_url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
     },
+    "gpt-6.2-sol": {
+        "context_window_tokens": 500_000,
+        "max_output_tokens": 128_000,
+        "supports_image_input": True,
+        "supports_audio_input": True,
+        "supports_structured_output": True,
+        "source_url": "https://developers.openai.com/api/docs/models",
+    },
+    "gpt-6.2-astra": {
+        "context_window_tokens": 272_000,
+        "max_output_tokens": 128_000,
+        "supports_image_input": True,
+        "supports_structured_output": True,
+        "source_url": "https://developers.openai.com/api/docs/models",
+    },
     "deepseek-v4-flash": {
         "context_window_tokens": 1_000_000,
         "max_output_tokens": 384_000,
