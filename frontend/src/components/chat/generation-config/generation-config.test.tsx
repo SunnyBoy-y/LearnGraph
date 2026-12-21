@@ -117,6 +117,20 @@ function MenuHarness({
 }
 
 describe("unified GenerationConfigMenu & ModelSelector", () => {
+  it("selects ACP models by their real ID while searching the reported display name", async () => {
+    const onModelChange = vi.fn();
+    const user = userEvent.setup();
+    render(<GenerationConfigMenu open onOpenChange={vi.fn()} modelOnly
+      trigger={<button>模型菜单</button>}
+      groups={[{ id: 'acp:agent-1', label: 'ACP · 本机代理', models: [{ id: 'opaque-model-42', label: '中文学习模型' }] }]}
+      providerId="acp:agent-1" modelId="opaque-model-42" responseMode="fast"
+      thinkingMode="off" thinkingModes={[]} supportsAgent={false}
+      onModelChange={onModelChange} onModeChange={vi.fn()} onThinkingChange={vi.fn()} />);
+    await user.type(screen.getByRole('textbox', { name: '搜索模型' }), '中文学习');
+    await user.click(screen.getByRole('menuitemradio', { name: '中文学习模型' }));
+    expect(onModelChange).toHaveBeenCalledWith('acp:agent-1', 'opaque-model-42');
+    expect(screen.queryByText('响应模式')).not.toBeInTheDocument();
+  });
   it("groups models by provider without repeating provider/protocol labels and shows image icon tooltip", async () => {
     const onManageModels = vi.fn();
     const user = userEvent.setup();

@@ -6,8 +6,8 @@ import { listSessionMessages, listSessions, listSettings, streamSessionMessage }
 import { listProviders, discoverProviderModels } from "@/api/providers";
 import { renderWithProviders } from "@/test/render";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { Session } from "@/types/sessions";
-import { RailConversationComposer } from "./rail-conversation";
+import type { Message, Session } from "@/types/sessions";
+import { RailConversationComposer, RailConversationMessage } from "./rail-conversation";
 import { SideConversationRail } from "./right-rail-panels";
 import { searchStickers } from "@/api/stickers";
 
@@ -67,6 +67,14 @@ describe("side conversation picker", () => {
 });
 
 describe("shared rail composer", () => {
+  it("shows a stopped ACP response as cancelled instead of an unclassified error", () => {
+    const message = { id: 'cancelled-acp', workspace_id: 'ws-1', session_id: 'side-1',
+      role: 'assistant', content: '已生成的部分回答', status: 'cancelled', parts: [],
+      provider_trace: { transport: 'acp' } } as Message;
+    renderWithProviders(<RailConversationMessage message={message} />);
+    expect(screen.getByText('生成已取消，可以重新生成。')).toBeInTheDocument();
+    expect(screen.queryByText('本次回答未能完成')).not.toBeInTheDocument();
+  });
   it("inserts emoji at the current selection", async () => {
     const onChange = vi.fn();
     renderWithProviders(<TooltipProvider><RailConversationComposer value="前后" onChange={onChange} onSubmit={vi.fn()} onStop={vi.fn()} busy={false} onSelectSticker={vi.fn()} label="表情输入" placeholder="输入" sendLabel="发送" /></TooltipProvider>);

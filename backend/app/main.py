@@ -238,6 +238,8 @@ async def lifespan(app: FastAPI):
         balance_stop.set()
         await balance_task
         await close_embedded_runtime(app)
+        from app.services.acp import acp_supervisor
+        await acp_supervisor().shutdown_all()
         if durable_queue_stop is not None:
             durable_queue_stop.set()
             await asyncio.gather(*durable_queue_tasks)

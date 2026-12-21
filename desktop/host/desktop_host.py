@@ -125,6 +125,15 @@ class DesktopBoundary:
             )
             response.set_cookie(COOKIE, self.cookie, httponly=True, samesite="strict")
             return await response(scope, receive, send)
+        if (
+            scope["type"] == "http"
+            and path == "/api/v1/acp/mcp"
+            and req.headers.get("host") == self.authority
+        ):
+            from app.services.acp.internal_mcp import is_valid_acp_mcp_token
+            if is_valid_acp_mcp_token(req.headers.get("authorization")):
+                return await self.app(scope, receive, send)
+            return await reject(reason="invalid_acp_mcp_token")
         received_cookie = req.cookies.get(COOKIE, "")
         if not secrets.compare_digest(received_cookie.encode(), self.cookie.encode()):
             return await reject(reason="cookie_missing" if not received_cookie else "cookie_mismatch")

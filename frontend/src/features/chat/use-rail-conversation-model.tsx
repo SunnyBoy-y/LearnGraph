@@ -1,12 +1,12 @@
 import { tx as translateUi } from '@/lib/i18n'
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { ChevronDown } from "lucide-react";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { discoverProviderModels, listProviders } from "@/api/providers";
 import { GenerationConfigMenu } from "@/components/chat/generation-config";
-import { buildModelSelectorGroups } from "@/lib/generation-config";
+import { buildModelSelectorGroups, type ModelSelectorGroup } from "@/lib/generation-config";
 import {
   capabilityThinkingModes,
   modelSupportsAgent,
@@ -30,6 +30,15 @@ export function useRailConversationModel(
   prefsSessionId: string,
   sessionId?: string,
   snapshot?: Record<string, unknown>,
+  externalModels?: {
+    groups: readonly ModelSelectorGroup[];
+    providerId: string;
+    modelId: string;
+    active: boolean;
+    busy: boolean;
+    onSelect: (providerId: string, modelId: string) => Promise<boolean>;
+    extraContent?: ReactNode;
+  },
 ) {
   const navigate = useNavigate();
   const snapshotPrefs = prefsFromModelSnapshot(snapshot ?? {});
@@ -258,9 +267,11 @@ export function useRailConversationModel(
         side="top"
         layout="submenu"
         contentClassName="chat-model-menu"
-        groups={modelGroups}
-        providerId={activeProvider?.id ?? ""}
-        modelId={selectedModel?.id ?? ""}
+        groups={[...modelGroups, ...(externalModels?.groups ?? [])]}
+        providerId={externalModels?.active ? externalModels.providerId : activeProvider?.id ?? ""}
+        modelId={externalModels?.active ? externalModels.modelId : selectedModel?.id ?? ""}
+        modelOnly={externalModels?.active}
+        extraContent={externalModels?.extraContent}
         responseMode={responseMode}
         thinkingMode={effectiveThinkingMode}
         thinkingModes={thinkingModes}
@@ -268,11 +279,12 @@ export function useRailConversationModel(
         thinkingRequired={thinkingRequired}
         modelError={Boolean(discoveredModels?.isError)}
         onModelChange={(providerId, modelId) => {
-          setSelectedProviderId(providerId);
-          setSelectedModelId(modelId);
-          if (sessionId) {
-            persistComposerPrefs(sessionId, { providerId, modelId });
-          }
+          void (async () => {
+            if (externalModels && !(await externalModels.onSelect(providerId, modelId))) return;
+            setSelectedProviderId(providerId);
+            setSelectedModelId(modelId);
+            if (sessionId) persistComposerPrefs(sessionId, { providerId, modelId });
+          })();
         }}
         onModeChange={setMode}
         onThinkingChange={handleThinkingChange}
@@ -287,12 +299,16 @@ export function useRailConversationModel(
           <PromptInputButton
             aria-label={translateUi("选择响应模式、思考力度和模型", "Select response mode, reasoning effort and model")}
             className="chat-composer__mode"
-            disabled={!modelProviders.length}
+            disabled={(!modelProviders.length && !externalModels?.groups.length) || externalModels?.busy}
             tooltip={translateUi("生成配置", "Generation settings")}
             type="button"
           >
             <span>
-              {responseMode === "fast"
+              {externalModels?.active
+                ? externalModels.modelId === '__acp_default__'
+                  ? translateUi("代理默认模型", "Agent default model")
+                  : externalModels.modelId
+                : responseMode === "fast"
                 ? translateUi("极速", "Fast")
                 : thinkingLabels[effectiveThinkingMode]}
             </span>

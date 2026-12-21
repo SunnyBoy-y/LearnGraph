@@ -2,6 +2,7 @@ import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n';
 import { normalizeLiveShellOutput } from "@/features/chat/live-shell-output";
 import { webActivityLabel } from "@/lib/web-activity";
 import { useEffect, useRef, useState } from "react";
+import { ACPToolContent, hasACPToolContent } from "@/features/acp/acp-tool-content";
 import { DocumentScanProgress } from "@/components/chat/document-scan-progress";
 import type { DocumentScanState } from "@/api/files";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
@@ -272,6 +273,7 @@ export function ToolCallPart({
         {open ? (
           <>
             <ToolInput input={toolInput} />
+            <ACPToolContent data={part.data} />
             {isAwaitingResult ? (
               <p
                 aria-live="polite"
@@ -280,7 +282,10 @@ export function ToolCallPart({
               >
                 {translateUi("正在等待工具结果…", "Waiting for tool result…")}
               </p>
-            ) : (
+            ) : hasACPToolContent(part.data) &&
+              part.status !== "failed" &&
+              part.data?.output === undefined &&
+              !content ? null : (
               <ToolOutput
                 errorText={
                   part.status === "failed"

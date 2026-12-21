@@ -10,6 +10,19 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "agent-client-protocol"
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "pydantic-core" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/1b/36/d3b373c96fbfe5dd76ad70b25826b2017cf5ffe61df2a19d85e5947c0d0c/agent_client_protocol-1.1.0.tar.gz", hash = "sha256:1ef6932a0d95aed6bed4fc9680ce78f3d552780b7fe4704722a177a1ea445040", size = 204148, upload-time = "2026-11-26T00:49:55.969Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a9/d1/2566083a7bd351a19a68c767974167271c4cdb754443c3137fe14653deb2/agent_client_protocol-1.1.0-py3-none-any.whl", hash = "sha256:41c0860f28eee5dcc32c1e22d451008eb8280872dad5f938360a252021e52fd1", size = 134977, upload-time = "2026-11-26T00:49:54.504Z" },
+]
+
+[[package]]
 name = "aiofiles"
 version = "25.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1482,6 +1495,7 @@ name = "learngraph-backend"
 version = "0.8.5"
 source = { editable = "." }
 dependencies = [
+    { name = "agent-client-protocol" },
     { name = "argon2-cffi" },
     { name = "croniter" },
     { name = "cryptography" },
@@ -1548,6 +1562,7 @@ voice = [
 
 [package.metadata]
 requires-dist = [
+    { name = "agent-client-protocol", specifier = ">=1.1.0" },
     { name = "argon2-cffi", specifier = ">=23,<25" },
     { name = "beautifulsoup4", marker = "extra == 'desktop-skills'", specifier = ">=4.13.5,<5" },
     { name = "croniter", specifier = ">=6,<7" },

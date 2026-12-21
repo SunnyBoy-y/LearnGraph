@@ -21,6 +21,7 @@ import {
 
 export interface ModelSelectorOption {
   id: string;
+  label?: string;
   remote?: boolean;
   capabilities?: ProviderModel["capabilities"];
 }

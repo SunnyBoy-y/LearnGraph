@@ -188,7 +188,9 @@ export function RailConversationMessage({
           ) : (
             <RailMessageContent message={message} onAction={onAction} thinkingChainDefaultOpen={thinkingChainDefaultOpen} interactive={interactive} renderPartAccessory={renderPartAccessory} />
           )}
-          {failureError ? (
+          {message.status === "cancelled" && message.provider_trace?.transport === "acp" ? (
+            <p role="status" className="my-2 text-xs text-muted-foreground">{translateUi("生成已取消，可以重新生成。", "Generation canceled. You can regenerate.")}</p>
+          ) : failureError ? (
             <TurnErrorNotice
               busy={retryPending}
               error={failureError}

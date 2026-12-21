@@ -643,6 +643,13 @@ def _queued_turn_leases(connection: Connection) -> None:
             connection.exec_driver_sql(f'ALTER TABLE queued_chat_turns ADD COLUMN {name} {type_sql}')
 
 
+def _acp_tables(connection: Connection) -> None:
+    from app.domain.acp_models import ACPAgentConfig, ACPSessionBinding
+
+    ACPAgentConfig.__table__.create(bind=connection, checkfirst=True)
+    ACPSessionBinding.__table__.create(bind=connection, checkfirst=True)
+
+
 MIGRATIONS = (
     SchemaMigration("0001_memory_foundation", "Create event-store FTS projection", _memory_foundation),
     SchemaMigration(
@@ -803,6 +810,7 @@ MIGRATIONS = (
         _mcp_connection_settings,
     ),
     SchemaMigration("v1.32.0", "Queued chat request fingerprints and dispatch leases", _queued_turn_leases),
+    SchemaMigration("v1.33.0", "ACP agent configurations and session bindings", _acp_tables),
 )
 
 # Two previously shipped images used v1.21.0 for unrelated migrations.
